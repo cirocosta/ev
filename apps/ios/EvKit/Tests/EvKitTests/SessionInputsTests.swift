@@ -255,34 +255,64 @@ func sessionPageRejectsInvalidProgress(body: String) async {
     ]))
 }
 
-@Test func guardedClaimKeepsTheOriginalIncarnation() async throws {
-    let id = String(repeating: "a", count: 32)
-    let client = ServerStub.client { n, _ in
-        switch n {
-        case 0: .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8))
-        case 1: .init(body: Data(#"{"seq":1}"#.utf8))
-        default: .init(body: Data("{\"seq\":3,\"lineage\":\"l\",\"input\":{\"id\":\"\(id)\",\"seq\":2}}".utf8))
-        }
+@Test(arguments: [false, true])
+func guardedInputsNeverAutomaticallyClaim(takeControl: Bool) async {
+    let commands: [Command] = [
+        .submitGuarded(id: "a", text: "hi", mode: .queue, expectedIncarnation: "life", takeControl: takeControl),
+        .submitPlanGuarded(
+            id: "a",
+            text: "hi",
+            mode: .queue,
+            attachments: [],
+            turn: nil,
+            lineage: "l",
+            expectedIncarnation: "life",
+            takeControl: takeControl
+        ),
+        .revisePlanGuarded(id: "a", revision: "shown", text: "feedback", expectedIncarnation: "life"),
+        .implementPlanGuarded(id: "a", version: "v", content: "plan", expectedIncarnation: "life"),
+    ]
+    for command in commands {
+        let client = ServerStub.client { _, _ in .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8)) }
+        await #expect(throws: EvError.self) { try await client.commandReceiptClaiming("s", command) }
+        #expect(ServerStub.requests(of: client).count == 1)
     }
-    _ = try await client.commandReceiptClaiming(
-        "s",
-        .submitGuarded(id: id, text: "hi", mode: .queue, expectedIncarnation: "life")
-    )
-    let requests = ServerStub.requests(of: client)
-    #expect(requests.count == 3)
-    let body = try JSONDecoder().decode(JSONValue.self, from: requests[1].httpBody ?? bodyData(requests[1]))
-    #expect(body == .object(["type": .string("control.claim"), "expected_incarnation": .string("life")]))
 }
 
-@Test func aRefusedGuardedClaimDoesNotFallBackOrRetry() async {
-    let client = ServerStub.client { _, _ in .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8)) }
-    await #expect(throws: EvError.self) {
-        try await client.commandReceiptClaiming(
-            "s",
-            .submitGuarded(id: "a", text: "hi", mode: .queue, expectedIncarnation: "life")
-        )
+@Test func guardedTakeoverPreservesInputAndPlanFields() throws {
+    func absent(_ command: Command?) -> Bool {
+        if case nil = command { true } else { false }
     }
-    #expect(ServerStub.requests(of: client).count == 2)
+    let photo = Attachment(ref: "blob", name: "photo", mime: "image/png")
+    let queue = Command.submitGuarded(
+        id: "id", text: "hello", mode: .queue, attachments: [photo], expectedIncarnation: "life"
+    )
+    let taking = try #require(queue.takingControl)
+    var expected = try json(queue)
+    #expect(expected["take_control"] == nil)
+    expected["take_control"] = .bool(true)
+    #expect(try json(taking) == expected)
+    #expect(absent(taking.takingControl))
+
+    let plan = Command.submitPlanGuarded(
+        id: "id", text: "hello", mode: .steer, attachments: [photo], turn: "turn",
+        lineage: "lineage", expectedIncarnation: "life", expectedPlanning: false
+    )
+    let takingPlan = try #require(plan.takingControl)
+    var planExpected = try json(plan)
+    guard case var .object(input) = planExpected["input"] else { Issue.record("missing input"); return }
+    input["take_control"] = .bool(true)
+    planExpected["input"] = .object(input)
+    #expect(planExpected["take_control"] == nil)
+    #expect(try json(takingPlan) == planExpected)
+    #expect(absent(takingPlan.takingControl))
+
+    #expect(absent(Command.submitGuarded(id: "id", text: "x", mode: .steer, expectedIncarnation: "life").takingControl))
+    #expect(absent(
+        Command.submitGuarded(id: "id", text: "x", mode: .steer, turn: " ", expectedIncarnation: "life")
+            .takingControl
+    ))
+    #expect(absent(Command.submitGuarded(id: "id", text: "x", mode: .queue, expectedIncarnation: " ").takingControl))
 }
 
 @Test func usageReadsCacheWriteTokensAndDefaults() throws {

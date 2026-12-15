@@ -238,8 +238,10 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         }
     }
 
-    private func runningSelection(_ selected: Bool, receipts: Receipts) throws -> SessionModel {
-        let model = session(receipts)
+    private func runningSelection(
+        _ selected: Bool, receipts: Receipts, pairingAvailable: @escaping () -> Bool = { true }
+    ) throws -> SessionModel {
+        let model = session(receipts, pairingAvailable: pairingAvailable)
         model.receive(.named("one"))
         try model.receive(planningFrame(!selected, seq: 1))
         let start = #"{"seq":2,"type":"turn.start","turn_start":{"id":"turn-a"}}"#
@@ -340,6 +342,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         try model.retry(#require(model.outgoing.first))
         for _ in 0 ..< 1000 where receipts.posted.count < 2 { try await Task.sleep(for: .milliseconds(1)) }
         #expect(receipts.posted == [id, id] && receipts.claims == 0)
+        #expect(receipts.takeControls == [false, false])
         #expect(receipts.selectedModes == [selected, selected] && receipts.planLineages == ["one", "one"])
         #expect(receipts.texts == ["same words", "same words"] && receipts.incarnations == ["fixture", "fixture"])
         if receipts.posted.count == 2 {
@@ -347,33 +350,6 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         }
         for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
         #expect(model.outgoing.first?.uncertain == true && model.outgoing.first?.rejected == false)
-    }
-
-    @Test(arguments: [true, false]) func queuedInputClaimsOnlyWithItsPinnedIncarnation(selected: Bool) async throws {
-        var commands: [Command] = []
-        let client = CapabilityAndPhotoStub.client()
-        let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: { command in
-            commands.append(command)
-            if commands.count == 1 {
-                throw EvError(status: 409, code: "not_controller", message: "not controller")
-            }
-        })
-        fixtureLife(model)
-        model.receive(.named("l"))
-        if selected { try model.receive(planningFrame(true, seq: 1)) }
-        model.receive(liveFrame())
-        let id = try #require(model.send("hello", mode: .queue))
-        for _ in 0 ..< 1000 where commands.count < 3 { await Task.yield() }
-        #expect(commands.count == 3)
-        if commands.count == 3 {
-            if case .claimControlGuarded(expectedIncarnation: "fixture") = commands[1] {} else {
-                Issue.record("expected a claim guarded by the displayed incarnation")
-            }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .sortedKeys
-            #expect(try encoder.encode(commands[0]) == encoder.encode(commands[2]))
-        }
-        #expect(model.outgoing.first?.id == id)
     }
 
     @Test func unsupportedSelectionGuardDoesNotFallBackToOrdinaryInput() async throws {
@@ -404,5 +380,95 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         #expect(receipts.posted == [id, id])
         #expect(model.outgoing.first?.planningReceipt == proof)
         if receipts.posted.count == 2 { receipts.deliver(id) }
+    }
+}
+
+@MainActor extension StagedPlanTests {
+    @Test(arguments: [true, false]) func queuedInputTakesControlWithItsPinnedSelection(selected: Bool) async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(selected, receipts: receipts)
+        let id = try #require(model.send("hello", mode: .queue))
+        await receipts.settle(posts: 1)
+        receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
+        await receipts.settle(posts: 2)
+        #expect(receipts.posted == [id, id] && receipts.claims == 0)
+        #expect(receipts.takeControls == [false, true])
+        #expect(receipts.texts == ["hello", "hello"] && receipts.modes == [.queue, .queue])
+        #expect(receipts.incarnations == ["fixture", "fixture"] && receipts.planLineages == ["one", "one"])
+        #expect(receipts.selectedModes == [selected, selected] && receipts.turns == [nil, nil])
+        #expect(receipts.images == [[], []])
+        receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "still controlled"))
+        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        #expect(receipts.posted == [id, id] && model.outgoing.first?.rejected == true)
+
+        // Retrying the frozen input does not renew permission to take control.
+        try model.retry(#require(model.outgoing.first))
+        await receipts.settle(posts: 3)
+        receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "still controlled"))
+        for _ in 0 ..< 1000 where !model.failed(id) && receipts.posted.count == 3 { await Task.yield() }
+        #expect(model.failed(id) && receipts.takeControls == [false, true, false])
+        if receipts.posted.count > 3 { receipts.deliver(id) }
+    }
+
+    @Test func steerTakesControlWithItsPinnedTurn() async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(true, receipts: receipts)
+        let id = try #require(model.send("steer", mode: .steer("turn-a")))
+        await receipts.settle(posts: 1)
+        receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
+        await receipts.settle(posts: 2)
+        #expect(receipts.posted == [id, id] && receipts.claims == 0)
+        #expect(receipts.takeControls == [false, true] && receipts.turns == ["turn-a", "turn-a"])
+        #expect(receipts.incarnations == ["fixture", "fixture"] && receipts.texts == ["steer", "steer"])
+        #expect(receipts.modes == [.steer, .steer] && receipts.images == [[], []])
+        receipts.deliver(id)
+    }
+
+    @Test(arguments: [Command.InputMode.queue, .steer])
+    func aReplayedLifeDoesNotTakeControlAfterARefusal(mode: Command.InputMode) async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(true, receipts: receipts)
+        let target = SessionModel.InputTarget(mode, runningTurn: model.state.runningTurn)
+        let id = try #require(model.send("hold", mode: target))
+        await receipts.settle(posts: 1)
+        model.receive(.reset)
+        fixtureLife(model)
+        model.receive(.named("one"))
+        try model.receive(planningFrame(true, seq: 1))
+        model.receive(liveFrame())
+        receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
+        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        #expect(model.failed(id))
+        #expect(receipts.posted == [id] && receipts.claims == 0 && receipts.takeControls == [false])
+        #expect(model.outgoing.first?.text == "hold")
+    }
+
+    @Test(arguments: [Command.InputMode.queue, .steer])
+    func aChangedPairingDoesNotTakeControlAfterARefusal(mode: Command.InputMode) async throws {
+        let receipts = Receipts()
+        var paired = true
+        let model = try runningSelection(true, receipts: receipts, pairingAvailable: { paired })
+        let target = SessionModel.InputTarget(mode, runningTurn: model.state.runningTurn)
+        let id = try #require(model.send("hold", mode: target))
+        await receipts.settle(posts: 1)
+        paired = false
+        receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
+        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        #expect(model.failed(id))
+        #expect(receipts.posted == [id] && receipts.claims == 0 && receipts.takeControls == [false])
+        #expect(model.outgoing.first?.text == "hold")
+    }
+
+    @Test func aChangedSelectionDoesNotTakeControlAfterARefusal() async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(true, receipts: receipts)
+        let id = try #require(model.send("hold", mode: .queue))
+        await receipts.settle(posts: 1)
+        try model.receive(planningFrame(false, seq: 4))
+        receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
+        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        #expect(model.failed(id))
+        #expect(receipts.posted == [id] && receipts.claims == 0 && receipts.takeControls == [false])
+        #expect(model.outgoing.first?.text == "hold")
     }
 }

@@ -11,6 +11,7 @@ import Testing
 @MainActor
 final class Receipts {
     private(set) var claims = 0
+    private(set) var takeControls: [Bool] = []
     private(set) var posted: [String] = []
     private(set) var turns: [String?] = []
     private(set) var planRevisions: [String?] = []
@@ -32,21 +33,23 @@ final class Receipts {
             incarnations.append(nil)
             texts.append(text)
             images.append(attached)
-        case let .submitGuarded(sent, text, mode, attached, turn, life):
+        case let .submitGuarded(sent, text, mode, attached, turn, life, takeControl):
             id = sent
             turns.append(turn)
             planRevisions.append(nil)
             incarnations.append(life)
+            takeControls.append(takeControl)
             texts.append(text)
             images.append(attached)
             modes.append(mode)
             selectedModes.append(nil)
             planLineages.append(nil)
-        case let .submitPlanGuarded(sent, text, mode, attached, turn, lineage, life, selected):
+        case let .submitPlanGuarded(sent, text, mode, attached, turn, lineage, life, selected, takeControl):
             id = sent
             turns.append(turn)
             planRevisions.append(nil)
             incarnations.append(life)
+            takeControls.append(takeControl)
             texts.append(text)
             images.append(attached)
             modes.append(mode)
@@ -88,16 +91,23 @@ final class Receipts {
 
     /// Lets the model's send tasks run until `count` submissions arrived.
     func settle(posts count: Int) async {
+        let deadline = ContinuousClock.now + .seconds(3)
         while posted.count < count {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("Expected \(count) posts, received \(posted.count).")
+                return
+            }
             await Task.yield()
         }
     }
 }
 
 @MainActor
-func session(_ receipts: Receipts) -> SessionModel {
+func session(_ receipts: Receipts, pairingAvailable: @escaping () -> Bool = { true }) -> SessionModel {
     let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
-    let model = SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
+    let model = SessionModel(
+        client: client, id: "s", info: nil, submit: receipts.submit, pairingAvailable: pairingAvailable
+    )
     // a session in use has replayed its log: rows follow each record.
     fixtureLife(model)
     model.receive(.named("l"))

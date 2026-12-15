@@ -13,7 +13,7 @@ struct SessionView: View {
     @State private var reading: Reading?
     @Environment(\.openSession) private var openSession
     @Environment(\.openGitHub) private var openGitHub
-    @Environment(SessionsModel.self) private var sessions: SessionsModel?
+    private let sessions: SessionsModel
     @State private var forked = 0
     @State private var forks = Forks()
     @State private var atBottom = true
@@ -47,14 +47,19 @@ struct SessionView: View {
     /// `live` is a session made a moment ago by asking for live voice: it
     /// has no first message, and its room starts with the page.
     init(
-        client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, firstID: String? = nil,
+        sessions: SessionsModel, client: EvClient, id: String, initial: SessionInfo?, first: String? = nil,
+        firstID: String? = nil,
         firstAttachments: [Attachment] = [], planning: Bool = false, live: Bool = false, recovers: Bool = false,
         firstIncarnation: String? = nil, firstPlanningReceipt: SessionModel.PlanningReceipt? = nil
     ) {
+        self.sessions = sessions
         let model = SessionModel(
             client: client, id: id, info: initial, first: first, firstID: firstID,
             firstAttachments: firstAttachments, planning: planning, fresh: live, recovers: recovers,
-            firstIncarnation: firstIncarnation, firstPlanningReceipt: firstPlanningReceipt
+            firstIncarnation: firstIncarnation, firstPlanningReceipt: firstPlanningReceipt,
+            pairingAvailable: { [weak sessions] in
+                sessions?.client(for: client.endpoint.baseURL) === client
+            }
         )
         _model = State(initialValue: model)
         _entersLive = State(initialValue: live)
@@ -63,7 +68,7 @@ struct SessionView: View {
     }
 
     private var supportsSessionInputs: Bool? {
-        sessions?.machines.first { $0.id == model.client.endpoint.baseURL }?.info?
+        sessions.machines.first { $0.client === model.client }?.info?
             .supportsSessionInputs
     }
 
@@ -239,7 +244,7 @@ struct SessionView: View {
     /// The item page a link opens on this session's own server; nil for
     /// any other link.
     private func gitHubRoute(for url: URL) -> GitHubRoute? {
-        guard let owner = sessions?.machines.first(where: { $0.client.endpoint == model.client.endpoint })
+        guard let owner = sessions.machines.first(where: { $0.client === model.client })
         else { return nil }
         return GitHubRoute.item(for: url, on: owner.id)
     }

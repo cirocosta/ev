@@ -322,6 +322,8 @@ public final class EvClient: Sendable {
     /// server's own refusal, a 409 `not_controller`, says nothing was done:
     /// any other answer is passed on, never followed by a second command.
     ///
+    /// Guarded inputs return a refusal to the caller. Only the caller can
+    /// verify that the draft and its session still match the original action.
     /// A stop of a named turn, an approval decision and an answer take
     /// control only with themselves (#1567, #1500): one the server
     /// refuses, as stale, leaves the controller as it was, and one already
@@ -335,6 +337,10 @@ public final class EvClient: Sendable {
         do {
             return try await commandReceipt(session, command)
         } catch let e as EvError where e.status == 409 && e.code == "not_controller" {
+            switch command {
+            case .submitGuarded, .submitPlanGuarded, .revisePlanGuarded, .implementPlanGuarded: throw e
+            default: break
+            }
             if command.takesControl {
                 throw e
             }

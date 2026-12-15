@@ -155,7 +155,7 @@ struct FirstInputTests {
             firstPlanningReceipt: proof,
             firsts: firsts,
             submit: { command in
-                if case let .submitPlanGuarded(_, _, _, _, _, lineage, _, selected) = command {
+                if case let .submitPlanGuarded(_, _, _, _, _, lineage, _, selected, _) = command {
                     sentPlanLineage = lineage
                     #expect(selected == true)
                 }

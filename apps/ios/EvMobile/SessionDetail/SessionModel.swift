@@ -116,6 +116,8 @@ final class SessionModel {
     /// tests hold receipts or fail them.
     typealias Submit = @MainActor (Command) async throws -> Void
     let submit: Submit
+    /// A page backed by a machine registry must still own this client at dispatch.
+    let pairingAvailable: () -> Bool
     /// Updated from the server information the session list already fetched.
     var supportsSessionInputs: Bool? {
         didSet { sendCreatedFirstWhenReady() }
@@ -169,7 +171,8 @@ final class SessionModel {
         client: EvClient, id: String, info: SessionInfo?, first: String? = nil, firstID: String? = nil,
         firstAttachments: [Attachment] = [], planning: Bool = false, fresh: Bool = false, recovers: Bool = false,
         firstIncarnation: String? = nil, firstPlanningReceipt: PlanningReceipt? = nil,
-        firsts: FirstInputs = .shared, submit: Submit? = nil, asks: AsyncQuestions? = nil
+        firsts: FirstInputs = .shared, submit: Submit? = nil, asks: AsyncQuestions? = nil,
+        pairingAvailable: @escaping () -> Bool = { true }
     ) {
         self.client = client
         self.id = id
@@ -181,9 +184,10 @@ final class SessionModel {
         self.firsts = firsts
         tracked = firstID.flatMap { $0.isEmpty ? nil : $0 }
         supportsSessionInputs = nil
+        self.pairingAvailable = pairingAvailable
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
-        // Plan input must not silently claim and repost after the feed check.
-        outbox = SessionOutbox(submitWithoutClaim: submit ?? { try await client.command(id, $0) })
+        // The outbox alone decides whether a fresh input can take control.
+        outbox = SessionOutbox(sendCommand: submit ?? { try await client.command(id, $0) })
         // A new start has the server's Plan receipt before this follow begins.
         state.planning = planning
         let text = first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -525,13 +529,14 @@ extension SessionModel {
             attachments: attachments,
             turn: mode.turn,
             expectedIncarnation: inputIncarnation,
+            inputGeneration: inputLifeGeneration,
             planRevision: planRevision,
             planningReceipt: receipt,
             expectedPlanning: expected
         )
         outbox.append(item)
         sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
-        Task { await outbox.deliver(item.id, in: self) }
+        Task { await outbox.deliver(item.id, in: self, takeControlOnRefusal: true) }
         return item.id
     }
 

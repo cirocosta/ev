@@ -46,7 +46,7 @@ final class Mailbox {
     /// The ids and texts of the submissions, in order.
     var submissions: [String] {
         posted.compactMap {
-            if case let .submitGuarded(id, text, _, _, _, _) = $0 {
+            if case let .submitGuarded(id, text, _, _, _, _, _) = $0 {
                 "\(id) \(text)"
             } else {
                 nil
@@ -132,27 +132,67 @@ func anOutcomeBelongsToItsAnswer() async {
     #expect(forwards.outcomes[answer("a")] == nil)
 }
 
-/// Another client controls the session: nothing is claimed and nothing is
-/// sent again until the person chooses to take control.
+/// Control is taken only with the original input after explicit consent.
 @MainActor
 @Test
-func aForwardNeverTakesControlByItself() async {
+func aForwardNeverTakesControlByItself() async throws {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
-    mailbox.answers = [.failure(EvError(status: 409, code: "not_controller", message: "controlled elsewhere"))]
+    mailbox.answers = [
+        .failure(EvError(status: 409, code: "not_controller", message: "controlled")),
+        .failure(EvError(status: 409, code: "not_controller", message: "controlled")),
+    ]
     await forwards.sendToFixture("answer", answer: answer("t1"))?.value
+    let attempt = try #require(forwards.attempt(for: answer("t1")))
+    #expect(attempt.state == .needsControl)
+    await forwards.retry(attempt.id)?.value
     #expect(forwards.attempt(for: answer("t1"))?.state == .needsControl)
-    #expect(mailbox.posted.count == 1)
-    #expect(mailbox.submissions.count == 1)
-
-    let id = forwards.attempts[0].id
-    await forwards.retry(id, claiming: true)?.value
-    #expect(mailbox.posted.count == 3)
-    if case .claimControlGuarded = mailbox.posted[1] {} else {
-        Issue.record("control was not claimed before the second submit")
+    await forwards.retry(attempt.id, claiming: true)?.value
+    let transfers = mailbox.posted.map { command -> Bool in
+        guard case let .submitGuarded(id, text, mode, images, turn, life, taking) = command else {
+            Issue.record("Expected a guarded submit.")
+            return false
+        }
+        #expect(id == attempt.id && text == "answer" && life == "fixture")
+        #expect(mode == .queue && images.isEmpty && turn == nil)
+        return taking
     }
-    #expect(Set(mailbox.submissions).count == 1)
+    #expect(transfers == [false, false, true])
     #expect(forwards.outcomes == [answer("t1"): .delivered])
+}
+
+/// A lost answer never authorizes taking control, even if requested later.
+@MainActor
+@Test
+func anUncertainForwardCannotTakeControl() async throws {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    mailbox.answers = [.failure(URLError(.networkConnectionLost)), .success(())]
+    await forwards.sendToFixture("answer", answer: answer("t1"))?.value
+    let attempt = try #require(forwards.attempt(for: answer("t1")))
+    await forwards.retry(attempt.id, claiming: true)?.value
+    let bodies = try mailbox.posted.map {
+        try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: AnyHashable])
+    }
+    #expect(bodies.count == 2 && bodies[0] == bodies[1])
+    #expect(bodies[1]["take_control"] == nil)
+}
+
+/// A proxy can copy the control code without proving a refusal.
+@MainActor
+@Test
+func aGatewayControlCodeDoesNotAuthorizeTakeover() async throws {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    mailbox.answers = [.failure(EvError(status: 502, code: "not_controller", message: "gateway"))]
+    await forwards.sendToFixture("answer", answer: answer("t1"))?.value
+    let attempt = try #require(forwards.attempt(for: answer("t1")))
+    #expect(attempt.uncertain)
+    await forwards.retry(attempt.id, claiming: true)?.value
+    let body = try #require(
+        JSONSerialization.jsonObject(with: JSONEncoder().encode(mailbox.posted[1])) as? [String: AnyHashable]
+    )
+    #expect(body["take_control"] == nil)
 }
 
 /// The server's own refusal recorded nothing: the attempt is gone and the
@@ -288,30 +328,6 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
     await model.forwards.retry(item.id, claiming: true)?.value
     #expect(CapabilityAndPhotoStub.infoCount(replacement) == 0)
     #expect(model.forwards.attempt(for: origin)?.uncertain == true)
-}
-
-@MainActor @Test func guardedForwardPinsBothSubmitAndClaim() async throws {
-    let mailbox = Mailbox()
-    let forwards = Forwards(submit: mailbox.submit)
-    mailbox.answers = [.failure(EvError(status: 409, code: "not_controller", message: "controlled"))]
-    await forwards.send(
-        "answer",
-        answer: answer("t1"),
-        to: there,
-        place: "there",
-        supportsSessionInputs: true,
-        incarnation: "life",
-        pairing: therePairing
-    )?.value
-    let attempt = try #require(forwards.attempt(for: answer("t1")))
-    #expect(attempt.state == .needsControl)
-    await forwards.retry(attempt.id, claiming: true)?.value
-    let bodies = try mailbox.posted.map {
-        try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any])
-    }
-    #expect(bodies.count == 3)
-    #expect(bodies.allSatisfy { $0["expected_incarnation"] as? String == "life" })
-    #expect(bodies[1]["type"] as? String == "control.claim")
 }
 
 @MainActor @Test func unknownForwardCapabilityDoesNotSend() async {

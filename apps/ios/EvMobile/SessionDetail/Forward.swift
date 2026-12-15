@@ -151,13 +151,14 @@ final class Forwards {
         return Task { await deliver(attempt.id, claiming: false) }
     }
 
-    /// Sends the same attempt again; `claiming` takes control of the
-    /// session first, which only the person can ask for.
+    /// Sends the same attempt again; only a confirmed control refusal can
+    /// authorize taking control with the input.
     @discardableResult
     func retry(_ id: String, claiming: Bool = false) -> Task<Void, Never>? {
         guard let i = attempts.firstIndex(where: { $0.id == id }), attempts[i].state != .sending else { return nil }
+        let takeControl = claiming && attempts[i].state == .needsControl && !attempts[i].uncertain
         attempts[i].state = .sending
-        return Task { await deliver(id, claiming: claiming) }
+        return Task { await deliver(id, claiming: takeControl) }
     }
 
     /// The sheet of `answer` has shown how its delivery ended.
@@ -174,16 +175,10 @@ final class Forwards {
     private func deliver(_ id: String, claiming: Bool) async {
         guard let attempt = attempts.first(where: { $0.id == id }) else { return }
         do {
-            if claiming, !attempt.uncertain {
-                try await submit(
-                    attempt.to,
-                    attempt.pairing,
-                    .claimControlGuarded(expectedIncarnation: attempt.incarnation)
-                )
-            }
             // queued: it waits its turn when the session is at work.
             let command = Command.submitGuarded(
-                id: attempt.id, text: attempt.text, mode: .queue, expectedIncarnation: attempt.incarnation
+                id: attempt.id, text: attempt.text, mode: .queue, expectedIncarnation: attempt.incarnation,
+                takeControl: claiming
             )
             try await submit(attempt.to, attempt.pairing, command)
             attempts.removeAll { $0.id == id }
@@ -192,7 +187,7 @@ final class Forwards {
             guard let i = attempts.firstIndex(where: { $0.id == id }) else { return }
             let unsent = error is Disconnected || error is Unavailable || (error as? EvError)?.isRefusal == true
             let refused = unsent && !attempts[i].uncertain
-            if refused, (error as? EvError)?.code == "not_controller" {
+            if refused, let error = error as? EvError, error.status == 409, error.code == "not_controller" {
                 attempts[i].state = .needsControl
             } else if refused {
                 attempts.remove(at: i)

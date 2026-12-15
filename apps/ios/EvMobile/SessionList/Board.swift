@@ -124,9 +124,10 @@ struct Board: View {
                     on(started.ref.server) { client in
                         let once = started.opening(on: client.endpoint)
                         SessionView(
-                            client: client, id: started.ref.id, initial: model.session(started.ref),
+                            sessions: model, client: client, id: started.ref.id, initial: model.session(started.ref),
                             first: once.message, firstID: once.input, firstAttachments: once.attachments,
-                            planning: once.planning, live: once.live, recovers: once.recovers, firstIncarnation: once.incarnation,
+                            planning: once.planning, live: once.live, recovers: once.recovers,
+                            firstIncarnation: once.incarnation,
                             firstPlanningReceipt: once.planningReceipt
                         )
                         .onAppear { opened(started.ref) }
@@ -145,7 +146,7 @@ struct Board: View {
                     on(ref.server) { client in
                         // a start the app ended before it sent: sent now (#1566).
                         SessionView(
-                            client: client, id: ref.id, initial: model.session(ref), recovers: true
+                            sessions: model, client: client, id: ref.id, initial: model.session(ref), recovers: true
                         )
                         .onAppear { opened(ref) }
                         .onDisappear { closed(ref) }

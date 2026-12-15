@@ -24,13 +24,14 @@ public enum Command: Encodable, Sendable {
         mode: InputMode,
         attachments: [Attachment] = [],
         turn: String? = nil,
-        expectedIncarnation: String
+        expectedIncarnation: String,
+        takeControl: Bool = false
     )
     /// For a staged queue, pass the selected mode, including a pending switch.
     /// Omitting it requires Plan mode to be active at admission.
     case submitPlanGuarded(
         id: String, text: String, mode: InputMode, attachments: [Attachment], turn: String?,
-        lineage: String, expectedIncarnation: String, expectedPlanning: Bool? = nil
+        lineage: String, expectedIncarnation: String, expectedPlanning: Bool? = nil, takeControl: Bool = false
     )
     case discard(input: String)
     /// `takeControl` takes control only if `turn` still runs, with the
@@ -103,6 +104,23 @@ public enum Command: Encodable, Sendable {
         case let .claimControlGuarded(incarnation):
             try c.encode("control.claim", forKey: .type)
             try c.encode(incarnation, forKey: .expectedIncarnation)
+        case .submit, .submitPlan, .submitGuarded, .submitPlanGuarded:
+            try encodeSubmission(into: &c)
+        case let .discard(input):
+            try c.encode("input.discard", forKey: .type)
+            try c.encode(input, forKey: .input)
+        case .interrupt, .decide, .answer:
+            try encodeResponse(into: &c)
+        case .changeSettings, .setPlanning:
+            try encodeSettings(into: &c)
+        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .goalActionGuarded,
+             .implementPlan, .implementPlanGuarded, .revisePlan, .revisePlanGuarded, .changeTitle:
+            try encodeWork(into: &c)
+        }
+    }
+
+    private func encodeSubmission(into c: inout KeyedEncodingContainer<Keys>) throws {
+        switch self {
         case let .submit(id, text, mode, attachments, turn):
             try c.encode("input.submit", forKey: .type)
             try Self.encodeInput(
@@ -117,31 +135,38 @@ public enum Command: Encodable, Sendable {
                 &input,
                 .init(id: id, text: text, mode: mode, attachments: attachments, turn: turn, incarnation: nil)
             )
-        case let .submitGuarded(id, text, mode, attachments, turn, incarnation):
+        case let .submitGuarded(id, text, mode, attachments, turn, incarnation, takeControl):
             try c.encode("input.submit", forKey: .type)
             try Self.encodeInput(
                 &c,
-                .init(id: id, text: text, mode: mode, attachments: attachments, turn: turn, incarnation: incarnation)
+                .init(
+                    id: id,
+                    text: text,
+                    mode: mode,
+                    attachments: attachments,
+                    turn: turn,
+                    incarnation: incarnation,
+                    takeControl: takeControl
+                )
             )
-        case let .submitPlanGuarded(id, text, mode, attachments, turn, lineage, incarnation, planning):
+        case let .submitPlanGuarded(id, text, mode, attachments, turn, lineage, incarnation, planning, takeControl):
             try c.encode("input.submit_plan", forKey: .type)
             try c.encode(lineage, forKey: .lineage)
             try c.encodeIfPresent(planning, forKey: .expectedPlanning)
             var input = c.nestedContainer(keyedBy: Keys.self, forKey: .input)
             try Self.encodeInput(
                 &input,
-                .init(id: id, text: text, mode: mode, attachments: attachments, turn: turn, incarnation: incarnation)
+                .init(
+                    id: id,
+                    text: text,
+                    mode: mode,
+                    attachments: attachments,
+                    turn: turn,
+                    incarnation: incarnation,
+                    takeControl: takeControl
+                )
             )
-        case let .discard(input):
-            try c.encode("input.discard", forKey: .type)
-            try c.encode(input, forKey: .input)
-        case .interrupt, .decide, .answer:
-            try encodeResponse(into: &c)
-        case .changeSettings, .setPlanning:
-            try encodeSettings(into: &c)
-        case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .goalActionGuarded,
-             .implementPlan, .implementPlanGuarded, .revisePlan, .revisePlanGuarded, .changeTitle:
-            try encodeWork(into: &c)
+        default: break
         }
     }
 
@@ -193,6 +218,7 @@ public enum Command: Encodable, Sendable {
         var attachments: [Attachment]
         var turn: String?
         var incarnation: String?
+        var takeControl = false
     }
 
     private static func encodeInput(_ c: inout KeyedEncodingContainer<Keys>, _ input: InputFields) throws {
@@ -205,6 +231,7 @@ public enum Command: Encodable, Sendable {
             forKey: .attachments
         )
         try c.encodeIfPresent(input.incarnation, forKey: .expectedIncarnation)
+        try c.encodeIfTrue(input.takeControl, forKey: .takeControl)
     }
 }
 
@@ -301,11 +328,37 @@ extension KeyedEncodingContainer {
 }
 
 extension Command {
-    /// This command sent so it takes control only if the server accepts
-    /// it: a stop of a named turn, an approval decision, an answer. Nil for
-    /// any other command, and for one already sent that way.
-    var takingControl: Command? {
-        switch self {
+    /// This command takes control only if the server accepts it. The caller
+    /// must revalidate guarded inputs before sending the returned command.
+    public var takingControl: Command? {
+        func valid(_ mode: InputMode, _ turn: String?, _ life: String) -> Bool {
+            let nonblank: (String) -> Bool = { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            return nonblank(life) && (mode == .queue || (turn.map(nonblank) ?? false))
+        }
+        return switch self {
+        case let .submitGuarded(id, text, mode, attachments, turn, life, false) where valid(mode, turn, life):
+            .submitGuarded(
+                id: id,
+                text: text,
+                mode: mode,
+                attachments: attachments,
+                turn: turn,
+                expectedIncarnation: life,
+                takeControl: true
+            )
+        case let .submitPlanGuarded(id, text, mode, attachments, turn, lineage, life, planning, false)
+            where valid(mode, turn, life):
+            .submitPlanGuarded(
+                id: id,
+                text: text,
+                mode: mode,
+                attachments: attachments,
+                turn: turn,
+                lineage: lineage,
+                expectedIncarnation: life,
+                expectedPlanning: planning,
+                takeControl: true
+            )
         case let .interrupt(turn?, false, incarnation) where !turn.isEmpty:
             .interrupt(turn: turn, takeControl: true, expectedIncarnation: incarnation)
         case let .decide(approval, approved, reason, false):
@@ -318,8 +371,7 @@ extension Command {
 
     var claimIncarnation: String? {
         switch self {
-        case let .submitGuarded(_, _, _, _, _, incarnation), let .goalActionGuarded(_, incarnation),
-             let .revisePlanGuarded(_, _, _, incarnation): incarnation
+        case let .goalActionGuarded(_, incarnation): incarnation
         case let .changeSettings(_, _, _, incarnation), let .setPlanning(_, incarnation),
              let .setGoal(_, _, incarnation): incarnation
         default: nil
@@ -362,11 +414,11 @@ extension Command {
         return switch self {
         case let .submit(id, text, _, attachments, _):
             InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: false)
-        case let .submitGuarded(id, text, _, attachments, _, _):
+        case let .submitGuarded(id, text, _, attachments, _, _, _):
             InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: true)
         case let .submitPlan(id, text, _, attachments, _, lineage):
             InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: false, lineage: lineage)
-        case let .submitPlanGuarded(id, text, _, attachments, _, lineage, _, _):
+        case let .submitPlanGuarded(id, text, _, attachments, _, lineage, _, _, _):
             InputDetails(id: id, nonblank: nonblank(text, attachments), guarded: true, lineage: lineage)
         case let .revisePlan(id, _, text):
             InputDetails(id: id, nonblank: nonblank(text), guarded: false)

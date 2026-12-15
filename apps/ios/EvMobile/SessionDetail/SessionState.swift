@@ -26,6 +26,7 @@ extension SessionModel {
         let attachments: [Attachment]
         let turn: String?
         var expectedIncarnation: String?
+        var inputGeneration: Int?
         var planRevision: String?
         var planningReceipt: PlanningReceipt?
         var expectedPlanning: Bool?

@@ -16,10 +16,10 @@ final class SessionOutbox {
     @ObservationIgnored private var recordedDuringReplay: Set<String> = []
     @ObservationIgnored private var reconciling: Set<String> = []
 
-    private let submitWithoutClaim: SessionModel.Submit
+    private let sendCommand: SessionModel.Submit
 
-    init(submitWithoutClaim: @escaping SessionModel.Submit) {
-        self.submitWithoutClaim = submitWithoutClaim
+    init(sendCommand: @escaping SessionModel.Submit) {
+        self.sendCommand = sendCommand
     }
 
     func append(_ item: Outgoing) {
@@ -87,7 +87,7 @@ final class SessionOutbox {
 }
 
 extension SessionOutbox {
-    func deliver(_ id: String, in session: SessionModel) async {
+    func deliver(_ id: String, in session: SessionModel, takeControlOnRefusal: Bool = false) async {
         guard let item = await prepare(id, in: session),
               let incarnation = checkedIncarnation(item, in: session) else { return }
         if item.uncertain {
@@ -105,7 +105,7 @@ extension SessionOutbox {
         }
 
         do {
-            try await submit(item, incarnation: incarnation, in: session)
+            try await submit(item, incarnation: incarnation, in: session, takeControlOnRefusal: takeControlOnRefusal)
         } catch {
             if (error as? EvError)?.isRefusal != true, await reconcile(item, in: session) { return }
             if let i = index(id) { items[i].failed(error) }
@@ -145,26 +145,33 @@ extension SessionOutbox {
         return item
     }
 
-    private func submit(_ item: Outgoing, incarnation: String, in session: SessionModel) async throws {
+    /// Only a new composer action can authorize one guarded takeover. A
+    /// recovered first input or a manual retry keeps its original identity.
+    private func submit(
+        _ item: Outgoing, incarnation: String, in session: SessionModel, takeControlOnRefusal: Bool
+    ) async throws {
         let command = item.command(incarnation: incarnation)
+        guard current(item, in: session) else { return }
         do {
-            if item.planningReceipt != nil || item.uncertain {
-                try await submitWithoutClaim(command)
-            } else {
-                try await session.submit(command)
-            }
-        } catch let refusal as EvError where refusal.status == 409 && refusal.code == "not_controller"
-            && item.planningReceipt != nil && item.expectedPlanning != nil
-            && item.id != session.tracked && !item.uncertain
-        {
-            // Only a fresh selection can claim. Recheck the same mode and
-            // session before both the claim and the retry of the frozen input.
-            guard ready(item, in: session) else { return }
-            try await submitWithoutClaim(.claimControlGuarded(expectedIncarnation: incarnation))
-            guard ready(item, in: session) else { return }
-            try await submitWithoutClaim(command)
+            try await sendCommand(command)
+        } catch let refusal as EvError where refusal.status == 409 && refusal.code == "not_controller" {
+            guard takeControlOnRefusal, item.id != session.tracked, !item.uncertain,
+                  item.planningReceipt == nil || item.expectedPlanning != nil,
+                  let takeover = command.takingControl else { throw refusal }
+            guard current(item, in: session), ready(item, in: session) else { return }
+            try await sendCommand(takeover)
         }
         await acknowledge(item, in: session)
+    }
+
+    private func current(_ item: Outgoing, in session: SessionModel) -> Bool {
+        guard session.pairingAvailable(),
+              item.inputGeneration == nil || item.inputGeneration == session.inputLifeGeneration || item.uncertain
+        else {
+            fail(item.id, "The session or machine pairing changed. Review the message before retrying.")
+            return false
+        }
+        return true
     }
 
     /// Check every boundary that can suspend a fresh send or a control claim.
@@ -295,7 +302,7 @@ extension SessionOutbox {
             return
         }
         do {
-            try await submitWithoutClaim(attempt.command)
+            try await sendCommand(attempt.command)
             guard session.inputAvailable(attempt.expectedIncarnation) else {
                 let error = EvError(status: 502, code: "invalid_result", message: "The session changed.")
                 handoff?.answered(attempt.id, error: error)

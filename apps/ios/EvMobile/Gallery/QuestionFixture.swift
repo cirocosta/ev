@@ -214,7 +214,7 @@
                 // the server answers after a moment, as over a network.
                 try await Task.sleep(for: .milliseconds(300))
                 switch command {
-                case let .submit(id, text, mode, _, turn), let .submitGuarded(id, text, mode, _, turn, _):
+                case let .submit(id, text, mode, _, turn), let .submitGuarded(id, text, mode, _, turn, _, _):
                     queued.append((id, text))
                     let steer = turn.map { #","turn":"\#($0)""# } ?? ""
                     record(
