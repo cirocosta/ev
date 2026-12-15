@@ -77,6 +77,8 @@ impl SessionPageRequest<'_> {
 impl Client {
     /// Suggests an owner-side limit after status and parent filters. Callers still
     /// rank and filter the result, and must omit the limit for client-only filters.
+    /// A bounded recent listing requires a server with the session page route,
+    /// including when an older server speaks the same API version.
     pub fn list_with_recent_hint(
         &self,
         status: &str,
@@ -103,7 +105,7 @@ impl Client {
             incomplete: None,
         };
         let Some(limit) = last.filter(|n| (1..=MAX_SESSION_PAGE_SIZE).contains(n)) else {
-            return self.list_legacy(status, top_level, None).map(complete);
+            return self.list_full(status, top_level).map(complete);
         };
         let mut sessions = Vec::new();
         let mut cursor = None;
@@ -117,17 +119,10 @@ impl Client {
                 cursor: cursor.as_deref(),
             };
             let page = match self.session_page(&request) {
-                Err(Error::Refused {
-                    status: 404,
-                    code,
-                    text,
-                    ..
-                }) if cursor.is_none()
-                    && !restarted
-                    && code == "not_found"
-                    && text == "unknown API route" =>
-                {
-                    return self.list_legacy(status, top_level, last).map(complete);
+                Err(Error::Refused { status: 404, .. }) if cursor.is_none() => {
+                    return Err(Error::Invalid(
+                        "server does not support session paging; update the ev server".into(),
+                    ));
                 }
                 Err(error @ Error::Refused { status: 409, .. })
                     if error.reason() == Some("session_page_changed") && !restarted =>
@@ -163,27 +158,12 @@ impl Client {
         Ok(complete(sessions))
     }
 
-    fn list_legacy(
-        &self,
-        status: &str,
-        top_level: bool,
-        last: Option<usize>,
-    ) -> Result<Vec<SessionInfo>, Error> {
-        let last = last.filter(|n| (1..=ev_protocol::MAX_SESSION_LIST_LAST).contains(n));
-        let mut path = match (status.is_empty(), top_level) {
-            (true, false) => {
-                return match last {
-                    Some(n) => self.list_at(&format!("{SESSIONS}?last={n}")),
-                    None => self.list(),
-                };
-            }
+    fn list_full(&self, status: &str, top_level: bool) -> Result<Vec<SessionInfo>, Error> {
+        let path = match (status.is_empty(), top_level) {
+            (true, false) => return self.list(),
             (true, true) => format!("{SESSIONS}?top_level=true"),
             (false, _) => format!("{SESSIONS}?status={}&top_level={top_level}", escape(status)),
         };
-        if let Some(n) = last {
-            use std::fmt::Write as _;
-            let _ = write!(path, "&last={n}");
-        }
         self.list_at(&path)
     }
 
@@ -339,5 +319,56 @@ mod tests {
         let error = client.session_listing("", false, Some(2)).unwrap_err();
         assert_eq!(error.reason(), Some("session_page_row_too_large"));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_page_404_is_actionable_without_matching_server_text() {
+        for body in [
+            r#"{"code":"not_found","error":"unknown API route"}"#,
+            r#"{"code":"missing","error":"not here"}"#,
+            "not JSON",
+        ] {
+            let (client, server) = crate::tests::raw_server(vec![(404, body.into())]);
+            let error = client.session_listing("", false, Some(1)).unwrap_err();
+            assert!(
+                matches!(error, Error::Invalid(ref message) if message.contains("update the ev server"))
+            );
+            assert_eq!(
+                server.join().unwrap()[0].0,
+                "GET /v1/session-page?limit=1 HTTP/1.1"
+            );
+        }
+        let (client, server) = crate::tests::raw_server(vec![(404, "not JSON".into())]);
+        assert!(matches!(
+            client.session_page(&SessionPageRequest::default()),
+            Err(Error::Refused { status: 404, .. })
+        ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn full_and_out_of_page_listings_keep_the_full_route() {
+        let (client, server) =
+            crate::tests::raw_server(vec![(200, "[]".into()), (200, "[]".into())]);
+        assert!(
+            client
+                .session_listing("idle,running", true, None)
+                .unwrap()
+                .sessions
+                .is_empty()
+        );
+        assert!(
+            client
+                .session_listing("", false, Some(MAX_SESSION_PAGE_SIZE + 1))
+                .unwrap()
+                .sessions
+                .is_empty()
+        );
+        let paths = server.join().unwrap();
+        assert_eq!(
+            paths[0].0,
+            "GET /v1/sessions?status=idle%2Crunning&top_level=true HTTP/1.1"
+        );
+        assert_eq!(paths[1].0, "GET /v1/sessions HTTP/1.1");
     }
 }

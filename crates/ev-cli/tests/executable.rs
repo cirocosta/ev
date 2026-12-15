@@ -3896,6 +3896,36 @@ fn finished_journal() -> (String, String) {
 /// The frame a server ends the replay of a session's events with.
 const LIVE: &str = r#"{"time":"2026-11-13T00:00:00Z","type":"live","live":{}}"#;
 
+// Model the owner-side filtering and ranking performed by the page route.
+fn fixture_session_page(target: &str, sessions: &str) -> String {
+    let limit: usize = target
+        .split('?')
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .find_map(|part| part.strip_prefix("limit="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut rows: Vec<Value> = serde_json::from_str(sessions).unwrap();
+    if target.contains("status=idle%2Cquestion") {
+        rows.retain(|row| matches!(row["status"].as_str(), Some("idle" | "question")));
+    }
+    if target.contains("top_level=true") {
+        rows.retain(|row| row.get("parent").is_none_or(Value::is_null));
+    }
+    rows.sort_by(|a, b| {
+        let updated = |row: &Value| {
+            chrono::DateTime::parse_from_rfc3339(row["updated"].as_str().unwrap()).unwrap()
+        };
+        updated(b)
+            .cmp(&updated(a))
+            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+    rows.truncate(limit);
+    json!({"sessions": rows}).to_string()
+}
+
 /// answers the catalog routes until the caller has read this machine the requested times.
 fn serve_catalog(
     listener: std::os::unix::net::UnixListener,
@@ -3915,17 +3945,16 @@ fn serve_catalog(
                 }
             }
             let target = request.split_whitespace().nth(1).unwrap();
-            if target.split('?').next() == Some("/v1/session-page") {
-                let body = r#"{"code":"not_found","error":"unknown API route"}"#;
-                write!(reader.get_mut(), "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-                continue;
-            }
             let body = match target.split('?').next().unwrap() {
                 "/v1/info" => info.clone(),
                 "/v1/machines" => machines.clone(),
                 "/v1/sessions" => {
                     remaining -= 1;
                     sessions()
+                }
+                "/v1/session-page" => {
+                    remaining -= 1;
+                    fixture_session_page(target, &sessions())
                 }
                 _ => panic!("unexpected request: {request}"),
             };
@@ -3987,11 +4016,83 @@ fn sessions_last_includes_a_newer_row_from_another_machine() {
     peer.join().unwrap();
 }
 
+fn serve_short_pages(
+    listener: std::os::unix::net::UnixListener,
+    info: String,
+    machines: String,
+    case: &'static str,
+    target: bool,
+    stop: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<Vec<String>> {
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let mut first_count = 0;
+        let mut requests = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            let socket = match listener.accept() {
+                Ok((socket, _)) => socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                Err(error) => panic!("accept: {error}"),
+            };
+            socket.set_nonblocking(false).unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap().to_owned();
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            let row = |id, updated| json!({"id":id,"cwd":"/","status":"idle","updated":updated});
+            let (status, body) = match path.as_str() {
+                "/v1/info" => ("200 OK", info.clone()),
+                "/v1/machines" => ("200 OK", machines.clone()),
+                "/v1/session-page?limit=2" if target && case == "upgrade" =>
+                    ("404 Not Found", r#"{"code":"missing","error":"a different message"}"#.into()),
+                "/v1/session-page?limit=2" if target => {
+                    first_count += 1;
+                    let id = if case == "changed" && first_count == 1 { "old" } else { "first" };
+                    ("200 OK", json!({"sessions":[row(id,"2026-11-15T00:00:00Z")],"next_cursor":"next"}).to_string())
+                }
+                "/v1/session-page?limit=2&cursor=next" if target && (case == "repeat" || case == "changed" && first_count == 1) =>
+                    ("409 Conflict", r#"{"code":"conflict","reason":"session_page_changed","error":"session listing changed; restart paging"}"#.into()),
+                "/v1/session-page?limit=2&cursor=next" if target && case == "oversized" =>
+                    ("500 Internal Server Error", r#"{"code":"internal","reason":"session_page_row_too_large","error":"session row exceeds page byte limit"}"#.into()),
+                "/v1/session-page?limit=2&cursor=next" if target && case == "other_error" =>
+                    ("500 Internal Server Error", r#"{"code":"internal","error":"other failure"}"#.into()),
+                "/v1/session-page?limit=2&cursor=next" if target =>
+                    ("200 OK", json!({"sessions":[row("second","2026-11-13T00:00:00Z")]}).to_string()),
+                "/v1/session-page?limit=2" =>
+                    ("200 OK", json!({"sessions":[row("local","2026-11-14T00:00:00Z")]}).to_string()),
+                _ => panic!("unexpected request: {path}"),
+            };
+            requests.push(path);
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        requests
+    })
+}
+
 #[test]
 fn sessions_last_follows_short_pages() {
     use std::os::unix::net::UnixListener;
     for cross in [false, true] {
-        for case in ["stable", "changed", "oversized", "repeat", "other_error"] {
+        for case in [
+            "stable",
+            "changed",
+            "oversized",
+            "repeat",
+            "other_error",
+            "upgrade",
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let (local, info, _) = fixture_server(root, "unused");
@@ -4003,60 +4104,10 @@ fn sessions_last_follows_short_pages() {
                 "[]".into()
             };
             let stop = Arc::new(AtomicBool::new(false));
-            let serve = |listener: UnixListener, target: bool, machines: String| {
-                listener.set_nonblocking(true).unwrap();
-                let stop = stop.clone();
-                let info = info.clone();
-                std::thread::spawn(move || {
-                    let mut first_count = 0;
-                    let mut requests = Vec::new();
-                    while !stop.load(Ordering::Acquire) {
-                        let socket = match listener.accept() {
-                            Ok((socket, _)) => socket,
-                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                                std::thread::sleep(Duration::from_millis(1));
-                                continue;
-                            }
-                            Err(error) => panic!("accept: {error}"),
-                        };
-                        socket.set_nonblocking(false).unwrap();
-                        let mut reader = BufReader::new(socket);
-                        let mut line = String::new();
-                        reader.read_line(&mut line).unwrap();
-                        let path = line.split_whitespace().nth(1).unwrap().to_owned();
-                        while line != "\r\n" {
-                            line.clear();
-                            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                        }
-                        let row = |id, updated| json!({"id":id,"cwd":"/","status":"idle","updated":updated});
-                        let (status, body) = match path.as_str() {
-                            "/v1/info" => ("200 OK", info.clone()),
-                            "/v1/machines" => ("200 OK", machines.clone()),
-                            "/v1/session-page?limit=2" if target => {
-                                first_count += 1;
-                                let id = if case == "changed" && first_count == 1 { "old" } else { "first" };
-                                ("200 OK", json!({"sessions":[row(id,"2026-11-15T00:00:00Z")],"next_cursor":"next"}).to_string())
-                            }
-                            "/v1/session-page?limit=2&cursor=next" if target && (case == "repeat" || case == "changed" && first_count == 1) =>
-                                ("409 Conflict", r#"{"code":"conflict","reason":"session_page_changed","error":"session listing changed; restart paging"}"#.into()),
-                            "/v1/session-page?limit=2&cursor=next" if target && case == "oversized" =>
-                                ("500 Internal Server Error", r#"{"code":"internal","reason":"session_page_row_too_large","error":"session row exceeds page byte limit"}"#.into()),
-                            "/v1/session-page?limit=2&cursor=next" if target && case == "other_error" =>
-                                ("500 Internal Server Error", r#"{"code":"internal","error":"other failure"}"#.into()),
-                            "/v1/session-page?limit=2&cursor=next" if target =>
-                                ("200 OK", json!({"sessions":[row("second","2026-11-13T00:00:00Z")]}).to_string()),
-                            "/v1/session-page?limit=2" =>
-                                ("200 OK", json!({"sessions":[row("local","2026-11-14T00:00:00Z")]}).to_string()),
-                            _ => panic!("unexpected request: {path}"),
-                        };
-                        requests.push(path);
-                        write!(reader.get_mut(), "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-                    }
-                    requests
-                })
-            };
-            let local_worker = serve(local, !cross, machines);
-            let peer_worker = peer.map(|peer| serve(peer, true, "[]".into()));
+            let local_worker =
+                serve_short_pages(local, info.clone(), machines, case, !cross, stop.clone());
+            let peer_worker = peer
+                .map(|peer| serve_short_pages(peer, info, "[]".into(), case, true, stop.clone()));
             let output = run(root, &["sessions", "--last", "2"]);
             stop.store(true, Ordering::Release);
             let local_paths = local_worker.join().unwrap();
@@ -4064,10 +4115,10 @@ fn sessions_last_follows_short_pages() {
             let stdout = String::from_utf8(output.stdout).unwrap();
             let stderr = String::from_utf8(output.stderr).unwrap();
             let exit = output.status.code();
-            let failure = matches!(case, "repeat" | "other_error");
+            let failure = matches!(case, "repeat" | "other_error" | "upgrade");
             assert_eq!(
                 exit,
-                Some(if !failure || cross { 0 } else { 1 }),
+                Some(i32::from(failure && !cross)),
                 "case={case} cross={cross}: {stderr}"
             );
             let ids: Vec<_> = stdout
@@ -4076,8 +4127,8 @@ fn sessions_last_follows_short_pages() {
                 .map(|line| line.split('\t').next().unwrap())
                 .collect();
             let expected = match (case, cross) {
-                ("repeat" | "other_error", false) => vec![],
-                ("repeat" | "other_error", true) => vec!["local"],
+                ("repeat" | "other_error" | "upgrade", false) => vec![],
+                ("repeat" | "other_error" | "upgrade", true) => vec!["local"],
                 ("oversized", false) => vec!["first"],
                 (_, true) => vec!["first", "local"],
                 _ => vec!["first", "second"],
@@ -4090,6 +4141,11 @@ fn sessions_last_follows_short_pages() {
                     "{stderr}"
                 );
             } else if failure {
+                if case == "upgrade" {
+                    assert!(stderr.contains("update the ev server"), "{stderr}");
+                    assert!(!cross || stderr.contains("ssh:peer"), "{stderr}");
+                    continue;
+                }
                 let message = if case == "repeat" {
                     "session listing changed; restart paging"
                 } else {
@@ -4193,21 +4249,16 @@ fn listing_fixture_responses(
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             let target = line.split_whitespace().nth(1).unwrap();
-            if target.split('?').next() == Some("/v1/session-page") {
-                let body = r#"{"code":"not_found","error":"unknown API route"}"#;
-                while line != "\r\n" {
-                    line.clear();
-                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                }
-                write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-                continue;
-            }
             let body = match target.split('?').next().unwrap() {
-                "/v1/info" => info.as_str(),
-                "/v1/machines" => "[]",
+                "/v1/info" => info.clone(),
+                "/v1/machines" => "[]".into(),
                 "/v1/sessions" => {
                     asked.send(target.to_owned()).unwrap();
-                    sessions.as_str()
+                    sessions.clone()
+                }
+                "/v1/session-page" => {
+                    asked.send(target.to_owned()).unwrap();
+                    fixture_session_page(target, &sessions)
                 }
                 _ => panic!("unexpected request: {line}"),
             };
@@ -4275,7 +4326,7 @@ fn session_listing_applies_advisory_filters_and_unicode_search() {
         (
             None,
             Some("65"),
-            false,
+            true,
             vec![id, "matching-directory", "other-work"],
         ),
     ] {
@@ -4301,9 +4352,12 @@ fn session_listing_applies_advisory_filters_and_unicode_search() {
         assert_eq!(
             requests.try_recv().unwrap(),
             if sends_last {
-                "/v1/sessions?status=idle%2Cquestion&top_level=true&last=1"
+                format!(
+                    "/v1/session-page?limit={}&status=idle%2Cquestion&top_level=true",
+                    last.unwrap()
+                )
             } else {
-                "/v1/sessions?status=idle%2Cquestion&top_level=true"
+                "/v1/sessions?status=idle%2Cquestion&top_level=true".into()
             }
         );
     }
