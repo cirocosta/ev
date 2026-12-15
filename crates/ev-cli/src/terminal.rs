@@ -482,14 +482,10 @@ impl<'a> Ui<'a> {
         sender: mpsc::SyncSender<Envelope>,
     ) -> Self {
         let current_generation = Arc::new(AtomicU64::new(0));
-        let requests = Requests::new(sender.clone(), current_generation.clone());
-        let stream = stream::Stream::new(sender.clone());
         let passive = args.flag("observe");
-        let controller = if passive {
-            session.controller.clone()
-        } else {
-            client.id().to_owned()
-        };
+        let controller = passive
+            .then(|| session.controller.clone())
+            .unwrap_or_else(|| client.id().to_owned());
         let tty = io::stdout().is_terminal();
         let compact = !args.has("compact") || args.flag("compact");
         let initial = (!prompt.trim().is_empty()).then_some(prompt);
@@ -533,9 +529,9 @@ impl<'a> Ui<'a> {
             reconnect: Reconnect::None,
             voice_disconnected: false,
             generation: 0,
-            stream,
-            sender,
-            requests,
+            stream: stream::Stream::new(sender.clone()),
+            sender: sender.clone(),
+            requests: Requests::new(sender, current_generation.clone()),
             plan_preview: std::sync::Weak::new(),
             current_generation,
             passive,

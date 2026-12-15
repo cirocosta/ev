@@ -2,6 +2,21 @@ use serde_json::{Value, json};
 
 use super::*;
 
+fn input(id: &str, text: &str) -> Input {
+    Input {
+        id: id.into(),
+        text: text.into(),
+        ..Input::default()
+    }
+}
+
+fn queued_input(id: &str, text: &str) -> Input {
+    Input {
+        mode: "queue".into(),
+        ..input(id, text)
+    }
+}
+
 fn event(kind: &str, message: &Value) -> ev_protocol::Event {
     serde_json::from_value(json!({
         "time": "2026-10-31T00:00:00Z", "type": kind, "message": message,
@@ -107,11 +122,7 @@ fn reply(status: &str, body: &str) -> String {
 
 #[test]
 fn a_lost_submit_is_sent_again_until_its_bound() {
-    let input = Input {
-        id: "stable".into(),
-        text: "hi".into(),
-        ..Default::default()
-    };
+    let input = input("stable", "hi");
     // a guarded submit can retry the frozen input after a lost response.
     let mut cut = vec![String::new(); 4];
     cut.push(reply(
@@ -145,11 +156,7 @@ fn server_lost_gives_up_only_with_a_bound() {
 
 #[test]
 fn a_later_refusal_does_not_clear_an_uncertain_submit() {
-    let input = Input {
-        id: "stable".into(),
-        text: "hi".into(),
-        ..Default::default()
-    };
+    let input = input("stable", "hi");
     let (client, server) = scripted(vec![
         String::new(),
         String::new(),
@@ -177,11 +184,7 @@ fn a_later_refusal_does_not_clear_an_uncertain_submit() {
 #[test]
 fn guarded_submit_resolves_lost_acceptance_only_on_original_incarnation() {
     let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let input = Input {
-        id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-        text: "hi".into(),
-        ..Default::default()
-    };
+    let input = input("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "hi");
     for incarnation in ["original", "replacement"] {
         let status = format!(
             r#"{{"id":"{}","seq":1,"lineage":"journal","incarnation":"{incarnation}","status":"queued"}}"#,
@@ -223,11 +226,7 @@ fn guarded_submit_resolves_lost_acceptance_only_on_original_incarnation() {
 #[test]
 fn a_lost_response_cannot_turn_a_discard_or_id_collision_into_acceptance() {
     let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let input = Input {
-        id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-        text: "my prompt".into(),
-        ..Default::default()
-    };
+    let input = input("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "my prompt");
     for collision in [false, true] {
         let mut status = json!({
             "id": input.id, "incarnation": "original", "lineage": "journal",
@@ -275,11 +274,7 @@ fn a_lost_response_cannot_turn_a_discard_or_id_collision_into_acceptance() {
 #[test]
 fn status_lookup_failure_never_clears_uncertainty() {
     let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let input = Input {
-        id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-        text: "hi".into(),
-        ..Default::default()
-    };
+    let input = input("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "hi");
     let missing = reply("404 Not Found", r#"{"code":"not_found","error":"missing"}"#);
     let refused = reply(
         "400 Bad Request",
@@ -325,11 +320,7 @@ fn status_lookup_failure_never_clears_uncertainty() {
 #[test]
 fn guarded_acceptance_after_failed_lookup_resolves_uncertainty() {
     let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let input = Input {
-        id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-        text: "hi".into(),
-        ..Default::default()
-    };
+    let input = input("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "hi");
     let receipt = format!(
         r#"{{"seq":1,"input":{{"id":"{}","seq":1}},"lineage":"journal"}}"#,
         input.id
@@ -421,11 +412,7 @@ fn changed_incarnation_in_replay_does_not_send_input() {
     let history = replay(false).replace("original", "replacement");
     let (client, requests, server) =
         recorded(vec![reply("200 OK", "{}"), reply("200 OK", &history)]);
-    let input = Input {
-        id: "mine".into(),
-        text: "hi".into(),
-        ..Default::default()
-    };
+    let input = input("mine", "hi");
     let result = follow_turn(
         &client,
         "abc",
@@ -469,12 +456,7 @@ fn follow(client: &Client) -> (String, String) {
 
 fn follow_plan(client: &Client, plan: bool) -> Result<()> {
     let bound = Some(Duration::from_millis(300));
-    let input = Input {
-        id: "mine".into(),
-        mode: "queue".into(),
-        text: "Fix issue".into(),
-        ..Input::default()
-    };
+    let input = queued_input("mine", "Fix issue");
     follow_turn(
         client,
         "abc",
@@ -749,12 +731,7 @@ fn a_refused_plan_mode_sends_no_input() {
 
 #[test]
 fn plan_submit_requires_the_lineage_from_planning_set() {
-    let input = Input {
-        id: "mine".into(),
-        mode: "queue".into(),
-        text: "draft".into(),
-        ..Default::default()
-    };
+    let input = queued_input("mine", "draft");
     let (client, requests, server) = recorded(vec![
         reply("200 OK", r#"{"seq":1,"lineage":"journal"}"#),
         reply(
@@ -785,12 +762,7 @@ fn plan_submit_requires_the_lineage_from_planning_set() {
 
 #[test]
 fn plan_mode_without_lineage_does_not_send_input() {
-    let input = Input {
-        id: "mine".into(),
-        mode: "queue".into(),
-        text: "draft".into(),
-        ..Default::default()
-    };
+    let input = queued_input("mine", "draft");
     let (client, requests, server) = recorded(vec![reply("200 OK", "{}")]);
     let error = plan_and_submit(
         &client,
@@ -815,12 +787,7 @@ fn plan_mode_without_lineage_does_not_send_input() {
 #[test]
 fn plan_status_must_match_both_incarnation_and_lineage() {
     let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let input = Input {
-        id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
-        mode: "queue".into(),
-        text: "draft".into(),
-        ..Default::default()
-    };
+    let input = queued_input("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "draft");
     for lineage in ["journal", "replacement"] {
         let status = format!(
             r#"{{"id":"{}","seq":1,"lineage":"{lineage}","incarnation":"inc","status":"queued"}}"#,

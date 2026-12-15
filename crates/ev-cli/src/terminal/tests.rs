@@ -55,6 +55,64 @@ fn test_ui_with_sender<'a>(
         sender,
     )
 }
+/// A private socket for request/response tests; the directory owns its lifetime.
+fn socket_client() -> (tempfile::TempDir, std::os::unix::net::UnixListener, Client) {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("server.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let client = Client::new(ev_client::Endpoint::Socket(socket), "test-client");
+    (dir, listener, client)
+}
+
+fn request_json(
+    listener: &std::os::unix::net::UnixListener,
+    path: &str,
+) -> (
+    std::io::BufReader<std::os::unix::net::UnixStream>,
+    serde_json::Value,
+) {
+    let mut request = crate::test_http::accept(listener, path);
+    let body = serde_json::Deserializer::from_reader(&mut request)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    (request, body)
+}
+
+fn respond(
+    request: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
+    status: &str,
+    body: &str,
+) {
+    write!(
+        request.get_mut(),
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+}
+
+fn accept_plan_input(
+    listener: &std::os::unix::net::UnixListener,
+    selected: bool,
+    seq: u64,
+) -> String {
+    let (mut request, body) = request_json(listener, "POST /v1/sessions/abc/commands");
+    assert_eq!(body["type"], "input.submit_plan");
+    assert_eq!(body["lineage"], "journal");
+    assert_eq!(body["expected_planning"], selected);
+    assert_eq!(body["input"]["expected_incarnation"], "fixture");
+    assert_eq!(body["input"]["mode"], "queue");
+    let id = body["input"]["id"].as_str().unwrap().to_owned();
+    let reply =
+        serde_json::json!({"seq":seq,"lineage":"journal","input":{"id":id.as_str(),"seq":seq}})
+            .to_string();
+    respond(&mut request, "200 OK", &reply);
+    id
+}
+
 fn test_app() -> App {
     App {
         paths: crate::paths::Paths {
@@ -1729,8 +1787,8 @@ fn planning_receipt_orders_normal_send_and_explicit_steer() {
             panic!("expected input submission");
         };
         let input = match failure {
-            Failure::Input(input) if !staged => input,
-            Failure::PlanInput(input, lineage, true) if staged => {
+            Failure::Input(input) if explicit || (next_open && !staged) => input,
+            Failure::PlanInput(input, lineage, true) if !explicit => {
                 assert_eq!(lineage, "journal");
                 input
             }
@@ -1744,8 +1802,71 @@ fn planning_receipt_orders_normal_send_and_explicit_steer() {
                 "queue"
             }
         );
-        assert_eq!(input.turn.as_deref(), explicit.then_some("turn-a"));
+        assert_eq!(
+            input.turn.as_deref(),
+            if explicit {
+                Some("turn-a")
+            } else if next_open && !staged {
+                Some("turn-b")
+            } else {
+                None
+            }
+        );
         assert_eq!(input.text, "draft");
+    }
+}
+
+#[test]
+fn ordinary_plan_send_uses_guarded_wire_command() {
+    for receipt_first in [false, true] {
+        let (_dir, listener, client) = socket_client();
+        let app = test_app();
+        let (sender, _updates) = mpsc::sync_channel(8);
+        let mut ui = Ui::new(
+            &app,
+            client,
+            test_session(),
+            Args::default(),
+            String::new(),
+            sender,
+        );
+        ui.live = true;
+        ui.lineage = Some("journal".into());
+        ui.turn = "turn-a".into();
+        if receipt_first {
+            ui.planning_receipt = Some((
+                ev_protocol::command::Accepted {
+                    seq: 3,
+                    lineage: Some("journal".into()),
+                    ..Default::default()
+                },
+                true,
+            ));
+        } else {
+            ui.state.planning_pending = Some(true);
+        }
+        ui.send_line("draft".into(), "steer").unwrap();
+        accept_plan_input(&listener, true, 4);
+    }
+}
+
+#[test]
+fn stale_enter_cannot_send_to_a_changed_turn() {
+    use crossterm::event::KeyCode;
+
+    let app = test_app();
+    for draft in ["draft", "/steer draft"] {
+        for replacement in ["", "turn-b"] {
+            let mut ui = test_ui(&app);
+            ui.live = true;
+            ui.turn = "turn-a".into();
+            ui.draft.set(draft);
+            let painted = ui.paint_prompt();
+            ui.turn = replacement.into();
+            ui.key_read(KeyCode::Enter.into(), painted).unwrap();
+            assert_eq!(&*ui.draft, draft);
+            assert!(ui.unconfirmed.is_empty());
+        }
     }
 }
 
@@ -2735,24 +2856,13 @@ fn goal_changes_send_the_selected_incarnation() {
             });
         }
         ui.send_line(line.into(), "queue").unwrap();
-        let mut request = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
-        let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut request)
-            .into_iter()
-            .next()
-            .unwrap()
-            .unwrap();
+        let (mut request, body) = request_json(&listener, "POST /v1/sessions/abc/commands");
         assert_eq!(body["type"], kind);
         assert_eq!(body["expected_incarnation"], "fixture");
         if kind == "goal.set" {
             assert_eq!(body["expect"], serde_json::json!({"kind":"absent"}));
         }
-        let reply = r#"{"seq":1}"#;
-        write!(
-            request.get_mut(),
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-            reply.len()
-        )
-        .unwrap();
+        respond(&mut request, "200 OK", r#"{"seq":1}"#);
         drop(request);
         ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
             .unwrap();
@@ -4958,54 +5068,31 @@ fn an_unstarted_human_shell_and_an_ordinary_discard_remain_visible() {
 
 #[test]
 fn guarded_input_retries_the_selected_incarnation_and_keeps_the_draft() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("input.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let (_dir, listener, client) = socket_client();
     let app = test_app();
     let (sender, received) = mpsc::sync_channel(16);
     let mut ui = Ui::new(
         &app,
-        Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        client,
         serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"old"})).unwrap(),
         Args::default(), String::new(), sender,
     );
     ui.draft.set("keep me");
     ui.submit("keep me", "queue").unwrap();
-    let mut first = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
-    let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut first)
-        .into_iter()
-        .next()
-        .unwrap()
-        .unwrap();
+    let (mut first, body) = request_json(&listener, "POST /v1/sessions/abc/commands");
     assert_eq!(body["expected_incarnation"], "old");
     let reply =
         r#"{"code":"conflict","reason":"input_incarnation_mismatch","error":"session changed"}"#;
-    write!(
-        first.get_mut(),
-        "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-        reply.len()
-    )
-    .unwrap();
+    respond(&mut first, "409 Conflict", reply);
     drop(first);
     ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
         .unwrap();
     assert_eq!(&*ui.draft, "keep me");
     ui.session.incarnation = Some("replacement".into());
     ui.submit("keep me", "queue").unwrap();
-    let mut second = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
-    let retried: serde_json::Value = serde_json::Deserializer::from_reader(&mut second)
-        .into_iter()
-        .next()
-        .unwrap()
-        .unwrap();
+    let (mut second, retried) = request_json(&listener, "POST /v1/sessions/abc/commands");
     assert_eq!(retried, body);
-    write!(
-        second.get_mut(),
-        "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-        reply.len()
-    )
-    .unwrap();
+    respond(&mut second, "409 Conflict", reply);
     drop(second);
     ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
         .unwrap();
@@ -5030,15 +5117,12 @@ fn a_session_without_an_incarnation_cannot_borrow_one_from_replay() {
 
 #[test]
 fn a_reconnected_peer_must_advertise_guarded_input_before_writes_resume() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("input.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let (_dir, listener, client) = socket_client();
     let app = test_app();
     let (sender, updates) = mpsc::sync_channel(16);
     let mut ui = Ui::new(
         &app,
-        Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        client,
         test_session(),
         Args::default(),
         String::new(),
@@ -5053,12 +5137,7 @@ fn a_reconnected_peer_must_advertise_guarded_input_before_writes_resume() {
     assert!(!ui.input_capability_ready);
     let mut request = crate::test_http::accept(&listener, "GET /v1/info");
     let response = r#"{"api":9}"#;
-    write!(
-        request.get_mut(),
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-        response.len()
-    )
-    .unwrap();
+    respond(&mut request, "200 OK", response);
     drop(request);
     let failed = updates.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(
@@ -5093,34 +5172,16 @@ fn a_reconnected_peer_must_advertise_guarded_input_before_writes_resume() {
 
 #[test]
 fn guarded_fork_retry_refuses_a_replaced_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("fork.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let (_dir, listener, client) = socket_client();
     let app = test_app();
     let (sender, received) = mpsc::sync_channel(16);
-    let mut ui = Ui::new(&app, Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+    let mut ui = Ui::new(&app, client,
         serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"source"})).unwrap(),
         Args::default(), String::new(), sender);
     ui.live = true;
     ui.last_message = 1;
-    let respond = |reader: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
-                   status: &str,
-                   body: &str| {
-        write!(
-            reader.get_mut(),
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-    };
     ui.send_line("/fork hello".into(), "queue").unwrap();
-    let mut fork = crate::test_http::accept(&listener, "POST /v1/sessions/abc/forks");
-    let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut fork)
-        .into_iter()
-        .next()
-        .unwrap()
-        .unwrap();
+    let (mut fork, body) = request_json(&listener, "POST /v1/sessions/abc/forks");
     assert_eq!(body["expected_incarnation"], "source");
     let target = body["id"].as_str().unwrap().to_owned();
     let fork_info = |incarnation| {
@@ -5129,12 +5190,7 @@ fn guarded_fork_retry_refuses_a_replaced_target() {
     respond(&mut fork, "200 OK", &fork_info("first"));
     drop(fork);
     let route = format!("POST /v1/sessions/{target}/commands");
-    let mut claim = crate::test_http::accept(&listener, &route);
-    let claim_body: serde_json::Value = serde_json::Deserializer::from_reader(&mut claim)
-        .into_iter()
-        .next()
-        .unwrap()
-        .unwrap();
+    let (mut claim, claim_body) = request_json(&listener, &route);
     assert_eq!(claim_body["expected_incarnation"], "first");
     respond(
         &mut claim,
@@ -5146,12 +5202,7 @@ fn guarded_fork_retry_refuses_a_replaced_target() {
         .unwrap();
     ui.session.incarnation = Some("replacement-source".into());
     ui.send_line("/fork hello".into(), "queue").unwrap();
-    let mut retry = crate::test_http::accept(&listener, "POST /v1/sessions/abc/forks");
-    let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut retry)
-        .into_iter()
-        .next()
-        .unwrap()
-        .unwrap();
+    let (mut retry, body) = request_json(&listener, "POST /v1/sessions/abc/forks");
     assert_eq!(body["id"], target);
     assert_eq!(body["expected_incarnation"], "source");
     respond(&mut retry, "200 OK", &fork_info("replacement"));
@@ -5251,15 +5302,12 @@ fn stale_input_guards_are_pruned_but_uncertain_inputs_remain() {
 
 #[test]
 fn queued_setup_does_not_run_after_connection_loss() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("server.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let (_dir, listener, client) = socket_client();
     let app = test_app();
     let (sender, received) = mpsc::sync_channel(8);
     let mut ui = Ui::new(
         &app,
-        Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        client,
         test_session(),
         Args::default(),
         String::new(),
@@ -5277,19 +5325,27 @@ fn queued_setup_does_not_run_after_connection_loss() {
         .is_ok()
     );
     wait.recv_timeout(Duration::from_secs(5)).unwrap();
-    ui.send_line("/plan on".into(), "queue").unwrap();
+    let queued = ["/plan on", "/goal first"];
+    for line in queued {
+        ui.send_line(line.into(), "queue").unwrap();
+    }
     ui.update(Update::Follow(Signal::Lost("fixture".into())))
         .unwrap();
     release.send(()).unwrap();
     let _ = received.recv_timeout(Duration::from_secs(5)).unwrap();
-    let completion = received.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(matches!(
-        completion.update,
-        Update::Finished(Completion {
-            result: Err(Error::Message(_)),
-            ..
-        })
-    ));
+    for line in queued {
+        let completion = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            matches!(
+                completion.update,
+                Update::Finished(Completion {
+                    result: Err(Error::Message(_)),
+                    ..
+                })
+            ),
+            "{line}"
+        );
+    }
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         io::ErrorKind::WouldBlock
@@ -5431,45 +5487,49 @@ fn uncertain_input_never_changes_intent_under_a_fresh_id() {
         drop(ui);
         drop(updates);
 
-        let mut ui = test_ui(&app);
-        let (reports, updates) = mpsc::sync_channel(8);
-        ui.requests = Requests::new(reports, ui.current_generation.clone());
-        ui.turn = "turn-a".into();
-        ui.unconfirmed
-            .push((original.id.clone(), original.text.clone()));
-        ui.failed(
-            &Error::Client(ev_client::Error::Refused {
-                status: 409,
-                code: "conflict".into(),
-                text: "refused".into(),
-                reason: None,
-            }),
-            Failure::Input(Box::new(original.clone())),
-        )
-        .unwrap();
-        assert!(
-            ui.queue_message("draft", requested).unwrap(),
-            "a definitive refusal permits a new intent"
-        );
-        let Update::Finished(Completion {
-            failure: Failure::Input(input),
-            ..
-        }) = updates.recv_timeout(Duration::from_secs(5)).unwrap().update
-        else {
-            panic!("expected fresh input");
-        };
-        assert_ne!(input.id, original.id);
-        assert_eq!(
-            input.mode,
-            if requested == "queue" {
-                "queue"
-            } else {
-                "steer"
-            }
-        );
-        drop(ui);
-        drop(updates);
+        definitive_refusal_permits_new_intent(&app, &original, requested);
     }
+}
+
+fn definitive_refusal_permits_new_intent(app: &App, original: &Input, requested: &str) {
+    let mut ui = test_ui(app);
+    let (reports, updates) = mpsc::sync_channel(8);
+    ui.requests = Requests::new(reports, ui.current_generation.clone());
+    ui.turn = "turn-a".into();
+    ui.unconfirmed
+        .push((original.id.clone(), original.text.clone()));
+    ui.failed(
+        &Error::Client(ev_client::Error::Refused {
+            status: 409,
+            code: "conflict".into(),
+            text: "refused".into(),
+            reason: None,
+        }),
+        Failure::Input(Box::new(original.clone())),
+    )
+    .unwrap();
+    assert!(
+        ui.queue_message("draft", requested).unwrap(),
+        "a definitive refusal permits a new intent"
+    );
+    let Update::Finished(Completion {
+        failure: Failure::Input(input),
+        ..
+    }) = updates.recv_timeout(Duration::from_secs(5)).unwrap().update
+    else {
+        panic!("expected fresh input");
+    };
+    assert_ne!(input.id, original.id);
+    assert_eq!(
+        input.mode,
+        if requested == "queue" {
+            "queue"
+        } else {
+            "steer"
+        }
+    );
+    drop(ui);
+    drop(updates);
 }
 
 #[test]
@@ -5543,17 +5603,13 @@ fn first_definitive_implementation_refusal_releases_retry() {
 
 #[test]
 fn staged_plan_submission_keeps_incarnation_lineage_and_selection() {
-    use std::io::Write as _;
     for selected in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("plan.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        listener.set_nonblocking(true).unwrap();
+        let (_dir, listener, client) = socket_client();
         let app = test_app();
         let (sender, updates) = mpsc::sync_channel(8);
         let mut ui = Ui::new(
             &app,
-            Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+            client,
             test_session(),
             Args::default(),
             String::new(),
@@ -5561,26 +5617,7 @@ fn staged_plan_submission_keeps_incarnation_lineage_and_selection() {
         );
         ui.submit_with_plan("draft", "plan-queue", Some(("journal".into(), selected)))
             .unwrap();
-        let mut request = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
-        let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut request)
-            .into_iter()
-            .next()
-            .unwrap()
-            .unwrap();
-        assert_eq!(body["type"], "input.submit_plan");
-        assert_eq!(body["lineage"], "journal");
-        assert_eq!(body["expected_planning"], selected);
-        assert_eq!(body["input"]["expected_incarnation"], "fixture");
-        assert_eq!(body["input"]["mode"], "queue");
-        let id = body["input"]["id"].as_str().unwrap();
-        let reply = format!(r#"{{"seq":1,"lineage":"journal","input":{{"id":"{id}","seq":1}}}}"#);
-        write!(
-            request.get_mut(),
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            reply.len(),
-            reply
-        )
-        .unwrap();
+        let id = accept_plan_input(&listener, selected, 1);
         let Update::Finished(Completion {
             result,
             failure: Failure::PlanInput(input, lineage, expected),
@@ -5622,15 +5659,12 @@ fn uncertain_ordinary_input_is_not_retried_as_a_plan_selection() {
 
 #[test]
 fn uncertain_fork_retry_keeps_prompt_for_review_on_returned_target() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("fork-lost.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let (_dir, listener, client) = socket_client();
     let app = test_app();
     let (sender, received) = mpsc::sync_channel(16);
     let mut ui = Ui::new(
         &app,
-        Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        client,
         test_session(),
         Args::default(),
         String::new(),
@@ -5639,12 +5673,7 @@ fn uncertain_fork_retry_keeps_prompt_for_review_on_returned_target() {
     ui.live = true;
     ui.last_message = 1;
     ui.send_line("/fork hello".into(), "queue").unwrap();
-    let mut first = crate::test_http::accept(&listener, "POST /v1/sessions/abc/forks");
-    let original: serde_json::Value = serde_json::Deserializer::from_reader(&mut first)
-        .into_iter()
-        .next()
-        .unwrap()
-        .unwrap();
+    let (first, original) = request_json(&listener, "POST /v1/sessions/abc/forks");
     assert_eq!(original["expected_incarnation"], "fixture");
     let target = original["id"].as_str().unwrap().to_owned();
     drop(first); // the server could have created the fork before losing its answer
@@ -5658,21 +5687,10 @@ fn uncertain_fork_retry_keeps_prompt_for_review_on_returned_target() {
             .load(Ordering::Acquire)
     );
     ui.send_line("/fork hello".into(), "queue").unwrap();
-    let mut retry = crate::test_http::accept(&listener, "POST /v1/sessions/abc/forks");
-    let repeated: serde_json::Value = serde_json::Deserializer::from_reader(&mut retry)
-        .into_iter()
-        .next()
-        .unwrap()
-        .unwrap();
+    let (mut retry, repeated) = request_json(&listener, "POST /v1/sessions/abc/forks");
     assert_eq!(repeated, original);
     let body = serde_json::json!({"id": target, "cwd":"/tmp", "status":"idle", "updated":"2026-10-23T00:00:00Z", "incarnation":"replacement"}).to_string();
-    write!(
-        retry.get_mut(),
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    )
-    .unwrap();
+    respond(&mut retry, "200 OK", &body);
     drop(retry);
     ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
         .unwrap();
@@ -5744,15 +5762,12 @@ fn an_unresolved_fork_can_be_forgotten_explicitly() {
 #[test]
 fn initial_prompt_uses_replayed_plan_selection_and_incarnation() {
     for selected in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("initial.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        listener.set_nonblocking(true).unwrap();
+        let (_dir, listener, client) = socket_client();
         let app = test_app();
         let (sender, updates) = mpsc::sync_channel(8);
         let mut ui = Ui::new(
             &app,
-            Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+            client,
             test_session(),
             Args::default(),
             "hello".into(),
@@ -5765,25 +5780,7 @@ fn initial_prompt_uses_replayed_plan_selection_and_incarnation() {
         ui.lineage = Some("journal".into());
         assert!(listener.accept().is_err());
         ui.go_live(None).unwrap();
-        let mut request = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
-        let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut request)
-            .into_iter()
-            .next()
-            .unwrap()
-            .unwrap();
-        assert_eq!(body["type"], "input.submit_plan");
-        assert_eq!(body["lineage"], "journal");
-        assert_eq!(body["expected_planning"], selected);
-        assert_eq!(body["input"]["expected_incarnation"], "fixture");
-        let id = body["input"]["id"].as_str().unwrap();
-        let reply = format!(r#"{{"seq":3,"lineage":"journal","input":{{"id":"{id}","seq":3}}}}"#);
-        write!(
-            request.get_mut(),
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            reply.len(),
-            reply
-        )
-        .unwrap();
+        accept_plan_input(&listener, selected, 3);
         let Update::Finished(Completion { result, .. }) =
             updates.recv_timeout(Duration::from_secs(5)).unwrap().update
         else {

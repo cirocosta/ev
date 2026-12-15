@@ -564,8 +564,10 @@ impl Ui<'_> {
                 if token < painted.escape_since || painted.interrupt_turn.as_deref() != turn {
                     return Ok(());
                 }
-            } else if (self.draft.split_whitespace().next() == Some("/steer")
-                && self.draft.starts_with('/')
+            } else if (matches!(painted.prompt, Prompt::Message | Prompt::Observing)
+                && (self.draft.split_whitespace().next() == Some("/steer")
+                    || key.code == KeyCode::Enter
+                        && (!self.draft.starts_with('/') || self.draft.starts_with("//")))
                 && (token < painted.escape_since
                     || painted.interrupt_turn.as_deref() != self.interrupt_target()))
                 || (!self.draft.shell_painted || token < painted.shell_since)

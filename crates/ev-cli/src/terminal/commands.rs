@@ -496,6 +496,16 @@ impl Ui<'_> {
                 return Ok(false);
             }
         };
+        self.schedule_input(text, input, guard, plan)
+    }
+
+    fn schedule_input(
+        &mut self,
+        text: &str,
+        input: Input,
+        guard: String,
+        plan: Option<(String, bool)>,
+    ) -> Result<bool> {
         self.input_guards.insert(input.id.clone(), guard.clone());
         let request = input.clone();
         let sent = input.id.clone();
@@ -806,24 +816,43 @@ impl Ui<'_> {
         if slash && !text.starts_with("//") {
             self.command(&text)
         } else {
-            if self.planning_waiting && mode == "steer" {
-                self.planning_send = Some(text);
-                return self.print("ev: will queue this draft after Plan mode is confirmed");
-            }
-            self.planning_send = None;
-            if self.planning_unconfirmed && mode == "steer" {
-                return self
-                    .print("ev: Plan mode is not confirmed; draft kept. Tab explicitly queues it");
-            }
-            let mode = if self.planning_receipt.is_some() || self.state.planning_pending.is_some() {
-                "plan-queue"
-            } else if self.turn.is_empty() {
-                "queue"
-            } else {
-                mode
-            };
-            self.submit(&text, mode)
+            self.send_message_line(text, mode)
         }
+    }
+
+    fn send_message_line(&mut self, text: String, mode: &str) -> Result<()> {
+        if self.planning_waiting && mode == "steer" {
+            self.planning_send = Some(text);
+            return self.print("ev: will queue this draft after Plan mode is confirmed");
+        }
+        self.planning_send = None;
+        if self.planning_unconfirmed && mode == "steer" {
+            return self
+                .print("ev: Plan mode is not confirmed; draft kept. Tab explicitly queues it");
+        }
+        if self.planning_receipt.is_some() || self.state.planning_pending.is_some() {
+            let selected = self
+                .planning_receipt
+                .as_ref()
+                .map_or_else(|| self.state.planning_selected(), |(_, selected)| *selected);
+            let lineage = self.lineage.clone().filter(|lineage| {
+                self.planning_receipt
+                    .as_ref()
+                    .is_none_or(|(receipt, _)| receipt.lineage.as_ref() == Some(lineage))
+            });
+            let Some(lineage) = lineage else {
+                return self.print("ev: Plan selection is not confirmed; draft kept");
+            };
+            return self.submit_with_plan(&text, "plan-queue", Some((lineage, selected)));
+        }
+        let mode = if mode == "steer" && !self.turn.is_empty() {
+            "bound-steer"
+        } else if self.turn.is_empty() {
+            "queue"
+        } else {
+            mode
+        };
+        self.submit(&text, mode)
     }
 
     /// Takes `text` as the decision on the pending approval.
@@ -1247,11 +1276,15 @@ impl Ui<'_> {
                 }
                 _ => {}
             }
+            let fence = self.setup_fence();
             if self
                 .schedule(
                     Lane::Normal,
                     Failure::Goal(entry.clone()),
-                    move |client, id| no_session(client.command(&id, &command).map(drop)),
+                    move |client, id| {
+                        fence.check()?;
+                        no_session(client.command(&id, &command))
+                    },
                 )
                 .is_err()
             {
@@ -1427,16 +1460,7 @@ impl Ui<'_> {
                 Ok(text) => self.report(&text)?,
                 Err(reason) => return self.print(&reason),
             },
-            ["/steer", _, ..] => {
-                if self.turn.is_empty() {
-                    return self.print("ev: no model turn to steer; draft kept");
-                }
-                if self.queue_message(text["/steer".len()..].trim_start(), "bound-steer")? {
-                    self.draft.clear();
-                    self.remember(text);
-                }
-                return Ok(());
-            }
+            ["/steer", _, ..] => return self.steer(text),
             ["/skills", ..] => self.report(&super::skills::report(
                 &self.state.session.skills,
                 text["/skills".len()..].trim(),
@@ -1527,6 +1551,17 @@ impl Ui<'_> {
         }
         self.draft.clear();
         self.remember(text);
+        Ok(())
+    }
+
+    fn steer(&mut self, text: &str) -> Result<()> {
+        if self.turn.is_empty() {
+            return self.print("ev: no model turn to steer; draft kept");
+        }
+        if self.queue_message(text["/steer".len()..].trim_start(), "bound-steer")? {
+            self.draft.clear();
+            self.remember(text);
+        }
         Ok(())
     }
 
