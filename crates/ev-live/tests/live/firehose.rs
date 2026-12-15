@@ -500,6 +500,7 @@ mod commands {
         f.until_quiet().await;
         f.request(Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         })
         .await
         .expect("a turn runs");

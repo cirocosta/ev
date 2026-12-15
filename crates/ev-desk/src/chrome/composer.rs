@@ -839,6 +839,7 @@ impl Composer {
         if self.seen_controller != client {
             self.seen_controller.clear();
             self.seen_controller.push_str(client);
+            self.armed = None;
             self.refused_by = None;
             self.confirm = None;
             self.shell_confirm = None;
@@ -1623,7 +1624,7 @@ impl Composer {
     }
 
     /// Takes control before an action that does so on its first use
-    /// (Stop, a decision, an answer), when another client has it.
+    /// (a decision or an answer), when another client has it.
     pub fn claim_if_needed(&mut self, hub: &Hub, session: &SessionKey) {
         if self.other.is_some() {
             let binding = hub.submit_binding(session);
@@ -1657,6 +1658,17 @@ impl Composer {
     /// Whether the decision of an approval is on its way.
     pub fn is_deciding(&self) -> bool {
         self.deciding.is_some()
+    }
+
+    pub(crate) fn request_stop(&self, hub: &Hub, session: &SessionKey, turn: &str) -> RequestId {
+        hub.request_submit(
+            session,
+            Command::Interrupt {
+                turn: turn.into(),
+                take_control: self.other_controller().is_some(),
+            },
+            hub.submit_binding(session),
+        )
     }
 
     /// Records the stop that was sent: the status reads "Stopping" until

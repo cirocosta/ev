@@ -370,7 +370,10 @@ fn a_submit_reaches_the_source_with_the_mode_it_was_made_with() {
 }
 
 fn stop(turn: &str) -> Command {
-    Command::Interrupt { turn: turn.into() }
+    Command::Interrupt {
+        turn: turn.into(),
+        take_control: false,
+    }
 }
 
 #[test]

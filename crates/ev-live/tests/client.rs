@@ -1768,7 +1768,10 @@ fn commands_reach_the_server_with_their_bodies() {
                 text: "yes".into(),
             }],
         },
-        Command::Interrupt { turn: "t2".into() },
+        Command::Interrupt {
+            turn: "t2".into(),
+            take_control: false,
+        },
     ];
     for command in commands {
         send(&rig, &key, command);
@@ -1856,6 +1859,7 @@ fn a_command_refused_for_control_fails_without_claiming_or_retrying() {
         &key,
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
     );
     assert_eq!(types(&server, &id(1)), ["input.submit", "turn.interrupt"]);
@@ -2148,6 +2152,53 @@ fn settle_bound(
         .outcome(key, request)
         .cloned()
         .unwrap()
+}
+
+#[test]
+fn bound_interrupt_sends_turn_incarnation_and_explicit_control() {
+    let (server, rig, key) = guarded_rig();
+    for take_control in [false, true] {
+        let binding = rig.hub.submit_binding(&key);
+        let _ = settle_bound(
+            &rig,
+            &key,
+            Command::Interrupt {
+                turn: "t1".into(),
+                take_control,
+            },
+            binding,
+        );
+    }
+    let bodies = server.commands(&id(1));
+    assert_eq!(bodies.len(), 2);
+    for (body, take_control) in bodies.iter().zip([false, true]) {
+        assert_eq!(body["type"], "turn.interrupt");
+        assert_eq!(body["expect"]["turn"], "t1");
+        assert_eq!(body["expected_incarnation"], "original");
+        assert_eq!(
+            body["take_control"].as_bool().unwrap_or(false),
+            take_control
+        );
+    }
+    rig.hub.shutdown();
+}
+
+#[test]
+fn bound_interrupt_with_no_turn_sends_nothing() {
+    let (server, rig, key) = guarded_rig();
+    let binding = rig.hub.submit_binding(&key);
+    let result = settle_bound(
+        &rig,
+        &key,
+        Command::Interrupt {
+            turn: " ".into(),
+            take_control: true,
+        },
+        binding,
+    );
+    assert!(matches!(result, ev_live::Outcome::Failed(_)));
+    assert_no_commands(&server, &id(1));
+    rig.hub.shutdown();
 }
 
 #[test]

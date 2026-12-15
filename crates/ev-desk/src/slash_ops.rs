@@ -152,9 +152,13 @@ impl Desk {
         };
         let hub = self.wiring.hub();
         let key = tab.key.clone();
-        let (running, busy) = {
+        let (running, busy, turn) = {
             let snap = tab.data.facts();
-            (snap.running, snap.facts.planning_selection_blocker)
+            (
+                snap.running,
+                snap.facts.planning_selection_blocker,
+                snap.open_turn.clone(),
+            )
         };
         let composer = &mut tab.data.composer;
         if command == Command::Goal && value.is_some() && !composer.attach.is_empty() {
@@ -167,12 +171,24 @@ impl Desk {
             self.again = true;
             return;
         }
+        let turn = turn.as_deref().unwrap_or_default();
+        if command == Command::Stop && running && turn.trim().is_empty() {
+            composer.say("The running turn is unavailable; nothing was stopped.");
+            self.again = true;
+            return;
+        }
+        // A second Enter confirms the same action on the same turn.
+        let target = if command == Command::Stop {
+            Some(turn)
+        } else {
+            value
+        };
         // another client's control: the first Enter arms, the second runs;
         // typing `/plan` is the ask itself, and takes control at once
         if command.needs_control()
             && command != Command::Plan
             && let Some(client) = composer.other_controller().map(str::to_owned)
-            && !composer.armed_for(command, value)
+            && !composer.armed_for(command, target)
         {
             let again = match value {
                 Some(value) => format!("{} {value}", command.name()),
@@ -206,13 +222,7 @@ impl Desk {
             match (command, value) {
                 (Command::Stop, _) if !running => composer.say("No turn is running"),
                 (Command::Stop, _) => {
-                    composer.claim_if_needed(hub, &key);
-                    let id = hub.request(
-                        &key,
-                        Cmd::Interrupt {
-                            turn: String::new(),
-                        },
-                    );
+                    let id = composer.request_stop(hub, &key, turn);
                     if composer.planning_request_waiting() {
                         composer.stop_sent(id);
                     } else {

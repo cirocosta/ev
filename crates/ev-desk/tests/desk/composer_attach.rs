@@ -563,6 +563,7 @@ fn a_send_whose_outcome_is_unknown_keeps_the_text_and_the_images() {
             &key,
             Command::Interrupt {
                 turn: String::new(),
+                take_control: false,
             },
         );
     }

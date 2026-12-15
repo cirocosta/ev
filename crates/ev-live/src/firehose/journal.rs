@@ -422,7 +422,7 @@ impl Journal {
                     out.push(Signal::Event(Box::new(event)));
                 }
             }
-            Command::Interrupt { turn } => {
+            Command::Interrupt { turn, .. } => {
                 let open = !matches!(self.step, Step::Session | Step::Input | Step::TurnStart);
                 if !open {
                     return Err("no turn is running".into());
@@ -1150,7 +1150,8 @@ mod tests {
             journal
                 .handle(
                     Command::Interrupt {
-                        turn: String::new()
+                        turn: String::new(),
+                        take_control: false
                     },
                     "me",
                     &mut out
@@ -1162,6 +1163,7 @@ mod tests {
             .handle(
                 Command::Interrupt {
                     turn: String::new(),
+                    take_control: false,
                 },
                 "me",
                 &mut out,

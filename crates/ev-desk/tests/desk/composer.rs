@@ -493,7 +493,8 @@ fn enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn() {
     assert_eq!(
         sent[2],
         Command::Interrupt {
-            turn: String::new()
+            turn: "t1".into(),
+            take_control: false
         }
     );
 }
@@ -505,14 +506,7 @@ fn enter_keeps_the_draft_if_the_observed_turn_ends_before_admission() {
     bus.refuse("the turn to steer has ended");
     type_and_send(&mut rig, "change course");
     bus.await_entered(1);
-    bus.append(concat!(
-        r#"{"seq":5,"time":"2026-10-18T10:00:02Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#, "\n",
-        r#"{"seq":6,"time":"2026-10-18T10:00:03Z","type":"turn.start","turn_start":{"id":"t2"}}"#
-    ));
-    rig.settle("replacement turn", |desk| {
-        desk.feed()
-            .is_some_and(|f| f.facts().open_turn.as_deref() == Some("t2"))
-    });
+    bus.replace_running_turn(&mut rig);
     bus.hold(false);
     settle_sent(&mut rig, &bus, 1);
     rig.settle("steer refusal", |desk| {
@@ -540,6 +534,36 @@ fn enter_keeps_the_draft_if_the_running_turn_has_no_id() {
         Some("The running turn is unavailable; your draft is kept.")
     );
     assert!(bus.sent().is_empty());
+}
+
+#[test]
+fn escape_does_not_stop_without_a_turn_id() {
+    let journal =
+        head("idle", 3).replace(r#""turn_start":{"id":"t1"}"#, r#""turn_start":{"id":""}"#);
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    assert!(rig.desk().feed().unwrap().snapshot().running);
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.notice(),
+        Some("The running turn is unavailable; nothing was stopped.")
+    );
+    assert!(bus.sent().is_empty());
+}
+
+#[test]
+fn escape_keeps_the_observed_turn_when_a_replacement_starts() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.hold(true);
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    bus.await_entered(1);
+    bus.replace_running_turn(&mut rig);
+    bus.hold(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(&bus.sent()[0], Command::Interrupt { turn, take_control: false } if turn == "t1")
+    );
 }
 
 #[test]
@@ -932,7 +956,7 @@ fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
 }
 
 #[test]
-fn sending_confirms_control_and_escape_claims_before_stopping() {
+fn sending_confirms_control_and_escape_takes_control_with_stop() {
     let (mut rig, bus) = Rig::with_control(&head("idle", 4), "terminal-1");
     rig.settle("the control frame", |desk| {
         desk.feed()
@@ -949,9 +973,11 @@ fn sending_confirms_control_and_escape_claims_before_stopping() {
     });
     rig.cmd('l', code::L);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    settle_sent(&mut rig, &bus, 4);
-    assert_eq!(bus.sent()[2], Command::Claim);
-    assert!(matches!(bus.sent()[3], Command::Interrupt { .. }));
+    settle_sent(&mut rig, &bus, 3);
+    assert!(
+        matches!(&bus.sent()[2], Command::Interrupt { turn, take_control: true } if turn == "t1")
+    );
+    assert_eq!(bus.sent().len(), 3);
 }
 
 #[test]
@@ -1242,6 +1268,7 @@ fn flood(rig: &mut Rig, n: usize) {
             &key,
             Command::Interrupt {
                 turn: String::new(),
+                take_control: false,
             },
         );
     }
@@ -1726,6 +1753,7 @@ fn a_discard_the_hub_has_not_published_yet_stays_followed_until_it_fails() {
     let composer = follow(
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
         |composer, id| {
             assert_eq!(composer.discard("i1", &["i1"], false), Discard::Dispatch);
@@ -1744,6 +1772,7 @@ fn a_stop_the_hub_has_not_published_yet_keeps_reading_stopping() {
     let composer = follow(
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
         Composer::stop_sent,
         Some(Composer::is_stopping),
@@ -1763,6 +1792,7 @@ fn a_stop_whose_outcome_the_hub_dropped_unread_says_the_result_is_unknown() {
         &key,
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
     );
     let mut composer = Composer::new("");
@@ -1794,6 +1824,7 @@ fn a_loose_id_the_hub_has_not_published_yet_is_acknowledged_once() {
     follow(
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
         Composer::loose,
         None,

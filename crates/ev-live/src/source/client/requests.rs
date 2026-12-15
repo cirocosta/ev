@@ -6,9 +6,8 @@
 //! reported as [`RequestError::NotController`] and nothing else happens:
 //! the command is not sent again and control is not claimed, because
 //! taking a session from another client needs the user's confirmation.
-//! Only a `Claim` command takes control (the control claim is the one
-//! command the server does not check), and the user's confirmed second
-//! step is a `Claim` followed by the command again. The client can retry
+//! A confirmed bound interrupt can take control atomically with the stop;
+//! other takeover paths use a `Claim` followed by the command. The client can retry
 //! a guarded submit after a transport error because it reuses the input
 //! ID on the same session. Other lost commands surface as uncertain.
 
@@ -98,7 +97,7 @@ async fn input_route(
     Ok(route)
 }
 
-/// Sends an input or its setup to the owner that supplied its snapshot.
+/// Sends a guarded operation to the owner that supplied its snapshot.
 pub(super) async fn run_submit(
     inner: Arc<Inner>,
     session: SessionKey,
@@ -124,9 +123,10 @@ pub(super) async fn run_submit(
             | Command::Configure { .. }
             | Command::Planning { .. }
             | Command::Goal(_)
+            | Command::Interrupt { .. }
     ) {
         return Err(RequestError::new(
-            "This binding is only for an input or its setup.",
+            "This command does not support a session binding.",
         ));
     }
     let transport = input_route(&inner, &session, Some(&binding))
@@ -286,7 +286,19 @@ async fn send(
             model,
             effort,
         } => configure(transport, session, provider, model, effort, expected).await,
-        Command::Interrupt { turn } => transport.interrupt(session, &turn).await,
+        Command::Interrupt { turn, take_control } => {
+            if let Some(expected) = expected {
+                transport
+                    .interrupt_guarded(session, &turn, expected, take_control)
+                    .await
+            } else if !take_control {
+                transport.interrupt(session, &turn).await
+            } else {
+                return Err(RequestError::new(
+                    "Taking control requires a bound interrupt.",
+                ));
+            }
+        }
         Command::Claim => claim(transport, session, expected).await,
         Command::SetMeta {
             title,

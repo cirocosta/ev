@@ -542,18 +542,17 @@ impl Desk {
                 self.focus_feed = true;
             }
         }
-        match action {
-            Some(Action::Stop) => {
-                composer.claim_if_needed(hub, &key);
-                let id = hub.request(
-                    &key,
-                    Cmd::Interrupt {
-                        turn: String::new(),
-                    },
-                );
+        if let Some(Action::Stop) = action {
+            if let Some(turn) = snap
+                .open_turn
+                .as_deref()
+                .filter(|turn| !turn.trim().is_empty())
+            {
+                let id = composer.request_stop(hub, &key, turn);
                 composer.stop_sent(id);
+            } else {
+                composer.say("The running turn is unavailable; nothing was stopped.");
             }
-            None => {}
         }
         if sent {
             tab.data.follow_latest();

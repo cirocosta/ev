@@ -217,6 +217,7 @@ fn a_cut_after_a_goal_change_or_a_stop_is_uncertain_too() {
         Command::Goal(ev_live::GoalCommand::Pause),
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
     ] {
         server.fault([Fault::Drop]);

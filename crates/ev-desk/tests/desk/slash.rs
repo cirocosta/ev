@@ -225,6 +225,20 @@ fn effort_lists_the_values_and_marks_the_one_in_use() {
 }
 
 #[test]
+fn stop_keeps_its_text_when_the_turn_id_is_missing() {
+    let journal = running().replace(r#""turn_start":{"id":"t1"}"#, r#""turn_start":{"id":""}"#);
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    typed(&mut rig, "/stop");
+    rig.enter(false);
+    assert_eq!(text(&mut rig), "/stop");
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("The running turn is unavailable; nothing was stopped.")
+    );
+    assert!(bus.sent().is_empty());
+}
+
+#[test]
 fn stop_keeps_its_text_until_the_server_accepts_and_a_refusal_keeps_it() {
     let (mut rig, bus) = Rig::with_bus(&running());
     bus.hold(true);
@@ -308,11 +322,18 @@ fn a_command_for_the_controller_asks_first_when_another_client_has_control() {
         Some("A terminal has control. Press Enter again to take control and stop the turn.")
     );
     assert_eq!(text(&mut rig), "/stop");
+    // Confirmation for a previous turn cannot authorize takeover on its successor.
+    bus.replace_running_turn(&mut rig);
     rig.enter(false);
-    settle_sent(&mut rig, &bus, 2);
-    assert_eq!(bus.sent()[0], Command::Claim, "control first");
-    assert!(matches!(bus.sent()[1], Command::Interrupt { .. }));
-    assert_eq!(bus.sent().len(), 2, "the first Enter sent nothing");
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("A terminal has control. Press Enter again to take control and stop the turn.")
+    );
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Interrupt { turn, take_control: true }] if turn == "t2")
+    );
 }
 
 #[test]

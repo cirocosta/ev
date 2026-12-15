@@ -1421,6 +1421,18 @@ impl Bus {
         self.later.lock().expect("later").extend(events);
     }
 
+    /// Advance the running four-event `idle` fixture from t1 to t2.
+    pub fn replace_running_turn(&self, rig: &mut Rig) {
+        self.append(concat!(
+        r#"{"seq":5,"time":"2026-10-18T10:00:02Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#, "\n",
+        r#"{"seq":6,"time":"2026-10-18T10:00:03Z","type":"turn.start","turn_start":{"id":"t2"}}"#
+    ));
+        rig.settle("replacement turn", |desk| {
+            desk.feed()
+                .is_some_and(|f| f.facts().open_turn.as_deref() == Some("t2"))
+        });
+    }
+
     /// The commands received so far.
     pub fn sent(&self) -> Vec<ev_live::Command> {
         self.commands.lock().expect("commands").clone()

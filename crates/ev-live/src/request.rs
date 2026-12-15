@@ -167,8 +167,9 @@ pub enum Command {
     /// outcome send the same request again; the owner answers a repeated
     /// operation with its first receipt and never takes a second reply.
     QuestionOperation(Box<ev_protocol::async_question::Request>),
-    /// Cancels the running turn (`turn` empty: whichever runs).
-    Interrupt { turn: String },
+    /// Cancels the named turn (`turn` empty: whichever runs for legacy callers).
+    /// A bound interrupt can atomically take control when explicitly allowed.
+    Interrupt { turn: String, take_control: bool },
     /// Removes an input the server recorded and no turn has read yet (a
     /// [`PendingInput`](crate::PendingInput) that is `recorded`). It
     /// never takes control: another client's control fails it as
@@ -221,11 +222,8 @@ pub enum Command {
         /// shared with the read that produced it, not copied.
         plan: Arc<ev_protocol::FileContent>,
     },
-    /// Takes control of the session from whoever has it. It is the only
-    /// command that takes control: a command refused with
-    /// [`RequestError::NotController`] is never claimed and sent again
-    /// for the user, who confirms first and then sends `Claim` and the
-    /// command again.
+    /// Takes control of the session. For a confirmed stop, use
+    /// [`Command::Interrupt`] with `take_control` so the turn is checked first.
     Claim,
 }
 
