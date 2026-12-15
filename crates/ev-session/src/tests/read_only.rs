@@ -506,7 +506,7 @@ fn a_selected_mcp_tool_is_refused_unasked() {
 /// Every tool a session can offer, with a call of it that has an effect,
 /// or `None` for a tool that only reads or writes the session's own journal.
 /// A new tool belongs here: with a sample, read-only must refuse it.
-fn effects() -> Vec<(&'static str, Option<Value>)> {
+fn effects(attachment_ref: &str) -> Vec<(&'static str, Option<Value>)> {
     let write = r#"(call "write_file" (object "path" "written" "content" "x"))"#;
     vec![
         (
@@ -535,6 +535,10 @@ fn effects() -> Vec<(&'static str, Option<Value>)> {
         // it names an effect only on macOS, where the tool gate refuses it.
         ("record", None),
         ("view_artifact", None),
+        (
+            "save_attachment",
+            Some(json!({"ref":attachment_ref,"path":"attachment.gif"})),
+        ),
         ("mcp_search", None),
         ("mcp_select_tool", None),
         ("decide", None),
@@ -569,15 +573,19 @@ fn effects() -> Vec<(&'static str, Option<Value>)> {
 
 #[test]
 fn every_offered_tool_with_an_effect_is_refused() {
-    let table = effects();
+    let script = Script::default();
+    let fixture = Fixture::new(&script);
+    let (request, reference) =
+        super::save_attachment::attached_input(&fixture.session, super::save_attachment::GIF);
+    let table = effects(&reference);
     let samples: Vec<(&str, &str, Value)> = table
         .iter()
         .filter_map(|(name, sample)| Some((*name, *name, sample.clone()?)))
         .collect();
-    let script = Script::new(vec![calls(&samples)]);
-    let fixture = Fixture::new(&script);
+    lock(&script.replies).push_back(calls(&samples));
     fs::write(fixture.root.join("kept"), "before\n").unwrap();
-    fixture.turn();
+    fixture.session.submit("client", request).unwrap();
+    done(&fixture.session);
     let offered = script.requests().remove(0).tools;
     for tool in &offered {
         assert!(

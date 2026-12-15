@@ -1,6 +1,4 @@
-//! The strip's view menu opens under its "+" at the window's right edge:
-//! the whole surface, its edge included, sits 8 inside the window (pose
-//! `174-view-menu-dark` showed its right border cut off).
+//! The view menu follows the strip's plus without clipping at the window edge.
 
 use crate::common;
 
@@ -11,11 +9,12 @@ fn near(a: f32, b: f32) -> bool {
 }
 
 #[test]
-fn the_view_menu_sits_8_inside_the_windows_right_edge() {
+fn the_view_menu_aligns_to_the_plus_and_stays_inside_the_window() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
     for width in [Rig::window_size().0, 900.0] {
         rig.resize(width, Rig::window_size().1);
+        let button = rig.center_of("Open view").unwrap();
         rig.click_label("Open view");
         let panel = rig
             .script
@@ -32,7 +31,7 @@ fn the_view_menu_sits_8_inside_the_windows_right_edge() {
             .expect("the menu's shadow");
         let right = panel.0 + panel.1;
         assert!(
-            near(right, width - 8.0),
+            near(right, (button.x + 14.0).min(width - 8.0)),
             "the menu ends at {right} in a window {width} wide"
         );
         rig.key(

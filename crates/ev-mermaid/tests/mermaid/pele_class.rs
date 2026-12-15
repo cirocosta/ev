@@ -5,7 +5,7 @@
 //! every class, note, interface, and namespace where Pele does, and draw
 //! every edge along the same path.
 
-mod common;
+use crate::common;
 
 use common::{CLOSE, Element, elements, numbers, path_points};
 use ev_mermaid::{Diagram, FixedWidth};
@@ -116,7 +116,7 @@ fn text_differs(els: &[Element], laid: &ev_mermaid::class::Laid) -> Option<Strin
 #[test]
 fn lays_out_class_diagrams_as_pele_does() {
     let cases: Vec<Value> =
-        serde_json::from_str(include_str!("pele/class.json")).expect("fixture parses");
+        serde_json::from_str(include_str!("../pele/class.json")).expect("fixture parses");
     let mut failures = Vec::new();
     for (n, case) in cases.iter().enumerate() {
         let source = case["source"].as_str().expect("a source");

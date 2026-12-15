@@ -4,7 +4,7 @@
 //! Measured the same way, the port must place every entity where Pele
 //! does, and draw every relationship along the same path.
 
-mod common;
+use crate::common;
 
 use common::{Element, path_points};
 use ev_mermaid::{Diagram, FixedWidth};
@@ -44,7 +44,7 @@ fn pele_paths(els: &[Element]) -> Vec<Vec<f64>> {
 #[test]
 fn lays_out_er_diagrams_as_pele_does() {
     common::matches_pele(
-        include_str!("pele/er.json"),
+        include_str!("../pele/er.json"),
         |source| {
             let Ok(Diagram::Er(diagram)) = ev_mermaid::parse(source) else {
                 return None;
