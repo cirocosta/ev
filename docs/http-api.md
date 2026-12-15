@@ -96,11 +96,10 @@ name. Use a name that is unique per process. The official clients use
 
 ## API version
 
-`GET /v1/info` returns `api`, the version number that the server speaks.
-This build speaks version 9. The number is defined once, in
-[lib.rs](../crates/ev-protocol/src/lib.rs), and the `ev` CLI refuses a
-server whose number differs. Check it before you depend on the
-shapes described here. The response is one JSON object:
+`GET /v1/info` returns one JSON object. The CLI requires its `api` to
+match [API 9](../crates/ev-protocol/src/lib.rs). Upgrade the peer with
+the lower version. Check capabilities separately before using newer
+routes or guards.
 
 | Field | Meaning |
 | --- | --- |
@@ -108,7 +107,7 @@ shapes described here. The response is one JSON object:
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v1"` advertise [session paging and input lookup](http-api-session-recovery.md). `"jira-browse-v1"` requires [Jira](jira.md). `"goals-v2"` requires [goal tools](http-api-commands.md#goal-tools). |
+| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v2"` advertise [session paging and guarded input](http-api-session-recovery.md). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"jira-browse-v1"` requires configured [Jira](jira.md). `"goals-v2"` requires [goal tools](http-api-commands.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |

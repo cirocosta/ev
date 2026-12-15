@@ -338,17 +338,15 @@ What the effort does depends on the adapter:
 - `openrouter`, `chat`, and `router` do not send the effort to the
   provider.
 
-In an interactive terminal session, `/provider [NAME [MODEL]]`,
-`/model [ID]`, and `/effort [LEVEL]` change the running session. Without
-an argument, each shows the current value. `ev ask --id ID` with these
-flags changes an idle session before it continues. [Sessions](sessions.md)
-covers the commands themselves.
+Use `/provider [NAME [MODEL]]`, `/model [ID]`, and `/effort [LEVEL]` to
+inspect or change the running session. Without arguments, each shows its
+current value. The same flags on [`ev ask --id ID`](sessions.md) change
+an idle session before it continues.
 
-Selecting the current connection without a model keeps the session's
-current model. Switching to another connection without a model selects
-that connection's default. Newly selected model IDs must be nonblank, at
-most 512 bytes, and contain no control characters. A custom ID need not
-appear in the picker, though the provider must support it.
+Omitting the model keeps the current one unless you switch connections.
+A switch uses the new connection's default. You can select a custom model
+outside the picker if the provider supports it. IDs must be nonblank, at
+most 512 bytes, and free of control characters.
 
 ## Files in the configuration directory
 

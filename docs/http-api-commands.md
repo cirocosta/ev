@@ -76,7 +76,7 @@ The request body may be at most 2 MiB.
 | --- | --- | --- |
 | `control.claim` | Take control of the session | Yes |
 | `input.submit` | Send a message to the model, or compact the conversation | Yes, with the same `id` and content |
-| `input.submit_plan` | Submit input guarded by Plan mode and owner lineage | Yes, with the same lineage, `input.id`, and payload; see the [worked example](http-api-plan.md) |
+| `input.submit_plan` | Submit ordinary input guarded by owner lineage and Plan selection | Yes, with the same lineage, `input.id`, and payload; see the [worked example](http-api-plan.md) |
 | `shell.run` | Run a shell command as session input without a model turn | Retry with the same `id` and `command`; a recorded but unstarted command can return `409` |
 | `input.discard` | Withdraw a queued input | Yes |
 | `turn.interrupt` | Cancel the running turn | Yes; use `expect` to avoid cancelling a newer turn |
@@ -113,7 +113,7 @@ been copied back can be claimed so that a client can close it again.
 | `expected_incarnation` | No | Nonempty incarnation from the session entry. A mismatch returns `409` with reason `input_incarnation_mismatch`. See [input recovery](http-api-session-recovery.md#recover-input). |
 | `text` | Yes, unless there are attachments | The message. At most 1 MiB. |
 | `mode` | Yes | `steer` or `queue`. See below. |
-| `attachments` | No | Up to 8 PNG, JPEG, or GIF images. Each names an uploaded blob by `ref`; upload it first with `POST /v1/sessions/{id}/blobs`. The server fills in the other fields except `name`. |
+| `attachments` | No | Up to 8 PNG, JPEG, or GIF images. Each names an uploaded blob by `ref`; upload it first using the [guarded blob route](http-api-routes.md#session-files). The server fills in the other fields except `name`. |
 | `resume` | No | The id of a turn paused for compaction. Answers `409` unless that turn is still the paused one. |
 | `review` | No | Structured comments on parts of the session. The server writes the input's `text` from them. |
 | `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional input field except `expected_incarnation`. The plan may be at most 256 KiB. |
@@ -122,12 +122,12 @@ been copied back can be claimed so that a client can close it again.
 | `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional input field except `expected_incarnation`. |
 | `turn` | No | The id of the running turn this input steers. Requires `mode` `steer`, and no `compact`, `resume`, or `implementation`. Answers `409` unless that turn is running. See below. |
 
-For a new message with text or attachments, the server appends an
-`input` record and starts a turn if none runs (unless the input requires
-an existing turn).
+For a new message with text or attachments, the server appends an `input`
+record and starts a turn if none runs (unless input requires an existing turn).
 During a running turn, a `steer` input reaches the model at its next
-step, and tool calls of that step that have not started are skipped. A
-`queue` input waits in the queue until the turn ends.
+step, and tool calls of that step that have not started are skipped. A `queue`
+input waits until the turn ends. For an explicit steer, use `input.submit`
+with the running `turn` and incarnation guard; it has no planning-selection guard.
 
 An input with blank text and no attachments is accepted and ignored: the
 response is `200` and no record is written; a `compact` input is

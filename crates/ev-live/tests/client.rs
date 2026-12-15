@@ -2195,6 +2195,8 @@ fn a_held_verification_cannot_authorize_after_journal_reset() {
 #[test]
 fn a_refused_submit_can_retry_after_an_in_place_upgrade() {
     let server = FakeServer::start("alpha");
+    // the draft capability predates guarded uploads and Plan selection.
+    server.set_capabilities(&["session-inputs-v1"]);
     server.set_journal(&id(1), idle_journal("legacy"));
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
@@ -2205,11 +2207,12 @@ fn a_refused_submit_can_retry_after_an_in_place_upgrade() {
         submit("legacy", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         binding,
     );
-    wait_for("legacy refused", WAIT, || {
-        matches!(
-            rig.hub.requests().load().outcome(&key, request),
-            Some(ev_live::Outcome::Failed(_))
-        )
+    wait_for("draft capability checked", WAIT, || {
+        rig.hub
+            .requests()
+            .load()
+            .outcome(&key, request)
+            .is_some_and(|o| !matches!(o, ev_live::Outcome::Pending))
     });
     assert_no_commands(&server, &id(1));
     assert!(

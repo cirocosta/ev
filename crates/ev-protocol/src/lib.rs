@@ -8,8 +8,8 @@
 /// `GET /v1/info`. Peers with another version refuse to talk.
 pub const API: u32 = 9;
 
-/// Exact input receipts, incarnation guards and input status lookup.
-pub const SESSION_INPUTS_CAPABILITY: &str = "session-inputs-v1";
+/// Exact input receipts, status lookup, guarded setup, Plan selection, uploads and forks.
+pub const SESSION_INPUTS_CAPABILITY: &str = "session-inputs-v2";
 
 /// Bounded, newest-first session pages.
 pub const SESSION_PAGE_CAPABILITY: &str = "session-page-v1";

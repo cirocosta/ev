@@ -189,7 +189,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.frame('message', 5, message={'role':'assistant', 'text':'fixture answer'})
             self.frame('turn.end', 6, turn_end={'id':'t1', 'status':'done'})
         else:
-            info = {'api':int(api), 'build':build, 'capabilities':['session-inputs-v1']}
+            info = {'api':int(api), 'build':build, 'capabilities':['session-inputs-v2']}
             body = {'/v1/info':info, path:session, '/v1/sessions':[session]}[self.path]
             self.reply(json.dumps(body).encode())
     def do_POST(self):

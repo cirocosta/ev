@@ -1,4 +1,4 @@
-# Submit input in Plan mode
+# Guard queued input by selected mode
 
 Send both commands to `POST /v1/sessions/{id}/commands` using the same
 session and client. Start with an idle session and enter
@@ -26,24 +26,29 @@ input with nonblank text or at least one attachment. Omit `implementation`,
 For example:
 
 ```json
-{"type":"input.submit_plan","lineage":"9c3baf657eb3f3ca0b1b48b849ed5510","input":{"id":"0123456789abcdef0123456789abcdef","mode":"queue","text":"Draft the implementation plan","expected_incarnation":"incarnation-from-session-entry"}}
+{"type":"input.submit_plan","lineage":"9c3baf657eb3f3ca0b1b48b849ed5510","expected_planning":true,"input":{"id":"0123456789abcdef0123456789abcdef","mode":"queue","text":"Draft the implementation plan","expected_incarnation":"incarnation-from-session-entry"}}
 ```
 
-The incarnation checks require `session-inputs-v1` and an incarnation in the
+The incarnation checks require `session-inputs-v2` and an incarnation in the
 session entry. For older peers, see [input recovery](http-api-session-recovery.md#recover-input).
 
 The owner checks `lineage` against its journal. The receipt sequence is a
 high-water mark, so it does not identify a particular activation of Plan mode.
-Choose the guard that matches the intended action.
+For queued ordinary drafts, including a draft sent from an idle session,
+set `expected_planning` to the selected mode: `true` for Plan, `false` for
+Go. The field belongs beside `lineage`, not inside `input`. Use the lineage
+from the current journal, such as the `planning.set` receipt or the event
+stream's `X-Ev-Lineage` header. The owner compares the selection, including
+a pending mode change. A matching selection admits the draft before that
+change takes effect. A mismatch returns `409`. The guard checks the current
+selection, not a particular activation of that mode.
 
-- The example omits `expected_planning`. It requires Plan mode to be active
-  at admission. Once Plan mode ends, a fresh request of this form gets `409`.
-- For a draft staged while changing modes, include `expected_planning`
-  (`true` for Plan, `false` for Go) alongside `lineage` and set `input.mode`
-  to `queue`. This compares the current selection, including a pending change.
-  A matching selection admits the draft even before the change takes effect.
-  A mismatch returns `409`. Older servers can reject this field with `400`.
-  Keep the guard and update the server.
+`expected_planning` requires `input.mode` set to `queue`. A `steer` with this
+guard returns `400`. An explicit steer uses `input.submit` with the current
+turn and incarnation guard instead, without a planning-selection guard.
+Omitting `expected_planning` from `input.submit_plan` requires Plan mode
+to be active at admission, so that form cannot guard a Go draft.
+If the server lacks `session-inputs-v2`, keep the draft and upgrade the server.
 
 After an uncertain reply, retry with the same lineage, input ID, payload,
 and guard. The server recovers an accepted input before checking the current

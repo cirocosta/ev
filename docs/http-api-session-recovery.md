@@ -2,7 +2,7 @@
 
 These routes extend the [HTTP API](http-api.md). Discover support in
 `GET /v1/info`. `session-page-v1` advertises bounded session pages and
-`session-inputs-v1` advertises input lookup and guarded commands. Older
+`session-inputs-v2` advertises input lookup and guarded commands. Older
 servers may reject new fields or routes.
 
 ## Page sessions
@@ -49,8 +49,10 @@ them locally.
 Before sending, keep the exact request, including attachment refs, and pin the
 owner, route, session ID, input ID, and session incarnation. Record the
 [journal lineage](http-api.md#event-streams) when known. Check API 9 and
-`session-inputs-v1` on the selected owner before guarded setup or submission.
-If either check fails, update the ev server before sending.
+`session-inputs-v2` on the selected owner before guarded setup or submission.
+If the server reports an older API or lacks the capability, upgrade the server
+before sending. If it reports a newer API, upgrade the client. An older API 9
+server can remain readable while guarded sends require an upgrade.
 For a journal without an incarnation, read or export it and start a new session
 before sending. Set `expected_incarnation` to the session entry's nonempty
 `incarnation` on `control.claim`, `settings.change`, `planning.set`, and input.
@@ -71,9 +73,18 @@ guard is invalid. The guard is not recorded as input. The lower-level wire API
 accepts an omitted guard, which leaves the request unfenced. Modern clients
 require the capability and a nonempty incarnation.
 
+For images, call `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs`
+with the selected incarnation. Send raw PNG, JPEG, or GIF bytes, at most
+16 MiB and 8192 pixels on each side. The response gives `ref` (SHA-256),
+`mime`, `size`, `width`, and `height`. Include the returned `ref` in the
+guarded input. The server returns `409` if the session would exceed 128 MiB
+of attachments. A stale or missing journal incarnation returns `409` with
+reason `session_incarnation_mismatch`. Never fall back to the legacy upload
+route after a refusal.
+
 Incarnation identifies a session creation and survives restart. Lineage
-identifies a journal history and can change on repair or restart. Plan input
-also freezes the `lineage` returned by `planning.set`, including on retry. Do
+identifies a journal history and can change on repair or restart. A guarded queued draft
+also freezes the observed `lineage`, including on retry. Do
 not substitute a new lineage after an uncertain submit. See the
 [Plan mode example](http-api-plan.md).
 
@@ -125,9 +136,27 @@ request. Keep the same ID and owner while resolving an uncertain send. A
 `404` means the journal currently lacks the ID. An in-flight request could
 still reach the owner.
 
-The Rust `Client::submit` and async `Transport` equivalent report
-whether admission is uncertain. They retry a transient failure only with an
-incarnation or Plan lineage fence, using the same request and ID. Swift's
+Rust callers first check `Info::require_session_inputs` for the selected
+owner. `Client::submit` and its async `Transport` equivalent take
+`SubmitOptions`. Set `expected_incarnation`, and for a guarded queued draft
+also set `plan_lineage` and `expected_planning`. The latter requires a
+nonempty lineage and `queue` mode. Passing `Some(incarnation)` remains an
+incarnation-only shorthand. These methods report whether admission is
+uncertain. They retry a transient failure only with an incarnation or Plan
+lineage fence, using the same request and ID. Swift's
 `EvClient.input` returns `SessionInput`, and `sessionPage` returns `SessionPage`. Callers check
 capabilities and retain the original identity. The desktop and iOS clients keep
 uncertain sends for reconciliation.
+
+## Fork a session
+
+Send `POST /v1/sessions/{source}/forks` with a fresh target `id`, the
+source message's `seq`, and the source's `expected_incarnation`. An exact
+retry can recover the recorded fork after its source disappears. A
+replacement source cannot receive a receipt for the original session.
+The legacy form omits the guard and cannot distinguish a reused source ID.
+
+Pin the returned **target** incarnation before uploading attachments or
+sending a first input. If creation may have succeeded but its reply was
+lost, preserve the draft for review. Finding a session with the target ID
+alone cannot prove it is the one you originally created.

@@ -99,7 +99,7 @@ never echoes a credential.
 | `POST /v1/sessions/{id}/questions/{question}/{action}` | client | [Reply, resume, or close](http-api-questions.md#mutate-once) a card; body at most 128 KiB. |
 | `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn`, `expected_incarnation`, and `stop_children`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
 | `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
-| `POST /v1/sessions/{id}/forks` | client | Creates session `id` (body) as a fork of this one at record `seq` (body, at least 1). A repeat with the same body returns the fork. |
+| `POST /v1/sessions/{id}/forks` | client | Forks this session at `seq` (at least 1) into `id`. Set `expected_incarnation` to guard the [source session](http-api-session-recovery.md#fork-a-session). |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
 | `GET /v1/sessions/{id}/verdicts` | client | Audit verdicts recorded for the session, as `{"verdicts": [...]}`. Does not load the session. |
 | `GET /v1/sessions/{id}/changes` | client | Files the session changed, in first-edit order, as `{"files": [...]}`. The default includes a `net` diff when available. With `?view=summary`, rows omit `net` and include `net_available`. When true, `added` and `removed` give the net line counts, including zero for a reverted edit. Older servers may return the full rows. |
@@ -209,8 +209,7 @@ with `parent`, `a child inherits its project association`.
 
 ## Session files
 
-The `path` query parameter is relative to the session's working directory.
-Skill routes resolve it inside the installed skill named by `skill`.
+Resolve `path` from the session's working directory or, for skill routes, the installed skill named by `skill`.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
@@ -222,7 +221,8 @@ Skill routes resolve it inside the installed skill named by `skill`.
 | `GET /v1/sessions/{id}/files/all` | client | Every file path in the working directory, up to 50,000. |
 | `GET /v1/sessions/{id}/image` | client | A PNG, JPEG, GIF, or WebP image file, at most 8 MiB, as raw bytes. |
 | `GET /v1/sessions/{id}/document/image` | client | Read a local document image by `path`, guarded by the document's captured `expected_root`. |
-| `POST /v1/sessions/{id}/blobs` | client | Uploads an image attachment for `input.submit`. The body is the raw bytes of a PNG, JPEG, or GIF image, at most 16 MiB and 8192 pixels on each side. The response has `ref` (the SHA-256 of the bytes), `mime`, `size`, `width`, and `height`. A session stores at most 128 MiB of attachments; past that the route answers `409`. |
+| `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` | client | Uploads an image only for the selected session incarnation. See [guarded uploads](http-api-session-recovery.md#recover-input). |
+| `POST /v1/sessions/{id}/blobs` | client | Legacy upload without an incarnation guard. |
 | `GET /v1/sessions/{id}/blobs/{ref}` | client | The attachment's bytes. Immutable, so the response is cacheable for a year. |
 | `GET /v1/sessions/{id}/skill/file` | client | As `file`, inside a skill. |
 | `PUT /v1/sessions/{id}/skill/file` | client | As `file`, inside a skill. |
