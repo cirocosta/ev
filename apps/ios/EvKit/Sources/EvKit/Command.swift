@@ -11,7 +11,7 @@ public enum Command: Encodable, Sendable {
     /// refuses it with `409` once that turn has ended.
     case submit(id: String, text: String, mode: InputMode, attachments: [Attachment] = [], turn: String? = nil)
     case submitPlan(id: String, text: String, mode: InputMode, attachments: [Attachment], turn: String?, lineage: String)
-    /// Use only with a server advertising `session-inputs-v1`.
+    /// Use only with a server advertising `session-inputs-v2`.
     case submitGuarded(id: String, text: String, mode: InputMode, attachments: [Attachment] = [], turn: String? = nil, expectedIncarnation: String)
     /// For a staged queue, pass the selected mode, including a pending switch.
     /// Omitting it requires Plan mode to be active at admission.

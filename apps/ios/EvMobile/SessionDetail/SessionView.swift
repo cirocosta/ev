@@ -5,6 +5,7 @@ struct SessionView: View {
     @State private var model: SessionModel
     @State private var draft = ""
     @State private var attachments: [Attachment] = []
+    @State private var uploads = 0
     @State private var answering: Question?
     /// An answer on its way to another session.
     @State private var forwarded: Forwarded?
@@ -47,11 +48,13 @@ struct SessionView: View {
     /// has no first message, and its room starts with the page.
     init(
         client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, firstID: String? = nil,
-        firstAttachments: [Attachment] = [], planning: Bool = false, live: Bool = false, recovers: Bool = false
+        firstAttachments: [Attachment] = [], planning: Bool = false, live: Bool = false, recovers: Bool = false,
+        firstIncarnation: String? = nil, firstPlanningReceipt: SessionModel.PlanningReceipt? = nil
     ) {
         let model = SessionModel(
             client: client, id: id, info: initial, first: first, firstID: firstID,
-            firstAttachments: firstAttachments, planning: planning, fresh: live, recovers: recovers
+            firstAttachments: firstAttachments, planning: planning, fresh: live, recovers: recovers,
+            firstIncarnation: firstIncarnation, firstPlanningReceipt: firstPlanningReceipt
         )
         _model = State(initialValue: model)
         _entersLive = State(initialValue: live)
@@ -61,7 +64,7 @@ struct SessionView: View {
 
     private var supportsSessionInputs: Bool? {
         sessions?.machines.first { $0.id == model.client.endpoint.baseURL }?.info?
-            .capabilities.contains("session-inputs-v1")
+            .supportsSessionInputs
     }
 
     var body: some View {
@@ -95,14 +98,17 @@ struct SessionView: View {
                     let needsCopy = model.needsNewDraft(input)
                     RecoveredFirst(
                         input: input, discarded: model.recoveredDiscarded, needsIdentity: needsCopy,
-                        canEdit: draft.isEmpty && attachments.isEmpty && !copyingRecovered, source: (model.client, model.id)
+                        canEdit: Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads) && !copyingRecovered, source: (model.client, model.id)
                     ) {
                         if model.recoveredDiscarded || needsCopy {
+                            let generation = model.inputLifeGeneration
                             copyingRecovered = true
                             Task {
                                 defer { copyingRecovered = false }
-                                guard let copy = await model.copyRecoveredToDraft(input),
-                                      draft.isEmpty, attachments.isEmpty else { return }
+                                guard generation == model.inputLifeGeneration,
+                                      let copy = await model.copyRecoveredToDraft(input),
+                                      generation == model.inputLifeGeneration,
+                                      Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads) else { return }
                                 draft = copy.0
                                 attachments = copy.1
                             }
@@ -114,7 +120,7 @@ struct SessionView: View {
                     }
                 }
                 SessionBar(
-                    model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
+                    model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering, uploads: $uploads,
                     startLive: startLive
                 )
             }
@@ -146,15 +152,24 @@ struct SessionView: View {
         .modifier(GoalDetailsSheet(model: model))
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }
-        .environment(\.forkFrom) { seq in
+        .environment(\.forkFrom) { [generation = model.inputLifeGeneration] seq in
+            guard generation == model.inputLifeGeneration else {
+                model.error = ErrorText(summary: "The session changed. Choose the message again.")
+                return
+            }
+            let life: String
+            do { life = try model.setupIncarnation() } catch {
+                model.error = ErrorText(error)
+                return
+            }
             Task {
                 // the fork opens over this session, as a page of its own.
                 // one id for each place: a second try makes no second fork.
-                guard let id = forks.begin(at: seq) else { return }
-                let fork = await model.fork(at: seq, as: id)
+                guard let id = forks.begin(at: seq, life: life) else { return }
+                let fork = await model.fork(at: seq, as: id, expectedIncarnation: life)
                 // not over another page: this one may have been left
                 // while the answer was on its way.
-                if forks.end(at: seq, made: fork != nil), let fork {
+                if forks.end(at: seq, life: life, made: fork != nil), let fork {
                     forked += 1
                     openSession?(SessionRef(server: model.client.endpoint.baseURL, id: fork.id))
                 }
@@ -174,7 +189,7 @@ struct SessionView: View {
             await model.follow()
         }
         .onChange(of: supportsSessionInputs) { _, supported in
-            if let supported { model.setSessionInputs(supported) }
+            model.setSessionInputs(supported)
         }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }

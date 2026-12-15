@@ -64,9 +64,17 @@ extension SessionModel {
     /// Starts a new session from this one's conversation through the
     /// message recorded at `seq`, as session `id`, and returns it. Asking
     /// again with the same id after a lost answer finds the same fork.
-    func fork(at seq: UInt64, as id: String) async -> SessionInfo? {
+    func fork(at seq: UInt64, as id: String, expectedIncarnation: String) async -> SessionInfo? {
         do {
-            return try await client.fork(self.id, id: id, at: seq)
+            let life = try setupIncarnation()
+            guard life == expectedIncarnation, caughtUp, transcript.incarnation == life else {
+                throw EvError(status: 0, code: "incarnation_unavailable", message: "The session feed is not ready.")
+            }
+            let fork = try await client.fork(self.id, id: id, at: seq, expectedIncarnation: life)
+            guard inputAvailable(life), transcript.incarnation == life else {
+                throw EvError(status: 0, code: "incarnation_unavailable", message: "The source session changed.")
+            }
+            return fork
         } catch {
             self.error = ErrorText(error)?.of("Could not fork")
             return nil
@@ -81,7 +89,7 @@ extension SessionModel {
     }
 
     func confirmPlan(_ enabled: Bool = true) async -> PlanningOutcome {
-        guard caughtUp, let lineage else { return .notAttempted }
+        guard caughtUp, let lineage, !lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .notAttempted }
         do {
             let incarnation = try setupIncarnation()
             let receipt = try await client.commandReceiptClaiming(
@@ -207,9 +215,17 @@ extension SessionModel {
         await run(.discard(input: input.id))
     }
 
-    func upload(_ data: Data, mime: String, name: String) async -> Attachment? {
+    func upload(_ data: Data, mime: String, name: String, expectedIncarnation: String) async -> Attachment? {
+        let generation = inputLifeGeneration
+        let changed = EvError(status: 0, code: "incarnation_unavailable", message: "The session changed. Add the photo again.")
         do {
-            return try await client.uploadBlob(id, data: data, mime: mime, name: name)
+            guard try setupIncarnation() == expectedIncarnation else { throw changed }
+            let photo = try await client.uploadBlob(
+                id, expectedIncarnation: expectedIncarnation, data: data, mime: mime, name: name
+            )
+            guard inputLifeGeneration == generation, inputAvailable(expectedIncarnation) else { throw changed }
+            rememberDraftAttachments([photo], incarnation: expectedIncarnation)
+            return photo
         } catch {
             self.error = ErrorText(error)
             return nil

@@ -54,6 +54,250 @@ import Testing
         }
     }
 
+    @Test(arguments: [true, false]) func freshFirstWaitsForColdReplayAndCapability(capabilityFirst: Bool) async throws {
+        let firsts = store()
+        let (id, _) = await firsts.start("cold start", incarnation: "fixture", for: ref)
+        let receipts = Receipts()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WaitingFeedStub.self]
+        let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""), clientName: "cold", configuration: config)
+        let opened = SessionModel(client: client, id: ref.id, info: nil, first: "cold start", firstID: id,
+                                  firstIncarnation: "fixture", firsts: firsts, submit: receipts.submit)
+        let following = Task { await opened.follow() }
+        await until { opened.follower > 0 }
+        #expect(receipts.posted.isEmpty)
+        if capabilityFirst { opened.supportsSessionInputs = true }
+        let event = #"{"type":"session","session":{"id":"s","incarnation":"fixture"}}"#
+        opened.receive(.event(try JSONDecoder().decode(Event.self, from: Data(event.utf8))))
+        opened.receive(liveFrame())
+        if !capabilityFirst { opened.supportsSessionInputs = true }
+        await until { !receipts.posted.isEmpty }
+        #expect(receipts.posted == [id])
+        receipts.deliver(id)
+        following.cancel()
+    }
+
+    @Test(arguments: [true, false]) func createdFirstIgnoresWarmListingAndRejectsReplacement(replaced: Bool) async throws {
+        let firsts = store()
+        let (id, _) = await firsts.start("original", incarnation: "original", for: ref)
+        let receipts = Receipts()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WaitingFeedStub.self]
+        let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""), clientName: "warm", configuration: config)
+        let opened = SessionModel(client: client, id: ref.id, info: fixtureInfo(), first: "original", firstID: id,
+                                  firstIncarnation: "original", firsts: firsts, submit: receipts.submit)
+        let following = Task { await opened.follow() }
+        await until { opened.follower > 0 }
+        fixtureLife(opened, incarnation: replaced ? "replacement" : "original")
+        opened.receive(liveFrame())
+        await until { opened.failed(id) || !receipts.posted.isEmpty }
+        #expect(receipts.posted == (replaced ? [] : [id]))
+        #expect(receipts.incarnations == (replaced ? [] : ["original"]))
+        #expect(await firsts.pending(ref)?.input.expectedIncarnation == "original")
+        if !replaced { receipts.deliver(id) }
+        following.cancel()
+    }
+
+    @Test(arguments: [true, false]) func createdPlanRequiresItsReplayedProof(matches: Bool) async throws {
+        let firsts = store()
+        let proof = SessionModel.PlanningReceipt(lineage: "plan-lineage", sequence: 2)
+        let (id, _) = await firsts.start("plan work", incarnation: "fixture", planningReceipt: proof,
+                                         requiresPlanning: true, for: ref)
+        let receipts = Receipts()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WaitingFeedStub.self]
+        let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""), clientName: "plan", configuration: config)
+        var sentPlanLineage: String?
+        let opened = SessionModel(client: client, id: ref.id, info: nil, first: "plan work", firstID: id,
+                                  firstIncarnation: "fixture", firstPlanningReceipt: proof,
+                                  firsts: firsts, submit: { command in
+                                      if case let .submitPlanGuarded(_, _, _, _, _, lineage, _, selected) = command {
+                                          sentPlanLineage = lineage
+                                          #expect(selected == true)
+                                      }
+                                      try await receipts.submit(command)
+                                  })
+        let following = Task { await opened.follow() }
+        await until { opened.follower > 0 }
+        fixtureLife(opened)
+        opened.receive(.named(matches ? "plan-lineage" : "other-lineage"))
+        let frame = #"{"seq":2,"type":"planning","planning":{"enabled":true}}"#
+        opened.receive(.event(try JSONDecoder().decode(Event.self, from: Data(frame.utf8))))
+        opened.receive(liveFrame())
+        await until { !receipts.posted.isEmpty || opened.failed(id) }
+        #expect(receipts.posted == (matches ? [id] : []))
+        #expect(sentPlanLineage == (matches ? proof.lineage : nil))
+        #expect(await firsts.pending(ref)?.input.planningReceipt == proof)
+        if matches { receipts.deliver(id) }
+        following.cancel()
+    }
+
+    @Test func changingAnUnattemptedStartKeepsTheChosenPayloadAcrossRelaunch() async throws {
+        let firsts = store()
+        let a = StartPhoto(photo: Composer.Photo(bytes: Data([1]), mime: "image/png"))
+        let b = StartPhoto(photo: Composer.Photo(bytes: Data([2]), mime: "image/png"))
+        var attempt = Attempt(machine: ref.server, id: ref.id, place: .ownFolder, project: nil)
+        attempt.prompt = Draft(text: "A", revision: 1)
+        attempt.photos = [a]
+        let (id, _) = await firsts.start("A", photos: [a.staged], id: attempt.firstInput, incarnation: "fixture", for: ref)
+        await #expect(throws: (any Error).self) {
+            try await firsts.replaceUnattempted(attempt, with: Draft(text: "/plan B", revision: 2), photos: [b],
+                                                life: "fixture", at: ref, pairing: "")
+        }
+        await #expect(throws: (any Error).self) {
+            try await firsts.replaceUnattempted(attempt, with: Draft(text: "B", revision: 2), photos: [b],
+                                                life: "other", at: ref, pairing: "")
+        }
+        await #expect(throws: (any Error).self) {
+            try await firsts.replaceUnattempted(attempt, with: Draft(text: "B", revision: 2), photos: [b],
+                                                life: "fixture", at: ref, pairing: "other")
+        }
+        try await firsts.replaceUnattempted(attempt, with: Draft(text: "B", revision: 2), photos: [b],
+                                            life: "fixture", at: ref, pairing: "")
+        let saved = try #require(await store().pending(ref)?.input)
+        #expect(saved.text == "B" && saved.photos == [b.staged])
+        let attachment = Attachment(ref: "b", name: "photo-1", mime: "image/png")
+        try await firsts.attach([attachment], to: id, life: "fixture", at: ref, pairing: "")
+        try await firsts.markAttempted(id, life: "fixture", text: "B", attachments: [attachment],
+                                       planningReceipt: nil, at: ref, pairing: "")
+        await #expect(throws: (any Error).self) {
+            try await firsts.replaceUnattempted(attempt, with: Draft(text: "C", revision: 3), photos: [a],
+                                                life: "fixture", at: ref, pairing: "")
+        }
+        #expect(await store().pending(ref)?.input.photos == [b.staged])
+    }
+
+    @Test func startPreservesOlderUnboundInputAndAttemptState() async throws {
+        let firsts = store()
+        let (id, _) = await firsts.start("earlier", id: "same", for: ref)
+        _ = await firsts.start("later", id: id, incarnation: "replacement", for: ref)
+        let old = try #require(await store().pending(ref)?.input)
+        #expect(old.text == "earlier" && old.expectedIncarnation == nil && old.attempted)
+
+        let planRef = SessionRef(server: ref.server, id: "plan")
+        let proof = SessionModel.PlanningReceipt(lineage: "plan-lineage", sequence: 7)
+        let (planID, _) = await firsts.start("plan", incarnation: "created", requiresPlanning: true, for: planRef)
+        try await firsts.confirmPlanning(proof, id: planID, life: "created", at: planRef, pairing: "")
+        #expect(await store().pending(planRef)?.input.planningReceipt == proof)
+        #expect(await store().pending(planRef)?.input.attempted == false)
+        try await firsts.markAttempted(planID, life: "created", text: "plan", attachments: [],
+                                       planningReceipt: proof, at: planRef, pairing: "")
+        #expect(await store().pending(planRef)?.input.attempted == true)
+    }
+
+    @Test func createdFirstNeverPostsPayloadDifferentFromItsSavedInput() async throws {
+        let firsts = store()
+        let (id, _) = await firsts.start("saved text", incarnation: "fixture", for: ref)
+        let receipts = Receipts()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WaitingFeedStub.self]
+        let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""), clientName: "mismatch", configuration: config)
+        let opened = SessionModel(client: client, id: ref.id, info: nil, first: "different text", firstID: id,
+                                  firstIncarnation: "fixture", firsts: firsts, submit: receipts.submit)
+        let following = Task { await opened.follow() }
+        await until { opened.follower > 0 }
+        fixtureLife(opened)
+        opened.receive(liveFrame())
+        await until { opened.failed(id) }
+        #expect(receipts.posted.isEmpty)
+        #expect(await firsts.pending(ref)?.input.text == "saved text")
+        #expect(await firsts.pending(ref)?.input.attempted == false)
+        following.cancel()
+    }
+
+    @Test func createdFirstNeverRetargetsToAReplacedSavedLife() async throws {
+        let firsts = store()
+        let input = FirstInput(id: "same-id", text: "saved", expectedIncarnation: "replacement", attempted: false)
+        try await firsts.keep(input, for: ref)
+        let receipts = Receipts()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WaitingFeedStub.self]
+        let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""), clientName: "replacement", configuration: config)
+        let opened = SessionModel(client: client, id: ref.id, info: nil, first: "saved", firstID: input.id,
+                                  firstIncarnation: "original", firsts: firsts, submit: receipts.submit)
+        let following = Task { await opened.follow() }
+        await until { opened.follower > 0 }
+        fixtureLife(opened, incarnation: "replacement")
+        opened.receive(liveFrame())
+        await until { opened.failed(input.id) }
+        #expect(receipts.posted.isEmpty)
+        #expect(opened.outgoing.first?.expectedIncarnation == "original")
+        #expect(await firsts.pending(ref)?.input == input)
+        following.cancel()
+    }
+
+    @Test func uncertainFirstRetryKeepsItsOriginalTrimmedPayload() async throws {
+        let firsts = store()
+        let text = "  keep these words  \n"
+        let (id, _) = await firsts.start(text, incarnation: "fixture", for: ref)
+        let firstReceipt = Receipts()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WaitingFeedStub.self]
+        let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""), clientName: "first", configuration: config)
+        let first = SessionModel(client: client, id: ref.id, info: nil, first: text, firstID: id,
+                                 firstIncarnation: "fixture", firsts: firsts, submit: firstReceipt.submit)
+        fixtureLife(first)
+        first.receive(liveFrame())
+        await until { !firstReceipt.posted.isEmpty }
+        #expect(firstReceipt.texts == ["keep these words"])
+        #expect(await firsts.pending(ref)?.input.attempted == true)
+
+        let secondReceipt = Receipts()
+        let reopened = SessionModel(client: InputLookupStub.client(status: 404, incarnation: nil, baseURL: ref.server), id: ref.id,
+                                    info: fixtureInfo(), recovers: true, firsts: firsts, submit: secondReceipt.submit)
+        fixtureLife(reopened)
+        reopened.receive(liveFrame())
+        await until { reopened.recovered != nil }
+        reopened.sendRecovered()
+        await until { !secondReceipt.posted.isEmpty || reopened.failed(id) }
+        #expect(secondReceipt.posted == [id])
+        #expect(secondReceipt.texts == firstReceipt.texts)
+        firstReceipt.deliver(id)
+        if !secondReceipt.posted.isEmpty { secondReceipt.deliver(id) }
+    }
+
+    @Test func recoveredPlanFirstKeepsItsSelectionGuardAfterModeChanges() async throws {
+        let firsts = store()
+        let proof = SessionModel.PlanningReceipt(lineage: "plan-lineage", sequence: 2)
+        let (id, _) = await firsts.start("plan work", incarnation: "fixture", planningReceipt: proof,
+                                         requiresPlanning: true, for: ref)
+        try await firsts.markAttempted(id, life: "fixture", text: "plan work", attachments: [],
+                                       planningReceipt: proof, at: ref, pairing: "")
+        let receipts = Receipts()
+        let client = InputLookupStub.client(status: 404, incarnation: nil, baseURL: ref.server)
+        let reopened = SessionModel(client: client, id: ref.id, info: fixtureInfo(), recovers: true,
+                                    firsts: firsts, submit: receipts.submit)
+        fixtureLife(reopened)
+        reopened.receive(.named(proof.lineage))
+        let mode = #"{"seq":2,"type":"planning","planning":{"enabled":false}}"#
+        reopened.receive(.event(try JSONDecoder().decode(Event.self, from: Data(mode.utf8))))
+        reopened.receive(liveFrame())
+        await until { reopened.recovered != nil }
+        reopened.sendRecovered()
+        await until { !receipts.posted.isEmpty || reopened.failed(id) }
+        #expect(receipts.posted == [id])
+        #expect(receipts.selectedModes == [true] && receipts.planLineages == [proof.lineage])
+        #expect(receipts.incarnations == ["fixture"] && receipts.texts == ["plan work"])
+        if !receipts.posted.isEmpty { receipts.deliver(id) }
+    }
+
+    @Test func lostPlanSetupOffersSavedDraftWithoutSendingInGo() async throws {
+        let firsts = store()
+        let (id, _) = await firsts.start("plan work", incarnation: "fixture", requiresPlanning: true, for: ref)
+        let receipts = Receipts()
+        let opened = model(nil, receipts, store(), recovers: true)
+        try replay(opened)
+        await until { opened.recovered != nil }
+        let saved = try #require(opened.recovered)
+        #expect(saved.id == id && saved.expectedIncarnation == "fixture")
+        #expect(saved.requiresPlanning && saved.planningReceipt == nil)
+        #expect(opened.needsNewDraft(saved))
+        opened.sendRecovered()
+        await Task.yield()
+        #expect(receipts.posted.isEmpty)
+        #expect(await store().pending(ref)?.input == saved)
+    }
+
     @Test func firstRetryPersistsInitiallyKnownIdentityBeforePosting() async throws {
         let firsts = store()
         let (id, _) = await firsts.start("hello", for: ref)
@@ -213,6 +457,23 @@ import Testing
         #expect(await firsts.pending(ref, pairing: "pair-a")?.input == changed)
     }
 
+    @Test func attemptedStartCannotReplaceItsSavedPhotoRefs() async throws {
+        let firsts = store()
+        let photo = StagedPhoto(bytes: Data([1, 2]), mime: "image/png")
+        let (id, _) = await firsts.start("hello", photos: [photo], incarnation: "fixture", for: ref)
+        let original = Attachment(ref: "aaa", name: "photo-1", mime: "image/png")
+        let replacement = Attachment(ref: "bbb", name: "photo-1", mime: "image/png")
+        try? await firsts.attach([replacement], to: id, life: "other", at: ref, pairing: "")
+        try? await firsts.attach([replacement], to: id, life: "fixture", at: ref, pairing: "other")
+        #expect(await firsts.pending(ref)?.input.attachments.isEmpty == true)
+        try await firsts.attach([original], to: id, life: "fixture", at: ref, pairing: "")
+        try await firsts.markAttempted(id, life: "fixture", text: "hello", attachments: [original],
+                                       planningReceipt: nil, at: ref, pairing: "")
+        try? await firsts.attach([replacement], to: id, life: "fixture", at: ref, pairing: "")
+        #expect(await firsts.pending(ref)?.input.attachments == [original])
+        #expect(await firsts.pending(ref)?.input.photos == [photo])
+    }
+
     @Test func aLostReceiptKeepsItAndARefusalForgetsIt() async throws {
         let firsts = store()
         let lost = FirstInput(id: "i1", text: "one")
@@ -282,15 +543,15 @@ import Testing
     @Test func anImageOnlyStartIsKeptThenAttached() async throws {
         let firsts = store()
         let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
-        let (id, kept) = await firsts.start("", photos: [photo], for: ref)
+        let (id, kept) = await firsts.start("", photos: [photo], incarnation: "fixture", for: ref)
         #expect(kept)
-        #expect(await firsts.pending(ref)?.input == FirstInput(id: id, text: "", photos: [photo]))
+        #expect(await firsts.pending(ref)?.input == FirstInput(id: id, text: "", photos: [photo], expectedIncarnation: "fixture", attempted: false))
 
         let image = EvKit.Attachment(ref: "blob1", name: "photo-1", mime: "image/png")
-        try await firsts.attach([image], to: "another", at: ref)
+        try? await firsts.attach([image], to: "another", life: "fixture", at: ref, pairing: "")
         #expect(await firsts.pending(ref)?.input.photos == [photo], "only the input it holds")
-        try await firsts.attach([image], to: id, at: ref)
-        #expect(await firsts.pending(ref)?.input == FirstInput(id: id, text: "", attachments: [image], photos: [photo]))
+        try await firsts.attach([image], to: id, life: "fixture", at: ref, pairing: "")
+        #expect(await firsts.pending(ref)?.input == FirstInput(id: id, text: "", attachments: [image], photos: [photo], expectedIncarnation: "fixture", attempted: false))
     }
 
     /// A start's photos go with its first message, with no words needed.

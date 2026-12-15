@@ -81,6 +81,7 @@ final class Forwards {
         let place: String
         let text: String
         let incarnation: String
+        let pairing: Endpoint
         var state: State
         /// An attempt ended without the server's word; a refusal after
         /// that proves nothing.
@@ -96,7 +97,7 @@ final class Forwards {
         case needsControl
     }
 
-    typealias Submit = @MainActor (SessionRef, Command) async throws -> Void
+    typealias Submit = @MainActor (SessionRef, Endpoint, Command) async throws -> Void
 
     /// How a delivery ended, for the sheet of that answer alone: another
     /// answer's sheet may be open when it does.
@@ -124,10 +125,10 @@ final class Forwards {
     @discardableResult
     func send(
         _ text: String, answer: AnswerRef, to: SessionRef, place: String,
-        supportsSessionInputs: Bool? = nil, incarnation: String? = nil
+        supportsSessionInputs: Bool? = nil, incarnation: String? = nil, pairing: Endpoint? = nil
     ) -> Task<Void, Never>? {
         guard attempt(for: answer) == nil else { return nil }
-        guard supportsSessionInputs == true, let incarnation,
+        guard supportsSessionInputs == true, let incarnation, let pairing, pairing.baseURL == to.server,
               !incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             let message = supportsSessionInputs == false ? SessionModel.upgradeMessage
@@ -137,7 +138,7 @@ final class Forwards {
         }
         outcomes[answer] = nil
         let attempt = Attempt(id: EvID.make(), answer: answer, to: to, place: place, text: text,
-                              incarnation: incarnation, state: .sending)
+                              incarnation: incarnation, pairing: pairing, state: .sending)
         attempts.append(attempt)
         return Task { await deliver(attempt.id, claiming: false) }
     }
@@ -166,13 +167,13 @@ final class Forwards {
         guard let attempt = attempts.first(where: { $0.id == id }) else { return }
         do {
             if claiming && !attempt.uncertain {
-                try await submit(attempt.to, .claimControlGuarded(expectedIncarnation: attempt.incarnation))
+                try await submit(attempt.to, attempt.pairing, .claimControlGuarded(expectedIncarnation: attempt.incarnation))
             }
             // queued: it waits its turn when the session is at work.
             let command = Command.submitGuarded(
                 id: attempt.id, text: attempt.text, mode: .queue, expectedIncarnation: attempt.incarnation
             )
-            try await submit(attempt.to, command)
+            try await submit(attempt.to, attempt.pairing, command)
             attempts.removeAll { $0.id == id }
             outcomes[attempt.answer] = .delivered
         } catch {
@@ -316,7 +317,8 @@ struct ForwardSheet: View {
             Forwarded.message(note: note, text: forwarded.text),
             answer: forwarded.answer, to: ref, place: "“\(session.displayTitle)”\(machine)",
             supportsSessionInputs: sessions.machines.first { $0.id == ref.server }?.info?
-                .capabilities.contains("session-inputs-v1"), incarnation: session.incarnation
+                .supportsSessionInputs, incarnation: session.incarnation,
+            pairing: sessions.client(for: ref.server)?.endpoint
         )
     }
 }

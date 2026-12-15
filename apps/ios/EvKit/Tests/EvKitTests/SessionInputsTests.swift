@@ -2,6 +2,24 @@
 import Foundation
 import Testing
 
+@Test(arguments: [(9, "session-inputs-v2", true), (9, "session-inputs-v1", false), (8, "session-inputs-v2", false), (9, "", false)])
+func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: String, supported: Bool) throws {
+    let data = Data("{\"api\":\(api),\"capabilities\":[\"\(capability)\"]}".utf8)
+    let info = try JSONDecoder().decode(ServerInfo.self, from: data)
+    #expect(info.supportsSessionInputs == supported)
+}
+
+@Test func forkIncludesOptionalSourceIncarnation() async throws {
+    let client = ServerStub.client { n, request in
+        let body = try! JSONDecoder().decode(JSONValue.self, from: request.httpBody ?? bodyData(request))
+        guard case let .object(object) = body else { Issue.record("not an object"); return .init(status: 500) }
+        #expect(object["expected_incarnation"] == (n == 0 ? nil : .string("source-life")))
+        return .init(body: Data(#"{"id":"fork"}"#.utf8))
+    }
+    _ = try await client.fork("source", id: "fork", at: 3)
+    _ = try await client.fork("source", id: "fork", at: 3, expectedIncarnation: "source-life")
+}
+
 @Test func guardedInputReceipt() async throws {
     let id = String(repeating: "a", count: 32)
     let client = ServerStub.client { _, request in
@@ -82,7 +100,7 @@ import Testing
     #expect(ServerStub.requests(of: client).count == 2)
 }
 
-private func bodyData(_ request: URLRequest) -> Data {
+func bodyData(_ request: URLRequest) -> Data {
     guard let stream = request.httpBodyStream else { return Data() }
     stream.open()
     defer { stream.close() }

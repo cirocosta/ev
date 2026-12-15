@@ -44,6 +44,19 @@ struct StartReceiptTests {
         #expect(await store.pending(ref) == nil, "a record of the old prompt is left for recovery to offer")
     }
 
+    @Test func pairingChangeDoesNotDeleteAnAlreadyKeptUncertainInput() async throws {
+        let store = FirstInputs(directory: directory)
+        let attempt = sent(on: old)
+        let original = FirstInput(id: attempt.firstInput, text: "uncertain")
+        try await store.keep(original, for: ref, pairing: old.pairing)
+        var answers = [old, new]
+        let result = await StartPairing.keep("uncertain", for: ref, after: attempt, in: store) {
+            answers.removeFirst()
+        }
+        #expect(result == nil)
+        #expect(await store.pending(ref, pairing: old.pairing)?.input == original)
+    }
+
     @Test func theSamePairingKeepsItForRecovery() async throws {
         let store = FirstInputs(directory: directory)
         let kept = try #require(await StartPairing.keep("fix the race", for: ref, after: sent(on: old), in: store) {

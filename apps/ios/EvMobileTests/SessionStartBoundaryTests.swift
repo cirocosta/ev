@@ -9,7 +9,7 @@ import Testing
 /// once.
 @MainActor @Test func aLostTerminalFrameResumesTheSameTypedStart() async throws {
     let client = LostFrameStub.makeClient()
-    let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"name":"Owner","capabilities":["session-inputs-v1"]}"#.utf8))
+    let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"name":"Owner","capabilities":["session-inputs-v2"]}"#.utf8))
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()
     let issues = try [#require(EvClient.GitHubIssueInput(
@@ -94,7 +94,7 @@ private final class LostFrameStub: URLProtocol, @unchecked Sendable {
                     #"{"type":"result","result":{"id":"s1","incarnation":"fixture","volume":{"inputs":[{"name":"issue-7"}]},"#
                         + #""provisioning":{"ready":true}}}"# + "\n"
                 )
-            case ("POST", "/v1/sessions/s1/commands"): return (200, #"{"seq":7}"#)
+            case ("POST", "/v1/sessions/s1/commands"): return (200, #"{"seq":7,"lineage":"named"}"#)
             default: return (404, #"{"code":"not_found","message":"missing"}"#)
             }
         }
@@ -215,13 +215,14 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [PlanSetupStub.self]
     let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://plan.test")!, token: ""), clientName: "plan-test", configuration: config)
-    let server = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":["session-inputs-v1"]}"#.utf8))
+    let server = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":["session-inputs-v2"]}"#.utf8))
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: server) }
     await model.refresh()
     var attempt = Attempt(machine: client.endpoint.baseURL, id: "s", place: .ownFolder, prompt: Draft(text: "work", revision: 1, mode: .plan))
     try attempt.prepare(on: client)
     let session = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","incarnation":"created"}"#.utf8))
-    try await attempt.beginMode(on: client, in: model, session: session)
+    let receipt = try await attempt.beginMode(on: client, in: model, session: session)
+    #expect(receipt == SessionModel.PlanningReceipt(lineage: "named", sequence: 1))
     let body = try #require(PlanSetupStub.sent().first)
     let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
     #expect(object["expected_incarnation"] as? String == "created")
@@ -271,7 +272,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     let destination = SessionRef(server: client.endpoint.baseURL, id: "destination")
     let source = AnswerRef(session: SessionRef(server: client.endpoint.baseURL, id: "source"), turn: "t")
     await model.forwards.send("answer", answer: source, to: destination, place: "destination",
-                              supportsSessionInputs: true, incarnation: "fixture")?.value
+                              supportsSessionInputs: true, incarnation: "fixture", pairing: client.endpoint)?.value
     guard case let .refused(error) = model.forwards.outcomes[source] else {
         Issue.record("forward was not refused")
         return

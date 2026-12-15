@@ -405,10 +405,28 @@ public final class EvClient: Sendable {
         }
     }
 
-    /// Uploads an image for `input.submit`.
+    /// Uploads an image without checking the session incarnation.
     public func uploadBlob(_ session: String, data: Data, mime: String, name: String) async throws -> Attachment {
+        try await postBlob("/v1/sessions/\(session)/blobs", data: data, mime: mime, name: name)
+    }
+
+    /// Uploads only to the selected session on a server advertising `session-inputs-v2`.
+    public func uploadBlob(
+        _ session: String, expectedIncarnation: String, data: Data, mime: String, name: String
+    ) async throws -> Attachment {
+        for id in [session, expectedIncarnation] {
+            guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  id != ".", id != "..", !id.contains("/"), !id.contains("\\") else {
+                throw EvError(status: 400, code: "invalid_id", message: "Invalid session ID or incarnation.")
+            }
+        }
+        let path = "/v1/sessions/\(session)/incarnations/\(expectedIncarnation)/blobs"
+        return try await postBlob(path, data: data, mime: mime, name: name)
+    }
+
+    private func postBlob(_ path: String, data: Data, mime: String, name: String) async throws -> Attachment {
         var a = try await send(
-            request("/v1/sessions/\(session)/blobs", method: "POST", body: data, contentType: mime),
+            request(path, method: "POST", body: data, contentType: mime),
             as: Attachment.self
         )
         a.name = name
@@ -435,9 +453,14 @@ public final class EvClient: Sendable {
     /// conversation through the message recorded at `seq`. The fork works
     /// in the origin's directory: the conversation is copied, the files
     /// are shared. Asking again with the same id and seq returns the fork.
-    public func fork(_ session: String, id: String, at seq: UInt64) async throws -> SessionInfo {
-        struct Body: Encodable { var id: String; var seq: UInt64 }
-        let body = try JSONEncoder().encode(Body(id: id, seq: seq))
+    public func fork(_ session: String, id: String, at seq: UInt64, expectedIncarnation: String? = nil) async throws -> SessionInfo {
+        struct Body: Encodable {
+            var id: String
+            var seq: UInt64
+            var expectedIncarnation: String?
+            enum CodingKeys: String, CodingKey { case id, seq; case expectedIncarnation = "expected_incarnation" }
+        }
+        let body = try JSONEncoder().encode(Body(id: id, seq: seq, expectedIncarnation: expectedIncarnation))
         return try await send(
             request("/v1/sessions/\(session)/forks", method: "POST", body: body),
             as: SessionInfo.self

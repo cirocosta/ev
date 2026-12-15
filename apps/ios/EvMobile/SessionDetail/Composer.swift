@@ -16,6 +16,7 @@ struct Composer: View {
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var photos: [PhotosPickerItem] = []
     @State private var picking = false
+    @State private var pickerIncarnation: String?
     /// What the words being written are for, when not a message.
     @Binding var planDraft: PlanDraft?
     @Binding var aim: UUID?
@@ -29,19 +30,25 @@ struct Composer: View {
 
     enum PlanDraft: Equatable {
         case pending
-        case receipt(SessionModel.PlanningReceipt)
+        case receipt(SessionModel.PlanningReceipt, enabled: Bool = true)
         case refused
         case notAttempted
         case unknown(Int)
     }
 
     private var proof: SessionModel.PlanningReceipt? {
-        if case let .receipt(receipt) = planDraft { return receipt }
+        if case let .receipt(receipt, _) = planDraft { return receipt }
         return nil
     }
 
+    private var intendedPlanning: Bool {
+        if case let .receipt(_, enabled) = planDraft { return enabled }
+        return planDraft != nil || model.state.planningSelected
+    }
+
     private var canSend: Bool {
-        planRequest == nil && aim == nil && (planDraft == nil || (model.canSendPlanningDraft && proof.map { model.confirmsPlanning($0) } == true))
+        planRequest == nil && aim == nil && (planDraft == nil || (model.planningReceiptReached
+            && proof.map { model.confirmsPlanning($0, enabled: intendedPlanning, selected: mode == .queue || !intendedPlanning) } == true))
     }
 
     private var status: String? {
@@ -51,7 +58,7 @@ struct Composer: View {
         if let menuFailure { return menuFailure }
         return switch planDraft {
         case .pending: "Confirming Plan…"
-        case .receipt: canSend ? "Plan draft" : "Plan not confirmed"
+        case .receipt: canSend ? (intendedPlanning ? "Plan draft" : "Go draft") : "Mode not confirmed"
         case .refused: "Plan change refused"
         case .notAttempted: "Waiting for the session feed"
         case .unknown: "Plan change unconfirmed"
@@ -62,7 +69,7 @@ struct Composer: View {
     private var menuSettled: Bool {
         if let menuUnknown {
             return model.planningFeedReplayed(after: menuUnknown)
-                && model.lineage == menuUnknownLineage && !model.state.planning
+                && model.lineage == menuUnknownLineage && !model.state.planningSelected
         }
         if let menuReceipt {
             return model.planningReceiptReached && model.confirmsPlanning(menuReceipt, enabled: false)
@@ -74,13 +81,13 @@ struct Composer: View {
         guard model.caughtUp else { return false }
         if let menuUnknown {
             return model.planningFeedReplayed(after: menuUnknown)
-                && (model.lineage != menuUnknownLineage || model.state.planning)
+                && (model.lineage != menuUnknownLineage || model.state.planningSelected)
         }
         guard let menuReceipt else { return false }
         return Self.modeWasSuperseded(
             sameLineage: model.lineage == menuReceipt.lineage,
             reachedReceipt: model.planningReceiptReached,
-            matchesMode: !model.state.planning
+            matchesMode: !model.state.planningSelected
         )
     }
 
@@ -90,6 +97,7 @@ struct Composer: View {
 
     private func changeMenuPlan(_ enabled: Bool) {
         guard planRequest == nil, !settingGoal, planDraft == nil || canCancelPlanDraft else { return }
+        mode = .queue
         menuFailure = nil
         if enabled {
             requestPlan()
@@ -133,7 +141,7 @@ struct Composer: View {
 
     private var cancelPlanTitle: String {
         if case .unknown = planDraft { return "Keep Draft and Use Current Mode" }
-        return "Cancel Plan Draft"
+        return intendedPlanning ? "Cancel Plan Draft" : "Cancel Go Draft"
     }
 
     private var canRetryPlan: Bool {
@@ -148,6 +156,7 @@ struct Composer: View {
 
     private func requestPlan() {
         guard planRequest == nil else { return }
+        mode = .queue
         let request = UUID()
         planRequest = request
         aim = nil
@@ -218,7 +227,7 @@ struct Composer: View {
     @State private var restorable: Set<String> = []
     /// During a turn: reach the model at its next step, or wait for the
     /// turn to end.
-    @State private var mode: Command.InputMode = .steer
+    @State private var mode: Command.InputMode = .queue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -261,6 +270,8 @@ struct Composer: View {
             }
         }
         .onChange(of: focused) { _, now in typing = now }
+        .onChange(of: model.state.planningPending) { _, _ in mode = .queue }
+        .onChange(of: model.state.runningTurn) { _, turn in if turn == nil { mode = .queue } }
         .animation(Motion.toggle(reduceMotion), value: aim)
         .animation(Motion.toggle(reduceMotion), value: model.state.planning)
         .animation(Motion.toggle(reduceMotion), value: model.state.goal?.status)
@@ -273,7 +284,8 @@ struct Composer: View {
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             photos = []
-            Task { await add(items.map { item in { try? await item.loadTransferable(type: Data.self) } }) }
+            guard let pickerIncarnation else { return }
+            add(items.map { item in { try? await item.loadTransferable(type: Data.self) } }, to: pickerIncarnation)
         }
     }
 
@@ -335,8 +347,11 @@ struct Composer: View {
         // pictures now, a conversation by voice, and what comes later.
         // the card stays a field and a microphone.
         Menu {
-            Button("Photos", systemImage: "photo.on.rectangle") { picking = true }
-                .disabled(room == 0)
+            Button("Photos", systemImage: "photo.on.rectangle") {
+                pickerIncarnation = photoDestination()
+                picking = pickerIncarnation != nil
+            }
+            .disabled(room == 0)
             // a conversation by voice starts from an empty field, and
             // not while the other microphone listens.
             Button("Live Voice", systemImage: "waveform", action: startLive)
@@ -355,7 +370,9 @@ struct Composer: View {
                 Button("Cancel Goal", systemImage: "flag.slash") { aim = nil }
             } else if planDraft != nil {
                 if canRetryPlan {
-                    Button("Retry Plan", systemImage: "arrow.clockwise", action: requestPlan)
+                    Button(intendedPlanning ? "Retry Plan" : "Retry Go", systemImage: "arrow.clockwise") {
+                        if intendedPlanning { requestPlan() } else { changeMenuPlan(false) }
+                    }
                 }
                 Button(cancelPlanTitle, systemImage: "xmark") {
                     guard canCancelPlanDraft else { return }
@@ -372,12 +389,12 @@ struct Composer: View {
             }
             // the model drafts a plan and changes nothing until asked.
             Toggle("Plan Mode", systemImage: "list.bullet.clipboard", isOn: Binding(
-                get: { aim == nil && (planDraft != nil || model.state.planning) },
+                get: { aim == nil && intendedPlanning },
                 set: changeMenuPlan
             ))
             .disabled(planRequest != nil || settingGoal || (planDraft != nil && !canCancelPlanDraft))
         } label: {
-            let planning = aim == nil && (planDraft != nil || model.state.planning)
+            let planning = aim == nil && intendedPlanning
             let symbol = planning ? "list.bullet.clipboard" : aim != nil || workingGoal ? "flag" : "plus"
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .medium))
@@ -389,7 +406,7 @@ struct Composer: View {
         // the accent is send's; this is neutral.
         .tint(Theme.inkDim)
         .accessibilityLabel("Add")
-        .accessibilityValue(status ?? (aim != nil ? "Goal draft" : model.state.planning ? "Plan mode"
+        .accessibilityValue(status ?? (aim != nil ? "Goal draft" : model.state.planningSelected ? "Plan mode"
             : workingGoal ? "Goal in progress" : ""))
         .photosPicker(
             isPresented: $picking, selection: $photos,
@@ -405,7 +422,7 @@ struct Composer: View {
         if aim != nil {
             return Theme.goalMode
         }
-        if planDraft != nil || model.state.planning {
+        if intendedPlanning {
             return Theme.planMode
         }
         return workingGoal ? Theme.goalMode : nil
@@ -476,7 +493,8 @@ struct Composer: View {
         }
         .tint(glow ?? .accentColor)
         .modifier(PasteImages { images in
-            Task { await add(images.map { image in { image } }) }
+            guard let incarnation = photoDestination() else { return }
+            add(images.map { image in { image } }, to: incarnation)
         })
     }
 
@@ -498,7 +516,7 @@ struct Composer: View {
         if aim != nil {
             return "What should it work toward?"
         }
-        if planDraft != nil || model.state.planning {
+        if intendedPlanning {
             return model.state.proposal != nil && !running ? "Ask for changes" : "What should it plan?"
         }
         return running ? "Steer or queue a message" : "Message"
@@ -529,7 +547,9 @@ struct Composer: View {
     private func submit(_ mode: SessionModel.InputTarget) {
         guard canSend, !uploading else { return }
         let images = attachments
-        guard model.send(draft, mode: mode, attachments: images, planningReceipt: proof) != nil else { return }
+        let receipt = mode.turn != nil && !intendedPlanning ? nil : proof
+        let expected = mode.turn == nil && receipt != nil ? intendedPlanning : nil
+        guard model.send(draft, mode: mode, attachments: images, planningReceipt: receipt, expectedPlanning: expected) != nil else { return }
         // Keep the selected Plan intent for the next draft, not just this send.
         draft = ""
         attachments = []
@@ -555,16 +575,31 @@ struct Composer: View {
         draft.isEmpty && attached == 0 && pending == 0
     }
 
+    /// Capture the destination before opening the picker or preparing pasted images.
+    private func photoDestination() -> String? {
+        do {
+            return try model.setupIncarnation()
+        } catch {
+            model.error = ErrorText(error)
+            return nil
+        }
+    }
+
     /// Picked and pasted images, one queue: their places are held before
     /// anything is awaited, so a paste while a pick uploads, or two quick
     /// pastes, never take more than eight between them.
-    private func add(_ loads: [() async -> Data?]) async {
+    private func add(_ loads: [() async -> Data?], to incarnation: String) {
         let taken = min(loads.count, room)
         if taken < loads.count {
             model.error = "A message can have up to 8 images."
         }
+        guard taken > 0 else { return }
         pending += taken
-        for (i, load) in loads.prefix(taken).enumerated() {
+        Task { await upload(loads.prefix(taken), incarnation: incarnation) }
+    }
+
+    private func upload(_ loads: ArraySlice<() async -> Data?>, incarnation: String) async {
+        for (i, load) in loads.enumerated() {
             defer { pending -= 1 }
             guard let data = await load() else {
                 model.error = "This image could not be read."
@@ -579,9 +614,11 @@ struct Composer: View {
                 model.error = ErrorText(error)
                 continue
             }
-            if let a = await model.upload(photo.bytes, mime: photo.mime, name: "photo-\(i + 1)") {
-                previews[a.ref] = photo.preview
-                attachments.append(a)
+            if let attachment = await model.upload(
+                photo.bytes, mime: photo.mime, name: "photo-\(i + 1)", expectedIncarnation: incarnation
+            ), model.inputAvailable(incarnation) {
+                previews[attachment.ref] = photo.preview
+                attachments.append(attachment)
             }
         }
     }

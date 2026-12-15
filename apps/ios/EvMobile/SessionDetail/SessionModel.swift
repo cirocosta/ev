@@ -71,8 +71,14 @@ final class SessionModel {
     @ObservationIgnored private(set) var projections = 0
     /// Messages sent but not yet acknowledged, and those that failed.
     private(set) var outgoing: [Outgoing] = []
+    @ObservationIgnored private var draftAttachmentOwners: [Attachment: String] = [:]
 
-    struct PlanningReceipt: Equatable {
+    func rememberDraftAttachments(_ attachments: [Attachment], incarnation: String?) {
+        guard let incarnation, !incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        for attachment in attachments { draftAttachmentOwners[attachment] = incarnation }
+    }
+
+    struct PlanningReceipt: Codable, Hashable {
         let lineage: String
         let sequence: UInt64
     }
@@ -92,7 +98,7 @@ final class SessionModel {
         if reached != planningReceiptReached { planningReceiptReached = reached }
     }
 
-    var canSendPlanningDraft: Bool { caughtUp && planningReceiptReached && state.planning }
+    var canSendPlanningDraft: Bool { caughtUp && planningReceiptReached && state.planningSelected }
     private(set) var planningFeedGeneration = 0
     private(set) var planningReconnect = 0
 
@@ -105,8 +111,10 @@ final class SessionModel {
         caughtUp && planningFeedGeneration > generation && lineage != nil
     }
 
-    func confirmsPlanning(_ receipt: PlanningReceipt, enabled: Bool = true) -> Bool {
-        caughtUp && lineage == receipt.lineage && transcript.cursor >= receipt.sequence && state.planning == enabled
+    func confirmsPlanning(_ receipt: PlanningReceipt, enabled: Bool = true, selected: Bool = true) -> Bool {
+        caughtUp && !receipt.lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && lineage == receipt.lineage && transcript.cursor >= receipt.sequence
+            && (selected ? state.planningSelected : state.planning) == enabled
     }
 
     struct Outgoing: Identifiable, Equatable {
@@ -118,6 +126,7 @@ final class SessionModel {
         var expectedIncarnation: String?
         var planRevision: String?
         var planningReceipt: PlanningReceipt?
+        var expectedPlanning: Bool?
         var failure: String?
         /// The last authoritative input disposition, when observed.
         var disposition: SessionInput.Status?
@@ -170,10 +179,12 @@ final class SessionModel {
     let submit: Submit
     private let submitWithoutClaim: Submit
     /// Updated from the server information the session list already fetched.
-    var supportsSessionInputs: Bool?
+    var supportsSessionInputs: Bool? {
+        didSet { sendCreatedFirstWhenReady() }
+    }
     private var capabilityGeneration = 0
 
-    func setSessionInputs(_ supported: Bool) {
+    func setSessionInputs(_ supported: Bool?) {
         capabilityGeneration += 1
         supportsSessionInputs = supported
     }
@@ -183,8 +194,14 @@ final class SessionModel {
         capabilityGeneration += 1
         let generation = capabilityGeneration
         supportsSessionInputs = nil
-        guard let info = try? await client.info(), generation == capabilityGeneration else { return }
-        supportsSessionInputs = info.capabilities.contains("session-inputs-v1")
+        do {
+            let info = try await client.info()
+            guard generation == capabilityGeneration else { return }
+            supportsSessionInputs = info.supportsSessionInputs
+        } catch {
+            guard generation == capabilityGeneration else { return }
+            if (error as? EvError)?.code == "incompatible" { supportsSessionInputs = false }
+        }
     }
 
     var inputIncarnation: String? {
@@ -199,6 +216,7 @@ final class SessionModel {
     /// SwiftUI may build models it then discards, which must send nothing.
     @ObservationIgnored private var first: Outgoing?
     @ObservationIgnored private var firstSent = false
+    @ObservationIgnored private let createdFirst: Bool
     /// Made a moment ago with no first message, as one begun by voice is.
     @ObservationIgnored private let fresh: Bool
     /// Where the first message waits on the phone until the server has it.
@@ -217,6 +235,7 @@ final class SessionModel {
     init(
         client: EvClient, id: String, info: SessionInfo?, first: String? = nil, firstID: String? = nil,
         firstAttachments: [Attachment] = [], planning: Bool = false, fresh: Bool = false, recovers: Bool = false,
+        firstIncarnation: String? = nil, firstPlanningReceipt: PlanningReceipt? = nil,
         firsts: FirstInputs = .shared, submit: Submit? = nil, asks: AsyncQuestions? = nil
     ) {
         self.client = client
@@ -224,9 +243,10 @@ final class SessionModel {
         self.asks = asks ?? AsyncQuestions(client: client, session: id)
         self.info = info
         self.fresh = fresh
+        createdFirst = firstIncarnation != nil
         self.recovers = recovers
         self.firsts = firsts
-        tracked = firstID
+        tracked = firstID.flatMap { $0.isEmpty ? nil : $0 }
         self.supportsSessionInputs = nil
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
         // Plan input must not silently claim and repost after the feed check.
@@ -236,9 +256,10 @@ final class SessionModel {
         let text = first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !text.isEmpty || !firstAttachments.isEmpty {
             let item = Outgoing(
-                id: firstID ?? EvID.make(), text: text, mode: .queue, attachments: firstAttachments, turn: nil,
-                expectedIncarnation: info?.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                    ? info?.incarnation : nil
+                id: tracked ?? EvID.make(), text: text, mode: .queue, attachments: firstAttachments, turn: nil,
+                expectedIncarnation: firstIncarnation ?? (info?.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    ? info?.incarnation : nil), planningReceipt: firstPlanningReceipt,
+                expectedPlanning: firstPlanningReceipt == nil ? nil : true
             )
             self.first = item
             outgoing = [item]
@@ -250,16 +271,26 @@ final class SessionModel {
     func follow() async {
         // once: the follow task restarts whenever the view reappears.
         if var first, !firstSent {
-            firstSent = true
             let ref = SessionRef(server: client.endpoint.baseURL, id: id)
-            if let kept = await firsts.pending(ref, pairing: client.endpoint.pairing),
-               kept.input.id == first.id, let life = kept.input.expectedIncarnation, !life.isEmpty
-            {
-                first.expectedIncarnation = life
-                first.uncertain = true
+            if let kept = await firsts.pending(ref, pairing: client.endpoint.pairing), kept.input.id == first.id {
+                if kept.input.expectedIncarnation == first.expectedIncarnation {
+                    first.uncertain = kept.input.attempted
+                    first.planningReceipt = kept.input.planningReceipt
+                    first.expectedPlanning = kept.input.planningReceipt == nil ? nil : true
+                    if kept.input.requiresPlanning && kept.input.planningReceipt == nil { first.expectedIncarnation = nil }
+                } else if kept.input.expectedIncarnation != nil {
+                    first.uncertain = true
+                } else if createdFirst {
+                    first.expectedIncarnation = nil
+                    first.uncertain = true
+                }
             }
+            self.first = first
             if let i = outgoing.firstIndex(where: { $0.id == first.id }) { outgoing[i] = first }
-            Task { await deliver(first) }
+            if createdFirst { sendCreatedFirstWhenReady() } else {
+                firstSent = true
+                Task { await deliver(first) }
+            }
         }
         scheduleInfoRefresh(delay: .zero)
         let mine = beginFollowing()
@@ -279,6 +310,21 @@ final class SessionModel {
             guard await fold(kept: kept, as: mine, reconnect: reconnect, sincePause: &keptSincePause)
             else { return }
         }
+    }
+
+    private func sendCreatedFirstWhenReady() {
+        guard createdFirst, !firstSent, caughtUp, supportsSessionInputs != nil, let first else { return }
+        guard inputAvailable(first.expectedIncarnation) else {
+            firstSent = true
+            markUnavailable(first.id)
+            return
+        }
+        if !planningInputReady(first) {
+            firstSent = true
+            return
+        }
+        firstSent = true
+        Task { await deliver(first) }
     }
 
     private func apply(_ e: Event) {
@@ -311,6 +357,7 @@ final class SessionModel {
             }
             replayed = true
             caughtUp = true
+            sendCreatedFirstWhenReady()
             // caught up after a launch or a reconnect: an operation on a
             // card whose receipt was lost goes again, as itself.
             let asks = asks
@@ -338,7 +385,7 @@ final class SessionModel {
             if sameLife && !awaitingGuarded && !reconciling.contains(input.id)
                 && (input.id == tracked || input.id == recovered?.id)
             {
-                Task { await settleFirst(input.id) }
+                Task { await settleFirst(input.id, incarnation: life) }
             }
             if caughtUp {
                 outgoing.removeAll { $0.id == input.id && sameLife }
@@ -403,6 +450,7 @@ final class SessionModel {
         next.runningTool = runningTool
         next.goal = transcript.goal
         next.planning = transcript.planning
+        next.planningPending = transcript.planningPending
         next.proposal = transcript.plan.proposal
         (next.checklist, next.milestones) = (transcript.checklist, transcript.milestones)
         // a draft is of one question: another one, or none, starts anew.
@@ -455,10 +503,32 @@ final class SessionModel {
     @discardableResult
     func send(
         _ text: String, mode: InputTarget, attachments: [Attachment] = [], planRevision: String? = nil,
-        planningReceipt: PlanningReceipt? = nil
+        planningReceipt: PlanningReceipt? = nil, expectedPlanning: Bool? = nil, captureSelection: Bool = true
     ) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty, mode.turn != "" else { return nil }
+        if !attachments.isEmpty {
+            let life: String
+            do { life = try setupIncarnation() } catch {
+                self.error = ErrorText(error)
+                return nil
+            }
+            guard attachments.allSatisfy({ draftAttachmentOwners[$0] == life }) else {
+                error = ErrorText(summary: "The session changed. Remove the photos and add them again before sending.")
+                return nil
+            }
+        }
+        var receipt = planningReceipt
+        var expected = expectedPlanning
+        if captureSelection, mode.turn == nil, receipt == nil, planRevision == nil {
+            guard caughtUp, let lineage, !lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                error = ErrorText(summary: "Wait for the current session feed before sending.")
+                return nil
+            }
+            receipt = PlanningReceipt(lineage: lineage, sequence: transcript.cursor)
+            expected = state.planningSelected
+        }
+        guard (mode.turn == nil || expected == nil), (expected == nil || receipt != nil) else { return nil }
         let item = Outgoing(
             id: EvID.make(),
             text: trimmed,
@@ -467,7 +537,8 @@ final class SessionModel {
             turn: mode.turn,
             expectedIncarnation: inputIncarnation,
             planRevision: planRevision,
-            planningReceipt: planningReceipt
+            planningReceipt: receipt,
+            expectedPlanning: expected
         )
         outgoing.append(item)
         sent = Sent(id: item.id, revision: (sent?.revision ?? 0) + 1)
@@ -497,8 +568,10 @@ final class SessionModel {
 
     /// Sends the first message an earlier launch kept, as it was kept.
     func adopt(_ input: FirstInput) {
-        let item = Outgoing(id: input.id, text: input.text, mode: .queue, attachments: input.attachments, turn: nil,
-                            expectedIncarnation: input.expectedIncarnation, uncertain: true)
+        let text = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let item = Outgoing(id: input.id, text: text, mode: .queue, attachments: input.attachments, turn: nil,
+                            expectedIncarnation: input.expectedIncarnation, planningReceipt: input.planningReceipt,
+                            expectedPlanning: input.planningReceipt == nil ? nil : true, uncertain: input.attempted)
         (first, tracked) = (item, input.id)
         outgoing.append(item)
         Task { await deliver(item) }
@@ -527,9 +600,15 @@ final class SessionModel {
         guard let i = outgoing.firstIndex(where: { $0.id == input }) else { return }
         outgoing[i].uncertain = outgoing[i].uncertain || attempted
         outgoing[i].rejected = !outgoing[i].uncertain
-        outgoing[i].failure = supportsSessionInputs == false ? Self.upgradeMessage
-            : outgoing[i].expectedIncarnation == nil && !outgoing[i].uncertain ? Self.missingInputIdentity
-            : "The session identity or server capability is unavailable. Reconnect and retry; this attempt was not sent."
+        if supportsSessionInputs == false {
+            outgoing[i].failure = Self.upgradeMessage
+        } else if outgoing[i].expectedIncarnation == nil && !outgoing[i].uncertain {
+            outgoing[i].failure = Self.missingInputIdentity
+        } else if outgoing[i].uncertain {
+            outgoing[i].failure = "Delivery is unconfirmed. Reconnect to the original session before retrying."
+        } else {
+            outgoing[i].failure = "The session identity or server capability is unavailable. Reconnect and retry."
+        }
     }
 
     private func inputRecorded(_ input: String, incarnation: String?, lineage: String? = nil) async -> SessionInput? {
@@ -568,15 +647,40 @@ final class SessionModel {
         return true
     }
 
+    private func planningInputReady(_ item: Outgoing) -> Bool {
+        guard let receipt = item.planningReceipt, !item.uncertain,
+              !confirmsPlanning(receipt, enabled: item.expectedPlanning ?? true, selected: item.expectedPlanning != nil)
+        else { return true }
+        if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+            let mode = item.expectedPlanning == false ? "Go mode" : "Plan"
+            outgoing[i].failure = "\(mode) is not confirmed. No message sent on this attempt."
+            outgoing[i].rejected = !outgoing[i].uncertain
+        }
+        return false
+    }
+
     private func deliver(_ item: Outgoing) async {
         await holdFirst(item.id, at: "send")
         guard var item = outgoing.first(where: { $0.id == item.id }) else { return }
         if item.id == tracked {
             let ref = SessionRef(server: client.endpoint.baseURL, id: id)
             let kept = await firsts.pending(ref, pairing: client.endpoint.pairing)
+            if kept?.input.id == item.id, kept?.input.requiresPlanning == true, kept?.input.planningReceipt == nil {
+                if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+                    outgoing[i].failure = "Plan confirmation is unavailable. Copy this message to a new draft."
+                    outgoing[i].rejected = !outgoing[i].uncertain
+                }
+                return
+            }
             if kept?.input.id == item.id, let life = kept?.input.expectedIncarnation, !life.isEmpty {
-                item.expectedIncarnation = life
-                item.uncertain = true
+                guard item.expectedIncarnation == life else {
+                    if let i = outgoing.firstIndex(where: { $0.id == item.id }) { outgoing[i].uncertain = true }
+                    markUnavailable(item.id)
+                    return
+                }
+                item.uncertain = kept?.input.attempted ?? true
+                item.planningReceipt = kept?.input.planningReceipt
+                item.expectedPlanning = item.planningReceipt == nil ? nil : true
             } else if let life = item.expectedIncarnation {
                 do {
                     try await firsts.pin(life, input: item.id, at: ref, pairing: client.endpoint.pairing)
@@ -589,6 +693,8 @@ final class SessionModel {
             }
             guard let i = outgoing.firstIndex(where: { $0.id == item.id }) else { return }
             outgoing[i].expectedIncarnation = item.expectedIncarnation
+            outgoing[i].planningReceipt = item.planningReceipt
+            outgoing[i].expectedPlanning = item.expectedPlanning
             outgoing[i].uncertain = item.uncertain
         }
         guard inputAvailable(item.expectedIncarnation) else {
@@ -600,20 +706,42 @@ final class SessionModel {
             markUnavailable(item.id)
             return
         }
-        if let receipt = item.planningReceipt, !confirmsPlanning(receipt) {
-            if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
-                outgoing[i].failure = "Plan is not confirmed. No message sent on this attempt."
-                outgoing[i].rejected = !outgoing[i].uncertain
+        guard planningInputReady(item) else { return }
+        guard let incarnation = item.expectedIncarnation else { markUnavailable(item.id); return }
+        if item.id == tracked {
+            do {
+                try await firsts.markAttempted(item.id, life: incarnation, text: item.text, attachments: item.attachments,
+                                               planningReceipt: item.planningReceipt,
+                                               at: SessionRef(server: client.endpoint.baseURL, id: id),
+                                               pairing: client.endpoint.pairing)
+            } catch {
+                if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
+                    outgoing[i].failure = "Could not keep the first message before sending."
+                    outgoing[i].rejected = !outgoing[i].uncertain
+                }
+                return
             }
-            return
+            guard inputAvailable(incarnation) else { markUnavailable(item.id); return }
+            guard outgoing.contains(where: { $0.id == item.id }), planningInputReady(item) else { return }
         }
         do {
-            guard let incarnation = item.expectedIncarnation else { markUnavailable(item.id); return }
             if let receipt = item.planningReceipt {
-                try await submitWithoutClaim(.submitPlanGuarded(
+                let command = Command.submitPlanGuarded(
                     id: item.id, text: item.text, mode: item.mode, attachments: item.attachments,
-                    turn: item.turn, lineage: receipt.lineage, expectedIncarnation: incarnation
-                ))
+                    turn: item.turn, lineage: receipt.lineage, expectedIncarnation: incarnation,
+                    expectedPlanning: item.expectedPlanning
+                )
+                do {
+                    try await submitWithoutClaim(command)
+                } catch let refusal as EvError where item.expectedPlanning != nil && item.id != tracked && !item.uncertain
+                    && refusal.status == 409 && refusal.code == "not_controller" {
+                    guard inputAvailable(incarnation) else { markUnavailable(item.id); return }
+                    guard outgoing.contains(where: { $0.id == item.id }), planningInputReady(item) else { return }
+                    try await submitWithoutClaim(.claimControlGuarded(expectedIncarnation: incarnation))
+                    guard inputAvailable(incarnation) else { markUnavailable(item.id); return }
+                    guard outgoing.contains(where: { $0.id == item.id }), planningInputReady(item) else { return }
+                    try await submitWithoutClaim(command)
+                }
             } else if item.uncertain {
                 // An earlier attempt may have succeeded; do not claim on retry.
                 try await submitWithoutClaim(item.command(incarnation: incarnation))
@@ -750,7 +878,7 @@ extension SessionModel {
     /// the feed may have moved on, or gone stale, since the button drew.
     func tryAgain(_ turn: String) {
         guard canTryAgain(turn), transcript.failedLast == turn else { return }
-        send("Try again.", mode: .queue)
+        send("Try again.", mode: .queue, captureSelection: false)
     }
 
     /// A new session holds nothing to replay: its feed can show at once.

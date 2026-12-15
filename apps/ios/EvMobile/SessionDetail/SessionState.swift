@@ -9,8 +9,8 @@ extension SessionModel {
         case steer(String)
 
         init(_ selected: Command.InputMode, runningTurn: String?) {
-            if selected == .steer, let runningTurn {
-                self = .steer(runningTurn)
+            if selected == .steer {
+                self = .steer(runningTurn ?? "")
             } else {
                 self = .queue
             }
@@ -47,6 +47,8 @@ extension SessionModel {
         var goal: Goal?
         /// Plan mode is on.
         var planning = false
+        var planningPending: Bool?
+        var planningSelected: Bool { planningPending ?? planning }
         /// The revision of the plan presented for review, while it stands.
         var proposal: String?
         /// The turn that failed, when the session stopped at it: nothing

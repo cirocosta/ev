@@ -112,6 +112,7 @@ struct Attempt: Equatable {
     /// kept with it before its create request: a start handed off twice,
     /// across a relaunch, is still one input.
     var firstInput = EvID.make()
+    var planningReceipt: SessionModel.PlanningReceipt?
     /// The GitHub issues the request carries, frozen with it: a retry or
     /// a resume after a relaunch sends the same request.
     var issues: [EvClient.GitHubIssueInput] = []
@@ -369,17 +370,18 @@ extension Attempt {
         let server: ServerInfo
         if let known { server = known } else { server = try await client.info() }
         guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
-        guard server.capabilities.contains("session-inputs-v1") else { throw StartRefusal(SessionModel.upgradeMessage) }
+        guard server.supportsSessionInputs else { throw StartRefusal(SessionModel.upgradeMessage) }
         return server
     }
 
     @MainActor
-    func beginMode(on client: EvClient, in model: SessionsModel, session: SessionInfo, server: ServerInfo? = nil) async throws {
-        guard var command = openingCommand else { return }
+    @discardableResult
+    func beginMode(on client: EvClient, in model: SessionsModel, session: SessionInfo, server: ServerInfo? = nil) async throws -> SessionModel.PlanningReceipt? {
+        guard var command = openingCommand else { return nil }
         guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
         if prompt?.mode == .plan {
             if let server {
-                guard server.capabilities.contains("session-inputs-v1") else { throw StartRefusal(SessionModel.upgradeMessage) }
+                guard server.supportsSessionInputs else { throw StartRefusal(SessionModel.upgradeMessage) }
             } else {
                 _ = try await requireGuardedServer(on: client, in: model)
             }
@@ -388,7 +390,13 @@ extension Attempt {
             }
             command = .setPlanning(true, expectedIncarnation: session.incarnation)
         }
-        try await client.command(session.id, command)
+        let receipt = try await client.commandReceipt(session.id, command)
+        guard prompt?.mode == .plan else { return nil }
+        guard let sequence = receipt.seq, sequence > 0, let lineage = receipt.lineage,
+              !lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw StartRefusal("Plan confirmation was unavailable. Try starting again.")
+        }
+        return SessionModel.PlanningReceipt(lineage: lineage, sequence: sequence)
     }
 
     /// Pins the request to the pairing it is sent on.

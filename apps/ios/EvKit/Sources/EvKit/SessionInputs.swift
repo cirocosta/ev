@@ -1,6 +1,6 @@
 import Foundation
 
-/// The durable state of an input on a `session-inputs-v1` server.
+/// The durable state of an input on a `session-inputs-v2` server.
 public struct SessionInput: Decodable, Sendable {
     public enum Status: String, Decodable, Sendable { case queued, delivered, discarded, consumed }
     public let id: String

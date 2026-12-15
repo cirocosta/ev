@@ -21,6 +21,7 @@
         @State private var opening = Launch.Opening.typing
         @State private var draft = ""
         @State private var attachments: [Attachment] = []
+        @State private var uploads = 0
         @State private var answering: Question?
         @State private var live = LiveVoice()
         @State private var keyboardTop: CGFloat?
@@ -45,7 +46,7 @@
                             if let model {
                                 SessionBar(
                                     model: model, live: live, draft: $draft, attachments: $attachments,
-                                    answering: $answering
+                                    answering: $answering, uploads: $uploads
                                 ) {}
                                     .readingWidth()
                             }

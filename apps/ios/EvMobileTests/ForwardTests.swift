@@ -1,5 +1,5 @@
 @testable import ev
-import EvKit
+@testable import EvKit
 import Foundation
 import Testing
 
@@ -32,7 +32,7 @@ final class Mailbox {
         held = nil
     }
 
-    func submit(_: SessionRef, _ command: Command) async throws {
+    func submit(_: SessionRef, _: Endpoint, _ command: Command) async throws {
         posted.append(command)
         if holds {
             holds = false
@@ -56,6 +56,7 @@ final class Mailbox {
 }
 
 private let there = SessionRef(server: URL(string: "http://127.0.0.1:9")!, id: "other")
+private let therePairing = Endpoint(baseURL: there.server, token: "")
 
 /// The answer of `turn` in a session on `server`.
 private func answer(
@@ -75,11 +76,11 @@ func anUnconfirmedForwardIsOnlySentAgainAsItself() async throws {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(URLError(.networkConnectionLost)), .success(())]
-    await forwards.send("note\n\nanswer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
+    await forwards.send("note\n\nanswer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing)?.value
     let attempt = forwards.attempt(for: answer("t1"))
     #expect(try attempt?.state == .unconfirmed(#require(ErrorText(URLError(.networkConnectionLost)))))
     // the note was edited and the row tapped again: nothing new starts.
-    #expect(forwards.send("another note\n\nanswer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture") == nil)
+    #expect(forwards.send("another note\n\nanswer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing) == nil)
     await forwards.retry(attempt?.id ?? "")?.value
     #expect(mailbox.submissions.count == 2)
     #expect(Set(mailbox.submissions).count == 1, "the same id and the same words")
@@ -95,7 +96,7 @@ func anOutcomeBelongsToItsAnswer() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.holds = true
-    let first = forwards.send("answer a", answer: answer("a"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")
+    let first = forwards.send("answer a", answer: answer("a"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing)
     while mailbox.posted.isEmpty {
         await Task.yield()
     }
@@ -108,7 +109,7 @@ func anOutcomeBelongsToItsAnswer() async {
 
     // a refusal is its answer's too.
     mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
-    await forwards.send("answer c", answer: answer("c"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
+    await forwards.send("answer c", answer: answer("c"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing)?.value
     #expect(forwards.outcomes[answer("c")] == .refused(tooLong.of("Not sent to there")))
     #expect(forwards.outcomes[answer("b")] == nil)
     // shown once: the sheet says it has seen it.
@@ -124,7 +125,7 @@ func aForwardNeverTakesControlByItself() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(EvError(status: 409, code: "not_controller", message: "controlled elsewhere"))]
-    await forwards.send("answer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing)?.value
     #expect(forwards.attempt(for: answer("t1"))?.state == .needsControl)
     #expect(mailbox.posted.count == 1)
     #expect(mailbox.submissions.count == 1)
@@ -147,7 +148,7 @@ func aRefusedForwardIsDroppedAndAGatewayErrorIsNot() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(EvError(status: 400, code: "invalid", message: "too long"))]
-    await forwards.send("answer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing)?.value
     #expect(forwards.attempts.isEmpty)
     #expect(forwards.outcomes[answer("t1")] == .refused(tooLong.of("Not sent to there")))
 
@@ -155,7 +156,7 @@ func aRefusedForwardIsDroppedAndAGatewayErrorIsNot() async {
         .failure(EvError(status: 504, code: "", message: "Gateway Timeout")),
         .failure(EvError(status: 400, code: "invalid", message: "too long")),
     ]
-    await forwards.send("answer", answer: answer("t2"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
+    await forwards.send("answer", answer: answer("t2"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing)?.value
     #expect(forwards.attempt(for: answer("t2"))?.state == .unconfirmed(gatewayTimeout))
     // refused on the second try: the first may still be the one recorded.
     await forwards.retry(forwards.attempts[0].id)?.value
@@ -170,12 +171,12 @@ func aForksAnswerIsNotItsOriginals() async {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(URLError(.networkConnectionLost)), .success(())]
-    await forwards.send("answer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing)?.value
     #expect(forwards.attempt(for: answer("t1")) != nil)
     // the fork's sheet for the inherited answer: nothing under way there.
     let fork = answer("t1", in: "fork")
     #expect(forwards.attempt(for: fork) == nil)
-    await forwards.send("answer", answer: fork, to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
+    await forwards.send("answer", answer: fork, to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing)?.value
     #expect(forwards.outcomes[fork] == .delivered)
     #expect(forwards.outcomes[answer("t1")] == nil)
     #expect(forwards.attempt(for: answer("t1")) != nil, "the original's attempt still waits")
@@ -231,13 +232,37 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
     forks.shown = false
     let late = forks.end(at: 9, made: true)
     #expect(!late)
+    let oldLife = forks.begin(at: 7, life: "A", make: make)
+    #expect(forks.end(at: 7, life: "A", made: false) == false)
+    let newLife = forks.begin(at: 7, life: "B", make: make)
+    #expect(oldLife != newLife)
 }
 
 @MainActor @Test func aMissingForwardTargetWasNeverSent() async {
     let model = SessionsModel(clients: [])
-    await model.forwards.send("note", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture")?.value
+    await model.forwards.send("note", answer: answer("t1"), to: there, place: "there", supportsSessionInputs: true, incarnation: "fixture", pairing: therePairing)?.value
     #expect(model.forwards.attempts.isEmpty)
     #expect(model.forwards.outcomes[answer("t1")] == .refused("Not sent to there: Its machine is not connected."))
+}
+
+@MainActor @Test func forwardRetryDoesNotUseAReplacementPairing() async throws {
+    let old = CapabilityAndPhotoStub.client(pairing: "old")
+    let replacement = CapabilityAndPhotoStub.client(pairing: "new")
+    let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":["session-inputs-v2"]}"#.utf8))
+    let model = SessionsModel(clients: [old]) { _, _, _, _ in .init(sessions: [], info: info) }
+    await model.refresh()
+    let destination = SessionRef(server: old.endpoint.baseURL, id: "s")
+    let origin = answer("pairing")
+    await model.forwards.send("keep", answer: origin, to: destination, place: "there",
+                              supportsSessionInputs: true, incarnation: "life", pairing: old.endpoint)?.value
+    let item = try #require(model.forwards.attempt(for: origin))
+    #expect(item.uncertain)
+    model.reconcile([replacement])
+    await model.refresh()
+    #expect(model.machines.first?.info?.supportsSessionInputs == true)
+    await model.forwards.retry(item.id, claiming: true)?.value
+    #expect(CapabilityAndPhotoStub.infoCount(replacement) == 0)
+    #expect(model.forwards.attempt(for: origin)?.uncertain == true)
 }
 
 @MainActor @Test func guardedForwardPinsBothSubmitAndClaim() async throws {
@@ -245,7 +270,7 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
     let forwards = Forwards(submit: mailbox.submit)
     mailbox.answers = [.failure(EvError(status: 409, code: "not_controller", message: "controlled"))]
     await forwards.send("answer", answer: answer("t1"), to: there, place: "there",
-                        supportsSessionInputs: true, incarnation: "life")?.value
+                        supportsSessionInputs: true, incarnation: "life", pairing: therePairing)?.value
     let attempt = try #require(forwards.attempt(for: answer("t1")))
     #expect(attempt.state == .needsControl)
     await forwards.retry(attempt.id, claiming: true)?.value
@@ -259,7 +284,7 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     await forwards.send("answer", answer: answer("t1"), to: there, place: "there",
-                        supportsSessionInputs: nil, incarnation: "life")?.value
+                        supportsSessionInputs: nil, incarnation: "life", pairing: therePairing)?.value
     #expect(mailbox.posted.isEmpty)
     #expect(forwards.outcomes[answer("t1")] != nil)
 }
@@ -268,8 +293,72 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
     let mailbox = Mailbox()
     let forwards = Forwards(submit: mailbox.submit)
     await forwards.send("answer", answer: answer("t1"), to: there, place: "there",
-                        supportsSessionInputs: false, incarnation: "life")?.value
+                        supportsSessionInputs: false, incarnation: "life", pairing: therePairing)?.value
     #expect(mailbox.posted.isEmpty)
     guard case let .refused(error)? = forwards.outcomes[answer("t1")] else { Issue.record("no refusal"); return }
     #expect(error.summary.localizedCaseInsensitiveContains("upgrade"))
+}
+
+private final class HeldForkStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var held: HeldForkStub?
+    static func client() -> EvClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Self.self]
+        return EvClient(endpoint: Endpoint(baseURL: URL(string: "http://fork.test")!, token: ""),
+                        clientName: UUID().uuidString, configuration: config)
+    }
+    static var started: Bool { lock.withLock { held != nil } }
+    static var body: Data? {
+        lock.withLock {
+            guard let request = held?.request else { return nil }
+            if let body = request.httpBody { return body }
+            guard let stream = request.httpBodyStream else { return nil }
+            stream.open()
+            defer { stream.close() }
+            var result = Data()
+            var buffer = [UInt8](repeating: 0, count: 1024)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                guard count > 0 else { break }
+                result.append(buffer, count: count)
+            }
+            return result
+        }
+    }
+    static func release() {
+        let pending = lock.withLock { let value = held; held = nil; return value }
+        guard let pending else { return }
+        let response = HTTPURLResponse(url: pending.request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        pending.client?.urlProtocol(pending, didReceive: response, cacheStoragePolicy: .notAllowed)
+        pending.client?.urlProtocol(pending, didLoad: Data(#"{"id":"fork"}"#.utf8))
+        pending.client?.urlProtocolDidFinishLoading(pending)
+    }
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { Self.lock.withLock { Self.held = self } }
+    override func stopLoading() {}
+}
+
+@MainActor @Test func aForkPinsTheDisplayedSourceAndDoesNotOpenAfterReplacement() async throws {
+    let client = HeldForkStub.client()
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo())
+    fixtureLife(model, incarnation: "A")
+    model.receive(liveFrame())
+    model.supportsSessionInputs = false
+    #expect(await model.fork(at: 7, as: "fork", expectedIncarnation: "A") == nil)
+    #expect(!HeldForkStub.started)
+    model.supportsSessionInputs = true
+    let request = Task { await model.fork(at: 7, as: "fork", expectedIncarnation: "A") }
+    for _ in 0 ..< 1000 where !HeldForkStub.started { try await Task.sleep(for: .milliseconds(1)) }
+    let body = try #require(HeldForkStub.body)
+    let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    #expect(json["expected_incarnation"] as? String == "A")
+    model.receive(.reset)
+    fixtureLife(model, incarnation: "B")
+    model.receive(liveFrame())
+    HeldForkStub.release()
+    #expect(await request.value == nil)
+    #expect(await model.fork(at: 7, as: "fork", expectedIncarnation: "A") == nil)
+    #expect(!HeldForkStub.started)
 }

@@ -55,6 +55,33 @@ struct PendingStartTests {
         #expect(saved.photos.map(\.id) == [photoB.id] && !saved.photos.contains(photoA))
     }
 
+    @Test func repeatedUncertainCreateOffersUnboundRecoveryAndRetiresItsStart() async throws {
+        var attempt = sent(photos: 1)
+        attempt.uncertain = true
+        let ref = SessionRef(server: server, id: attempt.id)
+        let firsts = FirstInputs(directory: firstsDirectory)
+        let starts = PendingStarts(directory: directory)
+        try await starts.save(try #require(PendingStart(attempt)))
+        _ = await firsts.start(attempt.prompt!.message, photos: attempt.photos.map(\.staged), id: attempt.firstInput,
+                               pairing: pairing.pairing, requiresPlanning: true, for: ref)
+        let other = Endpoint(baseURL: server, token: "other", pairing: "other")
+        #expect(await !StartPairing.recoverUnbound(attempt, at: ref, firsts: firsts, starts: starts, current: { other }))
+        #expect(await starts.retire(server: server, session: attempt.id, input: attempt.firstInput, pairing: "other") == nil)
+        #expect(await starts.all().count == 1)
+        #expect(await StartPairing.recoverUnbound(attempt, at: ref, firsts: firsts, starts: starts, current: { pairing }))
+        let recovered = try #require(await FirstInputs(directory: firstsDirectory).pending(ref, pairing: pairing.pairing)?.input)
+        #expect(recovered.expectedIncarnation == nil && recovered.attempted)
+        #expect(recovered.text == attempt.prompt?.message && recovered.photos == attempt.photos.map(\.staged))
+        #expect(await starts.all().isEmpty)
+        let started = Started(ref: ref, message: "", pairing: pairing, recovers: true)
+        let model = SessionModel(client: EvClient(endpoint: pairing), id: started.ref.id, info: nil,
+                                 first: started.message, firstID: started.input, recovers: started.recovers, firsts: firsts,
+                                 submit: { _ in Issue.record("recovery must not send by itself") })
+        await model.recoverFirst()
+        #expect(model.recovered == recovered)
+        #expect(model.outgoing.isEmpty)
+    }
+
     /// After a relaunch the saved message is shown against an empty
     /// draft: Start waits for the choice.
     @Test func aRestoredStartAsksBeforeItGoes() throws {

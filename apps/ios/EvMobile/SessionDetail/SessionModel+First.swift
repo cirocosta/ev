@@ -7,7 +7,8 @@ import Foundation
 /// settles it, and no other send does any storage work.
 extension SessionModel {
     func needsNewDraft(_ input: FirstInput) -> Bool {
-        input.expectedIncarnation == nil || (inputIncarnation.map { $0 != input.expectedIncarnation } ?? false)
+        input.expectedIncarnation == nil || (input.requiresPlanning && input.planningReceipt == nil)
+            || (inputIncarnation.map { $0 != input.expectedIncarnation } ?? false)
     }
 
     /// A session opened from the list, whose start the app may have ended
@@ -42,6 +43,7 @@ extension SessionModel {
     /// disk until the server has it.
     func sendRecovered() {
         guard let input = recovered, !recoveredDiscarded else { return }
+        guard !needsNewDraft(input) else { return }
         guard input.photos.isEmpty else {
             guard inputAvailable(input.expectedIncarnation) else {
                 error = ErrorText(summary: supportsSessionInputs == false ? Self.upgradeMessage
@@ -69,18 +71,19 @@ extension SessionModel {
                 self.error = ErrorText(summary: "The saved photos are only available in the original session.")
                 return nil
             }
+            rememberDraftAttachments(input.attachments, incarnation: life)
             return (input.text, input.attachments)
         }
         let generation = inputLifeGeneration
         guard let saved = await prepareRecoveredPhotos(input, life: life, forDraft: true),
               generation == inputLifeGeneration, inputAvailable(life), recovered == saved,
               let copy = saved.draftCopy else { return nil }
+        rememberDraftAttachments(copy.attachments, incarnation: life)
         return (saved.text, copy.attachments)
     }
 
     /// Images the app ended before uploading go up now, as the person
-    /// sends them. Their bytes remain on disk until acceptance, because an
-    /// upload has no incarnation guard of its own.
+    /// sends them. Their bytes remain on disk until the message is accepted.
     private func uploadRecovered(_ input: FirstInput) async {
         guard let life = input.expectedIncarnation else { return }
         let generation = inputLifeGeneration
@@ -106,7 +109,9 @@ extension SessionModel {
         if attachments.isEmpty {
             for (i, photo) in input.photos.enumerated() {
                 guard generation == inputLifeGeneration, inputAvailable(life), recovered == input else { return nil }
-                guard let attachment = await upload(photo.bytes, mime: photo.mime, name: "photo-\(i + 1)") else { return nil }
+                guard let attachment = await upload(
+                    photo.bytes, mime: photo.mime, name: "photo-\(i + 1)", expectedIncarnation: life
+                ) else { return nil }
                 guard generation == inputLifeGeneration, inputAvailable(life), recovered == input else { return nil }
                 attachments.append(attachment)
             }

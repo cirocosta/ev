@@ -12,6 +12,20 @@ enum StartPairing {
     static let replaced = "This machine was paired again while the session started. "
         + "Your words are still here: start again to send them."
 
+    /// Hand an uncertain create to recovery without adopting the reply's life.
+    @MainActor static func recoverUnbound(
+        _ attempt: Attempt, at ref: SessionRef, firsts: FirstInputs = .shared,
+        starts: PendingStarts = .shared, current: () -> Endpoint?
+    ) async -> Bool {
+        guard attempt.uncertain, let pairing = attempt.pairing, pairing == current(),
+              let saved = await firsts.pending(ref, pairing: pairing.pairing),
+              saved.input.id == attempt.firstInput, saved.input.expectedIncarnation == nil,
+              saved.input.attempted, saved.input.text == (attempt.prompt?.message ?? ""),
+              saved.input.photos == attempt.photos.map(\.staged), pairing == current() else { return false }
+        guard await starts.retire(server: ref.server, session: ref.id, input: attempt.firstInput, pairing: pairing.pairing) != nil else { return false }
+        return pairing == current()
+    }
+
     /// Keeps the start's first message on disk for the session at `ref`
     /// (see `FirstInputs`), while `done` still lands on its pairing:
     /// `current` is the machine's pairing as it is at each call. Nil when
@@ -19,18 +33,20 @@ enum StartPairing {
     /// pairing to offer, and the draft stays.
     @MainActor static func keep(
         _ message: String, photos: [StagedPhoto] = [], for ref: SessionRef, after done: Attempt,
+        incarnation: String? = nil,
         in store: FirstInputs = .shared, current: () -> Endpoint?
     ) async -> (id: String, kept: Bool)? {
         guard let pairing = done.pairing, pairing == current() else { return nil }
-        let written = await store.start(
-            message, photos: photos, id: done.firstInput, pairing: pairing.pairing, for: ref
+        let written = await store.startTracked(
+            message, photos: photos, id: done.firstInput, pairing: pairing.pairing,
+            incarnation: incarnation, planningReceipt: done.planningReceipt,
+            requiresPlanning: done.prompt?.mode == .plan, for: ref
         )
-        // paired again during the hop to the store: only this input goes.
         guard pairing == current() else {
-            await store.settle(written.id, at: ref)
+            if written.created { await store.settle(written.id, at: ref, expectedIncarnation: incarnation) }
             return nil
         }
-        return written
+        return (written.id, written.kept)
     }
 }
 

@@ -169,8 +169,9 @@ actor PendingStarts {
     /// for a caller that also unlinks them; nil when the receipt could
     /// not be written, and the start is left as it was.
     @discardableResult
-    func retire(server: URL, session: String) -> [URL]? {
+    func retire(server: URL, session: String, input: String? = nil, pairing: String? = nil) -> [URL]? {
         guard let head = head(server, session) else { return [] }
+        guard (input == nil || head.firstInput == input), (pairing == nil || head.pairing == pairing) else { return nil }
         return retire(head)
     }
 
@@ -222,6 +223,7 @@ actor PendingStarts {
         let server: URL
         let session: String
         let firstInput: String
+        let pairing: String?
         let sources: [String?]
     }
 

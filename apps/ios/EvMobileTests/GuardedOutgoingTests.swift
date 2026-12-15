@@ -3,31 +3,31 @@
 import Foundation
 import Testing
 
-private final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
+final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     private nonisolated(unsafe) static var capability: [String: Bool] = [:]
     private nonisolated(unsafe) static var counts: [String: Int] = [:]
-    private nonisolated(unsafe) static var uploads: [String: Int] = [:]
-    static func client() -> EvClient {
+    private nonisolated(unsafe) static var uploads: [String: [String]] = [:]
+    static func client(pairing: String = "") -> EvClient {
         let name = UUID().uuidString
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Self.self]
-        return EvClient(endpoint: Endpoint(baseURL: URL(string: "http://fixture.test")!, token: ""), clientName: name, configuration: config)
+        return EvClient(endpoint: Endpoint(baseURL: URL(string: "http://fixture.test")!, token: "", pairing: pairing), clientName: name, configuration: config)
     }
     static func set(_ value: Bool, for client: EvClient) { lock.withLock { capability[client.clientName] = value } }
     static func infoCount(_ client: EvClient) -> Int { lock.withLock { counts[client.clientName, default: 0] } }
-    static func uploadCount(_ client: EvClient) -> Int { lock.withLock { uploads[client.clientName, default: 0] } }
+    static func uploadPaths(_ client: EvClient) -> [String] { lock.withLock { uploads[client.clientName] ?? [] } }
     override static func canInit(with _: URLRequest) -> Bool { true }
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let name = request.value(forHTTPHeaderField: "X-Ev-Client") ?? ""
         let photo = request.url!.path.hasSuffix("/blobs")
         let (supported, number) = Self.lock.withLock { () -> (Bool, Int) in
-            if photo { Self.uploads[name, default: 0] += 1 } else { Self.counts[name, default: 0] += 1 }
+            if photo { Self.uploads[name, default: []].append(request.url!.path) } else { Self.counts[name, default: 0] += 1 }
             return (Self.capability[name, default: false], Self.counts[name, default: 0])
         }
         let body = photo ? #"{"ref":"abc","mime":"image/png"}"#
-            : (supported ? #"{"api":9,"capabilities":["session-inputs-v1"]}"# : #"{"api":9,"capabilities":[]}"#)
+            : (supported ? #"{"api":9,"capabilities":["session-inputs-v2"]}"# : #"{"api":9,"capabilities":["session-inputs-v1"]}"#)
         DispatchQueue.global().asyncAfter(deadline: .now() + (number == 1 && !photo ? 0.2 : 0.01)) { [self] in
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -38,12 +38,68 @@ private final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+@MainActor
+struct GuardedPhotoTests {
+    @Test func draftUploadUsesTheDisplayedSession() async throws {
+        let client = CapabilityAndPhotoStub.client()
+        let model = try guardedModel(client, Receipts())
+        let bytes = Data([1, 2, 3])
+        model.supportsSessionInputs = nil
+        #expect(await model.upload(bytes, mime: "image/png", name: "photo", expectedIncarnation: "shown") == nil)
+        #expect(CapabilityAndPhotoStub.uploadPaths(client).isEmpty)
+        model.supportsSessionInputs = true
+        #expect(await model.upload(bytes, mime: "image/png", name: "photo", expectedIncarnation: "metadata") == nil)
+        let attachment = await model.upload(bytes, mime: "image/png", name: "photo", expectedIncarnation: "shown")
+        #expect(attachment?.ref == "abc")
+        #expect(CapabilityAndPhotoStub.uploadPaths(client) == ["/v1/sessions/\(model.id)/incarnations/shown/blobs"])
+    }
+
+    @Test(arguments: [true, false])
+    func startPhotosUseTheCreatedSession(supported: Bool) async throws {
+        let client = CapabilityAndPhotoStub.client()
+        CapabilityAndPhotoStub.set(supported, for: client)
+        let sessions = SessionsModel(clients: [client])
+        let created = fixtureInfo()
+        var attempt = Attempt(machine: client.endpoint.baseURL, id: created.id, place: .ownFolder)
+        try attempt.prepare(on: client)
+        let photo = StartPhoto(photo: .init(bytes: Data([1, 2]), mime: "image/png"))
+        do {
+            let uploaded = try await StartPhoto.upload([photo], to: created, after: attempt, in: sessions) { _ in }
+            #expect(supported && uploaded.first?.ref == "abc")
+        } catch {
+            #expect(!supported && error is StartRefusal)
+        }
+        #expect(CapabilityAndPhotoStub.uploadPaths(client) == (supported ? ["/v1/sessions/s/incarnations/fixture/blobs"] : []))
+    }
+
+    @Test func aLateUploadCannotAttachToAReplacement() async throws {
+        let client = HeldPhotoStub.makeClient()
+        let model = try guardedModel(client, Receipts())
+        let photo = Task {
+            await model.upload(Data([1]), mime: "image/png", name: "photo", expectedIncarnation: "shown")
+        }
+        for _ in 0 ..< 1000 where !HeldPhotoStub.started(client) { try await Task.sleep(for: .milliseconds(1)) }
+        try #require(HeldPhotoStub.started(client))
+        model.receive(.reset)
+        fixtureLife(model, incarnation: "replacement")
+        model.receive(liveFrame())
+        HeldPhotoStub.release(client)
+        #expect(await photo.value == nil)
+    }
+}
+
 private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private nonisolated(unsafe) static var held: HeldPhotoStub?
-    static var started: Bool { lock.withLock { held != nil } }
-    static func release() {
-        let pending = lock.withLock { let value = held; held = nil; return value }
+    private nonisolated(unsafe) static var held: [String: HeldPhotoStub] = [:]
+    static func makeClient() -> EvClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Self.self]
+        return EvClient(endpoint: Endpoint(baseURL: URL(string: "http://held.test")!, token: ""),
+                        clientName: UUID().uuidString, configuration: config)
+    }
+    static func started(_ client: EvClient) -> Bool { lock.withLock { held[client.clientName] != nil } }
+    static func release(_ client: EvClient) {
+        let pending = lock.withLock { held.removeValue(forKey: client.clientName) }
         guard let pending else { return }
         let response = HTTPURLResponse(url: pending.request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         pending.client?.urlProtocol(pending, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -52,14 +108,15 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     }
     override static func canInit(with _: URLRequest) -> Bool { true }
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { Self.lock.withLock { Self.held = self } }
+    override func startLoading() {
+        let name = request.value(forHTTPHeaderField: "X-Ev-Client") ?? ""
+        Self.lock.withLock { Self.held[name] = self }
+    }
     override func stopLoading() {}
 }
 
 @MainActor @Test func recoveredUploadDoesNotLosePhotosWhenLifeChanges() async throws {
-    let config = URLSessionConfiguration.ephemeral
-    config.protocolClasses = [HeldPhotoStub.self]
-    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://held.test")!, token: ""), clientName: "held-photo", configuration: config)
+    let client = HeldPhotoStub.makeClient()
     let ref = SessionRef(server: client.endpoint.baseURL, id: "s")
     let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "held-photo-\(UUID())"))
     let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
@@ -70,12 +127,12 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     model.receive(liveFrame())
     for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
     model.sendRecovered()
-    for _ in 0 ..< 1000 where !HeldPhotoStub.started { try await Task.sleep(for: .milliseconds(1)) }
-    #expect(HeldPhotoStub.started)
+    for _ in 0 ..< 1000 where !HeldPhotoStub.started(client) { try await Task.sleep(for: .milliseconds(1)) }
+    try #require(HeldPhotoStub.started(client))
     model.receive(.reset)
     fixtureLife(model, incarnation: "replacement")
     model.receive(liveFrame())
-    HeldPhotoStub.release()
+    HeldPhotoStub.release(client)
     for _ in 0 ..< 1000 where model.uploadingRecovered { try await Task.sleep(for: .milliseconds(1)) }
     #expect(await firsts.pending(ref)?.input.photos == [photo])
     #expect(model.recovered?.id == "old")
@@ -126,7 +183,7 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     for _ in 0 ..< 1000 where firstReceipt.posted.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
     #expect(firstReceipt.posted == [input.id])
     let sent = try #require(firstReceipt.images.first)
-    #expect(sent.count == 1 && CapabilityAndPhotoStub.uploadCount(client) == 1)
+    #expect(sent.count == 1 && CapabilityAndPhotoStub.uploadPaths(client) == ["/v1/sessions/s/incarnations/fixture/blobs"])
     #expect(await firsts.pending(ref)?.input.attachments == sent)
     #expect(await firsts.pending(ref)?.input.photos == [photo])
     firstReceipt.lose(input.id)
@@ -142,7 +199,7 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     #expect(secondReceipt.posted == [input.id])
     #expect(secondReceipt.images == [sent])
     #expect(secondReceipt.texts == [input.text] && secondReceipt.incarnations == ["fixture"])
-    #expect(CapabilityAndPhotoStub.uploadCount(client) == 1)
+    #expect(CapabilityAndPhotoStub.uploadPaths(client).count == 1)
     secondReceipt.deliver(input.id)
 }
 
@@ -182,7 +239,7 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     model.supportsSessionInputs = true
     let copy = try #require(await model.copyRecoveredToDraft(original))
     #expect(copy.0.isEmpty && copy.1.count == 1)
-    #expect(CapabilityAndPhotoStub.uploadCount(client) == 1)
+    #expect(CapabilityAndPhotoStub.uploadPaths(client) == ["/v1/sessions/s/incarnations/fixture/blobs"])
     let reopened = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: Receipts().submit)
     fixtureLife(reopened)
     reopened.receive(liveFrame())
@@ -190,7 +247,7 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     let saved = try #require(reopened.recovered)
     #expect(saved.photos == [photo] && saved.id == "old")
     #expect(await reopened.copyRecoveredToDraft(saved)?.1 == copy.1)
-    #expect(CapabilityAndPhotoStub.uploadCount(client) == 1)
+    #expect(CapabilityAndPhotoStub.uploadPaths(client).count == 1)
 }
 
 @MainActor @Test func replacedFirstPhotoCanBeCopiedForANewOwner() async throws {
@@ -203,12 +260,14 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     let receipts = Receipts()
     let model = SessionModel(client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: receipts.submit)
     fixtureLife(model, incarnation: "replacement")
+    model.receive(.named("l"))
     model.receive(liveFrame())
     for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
     let recovered = try #require(model.recovered)
     #expect(model.needsNewDraft(recovered))
     let copy = try #require(await model.copyRecoveredToDraft(recovered))
     #expect(copy.0 == input.text && copy.1.count == 1)
+    #expect(CapabilityAndPhotoStub.uploadPaths(client) == ["/v1/sessions/s/incarnations/replacement/blobs"])
     #expect(await firsts.pending(ref)?.input.photos == [photo])
     #expect(await firsts.pending(ref)?.input.attachments == input.attachments)
     #expect(await firsts.pending(ref)?.input.expectedIncarnation == input.expectedIncarnation)
@@ -241,6 +300,7 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     CapabilityAndPhotoStub.set(true, for: client)
     let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: receipts.submit)
     fixtureLife(model)
+    model.receive(.named("l"))
     model.receive(liveFrame())
     let verification = Task { await model.resolveSessionInputs(force: true) }
     while CapabilityAndPhotoStub.infoCount(client) == 0 { await Task.yield() }
@@ -260,6 +320,8 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     let receipts = Receipts()
     let client = CapabilityAndPhotoStub.client()
     let model = SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
+    model.receive(.named("l"))
+    model.receive(liveFrame())
     let id = try #require(model.send("hello", mode: .queue))
     for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
     fixtureLife(model)
@@ -278,18 +340,18 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     #expect(!model.inputAvailable("replacement"))
 }
 
-private final class InputLookupStub: URLProtocol, @unchecked Sendable {
+final class InputLookupStub: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     private nonisolated(unsafe) static var replies: [String: (Int, String)] = [:]
     private nonisolated(unsafe) static var counts: [String: Int] = [:]
     private nonisolated(unsafe) static var posts: [String: Int] = [:]
 
-    static func client(status: Int, incarnation: String?) -> EvClient {
+    static func client(status: Int, incarnation: String?, baseURL: URL = URL(string: "http://stub.test")!) -> EvClient {
         let name = UUID().uuidString
         lock.withLock { replies[name] = (status, incarnation ?? "") }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [InputLookupStub.self]
-        return EvClient(endpoint: Endpoint(baseURL: URL(string: "http://stub.test")!, token: ""),
+        return EvClient(endpoint: Endpoint(baseURL: baseURL, token: ""),
                         clientName: name, configuration: config)
     }
     static func count(_ client: EvClient) -> Int { lock.withLock { counts[client.clientName, default: 0] } }
@@ -335,6 +397,7 @@ private func guardedModel(_ client: EvClient, _ receipts: Receipts) throws -> Se
     model.supportsSessionInputs = true
     let start = #"{"seq":1,"type":"session","session":{"id":"\#(id)","incarnation":"shown"}}"#
     model.receive(.event(try JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    model.receive(.named("l"))
     model.receive(liveFrame())
     return model
 }
@@ -382,7 +445,9 @@ func ambiguousSendRequiresMatchingLife(life: String) async throws {
     let id = String(repeating: "a", count: 32)
     let info = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","incarnation":"life"}"#.utf8))
     let model = SessionModel(client: client, id: id, info: info)
-    model.supportsSessionInputs = true
+    fixtureLife(model, incarnation: "life")
+    model.receive(.named("l"))
+    model.receive(liveFrame())
     let input = try #require(model.send("hello", mode: .queue))
     while !model.failed(input) { await Task.yield() }
     model.retry(try #require(model.outgoing.first))
@@ -408,7 +473,7 @@ func ambiguousSendRequiresMatchingLife(life: String) async throws {
     await receipts.settle(posts: 1)
     follow.cancel()
     #expect(await FirstInputs(directory: directory).pending(ref)?.input.expectedIncarnation == "original")
-    try await firsts.attach([], to: inputID, at: ref)
+    try await firsts.attach([], to: inputID, life: "original", at: ref, pairing: "")
     #expect(await FirstInputs(directory: directory).pending(ref)?.input.expectedIncarnation == "original")
     receipts.lose(inputID)
 }
@@ -440,7 +505,7 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     } else {
         #expect(receipts.posted.isEmpty)
         #expect(InputLookupStub.count(client) == 0)
-        #expect(model.outgoing.first?.uncertain == true)
+        #expect(model.recovered?.id == inputID)
     }
 }
 
@@ -506,6 +571,7 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let receipts = Receipts()
     let model = SessionModel(client: client, id: String(repeating: "a", count: 32), info: nil, submit: receipts.submit)
     model.supportsSessionInputs = true
+    model.receive(.named("l"))
     model.receive(liveFrame())
     let id = try #require(model.send("hello", mode: .queue))
     for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
@@ -538,7 +604,9 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let id = String(repeating: "a", count: 32)
     let info = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","incarnation":"life"}"#.utf8))
     let model = SessionModel(client: client, id: id, info: info)
-    model.supportsSessionInputs = true
+    fixtureLife(model, incarnation: "life")
+    model.receive(.named("l"))
+    model.receive(liveFrame())
     let input = try #require(model.send("hello", mode: .queue))
     for _ in 0 ..< 1000 where !model.failed(input) { try await Task.sleep(for: .milliseconds(1)) }
     #expect(model.failed(input))
@@ -553,6 +621,8 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "first-unknown-\(UUID())"))
     let model = SessionModel(client: client, id: sessionID, info: nil, firsts: firsts, submit: receipts.submit)
     model.supportsSessionInputs = nil
+    model.receive(.named("l"))
+    model.receive(liveFrame())
     let id = try #require(model.send("hello", mode: .queue))
     for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
     #expect(model.failed(id) && receipts.posted.isEmpty)
@@ -563,8 +633,7 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     restored.receive(liveFrame())
     for _ in 0 ..< 1000 where restored.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
     restored.sendRecovered()
-    for _ in 0 ..< 1000 where !restored.failed(restoredID) { try await Task.sleep(for: .milliseconds(1)) }
-    #expect(restored.failed(restoredID) && receipts.posted.isEmpty)
+    #expect(restored.recovered?.id == restoredID && receipts.posted.isEmpty)
 }
 
 @MainActor @Test func unknownCapabilityKeepsRecoveredPhotosWithoutUploading() async throws {
@@ -650,7 +719,7 @@ func discardedLookupOffersEditNeverSameIDRetry(planPrompt: Bool) async throws {
     await Task.yield()
     #expect(receipts.posted == [id])
     let edit = try #require(model.takeBack(discarded))
-    #expect(edit.text == "do this" && edit.planningReceipt == proof)
+    #expect(edit.text == "do this" && (planPrompt ? edit.planningReceipt == proof : edit.expectedPlanning == false))
     let next = try #require(model.send(edit.text, mode: .queue, planningReceipt: proof))
     #expect(next != id)
     await receipts.settle(posts: 2)
