@@ -344,3 +344,36 @@ fn a_cut_record_reconnects_from_the_last_complete_sequence() {
     assert_eq!(reconnects, 1);
     assert!(requests.join().unwrap()[1].0.contains("after=1 "));
 }
+
+#[test]
+fn a_complete_json_object_without_newline_is_replayed_after_cut() {
+    let (client, requests) = crate::tests::server(vec![
+        "{\"seq\":1,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}".into(),
+        "{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n{\"seq\":3,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"close\"}\n".into(),
+    ]);
+    let mut seqs = Vec::new();
+    let mut reconnects = 0;
+    client
+        .follow_paced(
+            "s",
+            0,
+            |signal| {
+                if let Signal::Event(event) = signal {
+                    seqs.push(event.seq);
+                }
+                ControlFlow::Continue(())
+            },
+            (
+                Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(1)),
+                |_| {
+                    reconnects += 1;
+                    reconnects > 1
+                },
+            ),
+            None,
+        )
+        .unwrap();
+    assert_eq!(seqs, [1, 2, 3]);
+    assert_eq!(reconnects, 1);
+    assert!(requests.join().unwrap()[1].0.contains("after=1 "));
+}

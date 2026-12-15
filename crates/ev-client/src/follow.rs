@@ -457,10 +457,13 @@ pub(crate) fn decode_lines(block: &[u8], out: &mut Vec<Decoded>) {
         if line.trim_ascii().is_empty() {
             continue;
         }
+        // only the stream's end leaves a line without its newline.
+        if line.last() != Some(&b'\n') {
+            out.push(Decoded::Cut);
+            continue;
+        }
         out.push(match serde_json::from_slice::<Box<Event>>(line) {
             Ok(e) => Decoded::Event(e),
-            // only the stream's end leaves a line without its newline.
-            Err(_) if line.last() != Some(&b'\n') => Decoded::Cut,
             Err(err) => undecodable(line, err.to_string()),
         });
     }
@@ -792,7 +795,7 @@ mod tests {
             r#"{"time":"2026-10-18T10:00:04Z","type":"status","status":{"activity":"thinking"}}"#,
             r#"{"seq":4,"time":"2026-10-18T10:00:05Z","type":"close"}"#,
         ];
-        let (seen, ended) = alike(&lines.join("\n"));
+        let (seen, ended) = alike(&(lines.join("\n") + "\n"));
         assert_eq!(seen.len(), 6, "{seen:?}");
         assert_eq!(seen[2], "KeepAlive");
         assert!(seen[3].starts_with("Unreadable(3"), "{seen:?}");
@@ -824,7 +827,7 @@ mod tests {
             r#"{"time":"2026-11-13T10:00:00Z","type":"ping","ping":{"reason":"later"}}"#,
             r#"{"seq":1,"time":"2026-11-13T10:00:00Z","type":"close"}"#,
         ];
-        let (seen, ended) = alike(&lines.join("\n"));
+        let (seen, ended) = alike(&(lines.join("\n") + "\n"));
         assert_eq!(seen, ["KeepAlive", "KeepAlive", "KeepAlive", "1 close"]);
         assert_eq!(ended, "Ok(true)");
     }

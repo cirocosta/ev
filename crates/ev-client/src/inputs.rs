@@ -93,6 +93,7 @@ pub(crate) fn accepted(
         return Err(Error::Decode("unknown input acceptance".into()));
     }
     let null_receipt = object.get("input").is_some_and(serde_json::Value::is_null);
+    let has_lineage = object.contains_key("lineage");
     let answer: command::Accepted = serde_json::from_value(json)
         .map_err(|e| Error::Decode(format!("command acceptance: {e}")))?;
     let blank = plan_lineage.is_none()
@@ -105,8 +106,17 @@ pub(crate) fn accepted(
         && input.voice.is_none()
         && input.resume.is_none()
         && input.turn.is_none();
-    if null_receipt || (input.expected_incarnation.is_some() && !blank && answer.input.is_none()) {
+    if null_receipt
+        || (!blank
+            && answer.input.is_none()
+            && (input.expected_incarnation.is_some() || has_lineage))
+    {
         return Err(Error::Decode("missing input receipt".into()));
+    }
+    if let (Some(expected), Some(actual)) = (plan_lineage, answer.lineage.as_deref())
+        && expected != actual
+    {
+        return Err(Error::Decode("invalid input receipt".into()));
     }
     if let Some(receipt) = &answer.input {
         let lineage = answer.lineage.as_deref().filter(|s| !s.trim().is_empty());
@@ -114,7 +124,6 @@ pub(crate) fn accepted(
             || receipt.seq == 0
             || receipt.seq > answer.seq
             || lineage.is_none()
-            || plan_lineage.is_some_and(|expected| Some(expected) != lineage)
         {
             return Err(Error::Decode("invalid input receipt".into()));
         }
@@ -134,7 +143,10 @@ impl Retry {
         self.uncertain |= match &error {
             Error::Io(_) | Error::Decode(_) => true,
             Error::Refused { status, code, .. } => {
-                *status >= 500 || code.is_empty() || code == "unavailable"
+                crate::follow::transient(*status)
+                    || *status >= 500
+                    || code.is_empty()
+                    || code == "unavailable"
             }
             Error::Invalid(_) => false,
         };

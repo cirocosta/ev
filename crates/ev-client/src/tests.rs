@@ -2307,3 +2307,79 @@ fn command_validates_receipts_for_input_and_plan_input_on_both_transports() {
     ));
     assert_eq!(server.join().unwrap().len(), 4);
 }
+
+#[test]
+fn strict_input_rejects_partial_modern_receipts_but_accepts_legacy() {
+    let input = command::InputCommand {
+        id: "input".into(),
+        text: "work".into(),
+        ..Default::default()
+    };
+    let ordinary = Command::Input(input.clone());
+    let plan = Command::PlanInput(command::PlanInputCommand {
+        input,
+        lineage: "journal".into(),
+    });
+    for command in [&ordinary, &plan] {
+        assert!(crate::inputs::accepted(br#"{"seq":4}"#, command, false).is_ok());
+        assert!(
+            crate::inputs::accepted(br#"{"seq":4,"lineage":"journal"}"#, command, false).is_err()
+        );
+        assert!(
+            crate::inputs::accepted(br#"{"seq":4,"lineage":"other"}"#, command, false).is_err()
+        );
+    }
+}
+
+#[test]
+fn strict_input_408_with_code_remains_uncertain_after_conflict() {
+    let mut retry = crate::inputs::Retry::default();
+    let refusal = |status, code: &str| Error::Refused {
+        status,
+        code: code.into(),
+        text: "test".into(),
+        reason: None,
+    };
+    assert!(retry.failure(refusal(408, "timeout")).is_ok());
+    assert!(
+        retry
+            .failure(refusal(409, "conflict"))
+            .unwrap_err()
+            .uncertain
+    );
+}
+
+#[test]
+fn strict_input_transports_keep_proxy_timeout_uncertain_after_conflict() {
+    let timeout = r#"{"code":"timeout","error":"proxy timeout"}"#;
+    let conflict = r#"{"code":"conflict","error":"rejected"}"#;
+    let (client, server) = raw_server(vec![
+        (408, timeout.into()),
+        (409, conflict.into()),
+        (408, timeout.into()),
+        (409, conflict.into()),
+    ]);
+    let input = Input {
+        id: "input".into(),
+        text: "work".into(),
+        ..Default::default()
+    };
+    assert!(
+        client
+            .submit_with_outcome("s", &input, None)
+            .unwrap_err()
+            .uncertain
+    );
+    assert!(
+        block_on(
+            client
+                .transport()
+                .unwrap()
+                .submit_with_outcome("s", &input, None)
+        )
+        .unwrap_err()
+        .uncertain
+    );
+    let seen = server.join().unwrap();
+    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+}
