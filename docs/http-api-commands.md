@@ -353,19 +353,15 @@ After an uncertain response, resend the exact request.
 | --- | --- | --- |
 | `enabled` | Yes | `true` to enter Plan mode, `false` to leave it. |
 
-Requires an open session and an existing workspace. If a turn is open,
-the new selection takes effect when the turn ends; the current turn
-keeps its mode. The next turn uses the selection even if it starts from
-already queued input or a child result. Selection alone starts no turn.
-Setting the latest selected value appends nothing; selecting the current
-effective value cancels a pending switch. A successful response includes
-`seq` and `lineage` for the journal that accepted the selection.
-A working goal answers `409` with
-`Pause or clear the goal before changing Plan mode`. Implementing a
-presented plan still requires an idle session. See [Plan mode](ev-view/planning.md).
+Requires an open session and an existing workspace. The current turn
+keeps its mode. The next turn uses the latest selection, even for queued
+input or a child result. Selecting a mode starts no turn. Repeating
+the selection appends nothing. Reselecting the current mode cancels a pending switch.
+A working goal returns `409` with `Pause or clear the goal before changing Plan mode`.
+Implementing a [presented plan](ev-view/planning.md) still requires an idle session.
 
-In the response, `seq` is a high-water mark and `lineage` identifies the
-owner journal for [`input.submit_plan`](http-api-plan.md).
+The response includes a high-water mark (`seq`) and the owner journal's
+`lineage` for [`input.submit_plan`](http-api-plan.md).
 
 ### `project.move`
 
