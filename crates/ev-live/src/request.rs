@@ -917,6 +917,53 @@ fn named(error: RequestError, snap: &Slot<SessionSnap>) -> RequestError {
     }
 }
 
+fn planning_outcome(receipt: Option<ev_protocol::command::Accepted>) -> Outcome {
+    receipt.map_or(Outcome::Accepted, |receipt| {
+        Outcome::PlanningSaved(Arc::new(receipt))
+    })
+}
+
+fn title_outcome(title: Option<ev_protocol::command::TitleEdit>) -> Outcome {
+    title.map_or(Outcome::Accepted, |title| {
+        Outcome::TitleSaved(Arc::new(title))
+    })
+}
+
+async fn deliver(
+    source: &dyn Source,
+    session: &SessionKey,
+    command: Command,
+    submit: Option<SubmitBinding>,
+    route: Option<crate::DirectoryRoute>,
+) -> Result<Outcome, RequestError> {
+    if let Some(binding) = submit {
+        source
+            .request_submit(session.clone(), command, binding)
+            .await
+            .map(planning_outcome)
+    } else if let Command::Planning { enabled } = command {
+        source
+            .request_planning(session.clone(), enabled)
+            .await
+            .map(planning_outcome)
+    } else if let Some(route) = route {
+        source
+            .request_on_route(session.clone(), command, route)
+            .await
+            .map(title_outcome)
+    } else if command.guarded_title() {
+        source
+            .request_with_title_receipt(session.clone(), command)
+            .await
+            .map(title_outcome)
+    } else {
+        source
+            .request(session.clone(), command)
+            .await
+            .map(|()| Outcome::Accepted)
+    }
+}
+
 /// Sends one session's commands to the source, in order, until the follow
 /// is cancelled or its queue is dropped.
 pub(crate) async fn worker(
@@ -951,50 +998,7 @@ pub(crate) async fn worker(
         // command that acts without being seen, that is not a refusal
         let open = command.may_act_unseen();
         let binding = command.is_input().then(|| submit.clone()).flatten();
-        let send = async {
-            if let Some(binding) = submit {
-                source
-                    .request_submit(session.clone(), command, binding)
-                    .await
-                    .map(|receipt| {
-                        receipt.map_or(Outcome::Accepted, |receipt| {
-                            Outcome::PlanningSaved(Arc::new(receipt))
-                        })
-                    })
-            } else if let Command::Planning { enabled } = command {
-                source
-                    .request_planning(session.clone(), enabled)
-                    .await
-                    .map(|receipt| {
-                        receipt.map_or(Outcome::Accepted, |receipt| {
-                            Outcome::PlanningSaved(Arc::new(receipt))
-                        })
-                    })
-            } else if let Some(route) = route {
-                source
-                    .request_on_route(session.clone(), command, route)
-                    .await
-                    .map(|title| {
-                        title.map_or(Outcome::Accepted, |title| {
-                            Outcome::TitleSaved(Arc::new(title))
-                        })
-                    })
-            } else if command.guarded_title() {
-                source
-                    .request_with_title_receipt(session.clone(), command)
-                    .await
-                    .map(|title| {
-                        title.map_or(Outcome::Accepted, |title| {
-                            Outcome::TitleSaved(Arc::new(title))
-                        })
-                    })
-            } else {
-                source
-                    .request(session.clone(), command)
-                    .await
-                    .map(|()| Outcome::Accepted)
-            }
-        };
+        let send = deliver(&*source, &session, command, submit, route);
         let mut outcome = tokio::select! {
             () = cancel.cancelled() => Err(if open { cut() } else { closed() }),
             outcome = send => outcome,

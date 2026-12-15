@@ -225,18 +225,8 @@ async fn send(
             return submit(
                 transport,
                 session,
-                Input {
-                    id,
-                    text,
-                    mode: mode.name().into(),
-                    attachments,
-                    ..Input::default()
-                },
-                ev_client::SubmitOptions {
-                    expected_incarnation: expected,
-                    plan_lineage: None,
-                    expected_planning: None,
-                },
+                text_input(id, text, mode.name(), attachments),
+                expected.into(),
                 failed,
             )
             .await;
@@ -251,13 +241,7 @@ async fn send(
             return submit(
                 transport,
                 session,
-                Input {
-                    id,
-                    text,
-                    mode: ev_protocol::QUEUE.into(),
-                    attachments,
-                    ..Input::default()
-                },
+                text_input(id, text, ev_protocol::QUEUE, attachments),
                 ev_client::SubmitOptions {
                     expected_incarnation: expected,
                     plan_lineage: Some(&lineage),
@@ -273,25 +257,9 @@ async fn send(
             turn,
             attachments,
         } => {
-            return submit(
-                transport,
-                session,
-                Input {
-                    id,
-                    text,
-                    turn: Some(turn.into()),
-                    attachments,
-                    mode: ev_protocol::STEER.into(),
-                    ..Input::default()
-                },
-                ev_client::SubmitOptions {
-                    expected_incarnation: expected,
-                    plan_lineage: None,
-                    expected_planning: None,
-                },
-                failed,
-            )
-            .await;
+            let mut input = text_input(id, text, ev_protocol::STEER, attachments);
+            input.turn = Some(turn.into());
+            return submit(transport, session, input, expected.into(), failed).await;
         }
         Command::Shell { id, command } => transport
             .command(session, &Wire::Shell(command::ShellCommand { id, command }))
@@ -355,11 +323,7 @@ async fn send(
                 transport,
                 session,
                 plan_input(id, &plan),
-                ev_client::SubmitOptions {
-                    expected_incarnation: expected,
-                    plan_lineage: None,
-                    expected_planning: None,
-                },
+                expected.into(),
                 failed,
             )
             .await;
@@ -367,6 +331,21 @@ async fn send(
     }
     .map(|()| None)
     .map_err(failed)
+}
+
+fn text_input(
+    id: String,
+    text: String,
+    mode: &str,
+    attachments: Vec<ev_protocol::Attachment>,
+) -> Input {
+    Input {
+        id,
+        text,
+        mode: mode.into(),
+        attachments,
+        ..Input::default()
+    }
 }
 
 /// Sends one input with its original identity, retaining uncertain outcomes.
@@ -725,7 +704,7 @@ pub(super) async fn create_volume_session(
             }
             client
         } else {
-            client.expect("unbound start has a client")
+            client.ok_or_else(moved)?
         };
         client
             .create_volume_session(&create, |step| {
@@ -762,7 +741,7 @@ pub(super) async fn create_volume_session(
 pub(super) async fn fork(
     inner: Arc<Inner>,
     source: SessionKey,
-    request: ForkRequest,
+    mut request: ForkRequest,
 ) -> Result<Forked, RequestError> {
     let valid_id = ev_protocol::peer::valid_session;
     if !valid_id(&source.id)
@@ -774,16 +753,21 @@ pub(super) async fn fork(
     }
     let target = SessionKey::new(&source.machine, &request.target);
     let created = request.created;
-    if !created
-        && request
-            .source_incarnation
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
-    {
-        return Err(RequestError::new(
-            "The source session incarnation is unavailable; no fork was created.",
-        ));
-    }
+    let source_incarnation = if created {
+        None
+    } else {
+        Some(
+            request
+                .source_incarnation
+                .take()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    RequestError::new(
+                        "The source session incarnation is unavailable; no fork was created.",
+                    )
+                })?,
+        )
+    };
     if let Some(input) = &request.input
         && let Err(error) = input.validate()
     {
@@ -798,56 +782,7 @@ pub(super) async fn fork(
         };
     }
     let prior_incarnation = request.incarnation.clone();
-    let work = async {
-        if inner.registry.routed(&source.machine).is_none() {
-            inner.discover_for_request().await;
-        }
-        let binding = request.source_binding.as_ref().filter(|_| !created);
-        if binding.is_some_and(|b| b.incarnation() != request.source_incarnation.as_deref()) {
-            return Err(RequestError::new("The selected source session changed."));
-        }
-        let route = input_route(&inner, &source, binding).await?;
-        let client = inner
-            .registry
-            .client_on_route(&source.machine, &route)
-            .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
-        let owner = Arc::clone(&inner);
-        tokio::task::spawn_blocking(move || {
-            let incarnation = if created {
-                request.incarnation.clone()
-            } else {
-                let answer = client.fork_guarded(
-                    &source.id,
-                    &request.target,
-                    request.seq,
-                    request
-                        .source_incarnation
-                        .as_deref()
-                        .expect("source incarnation checked"),
-                );
-                owner.wake_listings();
-                let info = answer.map_err(|error| failure(&error, true, true))?;
-                if info.id != request.target {
-                    return Err(RequestError::Uncertain(
-                        "the server did not confirm the requested fork id".into(),
-                    ));
-                }
-                info.incarnation
-            };
-            let first_input = match request.input {
-                Some(input) => match incarnation.as_deref().filter(|s| !s.trim().is_empty()) {
-                    Some(expected) => fork_input(&client, &request.target, expected, input),
-                    None => Err(RequestError::new(
-                        "The fork incarnation is unavailable; its first input was not sent.",
-                    )),
-                },
-                None => Ok(()),
-            };
-            Ok((incarnation, first_input))
-        })
-        .await
-        .map_err(|_| RequestError::Uncertain("the fork worker did not return a result".into()))?
-    };
+    let work = fork_work(&inner, source, request, source_incarnation);
     let (incarnation, first_input) = match work.await {
         Ok(result) => result,
         Err(error) if created => (prior_incarnation, Err(error)),
@@ -858,6 +793,62 @@ pub(super) async fn fork(
         incarnation,
         first_input,
     })
+}
+
+async fn fork_work(
+    inner: &Arc<Inner>,
+    source: SessionKey,
+    request: ForkRequest,
+    source_incarnation: Option<String>,
+) -> Result<(Option<String>, Result<(), RequestError>), RequestError> {
+    if inner.registry.routed(&source.machine).is_none() {
+        inner.discover_for_request().await;
+    }
+    let binding = request
+        .source_binding
+        .as_ref()
+        .filter(|_| source_incarnation.is_some());
+    if binding.is_some_and(|b| b.incarnation() != source_incarnation.as_deref()) {
+        return Err(RequestError::new("The selected source session changed."));
+    }
+    let route = input_route(inner, &source, binding).await?;
+    let client = inner
+        .registry
+        .client_on_route(&source.machine, &route)
+        .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
+    let owner = Arc::clone(inner);
+    tokio::task::spawn_blocking(move || {
+        let incarnation = if let Some(source_incarnation) = source_incarnation {
+            let answer = client.fork_guarded(
+                &source.id,
+                &request.target,
+                request.seq,
+                &source_incarnation,
+            );
+            owner.wake_listings();
+            let info = answer.map_err(|error| failure(&error, true, true))?;
+            if info.id != request.target {
+                return Err(RequestError::Uncertain(
+                    "the server did not confirm the requested fork id".into(),
+                ));
+            }
+            info.incarnation
+        } else {
+            request.incarnation.clone()
+        };
+        let first_input = match request.input {
+            Some(input) => match incarnation.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(expected) => fork_input(&client, &request.target, expected, input),
+                None => Err(RequestError::new(
+                    "The fork incarnation is unavailable; its first input was not sent.",
+                )),
+            },
+            None => Ok(()),
+        };
+        Ok((incarnation, first_input))
+    })
+    .await
+    .map_err(|_| RequestError::Uncertain("the fork worker did not return a result".into()))?
 }
 
 fn fork_input(
@@ -912,8 +903,6 @@ fn fork_input(
         })
 }
 
-/// Regenerates the label of `session`, and clears the custom title that
-/// the caller asked to replace once the label is new.
 /// Reads one nonblocking question card and the target its operations
 /// must name.
 pub(super) async fn question(
@@ -928,6 +917,8 @@ pub(super) async fn question(
         .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
+/// Regenerates the label of `session`, and clears the custom title that
+/// the caller asked to replace once the label is new.
 pub(super) async fn refresh_label(
     inner: Arc<Inner>,
     session: SessionKey,
