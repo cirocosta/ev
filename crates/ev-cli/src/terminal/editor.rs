@@ -19,6 +19,7 @@ pub(super) struct Draft {
     // caret movement keeps the recovery. editing the text makes it the user's.
     pub(super) recovery: Option<Recovery>,
     pub(super) shell_painted: bool,
+    pub(super) goal_target: Option<std::sync::Arc<super::history::GoalTarget>>,
 }
 
 impl std::ops::Deref for Draft {
@@ -48,11 +49,13 @@ impl Draft {
             preferred_column: None,
             recovery: None,
             shell_painted: false,
+            goal_target: None,
         }
     }
     pub fn clear(&mut self) {
         self.recovery = None;
         self.shell_painted = false;
+        self.goal_target = None;
         self.preferred_column = None;
         self.text.clear();
         self.cursor = 0;
@@ -60,6 +63,7 @@ impl Draft {
     pub fn set(&mut self, text: &str) {
         self.recovery = None;
         self.shell_painted = false;
+        self.goal_target = None;
         self.preferred_column = None;
         text.clone_into(&mut self.text);
         self.cursor = self.text.len();

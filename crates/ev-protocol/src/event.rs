@@ -948,6 +948,9 @@ pub struct Message {
     pub human_shell: bool,
     #[serde(default)]
     pub input: String,
+    /// Server-recorded origin of a delivered input.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub from: WorkInput,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub async_answer: Option<Box<crate::async_question::Correlation>>,
     #[serde(default)]
@@ -989,6 +992,17 @@ pub struct Message {
     /// conversation that ended; its text starts with [`VOICE_HEADER`].
     #[serde(default)]
     pub voice: bool,
+}
+
+/// Delivered inputs with server-written Goal or Plan mode instructions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkInput {
+    Goal,
+    Plan,
+    #[default]
+    #[serde(other)]
+    Other,
 }
 
 /// Starts the text of the user message that carries a voice
@@ -3196,7 +3210,7 @@ impl Input {
         let Some(plan) = &self.implementation else {
             return Ok(());
         };
-        if plan.goal && plan.content.len() > 16 * 1024 {
+        if plan.goal && plan.content.len() > crate::MAX_GOAL_OBJECTIVE_BYTES {
             return Err("plan implementation requires a plan of at most 16 KiB; shorten and present it again".into());
         }
         if self.mode != STEER

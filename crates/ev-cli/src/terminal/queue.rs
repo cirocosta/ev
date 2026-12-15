@@ -109,7 +109,11 @@ impl Ui<'_> {
         self.painted_prompt.queue_changed();
         self.draft.clear();
         // recalling the exact command parks a draft and its caret on another row.
-        if self.history.get(self.recalled) != Some(&canonical) {
+        if self
+            .history
+            .get(self.recalled)
+            .is_none_or(|entry| entry.text != canonical)
+        {
             if !retrying {
                 self.remember(&original);
             }

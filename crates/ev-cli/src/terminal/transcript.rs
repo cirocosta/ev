@@ -56,6 +56,9 @@ impl TerminalTranscript {
         let mut items = turn.items.iter();
         while let Some(item) = items.next() {
             match item {
+                Item::User { from, .. } if let Some(label) = super::generated_work_input(*from) => {
+                    self.write(out, Kind::Context, feed::block("·", label))?;
+                }
                 Item::User {
                     input,
                     text,

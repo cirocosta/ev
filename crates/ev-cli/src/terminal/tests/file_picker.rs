@@ -26,7 +26,7 @@ fn cancelling_a_workspace_path_search_keeps_the_draft_and_caret() {
     ui.paint_prompt();
     ui.paste("here");
     assert_eq!(&*ui.draft, "Compare\nhere before 界");
-    assert_eq!(ui.history, Vec::<String>::new());
+    assert!(ui.history.is_empty());
     assert_eq!(ui.controller, "other");
 }
 
@@ -174,7 +174,7 @@ fn an_observer_inserts_only_the_painted_match_into_the_recalled_draft() {
     ui.paste("!");
     assert_eq!(&*ui.draft, "Compare\nsrc/Basil 雪\\u{202e}.txt! before 雪");
     assert_eq!(ui.controller, "other");
-    assert_eq!(ui.history, ["Compare\n before 雪"]);
+    assert_eq!(ui.history_lines(), ["Compare\n before 雪"]);
     key(&mut ui, KeyCode::Down);
     assert_eq!(&*ui.draft, "parked unsent draft");
     ui.reporter()(Update::Print("done".into()));
