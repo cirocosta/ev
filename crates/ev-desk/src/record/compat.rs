@@ -149,6 +149,7 @@ fn the_old_viewer_reads_a_workbench_that_holds_attachments_and_unknown_fields_su
     state.attachments = vec![SavedChip {
         name: "shot.png".into(),
         attachment: None,
+        incarnation: None,
         path: Some("/tmp/shot.png".into()),
     }];
     state.extra.insert("later".into(), serde_json::json!(7));

@@ -490,15 +490,6 @@ impl Desk {
         work: Work,
         binding: ev_live::SubmitBinding,
     ) {
-        self.attach_start_with(key, work, Some(binding));
-    }
-
-    fn attach_start_with(
-        &mut self,
-        key: &SessionKey,
-        work: Work,
-        binding: Option<ev_live::SubmitBinding>,
-    ) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         match work {
             Work::Prepare {
@@ -506,6 +497,12 @@ impl Desk {
                 source,
                 cancel,
             } => {
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == *key) {
+                    tab.data
+                        .composer
+                        .attach
+                        .bind_upload(ticket, binding.clone());
+                }
                 let job = Job {
                     owner: Owner::Session(Asked {
                         key: key.clone(),
@@ -571,7 +568,6 @@ impl Desk {
                 let last = AtomicU8::new(0);
                 let (progress_inbox, progress_waker, progress_asked) =
                     (Arc::clone(&inbox), waker.clone(), asked.clone());
-                let binding = binding.unwrap_or_else(|| self.wiring.hub().submit_binding(key));
                 if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == *key) {
                     tab.data
                         .composer
@@ -635,8 +631,13 @@ impl Desk {
         let owner = self.wiring.hub().submit_binding(&asked.key);
         let tab = self.tabs.iter_mut().nth(at).expect("a tab at its position");
         let chips = &mut tab.data.composer.attach;
+        let mut preparation_binding = None;
         let reply = match step {
-            Step::Prepared(answer) => chips.prepared(asked.ticket, answer),
+            Step::Prepared(answer) => {
+                let (reply, binding) = chips.prepared_for_owner(asked.ticket, answer, &owner);
+                preparation_binding = binding;
+                reply
+            }
             Step::Checked(readable) => chips.checked(asked.ticket, readable),
             Step::Progress(percent) => {
                 chips.progress(asked.ticket, percent);
@@ -668,8 +669,10 @@ impl Desk {
                 icon.rgba,
             );
         }
-        if let Some(work) = reply.work {
-            self.attach_start(&asked.key, work);
+        if let Some(work) = reply.work
+            && let Some(binding) = preparation_binding
+        {
+            self.attach_start_bound(&asked.key, work, binding);
         }
         self.again = true;
     }

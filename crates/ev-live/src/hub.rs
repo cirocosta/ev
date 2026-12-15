@@ -1129,6 +1129,11 @@ impl Hub {
         submit_binding_in(&self.inner, session)
     }
 
+    /// Check an existing binding without allocating a new one during a frame.
+    pub fn holds_binding(&self, binding: &crate::SubmitBinding) -> bool {
+        holds_binding(&self.inner, binding)
+    }
+
     /// Sends an input or its setup using the same observed session binding.
     pub fn request_submit(
         &self,
@@ -1891,8 +1896,15 @@ impl Hub {
         let progress: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(progress);
         self.inner.handle.spawn(async move {
             let name: Arc<str> = image.name.as_str().into();
-            let answer = upload_in(&inner, session.clone(), image, progress, binding.clone()).await;
-            if answer.is_ok() && !binding.same_owner(&submit_binding_in(&inner, &session)) {
+            if session != binding.0.session {
+                done(Err(UploadError::Failed {
+                    name,
+                    reason: "The selected session changed.".into(),
+                }));
+                return;
+            }
+            let answer = upload_in(&inner, session, image, progress, binding.clone()).await;
+            if answer.is_ok() && !holds_binding(&inner, &binding) {
                 done(Err(UploadError::Failed {
                     name,
                     reason: "The session owner changed; retry the image.".into(),
@@ -3320,7 +3332,15 @@ fn fact(answer: MemoryAnswer) -> Result<Arc<Fact>, RequestError> {
     }
 }
 
-/// One upload, under the bound on how many run.
+fn holds_binding(inner: &Inner, binding: &crate::SubmitBinding) -> bool {
+    let follows = inner.follows.lock();
+    follows.by_key.get(&binding.0.session).is_some_and(|entry| {
+        binding.incarnation().is_some()
+            && binding.0.start_route == entry.start_route
+            && binding.observed(&entry.slot.load())
+    })
+}
+
 fn submit_binding_in(inner: &Inner, session: &SessionKey) -> crate::SubmitBinding {
     let follows = inner.follows.lock();
     let entry = follows.by_key.get(session);
@@ -3337,6 +3357,7 @@ fn submit_binding_in(inner: &Inner, session: &SessionKey) -> crate::SubmitBindin
     }))
 }
 
+/// One upload, under the bound on how many run.
 async fn upload_in(
     inner: &Arc<Inner>,
     session: SessionKey,

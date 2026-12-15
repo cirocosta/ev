@@ -242,6 +242,122 @@ fn a_paste_in_the_same_frame_as_enter_blocks_a_bang_command() {
 }
 
 #[test]
+fn restored_reference_needs_the_same_live_incarnation_without_upload() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let key = rig.desk().active_key().unwrap().clone();
+    let binding = rig.desk().hub().submit_binding(&key);
+    let incarnation = binding.incarnation().expect("live fixture").to_owned();
+    let attachment = ev_protocol::Attachment {
+        reference: "a".repeat(64),
+        name: "saved.png".into(),
+        mime: "image/png".into(),
+        ..Default::default()
+    };
+    let saved = ev_desk::record::workbench::SavedChip {
+        name: "saved.png".into(),
+        attachment: Some(attachment.clone()),
+        incarnation: Some(incarnation),
+        path: None,
+    };
+    rig.desk().feed().unwrap().composer.attach.restore(&[saved]);
+    rig.cmd('l', code::L);
+    send(&mut rig, "saved image");
+    rig.settle("saved image sent", |_| !bus.sent().is_empty());
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. } if attachments == &[attachment.clone()])
+    );
+    assert!(bus.uploads().is_empty());
+
+    let (mut replaced, bus) = Rig::with_bus(&calm_session());
+    let saved = ev_desk::record::workbench::SavedChip {
+        name: "old.png".into(),
+        attachment: Some(attachment),
+        incarnation: Some("other-life".into()),
+        path: None,
+    };
+    replaced
+        .desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(&[saved]);
+    replaced.cmd('l', code::L);
+    send(&mut replaced, "keep image");
+    let chips = &replaced.desk().feed().unwrap().composer.attach;
+    assert!(
+        matches!(&chips.chips()[0].state, State::Failed(why) if why.contains("cannot be verified"))
+    );
+    assert!(!chips.chips()[0].can_retry());
+    assert!(bus.uploads().is_empty());
+}
+
+#[test]
+fn restored_reference_does_not_rebind_after_route_retirement() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let key = rig.desk().active_key().unwrap().clone();
+    let incarnation = rig
+        .desk()
+        .hub()
+        .submit_binding(&key)
+        .incarnation()
+        .unwrap()
+        .to_owned();
+    rig.desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(&[ev_desk::record::workbench::SavedChip {
+            name: "saved.png".into(),
+            attachment: Some(ev_protocol::Attachment {
+                reference: "a".repeat(64),
+                name: "saved.png".into(),
+                mime: "image/png".into(),
+                ..Default::default()
+            }),
+            incarnation: Some(incarnation),
+            path: Some("/tmp/saved.png".into()),
+        }]);
+    rig.nudge();
+    let revision = rig.desk().feed().unwrap().composer.attach.saved_revision();
+    bus.retire_follow();
+    rig.cmd('l', code::L);
+    send(&mut rig, "keep image");
+    assert!(bus.sent().is_empty());
+    assert!(matches!(
+        &rig.desk().feed().unwrap().composer.attach.chips()[0].state,
+        State::Failed(_)
+    ));
+    assert!(rig.desk().feed().unwrap().composer.attach.saved_revision() > revision);
+    let saved = rig.desk().feed().unwrap().composer.attach.saved();
+    assert!(saved[0].attachment.is_none());
+    assert_eq!(saved[0].path.as_deref(), Some("/tmp/saved.png"));
+    let mut restored = ev_desk::chrome::attach::Attachments::default();
+    restored.restore(&saved);
+    assert!(matches!(restored.chips()[0].state, State::Checking));
+}
+
+#[test]
+fn retiring_a_route_while_a_paste_is_preparing_prevents_upload() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.cmd('l', code::L);
+    rig.queue_paste(None, Some(png(32, 16)));
+    // Preparation starts after the frame drains the inbox. Retire the
+    // machine before the next frame can process its result.
+    assert!(rig.script.frame(rig.window));
+    assert_eq!(chips(&mut rig)[0].1, State::Preparing);
+    bus.retire_follow();
+    settle_chips(
+        &mut rig,
+        "the paste stayed local",
+        |chips| matches!(&chips[0].1, State::Failed(why) if why.contains("owner changed")),
+    );
+    assert!(rig.desk().feed().unwrap().composer.attach.chips()[0].can_retry());
+    assert_eq!(bus.uploads_entered(), 0);
+}
+
+#[test]
 fn a_pasted_image_becomes_a_chip_that_uploads_and_is_ready() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     let raw = png(64, 32);

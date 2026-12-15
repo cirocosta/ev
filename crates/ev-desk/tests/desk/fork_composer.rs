@@ -150,11 +150,12 @@ fn restored_image_without_owner_cannot_be_sent_to_a_reused_session() {
         .restore(&[ev_desk::record::workbench::SavedChip {
             name: "old.png".into(),
             attachment: Some(attachment),
+            incarnation: None,
             path: None,
         }]);
     submit(&mut rig, "/fork keep this draft");
     let composer = &rig.desk().feed().unwrap().composer;
-    assert!(composer.notice().unwrap().contains("session owner changed"));
+    assert!(composer.notice().unwrap().contains("no verified owner"));
     assert_eq!(composer.field.text(), "/fork keep this draft");
     assert!(bus.forks.lock().unwrap().is_empty());
 }
@@ -177,11 +178,12 @@ fn restored_image_without_owner_cannot_enter_an_ordinary_input() {
         .restore(&[ev_desk::record::workbench::SavedChip {
             name: "old.png".into(),
             attachment: Some(attachment),
+            incarnation: None,
             path: None,
         }]);
     submit(&mut rig, "keep this draft");
     let composer = &rig.desk().feed().unwrap().composer;
-    assert!(composer.notice().unwrap().contains("session owner changed"));
+    assert!(composer.notice().unwrap().contains("no verified owner"));
     assert_eq!(composer.field.text(), "keep this draft");
     assert!(bus.sent().is_empty());
 }

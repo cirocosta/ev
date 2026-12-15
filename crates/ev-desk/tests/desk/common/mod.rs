@@ -593,7 +593,10 @@ pub type ForkCalls = Arc<
     >,
 >;
 
+type RetireFollow = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
+
 pub struct Fixture {
+    retire_follow: RetireFollow,
     pub forks: ForkCalls,
     pub events: Vec<ev_protocol::Event>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
@@ -677,9 +680,40 @@ type DirAnswer =
     tokio::sync::oneshot::Sender<Result<ev_live::DirectoryListing, ev_live::RequestError>>;
 
 impl Fixture {
+    fn bus(&self) -> Bus {
+        Bus {
+            retire_follow: Arc::clone(&self.retire_follow),
+            forks: Arc::clone(&self.forks),
+            hold: Arc::clone(&self.hold),
+            stall: Arc::clone(&self.stall),
+            commands: Arc::clone(&self.commands),
+            entered: Arc::clone(&self.entered),
+            refusals: Arc::clone(&self.refusals),
+            title_receipt: Arc::clone(&self.title_receipt),
+            plan_receipt: Arc::clone(&self.plan_receipt),
+            plan_queue_error: Arc::clone(&self.plan_queue_error),
+            later: Arc::clone(&self.later),
+            blobs: Arc::clone(&self.blobs),
+            facts: Arc::clone(&self.facts),
+            host: Arc::clone(&self.host),
+            dirs: Arc::clone(&self.dirs),
+            dir_polled: Arc::clone(&self.dir_polled),
+            status_paths: Arc::clone(&self.status_paths),
+            files: Arc::clone(&self.files),
+            retired_file_session: Arc::clone(&self.retired_file_session),
+            git: Arc::clone(&self.git),
+            uploaded: Arc::clone(&self.uploaded),
+            upload_entered: Arc::clone(&self.upload_entered),
+            upload_hold: Arc::clone(&self.upload_hold),
+            upload_refusals: Arc::clone(&self.upload_refusals),
+            upload_refusals_named: Arc::clone(&self.upload_refusals_named),
+        }
+    }
+
     /// The journal in `lines` (one event of JSON each).
     pub fn parse(lines: &str) -> Self {
         Self {
+            retire_follow: Arc::default(),
             events: lines
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("an event"))
@@ -809,8 +843,10 @@ impl ev_live::Source for Fixture {
             .clone();
         let controller = self.controller.clone();
         let later = Arc::clone(&self.later);
+        let retire_follow = Arc::clone(&self.retire_follow);
         Box::pin(async move {
-            let (origin, _retire) = ev_live::DirectoryRoute::staged();
+            let (origin, retire) = ev_live::DirectoryRoute::staged();
+            *retire_follow.lock().unwrap() = Some(Box::new(retire));
             let mut signals = vec![
                 ev_live::Signal::Connected,
                 ev_live::Signal::FollowOrigin(Arc::new(origin)),
@@ -1214,6 +1250,7 @@ pub fn models() -> ev_live::Models {
 
 /// The handles of a fixture's recorded commands and refusals.
 pub struct Bus {
+    retire_follow: RetireFollow,
     pub forks: ForkCalls,
     pub hold: Arc<std::sync::atomic::AtomicBool>,
     pub stall: Arc<std::sync::atomic::AtomicBool>,
@@ -1242,6 +1279,14 @@ pub struct Bus {
 }
 
 impl Bus {
+    pub fn retire_follow(&self) {
+        self.retire_follow
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("a live follow")();
+    }
+
     /// The file requests received so far, in order: `(path, save)`.
     pub fn file_calls(&self) -> Vec<(String, Option<(String, String)>)> {
         let files = self.files.lock().expect("files");
@@ -1657,32 +1702,7 @@ impl Rig {
                 .insert((*id).to_owned(), Fixture::parse(text).events);
         }
         controller.clone_into(&mut fixture.controller);
-        let bus = Bus {
-            forks: Arc::clone(&fixture.forks),
-            hold: Arc::clone(&fixture.hold),
-            stall: Arc::clone(&fixture.stall),
-            commands: Arc::clone(&fixture.commands),
-            entered: Arc::clone(&fixture.entered),
-            refusals: Arc::clone(&fixture.refusals),
-            title_receipt: Arc::clone(&fixture.title_receipt),
-            plan_receipt: Arc::clone(&fixture.plan_receipt),
-            plan_queue_error: Arc::clone(&fixture.plan_queue_error),
-            later: Arc::clone(&fixture.later),
-            blobs: Arc::clone(&fixture.blobs),
-            facts: Arc::clone(&fixture.facts),
-            host: Arc::clone(&fixture.host),
-            dirs: Arc::clone(&fixture.dirs),
-            dir_polled: Arc::clone(&fixture.dir_polled),
-            status_paths: Arc::clone(&fixture.status_paths),
-            files: Arc::clone(&fixture.files),
-            retired_file_session: Arc::clone(&fixture.retired_file_session),
-            git: Arc::clone(&fixture.git),
-            uploaded: Arc::clone(&fixture.uploaded),
-            upload_entered: Arc::clone(&fixture.upload_entered),
-            upload_hold: Arc::clone(&fixture.upload_hold),
-            upload_refusals: Arc::clone(&fixture.upload_refusals),
-            upload_refusals_named: Arc::clone(&fixture.upload_refusals_named),
-        };
+        let bus = fixture.bus();
         let mut setup = Setup::new(Arc::new(fixture));
         setup.restored.sidebar_open = true;
         if let Some(dir) = records {

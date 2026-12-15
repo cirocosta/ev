@@ -473,6 +473,7 @@ impl Desk {
             chips.push(SavedChip {
                 name: attachment.name,
                 attachment: None,
+                incarnation: None,
                 path: Some(path.to_owned()),
             });
         }

@@ -474,6 +474,7 @@ impl Mark {
 #[derive(PartialEq, Eq)]
 enum PhotoState {
     Loading,
+    Retired,
     Ready,
     TooSmall,
     Failed(Arc<str>),
@@ -654,6 +655,7 @@ impl LabelDraft {
 pub(crate) struct Canvas {
     pub origin: Origin,
     pub destination: Destination,
+    pub owner: Option<ev_live::SubmitBinding>,
     pub ticket: u64,
     pub save: Save,
     pub cancel: bool,
@@ -690,6 +692,7 @@ impl Canvas {
         Self {
             origin,
             destination,
+            owner: None,
             ticket,
             save: Save::Idle,
             toolbar: Toolbar::default(),
@@ -780,10 +783,24 @@ impl Canvas {
         self.photo.as_ref()?.replacing.as_ref()
     }
 
-    pub(crate) fn sync_photo(&mut self, pictures: &Pictures) -> bool {
+    pub(crate) fn sync_photo(&mut self, pictures: &Pictures, hub: &ev_live::Hub) -> bool {
         let Some(photo) = &mut self.photo else {
             return false;
         };
+        if photo.state == PhotoState::Retired {
+            return false;
+        }
+        // An inline child's photo is read from the child, but the drawing
+        // belongs to the session whose composer opened the canvas.
+        if matches!(self.destination, Destination::Session(_))
+            && self
+                .owner
+                .as_ref()
+                .is_none_or(|owner| !hub.holds_binding(owner))
+        {
+            photo.state = PhotoState::Retired;
+            return true;
+        }
         let state = match pictures.store().peek(photo.texture) {
             ImageState::Ready(image) => {
                 let (width, height) = image.size();
@@ -1691,6 +1708,9 @@ impl Canvas {
             Some(PhotoState::Loading) => return Some(("Loading image…", role::TEXT_2)),
             Some(PhotoState::TooSmall) => {
                 return Some(("Image is too small to annotate", role::TEXT_2));
+            }
+            Some(PhotoState::Retired) => {
+                return Some(("The session owner changed; reopen the image.", role::DANGER));
             }
             Some(PhotoState::Failed(why)) => return Some((why, role::DANGER)),
             _ => {}

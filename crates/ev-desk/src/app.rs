@@ -1346,6 +1346,12 @@ impl Desk {
         let mut memory_notices = Vec::new();
         let mut jump = None;
         for tab in self.tabs.iter_mut() {
+            if tab.data.composer.attach.needs_restored_binding() {
+                tab.data
+                    .composer
+                    .attach
+                    .bind_restored(&hub.submit_binding(&tab.key));
+            }
             let feed =
                 !covered && workbench.is_visible(crate::panes::Resource::Session(tab.serial));
             let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
@@ -2198,7 +2204,7 @@ impl App for Desk {
         let voice_changed = self.wake_voice();
         let expanded = self.observe_expansion();
         let canvas_image = self.canvas.as_mut().is_some_and(|canvas| {
-            let photo = canvas.sync_photo(&self.pictures);
+            let photo = canvas.sync_photo(&self.pictures, self.wiring.hub());
             canvas.sync_settled() || photo
         });
         #[cfg(feature = "probe")]

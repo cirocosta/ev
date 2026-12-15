@@ -494,7 +494,10 @@ pub struct SavedChip {
     /// The attachment of a ready chip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment: Option<ev_protocol::Attachment>,
-    /// The file of a chip that did not finish.
+    /// The session incarnation that accepted a ready attachment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incarnation: Option<String>,
+    /// The original file, when available for an explicit retry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }

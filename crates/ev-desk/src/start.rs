@@ -2300,7 +2300,7 @@ impl Desk {
             None => {}
         }
         let key = key.clone();
-        for work in composer.attach.start_uploads() {
+        for work in composer.attach.start_uploads(&binding) {
             self.attach_start_bound(&key, work, binding.clone());
         }
         self.again = true;

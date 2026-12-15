@@ -399,7 +399,7 @@ impl Desk {
             || out.submitted.is_none()
             || composer.queue_mode(&snap).is_some();
         let mut goal = None;
-        let mut start_uploads = Vec::new();
+        let mut start_uploads = None;
         let sent = if let Some((revision, queue)) = out.shell {
             let blocked = if queue {
                 Some("Shell commands are not queued. Press Enter to run.")
@@ -494,7 +494,14 @@ impl Desk {
                         .any(|chip| matches!(chip.state, crate::chrome::attach::State::Local))
                     {
                         composer.cancel_initial();
-                        start_uploads = composer.attach.start_uploads();
+                        let Some(binding) = &presented else {
+                            composer.say(
+                                "Wait for the displayed session to catch up; your draft is kept.",
+                            );
+                            return false;
+                        };
+                        start_uploads =
+                            Some((binding.clone(), composer.attach.start_uploads(binding)));
                         composer.say("Uploading photos. Press Enter again when they are ready.");
                         return false;
                     }
@@ -586,8 +593,10 @@ impl Desk {
         if let Some((command, value)) = &out.command {
             self.run_slash_at(tab_index, *command, value.as_deref());
         }
-        for work in start_uploads {
-            self.attach_start(&key, work);
+        if let Some((binding, work)) = start_uploads {
+            for step in work {
+                self.attach_start_bound(&key, step, binding.clone());
+            }
         }
         if out.aim == Some(composer::Aim::Plan) {
             if !plan_start_ready {

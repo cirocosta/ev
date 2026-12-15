@@ -100,7 +100,7 @@ pub(crate) fn show(
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("chip").with(chip.id), &pill, |ui| {
                 let free = editable(chip.id);
-                let edit = free && (chip.annotatable().is_some() || chip.state == State::Local);
+                let edit = free && (chip.editable_image() || chip.state == State::Local);
                 let body = Style::row()
                     .size(Sizing::FIT, Sizing::Fixed(HEIGHT))
                     .padding(Edges::xy(INSET, 0.0))
