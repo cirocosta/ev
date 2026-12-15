@@ -167,6 +167,8 @@ pub struct Attachments {
     /// added, removed or ready): not with progress or a failure, which
     /// the record does not hold.
     saved_revision: u64,
+    /// Last follow publication checked for a matching restored image.
+    restore_checked: Option<u64>,
     /// Changes when a reader changes the draft's images, excluding work progress.
     content_revision: u64,
     local: bool,
@@ -379,6 +381,7 @@ impl Attachments {
                     item.incarnation.as_deref().filter(|s| !s.trim().is_empty())
                 {
                     let id = self.stage(&item.name, State::Ready(attachment.clone()), false);
+                    self.restore_checked = None;
                     let chip = self.chip_mut(id);
                     chip.saved_incarnation = Some(incarnation.to_owned());
                     chip.source = item
@@ -586,27 +589,46 @@ impl Attachments {
         }
     }
 
-    /// Bind restored references at the first matching live observation.
-    pub(crate) fn needs_restored_binding(&self) -> bool {
-        self.chips.iter().any(|chip| {
-            chip.owner.is_none()
-                && chip.saved_incarnation.is_some()
-                && matches!(chip.state, State::Ready(_))
-        })
-    }
-
-    pub(crate) fn bind_restored(&mut self, owner: &SubmitBinding) {
-        for chip in &mut self.chips {
-            if chip.owner.is_none()
-                && matches!(chip.state, State::Ready(_))
-                && chip
-                    .saved_incarnation
-                    .as_deref()
-                    .is_some_and(|incarnation| owner.matches_live_incarnation(incarnation))
-            {
-                chip.owner = Some(owner.clone());
+    /// Check once per restore or follow publication, even in hidden tabs.
+    /// Unrelated publications need no binding or follow-map lock.
+    pub(crate) fn reconcile_restored(
+        &mut self,
+        hub: &ev_live::Hub,
+        key: &ev_live::SessionKey,
+        slot: &ev_live::Slot<ev_live::SessionSnap>,
+    ) {
+        if self.chips.is_empty() {
+            return;
+        }
+        let generation = slot.generation();
+        if self.restore_checked == Some(generation) {
+            return;
+        }
+        self.restore_checked = Some(generation);
+        let mut waiting = self
+            .chips
+            .iter_mut()
+            .filter(|chip| {
+                chip.owner.is_none()
+                    && chip.saved_incarnation.is_some()
+                    && matches!(chip.state, State::Ready(_))
+            })
+            .peekable();
+        if waiting.peek().is_none() {
+            return;
+        }
+        let snap = slot.load();
+        if let Some(life) = snap.live_incarnation() {
+            let mut owner = None;
+            for chip in waiting.filter(|chip| chip.saved_incarnation.as_deref() == Some(life)) {
+                let binding = owner.get_or_insert_with(|| hub.submit_binding(key));
+                if !binding.observed(&snap) || !binding.matches_live_incarnation(life) {
+                    break;
+                }
+                chip.owner = Some(binding.clone());
             }
         }
+        hub.retire(snap);
     }
 
     pub(crate) fn prepared_for_owner(

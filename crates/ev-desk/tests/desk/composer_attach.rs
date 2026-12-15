@@ -293,6 +293,94 @@ fn restored_reference_needs_the_same_live_incarnation_without_upload() {
 }
 
 #[test]
+fn restored_image_waits_for_a_matching_owner_without_rechecking_each_frame() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let attachment = ev_protocol::Attachment {
+        reference: "a".repeat(64),
+        name: "saved.png".into(),
+        mime: "image/png".into(),
+        ..Default::default()
+    };
+    let saved = ev_desk::record::workbench::SavedChip {
+        name: "saved.png".into(),
+        attachment: Some(attachment.clone()),
+        incarnation: Some("later-life".into()),
+        path: None,
+    };
+    rig.desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(std::slice::from_ref(&saved));
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    let before = rig.desk().hub().submit_binding_count();
+    for _ in 0..8 {
+        rig.nudge();
+    }
+    bus.append(r#"{"seq":11,"time":"2026-10-18T10:05:00Z","type":"message","message":{"role":"assistant","text":"new row"}}"#);
+    rig.settle("unrelated row published", |desk| {
+        desk.feed().unwrap().slot().load().seq == 11
+    });
+    rig.nudge();
+    assert_eq!(
+        rig.desk().hub().submit_binding_count(),
+        before,
+        "hidden frames and unrelated rows must not recheck the owner"
+    );
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.attach.saved(),
+        vec![saved]
+    );
+    assert!(bus.uploads().is_empty());
+    assert!(bus.sent().is_empty());
+
+    // A new replay for the same session eventually supplies the recorded
+    // incarnation. Its live route can bind the still-ready reference.
+    let journal = calm_session().replace("fixture-life", "later-life");
+    let (origin, _retire) = ev_live::DirectoryRoute::staged();
+    let mut signals = vec![
+        ev_live::Signal::Reset,
+        ev_live::Signal::Connected,
+        ev_live::Signal::FollowOrigin(std::sync::Arc::new(origin)),
+        ev_live::Signal::Lineage("fixture".into()),
+    ];
+    signals.extend(
+        journal
+            .lines()
+            .map(|line| ev_live::Signal::Event(Box::new(serde_json::from_str(line).unwrap()))),
+    );
+    signals.push(ev_live::Signal::Event(Box::new(
+        serde_json::from_value(
+            serde_json::json!({"seq":0,"time":"2026-10-18T12:00:00Z","type":"live",
+            "live":{"status":{"activity":""},"controller":"","text":""}}),
+        )
+        .unwrap(),
+    )));
+    let previous = rig.desk().feed().unwrap().slot().load();
+    bus.later.lock().unwrap().extend(signals);
+    rig.settle("matching owner published", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let snap = feed.slot().load();
+            snap.status == ev_live::Status::Live && !previous.same_source(&snap)
+        })
+    });
+    rig.nudge();
+    assert_eq!(rig.desk().hub().submit_binding_count(), before + 1);
+    rig.desk().set_settings_open(false);
+    rig.nudge();
+    rig.cmd('l', code::L);
+    send(&mut rig, "saved image");
+    rig.settle("saved image sent", |_| !bus.sent().is_empty());
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. }
+        if attachments == &[attachment])
+    );
+    assert!(bus.uploads().is_empty());
+}
+
+#[test]
 fn ready_paste_keeps_its_incarnation_when_saved_after_route_retirement() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     paste(&mut rig, png(32, 16));

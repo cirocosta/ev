@@ -1346,12 +1346,7 @@ impl Desk {
         let mut memory_notices = Vec::new();
         let mut jump = None;
         for tab in self.tabs.iter_mut() {
-            if tab.data.composer.attach.needs_restored_binding() {
-                tab.data
-                    .composer
-                    .attach
-                    .bind_restored(&hub.submit_binding(&tab.key));
-            }
+            tab.data.reconcile_restored(hub);
             let feed =
                 !covered && workbench.is_visible(crate::panes::Resource::Session(tab.serial));
             let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);

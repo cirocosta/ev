@@ -456,6 +456,8 @@ struct Inner {
     notes: UnboundedSender<Note>,
     next_request: AtomicU64,
     next_incarnation: AtomicU64,
+    #[cfg(feature = "probe")]
+    submit_bindings: AtomicU64,
     /// Chunk yields of every folder, see `Hub::chunk_yields`.
     #[cfg(feature = "probe")]
     yields: Arc<AtomicU64>,
@@ -532,6 +534,8 @@ impl Hub {
             notes,
             next_request: AtomicU64::new(0),
             next_incarnation: AtomicU64::new(0),
+            #[cfg(feature = "probe")]
+            submit_bindings: AtomicU64::new(0),
             #[cfg(feature = "probe")]
             yields: Arc::new(AtomicU64::new(0)),
             wakes,
@@ -1129,7 +1133,15 @@ impl Hub {
 
     /// Freezes the session identity currently shown for a new input.
     pub fn submit_binding(&self, session: &SessionKey) -> crate::SubmitBinding {
+        #[cfg(feature = "probe")]
+        self.inner.submit_bindings.fetch_add(1, Ordering::Relaxed);
         submit_binding_in(&self.inner, session)
+    }
+
+    /// Number of binding lookups, for frame-work regression tests.
+    #[cfg(feature = "probe")]
+    pub fn submit_binding_count(&self) -> u64 {
+        self.inner.submit_bindings.load(Ordering::Relaxed)
     }
 
     /// Check an existing binding without allocating a new one during a frame.

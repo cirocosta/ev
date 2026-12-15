@@ -329,8 +329,19 @@ impl SessionSnap {
             && self.follow_origin == other.follow_origin
     }
 
+    /// The incarnation of an open session on the current live follow.
+    /// Use this to filter saved references before acquiring a write binding.
+    pub fn live_incarnation(&self) -> Option<&str> {
+        self.current_origin()?;
+        self.incarnation.as_deref().filter(|s| !s.trim().is_empty())
+    }
+
     /// The endpoint of the live session displayed by this snapshot.
     pub fn voice_origin(&self) -> Option<&crate::DirectoryRoute> {
+        self.current_origin()
+    }
+
+    fn current_origin(&self) -> Option<&crate::DirectoryRoute> {
         if self.closed || self.status != Status::Live {
             return None;
         }

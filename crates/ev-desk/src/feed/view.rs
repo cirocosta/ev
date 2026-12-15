@@ -415,6 +415,12 @@ impl FeedTab {
         &self.slot
     }
 
+    pub(crate) fn reconcile_restored(&mut self, hub: &Hub) {
+        self.composer
+            .attach
+            .reconcile_restored(hub, &self.key, &self.slot);
+    }
+
     /// The snapshot shown.
     pub fn snapshot(&self) -> &Arc<SessionSnap> {
         &self.snap
