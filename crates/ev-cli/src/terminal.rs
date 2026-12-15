@@ -28,7 +28,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
@@ -57,6 +57,32 @@ fn definitive_refusal(error: &Error) -> bool {
     matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
 }
 
+fn supports_input_guards(client: &Client) -> Result<bool> {
+    Ok(client
+        .info()?
+        .capabilities
+        .iter()
+        .any(|capability| capability == ev_protocol::SESSION_INPUTS_CAPABILITY))
+}
+
+fn submit_input(
+    client: &Client,
+    session: &str,
+    input: &Input,
+    guard: Option<&str>,
+) -> Result<Option<SessionInfo>> {
+    client
+        .submit_with_outcome(session, input, guard)
+        .map(|_| None)
+        .map_err(|failure| {
+            if failure.uncertain {
+                Error::Message(failure.to_string())
+            } else {
+                Error::Client(failure.error)
+            }
+        })
+}
+
 struct Raw;
 impl Raw {
     fn enter() -> io::Result<Self> {
@@ -80,7 +106,7 @@ enum Update {
     ReadFailed(io::Error),
     Follow(Signal),
     Finished(Completion),
-    Located(Box<Located>),
+    Located(Box<(Located, bool)>),
     Print(String),
     Patch(String),
     Sessions(sessions::Listing),
@@ -89,7 +115,8 @@ enum Update {
         history: u64,
         notice: SettingsNotice,
     },
-    ImplementationAttempt(Box<Input>),
+    ImplementationAttempt(Box<Input>, Option<String>),
+    InputCapabilities(u64, Result<bool>),
     Closed,
     Voice(Box<ev_client::VoiceSignal>),
     WatchVoice(Client),
@@ -247,6 +274,10 @@ struct Ui<'a> {
     controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
+    guarded_inputs: bool,
+    input_capability_ready: bool,
+    input_capability_epoch: u64,
+    input_guards: HashMap<String, Option<String>>,
     shell: Option<shell::Attempt>,
     recorded_output: output::Output,
     recent_output: output::Recent,
@@ -290,6 +321,8 @@ struct ForkAttempt {
     target: String,
     seq: u64,
     input: Input,
+    guarded: bool,
+    guard: Arc<OnceLock<String>>,
 }
 
 /// What compact mode shows of context ev wrote for the model, even when its
@@ -339,12 +372,14 @@ pub fn run(
     args: Args,
     prompt: String,
 ) -> Result<()> {
+    let guarded_inputs = supports_input_guards(&client)?;
     if !args.flag("observe") {
         client.claim(&session.id)?;
     }
     let raw = Raw::enter()?;
     let (sender, receiver) = mpsc::sync_channel(64);
     let mut ui = Ui::new(app, client, session, args, prompt, sender.clone());
+    ui.guarded_inputs = guarded_inputs;
     let reader = Reader::start(sender, ui.painted_prompt.token.clone());
     ui.banner()?;
     ui.follow();
@@ -453,6 +488,10 @@ impl<'a> Ui<'a> {
             controller,
             state: ev_protocol::State::default(),
             retry_input: None,
+            guarded_inputs: false,
+            input_capability_ready: true,
+            input_capability_epoch: 0,
+            input_guards: HashMap::new(),
             shell: None,
             recorded_output: output::Output::default(),
             recent_output: output::Recent::default(),
@@ -541,7 +580,7 @@ impl<'a> Ui<'a> {
         let lines: Vec<&str> = self
             .unconfirmed
             .iter()
-            .filter(|(id, _)| !self.state.seen(id))
+            .filter(|(id, _)| !self.input_seen(id))
             .map(|(_, text)| text.as_str())
             .collect();
         if lines.is_empty() {
@@ -759,7 +798,9 @@ impl<'a> Ui<'a> {
                 {
                     self.print("ev: implementation was not submitted; review the saved plan before /plan implement")?;
                 } else if definitive_refusal(error) {
-                    self.retry_input = None;
+                    if let Some(input) = self.retry_input.take() {
+                        self.input_guards.remove(&input.id);
+                    }
                     self.print("ev: implementation refused; review the saved plan and present it again before retrying")?;
                 } else {
                     self.print("ev: implementation was not confirmed; /plan implement retries the exact attempted snapshot")?;
@@ -774,7 +815,7 @@ impl<'a> Ui<'a> {
                     self.fork_attempt = None;
                 }
             }
-            Failure::Input(input) if !self.state.seen(&input.id) => {
+            Failure::Input(input) if !self.input_seen(&input.id) => {
                 // a refusal is final and already said: the line did not arrive.
                 if definitive_refusal(error) {
                     self.unconfirmed.retain(|(id, _)| *id != input.id);
@@ -855,6 +896,7 @@ impl<'a> Ui<'a> {
             Update::Terminal(TerminalEvent::Resize(_, _), _) => return Ok(Paint::Now),
             Update::Follow(Signal::Connected) if self.reconnect == Reconnect::Disconnected => {
                 self.reconnect = Reconnect::Replaying;
+                self.refresh_input_capabilities();
                 self.print("ev: reconnected")?;
             }
             Update::Terminal(_, _) | Update::Follow(Signal::Connected | Signal::KeepAlive) => {
@@ -900,7 +942,10 @@ impl<'a> Ui<'a> {
             },
             Update::Finished(completion) => self.finish_request(completion)?,
             Update::Located(target) => {
-                let (client, session, machine) = *target;
+                let ((client, session, machine), guarded_inputs) = *target;
+                self.guarded_inputs = guarded_inputs;
+                self.input_capability_ready = true;
+                self.input_capability_epoch = self.input_capability_epoch.wrapping_add(1);
                 if client.endpoint() != self.client.endpoint() {
                     self.forget_shell();
                 }
@@ -908,8 +953,22 @@ impl<'a> Ui<'a> {
                 self.args.set_remote(machine);
                 self.switch(session)?;
             }
-            Update::ImplementationAttempt(input) => {
-                if !self.state.seen(&input.id) {
+            Update::InputCapabilities(epoch, result) => {
+                if epoch == self.input_capability_epoch {
+                    match result {
+                        Ok(guarded) => {
+                            self.guarded_inputs |= guarded;
+                            self.input_capability_ready = true;
+                        }
+                        Err(error) => {
+                            self.print(&format!("ev: input capability check failed: {error}"))?
+                        }
+                    }
+                }
+            }
+            Update::ImplementationAttempt(input, guard) => {
+                if !self.input_seen(&input.id) {
+                    self.input_guards.insert(input.id.clone(), guard);
                     self.retry_input = Some(*input);
                 }
             }
@@ -920,6 +979,8 @@ impl<'a> Ui<'a> {
             Update::Follow(Signal::Lost(error)) => {
                 if self.reconnect != Reconnect::Disconnected {
                     self.shell_control(false);
+                    self.input_capability_ready = false;
+                    self.input_capability_epoch = self.input_capability_epoch.wrapping_add(1);
                     self.reconnect = Reconnect::Disconnected;
                     let resume = crate::app::resume_command(&self.args, &self.session.id);
                     self.print(&format!(
@@ -1027,6 +1088,7 @@ impl<'a> Ui<'a> {
         self.forget_history();
         self.shell_control(true);
         self.retry_input = None;
+        self.input_guards.clear();
         self.implementation_pending = false;
         self.controller = if self.passive {
             session.controller.clone()
@@ -1042,7 +1104,69 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
+    fn input_seen(&self, id: &str) -> bool {
+        self.state.seen(id)
+            && self
+                .input_guards
+                .get(id)
+                .and_then(Option::as_deref)
+                .is_none_or(|guard| self.state.session.incarnation.as_deref() == Some(guard))
+    }
+
+    fn refresh_input_capabilities(&self) {
+        let epoch = self.input_capability_epoch;
+        let report = self.reporter();
+        self.action(Lane::Normal, move |client, _| {
+            report(Update::InputCapabilities(
+                epoch,
+                supports_input_guards(&client),
+            ));
+            Ok(None)
+        });
+    }
+
+    fn input_guard(&self, id: &str) -> Result<Option<String>> {
+        if !self.input_capability_ready {
+            if self.reconnect != Reconnect::Disconnected {
+                self.refresh_input_capabilities();
+            }
+            return Err(Error::Message(
+                "input capability is not confirmed after reconnect; input not sent".into(),
+            ));
+        }
+        if let Some(guard) = self.input_guards.get(id) {
+            if self.guarded_inputs && guard.is_none() {
+                return Err(Error::Message(
+                    "the earlier input has no incarnation guard; input not resent".into(),
+                ));
+            }
+            return Ok(guard.clone());
+        }
+        if !self.guarded_inputs {
+            return Ok(None);
+        }
+        let incarnation = self.session.incarnation.as_ref().or(self
+            .state
+            .session
+            .incarnation
+            .as_ref());
+        incarnation
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| Error::Message("session incarnation unavailable; input not sent".into()))
+    }
+
     fn input_recorded(&mut self, input: &Input) {
+        if self
+            .input_guards
+            .get(&input.id)
+            .and_then(Option::as_deref)
+            .is_some_and(|guard| self.state.session.incarnation.as_deref() != Some(guard))
+        {
+            return;
+        }
+        self.input_guards.remove(&input.id);
         self.unconfirmed.retain(|(id, _)| id != &input.id);
         if input.implementation.is_some() {
             self.implementation_pending = false;

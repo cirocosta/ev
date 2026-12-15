@@ -105,11 +105,16 @@ fn observer_search_lists_only_this_server_and_resume_claims_the_displayed_target
     answer(&listener, "GET /v1/sessions", &catalog);
     answer(
         &listener,
+        "GET /v1/info",
+        &json!({"api": ev_protocol::API, "build": crate::BUILD}),
+    );
+    answer(
+        &listener,
         &format!("POST /v1/sessions/{target}/commands"),
         &json!({}),
     );
     let Update::Located(located) = drained(&ui, &listener, &receiver).update else {
         panic!("expected a located session")
     };
-    assert_eq!(located.1.id, target);
+    assert_eq!(located.0.1.id, target);
 }

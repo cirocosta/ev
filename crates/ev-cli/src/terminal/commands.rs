@@ -7,7 +7,10 @@ use ev_protocol::command::{self, Command};
 use ev_protocol::{Answer, Decision, Input, Question};
 
 use super::requests::{Failure, Lane, PendingReply, no_session};
-use super::{Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies};
+use super::{
+    Envelope, ForkAttempt, Reconnect, SettingsNotice, Ui, Update, replies, submit_input,
+    supports_input_guards,
+};
 use crate::selection::single_line;
 use crate::{Error, Result};
 
@@ -360,7 +363,7 @@ impl Ui<'_> {
             .as_ref()
             .filter(|retry| retry.implementation.is_none() && retry.text == text)
         {
-            Some(retry) if self.state.seen(&retry.id) => {
+            Some(retry) if self.input_seen(&retry.id) => {
                 self.retry_input = None;
                 self.print("ev: that input ID is already recorded; check the feed before sending this draft again")?;
                 return Ok(false);
@@ -373,11 +376,22 @@ impl Ui<'_> {
                 ..Input::default()
             },
         };
+        let guard = match self.input_guard(&input.id) {
+            Ok(guard) => guard,
+            Err(error) => {
+                if self.draft.is_empty() {
+                    self.recover_draft(&message_spelling(text));
+                }
+                self.print(&format!("ev: {error}; draft kept"))?;
+                return Ok(false);
+            }
+        };
+        self.input_guards.insert(input.id.clone(), guard.clone());
         let request = input.clone();
         let sent = input.id.clone();
         let failure = Failure::Input(Box::new(input));
         if let Err(failure) = self.schedule(Lane::Normal, failure, move |client, id| {
-            no_session(client.submit(&id, &request))
+            submit_input(&client, &id, &request, guard.as_deref())
         }) {
             self.queue_full("request queue is full; draft kept", failure)?;
             return Ok(false);
@@ -426,6 +440,10 @@ impl Ui<'_> {
                 "ev: review the saved plan and have the model present it before /plan implement",
             );
         }
+        let guard = match self.input_guard(retry.as_ref().map_or("", |input| input.id.as_str())) {
+            Ok(guard) => guard,
+            Err(error) => return self.print(&format!("ev: {error}")),
+        };
         let report = self.reporter();
         self.implementation_pending = true;
         if let Err(failure) =
@@ -453,8 +471,11 @@ impl Ui<'_> {
                     }
                 };
                 input.check_implementation().map_err(Error::Message)?;
-                report(Update::ImplementationAttempt(Box::new(input.clone())));
-                no_session(client.submit(&id, &input))
+                report(Update::ImplementationAttempt(
+                    Box::new(input.clone()),
+                    guard.clone(),
+                ));
+                submit_input(&client, &id, &input, guard.as_deref())
             })
         {
             self.implementation_pending = false;
@@ -843,12 +864,22 @@ impl Ui<'_> {
         }
         let seq = self.last_message;
         let text = text.trim_start_matches("/fork").trim().to_owned();
+        if !text.is_empty() && !self.input_capability_ready {
+            if self.reconnect != Reconnect::Disconnected {
+                self.refresh_input_capabilities();
+            }
+            return self
+                .print("ev: input capability is not confirmed after reconnect; fork not started");
+        }
         let attempt = if let Some(attempt) = &self.fork_attempt {
             if attempt.source != self.session.id || attempt.input.text != text {
                 return self.print(&format!(
                     "ev: unresolved fork {}: retry /fork with its original prompt from session {}",
                     attempt.target, attempt.source
                 ));
+            }
+            if !attempt.guarded && self.guarded_inputs && !attempt.input.text.is_empty() {
+                return self.print("ev: the earlier fork input has no incarnation guard; it cannot be retried safely");
             }
             attempt.clone()
         } else {
@@ -862,8 +893,11 @@ impl Ui<'_> {
                     mode: ev_protocol::QUEUE.into(),
                     ..Default::default()
                 },
+                guarded: self.guarded_inputs,
+                guard: std::sync::Arc::default(),
             }
         };
+        let guarded_inputs = self.guarded_inputs;
         self.fork_attempt = Some(attempt.clone());
         self.transition = true;
         let refused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -878,8 +912,28 @@ impl Ui<'_> {
                         }
                     })?;
                 if !attempt.input.text.is_empty() {
+                    let guard = if guarded_inputs {
+                        let incarnation = fork
+                            .incarnation
+                            .as_ref()
+                            .filter(|value| !value.trim().is_empty())
+                            .ok_or_else(|| {
+                                Error::Message(
+                                    "fork incarnation unavailable; input not sent".into(),
+                                )
+                            })?;
+                        let saved = attempt.guard.get_or_init(|| incarnation.clone());
+                        if saved != incarnation {
+                            return Err(Error::Message(
+                                "fork incarnation changed; input not sent".into(),
+                            ));
+                        }
+                        Some(saved.as_str())
+                    } else {
+                        None
+                    };
                     client.claim(&fork.id)?;
-                    client.submit(&fork.id, &attempt.input)?;
+                    submit_input(&client, &fork.id, &attempt.input, guard)?;
                 }
                 Ok(Some(fork))
             })
@@ -969,10 +1023,11 @@ impl Ui<'_> {
                 let report = self.reporter();
                 self.navigate(move |_, _| {
                     let (client, session, machine) = app.locate_reusing_server(&args, &prefix)?;
+                    let guarded_inputs = supports_input_guards(&client)?;
                     if !args.flag("observe") {
                         client.claim(&session.id)?;
                     }
-                    report(Update::Located(Box::new((client, session, machine))));
+                    report(Update::Located(Box::new(((client, session, machine), guarded_inputs))));
                     Ok(None)
                 })?;
             }
@@ -1018,8 +1073,15 @@ impl Ui<'_> {
             compact: true,
             ..Input::default()
         };
+        let guard = match self.input_guard(&input.id) {
+            Ok(guard) => guard,
+            Err(error) => {
+                let _ = self.print(&format!("ev: {error}"));
+                return;
+            }
+        };
         self.action(Lane::Normal, move |client, id| {
-            no_session(client.submit(&id, &input))
+            submit_input(&client, &id, &input, guard.as_deref())
         });
     }
 

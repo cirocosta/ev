@@ -2200,8 +2200,11 @@ fn workspace_read_response(
             ev_client::Endpoint::Socket(dir.path().join("next.sock")),
             &app.client_id,
         );
-        ui.update(Update::Located(Box::new((client, next, "next".into()))))
-            .unwrap();
+        ui.update(Update::Located(Box::new((
+            (client, next, "next".into()),
+            false,
+        ))))
+        .unwrap();
     }
     ui.draft.set("a newer draft");
     write!(
@@ -2397,6 +2400,8 @@ fn a_refused_fork_frees_the_next_fork_and_an_uncertain_one_keeps_it() {
         target: "target".into(),
         seq: 1,
         input: Input::default(),
+        guarded: false,
+        guard: Arc::default(),
     };
     for (refused, kept) in [(false, true), (true, false)] {
         ui.fork_attempt = Some(attempt.clone());
@@ -4456,4 +4461,270 @@ fn an_unstarted_human_shell_and_an_ordinary_discard_remain_visible() {
             "{shown}"
         );
     }
+}
+
+#[test]
+fn guarded_input_retries_the_selected_incarnation_and_keeps_the_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("input.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let app = test_app();
+    let (sender, received) = mpsc::sync_channel(16);
+    let mut ui = Ui::new(
+        &app,
+        Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"old"})).unwrap(),
+        Args::default(), String::new(), sender,
+    );
+    ui.guarded_inputs = true;
+    ui.draft.set("keep me");
+    ui.submit("keep me", "queue").unwrap();
+    let mut first = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
+    let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut first)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(body["expected_incarnation"], "old");
+    let reply =
+        r#"{"code":"conflict","reason":"input_incarnation_mismatch","error":"session changed"}"#;
+    write!(
+        first.get_mut(),
+        "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+        reply.len()
+    )
+    .unwrap();
+    drop(first);
+    ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    assert_eq!(&*ui.draft, "keep me");
+    ui.session.incarnation = Some("replacement".into());
+    ui.submit("keep me", "queue").unwrap();
+    let mut second = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
+    let retried: serde_json::Value = serde_json::Deserializer::from_reader(&mut second)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried, body);
+    write!(
+        second.get_mut(),
+        "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+        reply.len()
+    )
+    .unwrap();
+    drop(second);
+    ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    assert_eq!(&*ui.draft, "keep me");
+}
+
+#[test]
+fn guarded_input_requires_an_incarnation_and_legacy_does_not() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.guarded_inputs = true;
+    ui.draft.set("my draft");
+    ui.submit("my draft", "queue").unwrap();
+    assert_eq!(&*ui.draft, "my draft");
+    assert!(ui.unconfirmed.is_empty());
+    ui.draft.clear();
+    assert!(!ui.queue_message("initial prompt", "queue").unwrap());
+    assert_eq!(&*ui.draft, "initial prompt");
+    ui.state.session.incarnation = Some("replayed".into());
+    assert_eq!(ui.input_guard("new").unwrap().as_deref(), Some("replayed"));
+    ui.guarded_inputs = false;
+    assert_eq!(ui.input_guard("legacy").unwrap(), None);
+}
+
+#[test]
+fn guarded_input_is_negotiated_from_info_without_downgrade_on_error() {
+    for (status, body, expected) in [
+        (
+            "200 OK",
+            format!(
+                r#"{{"api":{},"capabilities":["session-inputs-v1"]}}"#,
+                ev_protocol::API
+            ),
+            Some(true),
+        ),
+        (
+            "200 OK",
+            format!(r#"{{"api":{}}}"#, ev_protocol::API),
+            Some(false),
+        ),
+        (
+            "503 Unavailable",
+            r#"{"code":"unavailable","error":"offline"}"#.into(),
+            None,
+        ),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+            assert_eq!(line, "GET /v1/info HTTP/1.1\r\n");
+            while line != "\r\n" {
+                line.clear();
+                std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        assert_eq!(supports_input_guards(&client).ok(), expected);
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn guarded_input_waits_for_fresh_capabilities_after_reconnect() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.guarded_inputs = true;
+    ui.input_capability_ready = false;
+    ui.input_capability_epoch = 2;
+    ui.draft.set("preserve this");
+    ui.submit("preserve this", "queue").unwrap();
+    assert_eq!(&*ui.draft, "preserve this");
+    ui.update(Update::InputCapabilities(1, Ok(false))).unwrap();
+    assert!(!ui.input_capability_ready);
+    ui.update(Update::InputCapabilities(2, Ok(false))).unwrap();
+    assert!(ui.input_capability_ready && ui.guarded_inputs);
+    ui.input_guards.insert("legacy".into(), None);
+    assert!(ui.input_guard("legacy").is_err());
+}
+
+#[test]
+fn guarded_fork_retry_refuses_a_replaced_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("fork.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let app = test_app();
+    let (sender, received) = mpsc::sync_channel(16);
+    let mut ui = Ui::new(&app, Client::new(ev_client::Endpoint::Socket(socket), "test-client"),
+        serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":"source"})).unwrap(),
+        Args::default(), String::new(), sender);
+    ui.live = true;
+    ui.guarded_inputs = true;
+    ui.last_message = 1;
+    let respond = |reader: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
+                   status: &str,
+                   body: &str| {
+        write!(
+            reader.get_mut(),
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    };
+    ui.send_line("/fork hello".into(), "queue").unwrap();
+    let mut fork = crate::test_http::accept(&listener, "POST /v1/sessions/abc/forks");
+    let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut fork)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    let target = body["id"].as_str().unwrap().to_owned();
+    let fork_info = |incarnation| {
+        serde_json::json!({"id":target,"cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z","incarnation":incarnation}).to_string()
+    };
+    respond(&mut fork, "200 OK", &fork_info("first"));
+    drop(fork);
+    let route = format!("POST /v1/sessions/{target}/commands");
+    let mut claim = crate::test_http::accept(&listener, &route);
+    let _: serde_json::Value = serde_json::Deserializer::from_reader(&mut claim)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    respond(&mut claim, "200 OK", "{}");
+    drop(claim);
+    let mut input = crate::test_http::accept(&listener, &route);
+    let sent: serde_json::Value = serde_json::Deserializer::from_reader(&mut input)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent["expected_incarnation"], "first");
+    respond(
+        &mut input,
+        "409 Conflict",
+        r#"{"code":"conflict","error":"changed"}"#,
+    );
+    drop(input);
+    ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    ui.send_line("/fork hello".into(), "queue").unwrap();
+    let mut retry = crate::test_http::accept(&listener, "POST /v1/sessions/abc/forks");
+    let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut retry)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(body["id"], target);
+    respond(&mut retry, "200 OK", &fork_info("replacement"));
+    drop(retry);
+    ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    assert!(ui.fork_attempt.is_some());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn legacy_input_omits_the_guard_on_the_wire() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "test",
+    );
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut reader)
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(body.get("expected_incarnation").is_none());
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    });
+    let input = Input {
+        id: "stable".into(),
+        text: "hello".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    assert!(
+        submit_input(&client, "abc", &input, None)
+            .unwrap()
+            .is_none()
+    );
+    worker.join().unwrap();
 }

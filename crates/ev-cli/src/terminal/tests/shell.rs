@@ -624,6 +624,17 @@ fn a_replayed_shell_opening_settles_only_the_original_draft_after_losing_control
             drop(post);
             completed(&mut ui, &updates);
             ui.update(Update::Follow(Signal::Connected)).unwrap();
+            let mut info = crate::test_http::accept(&listener, "GET /v1/info");
+            let body = format!(r#"{{"api":{}}}"#, ev_protocol::API);
+            write!(
+                info.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            drop(info);
+            completed(&mut ui, &updates);
+            completed(&mut ui, &updates);
         } else {
             ui.observe_controller("other");
             accept(post);
