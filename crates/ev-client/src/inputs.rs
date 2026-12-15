@@ -3,6 +3,24 @@ use crate::Error;
 use ev_protocol::command::{self, Command, InputState};
 use std::time::Duration;
 
+/// Fences for an input submission.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SubmitOptions<'a> {
+    /// The session selected by the user on a server with guarded input.
+    pub expected_incarnation: Option<&'a str>,
+    /// Submit only in Plan mode on the journal that accepted planning.set.
+    pub plan_lineage: Option<&'a str>,
+}
+
+impl<'a> From<Option<&'a str>> for SubmitOptions<'a> {
+    fn from(expected_incarnation: Option<&'a str>) -> Self {
+        Self {
+            expected_incarnation,
+            plan_lineage: None,
+        }
+    }
+}
+
 /// A submit that did not return acceptance.
 #[derive(Debug)]
 pub struct SubmitError {
@@ -78,7 +96,11 @@ pub(crate) fn accepted(
         Command::PlanInput(plan) => (&plan.input, Some(plan.lineage.as_str())),
         _ => return crate::decode("command acceptance", body),
     };
-    if legacy_empty && body.is_empty() && input.expected_incarnation.is_none() {
+    if legacy_empty
+        && body.is_empty()
+        && input.expected_incarnation.is_none()
+        && plan_lineage.is_none()
+    {
         return Ok(command::Accepted::default());
     }
     let json: serde_json::Value = crate::decode("command acceptance", body)?;
@@ -109,7 +131,9 @@ pub(crate) fn accepted(
     if null_receipt
         || (!blank
             && answer.input.is_none()
-            && (input.expected_incarnation.is_some() || has_lineage))
+            && (input.expected_incarnation.is_some()
+                || has_lineage
+                || (legacy_empty && plan_lineage.is_some())))
     {
         return Err(Error::Decode("missing input receipt".into()));
     }
@@ -165,14 +189,26 @@ impl Retry {
 
 pub(crate) fn submit(
     input: &ev_protocol::Input,
-    incarnation: Option<&str>,
+    options: SubmitOptions<'_>,
 ) -> Result<Command, SubmitError> {
-    if incarnation.is_some_and(|s| s.trim().is_empty()) {
+    if options
+        .expected_incarnation
+        .is_some_and(|s| s.trim().is_empty())
+    {
         return Err(SubmitError::rejected(Error::Invalid(
             "empty expected incarnation".into(),
         )));
     }
-    let mut command: command::InputCommand = input.into();
-    command.expected_incarnation = incarnation.map(str::to_owned);
-    Ok(Command::Input(command))
+    let mut input = command::InputCommand::from(input);
+    input.expected_incarnation = options.expected_incarnation.map(str::to_owned);
+    match options.plan_lineage {
+        None => Ok(Command::Input(input)),
+        Some(lineage) if lineage.trim().is_empty() => Err(SubmitError::rejected(Error::Invalid(
+            "empty plan lineage".into(),
+        ))),
+        Some(lineage) => Ok(Command::PlanInput(command::PlanInputCommand {
+            lineage: lineage.to_owned(),
+            input,
+        })),
+    }
 }

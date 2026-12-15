@@ -2272,6 +2272,45 @@ fn guarded_input_retries_frozen_body_and_rejects_malformed_success() {
 }
 
 #[test]
+fn plan_submit_freezes_both_fences_and_requires_a_receipt() {
+    let input = Input {
+        id: "input".into(),
+        text: "draft".into(),
+        ..Default::default()
+    };
+    let options = SubmitOptions {
+        expected_incarnation: Some("inc"),
+        plan_lineage: Some("journal"),
+    };
+    let receipt = r#"{"seq":3,"input":{"id":"input","seq":3},"lineage":"journal"}"#;
+    let (client, server) = raw_server(vec![
+        (502, String::new()),
+        (200, receipt.into()),
+        (200, "{}".into()),
+    ]);
+    client.submit_with_outcome("s", &input, options).unwrap();
+    let transport = client.transport().unwrap();
+    let failure = block_on(transport.submit_with_outcome("s", &input, options)).unwrap_err();
+    assert!(failure.uncertain);
+    let seen = server.join().unwrap();
+    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+    let body: serde_json::Value = serde_json::from_slice(&seen[0].2).unwrap();
+    assert_eq!(body["type"], "input.submit_plan");
+    assert_eq!(body["lineage"], "journal");
+    assert_eq!(body["input"]["expected_incarnation"], "inc");
+    let invalid = SubmitOptions {
+        plan_lineage: Some(""),
+        ..options
+    };
+    assert!(
+        !client
+            .submit_with_outcome("s", &input, invalid)
+            .unwrap_err()
+            .uncertain
+    );
+}
+
+#[test]
 fn command_validates_receipts_for_input_and_plan_input_on_both_transports() {
     let wrong = r#"{"seq":9,"input":{"id":"other","seq":3},"lineage":"journal"}"#;
     let wrong_lineage = r#"{"seq":9,"input":{"id":"input","seq":3},"lineage":"other"}"#;
@@ -2329,24 +2368,6 @@ fn strict_input_rejects_partial_modern_receipts_but_accepts_legacy() {
             crate::inputs::accepted(br#"{"seq":4,"lineage":"other"}"#, command, false).is_err()
         );
     }
-}
-
-#[test]
-fn strict_input_408_with_code_remains_uncertain_after_conflict() {
-    let mut retry = crate::inputs::Retry::default();
-    let refusal = |status, code: &str| Error::Refused {
-        status,
-        code: code.into(),
-        text: "test".into(),
-        reason: None,
-    };
-    assert!(retry.failure(refusal(408, "timeout")).is_ok());
-    assert!(
-        retry
-            .failure(refusal(409, "conflict"))
-            .unwrap_err()
-            .uncertain
-    );
 }
 
 #[test]

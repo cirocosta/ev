@@ -478,13 +478,13 @@ impl Transport {
     }
 
     /// Sends a frozen input and preserves uncertainty across attempts.
-    pub async fn submit_with_outcome(
+    pub async fn submit_with_outcome<'a>(
         &self,
         session: &str,
         input: &Input,
-        expected_incarnation: Option<&str>,
+        options: impl Into<crate::SubmitOptions<'a>>,
     ) -> Result<command::Accepted, SubmitError> {
-        let command = crate::inputs::submit(input, expected_incarnation)?;
+        let command = crate::inputs::submit(input, options.into())?;
         let body = Bytes::from(encode(&command).map_err(SubmitError::rejected)?);
         let mut retry = crate::inputs::Retry::default();
         loop {

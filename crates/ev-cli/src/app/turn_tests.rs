@@ -1,0 +1,801 @@
+use serde_json::{Value, json};
+
+use super::*;
+
+fn event(kind: &str, message: &Value) -> ev_protocol::Event {
+    serde_json::from_value(json!({
+        "time": "2026-10-31T00:00:00Z", "type": kind, "message": message,
+    }))
+    .unwrap()
+}
+
+/// A server giving each connection the next of `responses`, and then
+/// refusing them.
+fn scripted(responses: Vec<String>) -> (Client, std::thread::JoinHandle<()>) {
+    let (client, _, server) = recorded(responses);
+    (client, server)
+}
+
+/// `scripted`, which also says what each request asked: a command's
+/// type, or the method and path of anything else.
+fn recorded(
+    responses: Vec<String>,
+) -> (
+    Client,
+    std::sync::mpsc::Receiver<String>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (asked, requests) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for response in responses {
+            let (socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut length = 0;
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if head.is_empty() {
+                    head = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+                }
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length: ") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut request = vec![0; length];
+            reader.read_exact(&mut request).unwrap();
+            let kind = serde_json::from_slice::<Value>(&request)
+                .ok()
+                .and_then(|body| {
+                    let kind = body["type"].as_str()?;
+                    if kind == "input.submit_plan" {
+                        Some(format!(
+                            "{kind} {} {}",
+                            body["lineage"], body["input"]["expected_incarnation"]
+                        ))
+                    } else if kind == "input.submit" {
+                        Some(format!("{kind} {}", body["expected_incarnation"]))
+                    } else {
+                        Some(kind.to_owned())
+                    }
+                });
+            let _ = asked.send(kind.unwrap_or(head));
+            reader.get_mut().write_all(response.as_bytes()).unwrap();
+        }
+    });
+    (
+        Client::new(Endpoint::Tcp(address.to_string()), "fixture"),
+        requests,
+        server,
+    )
+}
+
+fn reply(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[test]
+fn a_lost_submit_is_sent_again_until_its_bound() {
+    let input = Input {
+        id: "stable".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    // a legacy acceptance after a lost response cannot identify the journal.
+    let mut cut = vec![String::new(); 4];
+    cut.push(reply("200 OK", "{}"));
+    let (client, server) = scripted(cut);
+    let bound = |ms| Some(Duration::from_millis(ms));
+    let error = submit_until(&client, "s", &input, None, bound(10_000), "resume")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("outcome is unknown"), "{error}");
+    server.join().unwrap();
+    // a server that stays away fails once the bound passes.
+    let (client, _server) = scripted(vec![String::new(); 64]);
+    let error = submit_until(&client, "s", &input, None, bound(200), "resume")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("unreachable"), "{error}");
+    // a refusal is final at once.
+    let (client, server) = scripted(vec![reply("400 Bad Request", r#"{"error":"bad"}"#)]);
+    assert!(submit_until(&client, "s", &input, None, bound(10_000), "resume").is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn server_lost_gives_up_only_with_a_bound() {
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+    let bound = Some(Duration::from_secs(30));
+    assert!(server_lost(&mut Some(long_ago), "cut", bound, "resume").is_err());
+    assert!(server_lost(&mut Some(long_ago), "cut", None, "resume").is_ok());
+}
+
+#[test]
+fn a_later_refusal_does_not_clear_an_uncertain_submit() {
+    let input = Input {
+        id: "stable".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    let (client, server) = scripted(vec![
+        String::new(),
+        String::new(),
+        String::new(),
+        reply(
+            "400 Bad Request",
+            r#"{"code":"conflict","error":"refused"}"#,
+        ),
+    ]);
+    let error = submit_until(
+        &client,
+        "s",
+        &input,
+        None,
+        Some(Duration::from_secs(10)),
+        "resume",
+    )
+    .unwrap_err()
+    .to_string();
+    server.join().unwrap();
+    assert!(error.contains("outcome is unknown"), "{error}");
+}
+
+#[test]
+fn guarded_submit_resolves_lost_acceptance_only_on_original_incarnation() {
+    let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let input = Input {
+        id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    for incarnation in ["original", "replacement"] {
+        let status = format!(
+            r#"{{"id":"{}","seq":1,"lineage":"journal","incarnation":"{incarnation}","status":"queued"}}"#,
+            input.id
+        );
+        let (client, requests, server) = recorded(vec![
+            String::new(),
+            String::new(),
+            String::new(),
+            reply("200 OK", &status),
+        ]);
+        let result = submit_until(
+            &client,
+            session,
+            &input,
+            Some("original"),
+            Some(Duration::from_secs(10)),
+            "resume",
+        );
+        server.join().unwrap();
+        if incarnation == "original" {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("outcome is unknown"), "{error}");
+        }
+        let asked: Vec<_> = requests.try_iter().collect();
+        assert_eq!(asked[0], "input.submit \"original\"");
+        assert!(
+            asked
+                .last()
+                .unwrap()
+                .ends_with(&format!("/inputs/{}", input.id))
+        );
+    }
+}
+
+#[test]
+fn legacy_submit_does_not_send_an_incarnation_guard() {
+    let input = Input {
+        id: "stable".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    let (client, requests, server) = recorded(vec![reply("200 OK", "{}")]);
+    submit_until(
+        &client,
+        "s",
+        &input,
+        None,
+        Some(Duration::from_secs(1)),
+        "resume",
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        ["input.submit null"]
+    );
+}
+
+#[test]
+fn capability_negotiation_selects_guard_or_legacy() {
+    for (capabilities, expected) in [(r#"["session-inputs-v1"]"#, Some("original")), ("[]", None)] {
+        let (client, requests, server) = recorded(vec![reply(
+            "200 OK",
+            &format!(r#"{{"api":9,"capabilities":{capabilities}}}"#),
+        )]);
+        assert_eq!(
+            expected_incarnation(&client, Some("original"), "resume").unwrap(),
+            expected
+        );
+        server.join().unwrap();
+        assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["GET /v1/info"]);
+    }
+    let (client, server) = scripted(vec![reply(
+        "200 OK",
+        r#"{"api":9,"capabilities":["session-inputs-v1"]}"#,
+    )]);
+    assert!(
+        expected_incarnation(&client, None, "resume")
+            .unwrap_err()
+            .to_string()
+            .contains("not sent")
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn status_lookup_failure_never_clears_uncertainty() {
+    let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let input = Input {
+        id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    let missing = reply("404 Not Found", r#"{"code":"not_found","error":"missing"}"#);
+    let refused = reply(
+        "400 Bad Request",
+        r#"{"code":"conflict","error":"refused"}"#,
+    );
+    let (client, requests, server) = recorded(vec![
+        String::new(),
+        String::new(),
+        String::new(),
+        missing.clone(),
+        refused,
+        missing,
+    ]);
+    let error = submit_until(
+        &client,
+        session,
+        &input,
+        Some("original"),
+        Some(Duration::from_secs(10)),
+        "resume",
+    )
+    .unwrap_err()
+    .to_string();
+    server.join().unwrap();
+    assert!(error.contains("outcome is unknown"), "{error}");
+    let asked: Vec<_> = requests.try_iter().collect();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|value| value.starts_with("input.submit"))
+            .count(),
+        4
+    );
+    assert!(
+        asked
+            .iter()
+            .filter(|value| value.starts_with("input.submit"))
+            .all(|value| value == "input.submit \"original\"")
+    );
+}
+
+#[test]
+fn guarded_acceptance_after_failed_lookup_resolves_uncertainty() {
+    let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let input = Input {
+        id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    let receipt = format!(
+        r#"{{"seq":1,"input":{{"id":"{}","seq":1}},"lineage":"journal"}}"#,
+        input.id
+    );
+    let missing = reply("404 Not Found", r#"{"code":"not_found","error":"missing"}"#);
+    let (client, requests, server) = recorded(vec![
+        String::new(),
+        String::new(),
+        String::new(),
+        missing,
+        reply("200 OK", &receipt),
+    ]);
+    submit_until(
+        &client,
+        session,
+        &input,
+        Some("original"),
+        Some(Duration::from_secs(10)),
+        "resume",
+    )
+    .unwrap();
+    server.join().unwrap();
+    let asked: Vec<_> = requests.try_iter().collect();
+    assert_eq!(asked.last().unwrap(), "input.submit \"original\"");
+}
+
+#[test]
+fn a_connection_without_frames_does_not_restart_the_outage_bound() {
+    let mut lost = Some(Instant::now().checked_sub(Duration::from_secs(60)).unwrap());
+    let mut outage = true;
+    let bound = Some(Duration::from_secs(30));
+    follow_signal(
+        Signal::Connected,
+        &mut lost,
+        &mut outage,
+        false,
+        bound,
+        "resume",
+    )
+    .unwrap();
+    assert!(
+        follow_signal(
+            Signal::Lost("cut".into()),
+            &mut lost,
+            &mut outage,
+            false,
+            bound,
+            "resume"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn changed_incarnation_in_replay_does_not_send_input() {
+    let history = replay(false).replace(
+        "\"cwd\":\"/\"",
+        "\"cwd\":\"/\",\"incarnation\":\"replacement\"",
+    );
+    let (client, requests, server) = recorded(vec![reply("200 OK", ""), reply("200 OK", &history)]);
+    let input = Input {
+        id: "mine".into(),
+        text: "hi".into(),
+        ..Default::default()
+    };
+    let result = follow_turn(
+        &client,
+        "abc",
+        TurnSubmission {
+            input: &input,
+            plan: false,
+            guard: &Once::new(),
+            expected: Some("original"),
+        },
+        "resume",
+        Some(Duration::from_millis(300)),
+        |_| Ok(()),
+    );
+    let error = result.unwrap_err().to_string();
+    server.join().unwrap();
+    assert!(error.contains("incarnation changed"), "{error}");
+    assert!(error.contains("not sent"), "{error}");
+    assert_eq!(requests.try_iter().count(), 2);
+}
+
+/// The status and the message a followed turn fails with.
+fn follow(client: &Client) -> (String, String) {
+    match follow_plan(client, false).unwrap_err() {
+        Error::Turn(status, message) => (status, message),
+        error => panic!("no status: {error}"),
+    }
+}
+
+fn follow_plan(client: &Client, plan: bool) -> Result<()> {
+    let bound = Some(Duration::from_millis(300));
+    let input = Input {
+        id: "mine".into(),
+        text: "Fix issue".into(),
+        ..Input::default()
+    };
+    follow_turn(
+        client,
+        "abc",
+        TurnSubmission {
+            input: &input,
+            plan,
+            guard: &Once::new(),
+            expected: None,
+        },
+        "ev resume abc",
+        bound,
+        |_| Ok(()),
+    )
+}
+
+/// A replay of an idle session, or of one whose turn got in first,
+/// followed by the live marker.
+fn replay(busy: bool) -> String {
+    let mut lines = vec![
+        r#"{"seq":1,"time":"2026-10-31T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/"}}"#,
+    ];
+    if busy {
+        lines.push(r#"{"seq":2,"time":"2026-10-31T00:00:00Z","type":"turn.start","turn_start":{"id":"other"}}"#);
+    }
+    lines.push(r#"{"time":"2026-10-31T00:00:00Z","type":"live"}"#);
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn unreadable_history_before_live_does_not_send_the_prompt() {
+    let history = format!(
+        "{{\"seq\":1,\"type\":\"message\",\"time\":1}}\n{}",
+        replay(false).lines().last().unwrap()
+    );
+    let (client, requests, server) = recorded(vec![reply("200 OK", ""), reply("200 OK", &history)]);
+    let (status, error) = follow(&client);
+    server.join().unwrap();
+    assert_eq!(status, "unreadable");
+    assert!(error.contains("event 1"), "{error}");
+    assert!(error.contains("not sent"), "{error}");
+    assert_eq!(requests.try_iter().count(), 2);
+}
+
+#[test]
+fn unreadable_history_after_submit_reports_uncertain_outcome() {
+    let history = format!(
+        "{}{{\"seq\":2,\"type\":\"message\",\"time\":1}}\n",
+        replay(false)
+    );
+    let (client, requests, server) = recorded(vec![
+        reply("200 OK", ""),
+        reply("200 OK", &history),
+        reply("200 OK", "{}"),
+    ]);
+    let (status, error) = follow(&client);
+    server.join().unwrap();
+    assert_eq!(status, "unreadable");
+    assert!(error.contains("event 2"), "{error}");
+    assert!(error.contains("outcome"), "{error}");
+    assert!(error.contains("ev resume abc"), "{error}");
+    assert_eq!(requests.try_iter().count(), 3);
+}
+
+#[test]
+fn guarded_restart_emits_each_answer_once_and_rejects_changed_history() {
+    let header = "{\"seq\":1,\"time\":\"2026-10-31T00:00:00Z\",\"type\":\"session\",\"session\":{\"id\":\"abc\",\"cwd\":\"/\",\"incarnation\":\"original\"}}\n";
+    let body = r#"{"seq":2,"time":"2026-10-31T00:00:01Z","type":"input","input":{"id":"mine","mode":"queue","text":"Fix issue"}}
+{"seq":3,"time":"2026-10-31T00:00:02Z","type":"turn.start","turn_start":{"id":"turn"}}
+{"seq":4,"time":"2026-10-31T00:00:03Z","type":"message","message":{"role":"user","input":"mine","text":"Fix issue"}}
+{"seq":5,"time":"2026-10-31T00:00:04Z","type":"message","message":{"role":"assistant","text":"first"}}
+"#;
+    let end = r#"{"seq":6,"time":"2026-10-31T00:00:05Z","type":"message","message":{"role":"assistant","text":"second"}}
+{"seq":7,"time":"2026-10-31T00:00:06Z","type":"turn.end","turn_end":{"id":"turn","status":"done"}}
+"#;
+    let live = "{\"type\":\"live\",\"time\":\"2026-10-31T00:00:00Z\"}\n";
+    let stream = |lineage: &str, body: &str| {
+        reply("200 OK", body).replacen(
+            "Content-Length:",
+            &format!("X-Ev-Lineage: {lineage}\r\nContent-Length:"),
+            1,
+        )
+    };
+    let original = format!("{header}{body}");
+    for recovered in [
+        original.clone(),
+        original.replace("first", "changed"),
+        original.replace("original", "replacement"),
+        format!("{header}{live}"),
+    ] {
+        let (client, requests, server) = recorded(vec![
+            reply("200 OK", "{}"),
+            stream("old", &format!("{header}{live}{body}")),
+            reply(
+                "200 OK",
+                r#"{"seq":2,"input":{"id":"mine","seq":2},"lineage":"old"}"#,
+            ),
+            stream("new", ""),
+            stream("new", &format!("{recovered}{end}")),
+        ]);
+        let mut answers = vec![];
+        let input = Input {
+            id: "mine".into(),
+            text: "Fix issue".into(),
+            mode: "queue".into(),
+            ..Default::default()
+        };
+        let result = follow_turn(
+            &client,
+            "abc",
+            TurnSubmission {
+                input: &input,
+                plan: false,
+                guard: &Once::new(),
+                expected: Some("original"),
+            },
+            "resume",
+            Some(Duration::from_secs(3)),
+            |event| {
+                if let Some(text) = crate::turn::final_text(event) {
+                    answers.push(text.into_owned());
+                }
+                Ok(())
+            },
+        );
+        if recovered == original {
+            result.unwrap();
+            assert_eq!(answers, ["first", "second"]);
+        } else {
+            assert!(
+                matches!(result, Err(Error::Turn(ref status, _)) if status == "reset"),
+                "{result:?}"
+            );
+            assert_eq!(answers, ["first"]);
+        }
+        server.join().unwrap();
+        let requests: Vec<_> = requests.try_iter().collect();
+        assert_eq!(
+            requests[3..],
+            [
+                "GET /v1/sessions/abc/events?after=5",
+                "GET /v1/sessions/abc/events?after=0"
+            ]
+        );
+    }
+}
+
+#[test]
+fn reset_after_submit_reports_uncertain_outcome() {
+    let (client, requests, server) = recorded(vec![
+        reply("200 OK", ""),
+        reply("200 OK", &replay(false)),
+        reply("200 OK", "{}"),
+        reply(
+            "409 Conflict",
+            r#"{"code":"cursor","error":"the log is shorter"}"#,
+        ),
+    ]);
+    let (status, error) = follow(&client);
+    server.join().unwrap();
+    assert_eq!(status, "reset");
+    assert!(error.contains("outcome is unknown"), "{error}");
+    assert!(error.contains("before retrying"), "{error}");
+    assert_eq!(requests.try_iter().count(), 4);
+}
+
+#[test]
+fn lost_after_submit_reports_uncertain_outcome() {
+    let (client, requests, server) = recorded(vec![
+        reply("200 OK", ""),
+        reply("200 OK", &replay(false)),
+        reply("200 OK", "{}"),
+    ]);
+    let (status, error) = follow(&client);
+    server.join().unwrap();
+    assert_eq!(status, "lost");
+    assert!(error.contains("outcome is unknown"), "{error}");
+    assert!(error.contains("before retrying"), "{error}");
+    assert_eq!(requests.try_iter().count(), 3);
+}
+
+/// The session looked idle to `ev ask --id`, but the claim's replay
+/// shows work that got in first: no mode change and no input.
+#[test]
+fn a_plan_ask_that_finds_the_session_busy_changes_nothing() {
+    let (client, requests, server) =
+        recorded(vec![reply("200 OK", ""), reply("200 OK", &replay(true))]);
+    match follow_plan(&client, true).unwrap_err() {
+        Error::Turn(status, _) => assert_eq!(status, "busy"),
+        error => panic!("no status: {error}"),
+    }
+    server.join().unwrap();
+    let asked: Vec<_> = requests.try_iter().collect();
+    assert_eq!(
+        asked,
+        ["control.claim", "GET /v1/sessions/abc/events?after=0"]
+    );
+}
+
+#[test]
+fn a_refused_plan_mode_sends_no_input() {
+    let (client, requests, server) = recorded(vec![
+        reply("200 OK", ""),
+        reply("200 OK", &replay(false)),
+        reply(
+            "409 Conflict",
+            r#"{"code":"conflict","error":"Pause or clear the goal before changing Plan mode"}"#,
+        ),
+    ]);
+    let error = follow_plan(&client, true).unwrap_err().to_string();
+    assert!(error.contains("cannot enter Plan mode"), "{error}");
+    assert!(error.contains("Pause or clear the goal"), "{error}");
+    assert!(error.contains("not sent"), "{error}");
+    server.join().unwrap();
+    let asked: Vec<_> = requests.try_iter().collect();
+    assert_eq!(
+        asked,
+        [
+            "control.claim",
+            "GET /v1/sessions/abc/events?after=0",
+            "planning.set"
+        ]
+    );
+}
+
+#[test]
+fn plan_submit_requires_the_lineage_from_planning_set() {
+    let input = Input {
+        id: "mine".into(),
+        text: "draft".into(),
+        ..Default::default()
+    };
+    let (client, requests, server) = recorded(vec![
+        reply("200 OK", r#"{"seq":1,"lineage":"journal"}"#),
+        reply(
+            "409 Conflict",
+            r#"{"code":"conflict","error":"Plan mode is off"}"#,
+        ),
+    ]);
+    assert!(
+        plan_and_submit(
+            &client,
+            "abc",
+            &input,
+            true,
+            Some("inc"),
+            Some(Duration::from_secs(1)),
+            "resume"
+        )
+        .is_err()
+    );
+    server.join().unwrap();
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        ["planning.set", "input.submit_plan \"journal\" \"inc\""]
+    );
+}
+
+#[test]
+fn plan_mode_without_lineage_does_not_send_input() {
+    let input = Input {
+        id: "mine".into(),
+        text: "draft".into(),
+        ..Default::default()
+    };
+    let (client, requests, server) = recorded(vec![reply("200 OK", "{}")]);
+    let error = plan_and_submit(
+        &client,
+        "abc",
+        &input,
+        true,
+        Some("inc"),
+        Some(Duration::from_secs(1)),
+        "resume",
+    )
+    .unwrap_err()
+    .to_string();
+    server.join().unwrap();
+    assert!(error.contains("no lineage"), "{error}");
+    assert!(error.contains("not sent"), "{error}");
+    assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["planning.set"]);
+}
+
+#[test]
+fn legacy_plan_still_uses_ordinary_input() {
+    let input = Input {
+        id: "mine".into(),
+        text: "draft".into(),
+        ..Default::default()
+    };
+    let (client, requests, server) = recorded(vec![reply("200 OK", "{}"), reply("200 OK", "{}")]);
+    plan_and_submit(
+        &client,
+        "abc",
+        &input,
+        true,
+        None,
+        Some(Duration::from_secs(1)),
+        "resume",
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        requests.try_iter().collect::<Vec<_>>(),
+        ["planning.set", "input.submit null"]
+    );
+}
+
+#[test]
+fn plan_status_must_match_both_incarnation_and_lineage() {
+    let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let input = Input {
+        id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        text: "draft".into(),
+        ..Default::default()
+    };
+    for lineage in ["journal", "replacement"] {
+        let status = format!(
+            r#"{{"id":"{}","seq":1,"lineage":"{lineage}","incarnation":"inc","status":"queued"}}"#,
+            input.id
+        );
+        let (client, requests, server) = recorded(vec![
+            String::new(),
+            String::new(),
+            String::new(),
+            reply("200 OK", &status),
+        ]);
+        let options = ev_client::SubmitOptions {
+            expected_incarnation: Some("inc"),
+            plan_lineage: Some("journal"),
+        };
+        let result = submit_until(
+            &client,
+            session,
+            &input,
+            options,
+            Some(Duration::from_secs(1)),
+            "resume",
+        );
+        server.join().unwrap();
+        if lineage == "journal" {
+            result.unwrap();
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("outcome is unknown")
+            );
+        }
+        let asked: Vec<_> = requests.try_iter().collect();
+        assert!(
+            asked[..3]
+                .iter()
+                .all(|request| request == "input.submit_plan \"journal\" \"inc\"")
+        );
+    }
+}
+
+/// A rewound log replays requests this client already saw as its own.
+#[test]
+fn a_reset_history_ends_the_turn_instead_of_replaying_it() {
+    let event = r#"{"seq":1,"time":"2026-10-31T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/"}}"#;
+    let (client, _server) = scripted(vec![
+        reply("200 OK", ""),
+        reply("200 OK", &format!("{event}\n")),
+        reply(
+            "409 Conflict",
+            r#"{"code":"cursor","error":"the log is shorter"}"#,
+        ),
+    ]);
+    let (status, error) = follow(&client);
+    assert_eq!(status, "reset");
+    assert!(error.contains("history was reset"), "{error}");
+    assert!(error.contains("ev resume abc"), "{error}");
+}
+
+#[test]
+fn a_server_that_stays_gone_ends_the_turn_within_the_bound() {
+    // answers the claim, ends the stream, and then the port refuses.
+    let (client, server) = scripted(vec![reply("200 OK", ""), reply("200 OK", "")]);
+    let (status, error) = follow(&client);
+    server.join().unwrap();
+    assert_eq!(status, "lost");
+    assert!(error.contains("ev resume abc"), "{error}");
+    assert!(error.contains("unreachable"), "{error}");
+}
+
+#[test]
+fn an_earlier_turn_is_not_the_inputs_own() {
+    let message = |value: &Value| delivered_input(&event(TYPE_MESSAGE, value)).to_owned();
+    assert_eq!(message(&json!({"role": "user", "input": "mine"})), "mine");
+    // a turn opening's voice context names no input.
+    assert_eq!(message(&json!({"role": "user", "text": "mine"})), "");
+    assert_eq!(message(&json!({"role": "assistant", "input": "mine"})), "");
+    assert_eq!(delivered_input(&event(TYPE_TURN_END, &Value::Null)), "");
+}

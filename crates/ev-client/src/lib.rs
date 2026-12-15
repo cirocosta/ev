@@ -49,7 +49,7 @@ pub use bodies::{
     Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING,
     SessionActivity, SessionInfo, SessionShells, Shell, Span,
 };
-pub use inputs::SubmitError;
+pub use inputs::{SubmitError, SubmitOptions};
 pub use limits::raise_open_files;
 pub use raw_follow::ConnectionStatus;
 pub use sessions::{SessionPage, SessionPageRequest};
@@ -281,13 +281,13 @@ impl Client {
     }
 
     /// Sends a frozen input and preserves uncertainty across attempts.
-    pub fn submit_with_outcome(
+    pub fn submit_with_outcome<'a>(
         &self,
         session: &str,
         input: &Input,
-        expected_incarnation: Option<&str>,
+        options: impl Into<SubmitOptions<'a>>,
     ) -> Result<command::Accepted, SubmitError> {
-        let command = inputs::submit(input, expected_incarnation)?;
+        let command = inputs::submit(input, options.into())?;
         let body = encode(&command).map_err(SubmitError::rejected)?;
         let path = commands(session);
         let mut retry = inputs::Retry::default();
