@@ -947,7 +947,7 @@ def question_outage():
     ended(process, 'local quit with disconnected question')
 
 def status_freshness():
-    import socketserver
+    import contextlib, socketserver
     process = client()
     wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'new session')
     sid = session_id()
@@ -955,6 +955,11 @@ def status_freshness():
     request('POST', path+'/commands', {'type':'control.claim'})
     wait(lambda: '[observing]' in text(), 'observer owns the running client')
     assert session(sid)['controller'] == 'observer-qa'
+    # The standby must identify the same journal to resume at this cursor.
+    with contextlib.closing(UnixHTTP('localhost')) as stream:
+        stream.request('GET', path+'/events?after=0', headers={'X-Ev-Client':'observer-qa'})
+        lineage = stream.getresponse().getheader('X-Ev-Lineage')
+        assert lineage
     server.kill()
     server.wait()
     wait(lambda: '[disconnected]' in text(), 'lost the follow')
@@ -974,6 +979,7 @@ def status_freshness():
                 return
             self.send_response(200)
             self.send_header('Content-Type', 'application/x-ndjson')
+            self.send_header('X-Ev-Lineage', lineage)
             self.end_headers()
             self.wfile.write(json.dumps({'type':'ping'}).encode()+b'\n')
             if live.wait(15):

@@ -2,6 +2,72 @@
 use super::feed::{Block, Kind};
 use crate::args::Args;
 use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+/// Suppress duplicate scrollback after a reset only if the same prefix
+/// rendered identically. The fold and output caches always rebuild.
+#[derive(Default)]
+pub(super) struct DisplayHistory {
+    hash: DefaultHasher,
+    seq: u64,
+    invalid: bool,
+    recording: bool,
+    displayed: Option<(u64, u64)>,
+}
+
+impl DisplayHistory {
+    pub fn reset(&mut self, was_live: bool) {
+        // A second reset during replay still compares against the last live view.
+        let displayed = if was_live {
+            (!self.invalid && self.seq > 0).then(|| (self.seq, self.hash.finish()))
+        } else {
+            self.displayed
+        };
+        *self = Self {
+            displayed,
+            ..Self::default()
+        };
+    }
+
+    pub fn unreadable(&mut self) {
+        self.invalid = true;
+        self.displayed = None;
+        self.recording = false;
+    }
+
+    pub fn event(&mut self, event: &ev_protocol::Event) {
+        self.recording = event.persisted() && !self.invalid;
+        if !self.recording {
+            return;
+        }
+        if self.seq.checked_add(1) != Some(event.seq) {
+            self.unreadable();
+            return;
+        }
+        self.seq = event.seq;
+        (event.seq, &event.kind).hash(&mut self.hash);
+        if let Some(session) = &event.session {
+            session.incarnation.hash(&mut self.hash);
+        }
+    }
+
+    pub fn block(&mut self, block: &Block) {
+        if self.recording {
+            (block.kind, &block.text).hash(&mut self.hash);
+        }
+    }
+
+    pub fn finish(&mut self) -> bool {
+        std::mem::take(&mut self.recording)
+            && self
+                .displayed
+                .is_some_and(|(seq, hash)| self.seq == seq && self.hash.finish() == hash)
+    }
+
+    pub fn live(&mut self) {
+        self.displayed = None;
+    }
+}
 
 const MAX_BYTES: usize = 256 << 10;
 #[derive(Default)]
@@ -89,6 +155,57 @@ pub(super) fn clip(text: &str, bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn event(seq: u64, text: &str) -> ev_protocol::Event {
+        serde_json::from_value(serde_json::json!({
+            "seq": seq, "time": "2026-01-01T00:00:00Z", "type": "message",
+            "message": {"role": "user", "text": text}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn incomplete_or_unreadable_prefix_never_proves_replay() {
+        let mut history = DisplayHistory::default();
+        history.event(&event(1, "first"));
+        history.finish();
+        history.event(&event(2, "second"));
+        history.finish();
+        history.reset(true);
+        history.event(&event(1, "first"));
+        history.finish();
+        history.live();
+        history.event(&event(2, "second"));
+        assert!(!history.finish());
+        history.reset(true);
+        history.event(&event(1, "first"));
+        history.unreadable();
+        history.event(&event(2, "second"));
+        assert!(!history.finish());
+    }
+
+    #[test]
+    fn another_reset_during_replay_keeps_the_displayed_prefix() {
+        let mut history = DisplayHistory::default();
+        for seq in 1..=2 {
+            history.event(&event(seq, "old"));
+            history.block(&Block::new(Kind::User, format!("old {seq}")));
+            assert!(!history.finish());
+        }
+        history.reset(true);
+        history.event(&event(1, "old"));
+        history.block(&Block::new(Kind::User, "old 1".into()));
+        assert!(!history.finish());
+        history.reset(false);
+        for seq in 1..=2 {
+            history.event(&event(seq, "old"));
+            history.block(&Block::new(Kind::User, format!("old {seq}")));
+            assert_eq!(history.finish(), seq == 2);
+        }
+        history.event(&event(3, "new"));
+        history.block(&Block::new(Kind::User, "new".into()));
+        assert!(!history.finish());
+    }
 
     /// Split the work in `print_block` for the narrow replay PTY fixture.
     /// Report timings in release builds without imposing host-specific limits.
