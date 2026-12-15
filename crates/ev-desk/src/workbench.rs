@@ -554,7 +554,7 @@ impl Desk {
             let style = Style::column().size(width, height).clip();
             ui.control(Id::new("pane-root"), Role::None, "", &style, |ui, _| {
                 if visible || source || header_focus {
-                    self.pane_strip(ui, id, index == 0);
+                    self.pane_strip(ui, id, index == 0, cell.rect.w);
                 } else {
                     ui.spacer(Sizing::GROW, Sizing::Fixed(height::STRIP));
                 }

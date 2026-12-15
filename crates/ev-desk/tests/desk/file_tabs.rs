@@ -226,7 +226,8 @@ fn bare_close_buttons(rig: &Rig) -> Vec<Rect> {
     let buttons = (0..geometry.len())
         .filter_map(|i| geometry.node(i))
         .filter(|n| n.role() == ev_ui::Role::Button && n.label() == "Close Tab")
-        .map(|n| n.rect())
+        .map(|n| n.rect().intersect(n.clip()))
+        .filter(|rect| !rect.is_empty())
         .collect::<Vec<_>>();
     let glyphs = rig
         .script
