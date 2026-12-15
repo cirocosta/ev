@@ -753,8 +753,8 @@ fn children_of_a_read_only_session_are_read_only_here_and_on_another_machine() {
     for model in ["remote", "local"] {
         script(model).reply(call(
             "write",
-            "write_file",
-            json!({"path":format!("written-by-{model}"),"content":"x"}),
+            "shell",
+            json!({"action":"run","command":format!("touch written-by-{model}")}),
         ));
     }
     parent.submit("client", input("delegate")).unwrap();

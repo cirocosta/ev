@@ -552,7 +552,13 @@ impl Session {
     /// The specs a provider call offers; their order is part of the cached prefix.
     pub(crate) fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
         let mut specs = tools.fixed_specs();
-        specs.push(ev_tools::codemode::spec(self.config.prompt_lab.as_deref()));
+        let read_only = crate::prompts::read_only(session);
+        let allowed =
+            |name: &str| !read_only || !matches!(name, "experiment" | "write_file" | "edit_file");
+        specs.push(ev_tools::codemode::spec_with_tools(
+            self.config.prompt_lab.as_deref(),
+            allowed,
+        ));
         let pod = session["pod"].is_object();
         if !session["parent"].is_object() {
             specs.push(question_spec());
@@ -572,6 +578,9 @@ impl Session {
             specs.push(memory_spec());
         }
         tools.add_specs(&mut specs);
+        if read_only {
+            specs.retain(|tool| allowed(&tool.name));
+        }
         specs
     }
     fn request_snapshot(
