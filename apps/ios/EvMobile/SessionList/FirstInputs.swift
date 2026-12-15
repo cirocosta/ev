@@ -1,4 +1,3 @@
-import CryptoKit
 import EvKit
 import Foundation
 
@@ -33,8 +32,16 @@ struct FirstInput: Codable, Hashable {
         let attachments: [Attachment]
     }
 
-    init(id: String, text: String, attachments: [Attachment] = [], photos: [StagedPhoto] = [], expectedIncarnation: String? = nil,
-         planningReceipt: SessionModel.PlanningReceipt? = nil, requiresPlanning: Bool = false, attempted: Bool = true) {
+    init(
+        id: String,
+        text: String,
+        attachments: [Attachment] = [],
+        photos: [StagedPhoto] = [],
+        expectedIncarnation: String? = nil,
+        planningReceipt: SessionModel.PlanningReceipt? = nil,
+        requiresPlanning: Bool = false,
+        attempted: Bool = true
+    ) {
         self.id = id
         self.text = text
         self.attachments = attachments
@@ -117,11 +124,20 @@ actor FirstInputs {
     /// handed off twice is still one input.
     func start(
         _ text: String, photos: [StagedPhoto] = [], id: String = EvID.make(), pairing: String = "",
-        incarnation: String? = nil, planningReceipt: SessionModel.PlanningReceipt? = nil, requiresPlanning: Bool = false,
+        incarnation: String? = nil, planningReceipt: SessionModel.PlanningReceipt? = nil,
+        requiresPlanning: Bool = false,
         for ref: SessionRef
     ) -> (id: String, kept: Bool) {
-        let result = startTracked(text, photos: photos, id: id, pairing: pairing, incarnation: incarnation,
-                                  planningReceipt: planningReceipt, requiresPlanning: requiresPlanning, for: ref)
+        let result = startTracked(
+            text,
+            photos: photos,
+            id: id,
+            pairing: pairing,
+            incarnation: incarnation,
+            planningReceipt: planningReceipt,
+            requiresPlanning: requiresPlanning,
+            for: ref
+        )
         return (result.id, result.kept)
     }
 
@@ -129,12 +145,26 @@ actor FirstInputs {
         _ text: String, photos: [StagedPhoto], id: String, pairing: String, incarnation: String?,
         planningReceipt: SessionModel.PlanningReceipt?, requiresPlanning: Bool, for ref: SessionRef
     ) -> (id: String, kept: Bool, created: Bool) {
-        let input = FirstInput(id: id, text: text, photos: photos, expectedIncarnation: incarnation,
-                               planningReceipt: planningReceipt, requiresPlanning: requiresPlanning, attempted: incarnation == nil)
+        let input = FirstInput(
+            id: id,
+            text: text,
+            photos: photos,
+            expectedIncarnation: incarnation,
+            planningReceipt: planningReceipt,
+            requiresPlanning: requiresPlanning,
+            attempted: incarnation == nil
+        )
         guard !input.isEmpty else { return (id, true, false) }
         do {
-            if let existing = stored(ref) {
-                return (id, existing.pairing == pairing && existing.input.id == id, false)
+            if let existing = files.read(ref) {
+                guard existing.pairing == pairing, existing.input.id == id,
+                      let saved = files.materialize(existing, at: ref) else { return (id, false, false) }
+                let matches = saved.input.text == text && saved.input.photos == photos
+                    && saved.input.requiresPlanning == requiresPlanning
+                return (id, matches, false)
+            }
+            if FileManager.default.fileExists(atPath: files.manifest(ref).path(percentEncoded: false)) {
+                return (id, false, false)
             }
             try keep(input, for: ref, pairing: pairing)
             return (id, true, true)
@@ -144,55 +174,89 @@ actor FirstInputs {
     }
 
     /// Replace only the payload that this still-unsubmitted start kept.
-    func replaceUnattempted(_ original: Attempt, with draft: Draft, photos: [StartPhoto],
-                            life: String, at ref: SessionRef, pairing: String) throws {
+    func replaceUnattempted(
+        _ original: Attempt,
+        with draft: Draft,
+        photos: [StartPhoto],
+        life: String,
+        at ref: SessionRef,
+        pairing: String
+    ) throws {
         guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               original.prompt?.mode == draft.mode,
               let kept = stored(ref), kept.pairing == pairing, kept.input.id == original.firstInput,
               kept.input.expectedIncarnation == life, !kept.input.attempted,
               kept.input.text == original.prompt?.message,
               kept.input.photos == original.photos.map(\.staged),
-              kept.input.requiresPlanning == (draft.mode == .plan) else {
-            throw EvError(status: 0, code: "first_input_changed",
-                          message: "The saved message or mode changed. Review it in the session.")
+              kept.input.requiresPlanning == (draft.mode == .plan)
+        else {
+            throw EvError(
+                status: 0,
+                code: "first_input_changed",
+                message: "The saved message or mode changed. Review it in the session."
+            )
         }
-        let input = FirstInput(id: kept.input.id, text: draft.message, photos: photos.map(\.staged),
-                               expectedIncarnation: life, planningReceipt: kept.input.planningReceipt,
-                               requiresPlanning: kept.input.requiresPlanning, attempted: false)
+        let input = FirstInput(
+            id: kept.input.id,
+            text: draft.message,
+            photos: photos.map(\.staged),
+            expectedIncarnation: life,
+            planningReceipt: kept.input.planningReceipt,
+            requiresPlanning: kept.input.requiresPlanning,
+            attempted: false
+        )
         try keep(input, for: ref, now: kept.at, pairing: pairing)
     }
 
-    func confirmPlanning(_ receipt: SessionModel.PlanningReceipt, id: String, life: String,
-                         at ref: SessionRef, pairing: String) throws {
-        guard let kept = stored(ref), kept.pairing == pairing, kept.input.id == id,
+    func confirmPlanning(
+        _ receipt: SessionModel.PlanningReceipt,
+        id: String,
+        life: String,
+        at ref: SessionRef,
+        pairing: String
+    ) throws {
+        guard var record = files.read(ref) else { throw changedInput() }
+        let kept = record.kept
+        guard kept.pairing == pairing, kept.input.id == id,
               kept.input.expectedIncarnation == life, kept.input.requiresPlanning,
-              kept.input.planningReceipt == nil || kept.input.planningReceipt == receipt else {
+              kept.input.planningReceipt == nil || kept.input.planningReceipt == receipt
+        else {
             throw EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
         }
         var input = kept.input
         input.planningReceipt = receipt
-        try keep(input, for: ref, now: kept.at, pairing: pairing)
+        record.input = input
+        try files.update(record, at: ref)
     }
 
-    func markAttempted(_ id: String, life: String, text: String, attachments: [Attachment],
-                       planningReceipt: SessionModel.PlanningReceipt?, at ref: SessionRef, pairing: String) throws {
-        guard let kept = stored(ref), kept.pairing == pairing, kept.input.id == id,
+    func markAttempted(
+        _ id: String,
+        life: String,
+        text: String,
+        attachments: [Attachment],
+        planningReceipt: SessionModel.PlanningReceipt?,
+        at ref: SessionRef,
+        pairing: String
+    ) throws {
+        guard var record = files.read(ref) else { throw changedInput() }
+        let kept = record.kept
+        guard kept.pairing == pairing, kept.input.id == id,
               kept.input.expectedIncarnation == life,
               kept.input.text.trimmingCharacters(in: .whitespacesAndNewlines) == text,
-              kept.input.attachments == attachments, kept.input.planningReceipt == planningReceipt else {
+              kept.input.attachments == attachments, kept.input.planningReceipt == planningReceipt
+        else {
             throw EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
         }
         var input = kept.input
         input.attempted = true
-        try keep(input, for: ref, now: kept.at, pairing: pairing)
+        record.input = input
+        try files.update(record, at: ref)
     }
 
     /// Writes `input` for the session at `ref`; on disk when it returns.
     func keep(_ input: FirstInput, for ref: SessionRef, now: Date = .now, pairing: String = "") throws {
         let kept = Kept(server: ref.server, session: ref.id, input: input, at: now, pairing: pairing)
-        let data = try JSONEncoder().encode(kept)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: file(for: ref), options: .atomic)
+        try files.write(kept, at: ref)
     }
 
     /// What a start kept for the session at `ref` and has yet to send.
@@ -206,27 +270,34 @@ actor FirstInputs {
     }
 
     /// The file's record for `ref`, whatever pairing kept it.
+    private var files: FirstInputFiles { FirstInputFiles(directory: directory) }
+
+    private func changedInput() -> EvError {
+        EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
+    }
+
     private func stored(_ ref: SessionRef) -> Kept? {
-        guard let data = try? Data(contentsOf: file(for: ref)),
-              let kept = try? JSONDecoder().decode(Kept.self, from: data),
-              kept.server == ref.server, kept.session == ref.id
-        else { return nil }
-        return kept
+        files.read(ref).flatMap { files.materialize($0, at: ref) }
     }
 
     /// Keep uploaded refs while retaining the original bytes until acceptance.
     /// Only while the file still holds that input, not a newer start's.
     func attach(_ attachments: [Attachment], to id: String, life: String, at ref: SessionRef, pairing: String) throws {
-        guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let kept = stored(ref), kept.pairing == pairing, kept.input.id == id,
-              kept.input.expectedIncarnation == life, kept.input.photos.count == attachments.count,
+        guard var record = files.read(ref) else { throw changedInput() }
+        let kept = record.kept
+        guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, kept.pairing == pairing,
+              kept.input.id == id,
+              kept.input.expectedIncarnation == life,
+              (record.photoSet?.photos.count ?? kept.input.photos.count) == attachments.count,
               kept.input.attachments.isEmpty || kept.input.attachments == attachments,
-              !kept.input.attempted || kept.input.attachments == attachments else {
+              !kept.input.attempted || kept.input.attachments == attachments
+        else {
             throw EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
         }
         var input = kept.input
         input.attachments = attachments
-        try keep(input, for: ref, now: kept.at, pairing: kept.pairing)
+        record.input = input
+        try files.update(record, at: ref)
     }
 
     func keepRecoveredPhotos(
@@ -246,19 +317,34 @@ actor FirstInputs {
         } else {
             input.attachments = attachments
         }
-        try keep(input, for: ref, now: kept.at, pairing: kept.pairing)
+        guard var record = files.read(ref) else { throw changedInput() }
+        if record.photoSet == nil {
+            record.input = input
+        } else {
+            var metadata = input
+            metadata.photos = []
+            record.input = metadata
+        }
+        try files.update(record, at: ref)
         return input
     }
 
     /// Persist the guard before the first request can leave the phone.
     func pin(_ incarnation: String, input id: String, at ref: SessionRef, pairing: String) throws {
-        guard var kept = stored(ref), kept.pairing == pairing, kept.input.id == id,
+        guard var record = files.read(ref) else { throw changedInput() }
+        var kept = record.kept
+        guard kept.pairing == pairing, kept.input.id == id,
               kept.input.expectedIncarnation == nil || kept.input.expectedIncarnation == incarnation
-        else { throw EvError(status: 0, code: "first_input_changed", message: "Could not keep the first message's session identity") }
+        else { throw EvError(
+            status: 0,
+            code: "first_input_changed",
+            message: "Could not keep the first message's session identity"
+        ) }
         var input = kept.input
         input.expectedIncarnation = incarnation
         kept = Kept(server: kept.server, session: kept.session, input: input, at: kept.at, pairing: kept.pairing)
-        try keep(kept.input, for: ref, now: kept.at, pairing: kept.pairing)
+        record.input = kept.input
+        try files.update(record, at: ref)
     }
 
     /// The input `id` of the session at `ref` needs keeping no more: the
@@ -266,7 +352,7 @@ actor FirstInputs {
     /// goes only if it still holds that input, not a newer start's.
     func settle(_ id: String, at ref: SessionRef, expectedIncarnation: String? = nil) async {
         if let expectedIncarnation {
-            guard let kept = stored(ref), kept.input.id == id,
+            guard let kept = files.read(ref), kept.input.id == id,
                   kept.input.expectedIncarnation == expectedIncarnation else { return }
         }
         // a photo start handed off as this input is done with as well:
@@ -276,15 +362,14 @@ actor FirstInputs {
         if let starts, await !starts.settle(server: ref.server, session: ref.id, input: id) {
             return
         }
-        guard let data = try? Data(contentsOf: file(for: ref)),
-              let kept = try? JSONDecoder().decode(Kept.self, from: data), kept.input.id == id,
+        guard let kept = files.read(ref), kept.input.id == id,
               expectedIncarnation.map({ kept.input.expectedIncarnation == $0 }) ?? true
         else { return }
-        try? FileManager.default.removeItem(at: file(for: ref))
-    }
-
-    private func file(for ref: SessionRef) -> URL {
-        let digest = SHA256.hash(data: Data("\(ref.server.absoluteString)\n\(ref.id)".utf8))
-        return directory.appending(path: digest.withUnsafeBytes(Hex.encode) + ".json")
+        do {
+            try FileManager.default.removeItem(at: files.manifest(ref))
+            files.cleanup(ref)
+        } catch {
+            return
+        }
     }
 }
