@@ -42,6 +42,12 @@ impl ServerError {
     pub(crate) fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, "conflict", message)
     }
+    pub(crate) fn session_page_changed() -> Self {
+        Self {
+            reason: Some("session_page_changed"),
+            ..Self::conflict("session listing changed; restart paging")
+        }
+    }
     pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
     }

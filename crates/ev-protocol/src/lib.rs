@@ -11,6 +11,11 @@ pub const API: u32 = 9;
 /// Exact input receipts, incarnation guards and input status lookup.
 pub const SESSION_INPUTS_CAPABILITY: &str = "session-inputs-v1";
 
+/// Bounded, newest-first session pages.
+pub const SESSION_PAGE_CAPABILITY: &str = "session-page-v1";
+pub const DEFAULT_SESSION_PAGE_SIZE: usize = 50;
+pub const MAX_SESSION_PAGE_SIZE: usize = 100;
+
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
 

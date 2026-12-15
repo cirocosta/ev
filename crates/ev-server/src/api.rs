@@ -73,11 +73,20 @@ async fn execute(
     if let Err(error) = routes::admit(&app, admission, route, &client) {
         return refused(&app, Some(route), error);
     }
-    let query: HashMap<String, String> = head.uri.query().map_or_else(HashMap::new, |query| {
-        url::form_urlencoded::parse(query.as_bytes())
-            .into_owned()
-            .collect()
-    });
+    let mut query = HashMap::new();
+    if let Some(raw) = head.uri.query() {
+        for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+            if query.insert(key.into_owned(), value.into_owned()).is_some()
+                && matches!(route.handler, Handler::SessionPage)
+            {
+                return refused(
+                    &app,
+                    Some(route),
+                    ServerError::invalid("duplicate query parameter"),
+                );
+            }
+        }
+    }
     let (body, stream) = match routes::body(route, body).await {
         Ok(read) => read,
         Err(error) => return refused(&app, Some(route), error),
@@ -107,6 +116,10 @@ async fn execute(
         Handler::Async(handler) => {
             let histogram = call.app.requests.histogram(Some(route));
             (handler(call).await, histogram)
+        }
+        Handler::SessionPage => {
+            let histogram = call.app.requests.histogram(Some(route));
+            (crate::sessions::page(call).await, histogram)
         }
         Handler::SessionList => {
             let histogram = call.app.requests.histogram(Some(route));
@@ -172,7 +185,10 @@ pub(crate) fn info(call: &Call) -> Reply {
     }
     let app = &call.app;
     let providers = app.providers.info()?;
-    let mut capabilities = vec![ev_protocol::SESSION_INPUTS_CAPABILITY];
+    let mut capabilities = vec![
+        ev_protocol::SESSION_INPUTS_CAPABILITY,
+        ev_protocol::SESSION_PAGE_CAPABILITY,
+    ];
     if providers.goals {
         capabilities.push("goals-v2");
     }

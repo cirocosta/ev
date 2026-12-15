@@ -58,6 +58,19 @@ pub(crate) async fn list(call: Call) -> Reply {
     .await
 }
 
+pub(crate) async fn page(call: Call) -> Reply {
+    let query = crate::listing::PageQuery::parse(&call.query)?;
+    let page_turn = call.app.listing.page_turn.clone().lock_owned().await;
+    let turn = call.app.listing.turn.clone().lock_owned().await;
+    let permit = call.app.handlers.clone().acquire_owned().await;
+    crate::api::blocking(permit, move || {
+        let _page_turn = page_turn;
+        let body = crate::listing::page(&call.app, query, turn)?;
+        Ok(bytes_response(body, "application/json", "no-store"))
+    })
+    .await
+}
+
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
     let request: CreateSession = call.json()?;
