@@ -572,6 +572,61 @@ fn the_retry_and_remove_buttons_of_a_chip_work_by_click() {
 }
 
 #[test]
+fn refused_configure_after_claim_preserves_both_drafts_and_attachment() {
+    use std::sync::atomic::Ordering;
+    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    rig.settle("other controller", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "attachment ready", all_ready);
+    rig.cmd('l', code::L);
+    rig.type_text("/effort ");
+    rig.settle("efforts loaded", |desk| {
+        desk.feed().is_some_and(|f| f.composer.models.is_some())
+    });
+    rig.click_label("high");
+    rig.cmd('l', code::L);
+    rig.type_text("first draft");
+    rig.enter(false);
+    assert!(rig.desk().feed().unwrap().composer.confirming());
+    bus.hold(true);
+    rig.enter(false);
+    bus.await_entered(1);
+    bus.hold(false);
+    let started = std::time::Instant::now();
+    while bus.sent().is_empty() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(bus.sent(), [Command::Claim]);
+    bus.hold(true);
+    rig.settle("configure waits", |_| {
+        bus.entered.load(Ordering::SeqCst) >= 2
+    });
+    bus.refuse("settings refused");
+    rig.cmd('l', code::L);
+    rig.cmd('a', code::A);
+    rig.type_text("second draft");
+    assert_eq!(text(&mut rig), "second draft");
+    bus.hold(false);
+    rig.settle("configure refused", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.error().is_some() && !f.composer.sending())
+    });
+    assert!(
+        matches!(&bus.sent()[..], [Command::Claim, Command::Configure { effort, .. }] if effort == "high")
+    );
+    assert_eq!(text(&mut rig), "first draft\nsecond draft");
+    assert_eq!(rig.desk().feed().unwrap().composer.staged.effort, "high");
+    let ready = rig.desk().feed().unwrap().composer.attach.ready().unwrap();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].reference, "blob-1");
+    assert_eq!(submits(&bus), []);
+}
+
+#[test]
 fn the_chips_of_a_send_in_flight_cannot_be_removed_or_retried() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     paste(&mut rig, png(64, 64));

@@ -1340,7 +1340,7 @@ impl Composer {
             }
         }
         self.error = Some(send_failure(&sent, fate));
-        if matches!(sent.step, SendStep::Submit) && !sent.draft.shell {
+        if !sent.draft.shell {
             let merged = stack(&sent.draft.text, self.field.text());
             if merged != self.field.text() {
                 self.field.set_text(&merged);
