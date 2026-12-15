@@ -32,11 +32,7 @@ extension SessionModel {
     func sendRecovered() {
         guard let input = recovered else { return }
         guard input.photos.isEmpty else {
-            if supportsSessionInputs == nil || (supportsSessionInputs == true && input.expectedIncarnation == nil)
-                || (input.expectedIncarnation != nil && supportsSessionInputs != true)
-                || (input.expectedIncarnation != nil && !transcript.incarnation.isEmpty
-                    && transcript.incarnation != input.expectedIncarnation)
-            {
+            guard inputAvailable(input.expectedIncarnation, required: input.expectedIncarnation != nil) else {
                 error = ErrorText(summary: "The original session is unavailable. The message was not sent.")
                 return
             }

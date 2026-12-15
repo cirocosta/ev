@@ -47,7 +47,12 @@ extension SessionModel {
         claiming = true
         defer { claiming = false }
         do {
-            try await submit(.claimControl)
+            let incarnation = try setupIncarnation()
+            let command: Command = incarnation.map { .claimControlGuarded(expectedIncarnation: $0) } ?? .claimControl
+            try await submit(command)
+            guard inputAvailable(incarnation, required: incarnation != nil) else {
+                throw EvError(status: 0, code: "incarnation_unavailable", message: "The session changed.")
+            }
             error = nil
             return nil
         } catch {
@@ -85,8 +90,12 @@ extension SessionModel {
     func confirmPlan(_ enabled: Bool = true) async -> PlanningOutcome {
         guard caughtUp, let lineage else { return .notAttempted }
         do {
-            let receipt = try await client.commandReceiptClaiming(id, .setPlanning(enabled))
-            guard let sequence = receipt.seq, sequence > 0, receipt.lineage == lineage else { return .unknown }
+            let incarnation = try setupIncarnation()
+            let receipt = try await client.commandReceiptClaiming(
+                id, .setPlanning(enabled, expectedIncarnation: incarnation)
+            )
+            guard inputAvailable(incarnation, required: incarnation != nil), self.lineage == lineage,
+                  let sequence = receipt.seq, sequence > 0, receipt.lineage == lineage else { return .unknown }
             return .accepted(PlanningReceipt(lineage: lineage, sequence: sequence))
         } catch {
             self.error = ErrorText(error)
@@ -96,7 +105,12 @@ extension SessionModel {
 
     /// Turns Plan mode on or off.
     func plan(_ on: Bool) async {
-        await run(.setPlanning(on))
+        do {
+            let incarnation = try setupIncarnation()
+            await run(.setPlanning(on, expectedIncarnation: incarnation))
+        } catch {
+            self.error = ErrorText(error)
+        }
     }
 }
 

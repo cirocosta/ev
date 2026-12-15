@@ -239,3 +239,27 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
     #expect(model.forwards.attempts.isEmpty)
     #expect(model.forwards.outcomes[answer("t1")] == .refused("Not sent to there: Its machine is not connected."))
 }
+
+@MainActor @Test func guardedForwardPinsBothSubmitAndClaim() async throws {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    mailbox.answers = [.failure(EvError(status: 409, code: "not_controller", message: "controlled"))]
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there",
+                        supportsSessionInputs: true, incarnation: "life")?.value
+    let attempt = try #require(forwards.attempt(for: answer("t1")))
+    #expect(attempt.state == .needsControl)
+    await forwards.retry(attempt.id, claiming: true)?.value
+    let bodies = try mailbox.posted.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as! [String: Any] }
+    #expect(bodies.count == 3)
+    #expect(bodies.allSatisfy { $0["expected_incarnation"] as? String == "life" })
+    #expect(bodies[1]["type"] as? String == "control.claim")
+}
+
+@MainActor @Test func unknownForwardCapabilityDoesNotSend() async {
+    let mailbox = Mailbox()
+    let forwards = Forwards(submit: mailbox.submit)
+    await forwards.send("answer", answer: answer("t1"), to: there, place: "there",
+                        supportsSessionInputs: nil, incarnation: "life")?.value
+    #expect(mailbox.posted.isEmpty)
+    #expect(forwards.outcomes[answer("t1")] != nil)
+}

@@ -36,7 +36,7 @@ import Testing
     try attempt.prepare(on: owner)
     let session = try await attempt.send(on: owner, issues: issues) { _ in }
     #expect(session.id == attempt.id)
-    try await attempt.beginMode(on: owner, in: model, session: session.id)
+    try await attempt.beginMode(on: owner, in: model, session: session)
     #expect(LostFrameStub.requests(for: client) == [
         "POST /v1/volume-sessions", "POST /v1/volume-sessions", "POST /v1/sessions/s1/commands",
     ])
@@ -178,4 +178,65 @@ func aRepositoryRefusalChecksTheOriginalSession(lookup: String) async throws {
     let next = try #require(rebuilt.outgoing.first)
     #expect(next.id == old.id && old.id == route.input)
     #expect(next.text == old.text)
+}
+
+private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var bodies: [Data] = []
+    static func reset() { lock.withLock { bodies = [] } }
+    static func sent() -> [Data] { lock.withLock { bodies } }
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let data: Data
+        if let body = request.httpBody { data = body } else if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var read = Data()
+            var buffer = [UInt8](repeating: 0, count: 1024)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                guard count > 0 else { break }
+                read.append(buffer, count: count)
+            }
+            data = read
+        } else { data = Data() }
+        Self.lock.withLock { Self.bodies.append(data) }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"seq":1,"lineage":"named"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor @Test func planStartupUsesCreatedIncarnation() async throws {
+    PlanSetupStub.reset()
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [PlanSetupStub.self]
+    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://plan.test")!, token: ""), clientName: "plan-test", configuration: config)
+    let server = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":["session-inputs-v1"]}"#.utf8))
+    let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: server) }
+    await model.refresh()
+    var attempt = Attempt(machine: client.endpoint.baseURL, id: "s", place: .ownFolder, prompt: Draft(text: "work", revision: 1, mode: .plan))
+    try attempt.prepare(on: client)
+    let session = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","incarnation":"created"}"#.utf8))
+    try await attempt.beginMode(on: client, in: model, session: session)
+    let body = try #require(PlanSetupStub.sent().first)
+    let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    #expect(object["expected_incarnation"] as? String == "created")
+    let unknown = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s"}"#.utf8))
+    await #expect(throws: StartRefusal.self) { try await attempt.beginMode(on: client, in: model, session: unknown) }
+    #expect(PlanSetupStub.sent().count == 1)
+
+    let detail = SessionModel(client: client, id: session.id, info: session)
+    detail.supportsSessionInputs = true
+    detail.receive(.named("named"))
+    let start = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"created"}}"#
+    detail.receive(.event(try JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    detail.receive(liveFrame())
+    guard case .accepted = await detail.confirmPlan() else { Issue.record("plan was not confirmed"); return }
+    let confirmed = try #require(PlanSetupStub.sent().last)
+    let confirmation = try #require(JSONSerialization.jsonObject(with: confirmed) as? [String: Any])
+    #expect(confirmation["expected_incarnation"] as? String == "created")
 }

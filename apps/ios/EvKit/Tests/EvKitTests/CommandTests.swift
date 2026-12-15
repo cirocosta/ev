@@ -382,3 +382,13 @@ func commandConflictKeepsTheOptionalReason(typed: Bool) throws {
         #expect(error.reason == (typed ? "steer_turn_mismatch" : nil))
     }
 }
+
+@Test func setupCommandsKeepOptionalIncarnation() throws {
+    #expect(try json(.setPlanning(true, expectedIncarnation: "life")) == [
+        "type": .string("planning.set"), "enabled": .bool(true), "expected_incarnation": .string("life"),
+    ])
+    #expect(try json(.setPlanning(true)) == ["type": .string("planning.set"), "enabled": .bool(true)])
+    #expect(try json(.changeSettings(model: "m", expectedIncarnation: "life")) == [
+        "type": .string("settings.change"), "model": .string("m"), "expected_incarnation": .string("life"),
+    ])
+}

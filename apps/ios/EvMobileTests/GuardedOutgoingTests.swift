@@ -309,3 +309,19 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     #expect(!model.uploadingRecovered)
     #expect(InputLookupStub.postCount(client) == 0)
 }
+
+@MainActor @Test func planPromptLookupRequiresFrozenLineage() async throws {
+    let receipts = Receipts()
+    let model = try guardedModel(InputLookupStub.client(status: 200, incarnation: "shown"), receipts)
+    model.receive(.named("original-lineage"))
+    let frame = #"{"seq":2,"type":"planning","planning":{"enabled":true}}"#
+    model.receive(.event(try JSONDecoder().decode(Event.self, from: Data(frame.utf8))))
+    model.receive(liveFrame())
+    let proof = SessionModel.PlanningReceipt(lineage: "original-lineage", sequence: 2)
+    let input = try #require(model.send("plan this", mode: .queue, planningReceipt: proof))
+    await receipts.settle(posts: 1)
+    receipts.lose(input)
+    for _ in 0 ..< 1000 where !model.failed(input) { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(model.outgoing.first?.uncertain == true)
+    #expect(model.outgoing.first?.acknowledged == false)
+}

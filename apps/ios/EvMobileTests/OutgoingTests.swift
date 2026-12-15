@@ -767,3 +767,16 @@ func previewsLiveAsLongAsTheirImageCanShow() {
     #expect(Composer.kept(all, current: [], restorable: ["c"]) == ["c": 3])
     #expect(Composer.kept(all, current: [], restorable: []).isEmpty)
 }
+
+@MainActor @Test func settingsChangePinsDisplayedIncarnation() async throws {
+    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
+    var commands: [Command] = []
+    let model = SessionModel(client: client, id: "s", info: nil, submit: { commands.append($0) })
+    model.supportsSessionInputs = true
+    let event = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"shown"}}"#
+    model.receive(.event(try JSONDecoder().decode(Event.self, from: Data(event.utf8))))
+    await model.change(model: "new")
+    let command = try #require(commands.first)
+    let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: Any])
+    #expect(body["expected_incarnation"] as? String == "shown")
+}

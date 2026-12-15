@@ -22,8 +22,8 @@ public enum Command: Encodable, Sendable {
     /// decision, under one lock.
     case decide(approval: String, approved: Bool, reason: String? = nil, takeControl: Bool = false)
     case answer(question: String, answers: [Reply], reason: String? = nil, takeControl: Bool = false)
-    case changeSettings(provider: String? = nil, model: String? = nil, effort: String? = nil)
-    case setPlanning(Bool)
+    case changeSettings(provider: String? = nil, model: String? = nil, effort: String? = nil, expectedIncarnation: String? = nil)
+    case setPlanning(Bool, expectedIncarnation: String? = nil)
     /// Sets the objective the session works toward until it is done.
     case setGoal(id: String, objective: String)
     case pauseGoal
@@ -110,14 +110,16 @@ public enum Command: Encodable, Sendable {
             try c.encodeUnlessEmpty(answers, forKey: .answers)
             try c.encodeUnlessEmpty(reason, forKey: .reason)
             try c.encodeIfTrue(takeControl, forKey: .takeControl)
-        case let .changeSettings(provider, model, effort):
+        case let .changeSettings(provider, model, effort, incarnation):
             try c.encode("settings.change", forKey: .type)
             try c.encodeIfPresent(provider, forKey: .provider)
             try c.encodeIfPresent(model, forKey: .model)
             try c.encodeIfPresent(effort, forKey: .effort)
-        case let .setPlanning(enabled):
+            try c.encodeIfPresent(incarnation, forKey: .expectedIncarnation)
+        case let .setPlanning(enabled, incarnation):
             try c.encode("planning.set", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
+            try c.encodeIfPresent(incarnation, forKey: .expectedIncarnation)
         case .setGoal, .pauseGoal, .resumeGoal, .clearGoal, .implementPlan, .implementPlanGuarded, .revisePlan, .revisePlanGuarded, .changeTitle:
             try encodeWork(into: &c)
         }
@@ -234,6 +236,7 @@ extension Command {
         switch self {
         case let .submitGuarded(_, _, _, _, _, incarnation),
              let .revisePlanGuarded(_, _, _, incarnation): incarnation
+        case let .changeSettings(_, _, _, incarnation), let .setPlanning(_, incarnation): incarnation
         default: nil
         }
     }

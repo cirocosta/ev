@@ -75,6 +75,7 @@ final class Forwards {
         /// The session and its machine, in words.
         let place: String
         let text: String
+        let incarnation: String?
         var state: State
         /// An attempt ended without the server's word; a refusal after
         /// that proves nothing.
@@ -116,10 +117,20 @@ final class Forwards {
 
     /// Starts a delivery, unless the answer already has one under way.
     @discardableResult
-    func send(_ text: String, answer: AnswerRef, to: SessionRef, place: String) -> Task<Void, Never>? {
+    func send(
+        _ text: String, answer: AnswerRef, to: SessionRef, place: String,
+        supportsSessionInputs: Bool? = false, incarnation: String? = nil
+    ) -> Task<Void, Never>? {
         guard attempt(for: answer) == nil else { return nil }
+        guard let supportsSessionInputs,
+              !supportsSessionInputs || !(incarnation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            outcomes[answer] = .refused(ErrorText(summary: "The destination's session identity is unavailable."))
+            return nil
+        }
         outcomes[answer] = nil
-        let attempt = Attempt(id: EvID.make(), answer: answer, to: to, place: place, text: text, state: .sending)
+        let attempt = Attempt(id: EvID.make(), answer: answer, to: to, place: place, text: text,
+                              incarnation: supportsSessionInputs ? incarnation : nil, state: .sending)
         attempts.append(attempt)
         return Task { await deliver(attempt.id, claiming: false) }
     }
@@ -147,11 +158,15 @@ final class Forwards {
     private func deliver(_ id: String, claiming: Bool) async {
         guard let attempt = attempts.first(where: { $0.id == id }) else { return }
         do {
-            if claiming {
-                try await submit(attempt.to, .claimControl)
+            if claiming && !attempt.uncertain {
+                let claim: Command = attempt.incarnation.map { .claimControlGuarded(expectedIncarnation: $0) } ?? .claimControl
+                try await submit(attempt.to, claim)
             }
             // queued: it waits its turn when the session is at work.
-            try await submit(attempt.to, .submit(id: attempt.id, text: attempt.text, mode: .queue))
+            let command: Command = attempt.incarnation.map {
+                .submitGuarded(id: attempt.id, text: attempt.text, mode: .queue, expectedIncarnation: $0)
+            } ?? .submit(id: attempt.id, text: attempt.text, mode: .queue)
+            try await submit(attempt.to, command)
             attempts.removeAll { $0.id == id }
             outcomes[attempt.answer] = .delivered
         } catch {
@@ -293,7 +308,9 @@ struct ForwardSheet: View {
         let machine = sessions.machines.count > 1 && !session.machine.isEmpty ? " on \(session.machine)" : ""
         sessions.forwards.send(
             Forwarded.message(note: note, text: forwarded.text),
-            answer: forwarded.answer, to: ref, place: "“\(session.displayTitle)”\(machine)"
+            answer: forwarded.answer, to: ref, place: "“\(session.displayTitle)”\(machine)",
+            supportsSessionInputs: sessions.machines.first { $0.id == ref.server }?.info?
+                .capabilities.contains("session-inputs-v1"), incarnation: session.incarnation
         )
     }
 }

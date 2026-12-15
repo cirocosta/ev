@@ -500,7 +500,7 @@ private extension NewSessionView {
             throw error
         }
         do {
-            try await attempt.beginMode(on: client, in: model, session: session.id)
+            try await attempt.beginMode(on: client, in: model, session: session)
         } catch let refusal as EvError where attempt.refusedGoal(refusal) {
             let ref = SessionRef(server: attempt.machine, id: session.id)
             waiting = WaitingStart(session: Started(ref: ref, message: "", pairing: attempt.pairing))

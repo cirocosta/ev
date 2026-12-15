@@ -165,7 +165,7 @@ final class SessionModel {
     /// tests hold receipts or fail them.
     typealias Submit = @MainActor (Command) async throws -> Void
     let submit: Submit
-    private let submitPlanningInput: Submit
+    private let submitWithoutClaim: Submit
     /// Updated from the server information the session list already fetched.
     var supportsSessionInputs: Bool?
 
@@ -174,7 +174,7 @@ final class SessionModel {
         if supportsSessionInputs == nil { supportsSessionInputs = info.capabilities.contains("session-inputs-v1") }
     }
 
-    private var inputIncarnation: String? {
+    var inputIncarnation: String? {
         guard supportsSessionInputs == true else { return nil }
         let life = transcript.cursor > 0 || replayed ? transcript.incarnation : (info?.incarnation ?? "")
         return life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : life
@@ -214,7 +214,7 @@ final class SessionModel {
         self.supportsSessionInputs = submit == nil ? nil : false
         self.submit = submit ?? { try await client.commandClaiming(id, $0) }
         // Plan input must not silently claim and repost after the feed check.
-        self.submitPlanningInput = submit ?? { try await client.command(id, $0) }
+        self.submitWithoutClaim = submit ?? { try await client.command(id, $0) }
         // A new start has the server's Plan receipt before this follow begins.
         state.planning = planning
         let text = first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -472,10 +472,18 @@ final class SessionModel {
         Task { await deliver(item) }
     }
 
-    private func inputAvailable(_ incarnation: String?, required: Bool) -> Bool {
+    func inputAvailable(_ incarnation: String?, required: Bool) -> Bool {
         guard let incarnation else { return !required && supportsSessionInputs == false }
         guard !incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         return supportsSessionInputs == true && (transcript.incarnation.isEmpty || transcript.incarnation == incarnation)
+    }
+
+    func setupIncarnation() throws -> String? {
+        if supportsSessionInputs == false { return nil }
+        guard let incarnation = inputIncarnation, inputAvailable(incarnation, required: true) else {
+            throw EvError(status: 0, code: "incarnation_unavailable", message: "The original session is unavailable.")
+        }
+        return incarnation
     }
 
     private func markUnavailable(_ input: String, attempted: Bool = false) {
@@ -485,16 +493,17 @@ final class SessionModel {
         outgoing[i].failure = "The original session is unavailable. The message was not sent on this attempt."
     }
 
-    private func inputRecorded(_ input: String, incarnation: String?) async -> Bool {
+    private func inputRecorded(_ input: String, incarnation: String?, lineage: String? = nil) async -> Bool {
         guard let incarnation, inputAvailable(incarnation, required: true),
               let found = try? await client.input(id, id: input),
-              found.incarnation == incarnation, inputAvailable(incarnation, required: true)
+              found.incarnation == incarnation, lineage.map({ found.lineage == $0 }) ?? true,
+              inputAvailable(incarnation, required: true)
         else { return false }
         return true
     }
 
-    private func reconcileInput(_ input: String, incarnation: String?) async -> Bool {
-        guard let incarnation, await inputRecorded(input, incarnation: incarnation) else { return false }
+    private func reconcileInput(_ input: String, incarnation: String?, lineage: String?) async -> Bool {
+        guard let incarnation, await inputRecorded(input, incarnation: incarnation, lineage: lineage) else { return false }
         await settleFirst(input, incarnation: incarnation)
         guard inputAvailable(incarnation, required: true) else { return false }
         if let i = outgoing.firstIndex(where: { $0.id == input }) { outgoing[i].acknowledged = true }
@@ -530,7 +539,7 @@ final class SessionModel {
             markUnavailable(item.id)
             return
         }
-        if item.uncertain, await reconcileInput(item.id, incarnation: item.expectedIncarnation) { return }
+        if item.uncertain, await reconcileInput(item.id, incarnation: item.expectedIncarnation, lineage: item.planningReceipt?.lineage) { return }
         guard inputAvailable(item.expectedIncarnation, required: item.requiresIncarnation) else {
             markUnavailable(item.id)
             return
@@ -556,10 +565,10 @@ final class SessionModel {
                         turn: item.turn, lineage: receipt.lineage
                     )
                 }
-                try await submitPlanningInput(command)
+                try await submitWithoutClaim(command)
             } else if item.uncertain {
                 // An earlier attempt may have succeeded; do not claim on retry.
-                try await submitPlanningInput(item.command)
+                try await submitWithoutClaim(item.command)
             } else {
                 try await submit(item.command)
             }
@@ -580,7 +589,7 @@ final class SessionModel {
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) { outgoing[i].acknowledged = true }
         } catch {
             if (error as? EvError)?.isRefusal != true,
-               await reconcileInput(item.id, incarnation: item.expectedIncarnation) { return }
+               await reconcileInput(item.id, incarnation: item.expectedIncarnation, lineage: item.planningReceipt?.lineage) { return }
             if let i = outgoing.firstIndex(where: { $0.id == item.id }) {
                 // a steer whose turn ended is not queued by itself: the refusal
                 // speaks for the journal that answered, which may not be the
@@ -749,7 +758,11 @@ extension SessionModel {
     /// usual reason, so the session's own page has to be able to do it.
     func change(provider: String? = nil, model: String? = nil, effort: String? = nil) async {
         do {
-            try await submit(.changeSettings(provider: provider, model: model, effort: effort))
+            let incarnation = try setupIncarnation()
+            try await submit(.changeSettings(provider: provider, model: model, effort: effort, expectedIncarnation: incarnation))
+            guard inputAvailable(incarnation, required: incarnation != nil) else {
+                throw EvError(status: 0, code: "incarnation_unavailable", message: "The session changed.")
+            }
             error = nil
             // the change is in; reading it back is another matter. a read
             // that fails keeps the entry the page already has.
@@ -790,7 +803,7 @@ extension SessionModel {
         }
         do {
             if attempt.uncertain || attempt.expectedIncarnation != nil {
-                try await submitPlanningInput(attempt.command)
+                try await submitWithoutClaim(attempt.command)
             } else {
                 try await submit(attempt.command)
             }

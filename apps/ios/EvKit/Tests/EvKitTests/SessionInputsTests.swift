@@ -198,3 +198,15 @@ func sessionPageRejectsInvalidProgress(body: String) async throws {
     #expect(try decoder.decode(Usage.self, from: Data(#"{"cache_write_tokens":42}"#.utf8)).cacheWriteTokens == 42)
     #expect(try decoder.decode(Usage.self, from: Data(#"{}"#.utf8)).cacheWriteTokens == 0)
 }
+
+@Test func guardedSetupClaimsOnlyTheSameIncarnation() async throws {
+    let client = ServerStub.client { n, _ in
+        if n == 0 { return .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8)) }
+        return .init(body: Data(#"{"seq":1}"#.utf8))
+    }
+    _ = try await client.commandReceiptClaiming("s", .setPlanning(true, expectedIncarnation: "life"))
+    let requests = ServerStub.requests(of: client)
+    #expect(requests.count == 3)
+    let body = try JSONDecoder().decode(JSONValue.self, from: requests[1].httpBody ?? bodyData(requests[1]))
+    #expect(body == .object(["type": .string("control.claim"), "expected_incarnation": .string("life")]))
+}
