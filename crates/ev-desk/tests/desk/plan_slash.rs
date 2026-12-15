@@ -10,6 +10,9 @@ use common::plan::{calm, planning};
 use ev_desk::chrome::composer::{Aim, Composer};
 use ev_live::{Command, GoalCommand, RequestError};
 
+const UNKNOWN: &str =
+    "Delivery is unknown. Check the feed before choosing Retry with the original draft.";
+
 fn composer(rig: &mut Rig) -> &mut Composer {
     &mut rig.desk().feed().expect("feed").composer
 }
@@ -308,6 +311,7 @@ fn uncertain_staged_queue_requires_explicit_retry_before_steer() {
         bus.append(r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#);
         rig.settle("queue uncertain", |_| bus.sent().len() == 2);
         rig.answers_consumed();
+        assert_eq!(composer(&mut rig).error(), Some(UNKNOWN));
         let first = bus.sent()[1].clone();
         let id = match &first {
             Command::PlanQueue { id, .. } => id.clone(),
@@ -346,6 +350,7 @@ fn uncertain_staged_queue_requires_explicit_retry_before_steer() {
         }
         if !accepted {
             composer(&mut rig).staged.effort = "high".into();
+            bus.fail_plan_queue(RequestError::new("retry refused"));
         }
         rig.click_label("Retry queue");
         rig.pump();
@@ -353,11 +358,15 @@ fn uncertain_staged_queue_requires_explicit_retry_before_steer() {
         assert_eq!(bus.sent()[2], first);
         rig.answers_consumed();
         if !accepted {
+            assert_eq!(composer(&mut rig).error(), Some(UNKNOWN));
             assert_eq!(
                 composer(&mut rig).staged.effort,
                 "high",
                 "recovery must leave the next-message picker intact"
             );
+            rig.click_label("Retry queue");
+            rig.settle("second queue retry", |_| bus.sent().len() >= 4);
+            assert_eq!(bus.sent()[3], first);
         }
     }
 }
@@ -487,6 +496,7 @@ fn uncertain_explicit_steer_cannot_be_replaced_by_queue() {
     rig.click_label("Steer current turn");
     rig.settle("first steer", |_| !bus.sent().is_empty());
     rig.answers_consumed();
+    assert_eq!(composer(&mut rig).error(), Some(UNKNOWN));
     let first = bus.sent()[0].clone();
     assert!(matches!(&first, Command::Steer { turn, .. } if turn == "t1"));
     rig.key(

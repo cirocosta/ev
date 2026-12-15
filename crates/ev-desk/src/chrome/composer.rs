@@ -239,11 +239,11 @@ pub fn classify(error: &RequestError) -> Failure {
     }
 }
 
-/// What a send whose outcome the hub dropped unread says.
+/// A lost reply can mean the message is already in the journal.
 /// Only an unchanged resend is safe: the retry keeps the input id while
 /// the text is the same, and the server records one id once.
-const UNKNOWN: &str = "The result of sending your message is unknown. Your message is back in \
-                       the box; sending it again unchanged is safe.";
+const UNKNOWN: &str =
+    "Delivery is unknown. Check the feed before choosing Retry with the original draft.";
 
 /// The sentence the product shows for a failed send.
 fn failure_text(error: &RequestError) -> String {
@@ -1545,6 +1545,8 @@ impl Composer {
                             RequestError::NotController { .. } => "Another client took control first; your command is still in the box.".into(),
                             RequestError::Failed(_) | RequestError::MemoryWatchDecode(_) => format!("Could not run the shell command: {error}."),
                         }
+                    } else if error.is_uncertain() || self.input_uncertain {
+                        UNKNOWN.to_owned()
                     } else {
                         failure_text(error)
                     });
