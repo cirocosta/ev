@@ -112,8 +112,8 @@ fn an_uncertain_withdrawal_retries_only_its_original_input() {
     let (reports, updates) = mpsc::sync_channel(4);
     ui.requests = Requests::new(reports, ui.current_generation.clone());
     let (first, request) = one_command(
-        "503 Service Unavailable",
-        r#"{"error":"unavailable"}"#,
+        "504 Gateway Timeout",
+        r#"{"code":"not_controller","error":"gateway"}"#,
         None,
     );
     ui.client = first;
@@ -125,6 +125,7 @@ fn an_uncertain_withdrawal_retries_only_its_original_input() {
     ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
         .unwrap();
     assert!(ui.status(80).contains("withdrawal unconfirmed"));
+    assert_eq!(ui.controller, ui.client.id());
     ui.event(
         serde_json::from_value(serde_json::json!({
             "seq":3,"time":"2026-10-23T00:00:00Z","type":"input",

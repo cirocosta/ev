@@ -54,7 +54,10 @@ use crate::{Error, Result, args::Args};
 
 // the server will repeat a refusal, so retrying the same input cannot help.
 fn definitive_refusal(error: &Error) -> bool {
-    matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
+    matches!(
+        error.write_refusal_code(),
+        Some("conflict" | "invalid" | "not_controller")
+    )
 }
 
 /// A queued command must not inherit a new connection's capabilities.
@@ -809,7 +812,7 @@ impl<'a> Ui<'a> {
             {
                 return Ok(());
             }
-            if matches!(error, Error::Client(err) if err.code() == Some("not_controller")) {
+            if error.write_refusal_code() == Some("not_controller") {
                 self.observe_controller("");
                 return self.print(&format!("ev: {error}"));
             }
@@ -819,12 +822,15 @@ impl<'a> Ui<'a> {
                     .as_ref()
                     .is_some_and(|a| a.id == decision.approval)
             {
-                let refused = matches!(error, Error::Client(err @ ev_client::Error::Refused { status: 400..=499, .. }) if !err.transient());
-                let gone = matches!(error, Error::Client(err) if matches!(err.code(), Some("closed" | "not_found")));
-                if !gone {
+                let refusal = error.write_refusal_code();
+                if !matches!(refusal, Some("closed" | "not_found")) {
                     self.retry_decision = Some(decision);
                 }
-                let outcome = if refused { "refused" } else { "unconfirmed" };
+                let outcome = if refusal.is_some() {
+                    "refused"
+                } else {
+                    "unconfirmed"
+                };
                 return self.print(&format!("ev: decision {outcome}: {error}"));
             }
             return Ok(());
@@ -839,7 +845,7 @@ impl<'a> Ui<'a> {
             return Ok(());
         }
         self.print(&format!("ev: {error}"))?;
-        if matches!(&error,Error::Client(error) if error.code()==Some("not_controller")) {
+        if error.write_refusal_code() == Some("not_controller") {
             self.observe_controller("");
         }
         let (failure, plan) = match failure {
@@ -922,17 +928,17 @@ impl<'a> Ui<'a> {
                 .retry_input
                 .as_ref()
                 .is_some_and(|retry| retry.id == input.id);
-        let refused = definitive_refusal(error) && !prior_uncertain;
+        let attempt_refused = definitive_refusal(error);
+        let input_refused = attempt_refused && !prior_uncertain;
         let uncertain = prior_uncertain
-            || (!definitive_refusal(error)
-                && self.unconfirmed.iter().any(|(id, _)| *id == input.id));
-        if prior_uncertain && definitive_refusal(error) {
+            || (!attempt_refused && self.unconfirmed.iter().any(|(id, _)| *id == input.id));
+        if prior_uncertain && attempt_refused {
             self.print(
                 "ev: the earlier input is still unconfirmed; retry the original or check the feed",
             )?;
         }
         // a first definitive refusal says the line did not arrive.
-        if refused {
+        if input_refused {
             self.unconfirmed.retain(|(id, _)| *id != input.id);
             self.queued_here.remove(&input.id);
         }
@@ -958,9 +964,9 @@ impl<'a> Ui<'a> {
         self.retry_input_uncertain = uncertain;
         self.retry_plan_input = plan
             .as_ref()
-            .filter(|_| !refused)
+            .filter(|_| !input_refused)
             .map(|(lineage, expected)| (input.id.clone(), lineage.clone(), *expected));
-        self.retry_input = (plan.is_none() || !refused).then_some(input);
+        self.retry_input = (plan.is_none() || !input_refused).then_some(input);
         self.prune_input_guards();
         Ok(())
     }

@@ -1362,7 +1362,7 @@ impl Ui<'_> {
                         &attempt.source_incarnation,
                     )
                     .inspect_err(|error| {
-                        if matches!(error.code(), Some("invalid" | "not_found" | "forbidden"))
+                        if matches!(error.write_refusal_code(), Some("invalid" | "not_found" | "forbidden"))
                             && !attempt.uncertain.load(std::sync::atomic::Ordering::Acquire)
                         {
                             flag.store(true, std::sync::atomic::Ordering::Release);

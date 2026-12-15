@@ -1466,7 +1466,7 @@ fn configure(
     // Check the provider before taking control. The claim and both
     // configuration attempts must refer to the same session.
     match client.command(session, &change) {
-        Err(error) if error.code() == Some("not_controller") => {
+        Err(error) if error.write_refusal_code() == Some("not_controller") => {
             claim(client, session, expected)?;
             client.command(session, &change)?;
         }

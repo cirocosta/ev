@@ -645,6 +645,49 @@ fn a_retried_or_refused_line_is_named_once_or_not_at_all() {
 }
 
 #[test]
+fn coded_gateway_failure_keeps_input_id_draft_and_controller() {
+    for status in [408, 429, 504] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let (reports, finished) = mpsc::sync_channel(8);
+        ui.requests = Requests::new(reports, ui.current_generation.clone());
+        ui.live = true;
+        ui.draft.set("draft");
+        let submit = |ui: &mut Ui<'_>| {
+            ui.send_line("draft".into(), "queue").unwrap();
+            let Update::Finished(Completion {
+                failure: Failure::Input(input),
+                ..
+            }) = finished
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .update
+            else {
+                panic!("expected input submission");
+            };
+            input
+        };
+        let input = submit(&mut ui);
+        let controller = ui.controller.clone();
+        ui.failed(
+            &Error::Client(ev_client::Error::Refused {
+                status,
+                code: "not_controller".into(),
+                text: "gateway".into(),
+                reason: None,
+            }),
+            Failure::Input(input.clone()),
+        )
+        .unwrap();
+        assert_eq!(ui.controller, controller);
+        assert_eq!(&*ui.draft, "draft");
+        assert!(ui.retry_input_uncertain);
+        let retry = submit(&mut ui);
+        assert_eq!(*retry, *input);
+    }
+}
+
+#[test]
 fn detaching_reports_running_work_only_from_a_live_snapshot() {
     let app = test_app();
     let mut ui = test_ui(&app);
@@ -1615,6 +1658,39 @@ fn a_gone_session_or_an_authority_refusal_keeps_the_new_draft_without_a_retry() 
         assert!(ui.retry_decision.is_none() && ui.deciding.is_none());
         assert_eq!(&*ui.draft, "notes");
         assert_eq!(ui.controller.is_empty(), code == "not_controller");
+    }
+}
+
+#[test]
+fn coded_gateway_failure_keeps_the_approval_retry() {
+    for code in ["not_controller", "closed", "not_found"] {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.approval = Some(Approval {
+            id: "a".into(),
+            ..Approval::default()
+        });
+        ui.deciding = Some("a".into());
+        ui.draft.set("notes");
+        let controller = ui.controller.clone();
+        ui.failed(
+            &Error::Client(ev_client::Error::Refused {
+                status: 504,
+                code: code.into(),
+                text: "gateway".into(),
+                reason: None,
+            }),
+            Failure::Decision(ev_protocol::Decision {
+                approval: "a".into(),
+                approved: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert!(ui.retry_decision.is_some());
+        assert_eq!(ui.controller, controller);
+        assert_eq!(&*ui.draft, "notes");
     }
 }
 

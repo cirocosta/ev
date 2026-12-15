@@ -408,6 +408,33 @@ fn settings_retry_keeps_the_selected_incarnation_through_claim() {
 }
 
 #[test]
+fn coded_gateway_failure_does_not_claim_after_settings_change() {
+    for status in [
+        "408 Request Timeout",
+        "429 Too Many Requests",
+        "504 Gateway Timeout",
+    ] {
+        let (client, requests, server) = recorded(vec![reply(
+            status,
+            r#"{"code":"not_controller","error":"gateway"}"#,
+        )]);
+        let change = command::Configure {
+            effort: "high".into(),
+            ..Default::default()
+        };
+        let error = configure(&client, "abc", change, "original").unwrap_err();
+        assert!(
+            matches!(error, Error::Client(ev_client::Error::Refused { code, .. }) if code == "not_controller")
+        );
+        server.join().unwrap();
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            [r#"settings.change "original""#]
+        );
+    }
+}
+
+#[test]
 fn changed_incarnation_in_replay_does_not_send_input() {
     let history = replay(false).replace("original", "replacement");
     let (client, requests, server) =

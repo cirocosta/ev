@@ -89,6 +89,13 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 impl Error {
+    fn write_refusal_code(&self) -> Option<&str> {
+        match self {
+            Self::Client(error) => error.write_refusal_code(),
+            _ => None,
+        }
+    }
+
     /// A filesystem failure naming what it concerns, as the system's text does not.
     fn at(what: impl fmt::Display, error: impl fmt::Display) -> Self {
         Self::Message(format!("{what}: {error}"))

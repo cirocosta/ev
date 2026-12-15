@@ -237,17 +237,17 @@ impl Ui<'_> {
             self.retire_shell(true);
             return Ok(());
         };
-        if matches!(error, Error::Client(ev_client::Error::Refused { text, .. }) if text == ev_protocol::HUMAN_SHELL_UNSTARTED)
+        if matches!(error, Error::Client(e @ ev_client::Error::Refused { text, .. }) if !e.write_may_have_succeeded() && text == ev_protocol::HUMAN_SHELL_UNSTARTED)
             || !attempt.uncertain && super::definitive_refusal(error)
         {
             self.retire_shell(false);
-            if matches!(error, Error::Client(e) if e.code() == Some("not_controller")) {
+            if error.write_refusal_code() == Some("not_controller") {
                 self.observe_controller("");
             }
             return self.print(&format!("ev: shell request refused: {error}; draft kept"));
         }
         attempt.uncertain = true;
-        if matches!(error, Error::Client(e) if e.code() == Some("not_controller")) {
+        if error.write_refusal_code() == Some("not_controller") {
             self.observe_controller("");
         }
         self.painted_prompt.shell_changed();

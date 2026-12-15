@@ -154,6 +154,18 @@ impl Error {
         }
     }
 
+    /// The refusal code only when a write is known not to have taken effect.
+    pub fn write_refusal_code(&self) -> Option<&str> {
+        match self {
+            Self::Refused {
+                status: 400..=499,
+                code,
+                ..
+            } if !self.write_may_have_succeeded() => Some(code),
+            _ => None,
+        }
+    }
+
     /// The machine-readable code of a refusal, such as `not_found`.
     pub fn code(&self) -> Option<&str> {
         match self {
