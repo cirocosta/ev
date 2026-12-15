@@ -21,6 +21,13 @@ fn test_ui(app: &App) -> Ui<'_> {
 }
 fn test_ui_with_prompt<'a>(app: &'a App, prompt: &str) -> Ui<'a> {
     let (sender, _receiver) = mpsc::sync_channel(64);
+    test_ui_with_sender(app, prompt, sender)
+}
+fn test_ui_with_sender<'a>(
+    app: &'a App,
+    prompt: &str,
+    sender: mpsc::SyncSender<Envelope>,
+) -> Ui<'a> {
     Ui::new(
         app,
         Client::new(
@@ -2440,33 +2447,22 @@ fn bare_goal_is_a_local_read_for_an_observer() {
 fn goal_start_and_budget_history_keep_the_seen_target() {
     use ev_protocol::command::ExpectGoal;
     let app = test_app();
-    let mut ui = test_ui(&app);
+    // Keep the worker's receiver alive while this test schedules commands.
+    let (sender, _updates) = mpsc::sync_channel(64);
+    let mut ui = test_ui_with_sender(&app, "", sender);
+    let assert_target = |ui: &Ui<'_>, text: &str, expected: ExpectGoal| {
+        let entry = ui.history.last().unwrap();
+        assert_eq!(entry.text, text);
+        assert_eq!(entry.goal_target.as_ref().unwrap().expect, expected);
+    };
     ui.live = true;
     ui.draft.set("/goal first");
     ui.send_line("/goal first".into(), "queue").unwrap();
-    assert_eq!(
-        ui.history
-            .last()
-            .unwrap()
-            .goal_target
-            .as_ref()
-            .unwrap()
-            .expect,
-        ExpectGoal::Absent {}
-    );
+    assert_target(&ui, "/goal first", ExpectGoal::Absent {});
     // Both submissions retain absence until a journal event arrives.
     ui.draft.set("/goal second");
     ui.send_line("/goal second".into(), "queue").unwrap();
-    assert_eq!(
-        ui.history
-            .last()
-            .unwrap()
-            .goal_target
-            .as_ref()
-            .unwrap()
-            .expect,
-        ExpectGoal::Absent {}
-    );
+    assert_target(&ui, "/goal second", ExpectGoal::Absent {});
     let goal = ev_protocol::Goal {
         id: "first".into(),
         objective: "done".into(),
@@ -2476,28 +2472,10 @@ fn goal_start_and_budget_history_keep_the_seen_target() {
     ui.state.goal = Some(goal.clone());
     ui.draft.set("/goal next");
     ui.send_line("/goal next".into(), "queue").unwrap();
-    assert_eq!(
-        ui.history
-            .last()
-            .unwrap()
-            .goal_target
-            .as_ref()
-            .unwrap()
-            .expect,
-        ExpectGoal::from(&goal)
-    );
+    assert_target(&ui, "/goal next", ExpectGoal::from(&goal));
     ui.draft.set("/goal budget off");
     ui.send_line("/goal budget off".into(), "queue").unwrap();
-    assert_eq!(
-        ui.history
-            .last()
-            .unwrap()
-            .goal_target
-            .as_ref()
-            .unwrap()
-            .expect,
-        ExpectGoal::from(&goal)
-    );
+    assert_target(&ui, "/goal budget off", ExpectGoal::from(&goal));
     // A recalled start stays bound to absence when another goal arrives.
     ui.draft.set("/goal first");
     ui.draft.goal_target = ui.history[0].goal_target.clone();
