@@ -3582,9 +3582,7 @@ fn a_remote_ask_outlasts_a_network_cut_past_the_local_bound() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    wait_until("the server to listen", || {
-        TcpStream::connect(address).is_ok()
-    });
+    wait_until("the local server to answer", || server.0.info().is_ok());
     let token = fs::read_to_string(root.join("state/server-token")).unwrap();
     let cut = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4652,9 +4650,7 @@ fn show_reads_a_session_on_a_remote() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    wait_until("the server to listen", || {
-        TcpStream::connect(address).is_ok()
-    });
+    wait_until("the local server to answer", || server.0.info().is_ok());
     let token = fs::read_to_string(root.join("state/server-token")).unwrap();
     let url = format!("http://{address}");
     let mut add = command(root)
