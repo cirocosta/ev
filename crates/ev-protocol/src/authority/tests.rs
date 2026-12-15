@@ -635,15 +635,16 @@ fn rejected_input_delivery_preserves_queue_and_full_history() {
 
 #[test]
 fn delivered_attachment_lookup_survives_a_long_suffix_and_compaction() {
+    const SUFFIX: usize = 1024;
     let early = "a".repeat(64);
     let repeated = "b".repeat(64);
     let undelivered = "c".repeat(64);
-    let mut live = AuthoritativeState::default();
+    let mut original = AuthoritativeState::default();
     let mut replay = AuthoritativeState::default();
     let mut append = |kind, key, body| {
-        let raw = event(&live, kind, key, body);
+        let raw = event(&original, kind, key, body);
         let line = Bytes::from(serde_json::to_vec(&raw).unwrap());
-        live.apply_line(&raw, &line).unwrap();
+        original.apply_line(&raw, &line).unwrap();
         replay
             .apply_text(std::str::from_utf8(&line).unwrap(), &line)
             .unwrap();
@@ -683,7 +684,6 @@ fn delivered_attachment_lookup_survives_a_long_suffix_and_compaction() {
         json!({"id":"waiting","mode":"queue","text":"waiting",
         "attachments":[{"ref":undelivered,"mime":"image/png"}]}),
     );
-    const SUFFIX: usize = 1024;
     for i in 0..SUFFIX {
         append(
             "message",
@@ -697,7 +697,7 @@ fn delivered_attachment_lookup_survives_a_long_suffix_and_compaction() {
         json!({"start":SUFFIX + 2,"summary":"earlier"}),
     );
 
-    for state in [&live, &replay] {
+    for state in [&original, &replay] {
         assert_eq!(state.delivered_attachment_mime(&early), Some("image/gif"));
         assert_eq!(
             state.delivered_attachment_mime(&repeated),

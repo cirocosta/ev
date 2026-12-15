@@ -87,7 +87,7 @@ pub struct AuthoritativeState {
     turn_settings: crate::Settings,
     pending_fork: Option<crate::ForkOrigin>,
     latest_turn_notice: Option<(usize, String)>,
-    /// Delivery indices into message_records. A compaction can end before
+    /// Delivery indices into `message_records`. A compaction can end before
     /// the most recent input, so keep the positions of earlier inputs too.
     input_records: Vec<usize>,
     last_planning: Option<usize>,
@@ -588,11 +588,9 @@ impl AuthoritativeState {
         let decoded;
         let message = if let Some(message) = raw.get("message") {
             message
-        } else if let Some(line) = line {
-            decoded = line_value(line);
-            &decoded["message"]
         } else {
-            return None;
+            decoded = line_value(line?);
+            &decoded["message"]
         };
         if !text(message, "from").is_empty() {
             return None;
@@ -1603,26 +1601,7 @@ impl AuthoritativeState {
                 w["recipe_key"] = raw["workspace_base"]["recipe_key"].clone();
                 w["error"] = Value::Null;
             }
-            "workspace_ready" => {
-                let w = self.workspace.as_mut().expect("validated managed intent");
-                w["ready"] = json!(true);
-                w["error"] = Value::Null;
-                self.creation_ownership = raw["workspace_ready"].get("creation_ownership").cloned();
-                for field in ["instructions", "instruction_sources", "skills"] {
-                    self.session[field] = raw["workspace_ready"][field].clone();
-                }
-                if let Some(ready) = &e.workspace_ready {
-                    self.view
-                        .session
-                        .instructions
-                        .clone_from(&ready.instructions);
-                    self.view
-                        .session
-                        .instruction_sources
-                        .clone_from(&ready.instruction_sources);
-                    self.view.session.skills.clone_from(&ready.skills);
-                }
-            }
+            "workspace_ready" => self.retain_workspace_ready(raw, e),
             "workspace_error" => {
                 self.workspace.as_mut().expect("validated managed intent")["error"] =
                     raw["workspace_error"].clone();
@@ -1689,6 +1668,27 @@ impl AuthoritativeState {
             }
             "bug.report" => self.retain_bug(&raw["bug_report"], e.time),
             _ => {}
+        }
+    }
+
+    fn retain_workspace_ready(&mut self, raw: &Value, e: &Event) {
+        let w = self.workspace.as_mut().expect("validated managed intent");
+        w["ready"] = json!(true);
+        w["error"] = Value::Null;
+        self.creation_ownership = raw["workspace_ready"].get("creation_ownership").cloned();
+        for field in ["instructions", "instruction_sources", "skills"] {
+            self.session[field] = raw["workspace_ready"][field].clone();
+        }
+        if let Some(ready) = &e.workspace_ready {
+            self.view
+                .session
+                .instructions
+                .clone_from(&ready.instructions);
+            self.view
+                .session
+                .instruction_sources
+                .clone_from(&ready.instruction_sources);
+            self.view.session.skills.clone_from(&ready.skills);
         }
     }
 

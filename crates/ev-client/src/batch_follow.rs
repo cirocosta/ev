@@ -180,7 +180,7 @@ impl Transport {
                 &format!("/v1/sessions/{session}/events?after={after}"),
             )
             .header("Accept", "application/x-ndjson");
-        let mut response = {
+        let response = {
             // a permit while waiting for the head: see `CONNECTING`.
             let _permit = self.shared.connecting.acquire().await;
             tokio::time::timeout(HEAD_WAIT, request.send())
@@ -207,78 +207,91 @@ impl Transport {
         if handle(connected).await.is_break() {
             return Ok(Step::Done);
         }
-        // the replay may start at or before `after`, as a reconnect's
-        // does: persisted events up to it are skipped.
-        let mut boundary = true;
-        let mut pending: Vec<u8> = Vec::new();
-        let (mut closed, mut live) = (false, false);
-        loop {
-            let first = tokio::time::timeout(IDLE_WAIT, response.chunk())
-                .await
-                .map_err(|_| timeout_error())?
-                .map_err(network_error)?;
-            let Some(first) = first else {
-                return Ok(Step::Reconnect);
-            };
-            pending.extend_from_slice(&first);
-            let mut ended = false;
-            while pending.len() < GATHER {
-                match response.chunk().now_or_never() {
-                    Some(Ok(Some(chunk))) => pending.extend_from_slice(&chunk),
-                    Some(Ok(None)) => {
-                        ended = true;
-                        break;
-                    }
-                    Some(Err(error)) => return Err(network_error(error)),
-                    None => break,
+        read_stream(response, after, handle).await
+    }
+}
+
+/// Delivers one stream until it ends, fails, or the handler stops.
+async fn read_stream<F, Fut>(
+    mut response: reqwest::Response,
+    after: &mut u64,
+    handle: &mut F,
+) -> Result<Step, Error>
+where
+    F: FnMut(Vec<Signal>) -> Fut,
+    Fut: Future<Output = ControlFlow<()>>,
+{
+    // the replay may start at or before `after`, as a reconnect's
+    // does: persisted events up to it are skipped.
+    let mut boundary = true;
+    let mut pending: Vec<u8> = Vec::new();
+    let (mut closed, mut live) = (false, false);
+    loop {
+        let first = tokio::time::timeout(IDLE_WAIT, response.chunk())
+            .await
+            .map_err(|_| timeout_error())?
+            .map_err(network_error)?;
+        let Some(first) = first else {
+            return Ok(Step::Reconnect);
+        };
+        pending.extend_from_slice(&first);
+        let mut ended = false;
+        while pending.len() < GATHER {
+            match response.chunk().now_or_never() {
+                Some(Ok(Some(chunk))) => pending.extend_from_slice(&chunk),
+                Some(Ok(None)) => {
+                    ended = true;
+                    break;
                 }
+                Some(Err(error)) => return Err(network_error(error)),
+                None => break,
             }
-            let Some(cut) = pending.iter().rposition(|&byte| byte == b'\n') else {
-                if pending.len() > crate::MAX_EVENT_LINE {
-                    return Err(Error::Decode(
-                        "remote event exceeds the maximum frame size".into(),
-                    ));
-                }
-                if ended {
-                    return Ok(Step::Reconnect);
-                }
-                continue;
-            };
-            let tail = pending.split_off(cut + 1);
-            let block = std::mem::replace(&mut pending, tail);
-            let decoded = decode_block(block).await?;
-            let mut signals = Vec::with_capacity(decoded.len());
-            let mut next_after = *after;
-            let outcome = deliver_block(
-                decoded,
-                &mut next_after,
-                &mut boundary,
-                &mut signals,
-                &mut closed,
-            );
-            // what was read before a bad frame still counts: the cursor
-            // moved past it.
-            live |= signals
-                .iter()
-                .any(|signal| matches!(signal, Signal::Event(e) if e.kind == TYPE_LIVE));
-            if !signals.is_empty() {
-                let flow = handle(signals).await;
-                *after = next_after;
-                if flow.is_break() {
-                    return Ok(Step::Done);
-                }
-            }
-            outcome?;
-            // a replay that ends in `close` is over at its `live` frame.
-            if closed && (live || ended) {
-                return Ok(Step::Done);
+        }
+        let Some(cut) = pending.iter().rposition(|&byte| byte == b'\n') else {
+            if pending.len() > crate::MAX_EVENT_LINE {
+                return Err(Error::Decode(
+                    "remote event exceeds the maximum frame size".into(),
+                ));
             }
             if ended {
                 return Ok(Step::Reconnect);
             }
-            if pending.capacity() > 64 << 10 && pending.len() < 4 << 10 {
-                pending = Vec::from(pending.as_slice());
+            continue;
+        };
+        let tail = pending.split_off(cut + 1);
+        let block = std::mem::replace(&mut pending, tail);
+        let decoded = decode_block(block).await?;
+        let mut signals = Vec::with_capacity(decoded.len());
+        let mut next_after = *after;
+        let outcome = deliver_block(
+            decoded,
+            &mut next_after,
+            &mut boundary,
+            &mut signals,
+            &mut closed,
+        );
+        // what was read before a bad frame still counts: the cursor
+        // moved past it.
+        live |= signals
+            .iter()
+            .any(|signal| matches!(signal, Signal::Event(e) if e.kind == TYPE_LIVE));
+        if !signals.is_empty() {
+            let flow = handle(signals).await;
+            *after = next_after;
+            if flow.is_break() {
+                return Ok(Step::Done);
             }
+        }
+        outcome?;
+        // a replay that ends in `close` is over at its `live` frame.
+        if closed && (live || ended) {
+            return Ok(Step::Done);
+        }
+        if ended {
+            return Ok(Step::Reconnect);
+        }
+        if pending.capacity() > 64 << 10 && pending.len() < 4 << 10 {
+            pending = Vec::from(pending.as_slice());
         }
     }
 }
