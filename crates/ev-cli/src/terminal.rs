@@ -301,6 +301,7 @@ struct Ui<'a> {
     retry_decision: Option<ev_protocol::Decision>,
     pending_reply: Option<PendingReply>,
     replay: replay::Replay,
+    display_history: replay::DisplayHistory,
     activity: String,
     voice: voice::View,
     voice_following: bool,
@@ -425,6 +426,19 @@ pub fn run(
     result
 }
 
+// measure the terminal receiving output, even for a PTY with no controlling
+// terminal. redirected output can still use the controlling terminal.
+fn terminal_window(stdout_is_terminal: bool) -> Option<std::fs::File> {
+    if stdout_is_terminal {
+        std::os::fd::AsFd::as_fd(&io::stdout())
+            .try_clone_to_owned()
+            .ok()
+            .map(std::fs::File::from)
+    } else {
+        std::fs::File::open("/dev/tty").ok()
+    }
+}
+
 impl<'a> Ui<'a> {
     fn new(
         app: &'a App,
@@ -508,6 +522,7 @@ impl<'a> Ui<'a> {
             retry_decision: None,
             pending_reply: None,
             replay: replay::Replay::default(),
+            display_history: replay::DisplayHistory::default(),
             activity: String::new(),
             voice: voice::View::default(),
             voice_following: false,
@@ -519,16 +534,7 @@ impl<'a> Ui<'a> {
                 std::env::var_os("NO_COLOR").is_some(),
                 std::env::var("TERM").ok().as_deref(),
             ),
-            // measure the terminal we print to, including a PTY with no controlling
-            // terminal. redirected output can still use the controlling terminal.
-            window: if tty {
-                std::os::fd::AsFd::as_fd(&io::stdout())
-                    .try_clone_to_owned()
-                    .ok()
-                    .map(std::fs::File::from)
-            } else {
-                std::fs::File::open("/dev/tty").ok()
-            },
+            window: terminal_window(tty),
             fallback_size: std::cell::OnceCell::new(),
             composer: std::cell::RefCell::new(None),
             painted_prompt: PaintedPrompt::default(),
@@ -995,6 +1001,7 @@ impl<'a> Ui<'a> {
                 }
             }
             Signal::Unreadable(seq, error) => {
+                self.display_history.unreadable();
                 self.unreadable_history(seq)?;
                 self.print(&format!("ev: unreadable event {seq}: {error}"))?;
             }
@@ -1002,6 +1009,7 @@ impl<'a> Ui<'a> {
                 // A replaced journal can reset the cursor without a preceding Lost.
                 self.disconnect();
                 self.invalidate_settings_notices()?;
+                self.display_history.reset(self.live);
                 self.forget_history();
                 self.print("ev: history cursor reset; replaying")?;
             }
@@ -1097,6 +1105,7 @@ impl<'a> Ui<'a> {
             self.forget_shell();
         }
         self.forget_history();
+        self.display_history = replay::DisplayHistory::default();
         self.shell_control(true);
         self.retry_input = None;
         self.input_guards.clear();
@@ -1319,6 +1328,7 @@ impl<'a> Ui<'a> {
     }
 
     fn go_live(&mut self, live: Option<&ev_protocol::Live>) -> Result<()> {
+        self.display_history.live();
         self.reconnect = Reconnect::None;
         if let Some(live) = live {
             // a restarted server names no controller and takes anyone's action,
@@ -1361,6 +1371,15 @@ impl<'a> Ui<'a> {
     }
 
     fn event(&mut self, event: Event) -> Result<()> {
+        self.display_history.event(&event);
+        self.apply_event(event)?;
+        if self.display_history.finish() && !self.live {
+            self.replay = replay::Replay::default();
+        }
+        Ok(())
+    }
+
+    fn apply_event(&mut self, event: Event) -> Result<()> {
         self.apply_history(&event)?;
         match event.kind.as_str() {
             ev_protocol::TYPE_WORKSPACE_READY if event.persisted() => {
@@ -1580,6 +1599,7 @@ impl<'a> Ui<'a> {
         if block.text.is_empty() {
             return Ok(());
         }
+        self.display_history.block(&block);
         if self.live {
             self.print_block(&block)
         } else {

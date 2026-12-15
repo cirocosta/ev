@@ -41,6 +41,41 @@ fn test_app() -> App {
         client_id: "test-client".into(),
     }
 }
+
+#[test]
+fn reset_rebuilds_history_and_keeps_new_or_changed_display() {
+    let app = test_app();
+    let session = serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","settings":{}}});
+    let turn = serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"turn.start","turn_start":{"id":"turn"}});
+    let message = |seq, text| serde_json::json!({"seq":seq,"time":"2026-10-23T00:00:00Z","type":"message","message":{"role":"user","text":text}});
+    for changed in [false, true] {
+        let mut ui = test_ui(&app);
+        ui.event(serde_json::from_value(session.clone()).unwrap())
+            .unwrap();
+        ui.live = true;
+        ui.event(serde_json::from_value(turn.clone()).unwrap())
+            .unwrap();
+        ui.event(serde_json::from_value(message(3, "original")).unwrap())
+            .unwrap();
+        ui.update(Update::Follow(Signal::Reset)).unwrap();
+        ui.event(serde_json::from_value(session.clone()).unwrap())
+            .unwrap();
+        ui.event(serde_json::from_value(turn.clone()).unwrap())
+            .unwrap();
+        ui.event(
+            serde_json::from_value(message(3, if changed { "replacement" } else { "original" }))
+                .unwrap(),
+        )
+        .unwrap();
+        ui.event(serde_json::from_value(message(4, "new output")).unwrap())
+            .unwrap();
+        let replay = ui.replay.take_text("abc").join("\n");
+        assert!(replay.contains("new output"), "{replay}");
+        assert_eq!(replay.contains("replacement"), changed, "{replay}");
+        assert!(!replay.contains("original"), "{replay}");
+        assert_eq!(ui.state.last_seq, 4);
+    }
+}
 // Each marker runs after all earlier jobs on its own FIFO. Any extra request
 // must reach the listener before its lane can finish.
 fn drained(
