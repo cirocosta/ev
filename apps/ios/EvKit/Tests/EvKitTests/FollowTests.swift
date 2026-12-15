@@ -618,3 +618,44 @@ private func keptLog(in dir: URL, _ lineage: String?, _ lines: [String]) throws 
     #expect(failure?.code == "sequence")
     #expect(ServerStub.requests(of: client).count == 3)
 }
+
+/// A replay may echo the retained prefix before live. A later gap must
+/// still reconnect from the last record rather than accept the suffix.
+@Test func gapAfterPrefixEchoAndLiveReconnectsWithoutCachingSuffix() async {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = EventLog(directory: dir)
+    let key = EventLog.key(base: URL(string: "http://stub.test")!, session: "s")
+    let beforeRetry = OSAllocatedUnfairLock(initialState: [UInt64]())
+    let client = ServerStub.client(log: log) { n, _ in
+        switch n {
+        case 0: return .lines([record(1)])
+        case 1: return .lines([record(1), live, stale(3)])
+        case 2:
+            beforeRetry.withLock { $0 = log.kept(key).events.map(\.seq) }
+            return .lines([record(2), record(3), live])
+        default: return ServerStub.Answer(status: 404)
+        }
+    }
+    var seen: [UInt64] = []
+    var lives = 0
+    following: for await element in client.follow("s") {
+        guard case let .event(event) = element else { continue }
+        if case .live = event.payload {
+            lives += 1
+            if lives == 2 { break following }
+        } else if event.seq > 0 {
+            seen.append(event.seq)
+        }
+    }
+    let asked = ServerStub.requests(of: client).compactMap { request in
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == "after" }?.value
+    }
+    #expect(lives == 2)
+    #expect(seen == [1, 2, 3])
+    #expect(Array(asked.prefix(3)) == ["0", "1", "1"])
+    #expect(asked.dropFirst(3).allSatisfy { $0 == "3" })
+    #expect(beforeRetry.withLock { $0 } == [1])
+    #expect(log.kept(key).events.map(\.seq) == [1, 2, 3])
+}
