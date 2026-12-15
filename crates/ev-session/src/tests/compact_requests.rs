@@ -114,6 +114,9 @@ struct CheckpointWire {
     hold_compact: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 impl Provider for CheckpointWire {
+    fn supports_native_replay(&self) -> bool {
+        true
+    }
     fn model(&self) -> &str {
         self.codex.model()
     }
@@ -455,6 +458,26 @@ fn context_inspector_matches_the_inherited_volume_after_reopen() {
         true
     );
 
+    // The same connection ID and model no longer imply Codex replay support
+    // when its configured adapter changes.
+    let (mut providers, revision) = store.config().unwrap();
+    let connection = providers
+        .connections
+        .iter_mut()
+        .find(|c| c.id == "codex")
+        .unwrap();
+    connection.adapter = "chat".into();
+    connection.base_url = "http://127.0.0.1:1".into();
+    providers.defaults.work.model = pinned_model.model().into();
+    providers.defaults.realtime.connection.clear();
+    providers.defaults.realtime.enabled = false;
+    providers.defaults.dictation.connection.clear();
+    providers.defaults.dictation.enabled = false;
+    store.save(&revision, providers).unwrap();
+    let switched = context_page(&session, "overview", 0);
+    assert_eq!(switched["opaque_checkpoint"], false);
+    assert!(switched["messages"].as_u64().unwrap() > 0);
+
     session
         .configure(
             "client",
@@ -646,7 +669,7 @@ fn fallback_compaction_omits_foreign_replay_but_keeps_conversation() {
 }
 
 #[test]
-fn fallback_compaction_preserves_replay_only_checkpoint() {
+fn fallback_compaction_replays_raw_history_when_checkpoint_is_unsupported() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture_as(
         Arc::new(script.clone()),
@@ -674,16 +697,194 @@ fn fallback_compaction_preserves_replay_only_checkpoint() {
             )
             .unwrap();
     }
+    // A chat adapter with the same identity cannot consume the opaque replay.
+    converse_from(&session, 3, 3);
+    let normal = script.requests().last().unwrap().clone();
+    let chat = ev_provider::chat::Chat::new(ev_provider::chat::Config::new(
+        "codex".into(),
+        "test-model".into(),
+        "http://127.0.0.1:1".into(),
+        Arc::new(|| unreachable!()),
+    ))
+    .unwrap();
+    assert!(!chat.supports_native_replay());
+    let body = chat.body(&normal).unwrap().to_string();
+    assert!(body.contains("question 1"));
+    assert!(!body.contains("checkpoint-marker"));
+    script.reply(Message {
+        role: "assistant".into(),
+        text: "summary of question 1".into(),
+        ..Message::default()
+    });
     session.submit("client", compact_request()).unwrap();
-    ended(&session, 3);
+    ended(&session, 4);
     assert_eq!(last_turn_end(&session)["status"], "done");
     let requests = script.requests();
+    let summary = &requests.last().unwrap().messages[0].text;
+    assert!(summary.contains("question 1"), "{summary}");
+    assert!(!summary.contains("checkpoint-marker"), "{summary}");
+    let id = text(&session.info(), "id").to_owned();
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    converse_from(&session, 5, 5);
+    let request = script.requests().pop().unwrap();
     assert!(
-        requests.last().unwrap().messages[0]
-            .text
-            .contains("checkpoint-marker")
+        request
+            .messages
+            .iter()
+            .any(|message| message.text.contains("summary of question 1"))
+    );
+    assert!(
+        !request
+            .messages
+            .iter()
+            .any(|message| message.text.contains("checkpoint-marker"))
     );
     manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automatic_compaction_replays_history_when_native_checkpoint_is_unsupported() {
+    #[derive(Clone)]
+    struct Threshold {
+        script: Script,
+        active: Arc<AtomicBool>,
+    }
+    impl Provider for Threshold {
+        fn model(&self) -> &str {
+            self.script.model()
+        }
+        fn context_budget(&self) -> Option<(usize, usize)> {
+            Some((
+                128_000,
+                if self.active.load(Ordering::Acquire) {
+                    1
+                } else {
+                    120_000
+                },
+            ))
+        }
+        fn complete(
+            &self,
+            request: &Request,
+            cancel: &AtomicBool,
+            progress: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<Response, Error> {
+            self.script.complete(request, cancel, progress)
+        }
+    }
+    impl RuntimeFactory for Threshold {
+        fn provider(&self, _: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+            Ok(Box::new(self.clone()))
+        }
+    }
+    let script = Script::new(vec![]);
+    let active = Arc::new(AtomicBool::new(false));
+    let runtime = Threshold {
+        script: script.clone(),
+        active: active.clone(),
+    };
+    let (root, manager, session) = fixture_as(
+        Arc::new(runtime),
+        Settings {
+            provider: "codex".into(),
+            ..settings_for_test()
+        },
+    );
+    converse(&session, 2);
+    append_event(
+        &session,
+        "compact",
+        "compact",
+        json!({"start":1,"replay":{"provider":"codex","model":"test-model","items":[{"type":"compaction","encrypted_content":"checkpoint-marker"}]}}),
+    );
+    active.store(true, Ordering::Release);
+    converse_from(&session, 3, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    let summary = requests
+        .iter()
+        .find(|request| request.instructions.starts_with("Summarize"))
+        .unwrap();
+    assert!(summary.messages[0].text.contains("question 1"));
+    assert!(!summary.messages[0].text.contains("checkpoint-marker"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn non_native_adapter_uses_raw_checkpoint_boundary_for_memory_corrections() {
+    let root = std::env::temp_dir().join(format!("ev-raw-memory-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let script = Script::new(vec![]);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    config.memory = Some(Arc::new(
+        ev_store::memory::Store::open(root.join("memory"), "fixture").unwrap(),
+    ));
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "codex".into(),
+                ..settings_for_test()
+            },
+            None,
+        )
+        .unwrap();
+    let fact = session
+        .memory_add(
+            "client",
+            json!({"level":"session","text":"synthetic ferret marker"}),
+        )
+        .unwrap();
+    let id = text(&fact, "id");
+    converse(&session, 2);
+    assert!(
+        script
+            .requests()
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.text.contains("synthetic ferret marker"))
+    );
+    let start = lock(&session.inner).state.message_records.len() - 2;
+    append_event(
+        &session,
+        "compact",
+        "compact",
+        json!({"start":start,"replay":{"provider":"codex","model":"test-model","items":[{"type":"compaction","encrypted_content":"checkpoint-marker"}]}}),
+    );
+    correct_memory(&session, id, None);
+    converse_from(&session, 3, 3);
+    let request = script.requests().pop().unwrap();
+    let text = request
+        .messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("synthetic ferret marker"), "{text}");
+    assert!(
+        text.contains(&format!("Forgotten since you saw them: {id}")),
+        "{text}"
+    );
+    assert!(!text.contains("checkpoint-marker"));
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -872,7 +1073,11 @@ fn fallback_compaction_keeps_initial_task_past_large_middle_result() {
     config.runtime = Some(Arc::new(script));
     let manager = Manager::open(config).unwrap();
     let session = manager.get(&id).unwrap();
-    let (request, _) = session.request_without_tools("router", "test-model");
+    let (request, _) =
+        session.request_without_tools(ev_protocol::authority::ReplayTarget::Native {
+            provider: "router",
+            model: "test-model",
+        });
     assert!(
         request.messages[0]
             .text
@@ -1143,10 +1348,16 @@ fn checkpoint_starts(session: &Session, id: &str) -> (usize, usize, bool) {
     let owner = lock(&session.inner);
     let a = owner
         .state
-        .conversation_start("codex", "checkpoint-model-a");
+        .conversation_start(ev_protocol::authority::ReplayTarget::Native {
+            provider: "codex",
+            model: "checkpoint-model-a",
+        });
     let b = owner
         .state
-        .conversation_start("codex", "checkpoint-model-b");
+        .conversation_start(ev_protocol::authority::ReplayTarget::Native {
+            provider: "codex",
+            model: "checkpoint-model-b",
+        });
     let has = owner.state.memory_records(a).any(|message| {
         message.value()["memory"]["facts"]
             .as_array()

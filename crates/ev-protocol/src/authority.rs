@@ -135,6 +135,23 @@ struct ReasoningPin {
     base: model::ReasoningEffort,
 }
 
+/// The active adapter's ability to consume an opaque native checkpoint.
+#[derive(Clone, Copy)]
+pub enum ReplayTarget<'a> {
+    Text,
+    Native { provider: &'a str, model: &'a str },
+}
+
+impl<'a> ReplayTarget<'a> {
+    pub fn new(provider: &'a str, model: &'a str, native: bool) -> Self {
+        if native {
+            Self::Native { provider, model }
+        } else {
+            Self::Text
+        }
+    }
+}
+
 /// A retained message payload. A journal owner applies events it keeps with
 /// [`AuthoritativeState::apply_line`], so the record is the `message` of that
 /// journal line rather than a decoded copy; a change copies it first.
@@ -688,14 +705,15 @@ impl AuthoritativeState {
 
     /// Projects provider-compatible compaction while retaining the original log.
     pub fn conversation(&self, provider: &str, model: &str) -> Vec<Arc<model::Message>> {
-        self.conversation_records(provider, model).decode()
+        self.conversation_records(ReplayTarget::Native { provider, model })
+            .decode()
     }
 
     /// [`Self::conversation`] before its records decode. Copying a record
     /// kept as a journal line copies no bytes, so an owner can decode them
     /// after releasing its lock.
-    pub fn conversation_records(&self, provider: &str, model: &str) -> Conversation {
-        let (start, replay) = self.compaction(provider, model);
+    pub fn conversation_records(&self, target: ReplayTarget<'_>) -> Conversation {
+        let (start, replay) = self.compaction(target);
         let skip = if start > 0 || replay.is_some() {
             self.compacted_reasoning_updates
         } else {
@@ -850,8 +868,8 @@ impl AuthoritativeState {
 
     /// The first retained message `conversation` sends: the compaction
     /// boundary, or 0 when its checkpoint belongs to another model.
-    pub fn conversation_start(&self, provider: &str, model: &str) -> usize {
-        self.compaction(provider, model).0
+    pub fn conversation_start(&self, target: ReplayTarget<'_>) -> usize {
+        self.compaction(target).0
     }
 
     /// Fact versions represented by the selected native checkpoint's prefix,
@@ -871,8 +889,10 @@ impl AuthoritativeState {
             return;
         }
         let end = usize::try_from(number(compact, "start")).expect("validated compaction boundary");
-        let (mut start, replayed) =
-            self.compaction(text(replay, "provider"), text(replay, "model"));
+        let (mut start, replayed) = self.compaction(ReplayTarget::Native {
+            provider: text(replay, "provider"),
+            model: text(replay, "model"),
+        });
         let mut seen = if start <= end && replayed.is_some() {
             previous
         } else {
@@ -910,9 +930,14 @@ impl AuthoritativeState {
         text(replay, "provider") == provider && text(replay, "model") == model
     }
 
-    fn compaction(&self, provider: &str, model: &str) -> (usize, Option<&Value>) {
+    fn compaction(&self, target: ReplayTarget<'_>) -> (usize, Option<&Value>) {
         let replay = self.checkpoint();
-        if replay.is_some_and(|replay| !Self::checkpoint_matches(replay, provider, model)) {
+        if replay.is_some_and(|replay| match target {
+            ReplayTarget::Text => true,
+            ReplayTarget::Native { provider, model } => {
+                !Self::checkpoint_matches(replay, provider, model)
+            }
+        }) {
             return (0, None);
         }
         let start =

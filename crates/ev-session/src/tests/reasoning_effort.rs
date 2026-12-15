@@ -34,6 +34,10 @@ impl RuntimeFactory for Capture {
 }
 
 impl Provider for Adapter {
+    fn supports_native_replay(&self) -> bool {
+        self.codex.supports_native_replay()
+    }
+
     fn model(&self) -> &str {
         self.codex.model()
     }

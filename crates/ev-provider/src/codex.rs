@@ -431,6 +431,9 @@ impl Provider for Codex {
     fn supports_commentary_phase(&self) -> bool {
         true
     }
+    fn supports_native_replay(&self) -> bool {
+        true
+    }
     fn history_effort(&self) -> Option<ReasoningEffort> {
         self.history_effort
     }

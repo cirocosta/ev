@@ -10,8 +10,7 @@ const SLOT: usize = 1024;
 const FRAMING: usize = 256;
 const INSTRUCTIONS: &str = "Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. The JSON reports omitted middle records and marks any truncated record. Answer with the summary only.";
 
-// Provider replay can duplicate tool calls and contain opaque reasoning. Only
-// synthetic checkpoints need it; ordinary messages use their readable fields.
+// Replay can contain opaque reasoning; use readable fields only.
 #[derive(serde::Serialize)]
 struct QuotedMessage<'a> {
     role: &'a str,
@@ -25,8 +24,6 @@ struct QuotedMessage<'a> {
     tool_call_id: &'a str,
     #[serde(skip_serializing_if = "<[ev_provider::Attachment]>::is_empty")]
     attachments: &'a [ev_provider::Attachment],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    replay: Option<&'a ev_provider::Replay>,
 }
 
 /// Stop the serializer at the byte budget, including JSON escapes.
@@ -51,7 +48,7 @@ impl LimitedWriter {
         }
     }
 
-    fn record(&mut self, message: &Message, checkpoint: bool) -> Result<bool> {
+    fn record(&mut self, message: &Message) -> Result<bool> {
         // Don't even scan long tool output that couldn't fit before escaping.
         if message
             .text
@@ -61,15 +58,15 @@ impl LimitedWriter {
         {
             return Ok(false);
         }
-        self.encode(&quote(message, checkpoint))
+        self.encode(&quote(message))
     }
 
-    fn records(&mut self, messages: &[Arc<Message>], checkpoints: bool) -> Result<bool> {
+    fn records(&mut self, messages: &[Arc<Message>]) -> Result<bool> {
         for (index, message) in messages.iter().enumerate() {
             if index > 0 && self.write_all(b",").is_err() {
                 return Ok(false);
             }
-            if !self.record(message, checkpoints)? {
+            if !self.record(message)? {
                 return Ok(false);
             }
         }
@@ -90,7 +87,7 @@ impl Write for LimitedWriter {
     }
 }
 
-fn quote(message: &Message, checkpoint: bool) -> QuotedMessage<'_> {
+fn quote(message: &Message) -> QuotedMessage<'_> {
     QuotedMessage {
         role: &message.role,
         phase: &message.phase,
@@ -98,13 +95,12 @@ fn quote(message: &Message, checkpoint: bool) -> QuotedMessage<'_> {
         tool_calls: &message.tool_calls,
         tool_call_id: &message.tool_call_id,
         attachments: &message.attachments,
-        replay: message.replay.as_ref().filter(|_| checkpoint),
     }
 }
 
-fn encode_record(message: &Message, checkpoint: bool, budget: usize) -> Result<Option<Vec<u8>>> {
+fn encode_record(message: &Message, budget: usize) -> Result<Option<Vec<u8>>> {
     let mut out = LimitedWriter::new(budget);
-    Ok(out.record(message, checkpoint)?.then_some(out.bytes))
+    Ok(out.record(message)?.then_some(out.bytes))
 }
 
 const START: &[u8] = br#"{"checkpoints":["#;
@@ -118,11 +114,11 @@ fn complete_transcript(
     let (checkpoints, records) = prefix.messages.split_at(checkpoints);
     let mut out = LimitedWriter::new(limit);
     if out.write_all(START).is_err()
-        || !out.records(checkpoints, true)?
+        || !out.records(checkpoints)?
         || out
             .write_all(br#"],"omitted_records":0,"records":["#)
             .is_err()
-        || !out.records(records, false)?
+        || !out.records(records)?
         || out.write_all(END).is_err()
     {
         return Ok(None);
@@ -210,17 +206,12 @@ struct Record<'a> {
 }
 
 impl<'a> Record<'a> {
-    fn fit(message: &'a Message, checkpoint: bool, budget: usize) -> Result<Self> {
-        if let Some(bytes) = encode_record(message, checkpoint, budget)? {
+    fn fit(message: &'a Message, budget: usize) -> Result<Self> {
+        if let Some(bytes) = encode_record(message, budget)? {
             return Ok(Self {
                 bytes,
                 clipped: None,
             });
-        }
-        if checkpoint && message.replay.is_some() {
-            return Err(SessionError::conflict(
-                "compaction checkpoint exceeds summary budget",
-            ));
         }
         Ok(Self {
             bytes: fragment(message, budget)?,
@@ -238,10 +229,10 @@ fn encode_checkpoints<'a>(
     for message in messages {
         let mut budget = remaining.saturating_sub(reserve + 1);
         // A text summary can share its budget with the conversation.
-        if reserve > 0 && message.replay.is_none() {
+        if reserve > 0 {
             budget /= 2;
         }
-        let record = Record::fit(message, true, budget)?;
+        let record = Record::fit(message, budget)?;
         *remaining -= record.bytes.len() + 1;
         checkpoint_records.push(record);
     }
@@ -269,6 +260,14 @@ pub(super) fn request(
     }
     let output = u32::try_from(output).expect("summary output limit is bounded");
     let checkpoints = checkpoints.min(prefix.messages.len());
+    if prefix.messages[..checkpoints]
+        .iter()
+        .any(|message| message.replay.is_some())
+    {
+        return Err(SessionError::conflict(
+            "cannot summarize an opaque native checkpoint",
+        ));
+    }
     if let Some(transcript) = complete_transcript(prefix, checkpoints, limit)? {
         return Ok(prompt(prefix, transcript, output));
     }
@@ -276,7 +275,7 @@ pub(super) fn request(
     let mut remaining = limit - 80;
     let records = &prefix.messages[checkpoints..];
     // Reserve space for an initial record and a recent fragment before
-    // admitting checkpoints. An opaque replay must never be cut.
+    // admitting checkpoints.
     let reserve = records.len().min(2) * SLOT;
     let mut checkpoint_records =
         encode_checkpoints(&prefix.messages[..checkpoints], &mut remaining, reserve)?;
@@ -320,7 +319,7 @@ fn recent_records<'a>(
         }
         let message = &records[index];
         if message.role == "user" {
-            let record = Record::fit(message, false, budget - 1)?;
+            let record = Record::fit(message, budget - 1)?;
             budget -= record.bytes.len() + 1;
             *remaining -= record.bytes.len() + 1;
             recent.push((index, record));
@@ -333,7 +332,7 @@ fn recent_records<'a>(
         if message.role == "user" {
             continue;
         }
-        let (bytes, complete) = match encode_record(message, false, remaining.saturating_sub(1))? {
+        let (bytes, complete) = match encode_record(message, remaining.saturating_sub(1))? {
             Some(bytes) => (bytes, true),
             None => match fragment(message, remaining.saturating_sub(1) / 2) {
                 Ok(bytes) => (bytes, false),
@@ -395,7 +394,7 @@ fn leading_records<'a>(
             .is_some_and(|next| next.role == "user");
         let reserve_next = if next_user { leading_budget / 2 } else { 0 };
         let budget = leading_budget.saturating_sub(reserve_next + 1);
-        let record = Record::fit(message, false, budget)?;
+        let record = Record::fit(message, budget)?;
         *remaining -= record.bytes.len() + 1;
         leading_budget -= record.bytes.len() + 1;
         leading.push(record);
@@ -427,7 +426,6 @@ fn finish<'a>(
         .chain(recent.iter())
         .filter(|record| record.clipped.is_some())
         .count();
-    // A clipped checkpoint is always plain text, so it cannot lose replay.
     for record in leading
         .iter_mut()
         .chain(checkpoint_records.iter_mut())
@@ -435,7 +433,7 @@ fn finish<'a>(
     {
         if let Some(message) = record.clipped {
             let budget = record.bytes.len() + remaining / fragments;
-            let expanded = Record::fit(message, false, budget)?;
+            let expanded = Record::fit(message, budget)?;
             if expanded.clipped.is_none() || expanded.bytes.len() > record.bytes.len() {
                 remaining = remaining + record.bytes.len() - expanded.bytes.len();
                 *record = expanded;
@@ -792,53 +790,30 @@ mod tests {
     }
 
     #[test]
-    fn keeps_native_replay_separate_from_oversized_tool_arguments() {
+    fn keeps_text_checkpoint_separate_from_oversized_tool_arguments() {
         let value = transcript(
             vec![
-                checkpoint("opaque"),
+                message("assistant", "previous summary"),
                 message("user", "earlier context"),
                 call("call", json!({"huge":"\u{1}".repeat(2_000_000)})),
             ],
             1,
             LARGE,
         );
-        assert_eq!(
-            value["checkpoints"][0]["replay"]["items"][0]["encrypted_content"],
-            "opaque"
-        );
+        assert_eq!(value["checkpoints"][0]["text"], "previous summary");
         assert_eq!(value["records"][0]["text"], "earlier context");
         assert_eq!(value["records"][1]["truncated"], true);
         assert_eq!(value["records"][1]["omitted_fields"], true);
     }
 
     #[test]
-    fn native_checkpoint_must_fit_intact() {
-        let opaque = "x".repeat(500_000);
-        let value = transcript(
-            vec![
-                checkpoint(&opaque),
-                message("user", format!("INITIAL{}END", "x".repeat(600_000))),
-                message("user", format!("RECENT{}END", "y".repeat(600_000))),
-            ],
-            1,
-            LARGE,
-        );
-        assert_eq!(
-            value["checkpoints"][0]["replay"]["items"][0]["encrypted_content"],
-            opaque
-        );
-        for (index, prefix) in ["INITIAL", "RECENT"].iter().enumerate() {
-            assert!(
-                value["records"][index]["text_head"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with(prefix)
-            );
+    fn refuses_to_quote_native_checkpoint_at_any_size() {
+        for size in [10, 500_000] {
+            let prefix = Request {
+                messages: vec![checkpoint(&"x".repeat(size))],
+                ..Request::default()
+            };
+            assert!(request(&prefix, 1, None, LARGE).is_err());
         }
-        let prefix = Request {
-            messages: vec![checkpoint(&opaque)],
-            ..Request::default()
-        };
-        assert!(request(&prefix, 1, None, 128_000).is_err());
     }
 }

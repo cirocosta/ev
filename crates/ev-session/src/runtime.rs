@@ -10,6 +10,7 @@ use crate::{
     Arc, AtomicBool, Duration, Inner, Input, OpenThinking, Ordering, PathBuf, Result, Session,
     SessionError, Settings, Value, frame, json, lock, new_id, text,
 };
+use ev_protocol::authority::ReplayTarget;
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
 use ev_provider::{Progress, Provider, ReasoningEffort, Request};
 use std::{
@@ -537,14 +538,12 @@ impl Session {
     ) -> Request {
         self.request_for(settings, Offer::Tools(tools), None)
     }
-    /// The request of a call that offers no tool, and the number of
-    /// message records it was built from.
+    /// The request of a call that offers no tool, and the number of message records it used.
     pub(crate) fn request_without_tools(
         self: &Arc<Self>,
-        provider: &str,
-        model: &str,
+        target: ReplayTarget<'_>,
     ) -> (Request, usize) {
-        let (request, records, _) = self.request_snapshot(provider, model, Offer::Nothing, None);
+        let (request, records, _) = self.request_snapshot(target, Offer::Nothing, None);
         (request, records.end)
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
@@ -564,8 +563,12 @@ impl Session {
         offer: Offer<'_>,
         decoded: Option<&mut RequestMessages>,
     ) -> Request {
-        self.request_snapshot(&settings.provider, &settings.model, offer, decoded)
-            .0
+        let target = ReplayTarget::new(
+            &settings.provider,
+            &settings.model,
+            !matches!(offer, Offer::Hosted),
+        );
+        self.request_snapshot(target, offer, decoded).0
     }
     /// The specs a provider call offers; their order is part of the cached prefix.
     pub(crate) fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
@@ -603,23 +606,19 @@ impl Session {
     }
     fn request_snapshot(
         self: &Arc<Self>,
-        provider: &str,
-        model: &str,
+        target: ReplayTarget<'_>,
         offer: Offer<'_>,
         decoded: Option<&mut RequestMessages>,
     ) -> (Request, Range<usize>, u64) {
         let (session, conversation, records, repeated, notice, has_goal, working_goal, through) = {
             let owner = lock(&self.inner);
-            let start = owner.state.conversation_start(provider, model);
+            let start = owner.state.conversation_start(target);
             (
                 owner.state.session.clone(),
-                owner.state.conversation_records(provider, model),
+                owner.state.conversation_records(target),
                 start..owner.state.message_records.len(),
                 owner.state.repeated_skills(start),
-                owner
-                    .state
-                    .compacted_turn_notice(provider, model)
-                    .map(str::to_owned),
+                owner.state.compacted_turn_notice(target).map(str::to_owned),
                 owner
                     .state
                     .view
@@ -795,8 +794,13 @@ impl Session {
             ev_provider::catalog::budget(&factory.home, connection, &adapter, provider.model())
         });
         let compaction = Compaction::new(provider.as_ref(), window);
+        let target = ReplayTarget::new(
+            connection,
+            provider.model(),
+            provider.supports_native_replay(),
+        );
         if compact {
-            return self.compact_on_request(compaction, connection, &tools, cancel);
+            return self.compact_on_request(compaction, connection, target, &tools, cancel);
         }
         let mut reasoning_base = match self.pin_reasoning(connection, provider.as_ref(), cancel) {
             Ok(base) => base,
@@ -819,7 +823,6 @@ impl Session {
         let mut wrap_up = false;
         // each call sends the whole conversation; decode a record once.
         let mut decoded = RequestMessages::default();
-        let effective_model = provider.model();
         let tool_preambles = provider.supports_commentary_phase();
         loop {
             if cancel.load(Ordering::Acquire) {
@@ -832,15 +835,11 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             let query = self.recall_query();
-            if let Err(error) = self.recall(&settings.provider, effective_model, &query, false) {
+            if let Err(error) = self.recall(target, &query, false) {
                 return (usage, Some(error.to_string()));
             }
-            let (mut request, mut records, mut through) = self.request_snapshot(
-                &settings.provider,
-                effective_model,
-                Offer::Tools(&tools),
-                Some(&mut decoded),
-            );
+            let (mut request, mut records, mut through) =
+                self.request_snapshot(target, Offer::Tools(&tools), Some(&mut decoded));
             request.reasoning_base = reasoning_base;
             if !wrap_up
                 && threshold > 0
@@ -856,15 +855,11 @@ impl Session {
                 if let Err(error) = self.prepare_context(cancel) {
                     return (usage, Some(error.to_string()));
                 }
-                if let Err(error) = self.recall(&settings.provider, effective_model, &query, true) {
+                if let Err(error) = self.recall(target, &query, true) {
                     return (usage, Some(error.to_string()));
                 }
-                (request, records, through) = self.request_snapshot(
-                    &settings.provider,
-                    effective_model,
-                    Offer::Tools(&tools),
-                    Some(&mut decoded),
-                );
+                (request, records, through) =
+                    self.request_snapshot(target, Offer::Tools(&tools), Some(&mut decoded));
                 reasoning_base = None;
             }
             if !wrap_up {
@@ -1034,7 +1029,7 @@ impl Session {
             }
             match self.repair_diagrams(
                 provider.as_ref(),
-                settings,
+                target,
                 request.reasoning_base,
                 message_seq,
                 &message.text,
@@ -1143,6 +1138,7 @@ impl Session {
         self: &Arc<Self>,
         compaction: Compaction<'_>,
         connection: &str,
+        target: ReplayTarget<'_>,
         tools: &Arc<ev_tools::ToolSet>,
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
@@ -1153,12 +1149,11 @@ impl Session {
             return (usage, None);
         }
         // retain pending corrections in the raw suffix for the next completion.
-        if let Err(error) = self.recall_corrections(connection, model) {
+        if let Err(error) = self.recall_corrections(target) {
             return (usage, Some(error.to_string()));
         }
         // re-deliver context for the next turn after compaction.
-        let (mut request, records, _) =
-            self.request_snapshot(connection, model, Offer::Tools(tools), None);
+        let (mut request, records, _) = self.request_snapshot(target, Offer::Tools(tools), None);
         if request.messages.len() < 4 {
             return (
                 usage,
@@ -1186,7 +1181,7 @@ impl Session {
         if let Err(error) = self.prepare_context(cancel) {
             return (usage, Some(error.to_string()));
         }
-        if let Err(error) = self.recall(connection, model, &self.recall_query(), true) {
+        if let Err(error) = self.recall(target, &self.recall_query(), true) {
             return (usage, Some(error.to_string()));
         }
         (usage, None)
@@ -3183,7 +3178,13 @@ mod compaction_tests {
                 .unwrap();
             let owner = lock(&session.inner);
             assert_eq!(owner.state.compact["start"], 4);
-            let messages = owner.state.conversation_records("codex", "m").decode();
+            let messages = owner
+                .state
+                .conversation_records(ReplayTarget::Native {
+                    provider: "codex",
+                    model: "m",
+                })
+                .decode();
             assert!(messages.iter().any(|message| message.text == "message4"));
             assert!(messages.iter().any(|message| message.text == "message5"));
             assert!(messages.last().unwrap().text.contains("native file editor"));

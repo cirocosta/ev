@@ -574,7 +574,10 @@ mod tests {
         }
         let request = || {
             session
-                .request_without_tools("codex", "test-model")
+                .request_without_tools(ev_protocol::authority::ReplayTarget::Native {
+                    provider: "codex",
+                    model: "test-model",
+                })
                 .0
                 .messages
         };
@@ -630,7 +633,10 @@ mod tests {
         deliver(source.to_str().unwrap());
         let request = |session: &Arc<Session>, provider: &str| {
             session
-                .request_without_tools(provider, "test-model")
+                .request_without_tools(ev_protocol::authority::ReplayTarget::Native {
+                    provider,
+                    model: "test-model",
+                })
                 .0
                 .messages
         };
@@ -661,6 +667,15 @@ mod tests {
         assert_eq!(retained[1].text, body);
         assert_eq!(retained[2], full[5]);
         assert_eq!(request(&fixture.session, "other"), full);
+        let raw = fixture
+            .session
+            .request_without_tools(ev_protocol::authority::ReplayTarget::Text)
+            .0
+            .messages;
+        assert_eq!(
+            raw, full,
+            "same-ID non-native adapter must rebuild skill reminders from the raw boundary"
+        );
         fixture.record(
             "compact",
             "compact",

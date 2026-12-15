@@ -390,7 +390,14 @@ fn run(case: &Case, arm: Arm) -> String {
     if arm == Arm::Today {
         let before = lock(&session.inner).state.message_records.len();
         session
-            .recall("codex", "test-model", &query, case.compacted)
+            .recall(
+                ev_protocol::authority::ReplayTarget::Native {
+                    provider: "codex",
+                    model: "test-model",
+                },
+                &query,
+                case.compacted,
+            )
             .unwrap();
         let owner = lock(&session.inner);
         if owner.state.message_records.len() > before {

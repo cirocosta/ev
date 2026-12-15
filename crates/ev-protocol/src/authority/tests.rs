@@ -164,7 +164,10 @@ fn turn_notices_are_explicit_durable_boundaries() {
         json!({"start":1,"summary":"checkpoint"}),
     );
     assert_eq!(
-        s.compacted_turn_notice("codex", "next"),
+        s.compacted_turn_notice(ReplayTarget::Native {
+            provider: "codex",
+            model: "next"
+        }),
         Some(notice.as_str())
     );
     assert_eq!(
@@ -243,7 +246,13 @@ fn legacy_turns_do_not_insert_notices_or_shift_compaction_indices() {
     assert_eq!(s.messages().len(), 1);
     assert_eq!(s.conversation("codex", "old").len(), 1);
     assert_eq!(s.turn_notice(), "");
-    assert_eq!(s.compacted_turn_notice("codex", "old"), None);
+    assert_eq!(
+        s.compacted_turn_notice(ReplayTarget::Native {
+            provider: "codex",
+            model: "old"
+        }),
+        None
+    );
 }
 
 #[test]
@@ -918,8 +927,18 @@ fn reused_decodes_match_fresh_ones() {
         s.apply_line(&raw, &Bytes::from(line)).unwrap();
     }
     fn check(s: &AuthoritativeState, decoded: &mut DecodedMessages) {
-        let fresh = s.conversation_records("codex", "m").decode();
-        let reused = s.conversation_records("codex", "m").decode_reusing(decoded);
+        let fresh = s
+            .conversation_records(ReplayTarget::Native {
+                provider: "codex",
+                model: "m",
+            })
+            .decode();
+        let reused = s
+            .conversation_records(ReplayTarget::Native {
+                provider: "codex",
+                model: "m",
+            })
+            .decode_reusing(decoded);
         let values = |messages: Vec<Arc<model::Message>>| {
             messages.iter().map(|m| json!(**m)).collect::<Vec<_>>()
         };

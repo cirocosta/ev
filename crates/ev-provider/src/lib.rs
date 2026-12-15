@@ -302,6 +302,10 @@ pub trait Provider: Send + Sync {
     ) -> Result<Response, Error> {
         Err(Error::CompactionUnsupported)
     }
+    /// Whether this adapter can consume its matching opaque native checkpoint.
+    fn supports_native_replay(&self) -> bool {
+        false
+    }
     fn context_budget(&self) -> Option<(usize, usize)> {
         None
     }
@@ -337,12 +341,22 @@ impl Factory {
     }
     /// Model selection for a new session turn, using provider configuration alone.
     pub fn configured_session_model(&self, name: &str, model: &str) -> Option<(String, String)> {
+        self.configured_session_projection(name, model)
+            .map(|(provider, model, _)| (provider, model))
+    }
+    /// Resolve the model and native replay capability from one configuration snapshot.
+    pub fn configured_session_projection(
+        &self,
+        name: &str,
+        model: &str,
+    ) -> Option<(String, String, bool)> {
         let captured = self
             .store()
             .connection(session_connection_name(name))
             .ok()?;
         let model = selected_session_model(&captured, model)?.to_owned();
-        Some((captured.id, model))
+        let native_replay = captured.adapter == "codex";
+        Some((captured.id, model, native_replay))
     }
     pub fn provider_with_cancel(
         &self,

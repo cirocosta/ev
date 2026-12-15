@@ -1,4 +1,4 @@
-use super::{AuthoritativeState, model};
+use super::{AuthoritativeState, ReplayTarget, model};
 
 impl AuthoritativeState {
     /// The boundary a newly starting turn must deliver, derived from the journal.
@@ -52,9 +52,9 @@ impl AuthoritativeState {
 
     /// A delivered boundary omitted by compaction, for instruction restoration.
     /// It stays outside the message list so compact offsets keep counting records.
-    pub fn compacted_turn_notice(&self, provider: &str, model: &str) -> Option<&str> {
+    pub fn compacted_turn_notice(&self, target: ReplayTarget<'_>) -> Option<&str> {
         let (index, notice) = self.latest_turn_notice.as_ref()?;
-        (*index < self.conversation_start(provider, model)).then_some(notice.as_str())
+        (*index < self.conversation_start(target)).then_some(notice.as_str())
     }
 }
 
