@@ -729,13 +729,10 @@ impl Transcript {
     fn discard_note(&self, e: &Event) -> Option<Note> {
         let d = e.discard.as_ref()?;
         let input = self.state.queue().iter().find(|i| i.id == d.input);
-        if input.is_some_and(|i| i.from == crate::INPUT_FROM_HUMAN_SHELL)
-            && d.reason == crate::HUMAN_SHELL_CONSUMED
-        {
-            return None;
-        }
-        if input.is_some_and(|i| i.compact) && d.reason == crate::COMPACT_REQUESTED {
-            return Some(Note::CompactRequested { time: e.time });
+        if let Some(input) = input.filter(|input| d.consumed(input)) {
+            return input
+                .compact
+                .then_some(Note::CompactRequested { time: e.time });
         }
         let text = match input {
             Some(input) if input.compact => crate::COMPACT_LABEL.into(),

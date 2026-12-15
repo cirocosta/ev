@@ -86,6 +86,13 @@ pub struct Empty {}
 #[serde(default, deny_unknown_fields)]
 pub struct InputCommand {
     pub id: String,
+    /// The session incarnation the client observed.
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
     pub text: String,
     /// `steer` or `queue`.
     pub mode: String,
@@ -140,6 +147,7 @@ impl From<&crate::Input> for InputCommand {
     fn from(value: &crate::Input) -> Self {
         Self {
             id: value.id.clone(),
+            expected_incarnation: None,
             text: value.text.clone(),
             mode: value.mode.clone(),
             resume: value.resume.clone(),
@@ -366,18 +374,57 @@ pub struct VoiceEvent {
     pub text: String,
 }
 
+/// The journal record that accepted an input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputReceipt {
+    pub id: String,
+    pub seq: u64,
+}
+
+/// The journal-derived status of an accepted input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputStatus {
+    pub id: String,
+    pub seq: u64,
+    /// Identity of the journal that accepted the input.
+    pub lineage: String,
+    /// Durable session incarnation, absent in legacy sessions.
+    pub incarnation: Option<String>,
+    #[serde(flatten)]
+    pub state: InputState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum InputState {
+    Queued,
+    Delivered {
+        resolved_seq: u64,
+        turn: Option<String>,
+    },
+    Discarded {
+        resolved_seq: u64,
+    },
+    Consumed {
+        resolved_seq: u64,
+    },
+}
+
 /// The answer to an accepted command.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Accepted {
     /// For ordinary commands, the journal high-water mark sampled after
     /// handling, not a command-specific record ID, proof of a write, or
-    /// turn outcome. Correlate `input.submit` by input ID instead.
+    /// turn outcome. `input` identifies the input record when provided.
     /// `meta.change` returns its metadata record's sequence even on replay.
     /// `project.move` samples the mark under the manager's session lock;
     /// on replay it need not equal the original association sequence.
     pub seq: u64,
-    /// Journal that accepted `planning.set`, sampled with `seq` under the owner lock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<InputReceipt>,
+    /// Journal that accepted the input or planning change. For inputs, the
+    /// owner samples it with `input.seq`, independently of the high-water mark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lineage: Option<String>,
     /// The recorded result of a `project.move` command; its `request` is
@@ -396,6 +443,25 @@ mod tests {
 
     fn decode(text: &str) -> Result<Command, serde_json::Error> {
         serde_json::from_str(text)
+    }
+
+    #[test]
+    fn incarnation_guard_is_request_only_and_refuses_null() {
+        let Command::Input(command) =
+            decode(r#"{"type":"input.submit","id":"i","expected_incarnation":"inc"}"#).unwrap()
+        else {
+            panic!("input")
+        };
+        assert_eq!(command.expected_incarnation.as_deref(), Some("inc"));
+        let persisted = serde_json::to_value(crate::Input::from(command)).unwrap();
+        assert!(persisted.get("expected_incarnation").is_none());
+        assert!(decode(r#"{"type":"input.submit","expected_incarnation":null}"#).is_err());
+        assert!(
+            serde_json::to_value(InputCommand::default())
+                .unwrap()
+                .get("expected_incarnation")
+                .is_none()
+        );
     }
 
     #[test]

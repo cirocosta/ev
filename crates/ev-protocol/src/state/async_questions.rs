@@ -187,7 +187,9 @@ impl State {
             }
             Record::Interrupted { input, .. } => {
                 self.finish_async_attempt(input, Status::DeliveryInterrupted);
-                self.dequeue(input);
+                self.dequeue(input, |_| super::InputState::Discarded {
+                    resolved_seq: e.seq,
+                });
             }
         }
         Ok(())

@@ -8,6 +8,9 @@
 /// `GET /v1/info`. Peers with another version refuse to talk.
 pub const API: u32 = 9;
 
+/// Exact input receipts, incarnation guards and input status lookup.
+pub const SESSION_INPUTS_CAPABILITY: &str = "session-inputs-v1";
+
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
 
@@ -62,15 +65,15 @@ pub struct ArchiveRequest {
     pub force: bool,
     pub review: Option<serde_json::Value>,
     /// The session entry's turn id, or an empty string for no active turn.
-    #[serde(deserialize_with = "archive_precondition")]
+    #[serde(deserialize_with = "present_string")]
     pub expected_turn: Option<String>,
     /// The nonempty incarnation from the selected session entry.
-    #[serde(deserialize_with = "archive_precondition")]
+    #[serde(deserialize_with = "present_string")]
     pub expected_incarnation: Option<String>,
     pub stop_children: Option<StopChildren>,
 }
 
-fn archive_precondition<'de, D: serde::Deserializer<'de>>(
+fn present_string<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     serde::Deserialize::deserialize(deserializer).map(Some)

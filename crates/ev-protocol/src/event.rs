@@ -888,12 +888,20 @@ pub struct Comment {
     pub suggestion: String,
 }
 
-/// Queued input that will not run.
+/// An input removed from the queue without a conversation message.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Discard {
     pub input: String,
     pub reason: String,
+}
+
+impl Discard {
+    /// Shell and compaction handoffs also use the journal's discard record.
+    pub(crate) fn consumed(&self, input: &Input) -> bool {
+        (input.from == INPUT_FROM_HUMAN_SHELL && self.reason == HUMAN_SHELL_CONSUMED)
+            || (input.compact && self.reason == COMPACT_REQUESTED)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]

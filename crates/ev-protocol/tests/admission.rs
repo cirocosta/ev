@@ -2,7 +2,12 @@ use ev_protocol::{Event, RemoteLaunch, State, authority::AuthoritativeState, chi
 use serde_json::{Value, json};
 fn event(seq: u64, kind: &str, payload: Value) -> Event {
     let mut value = json!({"seq":seq,"time":"2026-10-23T12:00:00Z","type":kind});
-    value[kind.replace('.', "_")] = payload;
+    let key = if kind == "question.async" {
+        "async_question".into()
+    } else {
+        kind.replace('.', "_")
+    };
+    value[key] = payload;
     serde_json::from_value(value).unwrap()
 }
 fn apply(state: &mut State, kind: &str, payload: Value) {
@@ -366,5 +371,135 @@ fn input_bound_to_a_turn_steers_it_and_nothing_else() {
     ] {
         let next = event(active.last_seq + 1, "input", refused.clone());
         assert!(active.clone().apply(&next).is_err(), "{refused}");
+    }
+}
+
+#[test]
+fn input_status_replays_real_journal() {
+    use ev_protocol::command::InputState;
+    let mut state = State::default();
+    let mut authority = AuthoritativeState::default();
+    let mut inputs = Vec::new();
+    for line in include_str!("fixtures/multiturn.jsonl").lines() {
+        let event: Event = serde_json::from_str(line).unwrap();
+        if let Some(input) = &event.input {
+            inputs.push(input.id.clone());
+        }
+        state.apply(&event).unwrap();
+        authority
+            .apply_text(line, &bytes::Bytes::from(format!("{line}\n")))
+            .unwrap();
+        for id in &inputs {
+            assert_eq!(state.input_status(id), authority.view.input_status(id));
+        }
+    }
+    assert!(inputs.iter().any(|id| matches!(
+        state.input_status(id),
+        Some((_, InputState::Delivered { .. }))
+    )));
+}
+
+#[test]
+fn consumed_status_requires_matching_input_and_reason() {
+    use ev_protocol::command::InputState;
+    for (input, reason, consumed) in [
+        (
+            json!({"id":"i","text":"ls","mode":"queue","from":ev_protocol::INPUT_FROM_HUMAN_SHELL}),
+            ev_protocol::HUMAN_SHELL_CONSUMED,
+            true,
+        ),
+        (
+            json!({"id":"i","text":"","mode":"queue","compact":true}),
+            ev_protocol::COMPACT_REQUESTED,
+            true,
+        ),
+        (
+            json!({"id":"i","text":"task","mode":"queue"}),
+            ev_protocol::HUMAN_SHELL_CONSUMED,
+            false,
+        ),
+        (
+            json!({"id":"i","text":"task","mode":"queue"}),
+            ev_protocol::COMPACT_REQUESTED,
+            false,
+        ),
+        (
+            json!({"id":"i","text":"","mode":"queue","compact":true}),
+            "withdrawn",
+            false,
+        ),
+    ] {
+        let mut state = states()[1].clone();
+        apply(&mut state, "input", input);
+        assert_eq!(state.input_status("i"), Some((2, InputState::Queued)));
+        apply(&mut state, "discard", json!({"input":"i","reason":reason}));
+        let expected = if consumed {
+            InputState::Consumed { resolved_seq: 3 }
+        } else {
+            InputState::Discarded { resolved_seq: 3 }
+        };
+        assert_eq!(state.input_status("i"), Some((2, expected)));
+        assert_eq!(state.input_source("i"), Some(2));
+    }
+}
+
+#[test]
+fn generated_async_reply_status_replays_delivery_and_interruption() {
+    use ev_protocol::command::InputState;
+    let q = "a".repeat(32);
+    let input = "b".repeat(32);
+    let op = "c".repeat(32);
+    let records = [
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        ("turn.start", json!({"id":"t"})),
+        (
+            "message",
+            json!({"role":"assistant","tool_calls":[{"id":"c","name":"ask_async","arguments":{}}]}),
+        ),
+        (
+            "question.async",
+            json!({"kind":"posted","id":q,"turn":"t","call_id":"c","questions":[{"question":"Choose"}]}),
+        ),
+        (
+            "question.async",
+            json!({"kind":"operation","question":q,"operation_id":op,"action":{"action":"reply","answers":[{"text":"yes"}]},"input":input}),
+        ),
+    ];
+    let mut state = State::default();
+    let mut authority = AuthoritativeState::default();
+    for (kind, payload) in records {
+        let record = event(state.last_seq + 1, kind, payload);
+        let text = serde_json::to_string(&record).unwrap();
+        state.apply(&record).unwrap();
+        authority
+            .apply_text(&text, &bytes::Bytes::from(format!("{text}\n")))
+            .unwrap();
+    }
+    assert_eq!(state.input_status(&input), Some((5, InputState::Queued)));
+    for (kind, payload, expected) in [
+        (
+            "question.async",
+            json!({"kind":"interrupted","input":input,"reason":"restart"}),
+            InputState::Discarded { resolved_seq: 6 },
+        ),
+        (
+            "message",
+            json!({"role":"user","text":"yes","input":input,"async_answer":{"question":q,"answer":op}}),
+            InputState::Delivered {
+                resolved_seq: 6,
+                turn: Some("t".into()),
+            },
+        ),
+    ] {
+        let record = event(6, kind, payload);
+        let text = serde_json::to_string(&record).unwrap();
+        let mut view = state.clone();
+        let mut replay = authority.clone();
+        view.apply(&record).unwrap();
+        replay
+            .apply_text(&text, &bytes::Bytes::from(format!("{text}\n")))
+            .unwrap();
+        assert_eq!(view.input_status(&input), Some((5, expected)));
+        assert_eq!(view.input_status(&input), replay.view.input_status(&input));
     }
 }
