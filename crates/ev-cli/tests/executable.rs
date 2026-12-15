@@ -3916,14 +3916,13 @@ fn serve_catalog(
                     break;
                 }
             }
-            let body = match request
-                .split_whitespace()
-                .nth(1)
-                .unwrap()
-                .split('?')
-                .next()
-                .unwrap()
-            {
+            let target = request.split_whitespace().nth(1).unwrap();
+            if target.split('?').next() == Some("/v1/session-page") {
+                let body = r#"{"code":"not_found","error":"unknown API route"}"#;
+                write!(reader.get_mut(), "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                continue;
+            }
+            let body = match target.split('?').next().unwrap() {
                 "/v1/info" => info.clone(),
                 "/v1/machines" => machines.clone(),
                 "/v1/sessions" => {
@@ -3988,6 +3987,65 @@ fn sessions_last_includes_a_newer_row_from_another_machine() {
     }
     local.join().unwrap();
     peer.join().unwrap();
+}
+
+#[test]
+fn sessions_last_follows_short_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (listener, info, _) = fixture_server(root, "unused");
+    let server = std::thread::spawn(move || {
+        let mut paths = Vec::new();
+        for socket in listener.incoming() {
+            let mut reader = BufReader::new(socket.unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap().to_owned();
+            while line != "\r\n" {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            let row = |id, updated| json!({"id":id,"cwd":"/","status":"idle","updated":updated});
+            let body = match path.as_str() {
+                "/v1/info" => info.clone(),
+                "/v1/machines" => "[]".into(),
+                "/v1/session-page?limit=2" => {
+                    json!({"sessions":[row("first", "2026-11-15T00:00:00Z")],"next_cursor":"next"})
+                        .to_string()
+                }
+                "/v1/session-page?limit=2&cursor=next" => {
+                    json!({"sessions":[row("second", "2026-11-14T00:00:00Z")]}).to_string()
+                }
+                _ => panic!("unexpected request: {path}"),
+            };
+            let finished = path.contains("cursor=next");
+            paths.push(path);
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            if finished {
+                break;
+            }
+        }
+        paths
+    });
+    let output = checked(run(root, &["sessions", "--last", "2"]));
+    let output = String::from_utf8(output.stdout).unwrap();
+    let ids: Vec<_> = output
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(ids, ["first", "second"]);
+    let paths = server.join().unwrap();
+    assert!(
+        paths
+            .iter()
+            .any(|path| path == "/v1/session-page?limit=2&cursor=next")
+    );
 }
 
 #[test]
@@ -4067,6 +4125,15 @@ fn listing_fixture_responses(
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             let target = line.split_whitespace().nth(1).unwrap();
+            if target.split('?').next() == Some("/v1/session-page") {
+                let body = r#"{"code":"not_found","error":"unknown API route"}"#;
+                while line != "\r\n" {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                }
+                write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                continue;
+            }
             let body = match target.split('?').next().unwrap() {
                 "/v1/info" => info.as_str(),
                 "/v1/machines" => "[]",

@@ -1639,7 +1639,7 @@ fn the_async_file_calls_ask_for_what_the_blocking_ones_ask_for() {
 /// A server that answers `replies` in turn and keeps what it received:
 /// the request line, the headers (lowercase names), and the raw body.
 #[allow(clippy::type_complexity)]
-fn raw_server(
+pub(super) fn raw_server(
     replies: Vec<(u16, String)>,
 ) -> (
     Client,

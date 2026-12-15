@@ -26,7 +26,9 @@ mod prepared;
 mod volumes;
 pub use ev_protocol::CreateSession as Create;
 pub use ev_protocol::machine::Disk;
-pub use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
+pub use ev_protocol::{
+    ComputePool, SESSION_INPUTS_CAPABILITY, SESSION_PAGE_CAPABILITY, VolumeInfo, VolumeInput,
+};
 pub use volumes::{PodRequest, VolumeSessionCreate};
 pub mod pairing;
 pub mod provider_metrics;
@@ -38,6 +40,7 @@ mod limits;
 mod raw_follow;
 #[cfg(test)]
 mod scripted;
+mod sessions;
 mod shared;
 pub use batch_follow::decode_chunk;
 pub use bodies::{
@@ -49,6 +52,7 @@ pub use bodies::{
 pub use inputs::SubmitError;
 pub use limits::raise_open_files;
 pub use raw_follow::ConnectionStatus;
+pub use sessions::{SessionPage, SessionPageRequest};
 pub use shared::Transport;
 pub mod remotes;
 mod ssh;
@@ -617,32 +621,6 @@ impl Client {
         top_level: bool,
     ) -> Result<Vec<SessionInfo>, Error> {
         self.list_with_recent_hint(status, top_level, None)
-    }
-
-    /// Suggests an owner-side limit after status and parent filters. Callers still
-    /// rank and filter the result, and must omit the limit for client-only filters.
-    pub fn list_with_recent_hint(
-        &self,
-        status: &str,
-        top_level: bool,
-        last: Option<usize>,
-    ) -> Result<Vec<SessionInfo>, Error> {
-        let last = last.filter(|n| (1..=ev_protocol::MAX_SESSION_LIST_LAST).contains(n));
-        let mut path = match (status.is_empty(), top_level) {
-            (true, false) => {
-                return match last {
-                    Some(n) => self.list_at(&format!("{SESSIONS}?last={n}")),
-                    None => self.list(),
-                };
-            }
-            (true, true) => format!("{SESSIONS}?top_level=true"),
-            (false, _) => format!("{SESSIONS}?status={}&top_level={top_level}", escape(status)),
-        };
-        if let Some(n) = last {
-            use std::fmt::Write as _;
-            let _ = write!(path, "&last={n}");
-        }
-        self.list_at(&path)
     }
 
     fn list_at(&self, path: &str) -> Result<Vec<SessionInfo>, Error> {

@@ -1,0 +1,275 @@
+//! Bounded pages of session listings.
+
+use ev_protocol::{DEFAULT_SESSION_PAGE_SIZE, MAX_SESSION_PAGE_SIZE};
+use serde::Deserialize;
+
+use crate::{Client, Error, SESSIONS, SessionInfo, Transport, escape};
+
+/// Filters and position for one page. Omitted limits default to 50.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SessionPageRequest<'a> {
+    pub limit: Option<usize>,
+    /// Comma-separated session statuses.
+    pub status: Option<&'a str>,
+    pub top_level: Option<bool>,
+    pub cursor: Option<&'a str>,
+}
+
+/// A page and the opaque cursor for the next page, if any.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SessionPage {
+    pub sessions: Vec<SessionInfo>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
+impl SessionPageRequest<'_> {
+    fn path(&self) -> Result<String, Error> {
+        if self
+            .limit
+            .is_some_and(|limit| !(1..=MAX_SESSION_PAGE_SIZE).contains(&limit))
+        {
+            return Err(Error::Invalid(format!(
+                "session page limit must be between 1 and {MAX_SESSION_PAGE_SIZE}"
+            )));
+        }
+        let mut params = Vec::new();
+        if let Some(limit) = self.limit {
+            params.push(format!("limit={limit}"));
+        }
+        if let Some(status) = self.status {
+            params.push(format!("status={}", escape(status)));
+        }
+        if let Some(top_level) = self.top_level {
+            params.push(format!("top_level={top_level}"));
+        }
+        if let Some(cursor) = self.cursor {
+            params.push(format!("cursor={}", escape(cursor)));
+        }
+        let mut path = "/v1/session-page".to_string();
+        if !params.is_empty() {
+            path.push('?');
+            path.push_str(&params.join("&"));
+        }
+        Ok(path)
+    }
+
+    fn check(&self, page: SessionPage) -> Result<SessionPage, Error> {
+        if page.sessions.len() > self.limit.unwrap_or(DEFAULT_SESSION_PAGE_SIZE) {
+            return Err(Error::Decode("session page exceeds requested limit".into()));
+        }
+        if page.next_cursor.as_deref().is_some_and(|next| {
+            next.is_empty() || Some(next) == self.cursor || page.sessions.is_empty()
+        }) {
+            return Err(Error::Decode("session page did not advance".into()));
+        }
+        Ok(page)
+    }
+}
+
+impl Client {
+    /// Suggests an owner-side limit after status and parent filters. Callers still
+    /// rank and filter the result, and must omit the limit for client-only filters.
+    pub fn list_with_recent_hint(
+        &self,
+        status: &str,
+        top_level: bool,
+        last: Option<usize>,
+    ) -> Result<Vec<SessionInfo>, Error> {
+        let Some(limit) = last.filter(|n| (1..=MAX_SESSION_PAGE_SIZE).contains(n)) else {
+            return self.list_legacy(status, top_level, None);
+        };
+        let mut sessions = Vec::new();
+        let mut cursor = None;
+        let mut seen = std::collections::HashSet::new();
+        // The byte cap can end a page before the requested row count.
+        loop {
+            let request = SessionPageRequest {
+                limit: Some(limit),
+                status: (!status.is_empty()).then_some(status),
+                top_level: top_level.then_some(true),
+                cursor: cursor.as_deref(),
+            };
+            let page = match self.session_page(&request) {
+                // Older API 9 peers can still accept a recent-list hint.
+                Err(Error::Refused {
+                    status: 404,
+                    code,
+                    text,
+                    ..
+                }) if cursor.is_none() && code == "not_found" && text == "unknown API route" => {
+                    return self.list_legacy(status, top_level, last);
+                }
+                result => result?,
+            };
+            sessions.extend(page.sessions);
+            if sessions.len() >= limit {
+                sessions.truncate(limit);
+                break;
+            }
+            let Some(next) = page.next_cursor else { break };
+            if !seen.insert(next.clone()) {
+                return Err(Error::Decode("session page cursor cycle".into()));
+            }
+            cursor = Some(next);
+        }
+        Ok(sessions)
+    }
+
+    fn list_legacy(
+        &self,
+        status: &str,
+        top_level: bool,
+        last: Option<usize>,
+    ) -> Result<Vec<SessionInfo>, Error> {
+        let last = last.filter(|n| (1..=ev_protocol::MAX_SESSION_LIST_LAST).contains(n));
+        let mut path = match (status.is_empty(), top_level) {
+            (true, false) => {
+                return match last {
+                    Some(n) => self.list_at(&format!("{SESSIONS}?last={n}")),
+                    None => self.list(),
+                };
+            }
+            (true, true) => format!("{SESSIONS}?top_level=true"),
+            (false, _) => format!("{SESSIONS}?status={}&top_level={top_level}", escape(status)),
+        };
+        if let Some(n) = last {
+            use std::fmt::Write as _;
+            let _ = write!(path, "&last={n}");
+        }
+        self.list_at(&path)
+    }
+
+    /// Reads one page. A conflict is returned to the caller.
+    /// Callers traversing pages must also detect cycles involving multiple cursors.
+    pub fn session_page(&self, request: &SessionPageRequest<'_>) -> Result<SessionPage, Error> {
+        request.check(self.get_json(&request.path()?)?)
+    }
+}
+
+impl Transport {
+    /// Reads one page with the same semantics as [`Client::session_page`].
+    pub async fn session_page(
+        &self,
+        request: &SessionPageRequest<'_>,
+    ) -> Result<SessionPage, Error> {
+        request.check(self.get_json(&request.path()?).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scripted::{ok, refused, serve};
+
+    const ROW: &str = r#"{"id":"a","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
+
+    #[test]
+    fn blocking_page_encodes_filters_and_checks_responses() {
+        let body = format!(r#"{{"sessions":[{ROW}],"next_cursor":"next"}}"#);
+        let oversized = format!(r#"{{"sessions":[{ROW},{ROW}]}}"#);
+        let (client, server) = crate::tests::server(vec![
+            body,
+            oversized,
+            r#"{"sessions":[],"next_cursor":"same"}"#.into(),
+        ]);
+        let request = SessionPageRequest {
+            limit: Some(1),
+            status: Some("idle,running"),
+            top_level: Some(true),
+            cursor: Some("a+b/="),
+        };
+        let page = client.session_page(&request).unwrap();
+        assert_eq!(page.sessions[0].id, "a");
+        assert_eq!(page.next_cursor.as_deref(), Some("next"));
+        assert!(matches!(
+            client.session_page(&request),
+            Err(Error::Decode(_))
+        ));
+        let repeat = SessionPageRequest {
+            cursor: Some("same"),
+            ..Default::default()
+        };
+        assert!(matches!(
+            client.session_page(&repeat),
+            Err(Error::Decode(_))
+        ));
+        for limit in [0, 101] {
+            assert!(matches!(
+                client.session_page(&SessionPageRequest {
+                    limit: Some(limit),
+                    ..Default::default()
+                }),
+                Err(Error::Invalid(_))
+            ));
+        }
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[0].0,
+            "GET /v1/session-page?limit=1&status=idle%2Crunning&top_level=true&cursor=a%2Bb%2F%3D HTTP/1.1\r\n"
+        );
+        assert_eq!(
+            requests[2].0,
+            "GET /v1/session-page?cursor=same HTTP/1.1\r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn async_page_preserves_conflict() {
+        let body = format!(r#"{{"sessions":[{ROW}],"next_cursor":"next"}}"#);
+        let (transport, mut seen, server) = serve(vec![
+            ok(&body),
+            refused(
+                "409 Conflict",
+                r#"{"code":"conflict","reason":"session_page_changed","error":"changed"}"#,
+            ),
+        ])
+        .await;
+        let request = SessionPageRequest {
+            limit: Some(1),
+            ..Default::default()
+        };
+        let page = transport.session_page(&request).await.unwrap();
+        assert_eq!(page.sessions[0].id, "a");
+        assert_eq!(page.next_cursor.as_deref(), Some("next"));
+        let error = transport
+            .session_page(&SessionPageRequest::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Refused { status: 409, .. }));
+        assert_eq!(error.code(), Some("conflict"));
+        assert_eq!(error.reason(), Some("session_page_changed"));
+        assert!(
+            seen.recv()
+                .await
+                .unwrap()
+                .head
+                .starts_with("GET /v1/session-page?limit=1 HTTP/1.1")
+        );
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn recent_list_rejects_a_broken_continuation_instead_of_returning_partial_rows() {
+        let page = |cursor: &str| {
+            (
+                200,
+                format!(r#"{{"sessions":[{ROW}],"next_cursor":"{cursor}"}}"#),
+            )
+        };
+        let missing = (
+            404,
+            r#"{"code":"not_found","error":"unknown API route"}"#.to_string(),
+        );
+        for replies in [
+            vec![page("one"), page("two"), page("one")],
+            vec![page("one"), missing],
+            vec![page("")],
+            vec![(200, r#"{"sessions":[],"next_cursor":"next"}"#.into())],
+        ] {
+            let (client, server) = crate::tests::raw_server(replies);
+            assert!(client.list_with_recent_hint("", false, Some(4)).is_err());
+            server.join().unwrap();
+        }
+    }
+}
