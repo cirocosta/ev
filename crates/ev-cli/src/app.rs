@@ -1271,7 +1271,12 @@ fn run_turn(
     };
     watch_signals(client, args, session);
     let bound = app.local_client(client).then_some(LOST_SERVER_BOUND);
-    let result = follow_turn(client, session, &input, plan, &resume, bound, observe);
+    let submission = TurnSubmission {
+        input: &input,
+        plan,
+        guard: &SUBMIT,
+    };
+    let result = follow_turn(client, session, submission, &resume, bound, observe);
     // the signal's watcher owns the exit; this bound outlives only its death.
     if STOPPING.load(Ordering::Acquire) {
         std::thread::sleep(2 * STOP_WAIT);
@@ -1669,18 +1674,25 @@ fn submit_until(
     }
 }
 
-/// Submits `input` once the history is read, and returns once the turn and
-/// the delegations it started are done, or `bound`, if any, after losing the
-/// server. With `plan`, the session enters Plan mode just before the input.
+#[derive(Clone, Copy)]
+struct TurnSubmission<'a> {
+    input: &'a Input,
+    plan: bool,
+    guard: &'a Once,
+}
+
+/// Submits the input once the history is read, and returns once the turn and
+/// its delegations are done, or `bound`, if any, after losing the server.
+/// With `plan`, the session enters Plan mode just before the input.
 fn follow_turn(
     client: &Client,
     session: &str,
-    input: &Input,
-    plan: bool,
+    submission: TurnSubmission<'_>,
     resume: &str,
     bound: Option<Duration>,
     mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
+    let TurnSubmission { input, plan, guard } = submission;
     client.claim(session)?;
     let mut submitted = false;
     let mut delivered = false;
@@ -1689,30 +1701,20 @@ fn follow_turn(
     let mut state = ev_protocol::State::default();
     // whether the wait is over, as what ends it may be a failure.
     let mut step = |signal| -> Result<bool> {
-        let event = match signal {
-            Signal::Connected => {
-                if lost.take().is_some() {
-                    say!("ev: reconnected");
-                }
-                return Ok(false);
-            }
-            Signal::Lost(reason) => {
-                outage = true;
-                return server_lost(&mut lost, &reason, bound, resume).map(|()| false);
-            }
-            // a rewound log: its replay would pass for this input's own events.
-            Signal::Reset => {
-                let why =
-                    format!("the session's history was reset; {resume} continues the session");
-                return Err(Error::Turn("reset".into(), why));
-            }
-            Signal::Event(event) => event,
-            _ => return Ok(false),
+        let Some(event) = follow_signal(signal, &mut lost, &mut outage, submitted, bound, resume)?
+        else {
+            return Ok(false);
         };
         if event.persisted() {
-            state
-                .apply(&event)
-                .map_err(|error| Error::Message(format!("cannot fold session history: {error}")))?;
+            state.apply(&event).map_err(|error| {
+                Error::Turn(
+                    "unreadable".into(),
+                    format!(
+                        "cannot fold session history: {error}; {}",
+                        outcome_context(submitted, resume)
+                    ),
+                )
+            })?;
         }
         let owned = delivered;
         match delivered_input(&event) {
@@ -1740,7 +1742,7 @@ fn follow_turn(
                     return Err(Error::Turn("busy".into(), why));
                 }
                 let mut sent = Ok(());
-                SUBMIT.call_once(|| {
+                guard.call_once(|| {
                     sent = plan_and_submit(client, session, input, plan, bound, resume);
                 });
                 sent?;
@@ -1774,16 +1776,104 @@ fn follow_turn(
         }
         Ok(false)
     };
-    let closed = "session closed before the input completed";
-    let mut ended = Err(Error::Turn("closed".into(), closed.into()));
-    client.follow(session, 0, |signal| match step(signal) {
+    let mut ended = None;
+    let followed = client.follow(session, 0, |signal| match step(signal) {
         Ok(false) => ControlFlow::Continue(()),
         end => {
-            ended = end.map(drop);
+            ended = Some(end.map(drop));
             ControlFlow::Break(())
         }
+    });
+    follow_result(followed, ended, submitted, resume)
+}
+
+fn follow_result(
+    followed: std::result::Result<(), ev_client::Error>,
+    ended: Option<Result<()>>,
+    submitted: bool,
+    resume: &str,
+) -> Result<()> {
+    followed.map_err(|error| {
+        Error::Turn(
+            "failed".into(),
+            format!(
+                "cannot follow session: {error}; {}",
+                outcome_context(submitted, resume)
+            ),
+        )
     })?;
-    ended
+    ended.unwrap_or_else(|| {
+        Err(with_outcome(
+            Error::Turn(
+                "closed".into(),
+                "session closed before the input completed".into(),
+            ),
+            submitted,
+            resume,
+        ))
+    })
+}
+
+fn follow_signal(
+    signal: Signal,
+    lost: &mut Option<Instant>,
+    outage: &mut bool,
+    submitted: bool,
+    bound: Option<Duration>,
+    resume: &str,
+) -> Result<Option<Box<ev_protocol::Event>>> {
+    match signal {
+        Signal::Connected => {
+            if lost.take().is_some() {
+                say!("ev: reconnected");
+            }
+        }
+        Signal::Lost(reason) => {
+            *outage = true;
+            server_lost(lost, &reason, bound, resume)
+                .map_err(|error| with_outcome(error, submitted, resume))?;
+        }
+        // a rewound log could replay another input as this one's events.
+        Signal::Reset => {
+            return Err(Error::Turn(
+                "reset".into(),
+                format!(
+                    "the session's history was reset; {}",
+                    outcome_context(submitted, resume)
+                ),
+            ));
+        }
+        Signal::Unreadable(seq, why) => {
+            return Err(Error::Turn(
+                "unreadable".into(),
+                format!(
+                    "cannot read event {seq}: {why}; {}",
+                    outcome_context(submitted, resume)
+                ),
+            ));
+        }
+        Signal::Event(event) => return Ok(Some(event)),
+        Signal::KeepAlive => {}
+    }
+    Ok(None)
+}
+
+fn outcome_context(submitted: bool, resume: &str) -> String {
+    if submitted {
+        format!(
+            "the prompt's outcome is unknown; inspect the session with {resume} before retrying"
+        )
+    } else {
+        format!("the prompt was not sent; inspect the session with {resume}")
+    }
+}
+
+fn with_outcome(error: Error, submitted: bool, resume: &str) -> Error {
+    let context = outcome_context(submitted, resume);
+    match error {
+        Error::Turn(status, message) => Error::Turn(status, format!("{message}; {context}")),
+        error => Error::Turn("failed".into(), format!("{error}; {context}")),
+    }
 }
 
 /// Enters Plan mode, with `plan`, and then submits `input`. Plan mode is
@@ -2387,9 +2477,18 @@ mod turn_tests {
             text: "Fix issue".into(),
             ..Input::default()
         };
-        follow_turn(client, "abc", &input, plan, "ev resume abc", bound, |_| {
-            Ok(())
-        })
+        follow_turn(
+            client,
+            "abc",
+            TurnSubmission {
+                input: &input,
+                plan,
+                guard: &Once::new(),
+            },
+            "ev resume abc",
+            bound,
+            |_| Ok(()),
+        )
     }
 
     /// A replay of an idle session, or of one whose turn got in first,
@@ -2403,6 +2502,76 @@ mod turn_tests {
         }
         lines.push(r#"{"time":"2026-10-31T00:00:00Z","type":"live"}"#);
         lines.join("\n") + "\n"
+    }
+
+    #[test]
+    fn unreadable_history_before_live_does_not_send_the_prompt() {
+        let history = format!(
+            "{{\"seq\":1,\"type\":\"message\",\"time\":1}}\n{}",
+            replay(false).lines().last().unwrap()
+        );
+        let (client, requests, server) =
+            recorded(vec![reply("200 OK", ""), reply("200 OK", &history)]);
+        let (status, error) = follow(&client);
+        server.join().unwrap();
+        assert_eq!(status, "unreadable");
+        assert!(error.contains("event 1"), "{error}");
+        assert!(error.contains("not sent"), "{error}");
+        assert_eq!(requests.try_iter().count(), 2);
+    }
+
+    #[test]
+    fn unreadable_history_after_submit_reports_uncertain_outcome() {
+        let history = format!(
+            "{}{{\"seq\":2,\"type\":\"message\",\"time\":1}}\n",
+            replay(false)
+        );
+        let (client, requests, server) = recorded(vec![
+            reply("200 OK", ""),
+            reply("200 OK", &history),
+            reply("200 OK", "{}"),
+        ]);
+        let (status, error) = follow(&client);
+        server.join().unwrap();
+        assert_eq!(status, "unreadable");
+        assert!(error.contains("event 2"), "{error}");
+        assert!(error.contains("outcome"), "{error}");
+        assert!(error.contains("ev resume abc"), "{error}");
+        assert_eq!(requests.try_iter().count(), 3);
+    }
+
+    #[test]
+    fn reset_after_submit_reports_uncertain_outcome() {
+        let (client, requests, server) = recorded(vec![
+            reply("200 OK", ""),
+            reply("200 OK", &replay(false)),
+            reply("200 OK", "{}"),
+            reply(
+                "409 Conflict",
+                r#"{"code":"cursor","error":"the log is shorter"}"#,
+            ),
+        ]);
+        let (status, error) = follow(&client);
+        server.join().unwrap();
+        assert_eq!(status, "reset");
+        assert!(error.contains("outcome is unknown"), "{error}");
+        assert!(error.contains("before retrying"), "{error}");
+        assert_eq!(requests.try_iter().count(), 4);
+    }
+
+    #[test]
+    fn lost_after_submit_reports_uncertain_outcome() {
+        let (client, requests, server) = recorded(vec![
+            reply("200 OK", ""),
+            reply("200 OK", &replay(false)),
+            reply("200 OK", "{}"),
+        ]);
+        let (status, error) = follow(&client);
+        server.join().unwrap();
+        assert_eq!(status, "lost");
+        assert!(error.contains("outcome is unknown"), "{error}");
+        assert!(error.contains("before retrying"), "{error}");
+        assert_eq!(requests.try_iter().count(), 3);
     }
 
     /// The session looked idle to `ev ask --id`, but the claim's replay
