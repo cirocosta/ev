@@ -28,6 +28,10 @@ pub mod slots {
     pub const BUBBLE: u8 = 59;
     /// The selected tab in the pane that receives commands.
     pub const ACTIVE_TAB: u8 = 60;
+    /// The question button's fill under the pointer.
+    pub const QUESTION_HOVER: u8 = 61;
+    /// The question button's fill while it is down.
+    pub const QUESTION_PRESSED: u8 = 62;
     /// Code and tool output blocks: [`FILL_1`].
     pub const CODE_BG: u8 = FILL_1;
     /// The code fill over the preview background, opaque across chunk joins.
@@ -36,8 +40,8 @@ pub mod slots {
     pub const RUNNING: u8 = 19;
     /// An approval waits.
     pub const WAITING: u8 = 20;
-    /// A question waits: the accent, as an approval does.
-    pub const QUESTION: u8 = ev_ui::slot::ACCENT;
+    /// A question waits: the same blue as the answer mode.
+    pub const QUESTION: u8 = LINK;
     /// A failure.
     pub const FAILED: u8 = 22;
     /// An idle session.
@@ -132,7 +136,7 @@ pub mod role {
     /// Faint ink: placeholders, disabled items, line numbers and
     /// timestamps that repeat what is shown elsewhere. Under 4.5:1.
     pub const TEXT_3: u8 = slots::FAINT;
-    /// "This waits for you", and the primary action that answers it.
+    /// Attention, including approvals and the action that approves them.
     pub const ACCENT: u8 = slot::ACCENT;
     /// The label on an accent fill.
     pub const ON_ACCENT: u8 = slots::ON_ACCENT;
@@ -148,6 +152,12 @@ pub mod role {
     pub const SHADOW: u8 = slots::SHADOW;
     /// Keyboard focus, links, and a modified file.
     pub const BLUE: u8 = slots::LINK;
+    /// Question status, answer mode, and the answer button's fill.
+    pub const QUESTION: u8 = slots::QUESTION;
+    /// The question button's fill under the pointer.
+    pub const QUESTION_HOVER: u8 = slots::QUESTION_HOVER;
+    /// The question button's fill while it is down.
+    pub const QUESTION_PRESSED: u8 = slots::QUESTION_PRESSED;
     /// Done, added, connected, verified.
     pub const SUCCESS: u8 = slots::RUNNING;
     /// Failed, removed, destructive.
@@ -230,6 +240,23 @@ pub(crate) fn ink(style: &ev_draw::text::TextStyle, slot: u8) -> ev_draw::text::
     style.with_paint(ev_draw::color::Paint::indexed(slot))
 }
 
+/// Mermaid tiles share the page's opaque background in each theme.
+pub(crate) fn mermaid_colors(dark: bool) -> ev_raster::diagram::Colors {
+    use ev_raster::diagram::Colors;
+    static PALETTES: std::sync::OnceLock<[Colors; 2]> = std::sync::OnceLock::new();
+    PALETTES.get_or_init(|| {
+        [false, true].map(|dark| {
+            let bg = palette(dark).get(PaletteIndex(role::BG));
+            let base = if dark {
+                Colors::dark()
+            } else {
+                Colors::light()
+            };
+            base.with_canvas(ev_raster::Color::rgba(bg.r, bg.g, bg.b, bg.a))
+        })
+    })[usize::from(dark)]
+}
+
 /// The palette of light or dark: the toolkit's slots and the window's.
 pub fn palette(dark: bool) -> Palette {
     let mut palette = Palette::default();
@@ -268,11 +295,9 @@ fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     Rgba::new(at(a.r, b.r), at(a.g, b.g), at(a.b, b.b), 255)
 }
 
-/// The hover and pressed fills of the two solid buttons, mixed from the
-/// palette so that a theme switch carries them. The ink button steps from
-/// the ink toward the background; the amber one steps from the accent
-/// toward the darkest of the ink and the background, so that pressed is
-/// darker than hover in both themes (an alpha would wash it out).
+/// The hover and pressed fills of the solid buttons. The ink button steps
+/// toward the background; amber and blue step toward the darkest of the
+/// ink and the background, so pressed is darker than hover in both themes.
 fn solid_states(palette: &mut Palette) {
     let at = |slot: u8| palette.get(PaletteIndex(slot));
     let (ink, background, accent) = (at(slot::TEXT), at(slot::BACKGROUND), at(slot::ACCENT));
@@ -286,6 +311,14 @@ fn solid_states(palette: &mut Palette) {
         (slots::INK_PRESSED, mix(ink, background, 0.24)),
         (slots::ACCENT_HOVER, mix(accent, darkest, 0.10)),
         (slots::ACCENT_PRESSED, mix(accent, darkest, 0.22)),
+        (
+            slots::QUESTION_HOVER,
+            mix(at(slots::QUESTION), darkest, 0.10),
+        ),
+        (
+            slots::QUESTION_PRESSED,
+            mix(at(slots::QUESTION), darkest, 0.22),
+        ),
     ] {
         palette.set(PaletteIndex(slot), rgba);
     }
@@ -1044,13 +1077,13 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_approval_a_question_and_the_bell_share_the_accent() {
+    fn question_blue_is_distinct_from_approval_amber() {
         for dark in [false, true] {
             let p = palette(dark);
-            let accent = p.get(PaletteIndex(role::ACCENT));
-            for slot in [slots::WAITING, slots::QUESTION] {
-                assert_eq!(p.get(PaletteIndex(slot)), accent, "{slot} dark={dark}");
-            }
+            let at = |slot: u8| p.get(PaletteIndex(slot));
+            assert_eq!(at(slots::WAITING), at(role::ACCENT));
+            assert_eq!(at(role::QUESTION), at(role::BLUE));
+            assert_ne!(at(role::QUESTION), at(slots::WAITING));
         }
     }
 

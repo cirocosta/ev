@@ -9,6 +9,7 @@ description = "Decodes images and rasterizes SVG and Mermaid diagrams into pixel
 doctest = false
 
 [dependencies]
+ev-fonts.workspace = true
 ev-mermaid.workspace = true
 ev-visuals = { path = "../ev-visuals" }
 # the formats the product shows: PNG, JPEG, GIF, WebP. BMP and TIFF are for

@@ -38,6 +38,7 @@ impl Preview {
                 self.retry = true;
             }
         }
+        self.retry |= self.graphics.images_need_retry();
         Ok(self.retry && self.can_build())
     }
 

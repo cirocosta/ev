@@ -310,9 +310,6 @@ pub struct ArchiveLine {
     pub reviewed: bool,
     /// A workspace is still to be cleaned up.
     pub cleanup_pending: bool,
-    /// The exact journal incarnation for a pending volume retry.
-    pub reclaim_incarnation: Option<Arc<str>>,
-    pub volume_retired: bool,
     /// An older archive that kept its workspace and cannot be reviewed.
     pub retained: bool,
     /// The managed workspace was removed when the session was archived.
@@ -345,24 +342,13 @@ impl ArchiveLine {
         }
         let complete = info.archive.as_ref().is_some_and(|a| a.complete);
         let kept = info.archive.as_ref().is_some_and(|a| a.keep_workspace);
-        let phase = info
-            .archive
-            .as_ref()
-            .and_then(|a| a.reclaim_phase.as_deref());
-        let volume_pending = matches!(phase, Some("pending" | "armed" | "retired"));
         let review = info.review.as_ref();
         Some(Arc::new(Self {
             reviewed: review.is_some(),
-            cleanup_pending: volume_pending
-                || (phase.is_none() && !complete && (review.is_some() || info.workspace.is_some())),
-            reclaim_incarnation: volume_pending
-                .then_some(info.incarnation.as_deref())
-                .flatten()
-                .map(Arc::from),
-            volume_retired: phase == Some("retired"),
-            retained: complete && (kept || phase == Some("retained")),
-            workspace_removed: phase == Some("reclaimed")
-                || (info.workspace.is_some() && complete && !kept),
+            // a review or a managed workspace whose cleanup did not finish
+            cleanup_pending: !complete && (review.is_some() || info.workspace.is_some()),
+            retained: complete && kept,
+            workspace_removed: info.workspace.is_some() && complete && !kept,
             summary: review.map_or("", |r| r.summary.as_str()).into(),
             labels: review
                 .map(|r| {

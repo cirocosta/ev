@@ -1225,204 +1225,38 @@ fn fixture_chat(
 }
 
 #[test]
-fn closing_a_git_input_respects_the_servers_reclaim_support() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    local_home(root);
-    let source = root.join("source");
-    fs::create_dir(&source).unwrap();
-    let git = |args: &[&str]| {
-        checked(
-            Command::new("git")
-                .current_dir(&source)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .args(args)
-                .output()
-                .unwrap(),
-        )
-    };
-    git(&["init", "-b", "main"]);
-    fs::write(source.join("sentinel"), "fixture checkout bytes\n").unwrap();
-    git(&["add", "sentinel"]);
-    git(&[
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "commit",
-        "-m",
-        "fixture",
-    ]);
-    let provider = fixture_chat(
-        root,
-        2,
-        |_| json!({"role":"assistant","content":"retained archive fixture answer"}),
-    );
-    let client = human(root);
-    let _guard = ServerGuard(client.clone());
-    let input = format!("code=git:{}#main", source.display());
-    let ask = || checked(run(root, &["ask", "--input", &input, "go"]));
-    ask();
-    let session = client.list().unwrap().remove(0);
-    let image = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
-    let attachment = client
-        .upload(&session.id, "image/gif", image, &mut |_| {})
-        .unwrap();
-    assert_eq!(
-        client.blob(&session.id, &attachment.reference).unwrap(),
-        image
-    );
-    let cwd = Path::new(&session.cwd);
-    let state = root.join("state").canonicalize().unwrap();
-    let handle = &session.volume.as_ref().unwrap().handle;
-    let volumes = state.join("volumes");
-    let live = volumes.join("live").join(handle);
-    assert_eq!(cwd, live.join("data"));
-    assert_eq!(
-        fs::read_to_string(cwd.join("code/sentinel")).unwrap(),
-        "fixture checkout bytes\n"
-    );
-    eprintln!(
-        "before close: session={} cwd={} sentinel exists",
-        session.id,
-        cwd.display()
-    );
-    let output = run(
-        root,
-        &[
-            "close",
-            "--remote",
-            "local",
-            "--discard-workspace",
-            &session.id,
-        ],
-    );
-    if !cfg!(target_os = "macos") {
-        assert!(!output.status.success());
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("guarded volume reclaim is unsupported"),
-            "{stderr}"
-        );
-        assert_ne!(client.list().unwrap().remove(0).status, "closed");
-        checked(run(root, &["close", "--remote", "local", &session.id]));
-        assert_eq!(client.list().unwrap().remove(0).status, "closed");
-        ask();
-        let kept = client
-            .list()
-            .unwrap()
-            .into_iter()
-            .find(|s| s.id != session.id)
-            .unwrap();
-        checked(run(
-            root,
-            &["close", "--remote", "local", "--keep-workspace", &kept.id],
-        ));
-        checked(run(root, &["restart"]));
-        for path in [cwd, Path::new(&kept.cwd)] {
-            assert_eq!(
-                fs::read_to_string(path.join("code/sentinel")).unwrap(),
-                "fixture checkout bytes\n"
-            );
-        }
-        assert_eq!(
-            client.blob(&session.id, &attachment.reference).unwrap(),
-            image
-        );
-        eprintln!(
-            "discard refused; ordinary close and Keep Workspace retained both checkouts after restart"
-        );
-        provider.join().unwrap();
-        return;
-    }
-    let output = checked(output);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    eprint!("{stderr}");
-    let tombstone_prefix = format!("reclaim-v1-{handle}-");
-    let tombstone_exists = || {
-        fs::read_dir(volumes.join("dead")).unwrap().any(|entry| {
-            entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(&tombstone_prefix)
-        })
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while (live.try_exists().unwrap() || tombstone_exists()) && std::time::Instant::now() < deadline
-    {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(
-        !cwd.try_exists().unwrap(),
-        "after close: owned Git-input cwd still exists: {}",
-        cwd.display()
-    );
-    assert!(!live.try_exists().unwrap(), "live handle survived cleanup");
-    assert!(!tombstone_exists(), "retired data survived cleanup");
-    assert!(!stderr.contains("ev volumes pull") && !stderr.contains("the session's files are in"));
-    eprintln!(
-        "after close: cwd={} absent; no live or retired data for {handle}",
-        cwd.display()
-    );
-    assert!(source.join("sentinel").is_file());
-    let transcript = checked(run(root, &["show", "--answer", &session.id]));
-    assert!(
-        String::from_utf8_lossy(&transcript.stdout).contains("retained archive fixture answer")
-    );
-    assert_eq!(
-        client.blob(&session.id, &attachment.reference).unwrap(),
-        image
-    );
-    eprintln!("archived answer and attachment still readable");
-    checked(run(root, &["restart"]));
-    let transcript = checked(run(root, &["show", "--answer", &session.id]));
-    assert!(
-        String::from_utf8_lossy(&transcript.stdout).contains("retained archive fixture answer")
-    );
-    assert_eq!(
-        client.blob(&session.id, &attachment.reference).unwrap(),
-        image
-    );
-    assert!(!live.try_exists().unwrap() && !tombstone_exists());
-    eprintln!("restart: same answer and attachment bytes; live and retired data still absent");
-    checked(run(
-        root,
-        &[
-            "close",
-            "--remote",
-            "local",
-            "--discard-workspace",
-            &session.id,
-        ],
-    ));
-    assert!(!live.try_exists().unwrap() && !tombstone_exists());
-    eprintln!("repeat close after restart: same reclaimed disposition");
-    ask();
-    let kept = client
-        .list()
-        .unwrap()
-        .into_iter()
-        .find(|entry| entry.id != session.id)
-        .unwrap();
-    checked(run(
-        root,
-        &["close", "--remote", "local", "--keep-workspace", &kept.id],
-    ));
-    provider.join().unwrap();
-    assert!(Path::new(&kept.cwd).join("code/sentinel").is_file());
-    eprintln!("second Git-input start succeeded; --keep-workspace preserved its cwd");
-}
-
-#[test]
 fn closing_a_session_of_this_machine_says_where_its_files_are() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
     let source = root.join("re po");
     fs::create_dir_all(source.join(".git")).unwrap();
-    let provider = fixture_chat(root, 1, |_| json!({"role":"assistant","content":"answer"}));
+    let provider = fixture_chat(root, 1, |body| {
+        // check the simulator guidance as serialized for the provider
+        let computer = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["function"]["name"] == "computer")
+            .expect("local session offers computer");
+        let description = computer["function"]["description"].as_str().unwrap();
+        for guidance in [
+            "macOS execution host",
+            "explicit UDID of the selected booted simulator",
+            "already installed agent-device CLI",
+            "normal shell approvals",
+            "report what is missing and do not fall back to host input",
+            "--platform ios --udid <UDID> --session <name> --foreground",
+            "With agent-device 0.21.46, use a fresh target ref from the open result if available; otherwise run agent-device snapshot -i --session <name> before pressing.",
+            "Run agent-device press <ref> --settle --session <name>, then run agent-device snapshot -i --session <name> again to verify",
+        ] {
+            assert!(
+                description.contains(guidance),
+                "missing guidance: {guidance}"
+            );
+        }
+        json!({"role":"assistant","content":"answer"})
+    });
     let client = human(root);
     let _guard = ServerGuard(client.clone());
     let input = format!("code=dir:{}", source.display());
@@ -3959,6 +3793,9 @@ fn show_reads_a_closed_session() {
     assert_eq!(listed(&server.0, &id).status, "closed");
     let before = journal(root, &id);
 
+    // show can start a missing server to read history.
+    checked(run(root, &["stop"]));
+    assert!(server.0.info().is_err());
     let shown = checked(show(root, &[&id]));
     assert_eq!(shown.stdout, asked.stdout);
     assert_eq!(String::from_utf8_lossy(&shown.stderr), "");
@@ -4345,8 +4182,11 @@ fn replaying_server(
     session: &str,
     status: &'static str,
     events: String,
+    api: u32,
 ) -> Arc<Mutex<Vec<String>>> {
-    let (listener, info, sessions) = fixture_server(root, session);
+    let (listener, _, sessions) = fixture_server(root, session);
+    // Reading history must leave a different build serving its clients.
+    let info = json!({"api":api, "build":"other-build"}).to_string();
     let exact = format!("GET /v1/sessions/{session}");
     let row = serde_json::from_str::<Vec<Value>>(&sessions)
         .unwrap()
@@ -4364,6 +4204,7 @@ fn replaying_server(
             let request = request.trim_end().trim_end_matches(" HTTP/1.1");
             let (status, body) = match request {
                 "GET /v1/info" => ("200 OK", info.as_str()),
+                "GET /v1/machines" => ("200 OK", r#"[{"name":"here","self":true}]"#),
                 "GET /v1/sessions" => ("200 OK", sessions.as_str()),
                 request if request == exact => ("200 OK", row.as_str()),
                 request if request.starts_with(&route) => (status, events.as_str()),
@@ -4384,6 +4225,29 @@ fn replaying_server(
     asked
 }
 
+#[test]
+fn session_listing_reuses_a_compatible_server_without_testing_for_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API);
+    let output = checked(run(root, &["sessions"]));
+    assert!(String::from_utf8_lossy(&output.stdout).contains(id));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "GET /v1/info",
+            "GET /v1/info",
+            "GET /v1/machines",
+            "GET /v1/sessions"
+        ]
+    );
+    asked.lock().unwrap().clear();
+    checked(run(root, &["sessions", "--remote", "local"]));
+    assert_eq!(*asked.lock().unwrap(), ["GET /v1/info", "GET /v1/sessions"]);
+}
+
 /// Showing a session asks the server for its events and nothing more: no
 /// command claims the session or sends it input.
 #[test]
@@ -4392,7 +4256,13 @@ fn show_only_reads_the_events() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
-    let asked = replaying_server(root, &id, "200 OK", format!("{journal}{LIVE}\n"));
+    let asked = replaying_server(
+        root,
+        &id,
+        "200 OK",
+        format!("{journal}{LIVE}\n"),
+        ev_protocol::API,
+    );
     let shown = checked(show(root, &[&id]));
     assert_eq!(String::from_utf8_lossy(&shown.stdout), "fixture answer\n");
     assert_eq!(
@@ -4403,17 +4273,51 @@ fn show_only_reads_the_events() {
             format!("GET /v1/sessions/{id}/events?after=0"),
         ]
     );
+    asked.lock().unwrap().clear();
+    let shown = checked(show(
+        root,
+        &["--remote", "here", "--transcript", "--last", "5", &id],
+    ));
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("fixture answer"));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "GET /v1/info".to_owned(),
+            "GET /v1/machines".to_owned(),
+            format!("GET /v1/sessions/{id}"),
+            format!("GET /v1/sessions/{id}/events?after=0"),
+        ]
+    );
 }
 
 #[test]
-fn show_rejects_invalid_turn_limits_before_contacting_the_server() {
+fn show_refuses_an_incompatible_server_without_replacing_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     local_home(root);
     let id = "0123456789abcdef0123456789abcdef";
-    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned());
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API + 1);
+    let shown = show(root, &["--transcript", "--last", "5", id]);
+    assert_eq!(shown.status.code(), Some(1));
+    assert_eq!(shown.stdout, b"");
+    assert!(String::from_utf8_lossy(&shown.stderr).contains("local server speaks API"));
+    assert_eq!(*asked.lock().unwrap(), ["GET /v1/info"]);
+}
+
+#[test]
+fn show_rejects_invalid_views_and_turn_limits_before_contacting_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let asked = replaying_server(root, id, "200 OK", LIVE.to_owned(), ev_protocol::API);
     for (args, expected) in [
         (&[id, "--last", "1"][..], "--last requires --transcript"),
+        (&[id, "--plain"], "--plain requires --transcript"),
+        (
+            &[id, "--transcript", "--plain", "--json"],
+            "--plain and --json",
+        ),
         (
             &[id, "--answer", "--last=2"],
             "--last requires --transcript",
@@ -4486,7 +4390,7 @@ fn show_fails_when_the_events_do_not_come_whole() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         local_home(root);
-        let asked = replaying_server(root, &id, status, events);
+        let asked = replaying_server(root, &id, status, events, ev_protocol::API);
         for flags in [&[][..], &["--transcript", "--last", "1"]] {
             let shown = show(root, &[flags, &[&id]].concat());
             let stderr = String::from_utf8_lossy(&shown.stderr);
@@ -4759,7 +4663,9 @@ fn show_fails_as_the_ask_of_a_failed_turn_did() {
 /// A server on the socket of the state under `root` whose timing route
 /// answers with `readings` in turn, starting again after the last.
 fn timing_server(root: &Path, readings: Vec<String>) {
-    let (listener, info, _) = fixture_server(root, "unused");
+    let (listener, _, _) = fixture_server(root, "unused");
+    // a monitor must leave the compatible server whose counters it reads in place.
+    let info = json!({"api":ev_protocol::API,"build":"other-build"}).to_string();
     std::thread::spawn(move || {
         let mut next = 0;
         for socket in listener.incoming() {

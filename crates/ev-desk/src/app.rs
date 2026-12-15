@@ -317,6 +317,7 @@ pub struct Desk {
     pub(crate) gallery: Option<Box<crate::chrome::gallery::Gallery>>,
     /// The page that starts a session, when one covers the conversation.
     pub(crate) start: Option<crate::start::Start>,
+    pub(crate) pending_starts: std::collections::BTreeMap<u64, crate::start::PendingStart>,
     /// The Archives page, while it is open: nothing exists for it
     /// otherwise.
     pub(crate) archives: Option<Box<crate::archives::Library>>,
@@ -341,6 +342,8 @@ pub struct Desk {
     pub(crate) row_menu: Option<crate::chrome::rowmenu::RowMenu>,
     /// The view that was just shown takes the keyboard in its next frame.
     pub(crate) focus_view: bool,
+    /// One-shot permission for a detached preview's read to select its editor.
+    pub(crate) preview_return: Option<crate::md_preview_ops::PreviewReturn>,
     /// The row of the view menu the keyboard is on.
     pub(crate) view_menu_cursor: std::cell::Cell<usize>,
     pub(crate) view_menu_origin: Option<(crate::panes::PaneId, crate::panes::Resource)>,
@@ -360,6 +363,7 @@ pub struct Desk {
     pub(crate) keys: Keys,
     pub(crate) persist: Option<Persist>,
     pub(crate) restored: Restored,
+    pub(crate) draft_reads: std::collections::BTreeMap<u64, crate::ops::DraftRead>,
     /// Changes when Home's recent sources do: the picker's rows are
     /// made again only then.
     pub(crate) recent_rev: u64,
@@ -409,8 +413,7 @@ pub struct Desk {
     pub(crate) labels_mail_remaining: u8,
     #[cfg(feature = "probe")]
     pub(crate) labels_mail_pumps: crate::timeline::labels::probe::Pumps,
-    /// The check of `App::wake` that last asked for a frame, for the
-    /// trace line.
+    /// The app check that asked for this frame, or the driver itself.
     pub(crate) woke: &'static str,
     /// What opens a link: the system's opener, or a test's recorder.
     pub(crate) opener: Box<dyn FnMut(&str) + Send>,
@@ -500,10 +503,8 @@ impl Desk {
                 }
             }
             // only a preview the last paint presented asks
-            for tab in self.views.file_iter_mut() {
-                if let Some(preview) = tab.preview.as_deref_mut() {
-                    any |= preview.refinement_changed();
-                }
+            for preview in self.views.previews_mut() {
+                any |= preview.refinement_changed();
             }
         }
         if !changed.is_empty() {
@@ -549,10 +550,8 @@ impl Desk {
         }
         // a preview that the last paint did not present lets its detail go
         let retirement = self.md_retirement.tiles(self.wiring.hub());
-        for tab in self.views.file_iter_mut() {
-            if let Some(preview) = tab.preview.as_deref_mut() {
-                preview.reconcile_refinement(retirement);
-            }
+        for preview in self.views.previews_mut() {
+            preview.reconcile_refinement(retirement);
         }
     }
 
@@ -821,6 +820,8 @@ impl Desk {
             dictation,
             gallery: gallery.map(|section| Box::new(crate::chrome::gallery::Gallery::new(section))),
             start: None,
+            pending_starts: Default::default(),
+            draft_reads: Default::default(),
             archives: None,
             machine_page: None,
             project_page: None,
@@ -833,6 +834,7 @@ impl Desk {
             tab_menu: None,
             view_menu: None,
             focus_view: false,
+            preview_return: None,
             view_menu_cursor: std::cell::Cell::new(0),
             view_menu_origin: None,
             content_focus: Vec::new(),
@@ -881,7 +883,7 @@ impl Desk {
             labels_mail_remaining: 32,
             #[cfg(feature = "probe")]
             labels_mail_pumps: crate::timeline::labels::probe::Pumps::default(),
-            woke: "",
+            woke: "driver",
             opener: Box::new(open_url),
             focus_feed: false,
             restore_focus: false,
@@ -1288,7 +1290,8 @@ impl Desk {
     // -- the frame ---------------------------------------------------------
 
     fn build_underlay(&mut self, ui: &mut Ui) {
-        let reloads = self.handle_mail(ui);
+        let mut completed_starts = Vec::new();
+        let reloads = self.handle_mail(ui, &mut completed_starts);
         self.apply_pane_drop(ui);
         self.prepare_workbench(ui);
         self.sync(ui);
@@ -1306,6 +1309,11 @@ impl Desk {
         // clicks and keys of this frame's widgets are applied after the
         // tree is built, so the declaration did not change under them
         self.apply_tab_actions();
+        // A close click on the presented pending tab must get to ask
+        // about discarding its draft before Ready can hand it off.
+        for (serial, answer) in completed_starts {
+            self.pending_created(serial, answer);
+        }
         self.apply_toolbar_acts();
         self.apply_inbox();
         self.settle_details_saves(ui.focused());
@@ -2278,11 +2286,6 @@ impl App for Desk {
                 note(true, why);
             }
         }
-        // results from the pool for rows in view: the layout the view
-        // asked for says whether this window shows them
-        if why.is_none() {
-            why = self.surfaces_need_frame();
-        }
         if let Some(why) = why {
             self.woke = why;
         }
@@ -2462,8 +2465,8 @@ impl App for Desk {
             }
             Event::Pointer(p) => Self::press_on_bar(cx, p),
             Event::CloseRequested => self.close_window(cx),
-            Event::FilesDropped { paths, .. } => {
-                self.files_dropped(cx, target, paths);
+            Event::FilesDropped { position, paths } => {
+                self.files_dropped(cx.geometry(), target, *position, paths);
                 cx.request_frame();
             }
             _ => {}

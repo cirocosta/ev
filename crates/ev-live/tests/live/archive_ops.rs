@@ -270,7 +270,6 @@ fn control_is_claimed_only_when_the_user_confirmed_and_discard_names_one_session
     let mode = ArchiveMode {
         claim: true,
         discard: Some(SessionKey::new("alpha", "child")),
-        ..ArchiveMode::default()
     };
     rig.archive("owner", mode);
     let calls = rig.calls();

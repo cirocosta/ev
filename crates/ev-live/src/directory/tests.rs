@@ -33,34 +33,6 @@ fn m() -> Arc<str> {
 use SessionStatus::{Approval, Idle, Question, Running};
 
 #[test]
-fn volume_archive_status_distinguishes_pending_reclaimed_and_legacy() {
-    let mut strings = Interner::default();
-    for (phase, complete, pending, removed, retained) in [
-        (None, true, false, false, false),
-        (Some("pending"), false, true, false, false),
-        (Some("armed"), false, true, false, false),
-        (Some("retired"), false, true, false, false),
-        (Some("reclaimed"), true, false, true, false),
-        (Some("retained"), true, false, false, true),
-        (Some("gone_unconfirmed"), true, false, false, false),
-    ] {
-        let info: SessionInfo = serde_json::from_value(serde_json::json!({
-            "id": "s", "cwd": "/w", "status": "closed", "updated": "2026-01-01T00:00:00Z",
-            "incarnation": "inc", "archive": {"complete": complete, "reclaim_phase": phase},
-        }))
-        .unwrap();
-        let line = ArchiveLine::of(&info, &mut strings).unwrap();
-        assert_eq!(line.cleanup_pending, pending, "{phase:?}");
-        assert_eq!(line.workspace_removed, removed, "{phase:?}");
-        assert_eq!(line.retained, retained, "{phase:?}");
-        assert_eq!(
-            line.reclaim_incarnation.as_deref(),
-            pending.then_some("inc")
-        );
-    }
-}
-
-#[test]
 fn orders_by_attention_then_running_then_recency_and_nests_children() {
     let mut directory = Directory::new();
     directory.relist(

@@ -108,7 +108,7 @@ impl TimelineWatch {
             .expect("a watch retains its slot until drop")
     }
 
-    /// Latest numeric Graph answer; its full aggregate remains on runtime.
+    /// Latest receipt-checked Graph answer.
     pub fn graph_slot(&self) -> &Slot<GraphSnapshot> {
         self.graph_slot
             .as_ref()
@@ -140,6 +140,11 @@ impl TimelineWatch {
     /// The same overload rule as [`crate::Hub::retire`] applies.
     pub fn retire(&self, old: Arc<TimelineSnap>) {
         self.hub.retire(old.into());
+    }
+
+    /// Retires a replaced Breakdown answer away from the UI thread.
+    pub fn retire_graph(&self, old: Arc<GraphSnapshot>) {
+        self.hub.retire(crate::hub::Retired::TimelineGraph(old));
     }
 
     /// The last generation whose publication, including its wake, ended.
@@ -438,6 +443,9 @@ async fn run(
         probe.graph.update(|work| work.revision = demand.revision);
         if !demand.active || interval != Some(demand.epoch) {
             task.suspend().await;
+            if slots.graph.load().frame.is_some() {
+                slots.graph.publish(Arc::new(GraphSnapshot::default()));
+            }
             interval = None;
             // all interval waiters ended before replacing their channel.
             let (changed, fresh) = mpsc::unbounded_channel();

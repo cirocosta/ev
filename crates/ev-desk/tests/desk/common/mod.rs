@@ -14,6 +14,7 @@ pub mod events;
 pub mod feed_mcp;
 pub mod feed_wait_states;
 pub mod held_catalog;
+pub mod image_queue;
 pub mod ink;
 pub mod listed;
 pub mod machine;
@@ -457,12 +458,28 @@ impl Rig {
         self.click(p.x, p.y);
     }
 
+    /// Sample the scripted clipboard now, leaving the frame to the caller.
+    pub fn queue_paste(&mut self, text: Option<&str>, image: Option<Vec<u8>>) {
+        let host = self.script.host_mut();
+        host.clipboard = text.map(str::to_owned);
+        host.clipboard_image = image;
+        self.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('v'))
+                .with_modifiers(Modifiers::META)
+                .with_code(code::V),
+        ));
+    }
+
     pub fn key(&mut self, key: Key, modifiers: Modifiers, hardware: u16) {
         let event = KeyEvent::new(KeyState::Down, key)
             .with_modifiers(modifiers)
             .with_code(hardware);
         self.send(Event::Key(event));
         self.pump();
+    }
+
+    pub fn preview_shortcut(&mut self) {
+        self.key(Key::char('v'), Modifiers::META | Modifiers::SHIFT, code::V);
     }
 
     /// Types text into whatever has the keyboard, as an input method would.

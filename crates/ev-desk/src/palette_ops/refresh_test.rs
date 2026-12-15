@@ -121,7 +121,7 @@ impl App for MailOnly {
     fn build(&mut self, ui: &mut Ui) {
         MEASURE.set(Some(Stages::default()));
         let start = Instant::now();
-        self.0.handle_mail(ui);
+        self.0.handle_mail(ui, &mut Vec::new());
         let elapsed = start.elapsed();
         let mut stages = MEASURE.take().unwrap();
         stages.drain = elapsed;
@@ -165,38 +165,143 @@ fn quit_snapshot_advances_receipt_for_unremembered_arrangement() {
     drop(desk.persist.take());
 }
 
+fn test_window<A: App>(
+    remote: Arc<Remote>,
+    wrap: impl FnOnce(Desk) -> A,
+) -> Script<Driver<A, NullPresenter>> {
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap.clone(), 1 << 16);
+    let atlas = Atlas::default();
+    let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+    Script::with_waker(|waker| {
+        let cx = Context {
+            shaper: shaper.clone(),
+            shapes: Arc::new(ShapeCache::new(1 << 16)),
+            atlas: atlas.clone(),
+            arena: arena.clone(),
+            pool: Arc::new(Pool::inline(shaper.clone(), atlas.clone(), arena.clone())),
+            scale: 1.0,
+            appearance: Appearance::Dark,
+            waker,
+        };
+        let desk = Desk::new(&cx, Setup::new(remote));
+        let theme = desk.theme();
+        let presenter = NullPresenter(NullRenderer::new(arena.clone(), heap, atlas.clone()));
+        Driver::new(
+            wrap(desk),
+            presenter,
+            shaper,
+            atlas,
+            arena,
+            WindowOptions::default(),
+            theme,
+        )
+    })
+}
+
+#[test]
+fn queued_enter_uses_the_directory_of_the_adopting_frame() {
+    use ev_host::{Event, Key, KeyEvent, KeyState, TextEvent, Time, code};
+    use ev_live::{DirectorySnap, SessionStatus, Summary};
+
+    let mut script = test_window(Arc::new(Remote::default()), |desk| desk);
+    let window = script.windows()[0];
+    let size = (1000., 760.);
+    script.send(window, Event::Focus(true));
+    assert!(script.resize(window, size, 1.0));
+
+    // Keep machines unchanged. Only the second snapshot has a session
+    // that outranks the Quit action, in a batch too large to build inline.
+    let machines = script.handler().app().sidebar.snapshot().machines.clone();
+    let snapshot = |generation, count| {
+        let mut snap = DirectorySnap::empty();
+        snap.generation = generation;
+        snap.full = true;
+        snap.machines = machines.clone();
+        snap.rows = (0..count)
+            .map(|i| {
+                Arc::new(Summary {
+                    key: SessionKey::new("mac", &i.to_string()),
+                    title: if i == 1_000 { "Quit" } else { "other" }.into(),
+                    status: SessionStatus::Idle,
+                    updated_ms: 0,
+                    parent: None,
+                    depth: 0,
+                    cwd: "/work".into(),
+                    activity: "".into(),
+                    last_turn: None,
+                    project: None,
+                    extra: None,
+                })
+            })
+            .collect();
+        Arc::new(snap)
+    };
+    script
+        .handler()
+        .app()
+        .wiring
+        .directory()
+        .publish(snapshot(2, 1_000));
+    assert!(script.resize(window, size, 1.0));
+    let desk = script.handler_mut().app_mut();
+    assert_eq!(desk.sidebar.snapshot().generation, 2);
+    desk.toggle_palette(Scope::All);
+    desk.palette_mut().unwrap().settle();
+    assert!(script.resize(window, size, 1.0));
+
+    let rank = park_work(script.handler().app().palette().unwrap(), "rank");
+    script.send(
+        window,
+        Event::Text(TextEvent::Commit("quit".to_owned()), Time::default()),
+    );
+    script.send(
+        window,
+        Event::Key(KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN)),
+    );
+    assert!(script.frame(window));
+    rank.next();
+    rank.release.send(()).unwrap();
+
+    // Finish the old search without servicing its wake. The next frame
+    // gets both a completed search and the newer sidebar snapshot.
+    let palette = script.handler().app().palette().unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !palette.ready() {
+        assert!(Instant::now() < deadline, "search did not finish");
+        std::thread::yield_now();
+    }
+    let build = park_work(palette, "build");
+    script
+        .handler()
+        .app()
+        .wiring
+        .directory()
+        .publish(snapshot(3, 1_100));
+    assert!(script.resize(window, size, 1.0));
+    let desk = script.handler_mut().app_mut();
+    assert_eq!(desk.sidebar.snapshot().generation, 3);
+    assert!(
+        !desk.quit_requested(),
+        "ran Quit from the previous snapshot"
+    );
+    let palette = desk
+        .palette_mut()
+        .expect("Enter must wait for the new session");
+    build.next();
+    build.release.send(()).unwrap();
+    palette.settle();
+    assert!(script.resize(window, size, 1.0));
+    let desk = script.handler().app();
+    assert!(!desk.quit_requested());
+    assert_eq!(desk.active_key(), Some(&SessionKey::new("mac", "1000")));
+}
+
 impl Fixture {
     fn new(per_folder: usize) -> Self {
         let remote = Arc::new(Remote::default());
         let key = SessionKey::new("synthetic-remote", "workspace");
-        let heap = Arc::new(HeapBlocks::new());
-        let arena = Arena::new(heap.clone(), 1 << 16);
-        let atlas = Atlas::default();
-        let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
-        let script = Script::with_waker(|waker| {
-            let cx = Context {
-                shaper: shaper.clone(),
-                shapes: Arc::new(ShapeCache::new(1 << 16)),
-                atlas: atlas.clone(),
-                arena: arena.clone(),
-                pool: Arc::new(Pool::inline(shaper.clone(), atlas.clone(), arena.clone())),
-                scale: 1.0,
-                appearance: Appearance::Dark,
-                waker,
-            };
-            let desk = Desk::new(&cx, Setup::new(remote.clone()));
-            let theme = desk.theme();
-            let presenter = NullPresenter(NullRenderer::new(arena.clone(), heap, atlas.clone()));
-            Driver::new(
-                MailOnly(desk, None),
-                presenter,
-                shaper,
-                atlas,
-                arena,
-                WindowOptions::default(),
-                theme,
-            )
-        });
+        let script = test_window(Arc::clone(&remote), |desk| MailOnly(desk, None));
         let window = script.windows()[0];
         let mut fixture = Self {
             script,
@@ -475,25 +580,30 @@ fn poll_until(palette: &mut Palette, ready: impl Fn(&Palette) -> bool) {
     }
 }
 
-struct BuildGate {
+pub(crate) struct BuildGate {
     arrived: mpsc::Receiver<u64>,
-    release: mpsc::Sender<()>,
+    pub(crate) release: mpsc::Sender<()>,
 }
 
 impl BuildGate {
-    fn next(&self) -> u64 {
+    pub(crate) fn next(&self) -> u64 {
         self.arrived
             .recv_timeout(WAIT)
-            .expect("file build parked before publish")
+            .expect("palette worker parked before publish")
     }
 }
 
 fn park_builds(palette: &Palette) -> BuildGate {
+    park_work(palette, "files")
+}
+
+pub(crate) fn park_work(palette: &Palette, target: &'static str) -> BuildGate {
     let (arrived, builds) = mpsc::channel();
     let (release, parked) = mpsc::channel();
     let parked = Mutex::new(parked);
+    let owner = std::thread::current().id();
     palette.hook(Arc::new(move |kind, seq| {
-        if kind == "files" && arrived.send(seq).is_ok() {
+        if kind == target && std::thread::current().id() != owner && arrived.send(seq).is_ok() {
             // Dropping the test's sender releases a parked worker on unwind.
             let _ = parked.lock().unwrap().recv();
         }

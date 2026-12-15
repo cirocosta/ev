@@ -103,8 +103,6 @@ pub const LABEL_BLOCKED: &str = "blocked";
 pub struct Archive {
     pub keep_workspace: bool,
     pub complete: bool,
-    /// Absent for legacy archives. Does not disclose the private receipt.
-    pub reclaim_phase: Option<String>,
 }
 
 /// `PUT /v1/sessions/ID/archive`: the default removes an ev-managed owner
@@ -115,12 +113,6 @@ pub struct Close {
     pub keep_workspace: bool,
     /// One-request consent to discard; callers must never persist it.
     pub force: bool,
-    /// Reclaim the proven session-owned volume, not the legacy workspace.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub reclaim_volume: bool,
-    /// Pin a reclaim or retry to the entry the user selected.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_incarnation: Option<String>,
     /// Context approved before the managed workspace is removed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<ArchiveReview>,
@@ -191,8 +183,6 @@ pub struct SessionInfo {
     pub archive: Option<Archive>,
     #[serde(default)]
     pub review: Option<ArchiveReview>,
-    #[serde(default)]
-    pub incarnation: Option<String>,
     pub id: String,
     pub cwd: String,
     /// Why this row stands in for a journal that cannot be read, which the

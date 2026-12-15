@@ -1,7 +1,4 @@
-//! Three rows of the terminal page that the first round left without a
-//! test: the tab's title, a closed session taking no new terminal, and
-//! the status line (`docs/ev-view/terminal.md`, "Open and close" and
-//! "Where the shell runs").
+//! Terminal tab titles, closed sessions, and the absence of a routine footer.
 
 use crate::common;
 
@@ -9,7 +6,7 @@ use std::sync::Arc;
 
 use common::{Bus, Rig, journal_titled};
 use ev_host::{Key, Modifiers, code};
-use ev_live::SyntheticTerminals;
+use ev_live::{SyntheticTerminals, terminal::Status};
 use ev_ui::Role;
 
 fn journal() -> String {
@@ -109,24 +106,64 @@ fn open_terminal_by(rig: &mut Rig, new: bool) {
     }
 }
 
-#[test]
-fn the_status_line_says_connecting_until_the_server_answers_then_where_the_shell_runs() {
-    let (mut rig, _bus, source) = window();
-    source.hold_starts(true);
-    open_terminal(&mut rig);
-    assert!(has(&rig, None, "alpha · connecting"));
-    source.hold_starts(false);
-    live(&mut rig);
-    let detail = rig
+fn space_below_grid(rig: &mut Rig) -> f32 {
+    let rect = rig
         .desk()
         .terms()
         .shown_tab()
-        .expect("the tab")
-        .snapshot()
-        .detail
-        .to_string();
-    // the machine's name and the session's directory
-    assert_eq!(detail, "alpha · /synthetic/project");
-    rig.pump();
-    assert!(has(&rig, None, &detail), "the status line is on screen");
+        .expect("shown terminal")
+        .view()
+        .rect()
+        .expect("painted grid");
+    let geometry = rig.script.handler().geometry();
+    let grid = geometry
+        .iter()
+        .find(|node| node.role() == Role::TextField && node.rect() == rect)
+        .expect("grid input node");
+    let viewport = geometry
+        .node(grid.parent().expect("grid parent"))
+        .expect("viewport");
+    let page = geometry
+        .node(viewport.parent().expect("viewport parent"))
+        .expect("page")
+        .rect();
+    (page.y + page.h) - (rect.y + rect.h)
+}
+
+#[test]
+fn the_terminal_has_no_routine_footer() {
+    let (mut rig, _bus, source) = window();
+    source.hold_starts(true);
+    open_terminal(&mut rig);
+    assert!(space_below_grid(&mut rig).abs() < f32::EPSILON);
+    assert!(!has(&rig, None, "alpha · connecting"));
+    source.hold_starts(false);
+    live(&mut rig);
+    assert!(space_below_grid(&mut rig).abs() < f32::EPSILON);
+    assert!(!has(&rig, None, "alpha · /synthetic/project"));
+}
+
+#[test]
+fn an_error_reserves_space_until_reconnect_even_in_a_narrow_pane() {
+    let (mut rig, _bus, source) = window();
+    rig.resize(640.0, 613.0);
+    open_terminal(&mut rig);
+    live(&mut rig);
+    let id = rig.desk().terms().shown_tab().expect("shown").id().clone();
+    let reason = "connection reset; ".repeat(40);
+    source.drop_connection(&id, &reason);
+    rig.settle("the connection is lost", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|tab| matches!(tab.snapshot().status, Status::Lost(_)))
+    });
+    assert!((space_below_grid(&mut rig) - 25.0).abs() < f32::EPSILON);
+    let attaches = source.stats().attaches;
+    rig.click_label("Reconnect");
+    live(&mut rig);
+    assert!(space_below_grid(&mut rig).abs() < f32::EPSILON);
+    assert!(!has(&rig, None, "Reconnect"));
+    assert_eq!(source.stats().starts, 1);
+    assert_eq!(source.stats().attaches, attaches + 1);
+    assert_eq!(rig.desk().terms().shown_tab().expect("shown").id(), &id);
 }

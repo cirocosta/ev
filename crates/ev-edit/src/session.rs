@@ -26,6 +26,9 @@
 
 use crate::buffer::SaveToken;
 
+const SAVING: &str = "Saving...";
+const FILE_SAVED: &str = "File saved";
+
 /// What is in flight.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Operation {
@@ -145,6 +148,9 @@ pub struct SaveRequest {
     pub generation: u64,
     /// Names the saved text for the editor's dirty state.
     pub(crate) token: SaveToken,
+    /// The exact buffer state sent, before any subsequent typing.
+    pub snapshot: crate::buffer::Snapshot,
+    pub revision: u64,
 }
 
 /// What a close or reload request comes to.
@@ -182,6 +188,24 @@ pub struct FileState {
 }
 
 impl FileState {
+    /// Routine file feedback needs no separate notice or recovery row.
+    pub(crate) fn footer_notice(&self) -> Option<&str> {
+        (!self.draft_words
+            && self.discard.is_none()
+            && self.recovery == Recovery::None
+            && matches!(
+                (self.operation, self.notice.as_str()),
+                (Operation::Save, SAVING) | (Operation::Idle, FILE_SAVED)
+            ))
+        .then_some(self.notice.as_str())
+    }
+
+    pub(crate) fn dismiss_saved(&mut self) {
+        if self.footer_notice() == Some(FILE_SAVED) {
+            self.notice.clear();
+        }
+    }
+
     /// The words in use.
     pub fn words(&self) -> Words {
         if self.draft_words {
@@ -241,7 +265,7 @@ impl FileState {
         }
         self.operation = Operation::Save;
         self.discard = None;
-        self.notice = "Saving...".into();
+        self.notice = SAVING.into();
         Some((close, self.generation))
     }
 
@@ -255,7 +279,7 @@ impl FileState {
         self.notice = if self.draft_words {
             String::new()
         } else {
-            "File saved".into()
+            FILE_SAVED.into()
         };
         if close && dirty_now {
             self.notice =

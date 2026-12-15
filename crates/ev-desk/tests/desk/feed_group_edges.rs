@@ -93,6 +93,41 @@ fn a_folded_group_has_no_mark_beside_its_label_and_still_takes_a_click() {
 }
 
 #[test]
+fn a_pending_plan_shows_a_running_mark_without_a_preview() {
+    let mut j = turn();
+    j.push(1, "message", json!({"role":"assistant","phase":"commentary","text":"Set the plan.","tool_calls":[
+        {"id":"p","name":"plan","arguments":{"title":"T","steps":[{"text":"Check","status":"pending"}]}}
+    ]}));
+    let (mut rig, bus) = Rig::with_bus(&j.text());
+    let group = group(&mut rig);
+    let live = marks(&mut rig, group);
+    assert_eq!(
+        live.len(),
+        1,
+        "a pending plan has no call preview: {live:?}"
+    );
+    assert_eq!(live[0].1, Paint::indexed(ev_ui::slot::TEXT_DIM));
+
+    j.push(
+        2,
+        "message",
+        json!({"role":"tool","tool_call_id":"p","text":"ok","facts":{
+            "plan":{"title":"T","steps":[{"text":"Check","status":"pending"}]}
+        }}),
+    );
+    bus.append(j.text().lines().last().unwrap());
+    rig.settle("the plan settles", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .any(|row| matches!(&*row.body, RowBody::Plan(_)))
+        })
+    });
+    assert!(marks(&mut rig, group).is_empty(), "a settled plan is idle");
+}
+
+#[test]
 fn folding_a_group_preserves_the_call_result_opened_inside_it() {
     let mut j = turn();
     call(&mut j, "a", json!({"text": "opened result"}));

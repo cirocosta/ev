@@ -185,8 +185,16 @@ impl Transport {
         &self,
         path: &str,
     ) -> Result<T, Error> {
+        self.get_json_bounded(path, 16 << 20).await
+    }
+
+    async fn get_json_bounded<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<T, Error> {
         let reply = self
-            .exchange(self.request(reqwest::Method::GET, path), 16 << 20)
+            .exchange(self.request(reqwest::Method::GET, path), max_bytes)
             .await?;
         if reply.status != 200 {
             return Err(refusal(reply.status, &reply.body));
@@ -663,10 +671,13 @@ impl Transport {
     /// Reads existing server-accessible text of the session's workspace,
     /// as [`Client::file`] does: the same route, a relative path against
     /// the session's directory, and the same refusals (a file that is
-    /// binary, not UTF-8 or over 1 MB is refused `invalid`).
+    /// binary, not UTF-8 or over the server's text limit is refused `invalid`).
     pub async fn file(&self, session: &str, path: &str) -> Result<ev_protocol::FileContent, Error> {
-        self.get_json(&crate::file::file_path(session, path, false))
-            .await
+        self.get_json_bounded(
+            &crate::file::file_path(session, path, false),
+            ev_protocol::FILE_WITH_HEAD_JSON_BYTES,
+        )
+        .await
     }
 
     /// Read working text without Git, as [`Client::file_working`] does.
@@ -675,8 +686,11 @@ impl Transport {
         session: &str,
         path: &str,
     ) -> Result<crate::WorkingFile, Error> {
-        self.get_json(&crate::file::file_path(session, path, true))
-            .await
+        self.get_json_bounded(
+            &crate::file::file_path(session, path, true),
+            ev_protocol::FILE_WITH_HEAD_JSON_BYTES,
+        )
+        .await
     }
 
     /// Fetch the optional baseline for a working version, as [`Client::file_head`] does.

@@ -177,7 +177,7 @@ fn refuses_a_pull_or_echoed_credential_as_a_github_issue() {
     let inputs = json!([{"name":"issue","github_issue":format!("{}/team/app/issues/7", http.url)}]);
     for (response, code) in [
         (json!({"pull":true}), ErrorCode::NotFound),
-        (json!({"echo":true}), ErrorCode::Unavailable),
+        (json!({"echo":true}), ErrorCode::SourceUnavailable),
     ] {
         let id = new_id();
         http.world.lock().unwrap().extra = response;

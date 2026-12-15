@@ -8,9 +8,6 @@
 /// `GET /v1/info`. Peers with another version refuse to talk.
 pub const API: u32 = 9;
 
-/// Server accepts an explicit, incarnation-pinned volume archive intent.
-pub const ARCHIVE_VOLUME_RECLAIM: &str = "archive-volume-reclaim-v1";
-
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
 
@@ -37,8 +34,6 @@ pub struct StopChildren {
 pub struct ArchiveRequest {
     pub keep_workspace: bool,
     pub force: bool,
-    /// Explicit permission to reclaim the proven session-owned volume.
-    pub reclaim_volume: bool,
     pub review: Option<serde_json::Value>,
     /// The session entry's turn id, or an empty string for no active turn.
     #[serde(deserialize_with = "archive_precondition")]

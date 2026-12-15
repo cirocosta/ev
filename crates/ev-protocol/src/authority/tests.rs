@@ -739,6 +739,93 @@ fn strict_memory_and_voice_reject_viewer_tolerated_corruption() {
 }
 
 #[test]
+fn repeated_skills_share_only_exact_messages_within_the_selected_history() {
+    let line = |text: &str| {
+        let line = format!(r#"{{"message":{{"skill":"a","role":"user","text":"{text}"}}}}"#);
+        MessageRecord(Retained::Line(Bytes::from(line)), None)
+    };
+    let mut records = vec![
+        line("apple"),
+        line(r"\u0061pple"),
+        line("other"),
+        line("apple"),
+        line("apple"),
+    ];
+    let mut matches = SkillMatches::default();
+    let mut project = |records: &[MessageRecord], start: usize| {
+        let conversation = Conversation {
+            prefix: vec![model::Message::default()],
+            records: records[start..].to_vec(),
+        };
+        let groups = [(Arc::from("a"), (0..records.len() - start).collect())];
+        let direct = conversation.clone().decode();
+        let (mut shared, kept, changed) = matches.decode(
+            conversation,
+            &mut DecodedMessages::default(),
+            start,
+            &groups,
+        );
+        assert_eq!(kept, 0);
+        assert_eq!(direct, shared);
+        shared.remove(0);
+        let expected = shared
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, pair)| (pair[0].text != pair[1].text).then_some(i + 1))
+            .collect::<Vec<_>>();
+        assert_eq!(changed, expected);
+        shared
+    };
+    let first = project(&records, 0);
+    let later = project(&records, 0);
+    assert!(!Arc::ptr_eq(&first[0], &later[0]));
+    assert!(Arc::ptr_eq(&later[0], &later[1]));
+    assert!(!Arc::ptr_eq(&later[1], &later[2]));
+    assert!(!Arc::ptr_eq(&later[1], &later[3]));
+    assert!(Arc::ptr_eq(&later[3], &later[4]));
+    let cut = project(&records, 1);
+    assert_eq!(cut[0].text, "apple");
+    assert!(Arc::ptr_eq(&cut[2], &cut[3]));
+    let old = records.clone();
+    records[0].make_mut()["text"] = json!("pear");
+    records[4].make_mut()["phase"] = json!("commentary");
+    let changed = project(&records, 0);
+    assert!(!Arc::ptr_eq(&changed[0], &changed[1]));
+    assert!(!Arc::ptr_eq(&changed[3], &changed[4]));
+    project(&old, 0);
+    let mut updated = old;
+    updated[1].1 = Some(model::ReasoningEffort::High);
+    updated[3].1 = Some(model::ReasoningEffort::Low);
+    project(&updated, 0);
+}
+
+#[test]
+fn skill_matches_do_not_pin_synthetic_values_or_decoded_bodies() {
+    let mut matches = SkillMatches::default();
+    let build = || MessageRecord::from(json!({"role":"user","skill":"a","text":"x".repeat(8192)}));
+    let record = build();
+    let Retained::Message(value) = &record.0 else {
+        unreachable!();
+    };
+    let value = Arc::downgrade(value);
+    let conversation = Conversation {
+        prefix: vec![],
+        records: vec![record, build()],
+    };
+    let (messages, _, changed) = matches.decode(
+        conversation,
+        &mut DecodedMessages::default(),
+        0,
+        &[(Arc::from("a"), vec![0, 1])],
+    );
+    assert_eq!(changed, [] as [usize; 0]);
+    let body = Arc::downgrade(&messages[0]);
+    drop(messages);
+    assert!(body.upgrade().is_none());
+    assert!(value.upgrade().is_none());
+}
+
+#[test]
 fn reused_decodes_match_fresh_ones() {
     fn kept(s: &mut AuthoritativeState, kind: &str, key: &str, p: Value) {
         let raw = event(s, kind, key, p);
@@ -1036,10 +1123,22 @@ fn skill_lookup_matches_the_latest_record_in_value_and_text_folds() {
         values.conversation("codex", "m"),
         lines.conversation("codex", "m")
     );
-    assert_eq!(values.last_skills.len(), 2);
-    assert_eq!(values.last_skills, lines.last_skills);
+    assert_eq!(values.skill_records.len(), 2);
+    assert_eq!(values.skill_records, lines.skill_records);
     for state in [&values, &lines] {
         for start in 0..=state.message_records.len() {
+            let expected: Vec<usize> = state.message_records[start..]
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| text(&record.value(), "skill") == draft)
+                .map(|(i, _)| i)
+                .collect();
+            let groups = state.repeated_skills(start);
+            if expected.len() > 1 {
+                assert_eq!(groups, [(Arc::from(draft), expected)]);
+            } else {
+                assert_eq!(groups, []);
+            }
             for path in [draft, review, "/missing/SKILL.md"] {
                 let expected = state.message_records[start..]
                     .iter()
@@ -1049,7 +1148,7 @@ fn skill_lookup_matches_the_latest_record_in_value_and_text_folds() {
             }
         }
     }
-    let last_draft = lines.last_skills[draft];
+    let last_draft = *lines.skill_records[draft].last().unwrap();
     lines.message_records[last_draft].make_mut()["text"] = json!("amended body");
     assert_eq!(
         text(&lines.last_skill(draft, 2).unwrap().value(), "text"),
@@ -2456,7 +2555,7 @@ mod admission_tests {
 }
 
 #[test]
-fn reclaim_fence_is_private_and_prevents_replacement_and_pending_delete() {
+fn reclaim_fence_is_private_and_cannot_be_replaced_or_deleted() {
     let mut s = AuthoritativeState::default();
     let id = "a".repeat(32);
     let handle = "b".repeat(32);
@@ -2535,5 +2634,5 @@ fn reclaim_fence_is_private_and_prevents_replacement_and_pending_delete() {
             json!({"reclaim_phase":phase,"complete":complete}),
         );
     }
-    assert!(s.apply(&event(&s, "delete", "delete", json!({}))).is_ok());
+    assert!(s.apply(&event(&s, "delete", "delete", json!({}))).is_err());
 }

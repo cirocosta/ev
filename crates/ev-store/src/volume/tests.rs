@@ -1044,8 +1044,8 @@ fn copies_keep_modification_times() {
     assert_eq!(stdfs::metadata(copied).unwrap().modified().unwrap(), past);
 }
 
-#[test]
-fn exports_leave_out_what_git_ignores() {
+#[tokio::test]
+async fn exports_leave_out_what_git_ignores() {
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().join("work");
     stdfs::create_dir_all(work.join("target/debug")).unwrap();
@@ -1065,6 +1065,16 @@ fn exports_leave_out_what_git_ignores() {
     git(&["init", "-q"]);
     let ignored = git_ignored(&work);
     assert_eq!(ignored, BTreeSet::from([PathBuf::from("target")]));
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    assert_eq!(
+        git_ignored_cancellable(&work, &cancellation).await.unwrap(),
+        ignored
+    );
+    cancellation.cancel();
+    assert!(matches!(
+        git_ignored_cancellable(&work, &cancellation).await,
+        Err(Error::Cancelled)
+    ));
     let mut archive = Vec::new();
     export_dir(&work, &ignored, &mut archive).unwrap();
     let back = dir.path().join("back");

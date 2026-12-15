@@ -224,9 +224,9 @@ pub struct View<'a> {
     pub allow_message_mode: bool,
 }
 
-fn link(alpha: u8) -> Paint {
+fn question_tint(alpha: u8) -> Paint {
     Paint::Indexed {
-        index: PaletteIndex(slots::LINK),
+        index: PaletteIndex(slots::QUESTION),
         alpha,
     }
 }
@@ -243,14 +243,14 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
     let (caption, background) = (t.caption, t.background);
     let muted = caption;
     let faint = caption.with_paint(Paint::indexed(slots::FAINT));
-    let in_link = caption.with_paint(Paint::indexed(slots::LINK));
+    let question_ink = caption.with_paint(Paint::indexed(slots::QUESTION));
     let count = view.question.questions.len();
     let focused = ui.focused() == Some(ui.scoped(Id::new("answer")));
     let shell = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::all(12.0))
         .fill(background)
-        .border(1.0, link(if focused { 140 } else { 77 }))
+        .border(1.0, question_tint(if focused { 140 } else { 77 }))
         .radius(8.0);
     let question_root = ui.scoped(Id::new("question"));
     ui.container(Id::new("question"), &shell, |ui| {
@@ -280,7 +280,7 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
                     format!("Answering question \u{b7} {} of {count}", form.step + 1),
                 );
             }
-            ui.label(Id::new("title"), &form.head.2, &in_link, false);
+            ui.label(Id::new("title"), &form.head.2, &question_ink, false);
             let fill = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
             ui.container(Id::new("fill"), &fill, |_| {});
             if view.allow_message_mode {
@@ -309,8 +309,8 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         style.fill = None;
         style.border = None;
         // no ring: the shell's border shows focus
-        style.focus_border = Some((0.0, Paint::indexed(slots::LINK)));
-        style.caret = ui.theme().accent;
+        style.focus_border = Some((0.0, Paint::indexed(slots::QUESTION)));
+        style.caret = Paint::indexed(slots::QUESTION);
         style.placeholder = (ui.theme().body).with_paint(Paint::indexed(ev_ui::slot::TEXT_DIM));
         if query.options.is_empty()
             && form.focus_options != OptionFocus::None
@@ -441,7 +441,7 @@ fn option_row(
         .radius(8.0)
         .align(Align::Start, Align::Center);
     if picked {
-        style = style.fill(link(20));
+        style = style.fill(question_tint(20));
     }
     let step = form.step;
     let suggested = option.recommended.then(|| {
@@ -472,7 +472,7 @@ fn option_row(
             .radius(4.0)
             .align(Align::Center, Align::Center);
         let ink = if picked {
-            key = key.fill(Paint::indexed(slots::LINK));
+            key = key.fill(Paint::indexed(slots::QUESTION));
             Paint::indexed(ev_ui::slot::RAISED)
         } else {
             key = key.border(1.0, ui.theme().border);
@@ -569,7 +569,7 @@ fn actions(
             styles,
             None,
             Id::new("next"),
-            Button::new(Kind::Attention, label).enabled(!sending),
+            Button::new(Kind::Question, label).enabled(!sending),
         ) {
             out.step = Some(1);
         }

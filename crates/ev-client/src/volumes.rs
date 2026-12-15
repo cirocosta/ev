@@ -175,8 +175,9 @@ impl Client {
         request: &VolumeSessionCreate,
         mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
     ) -> Result<SessionInfo, Error> {
-        let body = self.post_stream(VOLUME_SESSIONS, &encode(request)?, ATTEMPT)?;
-        let info = read_stream(body, &request.id, &mut progress, ready).map_err(|mut error| {
+        let request_bytes = encode(request)?;
+        let info = self.post_stream(VOLUME_SESSIONS, &request_bytes, ATTEMPT)
+            .and_then(|body| read_stream(body, &request.id, &mut progress, ready)).map_err(|mut error| {
             if let Error::Refused { text, .. } = &mut error {
                 if text.contains("unknown field `jira`")
                     && request.inputs.iter().any(|input| !input.jira.is_empty())

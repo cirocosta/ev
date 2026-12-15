@@ -258,6 +258,8 @@ pub struct Host<A: Adapter> {
     save_unresolved: bool,
     /// The save and the claim in flight, by ticket.
     saving: Option<(u64, SaveRequest)>,
+    /// The installed load or last acknowledged write, not the current draft.
+    saved: Option<(ev_edit::buffer::Snapshot, u64, u64)>,
     claiming: Option<u64>,
     /// After a refusal for control: whether the save that was refused
     /// closes the tab, for the save a claim that held sends again.
@@ -290,6 +292,7 @@ impl<A: Adapter> Host<A> {
             route_generation: 0,
             save_unresolved: false,
             saving: None,
+            saved: None,
             claiming: None,
             retry: None,
             save_closed: false,
@@ -314,6 +317,10 @@ impl<A: Adapter> Host<A> {
     /// The editor.
     pub fn editor(&self) -> &Editor {
         &self.editor
+    }
+
+    pub(crate) fn saved_snapshot(&self) -> Option<&(ev_edit::buffer::Snapshot, u64, u64)> {
+        self.saved.as_ref()
     }
 
     /// The editor, to change.
@@ -540,6 +547,12 @@ impl<A: Adapter> Host<A> {
         };
         self.editor
             .open(self.adapter.name(), &file.text, file.version, line);
+        let buffer = self.editor.document().buffer();
+        self.saved = Some((
+            buffer.snapshot(),
+            self.editor.files.generation,
+            buffer.revision(),
+        ));
         self.editor.set_git_head(file.head.as_deref());
         if let Some((ticket, start)) = head {
             let cancel = CancellationToken::new();
@@ -571,6 +584,13 @@ impl<A: Adapter> Host<A> {
         match result {
             Ok(version) => {
                 self.save_unresolved = false;
+                if request.generation == self.editor.files.generation {
+                    self.saved = Some((
+                        request.snapshot.clone(),
+                        request.generation,
+                        request.revision,
+                    ));
+                }
                 if self.editor.save_succeeded(request, version) {
                     self.save_closed = true;
                     return Step::Close;
@@ -676,8 +696,7 @@ impl<A: Adapter> Host<A> {
         // what a conflict held is the file as of an older save
         self.conflict = None;
         let port = self.port();
-        // the text moves to the adapter; the editor's acknowledgement
-        // needs only the token, the generation and the close flag
+        // the text moves to the adapter; keep the COW snapshot until acknowledgment
         let text = std::mem::take(&mut request.text);
         let version = request.version.clone();
         self.saving = Some((port.ticket, request));

@@ -72,6 +72,23 @@ impl Source for Starter {
             })
         })
     }
+    fn create_volume_session(
+        &self,
+        machine: Arc<str>,
+        create: ev_client::VolumeSessionCreate,
+        progress: Box<dyn Fn(&str) + Send>,
+    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            // Older servers send only this generic progress frame.
+            progress("Pulling inputs and composing the session volume");
+            wait(&ledger.create_hold).await;
+            Ok(SessionKey {
+                machine,
+                id: create.id.into(),
+            })
+        })
+    }
     fn upload(
         &self,
         key: SessionKey,
@@ -292,6 +309,171 @@ fn a_home_prepare_reply_after_creation_reaches_the_created_session() {
     assert_eq!(sent[0].0.id.as_ref(), "created");
     assert_eq!(sent[0].3[0].reference, "owned-reference");
 }
+
+#[test]
+fn home_image_paste_burst_stays_local_and_keeps_the_following_text() {
+    let (mut rig, ledger) = rig();
+    rig.queue_paste(None, Some(png(8, 8)));
+    rig.queue_paste(None, Some(png(20, 12)));
+    rig.queue_paste(Some("caption"), None);
+    assert!(rig.script.frame(rig.window));
+    assert_eq!(rig.desk().start_message(), Some("caption"));
+    assert_eq!(rig.desk().home_chips().len(), 2);
+    rig.settle("both images prepared locally", |desk| {
+        desk.home_chips().iter().all(|c| c.state == State::Local)
+    });
+    rig.nudge();
+    let chips = rig.desk().home_chips();
+    assert_eq!(chips.len(), 2);
+    assert_eq!(chips[0].name, "Screenshot 1");
+    assert_eq!(chips[1].name, "Screenshot 2");
+    local_only(&ledger);
+}
+
+#[test]
+fn same_frame_pastes_and_enter_on_home_send_one_complete_first_message() {
+    let (mut rig, ledger) = rig();
+    ledger.upload_hold.store(true, Ordering::SeqCst);
+    rig.type_text("look");
+    rig.queue_paste(None, Some(png(8, 8)));
+    rig.queue_paste(Some(" here"), None);
+    rig.queue_paste(None, Some(png(20, 12)));
+    rig.enter(false);
+    rig.settle("both images upload to the new session", |_| {
+        ledger.uploads.lock().unwrap().len() == 2
+    });
+    assert_eq!(submissions(&ledger), []);
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("the first message went", |_| {
+        !submissions(&ledger).is_empty()
+    });
+    let sent = submissions(&ledger);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1, "look here");
+    assert_eq!(sent[0].3.len(), 2);
+    assert_eq!(sent[0].3[0].name, "Screenshot 1");
+    assert_eq!(sent[0].3[1].name, "Screenshot 2");
+}
+
+#[test]
+fn pending_image_paste_burst_belongs_to_the_created_session() {
+    let (mut rig, ledger) = rig();
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main ");
+    rig.click_label("Start");
+    rig.settle("workspace in progress", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
+    });
+    rig.click_label("First message");
+    let reads = rig.script.host().clipboard_image_reads;
+    rig.queue_paste(None, Some(png(8, 8)));
+    rig.queue_paste(None, Some(png(20, 12)));
+    rig.queue_paste(Some("caption"), None);
+    assert_eq!(rig.script.host().clipboard_image_reads, reads + 2);
+    rig.enter(false);
+    assert!(rig.center_of("Screenshot 1").is_some());
+    assert!(rig.center_of("Screenshot 2").is_some());
+    assert!(rig.desk().home_chips().is_empty());
+    local_only(&ledger);
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("first message submitted", |_| {
+        !submissions(&ledger).is_empty()
+    });
+    let sent = submissions(&ledger);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.contains("caption"));
+    assert_eq!(sent[0].3.len(), 2);
+    assert_eq!(sent[0].3[0].name, "Screenshot 1");
+    assert_eq!(sent[0].3[1].name, "Screenshot 2");
+    let uploads = ledger.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 2);
+    assert!(uploads.iter().all(|(owner, _)| *owner == sent[0].0));
+}
+
+#[test]
+fn sourced_start_keeps_an_image_local_until_workspace_ready() {
+    let (mut rig, ledger) = rig();
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    ledger.upload_hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review the screenshot");
+    paste(&mut rig);
+    rig.enter(false);
+    rig.settle(
+        "generic progress renders without per-source milestones",
+        |desk| desk.pending_setup_shown("Pulling inputs and composing the session volume"),
+    );
+    assert!(rig.center_of("Not sent yet").is_some());
+    assert!(rig.center_of("Remove attachment").is_some());
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(submissions(&ledger).is_empty());
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("workspace ready, attachment uploading", |_| {
+        ledger.uploads.lock().unwrap().len() == 1
+    });
+    assert!(submissions(&ledger).is_empty());
+    ledger.upload_hold.store(false, Ordering::SeqCst);
+    rig.settle("first message includes the upload", |_| {
+        submissions(&ledger).len() == 1
+    });
+    let sent = submissions(&ledger);
+    assert_eq!(sent[0].3[0].reference, "owned-reference");
+}
+
+#[test]
+fn a_drop_on_pending_setup_does_not_go_to_home_in_the_other_pane() {
+    let (mut rig, ledger) = rig();
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main draft");
+    rig.enter(false);
+    rig.settle("pending setup owns the left pane", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
+    });
+    let pending = rig.desk().panes().selected().next().unwrap();
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", "neighbor"));
+    rig.pump();
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    rig.desk().open_home();
+    rig.pump();
+    assert!(rig.desk().home_shown());
+    let composer = rig
+        .center_of("Not sent yet")
+        .expect("pending tab remains visible");
+    let position = ev_draw::geom::Point::new(composer.x, composer.y - 200.0);
+    // Resolve blank feed space from the presented bounds alone, even
+    // though the scripted feed reserves this surface for pointer input.
+    let driver = rig.script.handler();
+    assert_eq!(
+        driver
+            .app()
+            .probe_presented_resource_at(driver.geometry(), position),
+        Some(pending)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.png");
+    let failure = format!(
+        "Could not read it: {}",
+        std::fs::metadata(&path).unwrap_err()
+    );
+    let before = rig.desk().attachments_consumed();
+    rig.send(Event::FilesDropped {
+        position: (position.x, position.y),
+        paths: vec![path],
+    });
+    rig.settle("pending prepare failure arrived", |desk| {
+        desk.attachments_consumed() > before
+    });
+    assert!(rig.center_of("missing.png").is_some());
+    assert!(rig.center_of(&failure).is_some());
+    assert!(rig.desk().home_chips().is_empty());
+    local_only(&ledger);
+}
+
 #[test]
 fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
     let (mut rig, ledger) = rig();
@@ -305,8 +487,11 @@ fn image_only_start_waits_for_upload_and_acceptance_in_the_created_session() {
     });
     assert!(rig.center_of("Edit image Screenshot 1").is_none());
     assert!(rig.center_of("Remove").is_none());
-    rig.script.host_mut().clipboard_image = Some(png(160, 80));
-    rig.cmd('v', code::V);
+    let reads = rig.script.host().clipboard_image_reads;
+    rig.queue_paste(None, Some(png(160, 80)));
+    rig.queue_paste(None, Some(png(80, 40)));
+    rig.pump();
+    assert_eq!(rig.script.host().clipboard_image_reads, reads);
     assert_eq!(rig.desk().home_chips().len(), 1);
     assert!(ledger.uploads.lock().unwrap().is_empty());
     ledger.create_hold.store(false, Ordering::SeqCst);

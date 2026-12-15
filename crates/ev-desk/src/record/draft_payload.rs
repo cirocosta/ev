@@ -39,6 +39,10 @@ pub(crate) fn load(records: &Records, draft: &Draft) -> io::Result<String> {
                 return Err(io::Error::other("invalid draft payload identifier"));
             }
             let directory = records.workbench_directory().join("draft-payloads");
+            #[cfg(feature = "probe")]
+            if let Some(gate) = &records.draft_read_gate {
+                gate.pass()?;
+            }
             let bytes = read(&directory, Path::new(id))?;
             if digest(&bytes) != *id {
                 return Err(io::Error::other("draft payload digest mismatch"));

@@ -11,8 +11,8 @@ use ev_draw::geom::Point;
 use ev_draw::image::ImageKey;
 use ev_host::{Command, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind};
 use ev_live::{
-    Batch, BoxFuture, DocumentImageRequest, FileContent, FileReadError, RequestError, SessionKey,
-    Source,
+    Batch, BoxFuture, DocumentImageRequest, FileContent, FileReadError, RequestError, SaveError,
+    SessionKey, Source,
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -20,12 +20,14 @@ use tokio_util::sync::CancellationToken;
 const RETRY: u64 = ev_ui::LINK | (19 << 32);
 type Requests = Arc<Mutex<Vec<DocumentImageRequest>>>;
 type Held = (&'static str, oneshot::Receiver<Arc<[u8]>>);
+type HeldSave = (SessionKey, oneshot::Receiver<()>);
 
 struct ImageSource {
     journal: common::Fixture,
     requests: Requests,
     held: Mutex<Vec<Held>>,
     text: String,
+    save: Mutex<Option<HeldSave>>,
 }
 
 impl Source for ImageSource {
@@ -59,6 +61,22 @@ impl Source for ImageSource {
                 content: text,
                 version: "v1".into(),
                 git_head: None,
+            })
+        })
+    }
+
+    fn save_file(
+        &self,
+        session: SessionKey,
+        file: FileContent,
+    ) -> BoxFuture<'static, Result<FileContent, SaveError>> {
+        let (expected, saved) = self.save.lock().unwrap().take().expect("held save");
+        assert_eq!(session, expected);
+        Box::pin(async move {
+            saved.await.expect("acknowledged save");
+            Ok(FileContent {
+                version: "v2".into(),
+                ..file
             })
         })
     }
@@ -106,14 +124,41 @@ fn alpha_request(path: &str) -> DocumentImageRequest {
 }
 
 fn image_rig(request: &DocumentImageRequest, text: String, held: Vec<Held>) -> (Rig, Requests) {
+    image_rig_with_save(request, text, held, None, false)
+}
+
+fn image_rig_with_save(
+    request: &DocumentImageRequest,
+    text: String,
+    held: Vec<Held>,
+    save: Option<HeldSave>,
+    restore_editor: bool,
+) -> (Rig, Requests) {
     let requests = Requests::default();
     let mut setup = Setup::new(Arc::new(ImageSource {
         journal: common::Fixture::parse(&common::journal_titled("Images", &[("hi", "there")])),
         requests: Arc::clone(&requests),
         held: Mutex::new(held),
         text,
+        save: Mutex::new(save),
     }));
     setup.open = vec![request.session.clone()];
+    if restore_editor {
+        setup
+            .restored
+            .files
+            .push(ev_desk::record::workbench::OpenFile {
+                session: ev_desk::record::workbench::SessionKey(
+                    request.session.machine.to_string(),
+                    request.session.id.to_string(),
+                ),
+                root: request.root.to_string(),
+                path: request.document.to_string(),
+                line: 0,
+                shown: true,
+                extra: Default::default(),
+            });
+    }
     let firehose = Arc::new(ev_live::Firehose::new(common::calm()));
     (Rig::with_setup(setup, firehose), requests)
 }
@@ -294,6 +339,506 @@ fn a_workspace_image_retries_from_the_presented_row() {
         *requests.lock().unwrap(),
         [expected.clone(), expected, beta]
     );
+}
+
+#[test]
+fn detached_companion_keeps_its_relative_image_route_across_servers() {
+    let alpha = alpha_request("img/scene.png");
+    let beta = DocumentImageRequest {
+        session: SessionKey::new("beta", "fixture"),
+        ..alpha.clone()
+    };
+    let (send, receive) = oneshot::channel();
+    let (mut rig, requests) = image_rig(
+        &alpha,
+        "![Workspace scene](../img/scene.png)\n".into(),
+        vec![("img/scene.png", receive)],
+    );
+    // Use the companion command, not the inline preview used by open_preview.
+    rig.settle("alpha workspace is known", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().facts.cwd == alpha.root)
+    });
+    rig.desk().open_file_as(&alpha.document, 0, true);
+    let alpha_preview = rig.desk().views().shown.unwrap();
+    let editor = rig.desk().preview_source(alpha_preview).unwrap();
+    rig.settle("alpha relative image requested", |_| {
+        requests.lock().unwrap().len() == 1
+    });
+    rig.desk().close_view(editor);
+    rig.nudge();
+    assert!(rig.desk().views().get(editor).is_none());
+    assert_eq!(rig.desk().preview_source(alpha_preview), None);
+    rig.desk().show_view(alpha_preview);
+    send.send(common::png(60, 30).into()).unwrap();
+    let alpha_image = image(&mut rig, (60.0, 30.0), 4);
+
+    rig.desk().open_session(&beta.session);
+    rig.settle("beta workspace is known", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.key() == &beta.session && feed.snapshot().facts.cwd == beta.root
+        })
+    });
+    rig.desk().open_file_as(&beta.document, 0, true);
+    let beta_preview = rig.desk().views().shown.unwrap();
+    assert_ne!(
+        beta_preview, alpha_preview,
+        "same path on another server is not a match"
+    );
+    assert_eq!(rig.desk().preview_source(alpha_preview), None);
+    assert_ne!(image(&mut rig, (100.0, 40.0), 2), alpha_image);
+    rig.desk().show_view(alpha_preview);
+    assert_eq!(image(&mut rig, (60.0, 30.0), 4), alpha_image);
+    assert_eq!(*requests.lock().unwrap(), [alpha, beta]);
+}
+
+#[test]
+fn review_shared_root_reattaches_preview_and_routes_images_to_new_session() {
+    let a = alpha_request("img/scene.png");
+    let b = DocumentImageRequest {
+        session: SessionKey::new("alpha", "second"),
+        ..a.clone()
+    };
+    let (send, receive) = oneshot::channel();
+    let (mut rig, requests) = image_rig(
+        &a,
+        "# Shared document\n\n![Workspace scene](../img/scene.png)\n".into(),
+        vec![("img/scene.png", receive)],
+    );
+    rig.settle("A has a native workspace", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let facts = &feed.snapshot().facts;
+            facts.native_file_root && facts.cwd == a.root
+        })
+    });
+    rig.desk().open_file_as(&a.document, 0, true);
+    let preview = rig.desk().views().shown.unwrap();
+    let editor = rig.desk().preview_source(preview).unwrap();
+    rig.settle("A image read held", |_| {
+        *requests.lock().unwrap() == [a.clone()]
+    });
+    rig.desk().close_view(editor);
+    rig.nudge();
+    assert!(rig.desk().views().get(editor).is_none());
+    rig.desk().open_session(&b.session);
+    rig.settle("B has the same native workspace", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let facts = &feed.snapshot().facts;
+            feed.key() == &b.session && facts.native_file_root && facts.cwd == b.root
+        })
+    });
+    rig.desk().open_file_as(&b.document, 0, true);
+    assert_eq!(rig.desk().views().shown, Some(preview));
+    let at = rig.desk().tabs().find(&a.session).unwrap();
+    rig.desk().close_tab(at);
+    assert!(
+        rig.desk().views().get(preview).is_some(),
+        "closing A must not close the preview"
+    );
+    assert_eq!(rig.desk().views().get(preview).unwrap().owner, b.session);
+    rig.desk().show_view(preview);
+    // If A's read can still deliver, it must not supply B's image.
+    let _ = send.send(common::png(20, 10).into());
+    image(&mut rig, (60.0, 30.0), 4);
+    assert_eq!(*requests.lock().unwrap(), [a, b.clone()]);
+    assert!(
+        crate::md_preview::painted(&mut rig)
+            .iter()
+            .any(|s| s.contains("Shared document"))
+    );
+
+    let editor = rig.desk().preview_source(preview).unwrap();
+    let at = rig.desk().tabs().find(&b.session).unwrap();
+    rig.desk().close_tab(at);
+    rig.nudge();
+    assert!(rig.desk().views().get(editor).is_some());
+    assert!(rig.desk().views().get(preview).is_some());
+    rig.desk().show_view(preview);
+    image(&mut rig, (60.0, 30.0), 4);
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
+struct SharedSave {
+    rig: Rig,
+    requests: Requests,
+    a: DocumentImageRequest,
+    editor: u64,
+    preview: u64,
+    ack: oneshot::Sender<()>,
+    image: oneshot::Sender<Arc<[u8]>>,
+}
+
+fn held_shared_save() -> SharedSave {
+    hold_shared_save(false, false)
+}
+
+fn hold_shared_save(close: bool, restore_editor: bool) -> SharedSave {
+    let a = alpha_request("img/scene.png");
+    let (send, receive) = oneshot::channel();
+    let (ack, saved) = oneshot::channel();
+    let text = "A shared document\n\n![Workspace scene](../img/scene.png)\n\n".to_owned()
+        + &"More text.\n\n".repeat(100);
+    let (mut rig, requests) = image_rig_with_save(
+        &a,
+        text,
+        vec![("img/scene.png", receive)],
+        Some((a.session.clone(), saved)),
+        restore_editor,
+    );
+    if restore_editor {
+        rig.settle("restored editor is ready", |desk| {
+            desk.shown_file_tab_mut()
+                .is_some_and(|tab| *tab.host.phase() == ev_desk::document::Phase::Ready)
+        });
+        rig.preview_shortcut();
+    } else {
+        confirm_workspace(&mut rig, &a);
+        rig.desk().open_file_as(&a.document, 0, true);
+    }
+    let preview = rig.desk().views().shown.unwrap();
+    rig.settle("A image read held", |_| {
+        *requests.lock().unwrap() == [a.clone()]
+    });
+    let editor = rig.desk().preview_source(preview).unwrap();
+    if restore_editor {
+        // confirm the editor's root after opening its companion
+        confirm_workspace(&mut rig, &a);
+        rig.desk().open_file_as(&a.document, 0, false);
+        assert_eq!(rig.desk().views().shown, Some(editor));
+    } else {
+        rig.desk().show_file(editor);
+    }
+    rig.nudge();
+    crate::md_preview::type_in_editor(&mut rig, "Draft: ");
+    if close {
+        rig.nudge();
+        assert!(rig.desk().shown_file_tab_mut().unwrap().dirty());
+        rig.desk().close_view(editor);
+        rig.nudge();
+        rig.click_label("Save");
+    } else {
+        rig.key(Key::char('s'), Modifiers::META, 0);
+    }
+    assert!(rig.desk().shown_file_tab_mut().unwrap().host.saving());
+
+    SharedSave {
+        rig,
+        requests,
+        a,
+        editor,
+        preview,
+        ack,
+        image: send,
+    }
+}
+
+fn confirm_workspace(rig: &mut Rig, request: &DocumentImageRequest) {
+    rig.desk().open_session(&request.session);
+    rig.settle("confirmed native workspace", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let facts = &feed.snapshot().facts;
+            feed.key() == &request.session && facts.native_file_root && facts.cwd == request.root
+        })
+    });
+}
+
+fn acknowledge_save(rig: &mut Rig, ack: oneshot::Sender<()>) {
+    let before = rig.desk().documents_consumed();
+    ack.send(()).unwrap();
+    rig.settle("A save acknowledged", |desk| {
+        desk.documents_consumed() > before
+    });
+}
+
+#[test]
+fn deferred_preview_link_keeps_the_companion_line_and_image_route() {
+    let SharedSave {
+        mut rig,
+        requests,
+        a,
+        editor,
+        preview,
+        ack,
+        image: send,
+    } = held_shared_save();
+    let b = DocumentImageRequest {
+        session: SessionKey::new("alpha", "second"),
+        ..a.clone()
+    };
+    confirm_workspace(&mut rig, &b);
+    rig.desk().open_file_as(&b.document, 3, true);
+    assert_eq!(rig.desk().views().shown, Some(preview));
+    assert_eq!(rig.desk().views().get(preview).unwrap().owner, a.session);
+    assert_eq!(*requests.lock().unwrap(), [a.clone()]);
+    // A second request on the same route without a line must not erase it.
+    confirm_workspace(&mut rig, &b);
+    rig.desk().open_file_as(&b.document, 0, true);
+    acknowledge_save(&mut rig, ack);
+    assert_eq!(rig.desk().views().shown, Some(preview));
+    assert_eq!(rig.desk().preview_source(preview), Some(editor));
+    assert_eq!(rig.desk().views().get(preview).unwrap().owner, b.session);
+    let _ = send.send(common::png(20, 10).into());
+    image(&mut rig, (60.0, 30.0), 4);
+    assert_eq!(*requests.lock().unwrap(), [a, b]);
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(2));
+
+    rig.desk().show_file(editor);
+    rig.nudge();
+    rig.desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor_mut()
+        .document_mut()
+        .goto_line(5);
+    crate::md_preview::type_in_editor(&mut rig, "Live edit: ");
+    let revision = rig
+        .desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor()
+        .document()
+        .buffer()
+        .revision();
+    rig.desk().show_view(preview);
+    rig.settle("same companion paints B's unsaved edit", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| p.drawn() && p.shown() == Some(revision))
+    });
+    assert!(
+        crate::md_preview::painted(&mut rig)
+            .iter()
+            .any(|s| s.contains("Live edit:"))
+    );
+}
+
+#[test]
+fn a_new_editor_route_supersedes_the_queued_preview_link() {
+    let SharedSave {
+        mut rig,
+        requests,
+        a,
+        editor,
+        preview,
+        ack,
+        image: _image,
+    } = held_shared_save();
+    let b = DocumentImageRequest {
+        session: SessionKey::new("alpha", "second"),
+        ..a.clone()
+    };
+    let c = DocumentImageRequest {
+        session: SessionKey::new("alpha", "third"),
+        ..a.clone()
+    };
+    confirm_workspace(&mut rig, &b);
+    rig.desk().open_file_as(&b.document, 3, true);
+    confirm_workspace(&mut rig, &c);
+    rig.desk().open_file_as(&c.document, 0, false);
+    acknowledge_save(&mut rig, ack);
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    assert_eq!(
+        rig.desk().shown_file_tab_mut().unwrap().session(),
+        &c.session
+    );
+    assert_eq!(rig.desk().preview_source(preview), None);
+    assert_eq!(rig.desk().views().get(preview).unwrap().owner, a.session);
+    assert_eq!(*requests.lock().unwrap(), [a]);
+}
+
+#[test]
+fn closing_a_queued_companion_does_not_cancel_the_editor_route_or_reopen_it() {
+    let SharedSave {
+        mut rig,
+        requests,
+        a,
+        editor,
+        preview,
+        ack,
+        image: _image,
+    } = held_shared_save();
+    let b = DocumentImageRequest {
+        session: SessionKey::new("alpha", "second"),
+        ..a.clone()
+    };
+    confirm_workspace(&mut rig, &b);
+    rig.desk().open_file_as(&b.document, 3, true);
+    rig.desk().close_view(preview);
+    acknowledge_save(&mut rig, ack);
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    assert_eq!(
+        rig.desk().shown_file_tab_mut().unwrap().session(),
+        &b.session
+    );
+    assert_eq!(rig.desk().views().len(), 1);
+    assert_eq!(*requests.lock().unwrap(), [a]);
+}
+
+#[test]
+fn a_deferred_link_can_create_a_companion_on_admission() {
+    let SharedSave {
+        mut rig,
+        a,
+        editor,
+        preview,
+        ack,
+        image: _image,
+        ..
+    } = held_shared_save();
+    rig.desk().close_view(preview);
+    let b = DocumentImageRequest {
+        session: SessionKey::new("alpha", "second"),
+        ..a
+    };
+    confirm_workspace(&mut rig, &b);
+    rig.desk().open_file_as(&b.document, 3, true);
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    acknowledge_save(&mut rig, ack);
+    let created = rig.desk().views().shown.unwrap();
+    assert_ne!(created, preview);
+    assert_eq!(rig.desk().preview_source(created), Some(editor));
+    assert_eq!(rig.desk().views().get(created).unwrap().owner, b.session);
+    rig.settle("new preview opens at the linked line", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| p.drawn() && p.top_line() == Some(2))
+    });
+}
+
+#[test]
+fn clean_close_retains_the_confirmed_shared_root_for_preview_reopen() {
+    let a = alpha_request("img/scene.png");
+    let (send, receive) = oneshot::channel();
+    let (mut rig, requests) = image_rig_with_save(
+        &a,
+        "A shared document\n\n![Workspace scene](../img/scene.png)".into(),
+        vec![("img/scene.png", receive)],
+        None,
+        true,
+    );
+    rig.settle("restored editor is ready", |desk| {
+        desk.shown_file_tab_mut()
+            .is_some_and(|tab| *tab.host.phase() == ev_desk::document::Phase::Ready)
+    });
+    rig.preview_shortcut();
+    let preview = rig.desk().views().shown.unwrap();
+    let editor = rig.desk().preview_source(preview).unwrap();
+    rig.settle("A image read held", |_| {
+        *requests.lock().unwrap() == [a.clone()]
+    });
+
+    confirm_workspace(&mut rig, &a);
+    rig.desk().open_file_as(&a.document, 0, false);
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    assert!(!rig.desk().shown_file_tab_mut().unwrap().dirty());
+    rig.desk().close_view(editor);
+    rig.nudge();
+    assert!(rig.desk().views().get(editor).is_none());
+    assert_eq!(rig.desk().views().len(), 1);
+    assert_eq!(rig.desk().preview_source(preview), None);
+
+    let b = DocumentImageRequest {
+        session: SessionKey::new("alpha", "second"),
+        ..a.clone()
+    };
+    confirm_workspace(&mut rig, &b);
+    rig.desk().open_file_as(&b.document, 0, true);
+    assert_eq!(
+        rig.desk().views().shown,
+        Some(preview),
+        "B reuses A's preview"
+    );
+    assert_eq!(rig.desk().views().get(preview).unwrap().owner, b.session);
+    assert_eq!(rig.desk().views().len(), 2, "one editor and one preview");
+    let _ = send.send(common::png(20, 10).into());
+    image(&mut rig, (60.0, 30.0), 4);
+    assert_eq!(*requests.lock().unwrap(), [a, b]);
+}
+
+#[test]
+fn close_save_retains_the_deferred_preview_companion() {
+    deferred_preview_after_close_save(true);
+}
+
+#[test]
+fn close_save_creates_the_deferred_preview_without_a_companion() {
+    deferred_preview_after_close_save(false);
+}
+
+fn deferred_preview_after_close_save(keep_companion: bool) {
+    let SharedSave {
+        mut rig,
+        requests,
+        a,
+        editor,
+        preview,
+        ack,
+        image: send,
+    } = hold_shared_save(true, keep_companion);
+    if !keep_companion {
+        rig.desk().close_view(preview);
+    }
+    let b = DocumentImageRequest {
+        session: SessionKey::new("alpha", "second"),
+        ..a.clone()
+    };
+    confirm_workspace(&mut rig, &b);
+    rig.desk().open_file_as(&b.document, 3, true);
+    assert_eq!(
+        rig.desk().views().shown,
+        Some(if keep_companion { preview } else { editor })
+    );
+    assert_eq!(*requests.lock().unwrap(), [a.clone()]);
+    acknowledge_save(&mut rig, ack);
+
+    assert!(
+        rig.desk().views().get(editor).is_none(),
+        "A's editor closed"
+    );
+    let shown = rig.desk().views().shown.expect("deferred preview opens");
+    assert_eq!(shown == preview, keep_companion);
+    assert_eq!(rig.desk().views().get(shown).unwrap().owner, b.session);
+    assert_eq!(rig.desk().views().len(), 1, "no hidden editor");
+    assert_eq!(rig.desk().preview_source(shown), None);
+    let _ = send.send(common::png(20, 10).into());
+    image(&mut rig, (60.0, 30.0), 4);
+    assert_eq!(*requests.lock().unwrap(), [a.clone(), b]);
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(2));
+
+    if keep_companion {
+        confirm_workspace(&mut rig, &a);
+        rig.desk().open_file_as(&a.document, 0, true);
+        assert_eq!(
+            rig.desk().views().shown,
+            Some(preview),
+            "A reuses the companion"
+        );
+        assert_eq!(rig.desk().views().len(), 2, "one editor and one preview");
+    }
+}
+
+#[test]
+fn close_save_does_not_reopen_an_explicitly_closed_queued_companion() {
+    let SharedSave {
+        mut rig,
+        requests,
+        a,
+        editor,
+        preview,
+        ack,
+        image: _image,
+    } = hold_shared_save(true, false);
+    let b = DocumentImageRequest {
+        session: SessionKey::new("alpha", "second"),
+        ..a.clone()
+    };
+    confirm_workspace(&mut rig, &b);
+    rig.desk().open_file_as(&b.document, 3, true);
+    rig.desk().close_view(preview);
+    acknowledge_save(&mut rig, ack);
+    assert!(rig.desk().views().get(editor).is_none());
+    assert_eq!(rig.desk().views().len(), 0);
+    assert_eq!(*requests.lock().unwrap(), [a]);
 }
 
 #[test]

@@ -687,6 +687,29 @@ fn the_controller_survives_an_unload_with_a_viewer_attached() {
 }
 
 #[test]
+fn dormant_attach_keeps_its_controller_when_the_session_loads() {
+    let (root, manager, id) = unloaded();
+    manager.get(&id).unwrap().claim("controller").unwrap();
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+
+    let link = Arc::downgrade(&manager.0);
+    *lock(&manager.dormancy.hook) = Some(Arc::new(move |id, at| {
+        if at == "released" {
+            let manager = Manager(link.upgrade().unwrap());
+            let session = manager.get(id).unwrap();
+            assert_eq!(session.info()["controller"], "controller");
+        }
+    }));
+    let viewer = dormant(&manager, &id, 0);
+    *lock(&manager.dormancy.hook) = None;
+    viewer.changed.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(viewer.live["live"]["controller"], "controller");
+    drop(viewer);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn viewers_far_behind_read_from_a_sparse_mark_what_a_full_read_returns() {
     let (root, manager, id) = unloaded();
     {

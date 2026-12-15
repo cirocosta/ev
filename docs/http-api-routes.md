@@ -50,47 +50,7 @@ server runs at most 256 blocking handlers at once; more requests wait.
 
 ### Timing metrics
 
-`GET /v1/server/timing` reports the metrics below, since the server started. A
-histogram is an object: `counts` holds one count per bucket, `upper_ns` the
-exclusive upper edge of every bucket but the last, `count` their sum, and
-`sum_ns` the sum of the durations. Its 24 buckets double from 1 us; the last
-starts at 2^32 ns (about 4.3 s). The regime totals (`*_ns` counters) sit under
-`turn`, and the subscriber counts under `fanout`. Both appear for the whole
-server and in each row of `sessions`, which lists loaded sessions by `id`. A
-session row counts the regime its turn thread is in up to the reading, so a long
-model call or tool shows as it runs; the server-wide `turn` counts a regime when
-it ends. Each session row also holds `worst_sync_ns` and lists its `subscribers`
-by `id`, with a `passive` flag and their own `fanout`, where `removed` is 1 once
-the session removed it. Clients ignore fields they do not know, and a missing
-field reads as empty: a server that predates `worst_sync_ns` leaves it out.
-
-`requests` is a list of `{"route", "time"}` objects, each `time` a histogram:
-one per route that has served a request, in route table order, named by method
-and the router's pattern, such as `GET /v1/sessions/{}`, never by the raw path.
-The last, `other`, holds requests no route matched: an unknown path, a wrong
-method, or a caller refused before routing. Each time starts when the server has
-read the request head, before it reads the body, and ends when the handler's
-response is ready. It measures the server's processing, so it leaves out what
-measures the client and the network more: compression on the network listeners,
-whether done before the head or as the body is sent, and any socket write or
-backpressure. A stream, such as an event follow, counts once, when its handler
-returns it. A request whose caller leaves before then is not counted.
-
-| Metric | Kind | Unit | Meaning |
-| --- | --- | --- | --- |
-| `journal_sync` | histogram | ns | The duration of each journal sync. |
-| `worst_sync_ns` | maximum | ns | A session's longest sync of its written records since it loaded. |
-| `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
-| `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: the server's processing time, from reading the request head to the handler's response being ready, before compression and any socket write. |
-| `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
-| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair) and the hosted Claude Code runtime's run. |
-| `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |
-| `human_ns` | counter | ns | Turn-thread time waiting for a person's approval or answer. |
-| `journal_ns` | counter | ns | Turn-thread time writing and syncing journal records. |
-| `lock_ns` | counter | ns | Turn-thread time blocked on a contended lock in the session code. |
-| `dropped` | counter | count | Transient frames a full subscriber queue could not take. |
-| `removed` | counter | count | Subscribers removed because their full queue could not take a record, a `live` frame, or a passive subscriber's text delta. |
-| `reattached` | counter | count | Event streams that attached again to a loaded session after their subscription ended, within the same response. |
+See [HTTP timing metrics](http-api-timing.md) for the response fields and units.
 
 ## Jira
 
@@ -132,7 +92,10 @@ never echoes a credential.
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
 | `POST /v1/sessions/{id}/commands` | client | Runs one [session command](http-api-commands.md). For question cards and typed actions, see the separate [async question routes](http-api-questions.md). |
-| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn`, `expected_incarnation`, and `stop_children`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. For a proven owned volume on a macOS server advertising `archive-volume-reclaim-v1`, send `reclaim_volume: true` with `expected_incarnation`. Omit `force` to require a clean Git volume. Repeat with the same incarnation to retry; use `keep_workspace: true` instead of reclaim to keep the exact volume before retirement starts. |
+| `GET /v1/sessions/{id}/questions` | client | List [async question cards](http-api-questions.md#read-the-card) in posting order. |
+| `GET /v1/sessions/{id}/questions/{question}` | client | Read one [async question card](http-api-questions.md#read-the-card). |
+| `POST /v1/sessions/{id}/questions/{question}/{action}` | client | [Reply, resume, or close](http-api-questions.md#mutate-once) a card; body at most 128 KiB. |
+| `PUT /v1/sessions/{id}/archive` | client | Archives (closes) the session: its turn stops and it takes no more input. Optional body: `keep_workspace`, `force`, `review`, [`expected_turn`, `expected_incarnation`, and `stop_children`](http-api.md#conditional-archive). A repeat without a precondition succeeds if the archive decisions agree and cleanup completes. |
 | `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
 | `POST /v1/sessions/{id}/forks` | client | Creates session `id` (body) as a fork of this one at record `seq` (body, at least 1). A repeat with the same body returns the fork. |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
@@ -175,12 +138,23 @@ archive without `stop_children`. The server rejects empty incarnations;
 refreshing an older entry will not supply one.
 
 After an archive error, refresh the session: only a closed session of the
-selected incarnation confirms it. If it is open, check its turn and get a new
-confirmation if needed; do not retry by dropping the precondition. Cleanup
-errors after close add `reason: "archive_closed"`. When the conditional close
-committed, retry the same request to finish cleanup: the server checks the
-recorded `expected_turn` and workspace choice, even after a restart. A nonempty
-value cannot match an already closed session without that receipt.
+selected incarnation confirms closure. If it is open, check its turn and get a
+new confirmation if needed; do not retry by dropping the precondition. Some
+cleanup errors after close include `reason: "archive_closed"`. If the reason
+is absent, check the refreshed session rather than assuming it is open.
+
+For restart-safe cleanup after a conditional close, retain the original
+confirmed incarnation, `expected_turn`, and workspace choice. The server
+checks the turn and workspace choice against the durable close receipt. A
+nonempty turn cannot match a closed session without that receipt.
+
+For example, suppose the original request used `expected_turn: "t"`. The turn
+ends, but the close write fails. A refresh can now show the same incarnation
+as open and idle. A retry with `expected_turn: ""` can recover the pending close
+on the loaded session, but the close receipt still records `"t"`. If cleanup
+then fails, the same client can resend the idle request while the session is
+still loaded and the archive is incomplete. After a restart, use the original
+confirmed request with `"t"` and the same workspace choice, not the idle request.
 
 ### Creating a session
 
@@ -240,13 +214,14 @@ operate on that skill's directory instead.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/sessions/{id}/file` | client | A text file's content and `version`, with optional `git_head`. Use `git_head=defer` for working text without Git. |
+| `GET /v1/sessions/{id}/file` | client | Up to 2.5 MiB of UTF-8 text, with `version` and optional `git_head`. Use `git_head=defer` for working text without Git. |
 | `GET /v1/sessions/{id}/file/head` | client | The deferred Git baseline. Pass `path` and the earlier `head_version` as the `version` query parameter. |
-| `PUT /v1/sessions/{id}/file` | client | Saves a text file. Body: `path`, `content`, `version`, `git_head`; at most 6 MiB plus 64 KiB. A `version` that is no longer current answers `409`. |
+| `PUT /v1/sessions/{id}/file` | client | Saves up to 2.5 MiB of UTF-8 text. Body: `path`, `content`, `version`, optional `git_head` (ignored); at most 15 MiB plus 64 KiB. A stale `version` answers `409`. |
 | `GET /v1/sessions/{id}/files` | client | One directory's entries (`name`, `directory`). At most 2000 entries; `truncated` says when more exist. |
 | `GET /v1/sessions/{id}/files/status` | client | Git status of one directory's entries. |
 | `GET /v1/sessions/{id}/files/all` | client | Every file path in the working directory, up to 50,000. |
 | `GET /v1/sessions/{id}/image` | client | A PNG, JPEG, GIF, or WebP image file, at most 8 MiB, as raw bytes. |
+| `GET /v1/sessions/{id}/document/image` | client | Read a local document image by `path`, guarded by the document's captured `expected_root`. |
 | `POST /v1/sessions/{id}/blobs` | client | Uploads an image attachment for `input.submit`. The body is the raw bytes of a PNG, JPEG, or GIF image, at most 16 MiB and 8192 pixels on each side. The response has `ref` (the SHA-256 of the bytes), `mime`, `size`, `width`, and `height`. A session stores at most 128 MiB of attachments; past that the route answers `409`. |
 | `GET /v1/sessions/{id}/blobs/{ref}` | client | The attachment's bytes. Immutable, so the response is cacheable for a year. |
 | `GET /v1/sessions/{id}/skill/file` | client | As `file`, inside a skill. |
@@ -265,6 +240,11 @@ means deleted. A mismatch or deletion runs no Git. Keep the working draft on
 failure and apply a baseline only to the load generation that requested it.
 
 ## Session visual previews
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/sessions/{id}/visual-preview` | client | Render a recorded Mermaid or SVG fence as PNG. |
+| `POST /v1/mermaid-preview` | client | Render [raw Mermaid](diagrams.md#github-mermaid-previews) as PNG; body at most 16 KiB. |
 
 `GET /v1/sessions/{id}/visual-preview` (client access) returns `image/png`
 for a closed Mermaid or SVG fence in a recorded `message`. Supply `seq`
@@ -412,14 +392,16 @@ These routes act with the server's GitHub credential on the
 repositories that `$EV_HOME/github.json` lists; see [GitHub](github.md).
 Without that file they answer `503`; for an unlisted repository, `403`.
 
-| Route | Access | Does |
+| Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/github` | client | The account and the configured repositories. |
 | `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository and separate `open_issues` and `open_pulls` totals when GitHub provides them. A draft pull request counts as open. An unknown total is null. Use `view=viewer` for account and branch metadata or `view=counts` for totals alone. |
+| `GET /v1/github/repos/{owner}/{name}/labels` | client | Read a page of the [label catalog](github.md#selecting-labels). |
 | `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
 | `GET /v1/github/repos/{owner}/{name}/issues/{n}` | client | An issue with its comments and the actions the account may take. |
 | `GET /v1/github/repos/{owner}/{name}/pulls` | client | A page of pull requests; the same query. Open pulls also support the opt-in [warm list](http-api.md#warm-github-pull-requests). |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}` | client | A pull request with comments, reviews, and inline threads. |
+| `GET /v1/github/repos/{owner}/{name}/pulls/{n}/ready` | client | Check whether the account can [mark the draft ready](github.md#marking-a-pull-request-ready). |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/files` | client | Changed files with bounded patches and diff revisions. Query: `page`. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/checks` | client | Check runs and statuses of the head, with their coverage. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
@@ -427,7 +409,9 @@ Without that file they answer `503`; for an unlisted repository, `403`.
 | `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
 | `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes [review thread resolution](github.md#review-thread-resolution). |
 | `POST /v1/github/repos/{owner}/{name}/images` | client | Uploads a PNG, JPEG or GIF as raw bytes and returns its GitHub asset URL. Requires GitHub.com and repository write access. At most 10 MiB. |
+| `POST /v1/github/repos/{owner}/{name}/image-previews` | client | Fetch a repository-scoped GitHub image preview; body at most 1 KiB. |
 | `GET /v1/github/operations/{id}` | client | A write's status; an unknown one is looked for again. |
+| `GET /v1/github/operations/{id}/ready-status` | client | Observe an uncertain [mark-ready write](github.md#marking-a-pull-request-ready) without resending it. |
 
 ## Notifications and voice
 
@@ -445,6 +429,21 @@ succeeds without running it twice, and the same key for another action
 answers `409`. If the notification's `state` changed since you read it,
 the server answers `409` with
 `the notification changed; act on its current state`.
+
+## Session voice rooms
+
+The voice room protocol covers [admission](voice-room-protocol.md#admission-and-control)
+and the [binary WebSocket](voice-room-protocol.md#binary-media).
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/sessions/{id}/voice/rooms` | client | Check the owner's Realtime configuration without reserving a room. |
+| `POST /v1/sessions/{id}/voice/rooms` | client | Admit a room under an attempt ID. |
+| `DELETE /v1/sessions/{id}/voice/rooms` | client | Release a room by admission attempt. |
+| `GET /v1/sessions/{id}/voice/rooms/{room}` | client | Read the room snapshot. |
+| `DELETE /v1/sessions/{id}/voice/rooms/{room}` | client | End the specified room generation. |
+| `POST /v1/sessions/{id}/voice/rooms/{room}/control` | client | Mute, unmute, or interrupt the room. |
+| `GET /v1/sessions/{id}/voice/rooms/{room}/media` | client | Attach audio through a binary WebSocket upgrade. |
 
 ## MCP servers
 

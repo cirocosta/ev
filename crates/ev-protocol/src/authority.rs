@@ -84,12 +84,12 @@ pub struct AuthoritativeState {
     pending_fork: Option<crate::ForkOrigin>,
     latest_turn_notice: Option<(usize, String)>,
     /// Indices of the latest record with user input and the latest with
-    /// planning guidance, the latest record per skill path, and every
+    /// planning guidance, the deliveries per skill path, and every
     /// record carrying memory facts or forgotten ids. These indices
     /// follow `message_records` as the authority retains them.
     last_input: Option<usize>,
     last_planning: Option<usize>,
-    last_skills: BTreeMap<String, usize>,
+    skill_records: BTreeMap<Arc<str>, Vec<usize>>,
     memory_records: Vec<usize>,
     checkpoint_memory: Option<Arc<BTreeMap<String, Fact>>>,
     /// Open nested calls in durable admission order.
@@ -298,6 +298,23 @@ impl Conversation {
     /// leading records that are still the same records, and keeping there
     /// those decoded now.
     pub fn decode_reusing(self, decoded: &mut DecodedMessages) -> Vec<Arc<model::Message>> {
+        self.decode_reusing_prefix(decoded).0
+    }
+
+    /// Also return the number of unchanged leading records. This excludes
+    /// the synthetic checkpoint and summary, which are always rebuilt.
+    pub fn decode_reusing_prefix(
+        self,
+        decoded: &mut DecodedMessages,
+    ) -> (Vec<Arc<model::Message>>, usize) {
+        self.decode_with(decoded, decode_remaining)
+    }
+
+    fn decode_with(
+        self,
+        decoded: &mut DecodedMessages,
+        append: impl FnOnce(&[MessageRecord], &mut Vec<Arc<model::Message>>),
+    ) -> (Vec<Arc<model::Message>>, usize) {
         // the cache holds a copy of each record, so its address stays taken.
         let kept = self
             .records
@@ -307,16 +324,21 @@ impl Conversation {
             .count();
         decoded.records.truncate(kept);
         decoded.messages.truncate(kept);
-        for record in &self.records[kept..] {
-            decoded.messages.push(Arc::new(record.message()));
-        }
+        append(&self.records, &mut decoded.messages);
         decoded.records.extend(self.records.into_iter().skip(kept));
         let mut messages = Vec::with_capacity(self.prefix.len() + decoded.messages.len());
         messages.extend(self.prefix.into_iter().map(Arc::new));
         messages.extend(decoded.messages.iter().cloned());
-        messages
+        (messages, kept)
     }
 }
+
+fn decode_remaining(records: &[MessageRecord], messages: &mut Vec<Arc<model::Message>>) {
+    for record in &records[messages.len()..] {
+        messages.push(Arc::new(record.message()));
+    }
+}
+
 /// Model messages decoded from conversation records, by the record each
 /// decoded from; derived data that a caller keeps across requests.
 /// Requests share the messages rather than copy them.
@@ -324,6 +346,78 @@ impl Conversation {
 pub struct DecodedMessages {
     records: Vec<MessageRecord>,
     messages: Vec<Arc<model::Message>>,
+}
+
+/// Equality of retained skill deliveries across requests in one session.
+/// Keep only handles to the original records, never decoded skill bodies.
+#[derive(Default)]
+pub struct SkillMatches(BTreeMap<usize, (MessageRecord, MessageRecord)>);
+
+impl SkillMatches {
+    /// Decode as [`Conversation::decode_reusing_prefix`] does, sharing exact
+    /// repeats with their predecessor in this request. The groups come from
+    /// [`AuthoritativeState::repeated_skills`] for the same conversation.
+    /// Also return the sorted retained indices where a newly decoded body
+    /// differs from the preceding delivery of its skill.
+    pub fn decode(
+        &mut self,
+        conversation: Conversation,
+        decoded: &mut DecodedMessages,
+        start: usize,
+        groups: &[(Arc<str>, Vec<usize>)],
+    ) -> (Vec<Arc<model::Message>>, usize, Vec<usize>) {
+        let mut changed = Vec::new();
+        let (messages, kept) = conversation.decode_with(decoded, |records, messages| {
+            if messages.len() == records.len() {
+                return;
+            }
+            // Groups are in path order. Decode their new pairs in journal
+            // order so the earlier message is always available to borrow.
+            let mut pairs = Vec::new();
+            for (_, indices) in groups {
+                let next = indices.partition_point(|&i| i < messages.len());
+                let tail = &indices[next.saturating_sub(1)..];
+                pairs.extend(tail.windows(2).map(|pair| (pair[1], pair[0])));
+            }
+            pairs.sort_unstable();
+            for (index, previous) in pairs {
+                if previous >= index || index < messages.len() || index >= records.len() {
+                    continue;
+                }
+                decode_remaining(&records[..index], messages);
+                let old = &records[previous];
+                let current = &records[index];
+                // An index locates a candidate. Only identity of both records,
+                // including their selected effort, proves the comparison holds.
+                let key = start.saturating_add(index);
+                let prior = &messages[previous];
+                if let Some((a, b)) = self.0.get(&key) {
+                    if old.same(a) && current.same(b) {
+                        messages.push(prior.clone());
+                        continue;
+                    }
+                    self.0.remove(&key);
+                }
+                let message = current.message();
+                if message.text != prior.text {
+                    changed.push(index);
+                } else if let Some(metadata) = message.plain_user_metadata()
+                    && prior.plain_user_metadata() == Some(metadata)
+                {
+                    // A synthetic or amended record owns decoded JSON. Keep
+                    // only references to lines the journal retains already.
+                    if old.line().is_some() && current.line().is_some() {
+                        self.0.insert(key, (old.clone(), current.clone()));
+                    }
+                    messages.push(prior.clone());
+                    continue;
+                }
+                messages.push(Arc::new(message));
+            }
+            decode_remaining(records, messages);
+        });
+        (messages, kept, changed)
+    }
 }
 
 /// One received peer mail and whether a message delivered it to the model.
@@ -600,11 +694,25 @@ impl AuthoritativeState {
 
     /// The latest delivery of `path` at or after `start`.
     pub fn last_skill(&self, path: &str, start: usize) -> Option<&MessageRecord> {
-        self.last_skills
+        self.skill_records
             .get(path)
+            .and_then(|indices| indices.last())
             .copied()
             .filter(|&index| index >= start)
             .map(|index| &self.message_records[index])
+    }
+
+    /// Skills delivered more than once in the selected raw history.
+    /// Offsets are relative to the first record after compaction.
+    pub fn repeated_skills(&self, start: usize) -> Vec<(Arc<str>, Vec<usize>)> {
+        self.skill_records
+            .iter()
+            .filter_map(|(path, indices)| {
+                let retained = &indices[indices.partition_point(|&i| i < start)..];
+                (retained.len() > 1)
+                    .then(|| (path.clone(), retained.iter().map(|&i| i - start).collect()))
+            })
+            .collect()
     }
 
     /// The retained records at or after `start` that carry memory facts
@@ -743,12 +851,6 @@ impl AuthoritativeState {
     pub fn archive_complete(&self) -> bool {
         self.archive.as_ref().is_some_and(|a| flag(a, "complete"))
     }
-    /// The private creation binding to use in a guarded archive receipt.
-    #[must_use]
-    pub fn creation_ownership(&self) -> Option<&Value> {
-        self.creation_ownership.as_ref()
-    }
-
     /// Whether a managed workspace exists and has been prepared.
     #[must_use]
     pub fn workspace_ready(&self) -> bool {
@@ -901,8 +1003,8 @@ impl AuthoritativeState {
             "archive" => self.check_archive(payload(raw, "archive")?),
             "archive.review" => self.check_review(payload(raw, "review")?),
             "delete" => {
-                if self.archive_reclaim.is_some() && !self.archive_complete() {
-                    return Err("archive reclamation has not finished".into());
+                if self.archive_reclaim.is_some() {
+                    return Err("archive reclamation is disabled".into());
                 }
                 payload(raw, "delete")?;
                 if !self.closed || self.turn.is_some() || !self.queue().is_empty() {
@@ -1799,7 +1901,10 @@ impl AuthoritativeState {
             self.last_planning = Some(index);
         }
         if !message.skill.is_empty() {
-            self.last_skills.insert(message.skill.to_string(), index);
+            self.skill_records
+                .entry(Arc::from(message.skill.as_ref()))
+                .or_default()
+                .push(index);
         }
         if m["memory"]["facts"].is_array()
             || m["facts"]["memory"]["facts"].is_array()

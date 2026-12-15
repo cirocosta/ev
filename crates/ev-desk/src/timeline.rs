@@ -23,6 +23,7 @@ use ev_ui::{Context, FrameRequest, Id};
 use crate::theme::{Styles, height, space};
 use crate::wiring::Inbox;
 
+pub(crate) mod breakdown;
 pub(crate) mod labels;
 #[cfg(test)]
 mod nearest_tests;
@@ -128,6 +129,7 @@ pub struct TimelineView {
     seen: u64,
     watched: bool,
     pub mode: Mode,
+    pub(crate) breakdown: breakdown::Breakdown,
     /// Subagent calls open into their sessions' work.
     pub details: bool,
     /// Zoomed windows, the newest last; empty: the whole axis.
@@ -168,6 +170,7 @@ impl Drop for TimelineView {
         self.clear_brush();
         let old = std::mem::replace(&mut self.snap, Arc::new(TimelineSnap::default()));
         self.watch.retire(old);
+        self.breakdown.stop(&self.watch);
     }
 }
 
@@ -189,6 +192,7 @@ impl TimelineView {
             seen,
             watched: false,
             mode: Mode::Chart,
+            breakdown: breakdown::Breakdown::default(),
             details: false,
             zoom: Vec::new(),
             scroll: 0.0,
@@ -258,14 +262,14 @@ impl TimelineView {
             self.watch.set_active(on);
             self.sync_label_visibility();
             if !on {
+                self.breakdown.stop(&self.watch);
                 self.clear_brush();
             }
         }
     }
 
     pub(crate) fn sync_label_visibility(&mut self) {
-        // only Chart currently consumes glyph chunks; the unbuilt mode
-        // must not retain its previous Chart job's posting permission.
+        // Breakdown does not consume Chart glyph chunks.
         self.labels
             .set_active(self.watched && self.mode == Mode::Chart);
     }
@@ -294,6 +298,7 @@ impl TimelineView {
     /// Whether the slot holds a newer layout than the one shown.
     pub fn stale(&self) -> bool {
         self.watch.slot().generation() != self.seen
+            || (self.mode == Mode::Graph && self.breakdown.stale(&self.watch))
     }
 
     /// Whether a publish wakes the window, for lifecycle tests.
@@ -329,7 +334,7 @@ impl TimelineView {
     /// Takes the newest layout, keeping the picked span when it is still
     /// there.
     pub(crate) fn sync(&mut self, cx: &mut impl FrameRequest) {
-        if !self.stale() {
+        if self.watch.slot().generation() == self.seen {
             return;
         }
         let (snap, seen) = self.watch.slot().load_with_generation();
@@ -743,6 +748,23 @@ impl TimelineView {
         }
     }
 
+    pub(crate) fn breakdown_scope(&self) -> Option<(i64, i64)> {
+        let (start, end) = self.zoom.last().copied()?;
+        Some((
+            start.saturating_sub(self.snap.start),
+            end.saturating_sub(self.snap.start),
+        ))
+    }
+
+    pub(crate) fn sync_breakdown(&mut self, now: i64) {
+        if self.watched && self.mode == Mode::Graph {
+            self.breakdown
+                .sync(&self.watch, self.zoom.last().copied(), now);
+        } else {
+            self.breakdown.stop(&self.watch);
+        }
+    }
+
     /// The detail strip's words for the picked span: its label, and its
     /// duration and start. Made again only when the pick or the snapshot
     /// changes, or every second while the span runs.
@@ -756,10 +778,27 @@ impl TimelineView {
             label.clear();
             label.push_str(&span.label);
             meta.clear();
+            meta.push_str(match span.kind {
+                Kind::Turn => "Turn",
+                Kind::Model => "Model",
+                Kind::Tool => "Tool",
+                Kind::Shell => "Shell",
+                Kind::Subagent => "Subagent",
+                Kind::Approval => "Approval wait",
+                Kind::Queued => "Queue wait",
+                Kind::Compact => "Compaction",
+                Kind::Process => "Process",
+            });
+            meta.push_str(" · ");
             write_duration(meta, end - span.start);
-            meta.push_str(if span.open { " so far" } else { "" });
-            meta.push_str(" \u{b7} started at ");
-            write_clock(meta, span.start - self.snap.start);
+            meta.push_str(" · ");
+            write_boundary(meta, span.start - self.snap.start);
+            meta.push_str(" → ");
+            if span.open {
+                meta.push_str("live");
+            } else {
+                write_boundary(meta, end - self.snap.start);
+            }
             self.detail.0 = Some(at);
             self.detail.1 = key;
         }
@@ -810,6 +849,12 @@ pub fn write_clock(out: &mut String, ms: i64) {
     } else {
         write!(out, "{m}:{s:02}")
     };
+}
+
+pub(crate) fn write_boundary(out: &mut String, ms: i64) {
+    use std::fmt::Write as _;
+    write_clock(out, ms);
+    let _ = write!(out, ".{:03}", ms.max(0) % 1000);
 }
 
 /// `ms` as a duration: `340ms`, `4.2s`, `1m 12s`, `2h 5m`.

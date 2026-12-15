@@ -78,6 +78,8 @@ pub struct Restore {
     pub pending_group_reset: FxHashSet<u64>,
     /// The images that were above the box.
     pub attachments: Vec<crate::record::workbench::SavedChip>,
+    /// In-process only: reopening must not redirect a sourced draft.
+    pub(crate) start_route: Option<ev_live::DirectoryRoute>,
 }
 
 /// One session open in a tab.

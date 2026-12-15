@@ -10,9 +10,12 @@ fn paragraphs(count: usize, prefix: &str) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
     for n in 0..count {
-        writeln!(text, "{prefix} paragraph {n}.\n").expect("string");
+        writeln!(
+            text,
+            "{prefix} paragraph {n}. This row makes the document exceed the old size and line limits.\n"
+        )
+        .expect("string");
     }
-    assert!(text.lines().count() < 4000, "within preview source limits");
     text
 }
 
@@ -85,11 +88,11 @@ fn install_reads(count: usize, replacing: bool) -> u64 {
 
 fn assert_bounded(replacing: bool) {
     let small = install_reads(64, replacing);
-    let large = install_reads(1800, replacing);
-    eprintln!("replacing={replacing}: 64 paragraphs={small}, 1800 paragraphs={large}");
+    let large = install_reads(20_000, replacing);
+    eprintln!("replacing={replacing}: 64 paragraphs={small}, 20000 paragraphs={large}");
     // 512 extra reads allow more than ten rows per viewport line for
-    // normal visible preparation; the extra 1736 hidden paragraphs
-    // cannot each cost a UI fetch to build their index.
+    // normal visible preparation; the hidden paragraphs cannot each cost
+    // a UI fetch to build their index.
     assert!(
         large <= small + 512,
         "UI reads grew with hidden rows: {small} -> {large}"

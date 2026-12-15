@@ -8,11 +8,18 @@ workspace, show a Markdown file as a rendered preview, and edit and save
 it.
 
 To try it, open a session, press `cmd-p`, and pick a Markdown file. The
-file opens in the Vim editor. Choose **Open Preview** or press `cmd-shift-v`
-to open or focus a separate read-only tab. Drag that tab beside the editor
-to see unsaved edits render while you type. Press `cmd-shift-v` in the
-preview to return to the editor. Both keys are defaults; see
-[Commands](commands.md).
+file opens in the Vim editor. Press `cmd-shift-v` to open or focus a
+separate read-only preview tab. Drag that tab beside the editor to see
+unsaved edits render while you type. Press `cmd-shift-v` in the preview
+to return to its open editor. You can also choose **Open Preview** from
+the command palette in either tab. See [Commands](commands.md) for the
+default shortcuts.
+
+Closing the editor leaves the preview open in its pane. If the editor asks
+about unsaved changes, **Save** leaves the saved edits in the preview,
+**Discard draft** leaves the last saved version, and **Cancel** keeps both
+tabs and the draft. To resume live previews, reopen the file in the same
+workspace and press `cmd-shift-v` to focus the existing preview tab.
 
 Files are read and written by the ev server that owns the session, in that
 session's workspace. The viewer never opens a path on your Mac.
@@ -30,12 +37,17 @@ session's workspace. The viewer never opens a path on your Mac.
 | YAML front matter at the top of a file | A metadata block (file preview only) |
 | `![alt](source)` | The image in the file preview; its alt text in a feed message |
 
+In a file preview, Mermaid diagrams and SVG pictures can use the pane's
+full width minus a small gutter. Prose and the fence's source stay in the
+reading column. Smaller drawings are not enlarged to fill the pane.
+
 A ready Mermaid diagram has no frame. Its `mermaid` label and its **Fit**,
 **Source** and **Expand** actions show above it only while the pointer is on
 the diagram, or while Tab has moved focus to one of the actions; their space
 stays reserved, so nothing moves. Scroll sideways or pinch on a diagram, in
-an answer or in the file preview, to pan and zoom it; **Fit** restores the
-whole drawing. Without a pointer, Tab to one of its actions and press the
+an answer or in the file preview, to pan and zoom it. **Fit** restores the
+initial view. Very wide diagrams can still scroll sideways at that size.
+Without a pointer, Tab to one of its actions and press the
 arrow keys: Left and Right pan a drawing wider than its space by 240
 points, and Up and Down pan one that is zoomed taller than it. An arrow
 that cannot move the drawing does what it would do anywhere else.
@@ -80,13 +92,14 @@ unavailable: <reason>. Use Edit.`
 
 | Limit | Value |
 | --- | --- |
-| Document size | 256 KiB |
-| Lines | 4000 |
+| Document size | 2.5 MiB |
+| Lines | 40,000 |
 | Nesting | 32 levels |
-| Mermaid diagrams | 50; each at most 16 KiB and 768 structural marks (newlines, `;`, `-`, `[`, `(`, `{`) |
-| List | 128 items |
-| Table | 128 rows, 16 columns |
-| One block other than a Mermaid diagram | 16 KiB |
+| Mermaid diagrams | 500; each at most 16 KiB and 768 structural marks (newlines, `;`, `-`, `[`, `(`, `{`) |
+| List | 1,280 items |
+| Table | 1,280 body rows, 16 columns |
+| List, table, or block quote | 160 KiB of parsed content, including formatting overhead |
+| Individual paragraph, list item, table row, or ordinary code block | 16 KiB of parsed content |
 | Images loaded | 8 |
 
 A Mermaid diagram over its byte or mark limit shows its source instead;
@@ -101,7 +114,7 @@ Override Mermaid limits in the viewer machine's `$EV_HOME/settings.json`
 ```json
 {
   "preview": {
-    "max_mermaid_diagrams": 50,
+    "max_mermaid_diagrams": 500,
     "max_mermaid_bytes": 16384,
     "max_mermaid_marks": 768
   }
@@ -228,8 +241,11 @@ stays in the editor, and the notice names what to do:
 | Another client controls the session | **Take control to save** |
 | Closing with unsaved edits | **Save**, **Discard draft**, **Cancel** |
 
-The editor accepts UTF-8 text files of at most 1 MiB (the server's error
-says `1 MB`). Binary files and larger files do not open.
+The editor opens UTF-8 text files of at most 2.5 MiB on updated servers.
+Binary files and larger files do not open. Update both Desk and the server
+for large files: older servers enforce a lower file size limit, and older
+clients can reject large responses that contain both working text and Git HEAD.
+The editor does not show changed-line marks when either version exceeds 2 MiB.
 
 ## For contributors
 

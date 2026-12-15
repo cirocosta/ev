@@ -1008,6 +1008,15 @@ fn a_failed_last_turn_is_a_failed_mark_until_work_runs_again() {
     assert_eq!(word.map(|(text, _)| text), Some("Failed"));
 }
 
+#[test]
+fn questions_are_blue_and_approvals_are_amber() {
+    use ev_desk::sidebar::mark_word;
+    use ev_desk::theme::role;
+
+    assert_eq!(mark_word(Mark::Question), Some(("Question", role::BLUE)));
+    assert_eq!(mark_word(Mark::Approval), Some(("Approval", role::ACCENT)));
+}
+
 /// A right click at a window point.
 fn right_click(rig: &mut Rig, x: f32, y: f32) {
     let at = |kind| {

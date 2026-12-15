@@ -237,7 +237,7 @@ keeps counts from sessions that have since gone away.
 
 `METRICS` in [timing.rs](../crates/ev-protocol/src/timing.rs) declares
 every metric the route reports; serializing an undeclared key fails the
-build, and a test holds the [table](http-api-routes.md#timing-metrics)
+build, and a test holds the [table](http-api-timing.md)
 to the declarations.
 
 ## The life of a turn

@@ -119,7 +119,7 @@ fn fixture_with(source: &str, companion: bool) -> TimelineRig {
     if companion {
         rig.send(Event::Visibility(true));
         rig.nudge();
-        rig.click_label("Open Preview");
+        rig.preview_shortcut();
     } else {
         rig.desk().toggle_file_preview();
         rig.send(Event::Visibility(true));

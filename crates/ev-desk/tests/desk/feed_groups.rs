@@ -69,7 +69,7 @@ fn heads(rig: &mut Rig) -> Vec<screen::Shown> {
 }
 
 #[test]
-fn two_calls_fold_under_a_header_and_an_answer_or_the_plan_ends_the_run() {
+fn a_plan_joins_work_but_prose_and_session_send_end_the_run() {
     let mut j = Journal::new(json!({}));
     open_turn(&mut j);
     // one call alone: no header
@@ -81,7 +81,7 @@ fn two_calls_fold_under_a_header_and_an_answer_or_the_plan_ends_the_run() {
     );
     shell(&mut j, 3, "b", "pwd", 0, None);
     shell(&mut j, 4, "c", "date", 0, None);
-    // the plan ends the run
+    // The checklist sits inside the group without splitting the run.
     j.call(
         5,
         "p",
@@ -104,7 +104,7 @@ fn two_calls_fold_under_a_header_and_an_answer_or_the_plan_ends_the_run() {
     let mut rig = Rig::with_journal(&j.text());
     let heads = heads(&mut rig);
     let labels: Vec<String> = heads.iter().map(|h| h.texts[0].text.clone()).collect();
-    assert_eq!(labels, ["Ran 2 commands", "Ran 2 commands"], "{heads:#?}");
+    assert_eq!(labels, ["Ran 4 commands, updated the plan"], "{heads:#?}");
     // the lone calls before and after are lines of their own, at the
     // level a group's header is
     let calls = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)));
@@ -115,9 +115,13 @@ fn two_calls_fold_under_a_header_and_an_answer_or_the_plan_ends_the_run() {
             .all(|r| !r.has("pwd") && !r.has("whoami"))
     );
     let first = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0].1;
+    let plan = rows_where(&mut rig, |b| matches!(b, RowBody::Plan(_)))[0].1;
+    assert!(screen::shown(&mut rig).iter().all(|r| r.id != plan));
     click_on(&mut rig, first, Hit::Fold);
-    assert!(screen::shown(&mut rig).iter().all(|r| !r.has("whoami")));
+    assert!(screen::shown(&mut rig).iter().any(|r| r.has("whoami")));
     let grouped = painted(&mut rig, calls[1].1);
+    let checklist = screen::row(&mut rig, plan).expect("checklist revealed by the group");
+    assert_eq!(checklist.texts[0].x, grouped.texts[0].x);
     assert!(lone.has("ls") && grouped.has("pwd"));
     assert!(
         grouped.texts[0].x > lone.texts[0].x
@@ -127,16 +131,32 @@ fn two_calls_fold_under_a_header_and_an_answer_or_the_plan_ends_the_run() {
 }
 
 #[test]
-fn merged_shell_reports_and_a_diff_do_not_make_a_group() {
+fn merged_shell_reports_count_as_calls_but_a_diff_does_not() {
     // one process and the two polls merged into it
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
     let all = std::fs::read_to_string(format!("{dir}/continuous-shell.jsonl")).expect("fixture");
     let first: String = all.lines().take(12).collect::<Vec<_>>().join("\n");
     let mut rig = Rig::with_journal(&first);
-    assert!(
-        heads(&mut rig).is_empty(),
-        "three calls, one surface, no group"
-    );
+    // The explanation between the polls separates the first two calls
+    // from the last one. The first two share one process surface.
+    let groups = heads(&mut rig);
+    assert_eq!(groups.len(), 1);
+    let group = groups[0].id;
+    let tools: Vec<_> = rig
+        .desk()
+        .feed()
+        .expect("feed")
+        .snapshot()
+        .rows
+        .iter()
+        .filter(|r| r.depth <= 2 && matches!(&*r.body, RowBody::Tool(_)))
+        .map(|r| r.id.0)
+        .collect();
+    assert_eq!(tools.len(), 1);
+    assert!(groups[0].has("Ran 2 commands"));
+    assert!(screen::row(&mut rig, tools[0]).is_none());
+    click_on(&mut rig, group, Hit::Fold);
+    assert!(screen::row(&mut rig, tools[0]).is_some_and(|r| r.has("cargo test")));
     // one edit and its diff
     let mut j = Journal::new(json!({}));
     open_turn(&mut j);
@@ -298,12 +318,13 @@ fn a_thought_is_closed_by_default_and_says_how_it_went() {
     );
     shell(&mut j, 7, "e", "uname", 0, None);
     think(&mut j, "s5", "still going", None);
-    let mut rig = Rig::with_journal(&j.text());
+    let (mut rig, bus) = Rig::with_bus(&j.text());
     let thoughts = rows_where(&mut rig, |b| matches!(b, RowBody::Thinking(_)));
-    let lines: Vec<String> = thoughts
+    let painted_thoughts: Vec<_> = thoughts
         .iter()
-        .map(|&(_, id)| painted(&mut rig, id).line())
+        .map(|&(_, id)| painted(&mut rig, id))
         .collect();
+    let lines: Vec<_> = painted_thoughts.iter().map(|row| row.line()).collect();
     assert_eq!(
         lines,
         [
@@ -312,9 +333,26 @@ fn a_thought_is_closed_by_default_and_says_how_it_went() {
             "Thought",
             "Thought (interrupted)",
             "Thought for 5s | (capture limit reached)",
-            "\u{25CF} | Thinking...",
+            "Thinking...",
         ]
     );
+    let live = &painted_thoughts[5];
+    let label_x = live.texts[0].x - live.rect.x;
+    j.push(
+        8,
+        "thinking",
+        json!({"op": "end", "turn": "t1", "segment": "s5", "duration_ms": 2000,
+            "truncated": false, "interrupted": false}),
+    );
+    let journal = j.text();
+    bus.append(journal.lines().last().unwrap());
+    let events = journal.lines().count() as u64;
+    rig.settle("the last thought ends", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().events >= events)
+    });
+    let done = painted(&mut rig, live.id);
+    assert_eq!(done.line(), "Thought for 2s");
+    assert_eq!(done.texts[0].x - done.rect.x, label_x);
     // closed: its text is not on screen until a click opens it
     let text_shown = |rig: &mut Rig| {
         screen::shown(rig)

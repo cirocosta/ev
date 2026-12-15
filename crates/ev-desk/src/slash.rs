@@ -76,7 +76,7 @@ const COMMANDS: [(Command, &str, &str); 19] = [
     (
         Command::Archive,
         "/archive",
-        "Archive and remove an eligible clean checkout; keep it from the session menu",
+        "Archive this session and remove its managed workspace",
     ),
     (Command::Help, "/help", "List the commands"),
 ];

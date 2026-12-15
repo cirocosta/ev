@@ -584,8 +584,8 @@ fn replace(rig: &mut crate::common::Rig, source: &str) {
 
 fn frame(rig: &mut crate::common::Rig) {
     let before = rig.frames();
-    rig.script.wake_pending();
     rig.pool.run_pending(usize::MAX);
+    rig.script.wake_pending();
     assert!(rig.script.frame(rig.window));
     assert_eq!(rig.frames(), before + 1);
 }
@@ -1012,6 +1012,28 @@ fn an_old_presented_canvas_cannot_open_a_different_accepted_revision() {
 }
 
 #[test]
+fn expanded_canvas_sleeps_until_its_prepare_finishes() {
+    let (mut rig, _notifications) = crate::common::preview_expand::no_store();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    assert!(rig.script.frame(rig.window));
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    // the modal can change the control under the resting pointer.
+    if rig.script.frame(rig.window) {
+        assert_eq!(rig.script.handler().stats().cause.kind, "hover");
+    }
+    assert!(rig.pool.queued() > 0);
+    assert!(!rig.script.frame(rig.window), "held canvas must not poll");
+
+    assert!(rig.pool.run_pending(usize::MAX) > 0);
+    assert!(rig.script.wake_pending());
+    assert!(rig.script.frame(rig.window), "the ready canvas must paint");
+    assert_eq!(rig.script.handler().stats().cause.kind, "wake");
+    assert_rests(&mut rig, "prepared canvas");
+}
+
+#[test]
 fn no_store_open_resize_close_churn_stays_idle_without_demanding_any_modal_tiles() {
     let (mut rig, _notifications) = crate::common::preview_expand::no_store();
     let loads = rig.images.stats().loads;
@@ -1292,16 +1314,23 @@ fn modal_tiles(rig: &crate::common::Rig) -> Vec<ev_draw::image::ImageKey> {
 
 #[test]
 fn theme_change_replaces_modal_tiles_without_changing_its_owner_or_inline_reader() {
+    use ev_draw::{color::PaletteIndex, image::ImageState};
     use std::{sync::Arc, time::Duration};
     let mut rig = fixture();
-    let point = body(&mut rig);
-    pointer(&mut rig, PointerKind::Down, Button::Left, point);
-    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    let overview = open_settled(&mut rig);
+    let clip = overview[0].1.clip;
+    rig.send(Event::Magnify(ev_host::Magnify::new(
+        7.0,
+        (clip[0] + clip[2] / 2.0, clip[1] + clip[3] / 2.0),
+    )));
     rig.pump();
     assert!(rig.images.wait_idle(Duration::from_secs(20)));
     rig.pump();
     let old = modal_tiles(&rig);
-    assert_ne!(old.as_slice(), []);
+    assert!(
+        old.iter()
+            .any(|key| !overview.iter().any(|(draw, _)| draw.key == *key))
+    );
     let sources = Arc::clone(
         rig.desk()
             .shown_preview()
@@ -1316,8 +1345,23 @@ fn theme_change_replaces_modal_tiles_without_changing_its_owner_or_inline_reader
     rig.pump();
     assert!(rig.rect_of("Expanded diagram").is_some());
     let new = modal_tiles(&rig);
-    assert_ne!(new.as_slice(), []);
-    assert_ne!(old, new);
+    assert!(!new.is_empty());
+    assert!(new.iter().all(|key| !old.contains(key)));
+    let bg = ev_desk::theme::palette(false).get(PaletteIndex(ev_desk::theme::role::BG));
+    assert!(
+        new.iter().all(|key| {
+            let ImageState::Ready(image) = rig.images.peek(*key) else {
+                return false;
+            };
+            image
+                .pixels()
+                .unwrap()
+                .data()
+                .chunks_exact(4)
+                .any(|pixel| pixel == [bg.r, bg.g, bg.b, 255])
+        }),
+        "every resolved modal tile has the current canvas color"
+    );
     assert!(Arc::ptr_eq(
         &sources,
         rig.desk()

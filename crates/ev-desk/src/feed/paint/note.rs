@@ -4,9 +4,7 @@
 use std::fmt::Write as _;
 
 use ev_draw::geom::{Point, Rect};
-use ev_live::row::{
-    MemoryFact, MemoryRow, NoteKind, NoteRow, SetupLine, SetupState, ThinkingHead, ThinkingState,
-};
+use ev_live::row::{MemoryFact, MemoryRow, NoteKind, NoteRow, SetupLine, SetupState, ThinkingHead};
 use ev_ui::slot;
 
 use super::{Canvas, LABEL, LEVEL, lines_guess, tint};
@@ -177,15 +175,11 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     // the kind's icon in the gutter, as the calls around it have; the
     // whole line still opens the thought
     c.gutter_kind(crate::icons::Icon::Brain, slot::TEXT_DIM, x, (0.0, LABEL));
-    let mut at = x + LEVEL;
-    if t.state == ThinkingState::Live {
-        c.label("\u{25CF}", tint(st.small, slot::TEXT_DIM), at, 0.0);
-        at += 15.0;
-    }
+    let at = x + LEVEL;
     // the summary line reads like an activity group's: one type and ink
-    at += c.label(&t.label, tint(st.row_title, slot::TEXT), at, 0.0) + 8.0;
+    let width = c.label(&t.label, tint(st.row_title, slot::TEXT), at, 0.0);
     if t.truncated {
-        c.label("(capture limit reached)", st.small, at, 0.0);
+        c.label("(capture limit reached)", st.small, at + width + 8.0, 0.0);
     }
     if foldable {
         c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEAD + 4.0), Hit::Fold);

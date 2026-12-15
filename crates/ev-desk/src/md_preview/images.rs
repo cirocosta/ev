@@ -228,6 +228,29 @@ impl MdPreview {
         self.image_source = Source::new(session, root, path);
     }
 
+    /// The admitted session changed within the same workspace and path.
+    pub(crate) fn rebind_image_source(
+        &mut self,
+        session: &SessionKey,
+        root: &Arc<str>,
+        path: &str,
+    ) {
+        self.change_source();
+        self.set_image_source(session, root, path);
+        self.retire_images(None);
+        let mut rows = Vec::new();
+        if !self.list.images.assets.is_empty() {
+            for asset in &mut Arc::make_mut(&mut self.list.images).assets {
+                if !matches!(asset.state, State::Idle) {
+                    // queued replies no longer match a reading key
+                    asset.state = State::Idle;
+                    rows.extend_from_slice(&asset.rows);
+                }
+            }
+        }
+        self.bump(&rows);
+    }
+
     pub(crate) fn load_visible_images(
         &mut self,
         revision: FileRevision,

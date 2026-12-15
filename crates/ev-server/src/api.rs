@@ -178,11 +178,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         .jira()
         .configured()
         .then_some(ev_session::jira::CAPABILITY);
-    let reclaim = app
-        .sessions
-        .supports_volume_reclaim()
-        .then_some(ev_protocol::ARCHIVE_VOLUME_RECLAIM);
-    let capabilities = [goals, jira.as_slice(), reclaim.as_slice()].concat();
+    let capabilities = [goals, jira.as_slice()].concat();
     Ok(json_response(Info {
         api: ev_protocol::API,
         build: &app.config.build,

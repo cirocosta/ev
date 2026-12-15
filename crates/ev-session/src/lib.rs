@@ -1,6 +1,4 @@
 //! Durable session ownership, execution, recovery, and cursor subscriptions.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod archive_reclaim;
 mod background;
 mod blobs;
 pub mod bugs;
@@ -187,10 +185,6 @@ mod manager_state {
         pub(super) jira: super::jira::Service,
         pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
         pub(crate) operations: operations::Operations,
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        pub(crate) reclaim_gates: Mutex<Vec<super::archive_reclaim::Gate>>,
-        #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-        pub(crate) reclaim_inspection_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
         pub(crate) blob_proofs: Mutex<crate::blobs::Proofs>,
         pub(crate) stopped: AtomicBool,
         /// Summaries of unloaded sessions, kept across restarts.
@@ -266,10 +260,6 @@ impl Manager {
             config: Arc::new(config),
             sessions: Mutex::default(),
             operations: operations::Operations::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            reclaim_gates: Mutex::default(),
-            #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-            reclaim_inspection_hook: Mutex::default(),
             blob_proofs: Mutex::default(),
             stopped: AtomicBool::new(false),
             summaries: Mutex::new(summaries::KeptSummaries {
@@ -408,12 +398,6 @@ impl Manager {
             }
             break (reservation, running, parent);
         };
-        self.check_reclaim_admission(&description)?;
-        if !managed(&description) && !Path::new(text(&description, "cwd")).is_dir() {
-            return Err(SessionError::invalid(
-                "session directory is no longer available",
-            ));
-        }
         // discovery reads files and runs `git` under the slot; the journal
         // needs no bound, since each loaded session keeps it open anyway.
         self.discover(&mut description)?;
@@ -471,7 +455,6 @@ impl Manager {
                 None => self.load_locked(parent_id)?,
             });
         }
-        self.check_reclaim_admission(&description)?;
         self.discover(&mut description)?;
         if let Some(parent) = &parent {
             admit_child(parent, &description)?;
@@ -1434,9 +1417,10 @@ struct Inner {
     remote_stop_generations: std::collections::HashMap<String, u64>,
     stopping: bool,
     closing: bool,
+    // client whose refreshed fence repaired this close on the loaded session
+    refreshed_archive_client: Option<String>,
     cascading: bool,
     resource_cleanup: ResourceCleanup,
-    archive_draining: bool,
     saving: bool,
     broken: Option<SessionError>,
     /// A refused opening has no worker, even if its prefix needs repair.
@@ -1497,6 +1481,8 @@ pub struct Session {
     subscriber_walk: session_perf::SubscriberWalk,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
+    /// Optional decoder help, used only after releasing the owner lock.
+    skill_matches: Mutex<ev_protocol::authority::SkillMatches>,
     blob_lock: Mutex<()>,
     memory_edits: Mutex<()>,
     lifecycle: Mutex<()>,
@@ -1722,9 +1708,9 @@ impl Session {
                 remote_stop_generations: HashMap::default(),
                 stopping: false,
                 closing: false,
+                refreshed_archive_client: None,
                 cascading: false,
                 resource_cleanup: ResourceCleanup::Pending,
-                archive_draining: false,
                 saving: false,
                 broken: None,
                 opening_refusal: None,
@@ -1755,6 +1741,7 @@ impl Session {
             subscriber_walk: session_perf::SubscriberWalk::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
+            skill_matches: Mutex::default(),
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),
@@ -1782,6 +1769,11 @@ impl Session {
     #[cfg(feature = "test-support")]
     pub fn fail_next_journal_sync(&self) {
         lock(&self.inner).journal.fail_next_sync();
+    }
+    /// Inject a one-shot journal sync failure for the specified record type.
+    #[cfg(feature = "test-support")]
+    pub fn fail_journal_sync_for(&self, kind: &'static str) {
+        lock(&self.inner).journal.fail_sync_for(kind);
     }
     /// Run a one-shot test hook after the next journal write and before its sync.
     #[cfg(feature = "test-support")]
@@ -2911,10 +2903,16 @@ impl Session {
     }
 
     fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
+        self.replay_storage(owner, false)
+    }
+
+    // archive admission is rechecked after replay. Until then, do not end a
+    // live turn, discard inputs, refill launches, or start a worker.
+    fn replay_storage(&self, owner: &mut Inner, archive_only: bool) -> Result<()> {
         if owner.unloaded {
             return Err(SessionError::closed());
         }
-        if owner.cancel.is_some() || owner.saving {
+        if owner.cancel.is_some() || owner.saving || (archive_only && owner.forwarding) {
             return Err(SessionError::conflict(
                 "the session is stopping after a storage failure; retry once it settles",
             ));
@@ -2961,6 +2959,12 @@ impl Session {
             }
         }
         owner.broken = None;
+        if archive_only {
+            if owner.state.turn.is_none() {
+                owner.recovery_usage = Default::default();
+            }
+            return Ok(());
+        }
         if cause.is_some() || kinds.iter().any(|kind| kind == "delegation") {
             self.enable_remote_refill();
         }
@@ -3083,7 +3087,7 @@ impl Session {
                 "discard",
                 "discard",
                 json!({"input":input.id,"reason":reason}),
-                AppendClass::Finalization,
+                AppendClass::ArchiveReplayableFinalization,
             )?;
         }
         Ok(())
@@ -3882,12 +3886,6 @@ fn summarize(
     }
     if let Some(archive) = &state.archive {
         object.insert("archive".into(), archive.clone());
-    } else if state.archive_reclaim.is_some() {
-        // A crash may leave the durable close before the armed record.
-        object.insert(
-            "archive".into(),
-            json!({"reclaim_phase":"pending","complete":false}),
-        );
     }
     if let Some(goal) = &state.view.goal {
         object.insert("goal".into(), json!(goal));

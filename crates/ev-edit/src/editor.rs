@@ -327,6 +327,7 @@ pub struct Editor {
     pub(crate) blink_on: bool,
     want_find_focus: bool,
     want_focus: bool,
+    keyboard_from: Option<Id>,
     node_rect: Option<Rect>,
 }
 
@@ -410,6 +411,7 @@ impl Editor {
             blink_on: true,
             want_find_focus: false,
             want_focus: false,
+            keyboard_from: None,
             node_rect: None,
         };
         e.restyle();
@@ -573,7 +575,7 @@ impl Editor {
         self.hl.as_ref().map(Highlighter::stats)
     }
 
-    /// The footer's two lines.
+    /// The footer's left and right labels.
     pub fn footer_text(&self) -> (&str, &str) {
         (&self.footer.left, &self.footer.right)
     }
@@ -642,6 +644,13 @@ impl Editor {
     /// Takes keyboard focus on the next frame.
     pub fn request_focus(&mut self) {
         self.want_focus = true;
+    }
+
+    /// Take the keyboard from a field this editor replaces. Only the
+    /// first input pass can accept keys and plain commits for that field.
+    pub fn request_focus_from(&mut self, field: Id) {
+        self.request_focus();
+        self.keyboard_from = Some(field);
     }
 
     /// Queues an input event for the next frame as if the host had sent it
@@ -746,6 +755,8 @@ impl Editor {
                 close,
                 generation,
                 token: self.doc.save_token(),
+                snapshot: self.doc.buffer().snapshot(),
+                revision: self.doc.buffer().revision(),
             }));
         }
     }
@@ -874,6 +885,10 @@ impl Editor {
         copy: &mut Option<(usize, String)>,
     ) -> Vec<FindInput> {
         let mut find_inputs = Vec::<FindInput>::new();
+        let previous = self
+            .keyboard_from
+            .take()
+            .filter(|&id| ui.focus_requests_allowed() && ui.focused() == Some(id));
         for (at, e) in ui.events().enumerate() {
             if matches!(e.event, Event::Pointer(_)) {
                 self.reconcile_capture(e.press_epoch(), e.press_owner());
@@ -884,7 +899,15 @@ impl Editor {
             if e.consumed() && !matches!(e.event, Event::Pointer(_)) {
                 continue;
             }
-            let mine = e.target == Some(self.full);
+            // pointer geometry and IME replacement ranges still belong
+            // to the previous widget.
+            let inherited = previous.is_some()
+                && e.target == previous
+                && matches!(
+                    e.event,
+                    Event::Key(_) | Event::Text(TextEvent::Commit(_), _)
+                );
+            let mine = inherited || e.target == Some(self.full);
             if find_inputs
                 .last()
                 .is_some_and(|input| input.through.is_none_or(|end| at <= end))
@@ -901,7 +924,14 @@ impl Editor {
                 now: self.clock,
             };
             let wants_find_focus = self.want_find_focus;
-            if self.handle(&e.event, mine, focused, &cx, ui, Some(e.press_epoch())) {
+            if self.handle(
+                &e.event,
+                mine,
+                focused || inherited,
+                &cx,
+                ui,
+                Some(e.press_epoch()),
+            ) {
                 if let Some(text) = self.doc.take_copy() {
                     *copy = Some((e.order, text));
                 }
@@ -909,7 +939,7 @@ impl Editor {
                 if !wants_find_focus
                     && self.want_find_focus
                     && ui.focus_requests_allowed()
-                    && let Some(input) = self.find_input_after(ui, at)
+                    && let Some(input) = self.find_input_after(ui, at, e.target)
                 {
                     find_inputs.push(input);
                 }
@@ -929,11 +959,16 @@ impl Editor {
         find_inputs
     }
 
-    fn find_input_after(&mut self, ui: &Ui, trigger: usize) -> Option<FindInput> {
+    fn find_input_after(
+        &mut self,
+        ui: &Ui,
+        trigger: usize,
+        owner: Option<Id>,
+    ) -> Option<FindInput> {
         let mut through = None;
         let mut transfer = !self.doc.composing();
         for (at, event) in ui.events().enumerate().skip(trigger + 1) {
-            let mine = event.target == Some(self.full);
+            let mine = event.target == owner;
             let moved = match &event.event {
                 Event::Key(key) => {
                     let down = key.state == KeyState::Down;
@@ -997,8 +1032,17 @@ impl Editor {
         press_epoch: Option<u64>,
     ) -> bool {
         match event {
-            Event::Key(k) if k.state == KeyState::Down && focused && mine => self.key(k, cx, ui),
+            Event::Key(k) if k.state == KeyState::Down && focused && mine => {
+                let used = self.key(k, cx, ui);
+                if used {
+                    self.files.dismiss_saved();
+                }
+                used
+            }
             Event::Text(t, time) if focused && mine => {
+                if !matches!(t, TextEvent::CancelCompose) {
+                    self.files.dismiss_saved();
+                }
                 self.text_input(t, *time, cx);
                 true
             }
@@ -1462,7 +1506,7 @@ impl Editor {
                 Role::TextField,
                 Sizing::GROW,
                 Sizing::GROW,
-                ev_ui::NO_RING,
+                ev_ui::FocusIndicator::Custom,
             ));
             if focused {
                 self.inform_input_method(ui, metrics);
@@ -1480,9 +1524,18 @@ impl Editor {
                 ..Style::row().width(Sizing::GROW)
             };
             ui.container(FOOTER, &bar, |ui| {
-                ui.label(Id::new("l"), &self.footer.left, &caption, false);
+                let (left, right) = self.footer_text();
+                ui.label(Id::new("l"), left, &caption, false);
+                // leave the full command or search prompt visible while typing it.
+                if self.doc.pending().is_empty()
+                    && self.doc.find.prompt_text().is_none()
+                    && let Some(notice) = self.files.footer_notice()
+                {
+                    ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                    ui.label(Id::new("save-status"), notice, &caption, false);
+                }
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                ui.label(Id::new("r"), &self.footer.right, &caption, false);
+                ui.label(Id::new("r"), right, &caption, false);
             });
         });
         let response = response.unwrap_or_else(|| {
@@ -1491,7 +1544,7 @@ impl Editor {
                 Role::TextField,
                 Sizing::GROW,
                 Sizing::GROW,
-                ev_ui::NO_RING,
+                ev_ui::FocusIndicator::Custom,
             )
         });
         self.node_rect = response.rect();
@@ -1610,6 +1663,9 @@ impl Editor {
     }
 
     fn declare_notice(&mut self, ui: &mut Ui, caption: TextStyle, border: Paint, fill: Paint) {
+        if self.files.footer_notice().is_some() {
+            return;
+        }
         let buttons: Vec<(&'static str, Control)> = if let Some(d) = self.files.dialog() {
             d.buttons.iter().map(|b| (b.label, b.control)).collect()
         } else {

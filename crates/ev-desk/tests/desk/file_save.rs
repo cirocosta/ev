@@ -23,6 +23,26 @@ fn says(rig: &Rig, text: &str) -> bool {
         .any(|n| n.label().contains(text))
 }
 
+fn label_parent(rig: &Rig, text: &str) -> usize {
+    rig.script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|node| node.label().contains(text))
+        .and_then(|node| node.parent())
+        .unwrap_or_else(|| panic!("no parent for label containing {text:?}"))
+}
+
+fn editor_rect(rig: &mut Rig) -> Rect {
+    rig.desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .text_rect()
+}
+
 fn click_at(rig: &mut Rig, rect: Rect) {
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
 }
@@ -114,17 +134,43 @@ fn typing_then_w_sends_the_text_with_the_version_and_the_tab_is_clean() {
 }
 
 #[test]
-fn a_save_in_flight_shows_as_saving_and_a_second_w_sends_nothing() {
+fn routine_save_feedback_shares_the_footer_without_shrinking_the_editor() {
     let (mut rig, bus) = opened("abc\n");
     type_in(&mut rig, "X");
+    let viewport = editor_rect(&mut rig);
     command(&mut rig, "w");
     rig.settle("the save is sent", |_| bus.file_calls().len() == 2);
-    assert!(says(&rig, "Saving"), "the notice says so");
-    command(&mut rig, "w");
-    rig.pump();
+    rig.nudge();
+    assert_eq!(
+        label_parent(&rig, "Saving..."),
+        label_parent(&rig, "Modified  Ln ")
+    );
+    assert_eq!(editor_rect(&mut rig), viewport);
+
+    press(&mut rig, ':');
+    assert!(says(&rig, "NORMAL  :"));
+    assert!(!says(&rig, "Saving..."), "the command takes priority");
+    press(&mut rig, 'w');
+    rig.enter(false);
     assert_eq!(bus.file_calls().len(), 2, "no second save");
+    press(&mut rig, 'i');
+    rig.type_text("Y");
+    assert_eq!(
+        label_parent(&rig, "INSERT"),
+        label_parent(&rig, "Saving...")
+    );
+    assert_eq!(editor_rect(&mut rig), viewport);
+
     consumed(&mut rig, || bus.answer_save(1, Ok("v2")));
-    assert!(!dirty(&mut rig));
+    assert!(dirty(&mut rig), "the newer edit has not been saved");
+    let footer = label_parent(&rig, "File saved");
+    assert_eq!(label_parent(&rig, "INSERT"), footer);
+    assert_eq!(label_parent(&rig, "Modified  Ln "), footer);
+    assert_eq!(editor_rect(&mut rig), viewport);
+
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(!says(&rig, "File saved"));
+    assert_eq!(label_parent(&rig, "NORMAL"), label_parent(&rig, "Ln "));
 }
 
 #[test]
@@ -144,7 +190,11 @@ fn a_refused_save_keeps_the_text_and_says_why() {
     });
     assert_eq!(text(&mut rig), "Xabc\n");
     assert!(dirty(&mut rig));
-    assert!(says(&rig, "must be UTF-8 text"), "the notice names why");
+    assert_ne!(
+        label_parent(&rig, "must be UTF-8 text"),
+        label_parent(&rig, "Modified  Ln "),
+        "the notice stays outside the status bar"
+    );
     assert!(node_from(&rig, "Copy draft", 0.0).is_some());
 }
 
