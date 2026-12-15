@@ -1118,9 +1118,12 @@ impl Hub {
     /// not open fails at once, and a full queue refuses the command.
     /// Inputs and goal changes use the owner observed at this call. Use
     /// [`Hub::request_submit`] to retain a binding across input retries.
+    /// A takeover must use [`Self::request_submit`] with the owner shown
+    /// when the person confirmed it. Never infer that owner at dispatch.
     pub fn request(&self, session: &SessionKey, command: Command) -> RequestId {
-        let binding = (command.is_input() || matches!(command, Command::Goal(_)))
-            .then(|| self.submit_binding(session));
+        let binding = (!command.input_takes_control()
+            && (command.is_input() || matches!(command, Command::Goal(_))))
+        .then(|| self.submit_binding(session));
         request_in(&self.inner, session, command, binding)
     }
 
@@ -3172,6 +3175,17 @@ fn request_in(
             counted,
         });
     };
+    if command.input_takes_control()
+        && submit
+            .as_ref()
+            .is_none_or(|binding| binding.incarnation().is_none())
+    {
+        refuse(
+            false,
+            "Taking control requires a bound session incarnation.",
+        );
+        return id;
+    }
     if submit
         .as_ref()
         .is_some_and(|binding| binding.0.session != *session)
@@ -3255,6 +3269,7 @@ fn stage_command(
             text,
             mode,
             attachments,
+            ..
         } => {
             // an input of images only shows their count
             let text = if attachments.is_empty() {

@@ -1587,6 +1587,11 @@ impl Rig {
         Self::with_children(journal, controller, &[])
     }
 
+    /// A controlled session whose live owner can accept guarded input.
+    pub fn controlled_session(journal: &str, controller: &str) -> (Rig, Bus) {
+        Self::with_control(&with_incarnation(journal), controller)
+    }
+
     /// Like `with_control`, for a source that also serves the journals of
     /// `children` (session id and journal), which the parent can show.
     pub fn with_children(journal: &str, controller: &str, children: &[(&str, &str)]) -> (Rig, Bus) {
@@ -1807,4 +1812,13 @@ pub fn started_session(id: &str, incarnation: &str) -> ev_live::Batch {
             "live": {"status": {"activity": ""}, "controller": "", "text": ""}
         })),
     ])
+}
+
+/// Add an incarnation only to fixtures that exercise guarded owner writes.
+pub fn with_incarnation(journal: &str) -> String {
+    journal.replacen(
+        r#""cwd":"/w""#,
+        r#""cwd":"/w","incarnation":"fixture-life""#,
+        1,
+    )
 }

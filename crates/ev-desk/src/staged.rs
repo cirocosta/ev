@@ -1919,6 +1919,7 @@ mod missing_tests {
                 text: "must not send".into(),
                 mode: ev_live::SubmitMode::Steer,
                 attachments: Vec::new(),
+                take_control: false,
             },
         ] {
             let mut request = source.request(key.clone(), command);

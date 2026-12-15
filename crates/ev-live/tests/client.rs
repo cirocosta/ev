@@ -1755,6 +1755,7 @@ fn commands_reach_the_server_with_their_bodies() {
             id: input.into(),
             mode: ev_live::SubmitMode::Steer,
             attachments: Vec::new(),
+            take_control: false,
         },
         Command::Decide {
             approval: "a1".into(),
@@ -1812,6 +1813,7 @@ fn submit(text: &str, id: &str) -> Command {
         id: id.into(),
         mode: ev_live::SubmitMode::Steer,
         attachments: Vec::new(),
+        take_control: false,
     }
 }
 
@@ -1928,6 +1930,7 @@ fn hub_request_refuses_input_on_an_older_peer() {
             id: input.into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         },
     );
     assert_no_commands(&server, &id(1));
@@ -2657,6 +2660,29 @@ fn a_submit_binding_cannot_be_reused_for_another_session() {
 }
 
 #[test]
+fn takeover_input_without_binding_is_not_sent() {
+    let (server, rig, key) = guarded_rig();
+    let request = rig.hub.request(
+        &key,
+        Command::Steer {
+            id: "a".repeat(32),
+            text: "steer".into(),
+            turn: "turn-a".into(),
+            attachments: vec![],
+            take_control: true,
+        },
+    );
+    wait_for("unbound takeover refused", WAIT, || {
+        matches!(
+            rig.hub.requests().load().outcome(&key, request),
+            Some(ev_live::Outcome::Failed(_))
+        )
+    });
+    assert_no_commands(&server, &id(1));
+    rig.hub.shutdown();
+}
+
+#[test]
 fn bound_plan_commands_keep_receipt_and_both_input_guards() {
     let (server, rig, key) = guarded_rig();
     let binding = rig.hub.submit_binding(&key);
@@ -2673,6 +2699,7 @@ fn bound_plan_commands_keep_receipt_and_both_input_guards() {
                 text: "steer".into(),
                 turn: "turn-a".into(),
                 attachments: vec![],
+                take_control: false,
             },
             binding
         ),
@@ -2685,6 +2712,7 @@ fn bound_plan_commands_keep_receipt_and_both_input_guards() {
         lineage: "journal".into(),
         expected_planning: false,
         attachments: vec![],
+        take_control: true,
     };
     assert_eq!(
         settle(queue.clone(), queue_binding.clone()),
@@ -2699,6 +2727,7 @@ fn bound_plan_commands_keep_receipt_and_both_input_guards() {
     assert_eq!(bodies[2]["lineage"], "journal");
     assert_eq!(bodies[2]["expected_planning"], false);
     assert_eq!(bodies[2]["input"]["expected_incarnation"], "original");
+    assert_eq!(bodies[2]["input"]["take_control"], true);
     server.set_journal(&id(1), idle_journal("replacement"));
     assert!(matches!(
         settle(queue, queue_binding),
@@ -2726,6 +2755,7 @@ fn lost_bound_plan_queue_remains_uncertain_after_a_refused_retry() {
         lineage: "journal".into(),
         expected_planning: true,
         attachments: vec![],
+        take_control: false,
     };
     let settle = |command| settle_bound(&rig, &key, command, binding.clone());
     server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);

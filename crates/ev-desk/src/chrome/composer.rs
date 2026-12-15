@@ -91,6 +91,8 @@ pub const MAX_LINES: u32 = 10;
 /// What a send means.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Send {
+    /// Run the literal command in the session workspace.
+    Shell,
     /// Steer only the turn shown when the reader chose this action.
     Steer(Arc<str>),
     /// Enter with no turn, or Cmd-Enter: its own turn, after the one that
@@ -204,7 +206,7 @@ fn failure_text(error: &RequestError) -> String {
 }
 
 fn send_failure(sent: &Sent, fate: Fate<'_>) -> String {
-    if sent.draft.shell {
+    if sent.draft.is_shell() {
         return match fate {
             Fate::Failed(RequestError::Uncertain(message)) =>
                 format!("{message}. Check the feed; Enter with the same draft reuses this command's ID."),
@@ -240,16 +242,19 @@ struct Draft {
     text: String,
     attachments: Vec<Attachment>,
     mode: Send,
-    shell: bool,
 }
 
 enum SendStep {
-    Claim(Option<Box<Command>>),
+    Claim(Box<Command>),
     Configure,
     Submit,
 }
 
 impl Draft {
+    fn is_shell(&self) -> bool {
+        self.mode == Send::Shell
+    }
+
     fn configure_or_submit(
         &self,
         hub: &Hub,
@@ -261,36 +266,34 @@ impl Draft {
                 hub.request_submit(session, command, self.binding.clone()),
                 SendStep::Configure,
             ),
-            None => (self.submit(hub, session), SendStep::Submit),
+            None => (self.submit(hub, session, false), SendStep::Submit),
         }
     }
 
-    fn submit(&self, hub: &Hub, session: &SessionKey) -> RequestId {
-        hub.request_submit(session, self.command(), self.binding.clone())
+    fn submit(&self, hub: &Hub, session: &SessionKey, take_control: bool) -> RequestId {
+        hub.request_submit(session, self.command(take_control), self.binding.clone())
     }
 
-    fn command(&self) -> Command {
+    fn command(&self, take_control: bool) -> Command {
         let id = self.input.clone();
-        if self.shell {
-            return Command::Shell {
+        match &self.mode {
+            Send::Shell => Command::Shell {
                 id,
                 command: shell_source(&self.text).expect("a shell draft").into(),
-            };
-        }
-        let text = self.text.clone();
-        let attachments = self.attachments.clone();
-        match &self.mode {
+            },
             Send::Steer(turn) => Command::Steer {
                 id,
-                text,
+                text: self.text.clone(),
                 turn: turn.to_string(),
-                attachments,
+                attachments: self.attachments.clone(),
+                take_control,
             },
             Send::Queue => Command::Submit {
                 id,
-                text,
+                text: self.text.clone(),
                 mode: SubmitMode::Queue,
-                attachments,
+                attachments: self.attachments.clone(),
+                take_control,
             },
             Send::PlanQueue {
                 lineage,
@@ -301,10 +304,11 @@ impl Draft {
                 expected_planning,
             } => Command::PlanQueue {
                 id,
-                text,
+                text: self.text.clone(),
                 lineage: lineage.clone(),
                 expected_planning: *expected_planning,
-                attachments,
+                attachments: self.attachments.clone(),
+                take_control,
             },
         }
     }
@@ -1024,7 +1028,7 @@ impl Composer {
         if (self.other.is_some() || self.refused_by.is_some())
             && (self.confirm.is_none() || self.shell_confirm != Some(revision))
         {
-            self.confirm = Some(Send::Queue);
+            self.confirm = Some(Send::Shell);
             self.shell_confirm = Some(revision);
             return false;
         }
@@ -1033,9 +1037,9 @@ impl Composer {
         self.send(
             hub,
             session,
-            (Send::Queue, self.field.text().to_owned(), Vec::new()),
-            true,
+            (Send::Shell, self.field.text().to_owned(), Vec::new()),
             binding,
+            false,
         );
         true
     }
@@ -1050,14 +1054,14 @@ impl Composer {
         hub: &Hub,
         session: &SessionKey,
         (mode, closed): (Send, bool),
-        binding: Option<SubmitBinding>,
+        binding: SubmitBinding,
     ) -> bool {
         self.planning_send = None;
         // The field can change again after a submit event in the same frame.
         if slash::fork_prompt(self.field.text()).is_some() {
             return false;
         }
-        self.submit_message(hub, session, (mode, closed), false, binding)
+        self.submit_message(hub, session, (mode, closed), false, Some(binding))
     }
 
     fn has_uncertain_input_retry(&self) -> bool {
@@ -1072,8 +1076,8 @@ impl Composer {
         let attachments = self.attach.ready().ok()?;
         (self.field.text().trim_end() == saved.text
             && attachments == saved.attachments
-            && !saved.shell)
-            .then(|| saved.mode.clone())
+            && !saved.is_shell())
+        .then(|| saved.mode.clone())
     }
 
     pub fn retry_input(&mut self, hub: &Hub, session: &SessionKey, closed: bool) -> bool {
@@ -1123,6 +1127,9 @@ impl Composer {
             return false;
         }
         // an image that is not ready holds the message back, and says which
+        // A direct composer action carries the presentation the reader
+        // confirmed. A retry or automatic handoff cannot request takeover.
+        let explicit_action = presented.is_some();
         let binding = self.start_binding.take().unwrap_or_else(|| {
             self.retry
                 .as_ref()
@@ -1148,8 +1155,17 @@ impl Composer {
             self.confirm = Some(mode);
             return false;
         }
+        let take_control = explicit_action
+            && self.confirm.as_ref() == Some(&mode)
+            && !self.has_uncertain_input_retry();
         self.confirm = None;
-        self.send(hub, session, (mode, text, attachments), false, binding);
+        self.send(
+            hub,
+            session,
+            (mode, text, attachments),
+            binding,
+            take_control,
+        );
         true
     }
 
@@ -1158,18 +1174,15 @@ impl Composer {
         hub: &Hub,
         session: &SessionKey,
         (mode, text, attachments): (Send, String, Vec<Attachment>),
-        shell: bool,
-        binding: ev_live::SubmitBinding,
+        binding: SubmitBinding,
+        take_control: bool,
     ) {
         self.forget_input_confirm = false;
         let recovering = self.has_uncertain_input_retry()
             && self.uncertain_input_retry().as_ref() == Some(&mode);
         let draft = match self.retry.take() {
             Some(draft)
-                if draft.text == text
-                    && draft.attachments == attachments
-                    && draft.mode == mode
-                    && draft.shell == shell =>
+                if draft.text == text && draft.attachments == attachments && draft.mode == mode =>
             {
                 draft
             }
@@ -1179,9 +1192,9 @@ impl Composer {
                 text,
                 attachments,
                 mode,
-                shell,
             },
         };
+        let shell = draft.is_shell();
         let chips = self.attach.ready_ids();
         if shell && self.other.is_none() && self.refused_by.is_some() {
             self.loose
@@ -1200,13 +1213,14 @@ impl Composer {
                 )
             })
             .flatten();
-        let (request, step) = if !shell && self.other.is_some() {
-            (
+        let (request, step) = match (take_control, configure) {
+            // A separately requested settings change needs control first.
+            (true, Some(change)) => (
                 hub.request_submit(session, Command::Claim, draft.binding.clone()),
-                SendStep::Claim(configure.map(Box::new)),
-            )
-        } else {
-            draft.configure_or_submit(hub, session, configure)
+                SendStep::Claim(Box::new(change)),
+            ),
+            (true, None) => (draft.submit(hub, session, true), SendStep::Submit),
+            (false, change) => draft.configure_or_submit(hub, session, change),
         };
         self.error = None;
         self.notice = None;
@@ -1535,7 +1549,7 @@ impl Composer {
         }
         if fate == Fate::Accepted {
             let configure = match sent.step {
-                SendStep::Claim(change) => change.map(|command| *command),
+                SendStep::Claim(change) => Some(*change),
                 SendStep::Configure => None,
                 SendStep::Submit => {
                     self.accept_send(&sent);
@@ -1548,7 +1562,7 @@ impl Composer {
         }
 
         if let Fate::Failed(RequestError::NotController { controller }) = fate {
-            if sent.draft.shell {
+            if sent.draft.is_shell() {
                 self.refused_by = Some(if controller.is_empty() {
                     "?".into()
                 } else {
@@ -1567,17 +1581,17 @@ impl Composer {
                 }
             }
         }
-        let input_unknown = !sent.draft.shell
+        let input_unknown = !sent.draft.is_shell()
             && matches!(sent.step, SendStep::Submit)
             && (fate == Fate::Unknown
                 || matches!(fate, Fate::Failed(error) if error.is_uncertain()));
         self.input_uncertain |= input_unknown;
-        self.error = Some(if self.input_uncertain && !sent.draft.shell {
+        self.error = Some(if self.input_uncertain && !sent.draft.is_shell() {
             UNKNOWN.to_owned()
         } else {
             send_failure(&sent, fate)
         });
-        if !sent.draft.shell {
+        if !sent.draft.is_shell() {
             let merged = stack(&sent.draft.text, self.field.text());
             if merged != self.field.text() {
                 self.field.set_text(&merged);
@@ -1593,7 +1607,7 @@ impl Composer {
     /// more or changed model while the request was in flight.
     fn accept_send(&mut self, sent: &Sent) {
         let draft = self.field.text();
-        if sent.draft.shell {
+        if sent.draft.is_shell() {
             if self.field.revision() == sent.draft_revision && draft == sent.draft.text {
                 self.field.set_text("");
             }
@@ -1608,7 +1622,7 @@ impl Composer {
         self.error = None;
         self.retry = None;
         self.input_uncertain = false;
-        if !sent.draft.shell && !sent.recovering && self.staged == sent.staged {
+        if !sent.draft.is_shell() && !sent.recovering && self.staged == sent.staged {
             self.staged = Staged::default();
         }
     }
@@ -1801,7 +1815,8 @@ impl Composer {
             && snap.question.is_none()
             && self.replying.is_none()
             && self.other_controller().is_none()
-            && self.submit(hub, session, (mode, snap.closed), None)
+            && slash::fork_prompt(self.field.text()).is_none()
+            && self.submit_message(hub, session, (mode, snap.closed), false, None)
     }
 
     pub fn planning_send_blocked(&self) -> bool {
@@ -2424,7 +2439,11 @@ pub(crate) fn show(
                 }
                 if view.pending > 0 && composer.sending() {
                     ui.container(Id::new("sending-box"), &line, |ui| {
-                        let text = if composer.sent.as_ref().is_some_and(|sent| sent.draft.shell) {
+                        let text = if composer
+                            .sent
+                            .as_ref()
+                            .is_some_and(|sent| sent.draft.is_shell())
+                        {
                             "Starting shell command…"
                         } else {
                             "Sending…"

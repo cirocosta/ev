@@ -139,6 +139,7 @@ pub enum Command {
         id: String,
         mode: SubmitMode,
         attachments: Vec<ev_protocol::Attachment>,
+        take_control: bool,
     },
     /// Queues a staged draft only in the journal and mode it was sent for.
     PlanQueue {
@@ -147,6 +148,7 @@ pub enum Command {
         lineage: String,
         expected_planning: bool,
         attachments: Vec<ev_protocol::Attachment>,
+        take_control: bool,
     },
     /// Steers only the named turn; never starts another turn.
     Steer {
@@ -154,6 +156,7 @@ pub enum Command {
         text: String,
         turn: String,
         attachments: Vec<ev_protocol::Attachment>,
+        take_control: bool,
     },
     /// Runs a command in the selected session, without a model turn.
     Shell { id: String, command: String },
@@ -236,6 +239,22 @@ pub enum Command {
 }
 
 impl Command {
+    pub(crate) fn input_takes_control(&self) -> bool {
+        matches!(
+            self,
+            Self::Submit {
+                take_control: true,
+                ..
+            } | Self::PlanQueue {
+                take_control: true,
+                ..
+            } | Self::Steer {
+                take_control: true,
+                ..
+            }
+        )
+    }
+
     pub(crate) fn is_input(&self) -> bool {
         matches!(
             self,

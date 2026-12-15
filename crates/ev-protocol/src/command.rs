@@ -9,8 +9,8 @@
 //! `id` the client chose for it, which makes a repeat safe. One that must
 //! not overwrite a newer change carries `expect`, what the client last saw.
 //! Commands check session control except `control.claim`, `voice.record`,
-//! guarded interrupts with `take_control`, and decisions that opt in to
-//! taking control on acceptance.
+//! and guarded inputs, interrupts or decisions that opt in to taking
+//! control on acceptance.
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -104,6 +104,91 @@ pub struct SessionGuard {
 /// Takes control, optionally fencing the session incarnation.
 pub type Claim = SessionGuard;
 
+/// Conditions on one submission. These are never part of a journaled input.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubmitOptions<'a> {
+    /// The session selected by the user on a server with guarded input.
+    pub expected_incarnation: Option<&'a str>,
+    /// Require the journal that acknowledged the Plan selection.
+    pub plan_lineage: Option<&'a str>,
+    /// Require the selected mode, including a pending selection, for a queue.
+    pub expected_planning: Option<bool>,
+    /// Transfer control only if a fresh, guarded input is admitted.
+    pub take_control: bool,
+}
+
+impl<'a> From<Option<&'a str>> for SubmitOptions<'a> {
+    fn from(expected_incarnation: Option<&'a str>) -> Self {
+        Self {
+            expected_incarnation,
+            ..Self::default()
+        }
+    }
+}
+
+impl SubmitOptions<'_> {
+    /// A replacement journal must reject this submission.
+    pub fn is_guarded(self) -> bool {
+        self.expected_incarnation.is_some() || self.plan_lineage.is_some()
+    }
+
+    /// Check the combination before the client sends or the owner dispatches
+    /// a special request such as compaction or Plan implementation.
+    pub fn check(self, input: &crate::Input) -> Result<(), String> {
+        if self
+            .expected_incarnation
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err("empty expected incarnation".into());
+        }
+        if self.plan_lineage.is_some_and(|s| s.trim().is_empty()) {
+            return Err("empty plan lineage".into());
+        }
+        if self.expected_planning.is_some() {
+            if self.plan_lineage.is_none() {
+                return Err("expected planning needs a plan lineage".into());
+            }
+            if input.mode != crate::QUEUE {
+                return Err("a staged Plan draft must be queued".into());
+            }
+        }
+        if self.plan_lineage.is_none() && !self.take_control {
+            return Ok(());
+        }
+        if input.implementation.is_some()
+            || input.plan_revision.is_some()
+            || input.review.is_some()
+            || input.resume.is_some()
+            || input.voice.is_some()
+            || input.compact
+            || (input.text.trim().is_empty() && input.attachments.is_empty())
+        {
+            return Err(if self.plan_lineage.is_some() {
+                "Plan input requires ordinary nonempty input"
+            } else {
+                "taking control requires ordinary nonempty input"
+            }
+            .into());
+        }
+        if self.take_control {
+            let targeted = match input.mode.as_str() {
+                crate::QUEUE => input.turn.is_none(),
+                crate::STEER => input
+                    .turn
+                    .as_deref()
+                    .is_some_and(|turn| !turn.trim().is_empty()),
+                _ => false,
+            };
+            if self.expected_incarnation.is_none() || !targeted {
+                return Err(
+                    "taking control requires an incarnation and a queue or targeted steer".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputCommand {
@@ -115,6 +200,10 @@ pub struct InputCommand {
         skip_serializing_if = "Option::is_none"
     )]
     pub expected_incarnation: Option<String>,
+    /// Transfer control only with a new accepted input. Replays keep the
+    /// current controller even if the original command requested a transfer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub take_control: bool,
     pub text: String,
     /// `steer` or `queue`.
     pub mode: String,
@@ -173,6 +262,7 @@ impl From<&crate::Input> for InputCommand {
         Self {
             id: value.id.clone(),
             expected_incarnation: None,
+            take_control: false,
             text: value.text.clone(),
             mode: value.mode.clone(),
             resume: value.resume.clone(),

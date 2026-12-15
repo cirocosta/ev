@@ -1085,6 +1085,7 @@ fn an_edit_in_the_first_live_frame_cancels_automatic_plan_and_goal() {
                         id: "start-frame-barrier".into(),
                         mode: ev_live::SubmitMode::Queue,
                         attachments: Vec::new(),
+                        take_control: false,
                     },
                 );
                 rig.settle("the command barrier arrives", |_| {

@@ -49,7 +49,8 @@ pub use bodies::{
     Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING,
     SessionActivity, SessionInfo, SessionShells, Shell, Span,
 };
-pub use inputs::{SubmitError, SubmitOptions};
+pub use ev_protocol::command::SubmitOptions;
+pub use inputs::SubmitError;
 pub use limits::raise_open_files;
 pub use raw_follow::ConnectionStatus;
 pub use sessions::{SessionListing, SessionPage, SessionPageRequest};
@@ -299,7 +300,7 @@ impl Client {
     }
 
     /// Sends a frozen input and preserves uncertainty across attempts. An
-    /// unfenced input is not resent after an ambiguous failure.
+    /// unfenced input or takeover is not resent after an ambiguous failure.
     pub fn submit<'a>(
         &self,
         session: &str,
@@ -310,7 +311,7 @@ impl Client {
         let command = inputs::submit(input, options)?;
         let body = encode(&command).map_err(SubmitError::rejected)?;
         let path = commands(session);
-        let mut retry = inputs::Retry::new(options.is_guarded());
+        let mut retry = inputs::Retry::new(options.is_guarded() && !options.take_control);
         loop {
             match self
                 .post_bytes(&path, &body)

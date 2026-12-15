@@ -26,6 +26,11 @@ fn calm_session() -> String {
     head("idle", 10)
 }
 
+/// An idle fixture with a verified live session owner.
+fn live_idle(n: usize) -> String {
+    common::with_incarnation(&head("idle", n))
+}
+
 fn type_and_send(rig: &mut Rig, text: &str) {
     rig.cmd('l', code::L);
     rig.type_text(text);
@@ -568,10 +573,7 @@ fn escape_keeps_the_observed_turn_when_a_replacement_starts() {
 
 #[test]
 fn stale_presented_turn_never_targets_its_replacement() {
-    let journal = head("idle", 4).replace(
-        r#""cwd":"/w""#,
-        r#""cwd":"/w","incarnation":"fixture-life""#,
-    );
+    let journal = live_idle(4);
     for draft in ["", "/stop", "change course"] {
         let (mut rig, bus) = Rig::with_bus(&journal);
         rig.cmd('l', code::L);
@@ -655,10 +657,7 @@ fn assert_no_dispatch(rig: &mut Rig, bus: &Bus, draft: &str) {
 
 #[test]
 fn explicit_queue_and_shell_keep_draft_when_the_presented_owner_changes() {
-    let journal = calm_session().replace(
-        r#""cwd":"/w""#,
-        r#""cwd":"/w","incarnation":"fixture-life""#,
-    );
+    let journal = live_idle(10);
     for (draft, queue) in [("queue this", true), ("!pwd", false)] {
         let (mut rig, bus) = Rig::with_bus(&journal);
         rig.cmd('l', code::L);
@@ -681,10 +680,7 @@ fn explicit_queue_and_shell_keep_draft_when_the_presented_owner_changes() {
 
 #[test]
 fn explicit_queue_and_shell_keep_draft_when_plan_changes_unseen() {
-    let journal = calm_session().replace(
-        r#""cwd":"/w""#,
-        r#""cwd":"/w","incarnation":"fixture-life""#,
-    );
+    let journal = live_idle(10);
     for (draft, queue) in [("queue this", true), ("!pwd", false)] {
         let (mut rig, bus) = Rig::with_bus(&journal);
         rig.cmd('l', code::L);
@@ -721,10 +717,7 @@ fn explicit_queue_and_shell_keep_draft_when_plan_changes_unseen() {
 
 #[test]
 fn explicit_queue_survives_a_turn_change_on_the_same_owner_and_plan() {
-    let journal = head("idle", 4).replace(
-        r#""cwd":"/w""#,
-        r#""cwd":"/w","incarnation":"fixture-life""#,
-    );
+    let journal = live_idle(4);
     let (mut rig, bus) = Rig::with_bus(&journal);
     rig.cmd('l', code::L);
     rig.type_text("later");
@@ -1101,8 +1094,8 @@ fn the_message_draft_is_kept_while_a_question_is_answered() {
 }
 
 #[test]
-fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
-    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+fn another_clients_control_asks_then_sends_with_takeover() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
     rig.settle("the control frame", |desk| {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
@@ -1124,15 +1117,16 @@ fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
     std::thread::sleep(std::time::Duration::from_millis(30));
     assert_eq!(bus.sent(), []);
     rig.enter(false);
-    settle_sent(&mut rig, &bus, 2);
+    settle_sent(&mut rig, &bus, 1);
     let sent = bus.sent();
-    assert_eq!(sent[0], Command::Claim, "control first, then the message");
-    assert!(matches!(&sent[1], Command::PlanQueue { text, .. } if text == "take it"));
+    assert!(
+        matches!(&sent[..], [Command::PlanQueue { text, take_control: true, .. }] if text == "take it")
+    );
 }
 
 #[test]
 fn sending_confirms_control_and_escape_takes_control_with_stop() {
-    let (mut rig, bus) = Rig::with_control(&head("idle", 4), "terminal-1");
+    let (mut rig, bus) = Rig::with_control(&live_idle(4), "terminal-1");
     rig.settle("the control frame", |desk| {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
@@ -1141,23 +1135,25 @@ fn sending_confirms_control_and_escape_takes_control_with_stop() {
     rig.type_text("now");
     rig.enter(false);
     rig.enter(false);
-    settle_sent(&mut rig, &bus, 2);
-    assert_eq!(bus.sent()[0], Command::Claim);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(&bus.sent()[0], Command::Steer { turn, take_control: true, .. } if turn == "t1")
+    );
     rig.settle("accepted", |desk| {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
     });
     rig.cmd('l', code::L);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    settle_sent(&mut rig, &bus, 3);
+    settle_sent(&mut rig, &bus, 2);
     assert!(
-        matches!(&bus.sent()[2], Command::Interrupt { turn, take_control: true } if turn == "t1")
+        matches!(&bus.sent()[1], Command::Interrupt { turn, take_control: true } if turn == "t1")
     );
-    assert_eq!(bus.sent().len(), 3);
+    assert_eq!(bus.sent().len(), 2);
 }
 
 #[test]
 fn a_refusal_for_control_puts_the_text_back_and_asks_to_take_it() {
-    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let (mut rig, bus) = Rig::with_bus(&live_idle(10));
     bus.refuse_control("terminal-1");
     type_and_send(&mut rig, "mine");
     settle_sent(&mut rig, &bus, 1);
@@ -1176,6 +1172,31 @@ fn a_refusal_for_control_puts_the_text_back_and_asks_to_take_it() {
         feed.composer.takeover_prompt(),
         "A terminal controls this session. Press Enter again to take control and send."
     );
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::PlanQueue { id: first, take_control: false, .. }, Command::PlanQueue { id: second, take_control: true, .. }] if first == second)
+    );
+}
+
+#[test]
+fn refused_confirmed_steer_sends_no_separate_claim_and_keeps_draft() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(4), "terminal-1");
+    rig.settle("control observed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    bus.refuse("the turn to steer has ended");
+    type_and_send(&mut rig, "change course");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("refusal shown", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Steer { turn, take_control: true, .. }] if turn == "t1")
+    );
+    assert_eq!(composer_text(&mut rig), "change course");
 }
 
 #[test]
@@ -1255,7 +1276,7 @@ fn drafts_belong_to_the_session_and_survive_switching_tabs_and_relaunching() {
 
 #[test]
 fn editing_the_draft_drops_the_takeover_confirmation() {
-    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
     rig.settle("the control frame", |desk| {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
@@ -1270,9 +1291,10 @@ fn editing_the_draft_drops_the_takeover_confirmation() {
     std::thread::sleep(std::time::Duration::from_millis(30));
     assert_eq!(bus.sent(), [], "nothing took control or sent");
     rig.enter(false);
-    settle_sent(&mut rig, &bus, 2);
-    assert_eq!(bus.sent()[0], Command::Claim);
-    assert!(matches!(&bus.sent()[1], Command::PlanQueue { text, .. } if text == "ab"));
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { text, take_control: true, .. } if text == "ab")
+    );
 }
 
 #[test]
@@ -2046,74 +2068,53 @@ fn an_uncertain_retry_keeps_the_original_input_mode() {
 }
 
 #[test]
-fn failed_setup_after_an_uncertain_input_keeps_the_frozen_retry() {
-    use std::sync::atomic::Ordering;
-    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+fn an_uncertain_takeover_retry_never_claims_control_again() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
     rig.settle("control observed", |desk| {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
     });
-    bus.hold(true);
-    type_and_send(&mut rig, "important");
-    rig.enter(false);
-    bus.await_entered(1);
-    bus.hold(false);
-    let started = std::time::Instant::now();
-    while bus.sent().is_empty() {
-        assert!(started.elapsed() < std::time::Duration::from_secs(20));
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert_eq!(bus.sent(), [Command::Claim]);
-    bus.hold(true);
     bus.fail(ev_live::RequestError::Uncertain(
         "input response lost".into(),
     ));
-    rig.settle("submit waiting", |_| {
-        bus.entered.load(Ordering::SeqCst) >= 2
-    });
-    bus.hold(false);
-    settle_sent(&mut rig, &bus, 2);
+    type_and_send(&mut rig, "important");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
     rig.settle("input uncertain", |desk| {
-        desk.feed().is_some_and(|f| f.composer.retry_id().is_some())
+        desk.feed()
+            .is_some_and(|f| f.composer.retry_id().is_some() && !f.composer.sending())
     });
-    let first = rig
-        .desk()
-        .feed()
-        .unwrap()
-        .composer
-        .retry_id()
-        .unwrap()
-        .to_owned();
     rig.desk().feed().unwrap().composer.staged.effort = "high".into();
-    bus.refuse("claim refused");
     rig.click_label("Retry queue");
     rig.click_label("Retry queue");
-    settle_sent(&mut rig, &bus, 3);
-    rig.settle("setup failed", |desk| {
-        desk.feed().is_some_and(|f| {
-            !f.composer.sending() && f.composer.error().is_some_and(|e| e.contains("unknown"))
-        })
-    });
-    let feed = rig.desk().feed().unwrap();
-    assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
-    assert_eq!(feed.composer.field.text(), "important");
-    assert_eq!(feed.composer.staged.effort, "high");
-    assert_eq!(bus.sent().len(), 3, "setup failure does not resend input");
-    assert_eq!(bus.sent()[2], Command::Claim);
-    rig.click_label("Retry queue");
-    rig.click_label("Retry queue");
-    settle_sent(&mut rig, &bus, 5);
+    settle_sent(&mut rig, &bus, 2);
     let sent = bus.sent();
-    assert!(matches!(&sent[4], Command::PlanQueue { id, .. } if id == &first));
+    let [
+        Command::PlanQueue {
+            id: first,
+            take_control: true,
+            ..
+        },
+        Command::PlanQueue {
+            id: second,
+            take_control: false,
+            ..
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("expected one takeover followed by a non-taking retry: {sent:?}");
+    };
+    assert_eq!(first, second);
 }
 
 #[test]
 fn a_failed_claim_does_not_start_the_guarded_input() {
-    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
     rig.settle("control observed", |desk| {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
     });
+    pick_effort(&mut rig, "high");
     bus.refuse("claim unavailable");
     type_and_send(&mut rig, "keep this message");
     assert!(rig.desk().feed().unwrap().composer.confirming());
@@ -2130,6 +2131,22 @@ fn a_failed_claim_does_not_start_the_guarded_input() {
     let feed = rig.desk().feed().unwrap();
     assert_eq!(feed.composer.field.text(), "keep this message");
     assert!(feed.composer.retry_id().is_some());
+}
+
+#[test]
+fn confirmed_takeover_with_staged_settings_keeps_separate_setup() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
+    rig.settle("control observed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    pick_effort(&mut rig, "high");
+    type_and_send(&mut rig, "configure first");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 3);
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Claim, Command::Configure { effort, .. }, Command::PlanQueue { take_control: false, text, .. }] if effort == "high" && text == "configure first")
+    );
 }
 
 #[test]

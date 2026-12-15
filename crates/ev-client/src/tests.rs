@@ -2387,6 +2387,7 @@ fn expected_planning_requires_a_lineage_and_queued_input() {
             expected_incarnation: Some("inc"),
             plan_lineage: Some("journal"),
             expected_planning: expected,
+            take_control: false,
         };
         let command = crate::inputs::submit(&input, options).unwrap();
         let wire = serde_json::to_value(command).unwrap();
@@ -2440,6 +2441,7 @@ fn plan_submit_freezes_both_fences_and_requires_a_receipt() {
         expected_incarnation: Some("inc"),
         plan_lineage: Some("journal"),
         expected_planning: Some(true),
+        take_control: false,
     };
     let receipt = r#"{"seq":3,"input":{"id":"input","seq":3},"lineage":"journal"}"#;
     let (client, server) = raw_server(vec![
@@ -2466,6 +2468,38 @@ fn plan_submit_freezes_both_fences_and_requires_a_receipt() {
 }
 
 #[test]
+fn takeover_is_encoded_and_not_retried_after_an_ambiguous_failure() {
+    let input = Input {
+        id: "input".into(),
+        text: "draft".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    let options = SubmitOptions {
+        expected_incarnation: Some("inc"),
+        take_control: true,
+        ..Default::default()
+    };
+    // One failure per transport: an automatic replay would consume the
+    // next response or leave the second call without one.
+    let (client, server) = raw_server(vec![(502, String::new()), (502, String::new())]);
+    assert!(client.submit("s", &input, options).unwrap_err().uncertain);
+    assert!(
+        block_on(client.transport().unwrap().submit("s", &input, options))
+            .unwrap_err()
+            .uncertain
+    );
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 2);
+    for (_, _, body) in seen {
+        let wire: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(wire["type"], "input.submit");
+        assert_eq!(wire["expected_incarnation"], "inc");
+        assert_eq!(wire["take_control"], true);
+    }
+}
+
+#[test]
 fn plan_lineage_alone_permits_safe_retry_on_both_transports() {
     let input = Input {
         id: "input".into(),
@@ -2476,6 +2510,7 @@ fn plan_lineage_alone_permits_safe_retry_on_both_transports() {
         expected_incarnation: None,
         plan_lineage: Some("journal"),
         expected_planning: None,
+        take_control: false,
     };
     let receipt = r#"{"seq":1,"input":{"id":"input","seq":1},"lineage":"journal"}"#;
     let (client, server) = raw_server(vec![

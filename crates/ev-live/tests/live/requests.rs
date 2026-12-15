@@ -178,6 +178,7 @@ fn submit(text: &str) -> Command {
         id: format!("id-{text}"),
         mode: ev_live::SubmitMode::Queue,
         attachments: Vec::new(),
+        take_control: false,
     }
 }
 
@@ -207,6 +208,7 @@ fn inputs_and_all_goal_changes_use_the_bound_source_path() {
             text: "x".into(),
             turn: "t".into(),
             attachments: vec![],
+            take_control: false,
         },
         Command::PlanQueue {
             id: "queue".into(),
@@ -214,6 +216,7 @@ fn inputs_and_all_goal_changes_use_the_bound_source_path() {
             lineage: "l".into(),
             expected_planning: true,
             attachments: vec![],
+            take_control: false,
         },
         Command::ImplementPlan {
             id: "plan".into(),
@@ -346,6 +349,7 @@ fn a_submit_reaches_the_source_with_the_mode_it_was_made_with() {
                 id: format!("id-{text}"),
                 mode,
                 attachments: Vec::new(),
+                take_control: false,
             },
         );
     }

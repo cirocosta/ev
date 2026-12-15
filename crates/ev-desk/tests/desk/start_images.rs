@@ -487,6 +487,7 @@ fn photo_added_during_goal_workspace_preparation_stays_local() {
             id: "goal-photo-barrier".into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         },
     );
     rig.settle("the command barrier arrives", |_| {

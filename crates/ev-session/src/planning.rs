@@ -507,7 +507,7 @@ mod tests {
                 .unwrap();
             let first = f
                 .session
-                .submit_receipt("human", input.clone(), Some(&incarnation))
+                .submit_receipt("human", input.clone(), Some(incarnation.as_str()))
                 .unwrap()
                 .unwrap();
             let event = f
@@ -520,7 +520,7 @@ mod tests {
             std::fs::remove_file(f.root.join(&f.path)).unwrap();
             assert_eq!(
                 f.session
-                    .submit_receipt("human", input.clone(), Some(&incarnation))
+                    .submit_receipt("human", input.clone(), Some(incarnation.as_str()))
                     .unwrap(),
                 Some(first)
             );

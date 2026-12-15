@@ -6,10 +6,8 @@
 //! reported as [`RequestError::NotController`] and nothing else happens:
 //! the command is not sent again and control is not claimed, because
 //! taking a session from another client needs the user's confirmation.
-//! A confirmed bound interrupt can take control atomically with the stop;
-//! other takeover paths use a `Claim` followed by the command. The client can retry
-//! a guarded submit after a transport error because it reuses the input
-//! ID on the same session. Other lost commands surface as uncertain.
+//! A confirmed bound interrupt or input can take control atomically with
+//! the operation. An uncertain outcome is reported to the caller.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -206,12 +204,17 @@ async fn send(
             id,
             mode,
             attachments,
+            take_control,
         } => {
             return submit(
                 transport,
                 session,
                 text_input(id, text, mode.name(), attachments),
-                expected.into(),
+                ev_client::SubmitOptions {
+                    expected_incarnation: expected,
+                    take_control,
+                    ..Default::default()
+                },
                 failed,
             )
             .await;
@@ -222,6 +225,7 @@ async fn send(
             lineage,
             expected_planning,
             attachments,
+            take_control,
         } => {
             return submit(
                 transport,
@@ -231,6 +235,7 @@ async fn send(
                     expected_incarnation: expected,
                     plan_lineage: Some(&lineage),
                     expected_planning: Some(expected_planning),
+                    take_control,
                 },
                 failed,
             )
@@ -241,10 +246,22 @@ async fn send(
             text,
             turn,
             attachments,
+            take_control,
         } => {
             let mut input = text_input(id, text, ev_protocol::STEER, attachments);
             input.turn = Some(turn.into());
-            return submit(transport, session, input, expected.into(), failed).await;
+            return submit(
+                transport,
+                session,
+                input,
+                ev_client::SubmitOptions {
+                    expected_incarnation: expected,
+                    take_control,
+                    ..Default::default()
+                },
+                failed,
+            )
+            .await;
         }
         Command::Shell { id, command } => transport
             .command(
@@ -360,6 +377,15 @@ async fn submit(
     options: ev_client::SubmitOptions<'_>,
     failed: impl FnOnce(Error) -> RequestError,
 ) -> Result<Option<command::TitleEdit>, RequestError> {
+    if options.take_control
+        && options
+            .expected_incarnation
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(RequestError::new(
+            "Taking control requires a bound session incarnation.",
+        ));
+    }
     transport
         .submit(session, &input, options)
         .await

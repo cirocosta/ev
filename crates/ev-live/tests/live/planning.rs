@@ -70,6 +70,7 @@ fn an_unresolved_staged_queue_can_retry_the_exact_guarded_input() {
             lineage: "journal".into(),
             expected_planning,
             attachments: Vec::new(),
+            take_control: false,
         };
         let body = json!({
             "type": "input.submit_plan",
@@ -117,6 +118,7 @@ fn explicit_steer_names_the_turn_on_the_wire() {
             text: "adjust the current turn".into(),
             turn: "turn-a".into(),
             attachments: Vec::new(),
+            take_control: false,
         },
     );
     assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
@@ -332,12 +334,14 @@ fn a_cut_retries_the_guarded_input_but_a_refusal_does_not() {
             text: "draft".into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         },
         Command::Steer {
             id: "steer".into(),
             text: "draft".into(),
             turn: "t1".into(),
             attachments: Vec::new(),
+            take_control: false,
         },
     ] {
         let (server, hub, key) = rig();

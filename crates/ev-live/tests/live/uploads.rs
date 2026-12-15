@@ -70,6 +70,7 @@ fn submit(id: &str, text: &str, attachments: Vec<Attachment>) -> Command {
         id: id.into(),
         mode: SubmitMode::Queue,
         attachments,
+        take_control: false,
     }
 }
 
@@ -106,6 +107,7 @@ fn attachments_ride_on_the_input_and_the_pending_row_counts_them() {
             id: "input-1".into(),
             mode: SubmitMode::Steer,
             attachments: vec![first.unwrap(), second.unwrap()],
+            take_control: false,
         },
     );
     assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);

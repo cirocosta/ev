@@ -185,7 +185,7 @@ impl Session {
                 })
                 .and_then(|(op, seq)| receipt(op, seq));
         }
-        let transfer = self.admit_decision(&owner, client, request.take_control)?;
+        let transfer = self.admit_with_control(&owner, client, request.take_control)?;
         if let Action::Reply { answers } = &request.action
             && let Some(card) = owner.state.view.async_card(&request.target.question)
             && card.status == aq::Status::Open

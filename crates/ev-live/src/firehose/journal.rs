@@ -1196,6 +1196,7 @@ mod tests {
                     id: "in-7".into(),
                     mode: SubmitMode::Queue,
                     attachments: Vec::new(),
+                    take_control: false,
                 },
                 "me",
                 &mut out,

@@ -129,6 +129,124 @@ fn input_receipt_fixture(
 }
 
 #[tokio::test]
+async fn guarded_input_takeover_rejects_stale_guards_and_replay_does_not_claim() {
+    for plan in [false, true] {
+        let id = "a".repeat(32);
+        let (_root, app, session, model, release) = input_receipt_fixture(&id);
+        let path = format!("/v1/sessions/{id}/commands");
+        let route = crate::router(app.clone());
+        let command = |client: &str, body: Value| {
+            route.clone().oneshot(
+                Request::post(&path)
+                    .header("X-Ev-Client", client)
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        let setup = command("desk", json!({"type":"planning.set","enabled":false}))
+            .await
+            .unwrap();
+        assert_eq!(setup.status(), StatusCode::OK);
+        let lineage = value(setup).await["lineage"].clone();
+        assert_eq!(
+            command("desk", json!({"type":"control.claim"}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let incarnation = session.info()["incarnation"].clone();
+        let input = json!({"id":"b".repeat(32),"mode":"queue","text":"work",
+            "expected_incarnation":incarnation,"take_control":true});
+        let body = if plan {
+            json!({"type":"input.submit_plan","lineage":lineage,"expected_planning":false,"input":input})
+        } else {
+            let mut body = input.clone();
+            body["type"] = json!("input.submit");
+            body
+        };
+        let before = session.last_seq();
+        let mut no_guard = body.clone();
+        let fields = if plan {
+            &mut no_guard["input"]
+        } else {
+            &mut no_guard
+        };
+        fields
+            .as_object_mut()
+            .unwrap()
+            .remove("expected_incarnation");
+        assert_eq!(
+            command("phone", no_guard).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut blank = body.clone();
+        let fields = if plan {
+            &mut blank["input"]
+        } else {
+            &mut blank
+        };
+        fields["text"] = json!("  ");
+        assert_eq!(
+            command("phone", blank).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut stale = body.clone();
+        if plan {
+            stale["input"]["expected_incarnation"] = json!("other");
+        } else {
+            stale["expected_incarnation"] = json!("other");
+        }
+        let refused = command("phone", stale).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(value(refused).await["reason"], "input_incarnation_mismatch");
+        if plan {
+            let mut stale_plan = body.clone();
+            stale_plan["expected_planning"] = json!(true);
+            assert_eq!(
+                command("phone", stale_plan).await.unwrap().status(),
+                StatusCode::CONFLICT
+            );
+        }
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(session.last_seq(), before);
+
+        let accepted = command("phone", body.clone()).await.unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let receipt = value(accepted).await;
+        assert_eq!(receipt["input"]["id"], "b".repeat(32));
+        assert_eq!(session.info()["controller"], "phone");
+        tokio::time::timeout(Duration::from_secs(5), model.0.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            command("desk", json!({"type":"control.claim"}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let before_replay = session.last_seq();
+        let replay = command("phone", body).await.unwrap();
+        assert_eq!(replay.status(), StatusCode::OK);
+        let replay = value(replay).await;
+        assert_eq!(replay["input"], receipt["input"]);
+        assert_eq!(replay["lineage"], receipt["lineage"]);
+        assert_eq!(session.info()["controller"], "desk");
+        assert_eq!(session.last_seq(), before_replay);
+        let inputs: Vec<_> = session
+            .events()
+            .into_iter()
+            .filter(|e| e["type"] == "input")
+            .collect();
+        assert_eq!(inputs.len(), 1);
+        assert!(inputs[0]["input"].get("take_control").is_none());
+        release.send(()).unwrap();
+        app.sessions.shutdown().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn input_receipt_recovery_uses_durable_input_ids() {
     let id = "a".repeat(32);
     let (_root, app, session, model, release) = input_receipt_fixture(&id);

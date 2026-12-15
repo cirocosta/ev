@@ -493,7 +493,7 @@ impl Transport {
     }
 
     /// Sends a frozen input and preserves uncertainty across attempts. An
-    /// unfenced input is not resent after an ambiguous failure.
+    /// unfenced input or takeover is not resent after an ambiguous failure.
     pub async fn submit<'a>(
         &self,
         session: &str,
@@ -503,7 +503,7 @@ impl Transport {
         let options = options.into();
         let command = crate::inputs::submit(input, options)?;
         let body = Bytes::from(encode(&command).map_err(SubmitError::rejected)?);
-        let mut retry = crate::inputs::Retry::new(options.is_guarded());
+        let mut retry = crate::inputs::Retry::new(options.is_guarded() && !options.take_control);
         loop {
             match self
                 .post_answer(session, body.clone())

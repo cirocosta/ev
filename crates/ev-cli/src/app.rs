@@ -1832,6 +1832,7 @@ fn submit_until(
         expected_incarnation: Some(expected),
         plan_lineage,
         expected_planning: plan_lineage.map(|_| true),
+        take_control: false,
     };
     let bound = bound.unwrap_or(REMOTE_SUBMIT_BOUND);
     let mut lost = None;

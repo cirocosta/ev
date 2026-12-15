@@ -4,60 +4,9 @@ use crate::{
     Arc, ErrorCode, Inner, Input, Result, Session, SessionError, Value, check_loaded, json, lock,
     remote_children, text, validate_id, voice,
 };
-use ev_protocol::command::InputStatus;
-
-#[derive(Clone, Copy)]
-struct PlanFence<'a> {
-    lineage: &'a str,
-    expected_planning: Option<bool>,
-}
+use ev_protocol::command::{InputStatus, SubmitOptions};
 
 impl Session {
-    /// Admit input once. A blank no-op has no journal receipt.
-    pub fn submit_receipt(
-        self: &Arc<Self>,
-        client: &str,
-        input: Input,
-        expected_incarnation: Option<&str>,
-    ) -> Result<Option<Admission>> {
-        self.submit_input(client, input, None, expected_incarnation)
-    }
-
-    /// Admit ordinary input only in the Plan mode journal the caller observed.
-    pub fn submit_plan_receipt(
-        self: &Arc<Self>,
-        client: &str,
-        input: Input,
-        lineage: &str,
-        expected_incarnation: Option<&str>,
-        expected_planning: Option<bool>,
-    ) -> Result<Option<Admission>> {
-        if expected_planning.is_some() && input.mode != ev_protocol::QUEUE {
-            return Err(SessionError::invalid("a staged Plan draft must be queued"));
-        }
-        if input.implementation.is_some()
-            || input.plan_revision.is_some()
-            || input.review.is_some()
-            || input.resume.is_some()
-            || input.voice.is_some()
-            || input.compact
-            || (input.text.trim().is_empty() && input.attachments.is_empty())
-        {
-            return Err(SessionError::invalid(
-                "Plan input requires ordinary nonempty input",
-            ));
-        }
-        self.submit_input(
-            client,
-            input,
-            Some(PlanFence {
-                lineage,
-                expected_planning,
-            }),
-            expected_incarnation,
-        )
-    }
-
     pub fn submit(self: &Arc<Self>, client: &str, input: Input) -> Result<()> {
         self.submit_receipt(client, input, None).map(drop)
     }
@@ -92,14 +41,17 @@ impl Session {
         Ok(())
     }
 
-    fn submit_input(
+    /// Admit input once. A blank no-op has no journal receipt.
+    pub fn submit_receipt<'a>(
         self: &Arc<Self>,
         client: &str,
         mut input: Input,
-        plan: Option<PlanFence<'_>>,
-        expected_incarnation: Option<&str>,
+        options: impl Into<SubmitOptions<'a>>,
     ) -> Result<Option<Admission>> {
-        let lineage = plan.map(|fence| fence.lineage);
+        let options = options.into();
+        options.check(&input).map_err(SessionError::invalid)?;
+        let lineage = options.plan_lineage;
+        let expected_incarnation = options.expected_incarnation;
         validate_id(&input.id)?;
         input.check_plan_revision().map_err(SessionError::invalid)?;
         input
@@ -111,6 +63,11 @@ impl Session {
         // which carries no `from`, as this client. any client may take
         // that name, so `parent` only ever lowers trust below a person's.
         if client == remote_children::parent_client(&self.id()) {
+            if options.take_control {
+                return Err(SessionError::invalid(
+                    "a remote parent cannot take control with input",
+                ));
+            }
             input.from = ev_protocol::INPUT_FROM_PARENT.into();
         }
         if input.implementation.is_some() {
@@ -125,9 +82,7 @@ impl Session {
                 .map(Some);
         }
         let mut owner = lock(&self.inner);
-        if let Some(receipt) =
-            self.retry_input(&mut owner, client, &input, expected_incarnation, lineage)?
-        {
+        if let Some(receipt) = self.retry_input(&mut owner, client, &input, options)? {
             return Ok(Some(receipt));
         }
         if !input.compact && input.text.trim().is_empty() && input.attachments.is_empty() {
@@ -145,9 +100,7 @@ impl Session {
                 None => self.resolve_attachments(&mut input),
             };
             owner = lock(&self.inner);
-            if let Some(receipt) =
-                self.retry_input(&mut owner, client, &input, expected_incarnation, lineage)?
-            {
+            if let Some(receipt) = self.retry_input(&mut owner, client, &input, options)? {
                 return Ok(Some(receipt));
             }
             resolved?;
@@ -155,7 +108,7 @@ impl Session {
         if input.compact {
             check_compact_request(&owner)?;
         }
-        self.action(&owner, client)?;
+        let transfer = self.admit_with_control(&owner, client, options.take_control)?;
         if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
             if let Some(receipt) = recorded(&owner, &input, expected_incarnation, lineage)? {
@@ -163,8 +116,8 @@ impl Session {
             }
         }
         // recover a recorded input above before checking the current selection.
-        if let Some(plan) = plan {
-            if let Some(expected) = plan.expected_planning {
+        if lineage.is_some() {
+            if let Some(expected) = options.expected_planning {
                 if owner.state.view.planning_selected() != expected {
                     return Err(SessionError::conflict(
                         "Plan selection changed before the draft was queued",
@@ -200,6 +153,9 @@ impl Session {
         }
         self.append(&mut owner, "input", "input", record, AppendClass::Normal)?;
         let admission = Admission::latest(&owner);
+        if transfer {
+            self.claim_locked(&mut owner, client);
+        }
         self.changed.notify_all();
         drop(owner);
         self.start_turn();
@@ -211,12 +167,25 @@ impl Session {
         owner: &mut Inner,
         client: &str,
         input: &Input,
-        expected_incarnation: Option<&str>,
-        lineage: Option<&str>,
+        options: SubmitOptions<'_>,
     ) -> Result<Option<Admission>> {
+        let expected_incarnation = options.expected_incarnation;
+        let lineage = options.plan_lineage;
         let receipt = recorded(owner, input, expected_incarnation, lineage)?;
-        if receipt.is_none()
-            && let Some(pending) = owner.journal.pending_first()
+        if receipt.is_some() {
+            return Ok(receipt);
+        }
+        if options.take_control {
+            // Never repair as part of takeover. After attachment I/O we
+            // repeat this check under the same lock as the final append.
+            if owner.broken.is_some() || owner.journal.pending() {
+                return Err(SessionError::unavailable(
+                    "input takeover cannot repair pending storage",
+                ));
+            }
+            return Ok(None);
+        }
+        if let Some(pending) = owner.journal.pending_first()
             && text(&pending, "type") == "input"
             && text(&pending["input"], "id") == input.id
         {
@@ -225,7 +194,7 @@ impl Session {
             self.repair_storage(owner)?;
             return recorded(owner, input, expected_incarnation, lineage);
         }
-        Ok(receipt)
+        Ok(None)
     }
 
     /// The disposition of an input in this journal. Delivery alone does

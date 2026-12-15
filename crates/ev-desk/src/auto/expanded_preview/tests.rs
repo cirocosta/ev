@@ -85,6 +85,7 @@ impl Harness {
                 id: "pose".into(),
                 mode: ev_live::SubmitMode::Steer,
                 attachments: Vec::new(),
+                take_control: false,
             },
         ] {
             assert_eq!(

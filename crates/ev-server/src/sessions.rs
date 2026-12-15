@@ -309,16 +309,13 @@ fn submit(
 ) -> Reply {
     let expected = input.expected_incarnation.take();
     let id = input.id.clone();
-    let admission = match plan_lineage {
-        Some(lineage) => session.submit_plan_receipt(
-            client,
-            input.into(),
-            lineage,
-            expected.as_deref(),
-            expected_planning,
-        )?,
-        None => session.submit_receipt(client, input.into(), expected.as_deref())?,
+    let options = ev_protocol::command::SubmitOptions {
+        expected_incarnation: expected.as_deref(),
+        plan_lineage,
+        expected_planning,
+        take_control: input.take_control,
     };
+    let admission = session.submit_receipt(client, input.into(), options)?;
     let mut answer = Accepted {
         seq: session.last_seq(),
         ..Accepted::default()

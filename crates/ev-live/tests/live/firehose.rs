@@ -310,6 +310,7 @@ mod commands {
             id: "in-1".into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         })
         .await
         .expect("accepted");
@@ -354,6 +355,7 @@ mod commands {
             id: "in-steer".into(),
             mode: ev_live::SubmitMode::Steer,
             attachments: Vec::new(),
+            take_control: false,
         })
         .await
         .expect("accepted");
@@ -362,6 +364,7 @@ mod commands {
             id: "in-queued".into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         })
         .await
         .expect("accepted");
@@ -419,6 +422,7 @@ mod commands {
                 id: id.into(),
                 mode: ev_live::SubmitMode::Queue,
                 attachments: Vec::new(),
+                take_control: false,
             })
             .await
             .expect("accepted");

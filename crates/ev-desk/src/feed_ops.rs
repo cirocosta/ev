@@ -456,7 +456,7 @@ impl Desk {
                 && let Some(mode) = steer_turn(Some(turn))
                 && let Some(binding) = &turn_presented
             {
-                composer.submit(hub, &key, (mode, snap.closed), Some(binding.clone()))
+                composer.submit(hub, &key, (mode, snap.closed), binding.clone())
             } else {
                 composer.clear_presented_confirmation();
                 composer.say("Wait for the displayed session to catch up; your draft is kept.");
@@ -481,12 +481,12 @@ impl Desk {
                             .say("Wait for the shell command to finish, or queue this message.");
                         return false;
                     }
-                    if presented.is_none() {
+                    let Some(binding) = &presented else {
                         composer.clear_presented_confirmation();
                         composer
                             .say("Wait for the displayed session to catch up; your draft is kept.");
                         return false;
-                    }
+                    };
                     let mode = if snap.running && !queue && !composer.planning_queues(&snap) {
                         let Some(mode) = steer_turn(snap.open_turn.as_ref()) else {
                             composer.say("The running turn is unavailable; your draft is kept.");
@@ -509,18 +509,12 @@ impl Desk {
                         .any(|chip| matches!(chip.state, crate::chrome::attach::State::Local))
                     {
                         composer.cancel_initial();
-                        let Some(binding) = &presented else {
-                            composer.say(
-                                "Wait for the displayed session to catch up; your draft is kept.",
-                            );
-                            return false;
-                        };
                         start_uploads =
                             Some((binding.clone(), composer.attach.start_uploads(binding)));
                         composer.say("Uploading photos. Press Enter again when they are ready.");
                         return false;
                     }
-                    composer.submit(hub, &key, (mode, snap.closed), presented.clone())
+                    composer.submit(hub, &key, (mode, snap.closed), binding.clone())
                 })
         };
         if let Some(question) = question {

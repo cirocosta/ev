@@ -22,7 +22,7 @@ fn controlled_elsewhere(rig: &mut Rig) {
 
 #[test]
 fn a_click_with_text_in_the_box_keeps_the_text_and_sends_nothing() {
-    let (mut rig, bus) = Rig::with_control(&planning(Some("v1")), "terminal-1");
+    let (mut rig, bus) = Rig::controlled_session(&planning(Some("v1")), "terminal-1");
     rig.plan_is_ready(&bus, "# Plan\nDo it.", "v1");
     controlled_elsewhere(&mut rig);
     rig.cmd('l', ev_host::code::L);
@@ -47,14 +47,10 @@ fn a_click_with_text_in_the_box_keeps_the_text_and_sends_nothing() {
     rig.enter(false);
     rig.enter(false);
     rig.settle("the marker reached the source", |_| !bus.sent().is_empty());
-    assert!(
-        !bus.sent()
-            .iter()
-            .any(|c| matches!(c, Command::ImplementPlan { .. })),
-        "{:?}",
-        bus.sent()
-    );
-    assert_eq!(bus.sent()[0], Command::Claim, "only the marker's claim");
+    assert!(matches!(
+        bus.sent().as_slice(),
+        [Command::PlanQueue { text, take_control: true, .. }] if text == "marker"
+    ));
 }
 
 #[test]

@@ -2307,7 +2307,7 @@ impl Session {
         take_control: bool,
     ) -> Result<()> {
         let mut owner = lock(&self.inner);
-        let transfer = self.admit_decision(&owner, client, take_control)?;
+        let transfer = self.admit_with_control(&owner, client, take_control)?;
         if !take_control && owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
         }
@@ -2418,7 +2418,7 @@ impl Session {
     }
     fn answer_raw(&self, client: &str, answer: Value, take_control: bool) -> Result<()> {
         let mut owner = lock(&self.inner);
-        let transfer = self.admit_decision(&owner, client, take_control)?;
+        let transfer = self.admit_with_control(&owner, client, take_control)?;
         let question = text(&answer, "question");
         let matches = |e: &Value| {
             text(e, "type") == "answer"
@@ -2476,9 +2476,9 @@ impl Session {
         }
         check_loaded(owner)
     }
-    /// Authorize a decision without changing control. Only a fresh durable
-    /// local decision may apply the returned transfer, under the same lock.
-    fn admit_decision(&self, owner: &Inner, client: &str, take_control: bool) -> Result<bool> {
+    /// Authorize an action without changing control. Apply the transfer
+    /// only after a fresh durable append, still under the owner lock.
+    fn admit_with_control(&self, owner: &Inner, client: &str, take_control: bool) -> Result<bool> {
         if !take_control {
             self.action(owner, client)?;
             return Ok(false);

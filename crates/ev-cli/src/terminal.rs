@@ -88,6 +88,7 @@ fn submit_input(
                 expected_incarnation: Some(guard),
                 plan_lineage: plan.map(|(lineage, _)| lineage),
                 expected_planning: plan.map(|(_, expected)| expected),
+                take_control: false,
             },
         )
         .map(|_| None)

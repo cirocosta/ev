@@ -1,6 +1,6 @@
 //! Validation and retry policy for input admission.
 use crate::Error;
-use ev_protocol::command::{self, Command, InputState};
+use ev_protocol::command::{self, Command, InputState, SubmitOptions};
 use std::time::Duration;
 
 impl crate::Info {
@@ -30,34 +30,6 @@ impl crate::Info {
             )));
         }
         Ok(())
-    }
-}
-
-/// Fences for an input submission.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SubmitOptions<'a> {
-    /// The session selected by the user on a server with guarded input.
-    pub expected_incarnation: Option<&'a str>,
-    /// Submit only in Plan mode on the journal that accepted planning.set.
-    pub plan_lineage: Option<&'a str>,
-    /// Require the selected Plan mode for a queued input on that journal.
-    pub expected_planning: Option<bool>,
-}
-
-impl SubmitOptions<'_> {
-    /// A replacement journal must reject this submission.
-    pub fn is_guarded(self) -> bool {
-        self.expected_incarnation.is_some() || self.plan_lineage.is_some()
-    }
-}
-
-impl<'a> From<Option<&'a str>> for SubmitOptions<'a> {
-    fn from(expected_incarnation: Option<&'a str>) -> Self {
-        Self {
-            expected_incarnation,
-            plan_lineage: None,
-            expected_planning: None,
-        }
     }
 }
 
@@ -228,36 +200,14 @@ pub(crate) fn submit(
     input: &ev_protocol::Input,
     options: SubmitOptions<'_>,
 ) -> Result<Command, SubmitError> {
-    if options
-        .expected_incarnation
-        .is_some_and(|s| s.trim().is_empty())
-    {
-        return Err(SubmitError::rejected(Error::Invalid(
-            "empty expected incarnation".into(),
-        )));
-    }
-    if options.expected_planning.is_some() {
-        if options
-            .plan_lineage
-            .is_none_or(|lineage| lineage.trim().is_empty())
-        {
-            return Err(SubmitError::rejected(Error::Invalid(
-                "expected planning needs a plan lineage".into(),
-            )));
-        }
-        if input.mode != "queue" {
-            return Err(SubmitError::rejected(Error::Invalid(
-                "expected planning requires queued input".into(),
-            )));
-        }
-    }
+    options
+        .check(input)
+        .map_err(|error| SubmitError::rejected(Error::Invalid(error)))?;
     let mut input = command::InputCommand::from(input);
     input.expected_incarnation = options.expected_incarnation.map(str::to_owned);
+    input.take_control = options.take_control;
     match options.plan_lineage {
         None => Ok(Command::Input(input)),
-        Some(lineage) if lineage.trim().is_empty() => Err(SubmitError::rejected(Error::Invalid(
-            "empty plan lineage".into(),
-        ))),
         Some(lineage) => Ok(Command::PlanInput(command::PlanInputCommand {
             lineage: lineage.to_owned(),
             expected_planning: options.expected_planning,

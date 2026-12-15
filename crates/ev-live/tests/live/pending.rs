@@ -99,6 +99,7 @@ impl Rig {
                 id: id.into(),
                 mode,
                 attachments: Vec::new(),
+                take_control: false,
             },
         )
     }

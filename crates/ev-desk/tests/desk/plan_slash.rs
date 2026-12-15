@@ -117,6 +117,36 @@ fn a_running_turn_accepts_plan_selection_without_losing_the_draft() {
 }
 
 #[test]
+fn a_confirmed_queue_keeps_its_selection_when_a_peer_switches() {
+    let (mut rig, bus) = Rig::controlled_session(&calm(), "terminal-1");
+    rig.settle("other controller", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    bus.hold(true);
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("keep this draft");
+    rig.enter(false);
+    rig.enter(false);
+    bus.await_entered(1);
+    bus.append(
+        r#"{"seq":18,"time":"2026-10-18T10:08:00Z","type":"planning","planning":{"enabled":true}}"#,
+    );
+    rig.settle("peer selection observed", |desk| {
+        desk.feed().unwrap().facts().seq >= 18
+    });
+    bus.fail_plan_queue(RequestError::new("planning selection changed"));
+    bus.hold(false);
+    rig.settle("request refused", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::PlanQueue { expected_planning: false, take_control: true, text, .. }] if text == "keep this draft")
+    );
+    assert_eq!(composer(&mut rig).field.text(), "keep this draft");
+}
+
+#[test]
 fn a_queued_draft_keeps_the_observed_selection_when_a_peer_switches() {
     for selected in [false, true] {
         let journal = if selected { planning(None) } else { calm() };
