@@ -138,12 +138,23 @@ archive without `stop_children`. The server rejects empty incarnations;
 refreshing an older entry will not supply one.
 
 After an archive error, refresh the session: only a closed session of the
-selected incarnation confirms it. If it is open, check its turn and get a new
-confirmation if needed; do not retry by dropping the precondition. Cleanup
-errors after close add `reason: "archive_closed"`. When the conditional close
-committed, retry the same request to finish cleanup: the server checks the
-recorded `expected_turn` and workspace choice, even after a restart. A nonempty
-value cannot match an already closed session without that receipt.
+selected incarnation confirms closure. If it is open, check its turn and get a
+new confirmation if needed; do not retry by dropping the precondition. Some
+cleanup errors after close include `reason: "archive_closed"`. If the reason
+is absent, check the refreshed session rather than assuming it is open.
+
+For restart-safe cleanup after a conditional close, retain the original
+confirmed incarnation, `expected_turn`, and workspace choice. The server
+checks the turn and workspace choice against the durable close receipt. A
+nonempty turn cannot match a closed session without that receipt.
+
+For example, suppose the original request used `expected_turn: "t"`. The turn
+ends, but the close write fails. A refresh can now show the same incarnation
+as open and idle. A retry with `expected_turn: ""` can recover the pending close
+on the loaded session, but the close receipt still records `"t"`. If cleanup
+then fails, the same client can resend the idle request while the session is
+still loaded and the archive is incomplete. After a restart, use the original
+confirmed request with `"t"` and the same workspace choice, not the idle request.
 
 ### Creating a session
 
@@ -203,9 +214,9 @@ operate on that skill's directory instead.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/sessions/{id}/file` | client | A text file's content and `version`, with optional `git_head`. Use `git_head=defer` for working text without Git. |
+| `GET /v1/sessions/{id}/file` | client | Up to 2.5 MiB of UTF-8 text, with `version` and optional `git_head`. Use `git_head=defer` for working text without Git. |
 | `GET /v1/sessions/{id}/file/head` | client | The deferred Git baseline. Pass `path` and the earlier `head_version` as the `version` query parameter. |
-| `PUT /v1/sessions/{id}/file` | client | Saves a text file. Body: `path`, `content`, `version`, `git_head`; at most 6 MiB plus 64 KiB. A `version` that is no longer current answers `409`. |
+| `PUT /v1/sessions/{id}/file` | client | Saves up to 2.5 MiB of UTF-8 text. Body: `path`, `content`, `version`, optional `git_head` (ignored); at most 15 MiB plus 64 KiB. A stale `version` answers `409`. |
 | `GET /v1/sessions/{id}/files` | client | One directory's entries (`name`, `directory`). At most 2000 entries; `truncated` says when more exist. |
 | `GET /v1/sessions/{id}/files/status` | client | Git status of one directory's entries. |
 | `GET /v1/sessions/{id}/files/all` | client | Every file path in the working directory, up to 50,000. |

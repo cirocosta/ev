@@ -218,7 +218,7 @@ fn table() -> Vec<Route> {
     use Limit::{Empty, Read, Stream};
     use Method as M;
     use crate::{api, github, jira, mcp, notifications, peers, providers, sessions, ssh, stores, voice, volumes, terminal};
-    let file = Read((6 << 20) + (64 << 10));
+    let file = Read(ev_protocol::FILE_JSON_BYTES);
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
         route(M::GET, "/v1/pairing", LOCAL, Empty, Async(api::pairing)),

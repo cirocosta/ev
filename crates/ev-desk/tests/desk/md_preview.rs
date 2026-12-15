@@ -275,6 +275,84 @@ fn open_preview_creates_a_companion_that_follows_unsaved_text() {
     assert!(rig.desk().shown_file_tab_mut().unwrap().dirty());
 }
 
+#[test]
+#[allow(clippy::float_cmp)] // exact logical geometry from the presented chunks
+fn inline_visuals_use_the_preview_pane_instead_of_the_prose_column() {
+    use ev_desk::feed::paint::column;
+    use ev_draw::{geom::Point, render::Drawn};
+
+    const BODY: u64 = ev_ui::LINK | (14 << 32);
+    let source = format!(
+        "Prose stays in the reading column.\n\n{}\n\
+         ```svg\n<svg xmlns='http://www.w3.org/2000/svg' width='2400' height='180'><rect width='2400' height='180'/></svg>\n```\n",
+        common::preview_expand::wide_source()
+    );
+    let (mut rig, _) = with_file("notes.md", &source);
+    rig.resize(1440.0, 900.0);
+    rig.preview_shortcut();
+    for split in [false, true] {
+        if split {
+            move_preview_beside(&mut rig);
+        }
+        rig.settle("prose, Mermaid and SVG have current chunks", |desk| {
+            let Some(preview) = desk.shown_preview().filter(|p| p.drawn()) else {
+                return false;
+            };
+            let surface = preview.view.surface();
+            let width = surface.shown_viewport().w;
+            surface
+                .shown_rows()
+                .filter(|row| {
+                    row.prepared_width == Some(width)
+                        && row
+                            .chunk
+                            .is_some_and(|chunk| row.index != 1 || chunk.hit_rect(BODY).is_some())
+                })
+                .count()
+                == 3
+        });
+        assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+        rig.nudge();
+
+        let (clip, svg) = {
+            let view = &rig.desk().shown_preview().unwrap().view;
+            let surface = view.surface();
+            let pane = view.presented_clip();
+            assert_eq!(pane.w < 800.0, split, "actual preview pane: {pane:?}");
+            let mut rows = surface.shown_rows();
+            let prose = rows.next().unwrap().chunk.unwrap();
+            let (left, _) = column(pane.w);
+            assert_eq!(prose.texts()[0].origin.x, left);
+
+            let mermaid = rows.next().unwrap();
+            let body = mermaid.chunk.unwrap().hit_rect(BODY).unwrap();
+            let body = body.translate(mermaid.rect.x, mermaid.rect.y);
+            assert_eq!(body.x, pane.x + 20.0, "Mermaid left gutter");
+            assert_eq!(body.w, pane.w - 40.0, "Mermaid body width");
+            let edge = Point::new(body.x + 1.0, body.y + 5.0);
+            assert_eq!(surface.hit(edge).and_then(|hit| hit.hit), Some(BODY));
+
+            let svg = rows.next().unwrap().chunk.unwrap().images()[0];
+            assert_eq!(svg.rect.x, 20.0, "SVG left gutter");
+            assert_eq!(svg.rect.w, pane.w - 40.0, "SVG display width");
+            (body.intersect(pane), svg)
+        };
+        let drawn = rig.script.handler().presenter().0.resolved_all();
+        assert!(
+            drawn.iter().any(
+                |draw| matches!(draw, Drawn::Image(_, slot, _) if slot.clip == [clip.x, clip.y, clip.w, clip.h])
+            ),
+            "Mermaid tiles paint under the widened clip {clip:?}"
+        );
+        assert!(
+            drawn.iter().any(
+                |draw| matches!(draw, Drawn::Image(image, _, key) if *key == svg.key && image.rect == svg.rect)
+            ),
+            "SVG paints at its widened size"
+        );
+    }
+}
+
 fn move_preview_beside(rig: &mut Rig) {
     let at = rig.center_of("notes.md (preview)").expect("preview tab");
     let pane = rig.desk().panes().command();

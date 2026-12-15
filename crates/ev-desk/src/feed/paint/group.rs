@@ -2,9 +2,9 @@
 //!
 //! The header reads as the iOS app's tool group does: a chevron, then
 //! one sentence of what ran ("Ran 3 commands, read 2 files") in the ink
-//! of a call's verb. While the group runs, a spinner and the last call's
-//! hint follow it; once it is done, its test results, and a mark when a
-//! call failed. How many calls failed is in the failure color, and at
+//! of a call's verb. While the group runs, the last call's hint or
+//! a running mark follows it. How many calls failed is in the failure
+//! color, and at
 //! the right the lines added and removed and the time it took. The items
 //! under the header are separate rows, nested one level deeper. A click
 //! anywhere on the header toggles the fold.
@@ -37,7 +37,11 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     c.gutter_chevron(c.row.open(), x, (top, LINE));
     let mut at = x + LEVEL;
     // disclosure, the primary label and the state survive at narrow widths.
-    let label = c.fit(&head.label, st.row_title, right - at - LEVEL - space::S8);
+    let label = c.fit(
+        head.title(c.row.open()),
+        st.row_title,
+        right - at - LEVEL - space::S8,
+    );
     at += c.label(&label, tint(st.row_title, slot::TEXT), at, text) + space::S8;
     let failed = match head.failed {
         0 => String::new(),
@@ -81,15 +85,28 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     if show_failed {
         edge -= c.label_right(&failed, tint(st.faint, slots::FAILED), edge, text) + space::S12;
     }
-    // the live command while it runs, the tests once it is done
-    // no mark after the sentence: the live command says it runs, and the
-    // failure count says what failed, except where it does not fit
-    if head.failed > 0 && !show_failed {
-        c.gutter_kind(Icon::CircleAlert, slots::FAILED, at, (top, LINE));
+    let preview = head.preview.as_deref().filter(|hint| !hint.is_empty());
+    // use one status slot. when the failure count cannot fit, keep its
+    // ink even if the live call has no preview.
+    let hidden_failure = head.failed > 0 && !show_failed;
+    let mark = if head.running && preview.is_none() {
+        let ink = if hidden_failure {
+            slots::FAILED
+        } else {
+            slot::TEXT_DIM
+        };
+        Some((Icon::Loader, ink))
+    } else if hidden_failure {
+        Some((Icon::CircleAlert, slots::FAILED))
+    } else {
+        None
+    };
+    if let Some((icon, ink)) = mark {
+        c.gutter_kind(icon, ink, at, (top, LINE));
         at += LEVEL;
     }
-    let (words, style) = match (&head.preview, head.running) {
-        (Some(preview), true) => (preview.as_ref(), st.mono_dim),
+    let (words, style) = match (preview, head.running) {
+        (Some(preview), true) => (preview, st.mono_dim),
         _ => (head.tally.as_ref(), tint(st.row_title, slot::TEXT_DIM)),
     };
     let room = edge - at - space::S8;

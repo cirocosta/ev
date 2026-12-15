@@ -98,9 +98,10 @@ fn every_row_starts_at_zero_24_or_48_from_the_columns_edge() {
                 .filter(|x| *x < COLUMN + 100.0)
                 .fold(f32::MAX, f32::min);
             let mut gutters = std::collections::BTreeMap::<(i32, i32), u32>::new();
-            for icon in heap
-                .read(prepared.chunk.fore())
-                .into_iter()
+            for icon in prepared
+                .chunk
+                .fore_ranges()
+                .flat_map(|range| heap.read(range))
                 .filter(|i| i.glyph_slot().is_some() && i.rect().x + i.rect().w <= text_left + 0.5)
             {
                 let r = icon.rect();

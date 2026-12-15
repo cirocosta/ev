@@ -179,12 +179,11 @@ fn live_text(snap: &ev_live::SessionSnap) -> String {
         .collect()
 }
 
-/// Draws one frame after delivering the wakes and running the prepare
-/// jobs that are due, as the pool's workers would between two frames;
-/// returns whether the window drew.
+/// Run the due prepares and deliver their wakes before trying one frame.
+/// Returns whether the window drew.
 fn one_frame(rig: &mut Rig) -> bool {
-    rig.script.wake_pending();
     rig.pool.run_pending(usize::MAX);
+    rig.script.wake_pending();
     rig.script.frame(rig.window)
 }
 

@@ -20,8 +20,8 @@ and the binary keep their names (`ev view`, `ev.app`, `ev-view`).
 | Removed | Replaced by |
 | --- | --- |
 | `ev-view` (the old application) | [`ev-desk`](../../crates/ev-desk/src), whose binary is named `ev-view` |
-| `ev-view-document`, `ev-view-editor`, `ev-view-terminal`, `ev-view-ui` | [`ev-live`](../../crates/ev-live/src) (data), [`ev-raster`](../../crates/ev-raster/src) (images, diagrams), [`ev-edit`](../../crates/ev-edit/src) (editor), [`ev-fonts`](../../crates/ev-fonts/src) |
-| `ev-gui`, `ev-gui-layout`, `ev-gui-macros` | [`ev-ui`](../../crates/ev-ui/src), [`ev-draw`](../../crates/ev-draw/src), [`ev-host`](../../crates/ev-host/src) |
+| `ev-view-document`, `ev-view-editor`, `ev-view-terminal`, `ev-view-ui` | [`ev-live`](../../crates/ev-live/src) (data), [`ev-raster`](../../crates/ev-raster/src) (images, diagrams), [`ev-edit`](../../crates/ev-edit/src) (editor), [`ev-fonts`](https://github.com/cirocosta/ev-ui/tree/main/crates/ev-fonts/src) |
+| `ev-gui`, `ev-gui-layout`, `ev-gui-macros` | [`ev-ui`](https://github.com/cirocosta/ev-ui/tree/main/crates/ev-ui/src), [`ev-draw`](https://github.com/cirocosta/ev-ui/tree/main/crates/ev-draw/src), [`ev-host`](https://github.com/cirocosta/ev-ui/tree/main/crates/ev-host/src) |
 | `docs/ev-gui/`, and the old viewer's architecture, development and showcase pages | [ev-desk architecture](README.md) |
 | The old perf harness and `perf-baseline.json` | `make view-perf` and [`perf/desk-baseline.json`](../../perf/desk-baseline.json) |
 | `make dictation-e2e` | Manual live check: the native host is connected; needs desktop grants, microphone and Codex login |

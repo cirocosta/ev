@@ -360,16 +360,17 @@ impl Desk {
 
     #[allow(clippy::too_many_lines)] // one rendered composer's outcomes
     pub(crate) fn composer_outcome_at(&mut self, tab_index: usize, out: &Outcome) {
+        // sends and forks check the whole draft after this frame's edits.
+        // a paste must create its pending chip before either can take it.
+        let pasted = !out.pasted.is_empty();
+        if pasted {
+            self.chips_outcome_at(tab_index, out);
+        }
         if let Some((text, revision)) = &out.fork {
             self.start_fork(tab_index, text, *revision);
         }
         if let Some(act) = out.plan {
             self.plan_act_at(tab_index, act);
-        }
-        // apply a same-frame paste before setting the shell refusal notice
-        let pasted_with_shell = out.shell.is_some() && out.pasted.is_some();
-        if pasted_with_shell {
-            self.chips_outcome_at(tab_index, out);
         }
         let command = self.tabs.get(tab_index).is_some_and(|tab| {
             self.command_resource() == Some(crate::panes::Resource::Session(tab.serial))
@@ -417,7 +418,7 @@ impl Desk {
                 None
             };
             revision == composer.field.revision()
-                && composer.submit_shell(hub, &key, blocked, out.pasted.is_some())
+                && composer.submit_shell(hub, &key, blocked, pasted)
         } else if composer.aim() == Some(composer::Aim::Goal) {
             // in Goal mode Enter sets the box's text as the objective
             if out.submitted.is_some() {
@@ -513,7 +514,7 @@ impl Desk {
         if out.edit {
             self.open_draft_at(tab_index);
         }
-        if !pasted_with_shell {
+        if !pasted {
             self.chips_outcome_at(tab_index, out);
         }
         if let Some((command, value)) = &out.command {
