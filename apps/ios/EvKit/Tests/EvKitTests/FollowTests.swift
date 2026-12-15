@@ -589,3 +589,32 @@ private func keptLog(in dir: URL, _ lineage: String?, _ lines: [String]) throws 
     #expect(again.seen == ["kept:[1, 2]", "3"])
     #expect(again.asked == ["2"])
 }
+
+@Test func sequenceGapReconnectsFromLastGoodRecord() async {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "follow-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let replay = await follow(in: dir, [
+        answer("A", [record(1), stale(3)]),
+        answer("A", [record(1), record(2), record(3)]),
+    ])
+    #expect(replay.seen == ["t1", "t2", "t3", "live"])
+    #expect(replay.asked == ["0", "1"])
+    let reopened = await follow(in: dir, [answer("A", [])])
+    #expect(reopened.seen == ["kept:t1,t2,t3", "live"])
+}
+
+@Test func persistentSequenceGapFailsWithoutSkipping() async {
+    let client = ServerStub.client { n, _ in
+        guard n < 4 else { return ServerStub.Answer(status: 404) }
+        return .lines([record(1), #"{"type":"ping"}"#, record(3), live])
+    }
+    var seen: [UInt64] = []
+    var failure: EvError?
+    for await element in client.follow("s") {
+        if case let .event(event) = element, event.seq > 0 { seen.append(event.seq) }
+        if case let .failed(error) = element { failure = error }
+    }
+    #expect(seen == [1])
+    #expect(failure?.code == "sequence")
+    #expect(ServerStub.requests(of: client).count == 3)
+}
