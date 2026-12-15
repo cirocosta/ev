@@ -7206,8 +7206,9 @@ async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
     assert_eq!(replay["input"], first["input"]);
     let mut unguarded = input.clone();
     unguarded["type"] = json!("input.submit");
-    let replay = value(request(app.clone(), "POST", &path, &unguarded.to_string()).await).await;
-    assert_eq!(replay["input"], first["input"]);
+    let refused = request(app.clone(), "POST", &path, &unguarded.to_string()).await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(value(refused).await["reason"], "input_id_conflict");
     assert_eq!(
         request(app.clone(), "POST", &path, &wrong).await.status(),
         StatusCode::CONFLICT
