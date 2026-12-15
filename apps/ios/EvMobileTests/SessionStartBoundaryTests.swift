@@ -9,7 +9,10 @@ import Testing
 /// once.
 @MainActor @Test func aLostTerminalFrameResumesTheSameTypedStart() async throws {
     let client = LostFrameStub.makeClient()
-    let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"name":"Owner","capabilities":["session-inputs-v2"]}"#.utf8))
+    let info = try JSONDecoder().decode(
+        ServerInfo.self,
+        from: Data(#"{"api":9,"name":"Owner","capabilities":["session-inputs-v2"]}"#.utf8)
+    )
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()
     let issues = try [#require(EvClient.GitHubIssueInput(
@@ -79,7 +82,7 @@ private final class LostFrameStub: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         guard let url = request.url, let method = request.httpMethod,
               let name = request.value(forHTTPHeaderField: "X-Ev-Client") else { return }
-        let body = Self.body(of: request)
+        let body = startRequestBody(request)
         let (status, reply) = Self.lock.withLock { () -> (Int, String) in
             Self.seen[name, default: []].append("\(method) \(url.path)")
             switch (method, url.path) {
@@ -91,7 +94,8 @@ private final class LostFrameStub: URLProtocol, @unchecked Sendable {
                 guard Self.bodies[name, default: []].count > 1 else { return (200, "") }
                 return (
                     200,
-                    #"{"type":"result","result":{"id":"s1","incarnation":"fixture","volume":{"inputs":[{"name":"issue-7"}]},"#
+                    #"{"type":"result","result":{"id":"s1","incarnation":"fixture","#
+                        + #""volume":{"inputs":[{"name":"issue-7"}]},"#
                         + #""provisioning":{"ready":true}}}"# + "\n"
                 )
             case ("POST", "/v1/sessions/s1/commands"): return (200, #"{"seq":7,"lineage":"named"}"#)
@@ -105,23 +109,23 @@ private final class LostFrameStub: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
 
-    private static func body(of request: URLRequest) -> Data {
-        if let data = request.httpBody {
-            return data
-        }
-        guard let stream = request.httpBodyStream else { return Data() }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 1024)
-        while stream.hasBytesAvailable {
-            let n = stream.read(&buffer, maxLength: buffer.count)
-            guard n > 0 else { break }
-            data.append(buffer, count: n)
-        }
+func startRequestBody(_ request: URLRequest) -> Data {
+    if let data = request.httpBody {
         return data
     }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 1024)
+    while stream.hasBytesAvailable {
+        let count = stream.read(&buffer, maxLength: buffer.count)
+        guard count > 0 else { break }
+        data.append(buffer, count: count)
+    }
+    return data
 }
 
 /// The first create was admitted but its HTTP reply was replaced by a
@@ -188,25 +192,14 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     override static func canInit(with _: URLRequest) -> Bool { true }
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let data: Data
-        if let body = request.httpBody { data = body } else if let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var read = Data()
-            var buffer = [UInt8](repeating: 0, count: 1024)
-            while stream.hasBytesAvailable {
-                let count = stream.read(&buffer, maxLength: buffer.count)
-                guard count > 0 else { break }
-                read.append(buffer, count: count)
-            }
-            data = read
-        } else { data = Data() }
+        let data = startRequestBody(request)
         Self.lock.withLock { Self.bodies.append(data) }
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(#"{"seq":1,"lineage":"named"}"#.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
+
     override func stopLoading() {}
 }
 
@@ -214,11 +207,23 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     PlanSetupStub.reset()
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [PlanSetupStub.self]
-    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://plan.test")!, token: ""), clientName: "plan-test", configuration: config)
-    let server = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":["session-inputs-v2"]}"#.utf8))
+    let client = try EvClient(
+        endpoint: Endpoint(baseURL: #require(URL(string: "http://plan.test")), token: ""),
+        clientName: "plan-test",
+        configuration: config
+    )
+    let server = try JSONDecoder().decode(
+        ServerInfo.self,
+        from: Data(#"{"api":9,"capabilities":["session-inputs-v2"]}"#.utf8)
+    )
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: server) }
     await model.refresh()
-    var attempt = Attempt(machine: client.endpoint.baseURL, id: "s", place: .ownFolder, prompt: Draft(text: "work", revision: 1, mode: .plan))
+    var attempt = Attempt(
+        machine: client.endpoint.baseURL,
+        id: "s",
+        place: .ownFolder,
+        prompt: Draft(text: "work", revision: 1, mode: .plan)
+    )
     try attempt.prepare(on: client)
     let session = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"s","incarnation":"created"}"#.utf8))
     let receipt = try await attempt.beginMode(on: client, in: model, session: session)
@@ -234,7 +239,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     detail.supportsSessionInputs = true
     detail.receive(.named("named"))
     let start = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"created"}}"#
-    detail.receive(.event(try JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    try detail.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
     detail.receive(liveFrame())
     guard case .accepted = await detail.confirmPlan() else { Issue.record("plan was not confirmed"); return }
     let confirmed = try #require(PlanSetupStub.sent().last)
@@ -246,11 +251,20 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     PlanSetupStub.reset()
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [PlanSetupStub.self]
-    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://plan.test")!, token: ""), clientName: "legacy-start", configuration: config)
+    let client = try EvClient(
+        endpoint: Endpoint(baseURL: #require(URL(string: "http://plan.test")), token: ""),
+        clientName: "legacy-start",
+        configuration: config
+    )
     let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":[]}"#.utf8))
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: old) }
     await model.refresh()
-    let attempt = Attempt(machine: client.endpoint.baseURL, id: "s", place: .ownFolder, prompt: Draft(text: "hello", revision: 1, mode: nil))
+    let attempt = Attempt(
+        machine: client.endpoint.baseURL,
+        id: "s",
+        place: .ownFolder,
+        prompt: Draft(text: "hello", revision: 1, mode: nil)
+    )
     #expect(attempt.requiresGuardedInput)
     do {
         _ = try await attempt.requireGuardedServer(on: client, in: model)
@@ -265,14 +279,25 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
     PlanSetupStub.reset()
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [PlanSetupStub.self]
-    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://plan.test")!, token: ""), clientName: "legacy-forward", configuration: config)
+    let client = try EvClient(
+        endpoint: Endpoint(baseURL: #require(URL(string: "http://plan.test")), token: ""),
+        clientName: "legacy-forward",
+        configuration: config
+    )
     let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":[]}"#.utf8))
     let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: old) }
     await model.refresh()
     let destination = SessionRef(server: client.endpoint.baseURL, id: "destination")
     let source = AnswerRef(session: SessionRef(server: client.endpoint.baseURL, id: "source"), turn: "t")
-    await model.forwards.send("answer", answer: source, to: destination, place: "destination",
-                              supportsSessionInputs: true, incarnation: "fixture", pairing: client.endpoint)?.value
+    await model.forwards.send(
+        "answer",
+        answer: source,
+        to: destination,
+        place: "destination",
+        supportsSessionInputs: true,
+        incarnation: "fixture",
+        pairing: client.endpoint
+    )?.value
     guard case let .refused(error) = model.forwards.outcomes[source] else {
         Issue.record("forward was not refused")
         return

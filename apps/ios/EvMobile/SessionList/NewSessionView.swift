@@ -180,10 +180,12 @@ struct NewSessionView: View {
             }
         }
         .onDisappear { showing.disappear() }
-        .modifier(LiveEntry(
-            request: liveRequest, machine: target.map { name(of: $0.id) }, pendingSession: waiting != nil,
-            opening: $opening, error: $error
-        ) { await start(live: true) })
+        .modifier(
+            LiveEntry(
+                request: liveRequest, machine: target.map { name(of: $0.id) }, pendingSession: waiting != nil,
+                opening: $opening, error: $error
+            ) { await start(live: true) }
+        )
         .modifier(BrokenControls())
         // one soft tap as the idea leaves the composer.
         .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: started)
@@ -328,14 +330,17 @@ struct NewSessionView: View {
     private func remember(_ repository: EvClient.Repository) {
         savedRepositories = RecentRepositories(savedRepositories).recording(repository)
     }
+}
 
+private extension NewSessionView {
     /// `live` starts a session to talk to: it has no first message, and
     /// what is typed stays here. either way the session is made by
     /// `create`, with the choice checked where it goes.
-    private func start(live: Bool = false) async {
+    func start(live: Bool = false) async {
         // a replaced pairing cannot resume the old created session.
         if let saved = created, let old = saved.attempt.pairing,
-           let current = model.client(for: saved.attempt.machine)?.endpoint, current != old {
+           let current = model.client(for: saved.attempt.machine)?.endpoint, current != old
+        {
             created = nil
             resumeChoice = nil
             error = StartPairing.replaced
@@ -356,51 +361,8 @@ struct NewSessionView: View {
             progress = nil
         }
         if !live, let choice = resumeChoice, choice.useDraft, let draft {
-            if let saved = created, saved.attempt.id == choice.id {
-                guard let pairing = saved.attempt.pairing, model.client(for: saved.attempt.machine)?.endpoint == pairing else {
-                    error = StartPairing.replaced
-                    return
-                }
-                do {
-                    try await FirstInputs.shared.replaceUnattempted(
-                        saved.attempt, with: draft, photos: images, life: saved.session.incarnation,
-                        at: SessionRef(server: saved.attempt.machine, id: saved.session.id), pairing: pairing.pairing
-                    )
-                    guard model.client(for: saved.attempt.machine)?.endpoint == pairing else {
-                        error = StartPairing.replaced
-                        return
-                    }
-                } catch {
-                    self.error = ErrorText(error)?.summary ?? error.localizedDescription
-                    return
-                }
-                ResumePayload.useDraft(&created!.attempt, draft: draft, photos: images)
-            }
-            if let saved = attempt, saved.id == choice.id {
-                guard let pairing = saved.pairing, model.client(for: saved.machine)?.endpoint == pairing else {
-                    error = StartPairing.replaced
-                    resumeChoice = nil
-                    return
-                }
-                let ref = SessionRef(server: saved.machine, id: saved.id)
-                if let kept = await FirstInputs.shared.pending(ref, pairing: pairing.pairing) {
-                    do {
-                        guard let life = kept.input.expectedIncarnation else {
-                            throw StartRefusal("The original session identity is unavailable. Review the saved message in the session.")
-                        }
-                        try await FirstInputs.shared.replaceUnattempted(saved, with: draft, photos: images,
-                                                                        life: life, at: ref, pairing: pairing.pairing)
-                        guard model.client(for: saved.machine)?.endpoint == pairing else {
-                            throw StartRefusal(StartPairing.replaced)
-                        }
-                    } catch {
-                        resumeChoice = nil
-                        self.error = ErrorText(error)?.summary ?? error.localizedDescription
-                        return
-                    }
-                }
-                ResumePayload.useDraft(&attempt!, draft: draft, photos: images)
-            }
+            guard await replaceCreatedDraft(choice.id, draft: draft, photos: images),
+                  await replacePendingDraft(choice.id, draft: draft, photos: images) else { return }
         }
         do {
             let session: SessionInfo, done: Attempt
@@ -417,9 +379,71 @@ struct NewSessionView: View {
             self.error = ErrorText(error)?.summary ?? error.localizedDescription
         }
     }
-}
 
-private extension NewSessionView {
+    /// Replace only the saved payload selected for this attempt.
+    func replaceCreatedDraft(_ id: String, draft: Draft, photos images: [StartPhoto]) async -> Bool {
+        if let saved = created, saved.attempt.id == id {
+            guard let pairing = saved.attempt.pairing,
+                  model.client(for: saved.attempt.machine)?.endpoint == pairing
+            else {
+                error = StartPairing.replaced
+                return false
+            }
+            do {
+                try await FirstInputs.shared.replaceUnattempted(
+                    saved.attempt, with: draft, photos: images, life: saved.session.incarnation,
+                    at: SessionRef(server: saved.attempt.machine, id: saved.session.id), pairing: pairing.pairing
+                )
+                guard model.client(for: saved.attempt.machine)?.endpoint == pairing else {
+                    error = StartPairing.replaced
+                    return false
+                }
+            } catch {
+                self.error = ErrorText(error)?.summary ?? error.localizedDescription
+                return false
+            }
+            ResumePayload.useDraft(&created!.attempt, draft: draft, photos: images)
+        }
+        return true
+    }
+
+    func replacePendingDraft(_ id: String, draft: Draft, photos images: [StartPhoto]) async -> Bool {
+        if let saved = attempt, saved.id == id {
+            guard let pairing = saved.pairing, model.client(for: saved.machine)?.endpoint == pairing else {
+                error = StartPairing.replaced
+                resumeChoice = nil
+                return false
+            }
+            let ref = SessionRef(server: saved.machine, id: saved.id)
+            if let kept = await FirstInputs.shared.pending(ref, pairing: pairing.pairing) {
+                do {
+                    guard let life = kept.input.expectedIncarnation else {
+                        throw StartRefusal(
+                            "The original session identity is unavailable. Review the saved message in the session."
+                        )
+                    }
+                    try await FirstInputs.shared.replaceUnattempted(
+                        saved,
+                        with: draft,
+                        photos: images,
+                        life: life,
+                        at: ref,
+                        pairing: pairing.pairing
+                    )
+                    guard model.client(for: saved.machine)?.endpoint == pairing else {
+                        throw StartRefusal(StartPairing.replaced)
+                    }
+                } catch {
+                    resumeChoice = nil
+                    self.error = ErrorText(error)?.summary ?? error.localizedDescription
+                    return false
+                }
+            }
+            ResumePayload.useDraft(&attempt!, draft: draft, photos: images)
+        }
+        return true
+    }
+
     var composer: some View {
         let mode = field.mode
         let glow = switch mode {
@@ -530,11 +554,10 @@ private extension NewSessionView {
             guard model.client(for: attempt.machine) != nil else { throw URLError(.cannotFindHost) }
             throw StartRefusal(StartPairing.replaced)
         }
-        let server: ServerInfo?
-        if attempt.requiresGuardedInput {
-            server = try await attempt.requireGuardedServer(on: client, in: model)
+        let server: ServerInfo? = if attempt.requiresGuardedInput {
+            try await attempt.requireGuardedServer(on: client, in: model)
         } else {
-            server = nil
+            nil
         }
         try attempt.prepare(on: client)
         self.attempt = attempt
@@ -551,37 +574,52 @@ private extension NewSessionView {
             self.attempt = finished ? nil : attempt
             throw error
         }
-        if attempt.requiresGuardedInput {
-            let ref = SessionRef(server: attempt.machine, id: session.id)
-            let life = session.incarnation.trimmingCharacters(in: .whitespacesAndNewlines)
-            let message = attempt.prompt?.message ?? ""
-            let knownLife: String? = attempt.uncertain || life.isEmpty ? nil : session.incarnation
-            guard let written = await StartPairing.keep(message, photos: attempt.photos.map(\.staged),
-                                                        for: ref, after: attempt, incarnation: knownLife,
-                                                        current: { model.client(for: attempt.machine)?.endpoint }),
-                  written.kept, let saved = await FirstInputs.shared.pending(ref, pairing: client.endpoint.pairing),
-                  saved.input.id == attempt.firstInput, saved.input.text == message,
-                  saved.input.photos == attempt.photos.map(\.staged),
-                  saved.input.requiresPlanning == (attempt.prompt?.mode == .plan) else {
-                throw StartRefusal("The original session identity is unavailable. Review the saved message in the session.")
-            }
-            if saved.input.expectedIncarnation == nil,
-               await StartPairing.recoverUnbound(attempt, at: ref, current: { model.client(for: attempt.machine)?.endpoint }) {
+        try attempt.pinGoal(session: session)
+        self.attempt = attempt
+        let finished = try await prepareCreated(attempt, session: session, client: client, server: server)
+        self.attempt = nil
+        return (session, finished)
+    }
+
+    /// Verify the saved input and apply the selected mode before opening.
+    func prepareCreated(
+        _ initial: Attempt, session: SessionInfo, client: EvClient, server: ServerInfo?
+    ) async throws -> Attempt {
+        var attempt = initial
+        if attempt.requiresFirstInput {
+            let admitted = try await StartPairing.admitFirst(
+                attempt, session: session, client: client, current: { model.client(for: attempt.machine)?.endpoint }
+            )
+            if admitted == .review {
+                let ref = SessionRef(server: attempt.machine, id: session.id)
                 self.attempt = nil
                 resumeChoice = nil
-                waiting = WaitingStart(session: Started(ref: ref, message: "", pairing: attempt.pairing, recovers: true))
-                throw StartRefusal("The session started, but its original identity is unknown. Open it to review your saved message.")
-            }
-            guard let pinned = saved.input.expectedIncarnation, !pinned.isEmpty, pinned == session.incarnation else {
-                throw StartRefusal("The original session identity is unavailable. Review the saved message in the session.")
+                waiting = WaitingStart(session: Started(
+                    ref: ref,
+                    message: "",
+                    pairing: attempt.pairing,
+                    recovers: true
+                ))
+                throw StartRefusal(
+                    "The session started, but its original identity is unknown. Open it to review your saved message."
+                )
             }
         }
         do {
-            attempt.planningReceipt = try await attempt.beginMode(on: client, in: model, session: session, server: server)
+            attempt.planningReceipt = try await attempt.beginMode(
+                on: client,
+                in: model,
+                session: session,
+                server: server
+            )
             if let receipt = attempt.planningReceipt {
-                try await FirstInputs.shared.confirmPlanning(receipt, id: attempt.firstInput, life: session.incarnation,
-                                                            at: SessionRef(server: attempt.machine, id: session.id),
-                                                            pairing: client.endpoint.pairing)
+                try await FirstInputs.shared.confirmPlanning(
+                    receipt,
+                    id: attempt.firstInput,
+                    life: session.incarnation,
+                    at: SessionRef(server: attempt.machine, id: session.id),
+                    pairing: client.endpoint.pairing
+                )
             }
         } catch let refusal as EvError where attempt.refusedGoal(refusal) {
             let ref = SessionRef(server: attempt.machine, id: session.id)
@@ -589,8 +627,7 @@ private extension NewSessionView {
             self.attempt = nil
             throw refusal
         }
-        self.attempt = nil
-        return (session, attempt)
+        return attempt
     }
 }
 
@@ -736,7 +773,9 @@ private extension NewSessionView {
         let (machine, sent) = (done.machine, done.prompt)
         let message = sent?.mode == .goal ? "" : sent?.message ?? ""
         let staged = sent?.mode == .goal ? [] : done.photos
-        if (!message.isEmpty || !staged.isEmpty), session.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !message.isEmpty || !staged.isEmpty,
+           session.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
             throw StartRefusal("The session's identity is unavailable. Your message remains saved.")
         }
         // the session sends its first message itself, shown at once and
@@ -753,7 +792,7 @@ private extension NewSessionView {
             incarnation: session.incarnation.isEmpty ? nil : session.incarnation, current: current
         ) else { return error = StartPairing.replaced }
         guard written.kept else { throw StartRefusal("Could not keep your message. Your draft is still here.") }
-        let attachments = try await upload(staged, kept: written, to: session, after: done)
+        let attachments = try await upload(staged, input: written.id, to: session, after: done)
         guard let landed = Started(
             ref: ref, message: message, input: written.id, attachments: attachments,
             planning: sent?.mode == .plan, live: live,
@@ -773,18 +812,16 @@ private extension NewSessionView {
             var background = landed
             background.live = false
             waiting = WaitingStart(
-                session: background, draft: written.kept ? sent : nil, photos: written.kept ? staged.map(\.id) : []
+                session: background, draft: sent, photos: staged.map(\.id)
             )
             return
         }
         started += 1
-        if written.kept, field.consume(sent) {
+        if field.consume(sent) {
             editorText = field.text
         }
-        if written.kept {
-            // only the photos it took: any added since stay.
-            photos.taken(staged.map(\.id))
-        }
+        // only the photos it took: any added since stay.
+        photos.taken(staged.map(\.id))
         open(landed)
     }
 
@@ -792,22 +829,19 @@ private extension NewSessionView {
     /// go, and its photos go up to the session, through the pairing it
     /// was sent on. A failed upload leaves the made session to resume.
     func upload(
-        _ staged: [StartPhoto], kept written: (id: String, kept: Bool), to session: SessionInfo, after done: Attempt
+        _ staged: [StartPhoto], input: String, to session: SessionInfo, after done: Attempt
     ) async throws -> [Attachment] {
         let ref = SessionRef(server: done.machine, id: session.id)
-        if written.kept {
-            // kept with the start now: shared files and the pending
-            // start can go.
-            await photos.kept(staged)
-            #if DEBUG
-                if PendingStarts.hold == "handoff", !staged.isEmpty {
-                    try? await Task.sleep(for: .seconds(3600))
-                }
-            #endif
-            // its photos are marked in the inbox before the record goes.
-            await PendingStarts.shared.retire(server: done.machine, session: session.id)
-            resumeChoice = nil
-        }
+        // kept with the start now: shared files and the pending start can go.
+        await photos.kept(staged)
+        #if DEBUG
+            if PendingStarts.hold == "handoff", !staged.isEmpty {
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        #endif
+        // its photos are marked in the inbox before the record goes.
+        await PendingStarts.shared.retire(server: done.machine, session: session.id)
+        resumeChoice = nil
         #if DEBUG
             if PendingStarts.hold == "upload", !staged.isEmpty {
                 try? await Task.sleep(for: .seconds(3600))
@@ -829,8 +863,13 @@ private extension NewSessionView {
             guard let pairing = done.pairing else { throw StartRefusal(StartPairing.replaced) }
             do {
                 // keep both the refs and the original bytes before handing off.
-                try await FirstInputs.shared.attach(attachments, to: written.id, life: session.incarnation,
-                                                    at: ref, pairing: pairing.pairing)
+                try await FirstInputs.shared.attach(
+                    attachments,
+                    to: input,
+                    life: session.incarnation,
+                    at: ref,
+                    pairing: pairing.pairing
+                )
             } catch {
                 created = (session, done)
                 throw error
