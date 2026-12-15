@@ -35,7 +35,7 @@ public enum Command: Encodable, Sendable {
     case discard(input: String)
     /// `takeControl` takes control only if `turn` still runs, with the
     /// interrupt, under one lock.
-    case interrupt(turn: String?, takeControl: Bool = false)
+    case interrupt(turn: String?, takeControl: Bool = false, expectedIncarnation: String? = nil)
     /// `takeControl` takes control only if the server accepts this
     /// decision, under one lock.
     case decide(approval: String, approved: Bool, reason: String? = nil, takeControl: Bool = false)
@@ -163,12 +163,13 @@ public enum Command: Encodable, Sendable {
 
     private func encodeResponse(into c: inout KeyedEncodingContainer<Keys>) throws {
         switch self {
-        case let .interrupt(turn, takeControl):
+        case let .interrupt(turn, takeControl, incarnation):
             try c.encode("turn.interrupt", forKey: .type)
             if let turn, !turn.isEmpty {
                 try c.encode(["turn": turn], forKey: .expect)
             }
             try c.encodeIfTrue(takeControl, forKey: .takeControl)
+            try c.encodeIfPresent(incarnation, forKey: .expectedIncarnation)
         case let .decide(approval, approved, reason, takeControl):
             try c.encode("approval.decide", forKey: .type)
             try c.encode(approval, forKey: .approval)
@@ -305,8 +306,8 @@ extension Command {
     /// any other command, and for one already sent that way.
     var takingControl: Command? {
         switch self {
-        case let .interrupt(turn?, false) where !turn.isEmpty:
-            .interrupt(turn: turn, takeControl: true)
+        case let .interrupt(turn?, false, incarnation) where !turn.isEmpty:
+            .interrupt(turn: turn, takeControl: true, expectedIncarnation: incarnation)
         case let .decide(approval, approved, reason, false):
             .decide(approval: approval, approved: approved, reason: reason, takeControl: true)
         case let .answer(question, answers, reason, false):
@@ -329,7 +330,7 @@ extension Command {
     var takesControl: Bool {
         switch self {
         case .claimControlGuarded: true
-        case let .interrupt(_, takeControl): takeControl
+        case let .interrupt(_, takeControl, _): takeControl
         case let .decide(_, _, _, takeControl): takeControl
         case let .answer(_, _, _, takeControl): takeControl
         default: false

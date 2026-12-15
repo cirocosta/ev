@@ -1,3 +1,4 @@
+import EvKit
 import Foundation
 
 extension Composer {
@@ -46,5 +47,46 @@ extension Composer {
     /// would land on top of the eight it can give back.
     nonisolated static func canTakeBack(draft: String, attached: Int, pending: Int) -> Bool {
         draft.isEmpty && attached == 0 && pending == 0
+    }
+}
+
+@MainActor extension SessionModel {
+    struct DisplayedInput {
+        let target: InputTarget
+        let incarnation: String?
+        let generation: Int
+        let receipt: PlanningReceipt?
+        let expectedPlanning: Bool?
+    }
+
+    func displayedInput(
+        mode: Command.InputMode, state: State, planning: Bool, proof: PlanningReceipt?
+    ) -> DisplayedInput {
+        let target = InputTarget(mode, runningTurn: state.runningTurn)
+        let selection = proof ?? confirmedLineage.map { PlanningReceipt(lineage: $0, sequence: transcript.cursor) }
+        return DisplayedInput(
+            target: target, incarnation: inputIncarnation, generation: inputLifeGeneration,
+            receipt: target.turn == nil ? selection : nil,
+            expectedPlanning: target.turn == nil ? planning : nil
+        )
+    }
+
+    @discardableResult
+    func sendDisplayed(_ text: String, attachments: [Attachment] = [], intent: DisplayedInput) -> String? {
+        guard intent.generation == inputLifeGeneration, inputAvailable(intent.incarnation) else {
+            error =
+                ErrorText(
+                    summary: "The session changed or its identity is unavailable. Review the draft before sending."
+                )
+            return nil
+        }
+        guard intent.target.turn != nil || intent.receipt != nil else {
+            error = ErrorText(summary: "Wait for the current session feed before sending.")
+            return nil
+        }
+        return send(
+            text, mode: intent.target, attachments: attachments, planningReceipt: intent.receipt,
+            expectedPlanning: intent.expectedPlanning, captureSelection: false
+        )
     }
 }

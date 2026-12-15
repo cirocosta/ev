@@ -25,6 +25,13 @@ func json(_ c: Command) throws -> [String: JSONValue] {
         "type": .string("turn.interrupt"),
         "expect": .object(["turn": .string("t1")]),
     ])
+    #expect(try json(.interrupt(turn: "t1", takeControl: true, expectedIncarnation: "life")) == [
+        "type": .string("turn.interrupt"), "expect": .object(["turn": .string("t1")]),
+        "take_control": .bool(true), "expected_incarnation": .string("life"),
+    ])
+    let guardedStop = Command.interrupt(turn: "t1", expectedIncarnation: "life")
+    let takingControl = try #require(guardedStop.takingControl)
+    #expect(try json(takingControl) == json(.interrupt(turn: "t1", takeControl: true, expectedIncarnation: "life")))
     #expect(try json(.interrupt(turn: nil)) == ["type": .string("turn.interrupt")])
     #expect(try json(.decide(approval: "ap", approved: false)) == [
         "type": .string("approval.decide"), "approval": .string("ap"), "approved": .bool(false),

@@ -12,6 +12,7 @@ struct Composer: View {
     @Binding var draft: String
     @State private var focused = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(SessionsModel.self) private var sessions: SessionsModel?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var photos: [PhotosPickerItem] = []
@@ -431,7 +432,7 @@ extension Composer {
 
     private func card(state: SessionModel.State) -> some View {
         let running = state.isRunning
-        let target = SessionModel.InputTarget(mode, runningTurn: state.runningTurn)
+        let intent = model.displayedInput(mode: mode, state: state, planning: intendedPlanning, proof: proof)
         return ComposerCard(
             placeholder: placeholder(running: running), text: editor,
             native: (focus: $focused, rewrite: rewrite), lines: 1 ... 6,
@@ -452,10 +453,11 @@ extension Composer {
                 DictationButton(text: $draft, color: glow ?? Theme.inkDim) { model.error = ErrorText(summary: $0) }
             }
         } action: {
-            if aim == nil, let stop = state.stopCommand, draft.isEmpty, attachments.isEmpty {
+            if aim == nil, state.isRunning, draft.isEmpty, attachments.isEmpty {
+                let stop = state.stopCommand
                 ComposerAction(title: "Stop", symbol: "stop.fill", look: .stop) {
                     stops += 1
-                    Task { await model.run(stop) }
+                    Task { await model.stop(stop, sessions: sessions) }
                 }
             } else if !compact {
                 // at rest there is nothing to send: no button says so.
@@ -470,7 +472,7 @@ extension Composer {
                         title: aim != nil ? "Set Goal" : "Send", symbol: aim != nil ? "flag.fill" : "arrow.up",
                         look: empty || uploading ? .idle : .ready, accent: glow
                     ) {
-                        if aim != nil { setGoal() } else { submit(target) }
+                        if aim != nil { setGoal() } else { submit(intent) }
                     }
                     .disabled(aim != nil && (settingGoal || empty || !goalAvailable))
                 }
@@ -522,14 +524,10 @@ extension Composer {
         }
     }
 
-    private func submit(_ mode: SessionModel.InputTarget) {
+    private func submit(_ intent: SessionModel.DisplayedInput) {
         guard canSend, !uploading else { return }
         let images = attachments
-        let receipt = mode.turn != nil && !intendedPlanning ? nil : proof
-        let expected = mode.turn == nil && receipt != nil ? intendedPlanning : nil
-        guard model
-            .send(draft, mode: mode, attachments: images, planningReceipt: receipt, expectedPlanning: expected) != nil
-        else { return }
+        guard model.sendDisplayed(draft, attachments: images, intent: intent) != nil else { return }
         // Keep the selected Plan intent for the next draft, not just this send.
         draft = ""
         attachments = []

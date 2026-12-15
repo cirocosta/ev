@@ -89,7 +89,9 @@ final class SessionsModel {
                 throw Forwards.Disconnected()
             }
             guard machine.client.endpoint == pairing else {
-                throw Forwards.Unavailable(message: "The destination machine was paired again. Review this forward before sending.")
+                throw Forwards.Unavailable(
+                    message: "The destination machine was paired again. Review this forward before sending."
+                )
             }
             guard let info = machine.info else {
                 throw Forwards.Unavailable(message: "The destination server's capabilities are unavailable.")
@@ -307,43 +309,6 @@ final class SessionsModel {
         return project
     }
 
-    /// Decides the approval the row shows; the server refuses a stale one.
-    func decide(_ s: SessionInfo, approved: Bool) async {
-        guard let approval = s.approval else { return }
-        await run(s, .decide(approval: approval.id, approved: approved))
-    }
-
-    /// Answers a one-query question with one of its options.
-    func answer(_ s: SessionInfo, option: Int) async {
-        guard let question = s.question else { return }
-        await run(s, .answer(question: question.id, answers: [Reply(options: [option])]))
-    }
-
-    private func run(_ s: SessionInfo, _ command: Command) async {
-        guard let client = client(for: s.server) else { return }
-        do {
-            try await client.commandClaiming(s.id, command)
-            failure = nil
-            await refresh()
-        } catch {
-            failure = ErrorText(error)?.of(Self.name(of: command)) ?? failure
-        }
-    }
-
-    /// What a command is called where it fails.
-    private static func name(of command: Command) -> String {
-        switch command {
-        case .interrupt: "Could not stop the turn"
-        case .decide: "Could not send the decision"
-        case .answer: "Could not send the answer"
-        default: "That did not go through"
-        }
-    }
-
-    func interrupt(_ s: SessionInfo) async {
-        await run(s, .interrupt(turn: s.turn))
-    }
-
     /// A session was archived from its own page: it leaves the lists now,
     /// and the lists ask again when the session leaves the screen (see
     /// `sessionClosed`). A problem the server reported after closing it
@@ -415,7 +380,8 @@ extension SessionsModel {
         if let info = fetched.info {
             if let previous = machines[i].info,
                previous.build != info.build || previous.api != info.api
-                   || Set(previous.capabilities) != Set(info.capabilities) {
+               || Set(previous.capabilities) != Set(info.capabilities)
+            {
                 let owner = machines[i].client.cacheScope
                 for (key, discussion) in pullDiscussions where key.owner == owner {
                     discussion.ownerEvidenceChanged()

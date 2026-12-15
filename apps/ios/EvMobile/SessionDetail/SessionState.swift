@@ -80,6 +80,7 @@ extension SessionModel {
     /// What the session is doing now, published only when it changes.
     struct State: Equatable {
         var runningTurn: String?
+        var incarnation = ""
         var startedAt: Date?
         var pendingApproval: Approval?
         var pendingQuestion: Question?
@@ -111,8 +112,9 @@ extension SessionModel {
         /// Capture this command when rendering Stop. A later stream update
         /// must not retarget the action, even when no turn is then running.
         var stopCommand: Command? {
-            guard let runningTurn, !runningTurn.isEmpty else { return nil }
-            return .interrupt(turn: runningTurn)
+            guard let runningTurn, !runningTurn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return .interrupt(turn: runningTurn, expectedIncarnation: incarnation)
         }
 
         var isRunning: Bool {
@@ -123,6 +125,7 @@ extension SessionModel {
 
 extension SessionModel.State {
     init(_ transcript: Transcript) {
+        incarnation = transcript.incarnation
         runningTurn = transcript.runningTurn.flatMap { $0.isEmpty ? nil : $0 }
         startedAt = transcript.turnStartedAt
         pendingApproval = transcript.pendingApproval

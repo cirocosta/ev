@@ -346,6 +346,28 @@ extension SessionModel {
         }
     }
 
+    func stop(_ command: Command?, sessions: SessionsModel?) async {
+        guard case let .interrupt(turn?, false, incarnation?) = command else {
+            error = ErrorText(summary: "The turn or session identity is unavailable. Reconnect and try again.")
+            return
+        }
+        guard supportsSessionInputs == true else {
+            error = ErrorText(summary: "The server capability is unavailable. Reconnect or upgrade the server.")
+            return
+        }
+        do {
+            guard let sessions else {
+                throw EvError(status: 0, code: "pairing_changed", message: "The machine pairing is unavailable.")
+            }
+            try await sessions.stop(client: client, session: id, turn: turn, incarnation: incarnation) {
+                self.supportsSessionInputs == true
+            }
+            error = nil
+        } catch {
+            self.error = ErrorText(error)
+        }
+    }
+
     @discardableResult
     func run(_ command: Command) async -> Bool {
         do {

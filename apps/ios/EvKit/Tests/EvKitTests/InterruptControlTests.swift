@@ -41,15 +41,16 @@ struct InterruptControlTests {
             default: ServerStub.Answer(body: Data(#"{"seq":0}"#.utf8))
             }
         }
-        try await client.commandClaiming("s", .interrupt(turn: "t1"))
+        try await client.commandClaiming("s", .interrupt(turn: "t1", expectedIncarnation: "life"))
         let asked = Self.asked(client)
         #expect(asked.count == 2)
         #expect(!asked.contains { $0.contains("control.claim") }, "no claim of its own")
         #expect(asked.last?.contains(#""take_control":true"#) == true)
-        #expect(asked.last?.contains(#""turn":"t1""#) == true)
+        #expect(asked.allSatisfy { $0.contains(#""expected_incarnation":"life""#) })
+        #expect(asked.allSatisfy { $0.contains(#""turn":"t1""#) })
     }
 
-    @Test func aStaleGuardedStopChangesNoController() async throws {
+    @Test func aStaleGuardedStopChangesNoController() async {
         let client = ServerStub.client { n, _ in
             switch n {
             case 0: Self.notController
@@ -64,7 +65,7 @@ struct InterruptControlTests {
 
     /// A gateway's error that carries the same code says nothing about
     /// whether the server ran the stop: nothing more is sent.
-    @Test func aGatewayErrorIsNotARefusal() async throws {
+    @Test func aGatewayErrorIsNotARefusal() async {
         let client = ServerStub.client { _, _ in
             ServerStub.Answer(
                 status: 502, body: Data(#"{"error":"bad gateway","code":"not_controller"}"#.utf8)
@@ -76,7 +77,7 @@ struct InterruptControlTests {
 
     /// A stop sent with take_control and refused for control is not
     /// followed by a claim of its own.
-    @Test func aRefusedGuardedStopIsNotFollowedByAClaim() async throws {
+    @Test func aRefusedGuardedStopIsNotFollowedByAClaim() async {
         let client = ServerStub.client { _, _ in Self.notController }
         await #expect(throws: EvError.self) {
             try await client.commandClaiming("s", .interrupt(turn: "t1", takeControl: true))
@@ -107,7 +108,7 @@ struct InterruptControlTests {
     }
 
     /// A stale decision the guarded server refuses moves no control.
-    @Test func aStaleGuardedDecisionChangesNoController() async throws {
+    @Test func aStaleGuardedDecisionChangesNoController() async {
         let client = ServerStub.client { n, _ in
             switch n {
             case 0: Self.notController
@@ -124,7 +125,7 @@ struct InterruptControlTests {
 
     /// A guarded decision refused because a delegated approval needs control
     /// taken first is not followed by a claim either.
-    @Test func aRefusedDelegatedDecisionIsNotClaimed() async throws {
+    @Test func aRefusedDelegatedDecisionIsNotClaimed() async {
         let refusal = #"{"error":"take control explicitly before deciding a delegated approval","code":"conflict"}"#
         let client = ServerStub.client { n, _ in
             switch n {

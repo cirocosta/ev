@@ -275,11 +275,54 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         #expect(model.takeBack(item)?.expectedPlanning == selected)
     }
 
+    @Test(arguments: [true, false]) func renderedSelectionSurvivesReversal(selected: Bool) async throws {
+        let receipts = Receipts()
+        let model = try runningSelection(selected, receipts: receipts)
+        let offered = model.displayedInput(mode: .queue, state: model.state, planning: selected, proof: nil)
+        try model.receive(planningFrame(!selected, seq: 4))
+        let id = try #require(model.sendDisplayed("hold", intent: offered))
+        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        #expect(receipts.posted.isEmpty)
+        let item = try #require(model.outgoing.first)
+        #expect(item.rejected && item.expectedPlanning == selected && item.planningReceipt == offered.receipt)
+        #expect(model.takeBack(item)?.text == "hold")
+    }
+
+    @Test(arguments: [Command.InputMode.queue, .steer])
+    func displayedInputCannotFollowAReplacement(mode: Command.InputMode) throws {
+        for incarnation in ["replacement", "fixture"] {
+            let receipts = Receipts()
+            let model = try runningSelection(true, receipts: receipts)
+            let intent = model.displayedInput(mode: mode, state: model.state, planning: true, proof: nil)
+            model.receive(.reset)
+            fixtureLife(model, incarnation: incarnation)
+            let event = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"\#(incarnation)"}}"#
+            try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(event.utf8))))
+            model.receive(.named("two"))
+            model.receive(liveFrame())
+            #expect(model.sendDisplayed("keep draft", intent: intent) == nil)
+            #expect(model.outgoing.isEmpty && receipts.posted.isEmpty)
+            #expect(model.error != nil)
+        }
+    }
+
+    @Test func displayedInputRequiresAnIdentity() throws {
+        let receipts = Receipts()
+        let model = try runningSelection(true, receipts: receipts)
+        model.receive(.reset)
+        let intent = model.displayedInput(mode: .queue, state: model.state, planning: true, proof: nil)
+        #expect(intent.incarnation == nil)
+        #expect(model.sendDisplayed("keep draft", intent: intent) == nil)
+        #expect(model.outgoing.isEmpty && receipts.posted.isEmpty)
+    }
+
     @Test func explicitSteerStaysBoundToVisibleTurn() async throws {
         let receipts = Receipts()
         let model = try runningSelection(true, receipts: receipts)
-        let target = SessionModel.InputTarget(.steer, runningTurn: model.state.runningTurn)
-        let id = try #require(model.send("steer", mode: target))
+        let proof = SessionModel.PlanningReceipt(lineage: "one", sequence: model.transcript.cursor)
+        let intent = model.displayedInput(mode: .steer, state: model.state, planning: true, proof: proof)
+        try model.receive(planningFrame(false, seq: 4))
+        let id = try #require(model.sendDisplayed("steer", intent: intent))
         await receipts.settle(posts: 1)
         #expect(receipts.modes == [.steer] && receipts.turns == ["turn-a"])
         #expect(receipts.selectedModes == [nil] && receipts.planLineages == [nil])
