@@ -21,6 +21,7 @@ mod input;
 pub mod jira;
 mod journal;
 mod lifecycle;
+use lifecycle::CreateIdentity;
 mod memory;
 mod operations;
 mod origins;
@@ -303,42 +304,18 @@ impl Manager {
         settings: Settings,
         parent: Option<Parent>,
     ) -> Result<Arc<Session>> {
-        let machine = parent
-            .as_ref()
-            .map(|_| peers::machine_name(&self.config))
-            .unwrap_or_default();
         let session = self.create_raw(
             json!({"id":id,"cwd":cwd,"settings":settings,"parent":parent}),
             environment,
         )?;
-        // the session a retry or a concurrent request created must be this
-        // one; a child inherits its parent's project.
-        let owner = lock(&session.inner);
-        let header = &owner.state.session;
-        let same_parent = match (&parent, &owner.state.view.session.parent) {
-            (None, None) => true,
-            (Some(request), Some(recorded)) => {
-                let local = |name: &str| name.is_empty() || name.eq_ignore_ascii_case(&machine);
-                request.session == recorded.session
-                    && request.call == recorded.call
-                    && (request.machine.eq_ignore_ascii_case(&recorded.machine)
-                        || (local(&request.machine) && local(&recorded.machine)))
-            }
-            _ => false,
-        };
-        if text(header, "cwd") != cwd
-            || !same_parent
-            || (parent.is_none() && header["project_id"].is_string())
-            || header["general"].as_bool().unwrap_or(false)
-            || header["workspace"].is_object()
-            || header["volume"].is_object()
-            || header["fork"].is_object()
-        {
-            return Err(SessionError::conflict(
-                "session id belongs to a different creation request",
-            ));
-        }
-        drop(owner);
+        self.check_create_identity(
+            &session,
+            &CreateIdentity::Directory {
+                cwd,
+                parent: parent.as_ref(),
+                project_id: None,
+            },
+        )?;
         Ok(session)
     }
     /// Create a session, or return the one `id` already names. Discovery,

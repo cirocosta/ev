@@ -60,6 +60,31 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn project_settings_resolve_empty_provider_model_list() {
+    let fixture = Fixture::new();
+    let store = fixture.manager.config.provider.store();
+    let (mut config, revision) = store.config().unwrap();
+    config
+        .connections
+        .iter_mut()
+        .find(|c| c.id == "claude")
+        .unwrap()
+        .models
+        .clear();
+    store.save(&revision, config).unwrap();
+    let request: Request =
+        serde_json::from_value(json!({"id":new_id(),"inputs":[],"settings":{"provider":"claude"}}))
+            .unwrap();
+    let settings = fixture.manager.project_settings(&request.settings).unwrap();
+    assert_eq!(settings.model, "claude-sonnet-5-5");
+    let invalid: Request = serde_json::from_value(
+        json!({"id":new_id(),"inputs":[],"settings":{"provider":"claude","effort":"minimal"}}),
+    )
+    .unwrap();
+    assert!(fixture.manager.project_settings(&invalid.settings).is_err());
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn fenced_stored_blob_never_opens_writer_or_publishes() {

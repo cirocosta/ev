@@ -15,6 +15,18 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use tokio_util::sync::CancellationToken;
 
+/// The identity fields used to match an ordinary session creation retry.
+pub(crate) enum CreateIdentity<'a> {
+    General {
+        project_id: Option<&'a str>,
+    },
+    Directory {
+        cwd: &'a str,
+        parent: Option<&'a ev_protocol::Parent>,
+        project_id: Option<&'a str>,
+    },
+}
+
 impl Manager {
     pub(crate) fn recover_lifecycle(&self) -> Result<()> {
         for entry in fs::read_dir(&self.config.directory)? {
@@ -89,6 +101,99 @@ impl Manager {
         ))
     }
 
+    /// Match an already committed request after its provider became unavailable.
+    pub fn existing_create(
+        &self,
+        request: &ev_protocol::CreateSession,
+        cwd: &str,
+    ) -> Result<Option<Arc<Session>>> {
+        let session = match self.get(&request.id) {
+            Ok(session) => session,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let project_id = request.project_id.as_deref();
+        let identity = if request.general {
+            CreateIdentity::General { project_id }
+        } else {
+            CreateIdentity::Directory {
+                cwd,
+                parent: request.parent.as_ref(),
+                project_id,
+            }
+        };
+        self.check_create_identity(&session, &identity)?;
+        Ok(Some(session))
+    }
+
+    pub(crate) fn check_create_identity(
+        &self,
+        session: &Session,
+        identity: &CreateIdentity<'_>,
+    ) -> Result<()> {
+        let machine = match identity {
+            CreateIdentity::Directory {
+                parent: Some(_), ..
+            } => crate::peers::machine_name(&self.config),
+            _ => String::new(),
+        };
+        let owner = lock(&session.inner);
+        if owner.state.delete.is_some() {
+            return Err(SessionError::closed());
+        }
+        let header = &owner.state.session;
+        match identity {
+            CreateIdentity::General { project_id } => {
+                if header["project_id"].as_str() != *project_id {
+                    return Err(SessionError::conflict(
+                        "session id belongs to a different project association",
+                    ));
+                }
+                if !header["general"].as_bool().unwrap_or(false) {
+                    return Err(SessionError::conflict(
+                        "session id belongs to a different creation mode",
+                    ));
+                }
+            }
+            CreateIdentity::Directory {
+                cwd,
+                parent,
+                project_id,
+            } => {
+                let same_parent = match (parent, &owner.state.view.session.parent) {
+                    (None, None) => true,
+                    (Some(request), Some(recorded)) => {
+                        let local =
+                            |name: &str| name.is_empty() || name.eq_ignore_ascii_case(&machine);
+                        request.session == recorded.session
+                            && request.call == recorded.call
+                            && (request.machine.eq_ignore_ascii_case(&recorded.machine)
+                                || (local(&request.machine) && local(&recorded.machine)))
+                    }
+                    _ => false,
+                };
+                let project_matches = if project_id.is_some() {
+                    header["project_id"].as_str() == *project_id
+                } else {
+                    parent.is_some() || !header["project_id"].is_string()
+                };
+                if text(header, "cwd") != *cwd
+                    || !same_parent
+                    || !project_matches
+                    || header["general"].as_bool().unwrap_or(false)
+                    || header["workspace"].is_object()
+                    || header["volume"].is_object()
+                    || header["fork"].is_object()
+                {
+                    return Err(SessionError::conflict(
+                        "session id belongs to a different creation request",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Associate an unmanaged directory at creation without allocating or copying it.
     pub fn create_in_project(
         &self,
@@ -99,23 +204,13 @@ impl Manager {
         project_id: &str,
     ) -> Result<Arc<Session>> {
         validate_id(id)?;
-        // the session a retry or a concurrent request created must be this one.
+        let identity = CreateIdentity::Directory {
+            cwd,
+            parent: None,
+            project_id: Some(project_id),
+        };
         let same = |session: Arc<Session>| {
-            let owner = lock(&session.inner);
-            let header = &owner.state.session;
-            if header["project_id"].as_str() != Some(project_id)
-                || text(header, "cwd") != cwd
-                || header["general"].as_bool().unwrap_or(false)
-                || header["workspace"].is_object()
-                || header["volume"].is_object()
-                || header["parent"].is_object()
-                || header["fork"].is_object()
-            {
-                return Err(SessionError::conflict(
-                    "session id belongs to a different creation request",
-                ));
-            }
-            drop(owner);
+            self.check_create_identity(&session, &identity)?;
             Ok(session)
         };
         let existing = {
@@ -156,17 +251,7 @@ impl Manager {
         validate_id(id)?;
         let _operation = self.operation();
         if let Some(existing) = self.existing_lifecycle(id)? {
-            let info = lock(&existing.inner).state.session.clone();
-            if info["project_id"].as_str() != project_id {
-                return Err(SessionError::conflict(
-                    "session id belongs to a different project association",
-                ));
-            }
-            if !info["general"].as_bool().unwrap_or(false) {
-                return Err(SessionError::conflict(
-                    "session id belongs to a different creation mode",
-                ));
-            }
+            self.check_create_identity(&existing, &CreateIdentity::General { project_id })?;
             return Ok(existing);
         }
         if let Some(id) = project_id
@@ -1090,43 +1175,16 @@ impl Manager {
             self.config.provider.codex_home.clone(),
             self.config.provider.environment.clone(),
         );
-        let defaults = provider
-            .defaults()
-            .map_err(|error| SessionError::unavailable(error.to_string()))?;
-        let name = if requested.provider.is_empty() {
-            defaults.provider.clone()
-        } else {
-            requested.provider.clone()
-        };
-        let model = if requested.model.is_empty() {
-            if requested.provider.is_empty() {
-                defaults.model.clone()
-            } else {
-                provider
-                    .connection(&name)
-                    .map_err(|error| SessionError::invalid(error.to_string()))?
-                    .models
-                    .first()
-                    .cloned()
-                    .unwrap_or_default()
-            }
-        } else {
-            requested.model.clone()
-        };
-        Ok(Settings {
-            provider: name,
-            model,
-            effort: if requested.effort.is_empty() {
-                defaults.effort
-            } else {
-                requested.effort.clone()
-            },
-            permissions: if requested.permissions.is_empty() {
-                defaults.permissions
-            } else {
-                requested.permissions.clone()
-            },
-        })
+        let mut settings = provider
+            .session_settings(&requested.provider, &requested.model, &requested.effort)
+            .map_err(|error| match error {
+                ev_provider::Error::Io(_) => SessionError::unavailable(error.to_string()),
+                _ => SessionError::invalid(error.to_string()),
+            })?;
+        if !requested.permissions.is_empty() {
+            settings.permissions.clone_from(&requested.permissions);
+        }
+        Ok(settings)
     }
 }
 

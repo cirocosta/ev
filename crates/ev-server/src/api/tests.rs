@@ -3665,6 +3665,93 @@ fn settings_fixture() -> (tempfile::TempDir, App) {
 }
 
 #[tokio::test]
+async fn create_checks_the_target_models_effort() {
+    let (_root, app) = settings_fixture();
+    for (index, effort, expected) in [
+        (0, "minimal", StatusCode::BAD_REQUEST),
+        (1, "max", StatusCode::OK),
+    ] {
+        let id = format!("{index:032x}");
+        let body = json!({"id":id,"provider":"claude","model":"claude-sonnet-5-5","effort":effort});
+        let response = request(app.clone(), "POST", "/v1/sessions", &body.to_string()).await;
+        assert_eq!(response.status(), expected, "{effort}");
+    }
+    let alias = json!({"id":"b".repeat(32),"provider":"claude","model":"sonnet","effort":"low"});
+    let response = request(app.clone(), "POST", "/v1/sessions", &alias.to_string()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let (mut config, revision) = app.providers.config().unwrap();
+    config.defaults.work.effort = "minimal".into();
+    app.providers.save(&revision, config).unwrap();
+    let inherited = json!({"id":"c".repeat(32),"provider":"claude"});
+    let response = request(app.clone(), "POST", "/v1/sessions", &inherited.to_string()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let custom =
+        json!({"id":"d".repeat(32),"provider":"codex","model":"custom-model","effort":"high"});
+    let response = request(app.clone(), "POST", "/v1/sessions", &custom.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn create_retry_survives_removed_provider() {
+    let (_root, app) = settings_fixture();
+    let project = ev_protocol::WorkProject {
+        archived: false,
+        id: "f".repeat(32),
+        name: "retry".into(),
+        description: None,
+    };
+    app.sessions
+        .work_projects()
+        .unwrap()
+        .put(project.clone(), None)
+        .unwrap();
+    let requests = [
+        json!({"id":"1".repeat(32),"provider":"claude","model":"claude-sonnet-5-5","effort":"low"}),
+        json!({"id":"2".repeat(32),"provider":"claude","model":"claude-sonnet-5-5","effort":"low","general":true}),
+        json!({"id":"3".repeat(32),"provider":"claude","model":"claude-sonnet-5-5","effort":"low","project_id":project.id}),
+    ];
+    for body in &requests {
+        let response = request(app.clone(), "POST", "/v1/sessions", &body.to_string()).await;
+        assert_eq!(response.status(), StatusCode::OK, "{body}");
+    }
+    let (mut config, revision) = app.providers.config().unwrap();
+    config.connections.retain(|c| c.id != "claude");
+    app.providers.save(&revision, config).unwrap();
+    let unloaded = app.sessions.unload_idle(Duration::ZERO);
+    for body in &requests {
+        assert!(
+            unloaded
+                .iter()
+                .any(|id| Some(id.as_str()) == body["id"].as_str())
+        );
+    }
+    for body in &requests {
+        let response = request(app.clone(), "POST", "/v1/sessions", &body.to_string()).await;
+        assert_eq!(response.status(), StatusCode::OK, "{body}");
+        let mut restricted = body.clone();
+        restricted["permissions"] = json!("read-only");
+        let response = request(app.clone(), "POST", "/v1/sessions", &restricted.to_string()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{restricted}");
+    }
+    let mut collision = requests[0].clone();
+    collision["general"] = json!(true);
+    let response = request(app.clone(), "POST", "/v1/sessions", &collision.to_string()).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let mut other_project = requests[2].clone();
+    other_project["project_id"] = json!("e".repeat(32));
+    let response = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &other_project.to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "the table runs every command shape through one HTTP fixture"

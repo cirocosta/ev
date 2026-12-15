@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use ev_protocol::command::{Accepted, Command, Configure, InputCommand, InputReceipt};
 use ev_protocol::{ArchiveRequest, Change, CreateSession, MetaChange, Settings};
+use ev_provider::config::{select_model, validate_effort};
 use ev_session::{Session, SessionError, SkillRoot};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -74,33 +75,46 @@ pub(crate) async fn page(call: Call) -> Reply {
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
     let request: CreateSession = call.json()?;
-    let mut settings = app.providers.defaults()?;
-    let catalog = app.providers.catalog()?;
-    select_model(&mut settings, &catalog, &request.provider, &request.model)?;
-    if !request.effort.is_empty() {
-        settings.effort = request.effort;
-    }
-    if !request.permissions.is_empty() {
-        settings.permissions = request.permissions;
-    }
-    if !ev_protocol::valid_permissions(&settings.permissions) {
+    if !request.permissions.is_empty() && !ev_protocol::valid_permissions(&request.permissions) {
         return Err(ServerError::invalid(
             "permissions must be full-access, ask or read-only",
         ));
     }
-    let permissions = settings.permissions.clone();
+    if request.general && (!request.cwd.is_empty() || request.parent.is_some()) {
+        return Err(ServerError::invalid(
+            "general sessions cannot specify cwd or parent",
+        ));
+    }
+    if request.project_id.is_some() && request.parent.is_some() {
+        return Err(ServerError::invalid(
+            "a child inherits its project association",
+        ));
+    }
     let cwd = if request.cwd.is_empty() {
         app.config.cwd.to_string_lossy().into_owned()
     } else {
         expand_home(&request.cwd)?
     };
+    let mut settings =
+        match app
+            .providers
+            .session_settings(&request.provider, &request.model, &request.effort)
+        {
+            Ok(settings) => settings,
+            Err(error) => {
+                // A successful create can outlive the provider it selected.
+                if let Some(session) = app.sessions.existing_create(&request, &cwd)? {
+                    return Ok(json_response(session.created(&request.permissions)?));
+                }
+                return Err(error.into());
+            }
+        };
+    if !request.permissions.is_empty() {
+        settings.permissions = request.permissions;
+    }
+    let permissions = settings.permissions.clone();
     let environment = app.environment(request.env);
     let session = if request.general {
-        if !request.cwd.is_empty() || request.parent.is_some() {
-            return Err(ServerError::invalid(
-                "general sessions cannot specify cwd or parent",
-            ));
-        }
         app.sessions.create_general_in_project(
             &request.id,
             environment,
@@ -108,11 +122,6 @@ pub(crate) fn create(call: &Call) -> Reply {
             request.project_id.as_deref(),
         )?
     } else if let Some(project_id) = request.project_id.as_deref() {
-        if request.parent.is_some() {
-            return Err(ServerError::invalid(
-                "a child inherits its project association",
-            ));
-        }
         app.sessions
             .create_in_project(&request.id, &cwd, environment, &settings, project_id)?
     } else {
@@ -337,52 +346,13 @@ fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), Se
         change.model = settings.model;
     }
     session.configure_checked(&call.client, |current| {
-        validate_effort(&catalog, current, &change)?;
+        validate_effort(&catalog, current, &change)
+            .map_err(|error| SessionError::invalid(error.to_string()))?;
         Ok(change)
     })?;
     Ok(())
 }
 
-fn validate_effort(catalog: &Value, current: &Settings, change: &Change) -> ev_session::Result<()> {
-    let current_provider = nonempty(&current.provider).unwrap_or("codex");
-    let provider = nonempty(&change.provider).unwrap_or(current_provider);
-    let model = nonempty(&change.model).unwrap_or(&current.model);
-    if change.effort.is_empty() && provider == current_provider && model == current.model {
-        // leave existing settings alone when the command changes no selection.
-        return Ok(());
-    }
-    let Some(entry) = catalog_provider(catalog, provider) else {
-        return Ok(());
-    };
-    let model = nonempty(model)
-        .or_else(|| entry["default_model"].as_str())
-        .unwrap_or_default();
-    let Some(allowed) = entry["model_efforts"][model]
-        .as_array()
-        .or_else(|| entry["efforts"].as_array())
-    else {
-        return Ok(());
-    };
-    let effort = nonempty(&change.effort).unwrap_or(&current.effort);
-    let accepts = |values: &[Value]| values.iter().any(|value| value.as_str() == Some(effort));
-    if !allowed.is_empty()
-        && !accepts(allowed)
-        && !entry["legacy_efforts"]
-            .as_array()
-            .is_some_and(|values| accepts(values))
-    {
-        let allowed = allowed.iter().filter_map(Value::as_str).collect::<Vec<_>>();
-        return Err(SessionError::invalid(format!(
-            "effort {effort:?} is not supported for model {model:?} on provider {provider:?}; allowed efforts: {}",
-            allowed.join(", ")
-        )));
-    }
-    Ok(())
-}
-
-fn nonempty(value: &str) -> Option<&str> {
-    (!value.is_empty()).then_some(value)
-}
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
     let session = call.app.sessions.get(call.param(0))?;
@@ -581,47 +551,6 @@ pub(crate) fn skill_image(call: &Call) -> Reply {
 struct Fork {
     id: String,
     seq: u64,
-}
-fn catalog_provider<'a>(catalog: &'a Value, provider: &str) -> Option<&'a Value> {
-    catalog["providers"]
-        .as_array()?
-        .iter()
-        .find(|p| p["name"].as_str() == Some(provider))
-}
-
-fn select_model(
-    settings: &mut Settings,
-    catalog: &Value,
-    provider: &str,
-    model: &str,
-) -> ev_session::Result<()> {
-    if !provider.is_empty() && provider != settings.provider {
-        let entry = catalog_provider(catalog, provider)
-            .ok_or_else(|| SessionError::invalid(format!("unknown provider {provider:?}")))?;
-        settings.provider = provider.into();
-        settings.model = entry
-            .get("models")
-            .and_then(Value::as_array)
-            .and_then(|m| m.first())
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .into();
-        if model.is_empty() && entry["invalid_default_model"].as_bool() == Some(true) {
-            return Err(SessionError::invalid(format!(
-                "default model {:?} for provider {provider:?} is invalid; specify an exact model ID",
-                settings.model
-            )));
-        }
-    }
-    if !model.is_empty() {
-        settings.model = model.into();
-    }
-    if settings.model.is_empty() {
-        return Err(SessionError::invalid(
-            "provider has no default model; specify a model",
-        ));
-    }
-    Ok(())
 }
 pub(crate) fn expand_home(path: &str) -> Result<String, ServerError> {
     if path != "~" && !path.starts_with("~/") {

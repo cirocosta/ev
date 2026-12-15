@@ -4,6 +4,7 @@ use crate::{
     auth::{Stamp, lock, private_read, private_read_stamped, private_stamp, replace},
 };
 use ev_protocol::providers::CODEX_REALTIME_MODEL;
+use ev_protocol::{Change, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -142,14 +143,14 @@ impl Store {
         let config: Config = serde_json::from_slice(bytes).map_err(|_| {
             Error::Protocol("invalid provider settings JSON; repair or remove the file".into())
         })?;
-        validate(&config)?;
+        validate_stored(&config)?;
         Ok((config, format!("{:x}", Sha256::digest(bytes))))
     }
     pub fn effective(&self) -> Result<Config, Error> {
         let (mut c, _) = self.config()?;
         // config already validated the file; only overrides can invalidate it.
         if !self.overrides(&mut c).is_empty() {
-            validate(&c)?;
+            validate_stored(&c)?;
         }
         Ok(c)
     }
@@ -246,62 +247,31 @@ impl Store {
         } else {
             self.effective()?
         };
-        let providers: Vec<_> = config
-            .connections
-            .iter()
-            .filter(|c| supports(&c.adapter, "session"))
-            .map(|c| {
-                let mut models = Vec::new();
-                if c.id == config.defaults.work.connection && !config.defaults.work.model.is_empty()
-                {
-                    models.push(config.defaults.work.model.clone());
-                }
-                for id in if c.models.is_empty() {
-                    default_models(&c.adapter)
-                } else {
-                    c.models.clone()
-                } {
-                    if !models.contains(&id) {
-                        models.push(id);
-                    }
-                }
-                let efforts: &[&str] = match (c.adapter.as_str(), for_validation) {
-                    ("claude", true) => crate::claude::EFFORTS,
-                    ("claude", false) => &["low", "medium", "high"],
-                    (_, true) => &[],
-                    (_, false) => &["minimal", "low", "medium", "high"],
-                };
-                let mut entry = json!({
-                    "name": c.id, "models": models, "efforts": efforts,
-                    "model_efforts": crate::catalog::model_efforts(&c.adapter)
-                });
-                if for_validation
-                    && let Some(model) = models.first()
-                    && (model.trim().is_empty()
-                        || model.len() > 512
-                        || model.chars().any(char::is_control)
-                        || (c.adapter == "claude" && !crate::claude::is_exact_model(model)))
-                {
-                    entry["invalid_default_model"] = json!(true);
-                }
-                if c.adapter == "codex" {
-                    entry["default_model"] = json!(codex_model(c, ""));
-                    if for_validation {
-                        entry["legacy_efforts"] = json!(crate::codex::LEGACY_EFFORTS);
-                    }
-                }
-                entry
-            })
-            .collect();
-        let models = providers
-            .first()
-            .and_then(|p| p.get("models"))
-            .cloned()
-            .unwrap_or_else(|| json!([]));
-        Ok(
-            json!({"models":models,"providers":providers,"efforts":["minimal","low","medium","high"]}),
-        )
+        Ok(catalog_for(&config, for_validation))
     }
+    /// Resolve a new session from one effective provider configuration.
+    pub fn session_settings(
+        &self,
+        provider: &str,
+        model: &str,
+        effort: &str,
+    ) -> Result<Settings, Error> {
+        let config = self.effective()?;
+        let catalog = catalog_for(&config, true);
+        let mut settings = work_settings(&config)?;
+        select_model(&mut settings, &catalog, provider, model)?;
+        if !effort.is_empty() {
+            effort.clone_into(&mut settings.effort);
+        }
+        validate_selection(
+            &catalog,
+            &settings.provider,
+            &settings.model,
+            &settings.effort,
+        )?;
+        Ok(settings)
+    }
+
     pub fn read(&self) -> Result<Value, Error> {
         let (c, revision) = self.config()?;
         self.snapshot(&c, &revision)
@@ -309,7 +279,7 @@ impl Store {
     fn snapshot(&self, config: &Config, revision: &str) -> Result<Value, Error> {
         let mut effective = config.clone();
         let overrides = self.overrides(&mut effective);
-        validate(&effective)?;
+        validate_stored(&effective)?;
         let providers: Vec<_> = config.connections.iter().map(|c| self.row(c)).collect();
         Ok(
             json!({"revision":revision,"config":config,"effective":effective.defaults,"providers":providers,"adapters":adapters(),"overrides":overrides,"codex_realtime_model":CODEX_REALTIME_MODEL}),
@@ -764,7 +734,74 @@ pub(crate) fn codex_model<'a>(connection: &'a Connection, model: &'a str) -> &'a
     }
 }
 
+fn catalog_for(config: &Config, for_validation: bool) -> Value {
+    let providers: Vec<_> = config
+        .connections
+        .iter()
+        .filter(|c| supports(&c.adapter, "session"))
+        .map(|c| {
+            let mut models = Vec::new();
+            if c.id == config.defaults.work.connection && !config.defaults.work.model.is_empty() {
+                models.push(config.defaults.work.model.clone());
+            }
+            for id in if c.models.is_empty() {
+                default_models(&c.adapter)
+            } else {
+                c.models.clone()
+            } {
+                if !models.contains(&id) {
+                    models.push(id);
+                }
+            }
+            let efforts: &[&str] = match (c.adapter.as_str(), for_validation) {
+                ("claude", true) => crate::claude::EFFORTS,
+                ("claude", false) => &["low", "medium", "high"],
+                (_, true) => &[],
+                (_, false) => &["minimal", "low", "medium", "high"],
+            };
+            let mut entry = json!({
+                "name": c.id, "models": models, "efforts": efforts,
+                "model_efforts": crate::catalog::model_efforts(&c.adapter)
+            });
+            if for_validation {
+                entry["adapter"] = json!(c.adapter);
+            }
+            if for_validation
+                && let Some(model) = models.first()
+                && (model.trim().is_empty()
+                    || model.len() > 512
+                    || model.chars().any(char::is_control)
+                    || (c.adapter == "claude" && !crate::claude::is_exact_model(model)))
+            {
+                entry["invalid_default_model"] = json!(true);
+            }
+            if c.adapter == "codex" {
+                entry["default_model"] = json!(codex_model(c, ""));
+                if for_validation {
+                    entry["legacy_efforts"] = json!(crate::codex::LEGACY_EFFORTS);
+                }
+            }
+            entry
+        })
+        .collect();
+    let models = providers
+        .first()
+        .and_then(|p| p.get("models"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    json!({"models":models,"providers":providers,"efforts":["minimal","low","medium","high"]})
+}
+
 pub fn validate(config: &Config) -> Result<(), Error> {
+    validate_config(config, true)
+}
+
+fn validate_stored(config: &Config) -> Result<(), Error> {
+    // old files may contain Claude's formerly accepted empty or minimal effort.
+    validate_config(config, false)
+}
+
+fn validate_config(config: &Config, strict: bool) -> Result<(), Error> {
     let mut seen = HashSet::new();
     for c in &config.connections {
         validate_connection(c)?;
@@ -780,6 +817,7 @@ pub fn validate(config: &Config) -> Result<(), Error> {
         &work.model,
         &work.effort,
         connection,
+        strict,
     )?;
     validate_role_connection("work", "session", &work.model, connection)?;
     for (role, a) in config.defaults.named_roles() {
@@ -787,7 +825,7 @@ pub fn validate(config: &Config) -> Result<(), Error> {
             return Err(Error::Protocol("invalid assignment value".into()));
         }
         let connection = config.connections.iter().find(|c| c.id == a.connection);
-        validate_model(role, &a.connection, &a.model, &a.effort, connection)?;
+        validate_model(role, &a.connection, &a.model, &a.effort, connection, strict)?;
         if a.budget < 0 || a.enabled && ["background", "decisions"].contains(&role) && a.budget <= 0
         {
             return Err(Error::Protocol(
@@ -831,6 +869,7 @@ fn validate_model(
     model: &str,
     effort: &str,
     connection: Option<&Connection>,
+    strict: bool,
 ) -> Result<(), Error> {
     if [id, model]
         .into_iter()
@@ -839,6 +878,17 @@ fn validate_model(
         || effort.len() > 64
     {
         return Err(Error::Protocol("invalid assignment value".into()));
+    }
+    if role == "work" && connection.is_some_and(|c| c.adapter == "claude") {
+        return if crate::claude::EFFORTS.contains(&effort)
+            || (!strict && matches!(effort, "" | "minimal"))
+        {
+            Ok(())
+        } else {
+            Err(Error::Protocol(format!(
+                "{role}: effort is unsupported for the selected model"
+            )))
+        };
     }
     let common = matches!(effort, "" | "minimal" | "low" | "medium" | "high");
     let known_codex = connection
@@ -874,6 +924,106 @@ fn validate_role_connection(
     Ok(())
 }
 
+/// Check the selected model and effort against the runtime catalog.
+/// An unchanged selection leaves historical settings intact.
+pub fn validate_effort(catalog: &Value, current: &Settings, change: &Change) -> Result<(), Error> {
+    let current_provider = nonempty(&current.provider).unwrap_or("codex");
+    let provider = nonempty(&change.provider).unwrap_or(current_provider);
+    let model = nonempty(&change.model).unwrap_or(&current.model);
+    if change.effort.is_empty() && provider == current_provider && model == current.model {
+        // leave existing settings alone when the command changes no selection.
+        return Ok(());
+    }
+    let effort = nonempty(&change.effort).unwrap_or(&current.effort);
+    validate_selection(catalog, provider, model, effort)
+}
+
+fn validate_selection(
+    catalog: &Value,
+    provider: &str,
+    model: &str,
+    effort: &str,
+) -> Result<(), Error> {
+    let Some(entry) = catalog_provider(catalog, provider) else {
+        return Ok(());
+    };
+    let model = nonempty(model)
+        .or_else(|| entry["default_model"].as_str())
+        .unwrap_or_default();
+    if entry["adapter"] == "claude" && !crate::claude::is_exact_model(model) {
+        return Err(Error::Protocol(
+            "select an exact Claude model ID, such as claude-sonnet-5-5".into(),
+        ));
+    }
+    let Some(allowed) = entry["model_efforts"][model]
+        .as_array()
+        .or_else(|| entry["efforts"].as_array())
+    else {
+        return Ok(());
+    };
+    let accepts = |values: &[Value]| values.iter().any(|value| value.as_str() == Some(effort));
+    if !allowed.is_empty()
+        && !accepts(allowed)
+        && !entry["legacy_efforts"]
+            .as_array()
+            .is_some_and(|values| accepts(values))
+    {
+        let allowed = allowed.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        return Err(Error::Protocol(format!(
+            "effort {effort:?} is not supported for model {model:?} on provider {provider:?}; allowed efforts: {}",
+            allowed.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn nonempty(value: &str) -> Option<&str> {
+    (!value.is_empty()).then_some(value)
+}
+
+fn catalog_provider<'a>(catalog: &'a Value, provider: &str) -> Option<&'a Value> {
+    catalog["providers"]
+        .as_array()?
+        .iter()
+        .find(|p| p["name"].as_str() == Some(provider))
+}
+
+/// Resolve a provider switch and its implicit model against the runtime catalog.
+pub fn select_model(
+    settings: &mut Settings,
+    catalog: &Value,
+    provider: &str,
+    model: &str,
+) -> Result<(), Error> {
+    if !provider.is_empty() && provider != settings.provider {
+        let entry = catalog_provider(catalog, provider)
+            .ok_or_else(|| Error::Protocol(format!("unknown provider {provider:?}")))?;
+        settings.provider = provider.into();
+        settings.model = entry
+            .get("models")
+            .and_then(Value::as_array)
+            .and_then(|m| m.first())
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .into();
+        if model.is_empty() && entry["invalid_default_model"].as_bool() == Some(true) {
+            return Err(Error::Protocol(format!(
+                "default model {:?} for provider {provider:?} is invalid; specify an exact model ID",
+                settings.model
+            )));
+        }
+    }
+    if !model.is_empty() {
+        settings.model = model.into();
+    }
+    if settings.model.is_empty() {
+        return Err(Error::Protocol(
+            "provider has no default model; specify a model".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -884,6 +1034,21 @@ mod tests {
             temp.path().join("codex"),
             BTreeMap::new(),
         )
+    }
+    #[test]
+    fn claude_work_effort_matches_runtime() {
+        let mut config = seed();
+        config.defaults.work.connection = "claude".into();
+        config.defaults.work.model = "claude-sonnet-5-5".into();
+        for effort in ["low", "medium", "high", "xhigh", "max"] {
+            config.defaults.work.effort = effort.into();
+            assert!(validate(&config).is_ok(), "{effort}");
+        }
+        for effort in ["", "minimal"] {
+            config.defaults.work.effort = effort.into();
+            assert!(validate(&config).is_err(), "{effort:?}");
+            assert!(validate_stored(&config).is_ok(), "{effort:?}");
+        }
     }
     #[test]
     fn codex_advertises_the_default_of_a_blank_assignment() {
