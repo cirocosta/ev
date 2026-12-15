@@ -292,6 +292,16 @@ impl Source for Firehose {
         })
     }
 
+    fn request_submit(
+        &self,
+        session: SessionKey,
+        command: Command,
+        _binding: crate::SubmitBinding,
+    ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
+        let answer = self.request(session, command);
+        Box::pin(async move { answer.await.map(|()| None) })
+    }
+
     fn blob(
         &self,
         _session: SessionKey,

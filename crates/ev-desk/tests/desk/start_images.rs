@@ -151,6 +151,8 @@ impl Source for Starter {
             })
         })
     }
+    common::record_bound_commands!();
+
     fn request(
         &self,
         key: SessionKey,

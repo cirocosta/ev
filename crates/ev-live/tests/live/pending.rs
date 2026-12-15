@@ -41,10 +41,15 @@ struct Rig {
 
 fn rig() -> Rig {
     let server = FakeServer::start("local");
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     server.set_journal(
         "s1",
         vec![
-            line(1, "session", &json!({"id": "s1", "cwd": "/w"})),
+            line(
+                1,
+                "session",
+                &json!({"id": "s1", "cwd": "/w", "incarnation":"first"}),
+            ),
             line(2, "turn.start", &json!({"id": "t1"})),
             line(
                 3,

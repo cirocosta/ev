@@ -53,11 +53,11 @@ pub enum Command {
     #[serde(rename = "goal.edit")]
     GoalEdit(GoalEdit),
     #[serde(rename = "goal.pause")]
-    GoalPause(Empty),
+    GoalPause(SessionGuard),
     #[serde(rename = "goal.resume")]
-    GoalResume(Empty),
+    GoalResume(SessionGuard),
     #[serde(rename = "goal.clear")]
-    GoalClear(Empty),
+    GoalClear(SessionGuard),
     /// Moves the session to another work project.
     #[serde(rename = "project.move")]
     Project(Project),
@@ -82,10 +82,10 @@ pub struct ShellCommand {
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
-/// Takes control, optionally fencing the session incarnation.
+/// Optionally fences a command to the session incarnation the client saw.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Claim {
+pub struct SessionGuard {
     #[serde(
         default,
         deserialize_with = "crate::present_string",
@@ -93,6 +93,9 @@ pub struct Claim {
     )]
     pub expected_incarnation: Option<String>,
 }
+
+/// Takes control, optionally fencing the session incarnation.
+pub type Claim = SessionGuard;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -357,6 +360,12 @@ pub struct GoalSet {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GoalEdit {
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub objective: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

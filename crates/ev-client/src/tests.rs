@@ -1511,6 +1511,7 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
         ..command::Meta::default()
     };
     let goal = Command::GoalEdit(command::GoalEdit {
+        expected_incarnation: None,
         objective: "ship it".into(),
         token_budget: Some(3000),
         expect: Some(command::ExpectGoal::Matching {

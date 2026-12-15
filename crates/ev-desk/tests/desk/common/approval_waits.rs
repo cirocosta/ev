@@ -153,6 +153,8 @@ impl Source for JournalSource {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    crate::common::record_bound_commands!();
+
     fn request(
         &self,
         session: SessionKey,

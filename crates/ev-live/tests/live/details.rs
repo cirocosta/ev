@@ -193,10 +193,10 @@ fn every_goal_change_is_its_own_command() {
         server.commands("s1"),
         [
             json!({"type": "goal.set", "id": goal_id, "objective": "ship it", "expected_incarnation": "first"}),
-            json!({"type": "goal.edit", "objective": "ship it now"}),
-            json!({"type": "goal.pause"}),
-            json!({"type": "goal.resume"}),
-            json!({"type": "goal.clear"}),
+            json!({"type": "goal.edit", "objective": "ship it now", "expected_incarnation": "first"}),
+            json!({"type": "goal.pause", "expected_incarnation": "first"}),
+            json!({"type": "goal.resume", "expected_incarnation": "first"}),
+            json!({"type": "goal.clear", "expected_incarnation": "first"}),
         ]
     );
     // two new goals do not share an id.

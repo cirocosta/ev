@@ -159,7 +159,7 @@ fn attachments_ride_on_the_input_and_the_pending_row_counts_them() {
     assert_eq!(
         server.commands("s1"),
         [
-            json!({"type": "input.submit", "id": "input-1", "text": "", "mode": "steer",
+            json!({"type": "input.submit", "id": "input-1", "expected_incarnation": "first", "text": "", "mode": "steer",
             "attachments": [
                 {"ref": "blob10", "name": "a.png", "mime": "image/png", "size": 10,
                  "width": 8, "height": 6},

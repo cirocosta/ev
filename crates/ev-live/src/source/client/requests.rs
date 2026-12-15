@@ -122,7 +122,7 @@ pub(super) async fn run_submit(
             | Command::Claim
             | Command::Configure { .. }
             | Command::Planning { .. }
-            | Command::Goal(GoalCommand::Set { .. })
+            | Command::Goal(_)
     ) {
         return Err(RequestError::new(
             "This binding is only for an input or its setup.",
@@ -479,21 +479,25 @@ async fn planning(
 
 /// The wire form of a goal change.
 fn goal_command(goal: GoalCommand, expected: Option<&str>) -> Wire {
+    let guard = command::SessionGuard {
+        expected_incarnation: expected.map(str::to_owned),
+    };
     match goal {
         GoalCommand::Set { id, objective } => Wire::GoalSet(command::GoalSet {
             id,
             objective,
-            expected_incarnation: expected.map(str::to_owned),
+            expected_incarnation: guard.expected_incarnation,
             token_budget: None,
             expect: None,
         }),
         GoalCommand::Edit { objective } => Wire::GoalEdit(command::GoalEdit {
             objective,
+            expected_incarnation: guard.expected_incarnation,
             ..Default::default()
         }),
-        GoalCommand::Pause => Wire::GoalPause(command::Empty {}),
-        GoalCommand::Resume => Wire::GoalResume(command::Empty {}),
-        GoalCommand::Clear => Wire::GoalClear(command::Empty {}),
+        GoalCommand::Pause => Wire::GoalPause(guard),
+        GoalCommand::Resume => Wire::GoalResume(guard),
+        GoalCommand::Clear => Wire::GoalClear(guard),
     }
 }
 

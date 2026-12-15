@@ -6816,7 +6816,30 @@ async fn goal_set_checks_incarnation_before_acceptance_or_retry() {
         );
         assert_eq!(session.events(), before);
     }
-    body["expected_incarnation"] = incarnation;
+    for kind in ["goal.edit", "goal.pause", "goal.resume", "goal.clear"] {
+        let mut change = json!({"type":kind,"expected_incarnation":"wrong"});
+        if kind == "goal.edit" {
+            change["objective"] = json!("edited");
+        }
+        let rejected = request(app.clone(), "POST", &commands, &change.to_string()).await;
+        assert_eq!(rejected.status(), StatusCode::CONFLICT, "{kind}");
+        assert_eq!(
+            value(rejected).await["reason"],
+            "session_incarnation_mismatch"
+        );
+        for invalid in [json!(null), json!(""), json!(42)] {
+            change["expected_incarnation"] = invalid;
+            assert_eq!(
+                request(app.clone(), "POST", &commands, &change.to_string())
+                    .await
+                    .status(),
+                StatusCode::BAD_REQUEST,
+                "{kind}"
+            );
+        }
+        assert_eq!(session.events(), before);
+    }
+    body["expected_incarnation"] = incarnation.clone();
     let accepted = request(app.clone(), "POST", &commands, &body.to_string()).await;
     assert_eq!(accepted.status(), StatusCode::OK);
     assert!(value(accepted).await["seq"].as_u64().is_some());
@@ -6847,6 +6870,32 @@ async fn goal_set_checks_incarnation_before_acceptance_or_retry() {
             .filter(|event| event["type"] == "goal" && event["goal"]["action"] == "set")
             .count(),
         1
+    );
+    for kind in ["goal.edit", "goal.pause", "goal.resume", "goal.clear"] {
+        let mut change = json!({"type":kind,"expected_incarnation":incarnation});
+        if kind == "goal.edit" {
+            change["objective"] = json!("edited");
+        }
+        assert_eq!(
+            request(app.clone(), "POST", &commands, &change.to_string())
+                .await
+                .status(),
+            StatusCode::OK,
+            "{kind}"
+        );
+    }
+    assert!(
+        session
+            .events()
+            .iter()
+            .filter(|event| event["type"] == "goal")
+            .all(|event| event["goal"].get("expected_incarnation").is_none())
+    );
+    assert_eq!(
+        request(app.clone(), "POST", &commands, r#"{"type":"goal.clear"}"#)
+            .await
+            .status(),
+        StatusCode::OK
     );
     app.sessions.shutdown().unwrap();
 }

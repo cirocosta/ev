@@ -714,6 +714,55 @@ impl Fixture {
     }
 }
 
+// These in-memory sources record commands without a transport. Opt in
+// explicitly so that real sources cannot drop a binding by default.
+macro_rules! record_bound_commands {
+    () => {
+        fn request_submit(
+            &self,
+            session: ev_live::SessionKey,
+            command: ev_live::Command,
+            _: ev_live::SubmitBinding,
+        ) -> ev_live::BoxFuture<
+            'static,
+            Result<Option<ev_protocol::command::Accepted>, ev_live::RequestError>,
+        > {
+            if let ev_live::Command::Planning { enabled } = command {
+                return self.request_planning(session, enabled);
+            }
+            let answer = self.request(session, command);
+            Box::pin(async move { answer.await.map(|()| None) })
+        }
+    };
+}
+pub(crate) use record_bound_commands;
+
+// Wrappers keep the same planning receipts and bound requests as Fixture.
+macro_rules! forward_fixture_commands {
+    () => {
+        fn request(
+            &self,
+            session: ev_live::SessionKey,
+            command: ev_live::Command,
+        ) -> ev_live::BoxFuture<'static, Result<(), ev_live::RequestError>> {
+            self.fixture.request(session, command)
+        }
+
+        fn request_submit(
+            &self,
+            session: ev_live::SessionKey,
+            command: ev_live::Command,
+            binding: ev_live::SubmitBinding,
+        ) -> ev_live::BoxFuture<
+            'static,
+            Result<Option<ev_protocol::command::Accepted>, ev_live::RequestError>,
+        > {
+            self.fixture.request_submit(session, command, binding)
+        }
+    };
+}
+pub(crate) use forward_fixture_commands;
+
 impl ev_live::Source for Fixture {
     fn fork(
         &self,
@@ -827,6 +876,8 @@ impl ev_live::Source for Fixture {
             }
         })
     }
+
+    record_bound_commands!();
 
     fn request_planning(
         &self,

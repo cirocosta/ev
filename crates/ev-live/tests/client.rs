@@ -1743,7 +1743,8 @@ fn types(server: &FakeServer, session: &str) -> Vec<String> {
 #[test]
 fn commands_reach_the_server_with_their_bodies() {
     let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), fixture("idle"));
+    server.set_journal(&id(1), idle_journal("original"));
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
     live(&rig.hub.open(key.clone()));
@@ -1814,7 +1815,8 @@ fn submit(text: &str, id: &str) -> Command {
 #[test]
 fn a_command_refused_for_control_fails_without_claiming_or_retrying() {
     let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), fixture("idle"));
+    server.set_journal(&id(1), idle_journal("original"));
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     server.set_controller(&id(1), "someone-else");
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
@@ -1864,7 +1866,8 @@ fn a_command_refused_for_control_fails_without_claiming_or_retrying() {
 #[test]
 fn a_claim_then_the_command_succeeds_and_only_the_claim_takes_control() {
     let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), fixture("idle"));
+    server.set_journal(&id(1), idle_journal("original"));
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     server.set_controller(&id(1), "someone-else");
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
@@ -1906,13 +1909,12 @@ fn a_claim_then_the_command_succeeds_and_only_the_claim_takes_control() {
 }
 
 #[test]
-fn a_lost_unguarded_submit_is_not_resent_to_a_possible_replacement() {
+fn hub_request_refuses_input_on_an_older_peer() {
     let server = FakeServer::start("alpha");
-    server.set_journal(&id(1), fixture("idle"));
+    server.set_journal(&id(1), idle_journal("original"));
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
     live(&rig.hub.open(key.clone()));
-    server.fault([Fault::Drop]);
     let input = "fedcba9876543210fedcba9876543210";
     send(
         &rig,
@@ -1924,9 +1926,38 @@ fn a_lost_unguarded_submit_is_not_resent_to_a_possible_replacement() {
             attachments: Vec::new(),
         },
     );
+    assert_no_commands(&server, &id(1));
+    assert!(
+        rig.hub
+            .requests()
+            .load()
+            .last_error(&key)
+            .unwrap()
+            .error
+            .to_string()
+            .contains("update the ev server")
+    );
+    rig.hub.shutdown();
+}
+
+#[test]
+fn hub_request_retries_a_lost_modern_submit_with_the_observed_incarnation() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), idle_journal("original"));
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
+    let input = "fedcba9876543210fedcba9876543210";
+    send(&rig, &key, submit("again", input));
     let bodies = server.commands(&id(1));
-    assert_eq!(bodies.len(), 1);
-    assert_eq!(bodies[0]["id"], input);
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body["id"] == input && body["expected_incarnation"] == "original")
+    );
     assert!(
         rig.hub
             .requests()

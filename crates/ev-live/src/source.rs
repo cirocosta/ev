@@ -319,19 +319,16 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source sends no commands")) })
     }
 
-    /// Sends an input or its setup under the original session binding.
-    /// A Plan mode selection returns its journal receipt when available.
+    /// Sends an input, goal change, or setup under the original session binding.
+    /// A Plan mode selection returns its journal receipt when available. Sources
+    /// must implement this explicitly; delegating to an unguarded request is unsafe.
     fn request_submit(
         &self,
-        session: SessionKey,
-        command: Command,
+        _session: SessionKey,
+        _command: Command,
         _binding: crate::SubmitBinding,
     ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
-        if let Command::Planning { enabled } = command {
-            return self.request_planning(session, enabled);
-        }
-        let answer = self.request(session, command);
-        Box::pin(async move { answer.await.map(|()| None) })
+        Box::pin(async { Err(RequestError::new("this source cannot send bound commands")) })
     }
 
     /// Selects Plan mode and returns its journal receipt when available.

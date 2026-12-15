@@ -280,10 +280,25 @@ pub(crate) fn command(call: &Call) -> Reply {
             let expected = goal.expected_incarnation.take();
             session.goal_guarded(client, goal_change("set", &goal)?, expected.as_deref())?;
         }
-        Command::GoalEdit(goal) => session.goal(client, goal_change("edit", &goal)?)?,
-        Command::GoalPause(_) => session.goal(client, json!({"action":"pause"}))?,
-        Command::GoalResume(_) => session.goal(client, json!({"action":"resume"}))?,
-        Command::GoalClear(_) => session.goal(client, json!({"action":"clear"}))?,
+        Command::GoalEdit(mut goal) => {
+            let expected = goal.expected_incarnation.take();
+            session.goal_guarded(client, goal_change("edit", &goal)?, expected.as_deref())?;
+        }
+        Command::GoalPause(guard) => session.goal_guarded(
+            client,
+            json!({"action":"pause"}),
+            guard.expected_incarnation.as_deref(),
+        )?,
+        Command::GoalResume(guard) => session.goal_guarded(
+            client,
+            json!({"action":"resume"}),
+            guard.expected_incarnation.as_deref(),
+        )?,
+        Command::GoalClear(guard) => session.goal_guarded(
+            client,
+            json!({"action":"clear"}),
+            guard.expected_incarnation.as_deref(),
+        )?,
         Command::Project(project) => {
             // the manager decides under the lock of the session it loads,
             // which an unload in between can make another than `session`.

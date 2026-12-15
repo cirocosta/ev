@@ -67,6 +67,8 @@ impl Source for Server {
         })
     }
 
+    common::record_bound_commands!();
+
     fn request(
         &self,
         session: SessionKey,

@@ -128,7 +128,7 @@ fn an_unresolved_staged_queue_can_retry_the_exact_guarded_input() {
             "type": "input.submit_plan",
             "lineage": "journal",
             "expected_planning": expected_planning,
-            "input": {"id": "staged", "text": "draft", "mode": "queue"},
+            "input": {"id": "staged", "text": "draft", "mode": "queue", "expected_incarnation": "first"},
         });
 
         server.fault([fault.clone(), fault.clone(), fault]);
@@ -377,7 +377,7 @@ fn the_snapshot_names_the_mode_the_path_and_what_would_refuse_a_switch() {
 }
 
 #[test]
-fn a_cut_ordinary_input_stays_uncertain_without_an_automatic_resend() {
+fn a_cut_retries_the_guarded_input_but_a_refusal_does_not() {
     for command in [
         Command::Submit {
             id: "queue".into(),
@@ -393,13 +393,16 @@ fn a_cut_ordinary_input_stays_uncertain_without_an_automatic_resend() {
         },
     ] {
         let (server, hub, key) = rig();
-        server.fault([Fault::Drop]);
+        server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
         let id = hub.request(&key, command.clone());
         let Outcome::Failed(error) = outcome(&hub, &key, id) else {
             panic!("expected uncertain outcome");
         };
         assert!(error.is_uncertain(), "{error}");
-        assert_eq!(server.commands("s1").len(), 1);
+        let bodies = server.commands("s1");
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies[0]["expected_incarnation"], "first");
+        assert!(bodies.iter().all(|body| body == &bodies[0]));
         hub.shutdown();
 
         let (server, hub, key) = rig();

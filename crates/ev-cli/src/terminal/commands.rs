@@ -171,9 +171,9 @@ fn goal_command(arguments: &str) -> std::result::Result<Command, &'static str> {
         .split_once(char::is_whitespace)
         .map_or((arguments, ""), |(verb, rest)| (verb, rest.trim()));
     Ok(match (verb, rest) {
-        ("pause", "") => Command::GoalPause(command::Empty {}),
-        ("resume", "") => Command::GoalResume(command::Empty {}),
-        ("clear", "") => Command::GoalClear(command::Empty {}),
+        ("pause", "") => Command::GoalPause(command::SessionGuard::default()),
+        ("resume", "") => Command::GoalResume(command::SessionGuard::default()),
+        ("clear", "") => Command::GoalClear(command::SessionGuard::default()),
         ("edit", "") => return Err("usage: /goal edit OBJECTIVE"),
         ("edit", objective) => Command::GoalEdit(command::GoalEdit {
             objective: objective.to_owned(),
@@ -1225,18 +1225,26 @@ impl Ui<'_> {
                 .goal_target
                 .as_ref()
                 .map(|target| target.expect.clone());
+            let incarnation = match self.input_guard(None) {
+                Ok(incarnation) => Some(incarnation),
+                Err(error) => {
+                    return self.print(&format!("ev: {error}. Goal not changed; draft kept"));
+                }
+            };
             match &mut command {
                 Command::GoalSet(set) => {
                     set.expect = expect;
-                    set.expected_incarnation = match self.input_guard(None) {
-                        Ok(incarnation) => Some(incarnation),
-                        Err(error) => {
-                            return self
-                                .print(&format!("ev: {error}. Goal not started; draft kept"));
-                        }
-                    };
+                    set.expected_incarnation = incarnation;
                 }
-                Command::GoalEdit(edit) => edit.expect = expect,
+                Command::GoalEdit(edit) => {
+                    edit.expect = expect;
+                    edit.expected_incarnation = incarnation;
+                }
+                Command::GoalPause(guard)
+                | Command::GoalResume(guard)
+                | Command::GoalClear(guard) => {
+                    guard.expected_incarnation = incarnation;
+                }
                 _ => {}
             }
             if self

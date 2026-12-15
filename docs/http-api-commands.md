@@ -95,7 +95,7 @@ The request body may be at most 2 MiB.
 
 ### `control.claim`
 
-Makes the calling client the controller, replacing any other. Optional `expected_incarnation` also guards `settings.change`, `planning.set`, and `goal.set`. See [input recovery](http-api-session-recovery.md#recover-input).
+Makes the calling client the controller, replacing any other. Optional `expected_incarnation` also guards `settings.change`, `planning.set`, and all goal commands. See [input recovery](http-api-session-recovery.md#recover-input).
 Every follower of the event stream receives a `control` frame that names
 the new controller.
 
@@ -389,11 +389,11 @@ The working model verifies the goal. `GET /v1/info` lists `"goals-v2"`
 in `capabilities` for a default work adapter that carries ev goal tools.
 Provider rows advertise `"goals-v2"` for each adapter that supports them.
 Claude Code owns its tools; `goal.set` and `goal.resume` answer `409` for
-that adapter. Decisions credentials do not affect goals.
+that adapter. All goal commands accept optional `expected_incarnation`.
 
-| `type` | Fields | Preconditions |
+| `type` | Other fields | Preconditions |
 | --- | --- | --- |
-| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `token_budget`, `expect`, and `expected_incarnation` (optional) | Plan mode is off. |
+| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `token_budget` and `expect` (optional) | Plan mode is off. |
 | `goal.edit` | `objective`, `token_budget`, `expect` (all optional) | The session has a goal. |
 | `goal.pause` | None | The session has a goal. |
 | `goal.resume` | None | The session has a goal; Plan mode is off. |

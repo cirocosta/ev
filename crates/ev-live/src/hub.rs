@@ -1116,8 +1116,12 @@ impl Hub {
     /// back in [`Hub::requests`], never as a change of the transcript
     /// (that changes when the server's event arrives). A session that is
     /// not open fails at once, and a full queue refuses the command.
+    /// Inputs and goal changes use the owner observed at this call. Use
+    /// [`Hub::request_submit`] to retain a binding across input retries.
     pub fn request(&self, session: &SessionKey, command: Command) -> RequestId {
-        request_in(&self.inner, session, command, None)
+        let binding = (command.is_input() || matches!(command, Command::Goal(_)))
+            .then(|| self.submit_binding(session));
+        request_in(&self.inner, session, command, binding)
     }
 
     /// Freezes the session identity currently shown for a new input.

@@ -2703,7 +2703,7 @@ fn goal_start_and_budget_history_keep_the_seen_target() {
 }
 
 #[test]
-fn goal_start_sends_the_selected_incarnation() {
+fn goal_changes_send_the_selected_incarnation() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("goal.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -2719,26 +2719,44 @@ fn goal_start_sends_the_selected_incarnation() {
         sender,
     );
     ui.live = true;
-    ui.send_line("/goal first".into(), "queue").unwrap();
-    let mut request = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
-    let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut request)
-        .into_iter()
-        .next()
-        .unwrap()
+    for (line, kind) in [
+        ("/goal first", "goal.set"),
+        ("/goal edit updated", "goal.edit"),
+        ("/goal pause", "goal.pause"),
+        ("/goal resume", "goal.resume"),
+        ("/goal clear", "goal.clear"),
+    ] {
+        if kind == "goal.edit" {
+            ui.state.goal = Some(ev_protocol::Goal {
+                id: "first".into(),
+                objective: "first".into(),
+                status: ev_protocol::GOAL_WORKING.into(),
+                ..Default::default()
+            });
+        }
+        ui.send_line(line.into(), "queue").unwrap();
+        let mut request = crate::test_http::accept(&listener, "POST /v1/sessions/abc/commands");
+        let body: serde_json::Value = serde_json::Deserializer::from_reader(&mut request)
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(body["type"], kind);
+        assert_eq!(body["expected_incarnation"], "fixture");
+        if kind == "goal.set" {
+            assert_eq!(body["expect"], serde_json::json!({"kind":"absent"}));
+        }
+        let reply = r#"{"seq":1}"#;
+        write!(
+            request.get_mut(),
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+            reply.len()
+        )
         .unwrap();
-    assert_eq!(body["type"], "goal.set");
-    assert_eq!(body["expected_incarnation"], "fixture");
-    assert_eq!(body["expect"], serde_json::json!({"kind":"absent"}));
-    let reply = r#"{"seq":1}"#;
-    write!(
-        request.get_mut(),
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-        reply.len()
-    )
-    .unwrap();
-    drop(request);
-    ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
-        .unwrap();
+        drop(request);
+        ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
+            .unwrap();
+    }
 }
 
 #[test]
