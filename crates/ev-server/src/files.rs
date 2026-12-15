@@ -30,11 +30,23 @@ pub(crate) fn read_session(
     session: &ev_session::Session,
     path: &str,
     defer_head: bool,
+    known_version: Option<&str>,
 ) -> Result<Value, ServerError> {
-    let (mut file, target) = session.read_file(path)?;
+    let (mut file, target) =
+        if let Some(version) = known_version.filter(|version| defer_head && !version.is_empty()) {
+            let Some(changed) = session.read_file_if_changed(path, version)? else {
+                return Ok(Value::Null);
+            };
+            changed
+        } else {
+            session.read_file(path)?
+        };
     if defer_head {
         let version = file["version"].as_str().expect("working file version");
         file["head_version"] = json!(head_version(version, &target));
+        if known_version.is_some() {
+            file["conditional"] = json!(true);
+        }
     } else if let Some(head) = target_git_head(&target) {
         file["git_head"] = json!(head);
     }

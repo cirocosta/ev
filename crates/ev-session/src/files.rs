@@ -106,8 +106,12 @@ impl OpenFile {
         })
     }
     fn read(&mut self) -> Result<Value> {
+        Ok(self.read_if_changed(None)?.expect("unconditional read"))
+    }
+    fn read_if_changed(&mut self, known_version: Option<&str>) -> Result<Option<Value>> {
         let (content, version) = self.read_text()?;
-        Ok(json!({"path":self.path,"content":content,"version":version}))
+        Ok((known_version != Some(&version))
+            .then(|| json!({"path":self.path,"content":content,"version":version})))
     }
     fn read_text(&mut self) -> Result<(String, String)> {
         let metadata = self.file.metadata()?;
@@ -242,6 +246,17 @@ impl Session {
     pub fn read_file(&self, path: &str) -> Result<(Value, crate::PathBuf)> {
         let (mut opened, target) = self.open_file(path)?;
         Ok((opened.read()?, target))
+    }
+    /// Read the same bounded working file, omitting the body only for an exact version match.
+    pub fn read_file_if_changed(
+        &self,
+        path: &str,
+        known_version: &str,
+    ) -> Result<Option<(Value, crate::PathBuf)>> {
+        let (mut opened, target) = self.open_file(path)?;
+        Ok(opened
+            .read_if_changed(Some(known_version))?
+            .map(|file| (file, target)))
     }
     /// Validate the working text and return its save version and resolved target.
     pub fn read_file_version(&self, path: &str) -> Result<(String, crate::PathBuf)> {

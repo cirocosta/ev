@@ -260,6 +260,8 @@ pub struct Host<A: Adapter> {
     saving: Option<(u64, SaveRequest)>,
     /// The installed load or last acknowledged write, not the current draft.
     saved: Option<(ev_edit::buffer::Snapshot, u64, u64)>,
+    /// The editor keeps this outside its rope and preserves it on save.
+    saved_eol: &'static str,
     claiming: Option<u64>,
     /// After a refusal for control: whether the save that was refused
     /// closes the tab, for the save a claim that held sends again.
@@ -293,6 +295,7 @@ impl<A: Adapter> Host<A> {
             save_unresolved: false,
             saving: None,
             saved: None,
+            saved_eol: "",
             claiming: None,
             retry: None,
             save_closed: false,
@@ -321,6 +324,10 @@ impl<A: Adapter> Host<A> {
 
     pub(crate) fn saved_snapshot(&self) -> Option<&(ev_edit::buffer::Snapshot, u64, u64)> {
         self.saved.as_ref()
+    }
+
+    pub(crate) fn saved_eol(&self) -> &'static str {
+        self.saved_eol
     }
 
     /// The editor, to change.
@@ -544,6 +551,13 @@ impl<A: Adapter> Host<A> {
             self.editor.document().line() + 1
         } else {
             self.line
+        };
+        self.saved_eol = if file.text.ends_with("\r\n") {
+            "\r\n"
+        } else if file.text.ends_with('\n') {
+            "\n"
+        } else {
+            ""
         };
         self.editor
             .open(self.adapter.name(), &file.text, file.version, line);

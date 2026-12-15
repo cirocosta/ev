@@ -72,8 +72,186 @@ fn save(
 }
 
 #[test]
+fn a_file_watch_keeps_unchanged_checks_quiet_and_stops_on_drop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Checks(mpsc::Sender<tokio::sync::oneshot::Sender<()>>);
+    impl Source for Checks {
+        fn watch(
+            &self,
+            cancel: tokio_util::sync::CancellationToken,
+            _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
+        ) -> ev_live::BoxFuture<'static, ()> {
+            Box::pin(async move { cancel.cancelled().await })
+        }
+
+        fn follow(
+            &self,
+            _: SessionKey,
+            _: u64,
+            cancel: tokio_util::sync::CancellationToken,
+            _: tokio::sync::mpsc::Sender<ev_live::Batch>,
+        ) -> ev_live::BoxFuture<'static, ()> {
+            Box::pin(async move { cancel.cancelled().await })
+        }
+
+        fn check_file(
+            &self,
+            _session: SessionKey,
+            _path: String,
+            version: String,
+            _route: Option<ev_live::FolderRoute>,
+        ) -> Option<ev_live::BoxFuture<'static, Result<ev_live::file::FileCheck, FileReadError>>>
+        {
+            assert_eq!(version, "initial");
+            let observer = self.0.clone();
+            Some(Box::pin(async move {
+                let (sent, received) = tokio::sync::oneshot::channel();
+                // the next dispatch proves this check completed
+                let _ = observer.send(sent);
+                let _ = received.await;
+                Ok(ev_live::file::FileCheck::new(None))
+            }))
+        }
+    }
+
+    let (sent, checks) = mpsc::channel();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let target = Wakes::new({
+        let wakes = Arc::clone(&wakes);
+        move || {
+            wakes.fetch_add(1, Ordering::AcqRel);
+        }
+    });
+    let hub = Hub::new(Arc::new(Checks(sent)), target.clone(), Config::default());
+    let watch = hub.file_requests().watch_file(
+        SessionKey::new("machine", "session"),
+        "notes.md".into(),
+        "initial".into(),
+        None,
+    );
+    let mut releases = checks.recv_timeout(Duration::from_secs(5)).unwrap();
+    target.take();
+    let baseline = wakes.load(Ordering::Acquire);
+    for _ in 0..3 {
+        releases.send(()).unwrap();
+        releases = checks.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    assert_eq!(watch.slot().generation(), 0);
+    assert_eq!(wakes.load(Ordering::Acquire), baseline);
+    drop(watch);
+    releases.send(()).unwrap();
+    assert!(
+        checks.recv_timeout(Duration::from_millis(600)).is_err(),
+        "a retired watch started another request"
+    );
+    assert_eq!(wakes.load(Ordering::Acquire), baseline);
+    hub.shutdown();
+}
+
+#[test]
+fn an_unchanged_large_file_slows_its_checks_and_drop_stops_them() {
+    struct Checks(mpsc::Sender<String>);
+    impl Source for Checks {
+        fn watch(
+            &self,
+            cancel: tokio_util::sync::CancellationToken,
+            _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
+        ) -> ev_live::BoxFuture<'static, ()> {
+            Box::pin(async move { cancel.cancelled().await })
+        }
+        fn follow(
+            &self,
+            _: SessionKey,
+            _: u64,
+            cancel: tokio_util::sync::CancellationToken,
+            _: tokio::sync::mpsc::Sender<ev_live::Batch>,
+        ) -> ev_live::BoxFuture<'static, ()> {
+            Box::pin(async move { cancel.cancelled().await })
+        }
+        fn check_file(
+            &self,
+            _: SessionKey,
+            _: String,
+            version: String,
+            _: Option<ev_live::FolderRoute>,
+        ) -> Option<ev_live::BoxFuture<'static, Result<ev_live::file::FileCheck, FileReadError>>>
+        {
+            let sent = self.0.clone();
+            Some(Box::pin(async move {
+                sent.send(version.clone()).unwrap();
+                let file = (version == "initial").then(|| FileContent {
+                    path: "large.md".into(),
+                    content: "x".repeat(1024 * 1024),
+                    version: "large".into(),
+                    git_head: None,
+                });
+                Ok(ev_live::file::FileCheck::new(file))
+            }))
+        }
+    }
+    let (sent, checks) = mpsc::channel();
+    let hub = Hub::new(Arc::new(Checks(sent)), Wakes::new(|| {}), Config::default());
+    let watch = hub.file_requests().watch_file(
+        SessionKey::new("machine", "session"),
+        "large.md".into(),
+        "initial".into(),
+        None,
+    );
+    assert_eq!(
+        checks.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "initial"
+    );
+    for _ in 0..4 {
+        assert_eq!(
+            checks.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "large"
+        );
+    }
+    assert!(
+        checks.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the idle large file was checked too soon"
+    );
+    assert_eq!(
+        checks.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "large"
+    );
+    drop(watch);
+    assert!(checks.recv_timeout(Duration::from_millis(1200)).is_err());
+
+    // A known saved baseline can enter the idle cadence without a full reply.
+    let watch = hub.file_requests().watch_file_with_baseline(
+        SessionKey::new("machine", "session"),
+        "large.md".into(),
+        "large".into(),
+        None,
+        Some(ev_live::FileBaseline {
+            bytes: Some(1024 * 1024),
+            matches: Arc::new(|_| false),
+        }),
+    );
+    for _ in 0..4 {
+        assert_eq!(
+            checks.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "large"
+        );
+    }
+    assert!(checks.recv_timeout(Duration::from_millis(500)).is_err());
+    drop(watch);
+    assert!(checks.recv_timeout(Duration::from_millis(1200)).is_err());
+    hub.shutdown();
+}
+
+#[test]
 fn a_file_is_read_with_its_version_and_saved_against_it() {
     let (server, hub, key) = rig();
+    // Ordinary reads and saves remain available on a peer without watch support.
+    server.set_route(
+        "GET",
+        "/v1/info",
+        200,
+        json!({"api": ev_protocol::API, "name": "local"}),
+    );
     server.set_file("s1", "src/a b.rs", "one\n", "v1");
     let file = read(&hub, &key, "src/a b.rs").expect("the file");
     assert_eq!(

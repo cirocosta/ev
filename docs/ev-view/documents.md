@@ -9,17 +9,17 @@ it.
 
 To try it, open a session, press `cmd-p`, and pick a Markdown file. The
 file opens in the Vim editor. Press `cmd-shift-v` to open or focus a
-separate read-only preview tab. Drag that tab beside the editor to see
-unsaved edits render while you type. Press `cmd-shift-v` in the preview
-to return to its open editor. You can also choose **Open Preview** from
-the command palette in either tab. See [Commands](commands.md) for the
+separate read-only preview tab. Drag it into a pane beside the session tab
+to watch saved changes while you keep chatting. Put it beside the editor
+instead to see unsaved edits render while you type. Press `cmd-shift-v` in
+the preview to return to its editor, or choose **Open Preview** from the
+command palette in either tab. See [Commands](commands.md) for the
 default shortcuts.
 
-Closing the editor leaves the preview open in its pane. If the editor asks
-about unsaved changes, **Save** leaves the saved edits in the preview,
-**Discard draft** leaves the last saved version, and **Cancel** keeps both
-tabs and the draft. To resume live previews, reopen the file in the same
-workspace and press `cmd-shift-v` to focus the existing preview tab.
+Closing the editor leaves the preview open in its pane. If you close a
+modified editor, **Save** writes the draft, **Discard draft** drops it,
+and **Cancel** keeps both tabs and the draft. You don't need to keep the
+editor open to see saved changes.
 
 Files are read and written by the ev server that owns the session, in that
 session's workspace. The viewer never opens a path on your Mac.
@@ -80,11 +80,20 @@ mail, and `#heading` links respond to a click.
 
 ## The file preview
 
-The preview is a read-only rendering of the file as it stands in the
-editor, including unsaved edits. It exists only for `.md` and `.markdown`
-files. Following a Markdown link opens the companion preview tab. Closing
-the preview leaves the editor and its draft open. Closing the editor also
-closes its preview, after any unsaved-edits prompt. Preview tabs do not
+The read-only preview is available for `.md` and `.markdown` files.
+Following a Markdown link opens its companion tab. The visible tab checks the
+session server for saved changes, whether an agent tool, a script, or
+another editor wrote them. It follows the latest version at that path,
+not every intermediate write. After a file of at least 1 MiB stays unchanged,
+the preview checks it about once per second to reduce server work; after a
+change it checks more often again. An older server must be updated to follow
+saved changes; the preview keeps the last rendering until then. A pod's files
+are visible only after they sync back to the server.
+
+The preview shows unsaved typing in ev until the file changes on disk.
+Then it shows the saved file and leaves the editor draft untouched. If
+reading fails, the preview keeps the last rendering and says it isn't
+current. Closing either tab leaves the other open. Preview tabs do not
 restore after restarting the viewer.
 
 The preview refuses a document it cannot draw cheaply and shows `Preview

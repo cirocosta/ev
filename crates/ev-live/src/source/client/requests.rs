@@ -1132,6 +1132,71 @@ pub(super) async fn open_file(
     Ok((working.file, head))
 }
 
+pub(super) async fn check_file(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    path: String,
+    version: String,
+    known_route: Option<crate::FolderRoute>,
+) -> Result<crate::file::FileCheck, crate::FileReadError> {
+    let route = if let Some(route) = inner.registry.routed_file(&session.machine) {
+        route
+    } else {
+        inner.discover_for_request().await;
+        inner
+            .registry
+            .routed_file(&session.machine)
+            .ok_or_else(|| RequestError::new(&inner.registry.unknown(&session.machine)))?
+    };
+    if route.file_blocked {
+        return Err(crate::FileReadError::UpdateRequired);
+    }
+    let supported = route
+        .supports(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY)
+        .await
+        .map_err(|error| crate::file::read_error(&error))?;
+    if !inner
+        .registry
+        .holds_file_capabilities(&session.machine, &route)
+    {
+        return Err(RequestError::new("The machine connection changed").into());
+    }
+    if !supported {
+        inner.registry.refuse_file_watch(&session.machine, &route);
+        return Err(crate::FileReadError::UpdateRequired);
+    }
+    // background admission may have queued this check while discovery replaced the route.
+    let version = if known_route
+        .as_ref()
+        .is_none_or(|known| Arc::ptr_eq(&known.0, &route.file_current))
+    {
+        version.as_str()
+    } else {
+        ""
+    };
+    let file = route
+        .transport
+        .file_working_if_changed(&session.id, &path, version)
+        .await;
+    if !inner
+        .registry
+        .holds_file_capabilities(&session.machine, &route)
+    {
+        return Err(RequestError::new("The machine connection changed").into());
+    }
+    let file = file.map_err(|error| crate::file::read_error(&error))?;
+    if file.as_ref().is_some_and(|file| {
+        !file.conditional || (!version.is_empty() && file.file.version == version)
+    }) {
+        inner.registry.refuse_file_watch(&session.machine, &route);
+        return Err(crate::FileReadError::UpdateRequired);
+    }
+    Ok(crate::file::FileCheck {
+        file: file.map(|working| working.file),
+        current: Some(route.file_current),
+    })
+}
+
 /// Reads an image from one route, dropping the request if it moves.
 pub(super) async fn document_image(
     inner: Arc<Inner>,

@@ -747,6 +747,226 @@ async fn large_native_files_round_trip_with_json_escaping_and_git_head() {
 }
 
 #[test]
+fn a_visible_preview_follows_saved_writes_before_the_writer_exits() {
+    use crate::{
+        common::{Rig, calm},
+        md_preview::preview_text,
+    };
+    use ev_desk::{
+        app::Setup,
+        keys::{Action, PaneAction},
+        panes::Resource,
+    };
+    use ev_live::Firehose;
+    use std::process::{Command, Stdio};
+
+    let scratch = Scratch::new();
+    let background = Background(Some(tokio::runtime::Runtime::new().expect("runtime")));
+    let runtime = background.0.as_ref().unwrap();
+    let mut server = runtime.block_on(Server::start(&scratch, false));
+    let work = server.work();
+    let path = work.join("notes.md");
+    std::fs::write(&path, "# Original heading\n").unwrap();
+    let viewer = "preview-follow";
+    let client = server.client(viewer);
+    let id = create(&client, &work, 1);
+    let key = SessionKey::new(&runtime.block_on(machine(&server)), &id);
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config_for(
+        Endpoint::Socket(server.socket.clone()),
+        viewer,
+    ))));
+    setup.config.client = viewer.into();
+    setup.open = vec![key.clone()];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.resize(1440.0, 900.0);
+    rig.settle("conversation ready", |desk| {
+        desk.active_key() == Some(&key)
+            && desk
+                .feed()
+                .is_some_and(|f| f.snapshot().status == Status::Live)
+    });
+    let index = rig.desk().tabs().find(&key).unwrap();
+    let session = Resource::Session(rig.desk().tabs().get(index).unwrap().serial);
+    rig.desk().open_file_as("notes.md", 0, true);
+    let preview = rig.desk().views().shown.unwrap();
+    let editor = rig.desk().preview_source(preview).unwrap();
+    rig.settle("editor loaded", |desk| {
+        desk.file_tabs()
+            .get(editor)
+            .is_some_and(|tab| tab.host.editor().files.version.is_some())
+    });
+    rig.desk().show_file(editor);
+    super::md_preview::type_in_editor(&mut rig, "Unsaved draft\n\n");
+    let editor_text = |desk: &ev_desk::app::Desk| {
+        let files = desk.file_tabs();
+        let tab = files.get(editor).unwrap();
+        (
+            tab.host.editor().text(),
+            tab.host.editor().files.version.clone(),
+            tab.dirty(),
+        )
+    };
+    let draft = editor_text(rig.desk());
+    assert!(draft.0.contains("Unsaved draft") && draft.1.is_some() && draft.2);
+    rig.desk().show_view(preview);
+    let shows = |desk: &ev_desk::app::Desk, heading: &str| {
+        desk.views()
+            .preview(preview)
+            .is_some_and(|p| p.drawn() && preview_text(p).iter().any(|s| s == heading))
+    };
+    rig.settle(
+        "the preview shows the unsaved draft before any disk change",
+        |desk| shows(desk, "Unsaved draft"),
+    );
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    rig.desk().activate_tab(index);
+    rig.nudge();
+    let right = rig
+        .desk()
+        .panes()
+        .placement(Resource::View(preview))
+        .unwrap();
+    let left = rig.desk().panes().placement(session).unwrap();
+    assert_ne!(left, right);
+    assert_eq!(
+        rig.desk().panes().pane(right).unwrap().selected(),
+        Some(Resource::View(preview))
+    );
+
+    // Wait for the preview's own poll to observe an atomic rewrite of the
+    // confirmed bytes; the unsaved editor remains the preview source.
+    let same = work.join("identical");
+    std::fs::write(&same, "# Original heading\n").unwrap();
+    std::fs::rename(&same, &path).unwrap();
+    let version = client.file_working(&id, "notes.md").unwrap().file.version;
+    rig.settle("the identical replacement was checked", |desk| {
+        desk.preview_file_checked_version(preview).as_deref() == Some(&version)
+    });
+    rig.nudge();
+    assert!(shows(rig.desk(), "Unsaved draft"));
+    assert_eq!(editor_text(rig.desk()), draft);
+
+    // No tool or journal event announces this write. The writer cannot exit
+    // normally until stdin is closed, so turn completion cannot drive refresh.
+    let mut writer = Command::new("sh")
+        .args([
+            "-c",
+            "printf '# In-place heading\\n' > notes.md; printf .; read -r unused || :",
+        ])
+        .current_dir(&work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut marker = [0];
+    writer
+        .stdout
+        .take()
+        .unwrap()
+        .read_exact(&mut marker)
+        .unwrap();
+    assert_eq!(marker, [b'.']);
+    let written = Instant::now();
+    let mut updated = false;
+    while written.elapsed() < Duration::from_secs(2) {
+        rig.pump();
+        if shows(rig.desk(), "In-place heading") {
+            updated = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let held = writer.try_wait().unwrap().is_none();
+    let latency = written.elapsed();
+    drop(writer.stdin.take());
+    assert!(writer.wait().unwrap().success());
+    assert!(held);
+    assert!(
+        updated,
+        "the visible preview did not paint the written heading before the writer exited"
+    );
+    eprintln!(
+        "write-to-paint (in-place, from shell acknowledgment): {:.1} ms",
+        latency.as_secs_f64() * 1e3
+    );
+    assert_eq!(rig.desk().panes().command(), left);
+    assert_eq!(
+        editor_text(rig.desk()),
+        draft,
+        "refresh is not an editor reload"
+    );
+    // A second identical replacement after the real change must not queue
+    // another Markdown build. A subsequent revert is a real change.
+    let revision = rig.desk().views().preview(preview).unwrap().shown();
+    let consumed = rig.desk().md_previews_consumed();
+    let same = work.join("identical-b");
+    std::fs::write(&same, "# In-place heading\n").unwrap();
+    std::fs::rename(&same, &path).unwrap();
+    let version = client.file_working(&id, "notes.md").unwrap().file.version;
+    rig.settle("the identical changed text was checked", |desk| {
+        desk.preview_file_checked_version(preview).as_deref() == Some(&version)
+    });
+    rig.nudge();
+    assert_eq!(
+        rig.desk().views().preview(preview).unwrap().shown(),
+        revision
+    );
+    assert!(!rig.desk().views().preview(preview).unwrap().asking());
+    assert_eq!(rig.desk().md_previews_consumed(), consumed);
+    std::fs::write(&path, "# Original heading\n").unwrap();
+    rig.settle("the external revert is painted", |desk| {
+        shows(desk, "Original heading")
+    });
+    assert_eq!(editor_text(rig.desk()), draft);
+    std::fs::write(&path, "# In-place heading\n").unwrap();
+    rig.settle("the changed text is painted again", |desk| {
+        shows(desk, "In-place heading")
+    });
+
+    rig.type_text("Keep focus here");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "Keep focus here"
+    );
+
+    rig.desk().close_view(editor);
+    rig.nudge();
+    rig.click_label("Discard draft");
+    rig.desk().activate_tab(index);
+    rig.nudge();
+    assert_eq!(rig.desk().preview_source(preview), None);
+    assert!(
+        shows(rig.desk(), "In-place heading"),
+        "closing the editor must not roll back the preview"
+    );
+    let staged = work.join("replacement");
+    std::fs::write(&staged, "# Atomic heading\n").unwrap();
+    let written = Instant::now();
+    std::fs::rename(staged, &path).unwrap();
+    rig.settle("atomic replacement while detached", |desk| {
+        shows(desk, "Atomic heading")
+    });
+    eprintln!(
+        "write-to-paint (atomic replace): {:.1} ms",
+        written.elapsed().as_secs_f64() * 1e3
+    );
+    std::fs::remove_file(&path).unwrap();
+    rig.settle("missing notice while keeping atomic heading", |desk| {
+        shows(desk, "Atomic heading")
+            && desk.views().preview(preview).is_some()
+            && desk.preview_file_is_stale(preview)
+    });
+    std::fs::write(&path, "# Recreated heading\n").unwrap();
+    rig.settle("replacement of the missing file", |desk| {
+        shows(desk, "Recreated heading") && !desk.preview_file_is_stale(preview)
+    });
+    assert_eq!(rig.desk().panes().command(), left);
+    drop(rig);
+    runtime.block_on(server.stop());
+}
+
+#[test]
 fn working_text_is_editable_before_git_head_returns() {
     use crate::common::{Rig, calm, views};
     use ev_desk::app::Setup;

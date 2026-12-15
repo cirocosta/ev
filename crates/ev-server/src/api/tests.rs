@@ -3358,7 +3358,16 @@ async fn info_advertises_route_capabilities() {
     let (_root, local) = fixture(true);
     let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
-    assert!(capabilities.iter().all(|c| c == "goals-v2"), "{info}");
+    assert!(
+        capabilities.contains(&json!(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY)),
+        "{info}"
+    );
+    assert!(
+        capabilities
+            .iter()
+            .all(|c| c == "goals-v2" || c == ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
+        "{info}"
+    );
     local.sessions.shutdown().unwrap();
 }
 
@@ -4774,10 +4783,24 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     assert_eq!(calls(), 0, "deferred read ran Git");
     assert_eq!(working["content"], "working");
     assert!(working.get("git_head").is_none());
-    let combined = read("path=alias").await;
+    assert!(working.get("conditional").is_none());
+    let first_check = read("path=alias&git_head=defer&known_version=").await;
+    assert_eq!(first_check["conditional"], true);
+    let changed_check = read("path=alias&git_head=defer&known_version=older").await;
+    assert_eq!(changed_check["conditional"], true);
+    let version = working["version"].as_str().unwrap();
+    let conditional = format!("{url}?path=alias&git_head=defer&known_version={version}");
+    assert_eq!(get(conditional.clone(), StatusCode::OK).await, Value::Null);
+    assert_eq!(calls(), 0, "unchanged working check ran Git");
+    let combined = get(
+        format!("{url}?path=alias&known_version={version}"),
+        StatusCode::OK,
+    )
+    .await;
     assert!(calls() > 0, "the counter must see combined reads");
     assert_eq!(working["version"], combined["version"]);
     assert!(combined.get("head_version").is_none());
+    assert!(combined.get("conditional").is_none());
     assert_eq!(combined["git_head"], "first");
     assert_eq!(
         head("alias", &working).await,
@@ -4789,6 +4812,11 @@ async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     let before = calls();
     assert_eq!(head("alias", &working).await, json!({"git_head": null}));
     assert_eq!(calls(), before, "version mismatch ran Git");
+    let changed = get(conditional, StatusCode::OK).await;
+    assert_ne!(changed["version"], working["version"]);
+    assert_eq!(changed["content"], working["content"]);
+    assert!(changed.get("git_head").is_none());
+    assert_eq!(calls(), before, "changed working check ran Git");
     let retargeted = read("path=alias").await;
     assert_eq!(retargeted["content"], working["content"]);
     assert_ne!(retargeted["version"], working["version"]);
@@ -5421,7 +5449,10 @@ async fn info_keeps_the_provider_row_schema() {
         info["defaults"],
         json!({"provider":"codex","model":"gpt-6.1-terra","effort":"low","permissions":"full-access"})
     );
-    assert_eq!(info["capabilities"], json!(["goals-v2"]));
+    assert_eq!(
+        info["capabilities"],
+        json!([ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY, "goals-v2"])
+    );
     let keys = |row: &Value| row.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
     let common = [
         "adapter",
@@ -5469,7 +5500,10 @@ async fn info_reads_credentials_on_every_request() {
         &json!({"tokens":{"access_token":INFO_TOKEN}}),
     );
     let signed_in = info_now(&app).await;
-    assert_eq!(signed_in["capabilities"], json!(["goals-v2"]));
+    assert_eq!(
+        signed_in["capabilities"],
+        json!([ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY, "goals-v2"])
+    );
     let audit = provider_row(&signed_in, "audit");
     assert_eq!(
         (
@@ -5517,7 +5551,10 @@ async fn info_applies_overrides_to_defaults_and_goals() {
         .set_auth(&revision, "audit", "key", INFO_KEY)
         .unwrap();
     let info = info_now(&app).await;
-    assert_eq!(info["capabilities"], json!(["goals-v2"]));
+    assert_eq!(
+        info["capabilities"],
+        json!([ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY, "goals-v2"])
+    );
     assert_eq!(info["defaults"]["effort"], "high");
     assert_eq!(info["service_defaults"]["work"]["effort"], "high");
     assert_eq!(info["service_defaults"]["decisions"]["enabled"], false);

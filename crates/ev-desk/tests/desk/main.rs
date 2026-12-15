@@ -130,6 +130,7 @@ mod machine_refresh;
 mod mail_budget;
 mod md_preview;
 mod md_preview_adoption;
+mod md_preview_disk;
 mod md_preview_expand;
 mod md_preview_images;
 mod md_preview_inbox_drop;

@@ -8,6 +8,9 @@
 /// `GET /v1/info`. Peers with another version refuse to talk.
 pub const API: u32 = 9;
 
+/// The server supports conditional reads for saved-file watches.
+pub const CONDITIONAL_FILE_READ_CAPABILITY: &str = "conditional-file-read-v1";
+
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
 

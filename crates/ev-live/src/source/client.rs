@@ -588,6 +588,22 @@ impl Source for ClientSource {
         Box::pin(requests::open_file(Arc::clone(&self.inner), session, path))
     }
 
+    fn check_file(
+        &self,
+        session: SessionKey,
+        path: String,
+        version: String,
+        route: Option<crate::FolderRoute>,
+    ) -> Option<BoxFuture<'static, Result<crate::file::FileCheck, crate::FileReadError>>> {
+        Some(Box::pin(requests::check_file(
+            Arc::clone(&self.inner),
+            session,
+            path,
+            version,
+            route,
+        )))
+    }
+
     fn save_file(
         &self,
         session: SessionKey,

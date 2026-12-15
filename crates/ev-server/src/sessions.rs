@@ -432,6 +432,7 @@ pub(crate) fn read_file(call: &Call) -> Reply {
         &session,
         call.query("path"),
         call.query("git_head") == "defer",
+        call.query.get("known_version").map(String::as_str),
     )?))
 }
 pub(crate) fn read_file_head(call: &Call) -> Reply {

@@ -93,6 +93,7 @@ pub(super) async fn run(
     let seq = AtomicU64::new(after);
     let lineage = std::sync::Mutex::new(None);
     let mut jitter = Jitter::new();
+    let mut connected_once = false;
     loop {
         // state is the truth: a move that happened while no stream was
         // open (or whose wake was missed) shows here.
@@ -101,8 +102,10 @@ pub(super) async fn run(
             .moved_since(&session.machine, route.generation)
         {
             (route.transport, route.generation) = (transport, generation);
+            connected_once = false;
         }
         let transport = route.transport.clone();
+        let generation = route.generation;
         let origin = inner
             .registry
             .follow_origin(&session.machine, route.generation);
@@ -111,9 +114,20 @@ pub(super) async fn run(
             transport.follow_batches_from(&session.id, cursor, cancel.clone(), |signals| {
                 let next = cursor_after(seq.load(Ordering::Acquire), &signals);
                 let mut batch = Batch::now(signals.into_iter().map(Signal::from).collect());
-                if matches!(batch.signals.first(), Some(Signal::Connected))
-                    && let Some(origin) = &origin
-                {
+                // The first connection for another session on this route
+                // shares the existing capability check. A reconnect may be
+                // talking to a replacement server at the same address.
+                let connected = matches!(batch.signals.first(), Some(Signal::Connected));
+                let reset = matches!(batch.signals.first(), Some(Signal::Reset));
+                if reset || (connected && connected_once) {
+                    inner
+                        .registry
+                        .reset_capabilities(&session.machine, generation);
+                }
+                if reset || connected {
+                    connected_once = connected;
+                }
+                if connected && let Some(origin) = &origin {
                     batch.signals.push(Signal::FollowOrigin(Arc::clone(origin)));
                 }
                 let journal = batch.signals.iter().find_map(|signal| match signal {
