@@ -181,12 +181,19 @@ pub struct SessionTimeline {
     pub turns: Tree<Arc<TurnSpans>>,
     /// The measured shell processes, ordered by start.
     pub processes: Arc<[Span]>,
+    pub(crate) measured_shells: Arc<MeasuredShells>,
     /// The time open spans end at: the newest event folded.
     pub at: i64,
     pub running: bool,
     /// The session's tokens in all.
     pub tokens: i64,
 }
+
+/// Only one unambiguous completed process per call is eligible for a split.
+type MeasuredShells = FxHashMap<Arc<str>, Option<(i64, i64)>>;
+
+static NO_MEASURED_SHELLS: std::sync::LazyLock<Arc<MeasuredShells>> =
+    std::sync::LazyLock::new(Arc::default);
 
 static UNWATCHED: std::sync::LazyLock<Arc<SessionTimeline>> =
     std::sync::LazyLock::new(|| Arc::new(SessionTimeline::default()));
@@ -206,6 +213,7 @@ pub(crate) struct TimelineLog {
     touch: Option<usize>,
     /// Entries before this were walked.
     walked: usize,
+    process_dirty: bool,
     revision: u64,
     shown: Option<Arc<SessionTimeline>>,
     /// The `shell` calls met, by call id: when each one's result came
@@ -240,6 +248,12 @@ impl TimelineLog {
         }
     }
 
+    /// Lifecycle events can arrive after the observed invocation result
+    /// and need not change a transcript row.
+    pub(crate) fn process_changed(&mut self) {
+        self.process_dirty |= self.watching;
+    }
+
     /// The transcript was replaced: everything is walked again.
     pub(crate) fn reset(&mut self) {
         let on = self.watching;
@@ -259,6 +273,7 @@ impl TimelineLog {
             .take()
             .map_or(self.walked, |at| at.min(self.walked));
         if from >= end
+            && !self.process_dirty
             && let Some(shown) = &self.shown
         {
             return Arc::clone(shown);
@@ -276,7 +291,24 @@ impl TimelineLog {
         }
         self.walked = end;
         let at = ms(now);
-        let processes = processes(t, &self.shell_calls, at);
+        let refresh_processes = self.process_dirty || self.shown.is_none();
+        let (processes, measurements) = processes(t, &self.shell_calls, at, refresh_processes);
+        let measured_shells = if refresh_processes {
+            if measurements.is_empty() {
+                Arc::clone(&NO_MEASURED_SHELLS)
+            } else {
+                Arc::new(measurements)
+            }
+        } else {
+            Arc::clone(
+                &self
+                    .shown
+                    .as_ref()
+                    .expect("previous snapshot")
+                    .measured_shells,
+            )
+        };
+        self.process_dirty = false;
         let running = matches!(t.entries.last(), Some(Entry::Turn(turn)) if turn.end.is_none());
         self.revision += 1;
         let shown = Arc::new(SessionTimeline {
@@ -284,6 +316,7 @@ impl TimelineLog {
             revision: self.revision,
             turns: self.turns.clone(),
             processes,
+            measured_shells,
             at,
             running,
             tokens: t.state.usage.total(),
@@ -357,7 +390,16 @@ fn turn_spans(
             graph: graph::GraphMeta::Span,
         };
         match step.kind {
-            StepKind::Model => {}
+            StepKind::Model => {
+                if let Some(call) = step.call
+                    && call.first_output_ms > 0
+                    && call.first_output_ms < call.duration_ms
+                {
+                    node.graph = graph::GraphMeta::FirstOutput(
+                        ms(call.start).saturating_add(call.first_output_ms),
+                    );
+                }
+            }
             StepKind::Compact => {
                 node.span.kind = Kind::Compact;
                 node.span.label = "compaction".into();
@@ -621,10 +663,12 @@ fn processes(
     t: &Transcript,
     shell_calls: &FxHashMap<Arc<str>, Option<i64>>,
     at: i64,
-) -> Arc<[Span]> {
+    refresh_measurements: bool,
+) -> (Arc<[Span]>, MeasuredShells) {
     if t.state.shell_processes.is_empty() {
-        return Arc::from([]);
+        return (Arc::from([]), FxHashMap::default());
     }
+    let mut measured = FxHashMap::default();
     let mut out: Vec<Span> = Vec::new();
     for life in t.state.shell_processes.values() {
         let start = ms(life.started);
@@ -636,6 +680,13 @@ fn processes(
             Some(ShellEnd::TrackingLost { time, .. }) => (ms(*time).max(start), false),
             None => (at.max(start), true),
         };
+        if refresh_measurements {
+            let proof = matches!(life.end, Some(ShellEnd::Exited { .. })).then_some((start, end));
+            measured
+                .entry(Arc::<str>::from(life.call_id.as_str()))
+                .and_modify(|proof| *proof = None)
+                .or_insert(proof);
+        }
         let waited = shell_calls
             .get(life.call_id.as_str())
             .copied()
@@ -655,7 +706,7 @@ fn processes(
         });
     }
     out.sort_by(|a, b| (a.start, &a.label).cmp(&(b.start, &b.label)));
-    out.into()
+    (out.into(), measured)
 }
 
 #[cfg(test)]

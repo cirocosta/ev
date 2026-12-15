@@ -443,7 +443,7 @@ async fn run(
         probe.graph.update(|work| work.revision = demand.revision);
         if !demand.active || interval != Some(demand.epoch) {
             task.suspend().await;
-            if slots.graph.load().frame.is_some() {
+            if slots.graph.load().flame.is_some() {
                 slots.graph.publish(Arc::new(GraphSnapshot::default()));
             }
             interval = None;

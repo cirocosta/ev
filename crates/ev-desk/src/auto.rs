@@ -48,6 +48,8 @@ mod missing;
 mod offscreen;
 #[cfg(all(test, target_os = "macos"))]
 mod pending_workspace_capture;
+#[cfg(all(test, target_os = "macos"))]
+mod profiler_capture;
 mod recovery;
 #[cfg(all(test, target_os = "macos"))]
 mod tab_strip_capture;

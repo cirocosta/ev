@@ -14,7 +14,7 @@ Usage:
 
 Commands:
   Sessions   ask  decide  questions  resume  sessions  show  close
-  Clients    view  dictate  pair
+  Clients    open  view  dictate  pair
   Machines   machines  compute  top  pod  vm  volumes
   Server     serve  restart  stop  remote  mcp
   General    help  version

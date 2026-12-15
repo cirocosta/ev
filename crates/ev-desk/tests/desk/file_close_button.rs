@@ -4,7 +4,7 @@
 use crate::common;
 
 use common::{Bus, Rig, journal_titled};
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
+use ev_host::{Command, Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time, code};
 
 fn press(rig: &mut Rig, c: char) {
     let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
@@ -12,8 +12,7 @@ fn press(rig: &mut Rig, c: char) {
     rig.pump();
 }
 
-/// `notes.txt` open on `abc` with an unsaved `X`, and the session shown.
-fn dirty_file() -> (Rig, Bus) {
+fn open_file() -> (Rig, Bus) {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));
     rig.desk().show_files(&[]);
     rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
@@ -35,9 +34,39 @@ fn dirty_file() -> (Rig, Bus) {
     });
     rig.pump();
     press(&mut rig, 'i');
+    (rig, bus)
+}
+
+/// `notes.txt` open on `abc` with an unsaved `X`.
+fn dirty_file() -> (Rig, Bus) {
+    let (mut rig, bus) = open_file();
     rig.type_text("X");
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     (rig, bus)
+}
+
+#[test]
+fn native_window_and_tab_close_consume_text_already_queued_for_the_editor() {
+    for window in [true, false] {
+        let (mut rig, _bus) = open_file();
+        rig.send(Event::Text(TextEvent::Commit("X".into()), Time::default()));
+        assert!(!rig.desk().file_tabs().shown_tab().unwrap().dirty());
+        if window {
+            rig.send(Event::CloseRequested);
+            assert_eq!(rig.desk().notice(), Some(ev_desk::ops::QUIT_BLOCKED));
+        } else {
+            let command = ev_desk::keys::Action::CloseTab.menu_id();
+            rig.script.command(Command::Menu(command));
+            let tab = rig
+                .desk()
+                .file_tabs()
+                .shown_tab()
+                .expect("draft still open");
+            assert!(tab.host.editor().dialog().is_some());
+        }
+        assert!(rig.desk().file_tabs().shown_tab().unwrap().dirty());
+        assert!(!rig.script.host().quit_called);
+    }
 }
 
 #[test]
