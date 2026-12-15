@@ -974,6 +974,11 @@ impl Desk {
         let Some(start) = &self.start else {
             return;
         };
+        if start.aim == Some(crate::chrome::composer::Aim::Goal) && !self.home_images.is_empty() {
+            self.home_image_notice = Some(crate::chrome::composer::GOAL_ATTACHMENTS.into());
+            self.again = true;
+            return;
+        }
         let inputs = match home_inputs(start) {
             Ok(inputs) => inputs,
             Err(error) => {

@@ -157,6 +157,11 @@ impl Desk {
             (snap.running, snap.facts.planning_selection_blocker)
         };
         let composer = &mut tab.data.composer;
+        if command == Command::Goal && value.is_some() && !composer.attach.is_empty() {
+            composer.say(composer::GOAL_ATTACHMENTS);
+            self.again = true;
+            return;
+        }
         if command == Command::Goal && composer.planning_request_waiting() {
             composer.say("Wait for Plan mode confirmation before changing the goal");
             self.again = true;

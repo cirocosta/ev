@@ -870,6 +870,13 @@ impl Composer {
     ) {
         self.field.set_text(text);
         self.attach = images;
+        // Photos can arrive while the workspace is being prepared.
+        if aim == Some(Aim::Goal) && !self.attach.is_empty() {
+            self.cancel_initial();
+            self.set_aim(aim);
+            self.say(GOAL_ATTACHMENTS);
+            return;
+        }
         let revision = self.draft_revision();
         self.initial_draft = (!text.is_empty() || !self.attach.is_empty()).then_some(revision);
         self.start_guard = Some(StartGuard {
@@ -2081,6 +2088,9 @@ const VOICE_INSET: f32 = 9.0;
 
 /// What a closed session says where the composer was.
 pub const CLOSED: &str = "This session is closed";
+
+pub(crate) const GOAL_ATTACHMENTS: &str =
+    "Goals cannot include photos. Remove the photos to set a goal, or send them in a message.";
 
 /// Declares the composer and returns what the reader did.
 // the panels of one frame, in order

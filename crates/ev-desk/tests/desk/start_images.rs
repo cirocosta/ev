@@ -412,6 +412,95 @@ fn removing_a_photo_in_the_first_live_frame_does_not_upload_it() {
 }
 
 #[test]
+fn home_goal_with_a_photo_refuses_creation_until_the_photo_is_removed() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("/goal review this");
+    // Paste and Enter together, so validation sees the new chip in this frame.
+    rig.queue_paste(None, Some(png(32, 32)));
+    rig.enter(false);
+    assert_eq!(rig.desk().start_message(), Some("review this"));
+    assert_eq!(
+        rig.desk().start_aim(),
+        Some(ev_desk::chrome::composer::Aim::Goal)
+    );
+    assert_eq!(rig.desk().home_chips().len(), 1);
+    assert!(rig.center_of("Goals cannot include photos. Remove the photos to set a goal, or send them in a message.").is_some());
+    local_only(&ledger);
+    rig.click_label("Remove");
+    rig.click_label("New session message");
+    rig.enter(false);
+    rig.settle("the goal is set after removing the photo", |_| {
+        ledger
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, command)| matches!(command, Command::Goal(_)))
+    });
+    assert_eq!(ledger.creates.lock().unwrap().len(), 1);
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn photo_added_during_goal_workspace_preparation_stays_local() {
+    let (mut rig, ledger) = rig();
+    ledger.create_hold.store(true, Ordering::SeqCst);
+    rig.desk().stage_home(
+        &[],
+        vec![ev_desk::mention::Mention::Repository("acme/app".into())],
+        "",
+    );
+    rig.nudge();
+    rig.type_text("/goal review this");
+    rig.enter(false);
+    rig.settle("workspace is preparing", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
+    });
+    rig.click_label("First message");
+    let before = rig.desk().attachments_consumed();
+    rig.queue_paste(None, Some(png(32, 32)));
+    rig.pump();
+    rig.settle("the pending photo is prepared", |desk| {
+        desk.attachments_consumed() > before
+    });
+    ledger.create_hold.store(false, Ordering::SeqCst);
+    rig.settle("the goal and photo need review", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.composer
+                .notice()
+                .is_some_and(|why| why.contains("Goals cannot include photos"))
+        })
+    });
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.composer.field.text(), "review this");
+    assert_eq!(
+        feed.composer.aim(),
+        Some(ev_desk::chrome::composer::Aim::Goal)
+    );
+    assert_eq!(feed.composer.attach.chips().len(), 1);
+    assert_eq!(feed.composer.attach.chips()[0].state, State::Local);
+    let key = rig.desk().active_key().unwrap().clone();
+    rig.desk().hub().request(
+        &key,
+        Command::Submit {
+            text: "marker".into(),
+            id: "goal-photo-barrier".into(),
+            mode: ev_live::SubmitMode::Queue,
+            attachments: Vec::new(),
+        },
+    );
+    rig.settle("the command barrier arrives", |_| {
+        ledger.sent.lock().unwrap().iter().any(|(_, command)| {
+            matches!(command, Command::Submit { id, .. } if id == "goal-photo-barrier")
+        })
+    });
+    assert!(ledger.uploads.lock().unwrap().is_empty());
+    assert!(
+        matches!(ledger.sent.lock().unwrap().as_slice(), [(_, Command::Submit { id, .. })] if id == "goal-photo-barrier")
+    );
+}
+
+#[test]
 fn paste_and_annotation_stay_local_and_cancel_preserves_the_original() {
     let (mut rig, ledger) = rig();
     paste(&mut rig);

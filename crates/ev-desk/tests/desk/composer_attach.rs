@@ -377,6 +377,31 @@ fn a_failed_upload_says_why_refuses_the_message_and_goes_through_on_retry() {
 }
 
 #[test]
+fn goal_with_an_image_keeps_the_draft_until_the_image_is_removed() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    rig.type_text("/goal review this");
+    rig.enter(false);
+    assert_eq!(text(&mut rig), "review this");
+    assert_eq!(chips(&mut rig).len(), 1);
+    assert_eq!(
+        notice(&mut rig).as_deref(),
+        Some(
+            "Goals cannot include photos. Remove the photos to set a goal, or send them in a message."
+        )
+    );
+    common::barrier::nothing_was_sent(&mut rig, &bus);
+    let id = the_chip(&mut rig);
+    rig.desk().remove_attachment(id);
+    rig.enter(false);
+    rig.settle("the goal is set after removing the image", |_| {
+        bus.sent().len() == 2
+    });
+    assert!(matches!(&bus.sent()[1], Command::Goal(_)));
+}
+
+#[test]
 fn an_image_that_cannot_be_read_fails_with_the_reason_and_retries_from_the_start() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     paste(&mut rig, b"not a picture".to_vec());
