@@ -163,6 +163,32 @@ fn restored_image_can_open_canvas_after_owner_verification() {
 }
 
 #[test]
+fn drawing_requires_a_live_session_owner_and_keeps_the_command() {
+    for retired in [false, true] {
+        let journal = journal_titled("Canvas", &[("hi", "hello")]);
+        let journal = if retired {
+            journal
+        } else {
+            journal.replace(r#","incarnation":"fixture-life""#, "")
+        };
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        if retired {
+            bus.retire_follow();
+        }
+        rig.cmd('l', code::L);
+        rig.type_text("/draw");
+        rig.enter(false);
+        assert!(rig.rect_of("Drawing surface").is_none());
+        assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "/draw");
+        assert_eq!(
+            rig.desk().notice(),
+            Some("Wait for the session to reconnect before opening a drawing.")
+        );
+        assert_eq!(bus.uploads_entered(), 0);
+    }
+}
+
+#[test]
 fn drawing_does_not_upload_after_its_route_is_retired() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
     rig.cmd('l', code::L);

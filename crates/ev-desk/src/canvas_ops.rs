@@ -142,12 +142,18 @@ impl Desk {
         let Some(key) = self.canvas_destination(origin).cloned() else {
             return false;
         };
+        let hub = self.wiring.hub();
+        let owner = owner.unwrap_or_else(|| hub.submit_binding(&key));
+        if photo.is_none()
+            && !owner.incarnation().is_some_and(|incarnation| {
+                owner.matches_live_incarnation(incarnation) && hub.holds_binding(&owner)
+            })
+        {
+            self.notify("Wait for the session to reconnect before opening a drawing.".into());
+            return false;
+        }
         let mut canvas = Canvas::new(origin, key, NEXT_CANVAS.fetch_add(1, Ordering::Relaxed));
-        canvas.owner = owner.or_else(|| {
-            canvas
-                .key()
-                .map(|key| self.wiring.hub().submit_binding(key))
-        });
+        canvas.owner = Some(owner);
         if let Some((photo, replacing)) = photo {
             canvas.load_photo(photo, replacing, &self.pictures);
         }

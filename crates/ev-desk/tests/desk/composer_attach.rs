@@ -293,6 +293,39 @@ fn restored_reference_needs_the_same_live_incarnation_without_upload() {
 }
 
 #[test]
+fn ready_paste_keeps_its_incarnation_when_saved_after_route_retirement() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(32, 16));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    let before = rig.desk().feed().unwrap().composer.attach.saved();
+    assert!(before[0].incarnation.is_some());
+    assert!(before[0].path.is_none());
+
+    bus.retire_follow();
+    let saved = rig.desk().feed().unwrap().composer.attach.saved();
+    assert_eq!(saved, before);
+
+    let (mut reopened, bus) = Rig::with_bus(&calm_session());
+    reopened
+        .desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(&saved);
+    reopened.cmd('l', code::L);
+    send(&mut reopened, "use saved image");
+    reopened.settle("saved image sent after owner verification", |_| {
+        !bus.sent().is_empty()
+    });
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. }
+        if attachments == &[saved[0].attachment.clone().unwrap()])
+    );
+    assert!(bus.uploads().is_empty());
+}
+
+#[test]
 fn restored_reference_does_not_rebind_after_route_retirement() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     let key = rig.desk().active_key().unwrap().clone();

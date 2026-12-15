@@ -239,7 +239,7 @@ impl Attachments {
             .filter_map(|chip| {
                 // A Home worker can finish after the composer has moved to the tab.
                 if chip.state == State::Preparing && chip.owner.is_none() {
-                    chip.owner = Some(binding.clone());
+                    chip.bind(binding.clone());
                 }
                 (chip.state == State::Local)
                     .then(|| chip.upload(chip.prepared.clone().expect("local pixels")))
@@ -267,7 +267,8 @@ impl Attachments {
     pub(crate) fn ready_drawing(&mut self, attachment: Attachment, owner: SubmitBinding) {
         let name = attachment.name.clone();
         let id = self.stage(&name, State::Ready(attachment), false);
-        self.chip_mut(id).owner = Some(owner);
+        let chip = self.chip_mut(id);
+        chip.bind(owner);
     }
 
     pub(crate) fn ready_image(&self, id: u64) -> Option<(&Attachment, ReadyImage)> {
@@ -294,7 +295,7 @@ impl Attachments {
         owner: SubmitBinding,
     ) -> Option<&mut Chip> {
         let chip = self.chips.iter_mut().find(|chip| original.matches(chip))?;
-        chip.owner = Some(owner);
+        chip.bind(owner);
         chip.detail = fmt::bytes(attachment.size);
         chip.state = State::Ready(attachment);
         chip.ticket = ticket();
@@ -344,11 +345,7 @@ impl Attachments {
             .map(|chip| {
                 let (attachment, incarnation) = match &chip.state {
                     State::Ready(attachment) => {
-                        let life = match &chip.owner {
-                            Some(owner) => owner.incarnation(),
-                            None => chip.saved_incarnation.as_deref(),
-                        };
-                        (Some(attachment.clone()), life.map(str::to_owned))
+                        (Some(attachment.clone()), chip.saved_incarnation.clone())
                     }
                     _ => (None, None),
                 };
@@ -580,12 +577,12 @@ impl Attachments {
 
     #[cfg(feature = "probe")]
     pub(crate) fn bind_staged(&mut self, id: u64, owner: SubmitBinding) {
-        self.chip_mut(id).owner = Some(owner);
+        self.chip_mut(id).bind(owner);
     }
 
     pub(crate) fn bind_upload(&mut self, ticket: u64, owner: SubmitBinding) {
         if let Some(chip) = self.by_ticket(ticket) {
-            chip.owner = Some(owner);
+            chip.bind(owner);
         }
     }
 
@@ -749,7 +746,6 @@ impl Attachments {
                 chip.detail = fmt::bytes(attachment.size);
                 // A completed upload only needs the server reference and thumbnail.
                 chip.prepared = None;
-                chip.saved_incarnation = None;
                 chip.state = State::Ready(attachment);
             }
             Err(error) => {
@@ -861,6 +857,13 @@ impl Attachments {
 }
 
 impl Chip {
+    // Remember the incarnation before the route can retire. Restoring a
+    // saved reference still requires a matching live owner.
+    fn bind(&mut self, owner: SubmitBinding) {
+        self.saved_incarnation = owner.incarnation().map(str::to_owned);
+        self.owner = Some(owner);
+    }
+
     pub(crate) fn editable_image(&self) -> bool {
         matches!(&self.state, State::Ready(attachment)
             if matches!(attachment.mime.as_str(), "image/png" | "image/jpeg")
