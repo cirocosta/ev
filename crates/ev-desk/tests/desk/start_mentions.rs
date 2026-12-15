@@ -67,9 +67,21 @@ impl Source for Server {
         _session: SessionKey,
         _after: u64,
         cancel: tokio_util::sync::CancellationToken,
-        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
+        Box::pin(async move {
+            let live: ev_protocol::Event = serde_json::from_value(serde_json::json!({
+                "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
+                "live": {"status": {"activity": ""}, "controller": "", "text": ""}}))
+            .expect("live");
+            let _ = out
+                .send(ev_live::Batch::now(vec![
+                    ev_live::Signal::Connected,
+                    ev_live::Signal::Event(Box::new(live)),
+                ]))
+                .await;
+            cancel.cancelled().await;
+        })
     }
 
     fn watch(

@@ -523,7 +523,7 @@ fn a_late_annotation_does_not_replace_the_attachment_a_send_locked() {
     });
     assert!(matches!(
         bus.sent().as_slice(),
-        [Command::Submit { attachments, .. }] if attachments.len() == 1 && attachments[0].reference == ORIGINAL
+        [Command::PlanQueue { expected_planning: false, attachments, .. }] if attachments.len() == 1 && attachments[0].reference == ORIGINAL
     ));
     assert!(rig.desk().feed().unwrap().composer.attach.is_empty());
 }

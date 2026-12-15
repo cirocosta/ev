@@ -959,7 +959,7 @@ impl Desk {
             && tab
                 .data
                 .composer
-                .submit_initial(self.wiring.hub(), &tab.key, snap.closed)
+                .submit_initial(self.wiring.hub(), &tab.key, &snap)
         {
             // the first message is a send: its answer is followed, as
             // after a send from the composer

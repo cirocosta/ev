@@ -237,6 +237,11 @@ fn submits(bus: &common::Bus) -> Vec<(String, ev_live::SubmitMode)> {
         .into_iter()
         .filter_map(|c| match c {
             ev_live::Command::Submit { text, mode, .. } => Some((text, mode)),
+            ev_live::Command::PlanQueue {
+                text,
+                expected_planning: false,
+                ..
+            } => Some((text, ev_live::SubmitMode::Queue)),
             _ => None,
         })
         .collect()

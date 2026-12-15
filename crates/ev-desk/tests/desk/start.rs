@@ -48,12 +48,16 @@ impl Source for Starter {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        if !self.0.live.load(Ordering::SeqCst) {
-            return Box::pin(async move { cancel.cancelled().await });
-        }
+        let ledger = Arc::clone(&self.0);
         let streams = Arc::clone(&self.0.streams);
         let id = session.id.to_string();
         Box::pin(async move {
+            while !ledger.live.load(Ordering::SeqCst) {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+                }
+            }
             let live: ev_protocol::Event = serde_json::from_value(serde_json::json!({
                 "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
                 "live": {"status": {"activity": ""}, "controller": "", "text": ""}}))
@@ -284,6 +288,7 @@ fn page(rig: &mut Rig) -> Option<&'static str> {
 #[test]
 fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     // a window with nothing to open starts on Home, and so does Cmd-N
     assert_eq!(page(&mut rig), Some("home"));
     rig.cmd('n', code::N);
@@ -370,6 +375,7 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
 #[test]
 fn sourced_start_shows_progress_and_keeps_an_editable_unsent_draft() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     ledger.hold.store(true, Ordering::SeqCst);
     rig.type_text("@code=git:https://github.com/acme/app.git#main ");
     rig.click_label("Start");
@@ -762,6 +768,7 @@ fn deliver_saved_draft_reply(rig: &mut Rig) {
 #[test]
 fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_message() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     let project = "project-1";
     rig.desk().stage_home(
         &[(project, "Project")],
@@ -853,8 +860,32 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
 }
 
 #[test]
+fn home_message_waits_for_the_follow_to_go_live() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("first message");
+    rig.enter(false);
+    rig.settle("the new session opens", |desk| desk.active_key().is_some());
+    for _ in 0..5 {
+        rig.pump();
+    }
+    assert!(sent(&ledger).is_empty());
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "first message"
+    );
+    ledger.live.store(true, Ordering::SeqCst);
+    rig.settle("the live follow sends the draft", |_| {
+        !sent(&ledger).is_empty()
+    });
+    assert!(
+        matches!(&sent(&ledger)[..], [Command::Submit { text, .. }] if text == "first message")
+    );
+}
+
+#[test]
 fn home_auto_submits_an_indented_bang_as_the_first_message() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     let draft = " !pwd";
     rig.type_text(draft);
     rig.enter(false);
@@ -1067,6 +1098,7 @@ fn a_new_session_runs_on_the_machine_the_sidebar_filters_to() {
 #[test]
 fn what_was_typed_on_home_survives_closing_the_page() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     rig.click_label("More");
     rig.click_label("New in directory\u{2026}");
     rig.click_label("Start without a project");
@@ -1101,6 +1133,7 @@ fn what_was_typed_on_home_survives_closing_the_page() {
 fn a_home_tab_outlives_its_neighbor_and_becomes_the_session_it_started() {
     use ev_desk::keys::{Action, PaneAction};
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     let first = SessionKey::new("alpha", "first");
     let second = SessionKey::new("alpha", "second");
     rig.desk().open_session(&first);
@@ -1247,6 +1280,7 @@ fn home_takes_plan_as_a_mode_and_the_session_plans_the_words_after_it() {
 
 fn check_plan_handoff(sourced: bool) {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     if sourced {
         rig.desk()
             .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
@@ -1302,6 +1336,7 @@ fn check_goal_handoff(sourced: bool) {
 #[test]
 fn backspace_in_homes_empty_box_leaves_its_mode() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     rig.type_text("/plan ");
     assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
     assert_eq!(rig.desk().start_message(), Some(""));
@@ -1632,6 +1667,7 @@ fn start_takes_a_last_reference_that_nothing_follows() {
 #[test]
 fn a_source_typed_while_the_session_is_made_stays_words_of_the_message() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     rig.type_text("@acme/app ");
     ledger.hold.store(true, Ordering::SeqCst);
     rig.click_label("Start");

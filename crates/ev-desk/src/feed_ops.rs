@@ -391,11 +391,12 @@ impl Desk {
         // Enter steers a running turn; Cmd-Enter queues; with no turn
         // both start one
         let planning_queues = composer.planning_queues(&snap);
+        let queue_mode = composer.queue_mode(&snap);
         let mode = |queue: bool| {
             if snap.running && !queue && !planning_queues {
                 Send::Steer
             } else {
-                Send::Queue
+                queue_mode.clone()
             }
         };
         let mut goal = None;

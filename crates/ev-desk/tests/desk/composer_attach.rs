@@ -99,6 +99,9 @@ fn submits(bus: &Bus) -> Vec<(String, Vec<String>)> {
         .filter_map(|c| match c {
             Command::Submit {
                 text, attachments, ..
+            }
+            | Command::PlanQueue {
+                text, attachments, ..
             } => Some((text, attachments.into_iter().map(|a| a.reference).collect())),
             _ => None,
         })
@@ -493,14 +496,14 @@ fn a_failed_send_keeps_the_text_and_the_images_and_the_retry_carries_them() {
     assert!(all_ready(&chips(&mut rig)));
     let first = bus.sent().len();
     assert_eq!(first, 1);
-    let Command::Submit { id: failed, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: failed, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     // unchanged, the retry reuses the input id; with another image it is
     // a new message
     rig.enter(false);
     rig.settle("the retry went", |_| bus.sent().len() == 2);
-    let Command::Submit { id: again, .. } = bus.sent().remove(1) else {
+    let Command::PlanQueue { id: again, .. } = bus.sent().remove(1) else {
         panic!("a submit");
     };
     assert_eq!(again, failed);
@@ -748,7 +751,7 @@ fn a_retry_with_another_image_is_a_new_message_with_its_own_input_id() {
         desk.feed()
             .is_some_and(|f| f.composer.error().is_some() && !f.composer.sending())
     });
-    let Command::Submit { id: failed, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: failed, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     // the same text, with one more image: not a retry of what failed
@@ -758,7 +761,7 @@ fn a_retry_with_another_image_is_a_new_message_with_its_own_input_id() {
     });
     rig.enter(false);
     rig.settle("the second send went", |_| bus.sent().len() == 2);
-    let Command::Submit {
+    let Command::PlanQueue {
         id: second,
         attachments,
         ..

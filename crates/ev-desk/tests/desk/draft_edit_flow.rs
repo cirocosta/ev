@@ -244,6 +244,6 @@ fn changing_a_shell_draft_in_the_editor_requires_a_fresh_takeover() {
     });
     assert!(matches!(
         bus.sent().as_slice(),
-        [Command::Claim, Command::Submit { text, .. }] if text == " !printf hi"
+        [Command::Claim, Command::PlanQueue { expected_planning: false, text, .. }] if text == " !printf hi"
     ));
 }

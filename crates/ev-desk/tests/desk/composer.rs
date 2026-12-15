@@ -92,7 +92,7 @@ fn shell_enter_sends_only_the_literal_script_and_keeps_the_staged_effort() {
         matches!(&sent[..], [
         Command::Shell { .. },
         Command::Configure { effort, .. },
-        Command::Submit { text, .. },
+        Command::PlanQueue { text, .. },
     ] if effort == "high" && text == "use effort"),
         "{sent:?}"
     );
@@ -117,7 +117,7 @@ fn shell_mode_requires_a_literal_leading_bang_and_a_nonempty_script() {
     settle_sent(&mut rig, &bus, 1);
     let sent = bus.sent();
     assert!(
-        matches!(&sent[..], [Command::Submit { text, .. }]
+        matches!(&sent[..], [Command::PlanQueue { text, .. }]
         if text == " !printf 'not a command'"),
         "{sent:?}"
     );
@@ -354,7 +354,7 @@ fn enter_sends_the_message_with_a_fresh_input_id_and_the_field_clears_when_it_is
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     type_and_send(&mut rig, "hello there");
     settle_sent(&mut rig, &bus, 1);
-    let Command::Submit { text, id, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { text, id, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(text, "hello there");
@@ -365,7 +365,7 @@ fn enter_sends_the_message_with_a_fresh_input_id_and_the_field_clears_when_it_is
     // the next message has its own id
     type_and_send(&mut rig, "again");
     settle_sent(&mut rig, &bus, 2);
-    let Command::Submit { id: second, .. } = bus.sent().remove(1) else {
+    let Command::PlanQueue { id: second, .. } = bus.sent().remove(1) else {
         panic!("a submit");
     };
     assert_ne!(id, second);
@@ -395,13 +395,13 @@ fn an_uncertain_send_keeps_its_identity_for_an_unchanged_retry() {
     let feed = rig.desk().feed().expect("feed");
     assert!(feed.composer.error().unwrap().contains("unknown"));
     assert_eq!(feed.composer.field.text(), "important");
-    let Command::Submit { id: first, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: first, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
     rig.enter(false);
     settle_sent(&mut rig, &bus, 2);
-    let Command::Submit { id: second, .. } = bus.sent().remove(1) else {
+    let Command::PlanQueue { id: second, .. } = bus.sent().remove(1) else {
         panic!("a submit");
     };
     assert_eq!(second, first);
@@ -422,14 +422,14 @@ fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
         Some("Could not send: the server is down. Your message is back in the box.")
     );
     assert_eq!(feed.composer.field.text(), "important", "the draft is kept");
-    let Command::Submit { id: first, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: first, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
     // the same text again: the same id, and now it is accepted
     rig.enter(false);
     settle_sent(&mut rig, &bus, 2);
-    let Command::Submit {
+    let Command::PlanQueue {
         id: second, text, ..
     } = bus.sent().remove(1)
     else {
@@ -451,7 +451,7 @@ fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
     rig.enter(false);
     settle_sent(&mut rig, &bus, 4);
     let sent = bus.sent();
-    let (Command::Submit { id: a, .. }, Command::Submit { id: b, .. }) = (&sent[2], &sent[3])
+    let (Command::PlanQueue { id: a, .. }, Command::PlanQueue { id: b, .. }) = (&sent[2], &sent[3])
     else {
         panic!("submits");
     };
@@ -485,8 +485,8 @@ fn enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn() {
         sent[0]
     );
     assert!(
-        matches!(&sent[1], Command::Submit { text, mode, .. }
-            if text == "later" && *mode == SubmitMode::Queue),
+        matches!(&sent[1], Command::PlanQueue { text, lineage, expected_planning: false, .. }
+            if text == "later" && lineage == "fixture"),
         "Cmd-Enter queues for the next turn: {:?}",
         sent[1]
     );
@@ -529,8 +529,8 @@ fn an_active_human_shell_cannot_be_steered_but_a_message_can_be_queued() {
     settle_sent(&mut rig, &bus, 1);
     let sent = bus.sent();
     assert!(
-        matches!(&sent[..], [Command::Submit { text, mode: SubmitMode::Queue, .. }]
-            if text == draft),
+        matches!(&sent[..], [Command::PlanQueue { text, lineage, expected_planning: false, .. }]
+            if text == draft && lineage == "fixture"),
         "{sent:?}"
     );
     rig.settle("the queued draft cleared on acceptance", |desk| {
@@ -555,8 +555,8 @@ fn with_no_turn_running_enter_and_cmd_enter_both_start_a_turn() {
         assert!(
             matches!(
                 command,
-                Command::Submit {
-                    mode: SubmitMode::Queue,
+                Command::PlanQueue {
+                    expected_planning: false,
                     ..
                 }
             ),
@@ -884,7 +884,7 @@ fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
     settle_sent(&mut rig, &bus, 2);
     let sent = bus.sent();
     assert_eq!(sent[0], Command::Claim, "control first, then the message");
-    assert!(matches!(&sent[1], Command::Submit { text, .. } if text == "take it"));
+    assert!(matches!(&sent[1], Command::PlanQueue { text, .. } if text == "take it"));
 }
 
 #[test]
@@ -1027,7 +1027,7 @@ fn editing_the_draft_drops_the_takeover_confirmation() {
     rig.enter(false);
     settle_sent(&mut rig, &bus, 2);
     assert_eq!(bus.sent()[0], Command::Claim);
-    assert!(matches!(&bus.sent()[1], Command::Submit { text, .. } if text == "ab"));
+    assert!(matches!(&bus.sent()[1], Command::PlanQueue { text, .. } if text == "ab"));
 }
 
 #[test]
@@ -1046,7 +1046,7 @@ fn text_typed_while_a_send_is_outstanding_stays_after_it_is_accepted() {
     });
     // only the accepted submission left the box
     assert_eq!(composer_text(&mut rig), "second");
-    let Command::Submit { text, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { text, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(text, "first");
@@ -1067,7 +1067,7 @@ fn accepting_a_message_keeps_a_later_bang_as_a_message() {
         assert_eq!(composer_text(&mut rig), " !printf hi");
         rig.enter(false);
         settle_sent(&mut rig, &bus, 2);
-        assert!(matches!(&bus.sent()[1], Command::Submit { text, .. } if text == " !printf hi"));
+        assert!(matches!(&bus.sent()[1], Command::PlanQueue { text, .. } if text == " !printf hi"));
     }
 }
 
@@ -1114,12 +1114,12 @@ fn a_failed_send_keeps_what_was_typed_meanwhile_and_the_failed_text() {
     });
     assert_eq!(composer_text(&mut rig), "first more");
     // the box now holds more than was sent, so it is a new message
-    let Command::Submit { id: failed, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: failed, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     rig.enter(false);
     settle_sent(&mut rig, &bus, 2);
-    let Command::Submit {
+    let Command::PlanQueue {
         id: again, text, ..
     } = bus.sent().remove(1)
     else {
@@ -1286,7 +1286,7 @@ fn a_send_whose_outcome_the_hub_dropped_unread_comes_back_as_unknown_and_retries
         "nothing claims acceptance: {error}"
     );
     assert_eq!(feed.composer.field.text(), "important");
-    let Command::Submit { id: first, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: first, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
@@ -1295,7 +1295,7 @@ fn a_send_whose_outcome_the_hub_dropped_unread_comes_back_as_unknown_and_retries
     let before = bus.sent().len();
     rig.enter(false);
     rig.settle("the retry arrives", |_| bus.sent().len() > before);
-    let Some(Command::Submit { id, text, .. }) = bus.sent().into_iter().last() else {
+    let Some(Command::PlanQueue { id, text, .. }) = bus.sent().into_iter().last() else {
         panic!("a submit");
     };
     assert_eq!((id, text.as_str()), (first, "important"));
@@ -1478,7 +1478,7 @@ fn a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once() {
             effort: "high".into()
         }
     );
-    assert!(matches!(&sent[1], Command::Submit { text, .. } if text == "with a new effort"));
+    assert!(matches!(&sent[1], Command::PlanQueue { text, .. } if text == "with a new effort"));
     rig.settle("the pick is spent", |desk| {
         desk.feed().is_some_and(|f| f.composer.staged.is_empty())
     });
@@ -1488,7 +1488,7 @@ fn a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     let sent = bus.sent();
     assert_eq!(sent.len(), 3, "{sent:?}");
-    assert!(matches!(&sent[2], Command::Submit { .. }));
+    assert!(matches!(&sent[2], Command::PlanQueue { .. }));
 }
 
 #[test]
@@ -1551,7 +1551,7 @@ fn a_failed_configure_does_not_submit_and_keeps_the_draft_and_the_pick() {
     // the retry configures again, then sends
     rig.enter(false);
     settle_sent(&mut rig, &bus, 3);
-    assert!(matches!(bus.sent()[2], Command::Submit { .. }));
+    assert!(matches!(bus.sent()[2], Command::PlanQueue { .. }));
 }
 
 #[test]
@@ -1568,7 +1568,7 @@ fn enter_without_text_sends_nothing_and_a_draft_can_be_sent() {
     rig.cmd('l', code::L);
     rig.enter(false);
     settle_sent(&mut rig, &bus, 1);
-    assert!(matches!(&bus.sent()[0], Command::Submit { text, .. } if text == "by button"));
+    assert!(matches!(&bus.sent()[0], Command::PlanQueue { text, .. } if text == "by button"));
 }
 
 /// The left edge of the node with this label, from the frame on screen.
@@ -1854,7 +1854,7 @@ fn failed_setup_after_an_uncertain_input_keeps_the_frozen_retry() {
     rig.click_label("Retry queue");
     settle_sent(&mut rig, &bus, 5);
     let sent = bus.sent();
-    assert!(matches!(&sent[4], Command::Submit { id, .. } if id == &first));
+    assert!(matches!(&sent[4], Command::PlanQueue { id, .. } if id == &first));
 }
 
 #[test]
@@ -1898,8 +1898,14 @@ fn uncertain_input_mode_changes_never_create_a_new_request() {
         rig.answers_consumed();
         let first = bus.sent()[0].clone();
         if accepted {
-            let Command::Submit { id, .. } = &first else {
-                panic!("expected ordinary input");
+            let id = match &first {
+                Command::Submit { id, .. } if !first_queue => id,
+                Command::PlanQueue {
+                    id,
+                    expected_planning: false,
+                    ..
+                } if first_queue => id,
+                _ => panic!("expected ordinary input: {first:?}"),
             };
             let mode = if first_queue { "queue" } else { "steer" };
             bus.append(&format!(r#"{{"seq":5,"time":"2026-10-18T10:00:01Z","type":"input","input":{{"id":"{id}","mode":"{mode}","text":"draft"}}}}"#));

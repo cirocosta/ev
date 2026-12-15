@@ -99,6 +99,11 @@ pub enum Send {
     /// Enter with no turn, or Cmd-Enter: its own turn, after the one that
     /// runs.
     Queue,
+    /// An ordinary queue guarded by the selection the reader saw.
+    GuardedQueue {
+        lineage: String,
+        expected_planning: bool,
+    },
     /// Queue only in the journal that confirmed the Plan selection.
     PlanQueue {
         lineage: String,
@@ -126,6 +131,10 @@ pub fn command_with(text: String, id: String, mode: Send, attachments: Vec<Attac
         }
         Send::Queue => SubmitMode::Queue,
         Send::PlanQueue {
+            lineage,
+            expected_planning,
+        }
+        | Send::GuardedQueue {
             lineage,
             expected_planning,
         } => {
@@ -875,12 +884,20 @@ impl Composer {
     }
 
     /// Attempts the first send after the presented composer has handled this frame's edits.
-    pub(crate) fn submit_initial(&mut self, hub: &Hub, session: &SessionKey, closed: bool) -> bool {
+    pub(crate) fn submit_initial(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        snap: &ev_live::SessionSnap,
+    ) -> bool {
         let Some(draft) = self.initial_draft else {
             return false;
         };
         if draft != self.draft_revision() {
             self.initial_draft = None;
+            return false;
+        }
+        if snap.status != ev_live::Status::Live {
             return false;
         }
         if self.draft.is_some()
@@ -897,7 +914,7 @@ impl Composer {
             self.initial_draft = None;
             return false;
         }
-        self.submit_message(hub, session, (Send::Queue, closed));
+        self.submit_message(hub, session, (self.queue_mode(snap), snap.closed));
         true
     }
 
@@ -1084,6 +1101,7 @@ impl Composer {
             Some(draft)
                 if draft.text == text
                     && draft.attachments == attachments
+                    && draft.mode == mode
                     && draft.shell == shell =>
             {
                 draft
@@ -1719,6 +1737,37 @@ impl Composer {
             self.planning_receipt = None;
         }
         self.planning_receipt.is_some() || snap.facts.planning_pending.is_some()
+    }
+
+    /// Freeze the observed selection and journal for an ordinary queued message.
+    pub(crate) fn queue_mode(&self, snap: &ev_live::SessionSnap) -> Send {
+        let Some(lineage) = snap
+            .lineage
+            .as_deref()
+            .filter(|lineage| !lineage.is_empty())
+            .filter(|_| snap.status == ev_live::Status::Live)
+        else {
+            return Send::Queue;
+        };
+        let selected = self
+            .planning_receipt
+            .as_ref()
+            .filter(|(receipt, _)| receipt.lineage.as_deref() == Some(lineage))
+            .map_or_else(
+                || {
+                    snap.facts.planning_pending.unwrap_or_else(|| {
+                        snap.facts
+                            .planning
+                            .as_ref()
+                            .is_some_and(|plan| plan.enabled)
+                    })
+                },
+                |(_, expected)| *expected,
+            );
+        Send::GuardedQueue {
+            lineage: lineage.to_owned(),
+            expected_planning: selected,
+        }
     }
 
     fn observe_slash(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
