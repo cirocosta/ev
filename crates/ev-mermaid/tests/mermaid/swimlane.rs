@@ -113,7 +113,7 @@ fn inside(p: (f32, f32), b: (f32, f32, f32, f32)) -> bool {
 #[test]
 fn full_pele_documentation_corpus_has_contained_geometry_and_real_nodes() {
     let docs: Vec<String> =
-        serde_json::from_str(include_str!("pele/swimlane-docs.json")).expect("corpus");
+        serde_json::from_str(include_str!("../pele/swimlane-docs.json")).expect("corpus");
     assert_eq!(docs.len(), 13, "entire upstream corpus");
     for (i, source) in docs.iter().enumerate() {
         let s = scene(source);

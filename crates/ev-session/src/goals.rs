@@ -20,6 +20,11 @@ impl Session {
     pub fn goal(self: &Arc<Self>, client: &str, mut change: Value) -> Result<()> {
         let action = text(&change, "action").to_owned();
         validate_change(&mut change, &action)?;
+        let expect = change
+            .as_object_mut()
+            .and_then(|fields| fields.remove("expect"))
+            .map(serde_json::from_value::<ev_protocol::command::ExpectGoal>)
+            .transpose()?;
         let input = prompt_input(&mut change, &action)?;
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
@@ -27,6 +32,15 @@ impl Session {
             || input.as_deref().is_some_and(|id| owner.state.view.seen(id))
         {
             return Ok(());
+        }
+        if let Some(expect) = expect
+            && (!expect.matches(owner.state.view.goal.as_ref())
+                || (action != "set"
+                    && matches!(expect, ev_protocol::command::ExpectGoal::Absent {})))
+        {
+            return Err(SessionError::conflict(
+                "the goal changed; check /goal before submitting again",
+            ));
         }
         self.check_goal_start(&owner, &action)?;
         if action != "set" {
@@ -689,7 +703,9 @@ fn validate_change(change: &mut Value, action: &str) -> Result<()> {
     }
     if matches!(action, "set" | "edit") {
         let objective = text(change, "objective").trim().to_owned();
-        if objective.len() > 16 << 10 || (action == "set" && objective.is_empty()) {
+        if objective.len() > ev_protocol::MAX_GOAL_OBJECTIVE_BYTES
+            || (action == "set" && objective.is_empty())
+        {
             return Err(SessionError::invalid(
                 "a goal needs an objective of 1 to 16384 UTF-8 bytes",
             ));
@@ -784,6 +800,175 @@ mod tests {
             notification_state(&owner.state).unwrap()
         };
         (root, manager, session, target, new_id())
+    }
+
+    #[test]
+    fn absent_goal_expectation_admits_only_an_absent_goal() {
+        let root = std::env::temp_dir().join(format!("ev-goal-absent-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":new_id()}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        let before = session.last_seq();
+        assert!(
+            matches!(session.goal("terminal", json!({"action":"edit","token_budget":0,"expect":{"kind":"absent"}})), Err(error) if error.code == crate::ErrorCode::Conflict)
+        );
+        assert_eq!(session.last_seq(), before);
+        let expected = json!({"kind":"absent"});
+        let id = new_id();
+        session
+            .goal(
+                "terminal",
+                json!({"action":"set","id":id,"objective":"first","expect":expected}),
+            )
+            .unwrap();
+        // An exact retry remains valid even though the goal is no longer absent.
+        session
+            .goal(
+                "terminal",
+                json!({"action":"set","id":id,"objective":"first","expect":expected}),
+            )
+            .unwrap();
+        let before = session.last_seq();
+        assert!(
+            matches!(session.goal("terminal", json!({"action":"edit","token_budget":0,"expect":{"kind":"absent"}})), Err(error) if error.code == crate::ErrorCode::Conflict)
+        );
+        assert!(
+            matches!(session.goal("terminal", json!({"action":"set","id":new_id(),"objective":"stale","expect":expected})), Err(error) if error.code == crate::ErrorCode::Conflict)
+        );
+        assert_eq!(session.last_seq(), before);
+        assert_eq!(session.info()["goal"]["objective"], "first");
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_stale_goal_draft_leaves_the_new_goal_and_its_queue_untouched() {
+        let (root, manager, session, _, replacement) = paused_fixture();
+        let expected = {
+            let mut owner = lock(&session.inner);
+            let original = owner.state.view.goal.as_ref().unwrap();
+            let expected =
+                json!({"kind":"matching","id":original.id,"objective":original.objective});
+            session
+                .append(
+                    &mut owner,
+                    "goal",
+                    "goal",
+                    json!({"action":"set","id":replacement,"objective":"new objective"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            session
+                .queue_goal(
+                    &mut owner,
+                    "continue".into(),
+                    &new_id(),
+                    ev_protocol::INPUT_FROM_GOAL,
+                )
+                .unwrap();
+            expected
+        };
+        let before = session.last_seq();
+        for action in ["edit", "set", "budget", "absent", "finished"] {
+            let change = match action {
+                "budget" => json!({"action":"edit","token_budget":0,"expect":expected}),
+                "absent" => {
+                    json!({"action":"set","id":new_id(),"objective":"stale draft","expect":{"kind":"absent"}})
+                }
+                "finished" => {
+                    let mut finished = expected.clone();
+                    finished["finished"] = json!(true);
+                    json!({"action":"set","id":new_id(),"objective":"stale draft","expect":finished})
+                }
+                _ => {
+                    json!({"action":action,"id":new_id(),"objective":"stale draft","expect":expected})
+                }
+            };
+            let result = session.goal("terminal", change);
+            assert!(matches!(result, Err(error) if error.code == crate::ErrorCode::Conflict));
+            assert_eq!(session.last_seq(), before);
+            let owner = lock(&session.inner);
+            let goal = owner.state.view.goal.as_ref().unwrap();
+            assert_eq!(
+                (goal.id.as_str(), goal.objective.as_str()),
+                (replacement.as_str(), "new objective")
+            );
+            assert_eq!(owner.state.queue().len(), 1);
+        }
+        // a retry of a recorded set still succeeds after its expectation expires.
+        session
+            .goal(
+                "terminal",
+                json!({"action":"set","id":replacement,"objective":"new objective","expect":expected}),
+            )
+            .unwrap();
+        assert_eq!(session.last_seq(), before);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_guarded_objective_edit_keeps_a_concurrent_budget_change() {
+        let (root, manager, session, _, _) = paused_fixture();
+        let expected = {
+            let owner = lock(&session.inner);
+            let goal = owner.state.view.goal.as_ref().unwrap();
+            json!({"kind":"matching","id":goal.id,"objective":goal.objective})
+        };
+        // The same goal resumed after the terminal saw it finished.
+        let mut finished = expected.clone();
+        finished["finished"] = json!(true);
+        let before = session.last_seq();
+        assert!(
+            matches!(session.goal("terminal", json!({"action":"set","id":new_id(),"objective":"new","expect":finished})), Err(error) if error.code == crate::ErrorCode::Conflict)
+        );
+        assert_eq!(session.last_seq(), before);
+        session
+            .goal("other", json!({"action":"edit","token_budget":1200}))
+            .unwrap();
+        session
+            .goal(
+                "terminal",
+                json!({"action":"edit","token_budget":1500,"expect":expected}),
+            )
+            .unwrap();
+        session
+            .goal(
+                "terminal",
+                json!({"action":"edit","objective":"edited objective","expect":expected}),
+            )
+            .unwrap();
+        let info = session.info();
+        assert_eq!(info["goal"]["objective"], "edited objective");
+        assert_eq!(info["goal"]["token_budget"], 1500);
+        {
+            let owner = lock(&session.inner);
+            let record = crate::journal::decode(owner.journal.lines().last().unwrap());
+            assert_eq!(record["goal"]["objective"], "edited objective");
+            assert!(record["goal"].get("expect").is_none());
+        }
+        let before = session.last_seq();
+        assert!(matches!(
+            session.goal(
+                "terminal",
+                json!({"action":"edit","objective":"stale wording","expect":expected})
+            ),
+            Err(error) if error.code == crate::ErrorCode::Conflict
+        ));
+        assert_eq!(session.last_seq(), before);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn resume_record(owner: &Inner, target: &str, key: &str) -> Arc<Value> {

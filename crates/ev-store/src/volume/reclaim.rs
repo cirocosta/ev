@@ -108,7 +108,7 @@ impl<'a> Reclaim<'a> {
         })
     }
 
-    fn verify_dead(&self, fd: &OwnedFd) -> Result<()> {
+    fn verify_dead(&self, fd: &impl AsFd) -> Result<()> {
         same(&self.dead, &self.name, fd)?;
         if !matches(fd, MARKER, &self.binding.generation)? {
             return Err(Error::Conflict("tombstone generation mismatch".into()));
@@ -189,52 +189,169 @@ impl<'a> Reclaim<'a> {
 
     // Caller syncs the retired receipt first. Never consult a live entry here.
     fn remove_retired(&self) -> Result<()> {
-        if let Some(fd) = directory(&self.dead, &self.name)? {
-            let check = || self.verify_dead(&fd);
-            check()?;
-            remove_contents(&fd, &check)?;
-            check()?;
-            os(rf::unlinkat(
-                &self.dead,
-                self.name.as_str(),
-                rf::AtFlags::REMOVEDIR,
-            ))?;
+        let mut cursor = Removal::default();
+        loop {
+            if cursor.step(self, MAX_STEP_WORK)?.complete {
+                return Ok(());
+            }
         }
-        os(rf::fsync(&self.dead))
     }
 }
 
-fn remove_contents(fd: &OwnedFd, check: &dyn Fn() -> Result<()>) -> Result<()> {
-    for entry in os(rf::Dir::read_from(fd))? {
-        let entry = os(entry)?;
+// A frame owns the directory stream's one descriptor, not a second copy.
+const MAX_FRAMES: usize = 768;
+const MAX_STEP_WORK: usize = 2 * MAX_FRAMES + 12;
+
+struct Frame {
+    name: std::ffi::CString,
+    dir: rf::Dir,
+}
+
+struct Removal {
+    frames: Vec<Frame>,
+    max_frames: usize,
+    opened: bool,
+    complete: bool,
+    failed: bool,
+}
+
+impl Default for Removal {
+    fn default() -> Self {
+        Self::with_max_frames(MAX_FRAMES)
+    }
+}
+
+#[derive(Debug)]
+struct Progress {
+    work: usize,
+    complete: bool,
+}
+
+impl Removal {
+    fn with_max_frames(max_frames: usize) -> Self {
+        Self {
+            frames: Vec::new(),
+            max_frames,
+            opened: false,
+            complete: false,
+            failed: false,
+        }
+    }
+
+    // Count conservative units for directory-stream work and syscalls. Never
+    // yield between an ancestry check and its corresponding unlink. These
+    // checks detect observed moves under the private store's cooperative lock;
+    // they are not atomic with unlink against an outside writer.
+    fn step(&mut self, reclaim: &Reclaim<'_>, budget: usize) -> Result<Progress> {
+        if self.failed {
+            return Err(Error::Conflict("restart failed reclaim traversal".into()));
+        }
+        if budget < 2 * self.max_frames + 12 {
+            return Err(invalid("reclaim budget cannot cover one complete step"));
+        }
+        let mut progress = Progress {
+            work: 0,
+            complete: self.complete,
+        };
+        while !self.complete {
+            let cost = 2 * self.frames.len() + 12;
+            if budget - progress.work < cost {
+                break;
+            }
+            progress.work += cost;
+            if let Err(error) = self.advance(reclaim) {
+                self.failed = true;
+                self.frames.clear();
+                return Err(error);
+            }
+        }
+        progress.complete = self.complete;
+        Ok(progress)
+    }
+
+    fn advance(&mut self, reclaim: &Reclaim<'_>) -> Result<()> {
+        if !self.opened {
+            if let Some(fd) = directory(&reclaim.dead, &reclaim.name)? {
+                reclaim.verify_dead(&fd)?;
+                self.frames.push(Frame {
+                    name: std::ffi::CString::new(reclaim.name.as_str()).expect("validated handle"),
+                    dir: os(rf::Dir::new(fd))?,
+                });
+            }
+            self.opened = true;
+            return Ok(());
+        }
+        let Some(frame) = self.frames.last_mut() else {
+            os(rf::fsync(&reclaim.dead))?;
+            self.complete = true;
+            return Ok(());
+        };
+        let entry = frame.dir.next().transpose().map_err(io::Error::from)?;
+        let Some(entry) = entry else {
+            self.validate(reclaim)?;
+            let last = self.frames.len() - 1;
+            let parent = if last == 0 {
+                reclaim.dead.as_fd()
+            } else {
+                os(self.frames[last - 1].dir.fd())?
+            };
+            os(rf::unlinkat(
+                parent,
+                &self.frames[last].name,
+                rf::AtFlags::REMOVEDIR,
+            ))?;
+            self.frames.pop();
+            return Ok(());
+        };
         let name = entry.file_name();
         if matches!(name.to_bytes(), b"." | b"..") {
-            continue;
+            return Ok(());
         }
-        check()?;
-        // NO_XDEV also refuses same-device bind mounts. No fallback to
-        // openat on kernels that do not support openat2.
-        match rf::openat2(fd, name, DIR, rf::Mode::empty(), rf::ResolveFlags::NO_XDEV) {
+        self.validate(reclaim)?;
+        let parent = os(self.frames.last().expect("active directory").dir.fd())?;
+        // NO_XDEV also refuses same-device bind mounts; no openat fallback.
+        match rf::openat2(
+            parent,
+            name,
+            DIR,
+            rf::Mode::empty(),
+            rf::ResolveFlags::NO_XDEV,
+        ) {
             Ok(child) => {
-                // Check the full pinned ancestry on each descent and unlink.
-                // This detects observed moves, not arbitrary races with actors
-                // outside the private store's original handle lock.
-                let child_check = || {
-                    check()?;
-                    same_entry(fd, std::ffi::OsStr::from_bytes(name.to_bytes()), &child)
-                };
-                child_check()?;
-                remove_contents(&child, &child_check)?;
-                child_check()?;
-                os(rf::unlinkat(fd, name, rf::AtFlags::REMOVEDIR))?;
+                if self.frames.len() == self.max_frames {
+                    return Err(Error::Conflict(
+                        "reclaim directory depth limit exceeded".into(),
+                    ));
+                }
+                same_entry(
+                    &parent,
+                    std::ffi::OsStr::from_bytes(name.to_bytes()),
+                    &child,
+                )?;
+                self.frames.push(Frame {
+                    name: name.to_owned(),
+                    dir: os(rf::Dir::new(child))?,
+                });
             }
             Err(Errno::NOTDIR | Errno::LOOP) => {
-                os(rf::unlinkat(fd, name, rf::AtFlags::empty()))?;
+                os(rf::unlinkat(parent, name, rf::AtFlags::empty()))?
             }
             Err(err) => return os(Err(err)),
         }
+        Ok(())
     }
-    Ok(())
+
+    fn validate(&self, reclaim: &Reclaim<'_>) -> Result<()> {
+        reclaim.verify_dead(&os(self.frames[0].dir.fd())?)?;
+        for pair in self.frames.windows(2) {
+            same_entry(
+                &os(pair[0].dir.fd())?,
+                std::ffi::OsStr::from_bytes(pair[1].name.to_bytes()),
+                &os(pair[1].dir.fd())?,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 fn fixture() -> (tempfile::TempDir, Volumes, CreationOwnership) {
@@ -338,6 +455,106 @@ fn retries_after_each_retirement_write_boundary() {
         let reclaim = Reclaim::open(&volumes, &binding).unwrap();
         assert_eq!(reclaim.retire().unwrap(), Retirement::Retired, "{boundary}");
         reclaim.remove_retired().unwrap();
+    }
+}
+
+#[test]
+fn removal_yields_to_a_wide_peer_and_resumes_after_restart() {
+    interleaved_removal(12, 8, 16);
+}
+
+#[test]
+#[ignore = "stress fixture requires more than 512 available file descriptors"]
+fn deep_removal_yields_to_a_wide_peer_and_resumes_after_restart() {
+    interleaved_removal(512, 512, MAX_FRAMES);
+}
+
+fn interleaved_removal(depth: usize, width: usize, max_frames: usize) {
+    let (_deep_root, deep_store, deep_binding) = fixture();
+    let (_wide_root, wide_store, wide_binding) = fixture();
+    let mut tip = deep_binding.path.clone();
+    for _ in 0..depth {
+        tip.push("d");
+        stdfs::create_dir(&tip).unwrap();
+    }
+    stdfs::write(tip.join("flag"), b"deep").unwrap();
+    for i in 0..width {
+        stdfs::write(wide_binding.path.join(i.to_string()), b"wide").unwrap();
+    }
+    let deep = Reclaim::open(&deep_store, &deep_binding).unwrap();
+    let wide = Reclaim::open(&wide_store, &wide_binding).unwrap();
+    assert_eq!(deep.retire().unwrap(), Retirement::Retired);
+    assert_eq!(wide.retire().unwrap(), Retirement::Retired);
+    let deep_tomb = deep_store.root.join("dead").join(&deep.name);
+    let wide_tomb = wide_store.root.join("dead").join(&wide.name);
+    let mut deep_removal = Removal::with_max_frames(max_frames);
+    let mut wide_removal = Removal::with_max_frames(max_frames);
+    let budget = 2 * max_frames + 12;
+    let mut peak_frames = 0;
+    let mut slices = 0;
+    while !wide_removal.complete {
+        for (cursor, reclaim) in [(&mut deep_removal, &deep), (&mut wide_removal, &wide)] {
+            let progress = cursor.step(reclaim, budget).unwrap();
+            assert!((1..=budget).contains(&progress.work));
+        }
+        slices += 1;
+        peak_frames = peak_frames.max(deep_removal.frames.len() + wide_removal.frames.len());
+        assert!(slices <= 32, "wide job failed to make progress");
+    }
+    assert!(!wide_tomb.exists());
+    assert!(!deep_removal.complete);
+    assert!(deep_tomb.is_dir());
+    let deep_flag = deep_tomb.join("data").join("d/".repeat(depth)).join("flag");
+    assert!(deep_flag.is_file());
+    while deep_flag.exists() {
+        let progress = deep_removal.step(&deep, budget).unwrap();
+        assert!((1..=budget).contains(&progress.work));
+        assert!(!progress.complete);
+        peak_frames = peak_frames.max(deep_removal.frames.len());
+        slices += 1;
+        assert!(slices <= 1024, "deep job failed to make progress");
+    }
+    assert!(peak_frames <= 2 * max_frames);
+    drop(deep_removal);
+    drop(deep);
+    deep_store.recover().unwrap();
+    assert!(deep_tomb.is_dir());
+    let resumed = Reclaim::open(&deep_store, &deep_binding).unwrap();
+    resumed.remove_retired().unwrap();
+    assert!(!deep_tomb.exists());
+    eprintln!("{slices} slices through interruption; peak {peak_frames} directory frames");
+}
+
+#[test]
+fn over_depth_remains_retired_and_retry_cannot_progress() {
+    const LIMIT: usize = 12;
+    let (_root, volumes, binding) = fixture();
+    let mut tip = binding.path.clone();
+    for _ in 0..LIMIT {
+        tip.push("d");
+        stdfs::create_dir(&tip).unwrap();
+    }
+    stdfs::write(tip.join("flag"), b"preserved").unwrap();
+    let reclaim = Reclaim::open(&volumes, &binding).unwrap();
+    assert_eq!(reclaim.retire().unwrap(), Retirement::Retired);
+    let tombstone = volumes.root.join("dead").join(&reclaim.name);
+    let flag = tombstone.join("data").join("d/".repeat(LIMIT)).join("flag");
+    for _ in 0..2 {
+        let mut removal = Removal::with_max_frames(LIMIT);
+        let error = (0..256)
+            .find_map(|_| match removal.step(&reclaim, 2 * LIMIT + 12) {
+                Ok(progress) => {
+                    assert!(!progress.complete);
+                    assert!(progress.work > 0);
+                    None
+                }
+                Err(error) => Some(error),
+            })
+            .expect("over-depth removal must stop");
+        assert!(
+            matches!(error, Error::Conflict(ref message) if message == "reclaim directory depth limit exceeded")
+        );
+        assert_eq!(stdfs::read(&flag).unwrap(), b"preserved");
     }
 }
 

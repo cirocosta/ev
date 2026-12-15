@@ -13,7 +13,7 @@ use ev_mermaid::{FixedWidth, Font, Item, Paint, Role, Scene, Seg};
 /// Text drawn at a fixed advance of 0.6 em, as edson measures it.
 const MEASURE: FixedWidth = FixedWidth(0.6);
 
-mod common;
+use crate::common;
 
 use common::elements;
 

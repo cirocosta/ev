@@ -155,3 +155,87 @@ pub(super) fn run<const ROWS: u32, const DENSE: bool>(run: &mut Run) {
     );
     hub.shutdown();
 }
+
+#[cfg(test)]
+mod tests {
+    use ev_ui::surface::Row;
+
+    use super::*;
+
+    #[test]
+    fn rename_refreshes_a_prepared_child_outside_the_view() {
+        check_offscreen_rename(false);
+    }
+
+    #[test]
+    fn rename_reconciles_deferred_revisions() {
+        check_offscreen_rename(true);
+    }
+
+    fn check_offscreen_rename(retime: bool) {
+        let cx = context();
+        let mut sidebar = Sidebar::new(&cx, Styles::new(&*cx.shaper), NOW_MS);
+        let catalogs = LABELS.map(catalog);
+        let mut listing = listing::<false>(256, &catalogs[0], "Review sample");
+        let first = row_id(&listing[0].key);
+        let parent = listing[200].key.clone();
+        listing[0].project = None;
+        listing[200].project = Some(Arc::clone(&catalogs[0][0].0));
+        listing[201].parent = Some(parent);
+        listing[201].depth = 1;
+        let child = row_id(&listing[201].key);
+        let unrelated = row_id(&listing[202].key);
+        let hub = Hub::new(
+            Arc::new(Staged::new(
+                Vec::new(),
+                std::collections::HashMap::default(),
+            )),
+            Wakes::new(|| {}),
+            Config::default(),
+        );
+        let mut directory = Directory::new();
+        directory.relist(&Arc::from(MACHINE), &listing);
+        let snapshot = directory.snapshot();
+        sidebar.apply(Arc::clone(&snapshot), snapshot.generation, &hub);
+        sidebar.set_project_names(Arc::clone(&catalogs[0]));
+        let child_anchor = Anchor::Row {
+            id: child,
+            offset: 0.0,
+        };
+        sidebar.view().surface_mut().scroll_to(child_anchor);
+        settle_label(&mut sidebar, &cx.pool, child, LABELS[0]);
+        let first_anchor = Anchor::Row {
+            id: first,
+            offset: 0.0,
+        };
+        sidebar.view().surface_mut().scroll_to(first_anchor);
+        sidebar.view().surface_mut().layout(
+            Rect::new(0.0, 0.0, 320.0, 720.0),
+            Scale(1.0),
+            Duration::ZERO,
+        );
+        assert!(
+            !sidebar
+                .view()
+                .surface()
+                .shown_rows()
+                .any(|row| row.id == child)
+        );
+        if retime {
+            sidebar.retime(NOW_MS + 60_000);
+        }
+        sidebar.set_project_names(Arc::clone(&catalogs[1]));
+        assert_eq!(sidebar.view().surface().anchor(), first_anchor);
+        sidebar.view().surface_mut().scroll_to(child_anchor);
+        settle_label(&mut sidebar, &cx.pool, child, LABELS[1]);
+        let (index, prepared) = sidebar
+            .view()
+            .surface()
+            .shown_rows()
+            .find(|row| row.id == unrelated)
+            .map(|row| (row.index, row.prepared_revision))
+            .expect("unrelated row is visible below the child");
+        assert_eq!(prepared, sidebar.row(index).map(|row| row.rev()));
+        hub.shutdown();
+    }
+}
