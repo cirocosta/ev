@@ -207,12 +207,18 @@ struct Frame {
     dir: rf::Dir,
 }
 
-#[derive(Default)]
 struct Removal {
     frames: Vec<Frame>,
+    max_frames: usize,
     opened: bool,
     complete: bool,
     failed: bool,
+}
+
+impl Default for Removal {
+    fn default() -> Self {
+        Self::with_max_frames(MAX_FRAMES)
+    }
 }
 
 #[derive(Debug)]
@@ -222,6 +228,16 @@ struct Progress {
 }
 
 impl Removal {
+    fn with_max_frames(max_frames: usize) -> Self {
+        Self {
+            frames: Vec::new(),
+            max_frames,
+            opened: false,
+            complete: false,
+            failed: false,
+        }
+    }
+
     // Count conservative units for directory-stream work and syscalls. Never
     // yield between an ancestry check and its corresponding unlink. These
     // checks detect observed moves under the private store's cooperative lock;
@@ -230,7 +246,7 @@ impl Removal {
         if self.failed {
             return Err(Error::Conflict("restart failed reclaim traversal".into()));
         }
-        if budget < MAX_STEP_WORK {
+        if budget < 2 * self.max_frames + 12 {
             return Err(invalid("reclaim budget cannot cover one complete step"));
         }
         let mut progress = Progress {
@@ -302,7 +318,7 @@ impl Removal {
             rf::ResolveFlags::NO_XDEV,
         ) {
             Ok(child) => {
-                if self.frames.len() == MAX_FRAMES {
+                if self.frames.len() == self.max_frames {
                     return Err(Error::Conflict(
                         "reclaim directory depth limit exceeded".into(),
                     ));
@@ -444,15 +460,25 @@ fn retries_after_each_retirement_write_boundary() {
 
 #[test]
 fn removal_yields_to_a_wide_peer_and_resumes_after_restart() {
+    interleaved_removal(12, 8, 16);
+}
+
+#[test]
+#[ignore = "stress fixture requires more than 512 available file descriptors"]
+fn deep_removal_yields_to_a_wide_peer_and_resumes_after_restart() {
+    interleaved_removal(512, 512, MAX_FRAMES);
+}
+
+fn interleaved_removal(depth: usize, width: usize, max_frames: usize) {
     let (_deep_root, deep_store, deep_binding) = fixture();
     let (_wide_root, wide_store, wide_binding) = fixture();
     let mut tip = deep_binding.path.clone();
-    for _ in 0..512 {
+    for _ in 0..depth {
         tip.push("d");
         stdfs::create_dir(&tip).unwrap();
     }
     stdfs::write(tip.join("flag"), b"deep").unwrap();
-    for i in 0..512 {
+    for i in 0..width {
         stdfs::write(wide_binding.path.join(i.to_string()), b"wide").unwrap();
     }
     let deep = Reclaim::open(&deep_store, &deep_binding).unwrap();
@@ -461,14 +487,15 @@ fn removal_yields_to_a_wide_peer_and_resumes_after_restart() {
     assert_eq!(wide.retire().unwrap(), Retirement::Retired);
     let deep_tomb = deep_store.root.join("dead").join(&deep.name);
     let wide_tomb = wide_store.root.join("dead").join(&wide.name);
-    let mut deep_removal = Removal::default();
-    let mut wide_removal = Removal::default();
+    let mut deep_removal = Removal::with_max_frames(max_frames);
+    let mut wide_removal = Removal::with_max_frames(max_frames);
+    let budget = 2 * max_frames + 12;
     let mut peak_frames = 0;
     let mut slices = 0;
     while !wide_removal.complete {
         for (cursor, reclaim) in [(&mut deep_removal, &deep), (&mut wide_removal, &wide)] {
-            let progress = cursor.step(reclaim, MAX_STEP_WORK).unwrap();
-            assert!((1..=MAX_STEP_WORK).contains(&progress.work));
+            let progress = cursor.step(reclaim, budget).unwrap();
+            assert!((1..=budget).contains(&progress.work));
         }
         slices += 1;
         peak_frames = peak_frames.max(deep_removal.frames.len() + wide_removal.frames.len());
@@ -477,17 +504,17 @@ fn removal_yields_to_a_wide_peer_and_resumes_after_restart() {
     assert!(!wide_tomb.exists());
     assert!(!deep_removal.complete);
     assert!(deep_tomb.is_dir());
-    let deep_flag = deep_tomb.join("data").join("d/".repeat(512)).join("flag");
+    let deep_flag = deep_tomb.join("data").join("d/".repeat(depth)).join("flag");
     assert!(deep_flag.is_file());
     while deep_flag.exists() {
-        let progress = deep_removal.step(&deep, MAX_STEP_WORK).unwrap();
-        assert!((1..=MAX_STEP_WORK).contains(&progress.work));
+        let progress = deep_removal.step(&deep, budget).unwrap();
+        assert!((1..=budget).contains(&progress.work));
         assert!(!progress.complete);
         peak_frames = peak_frames.max(deep_removal.frames.len());
         slices += 1;
         assert!(slices <= 1024, "deep job failed to make progress");
     }
-    assert!(peak_frames <= 2 * MAX_FRAMES);
+    assert!(peak_frames <= 2 * max_frames);
     drop(deep_removal);
     drop(deep);
     deep_store.recover().unwrap();
@@ -500,9 +527,10 @@ fn removal_yields_to_a_wide_peer_and_resumes_after_restart() {
 
 #[test]
 fn over_depth_remains_retired_and_retry_cannot_progress() {
+    const LIMIT: usize = 12;
     let (_root, volumes, binding) = fixture();
     let mut tip = binding.path.clone();
-    for _ in 0..MAX_FRAMES {
+    for _ in 0..LIMIT {
         tip.push("d");
         stdfs::create_dir(&tip).unwrap();
     }
@@ -510,12 +538,19 @@ fn over_depth_remains_retired_and_retry_cannot_progress() {
     let reclaim = Reclaim::open(&volumes, &binding).unwrap();
     assert_eq!(reclaim.retire().unwrap(), Retirement::Retired);
     let tombstone = volumes.root.join("dead").join(&reclaim.name);
-    let flag = tombstone
-        .join("data")
-        .join("d/".repeat(MAX_FRAMES))
-        .join("flag");
+    let flag = tombstone.join("data").join("d/".repeat(LIMIT)).join("flag");
     for _ in 0..2 {
-        let error = reclaim.remove_retired().unwrap_err();
+        let mut removal = Removal::with_max_frames(LIMIT);
+        let error = (0..256)
+            .find_map(|_| match removal.step(&reclaim, 2 * LIMIT + 12) {
+                Ok(progress) => {
+                    assert!(!progress.complete);
+                    assert!(progress.work > 0);
+                    None
+                }
+                Err(error) => Some(error),
+            })
+            .expect("over-depth removal must stop");
         assert!(
             matches!(error, Error::Conflict(ref message) if message == "reclaim directory depth limit exceeded")
         );
