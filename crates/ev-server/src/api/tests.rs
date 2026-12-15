@@ -1079,8 +1079,11 @@ async fn queued_activity_does_not_hold_a_shared_worker() {
     .expect("an unrelated route can take the shared worker");
     assert_eq!(response.status(), StatusCode::OK);
 
-    drop(waiting);
+    // the queued request owns the next turn, even before another poll.
     drop(turn);
+    assert!(app.activity_turn.try_lock().is_err());
+    drop(waiting);
+    assert!(app.activity_turn.try_lock().is_ok());
     assert_eq!(app.handlers.available_permits(), 1);
     assert_eq!(
         request(app.clone(), "GET", "/v1/activity", "")
