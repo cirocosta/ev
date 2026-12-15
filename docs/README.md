@@ -51,7 +51,7 @@ The viewer is ev's macOS app. Start with the
 
 | Guide | What it covers |
 | --- | --- |
-| [Viewer overview](ev-view/README.md) | Installing and launching the viewer, a tour of the window, and its crates. Some workflows are not built yet; see [parity](ev-desk/parity.md). |
+| [Viewer overview](ev-view/README.md) | Installing and launching the viewer, a tour of the window, and its crates. See [known differences](ev-desk/parity.md). |
 | [Workspace](ev-view/workspace.md) | The sidebar, projects, tabs, columns, and what persists between launches. |
 | [Feed](ev-view/feed.md) | How a session shows as rows and cards, with search, copy, and review comments. |
 | [Composer](ev-view/composer.md) | The message input: send, steer, queue, attachments, questions, and voice. |
@@ -84,5 +84,5 @@ change must follow and the checks to run.
 | [Diagrams](diagrams.md) | Which Mermaid and SVG render in a message, and the crates that do it. |
 | [ev-desk architecture](ev-desk/README.md) | How the viewer is built: design rules, crates, threads, and how to build, test, and measure it. |
 | [Monitoring windows](ev-desk/monitoring.md) | Reading one pull request in its own app instance: launch, identity, records, and close limits. |
-| [ev-desk parity](ev-desk/parity.md) | The matrix of the old viewer's behavior against the new implementation, tests, and captures. |
+| [Viewer compatibility](ev-desk/parity.md) | Current differences, migration evidence and comparison tools. |
 | [ev-desk smoke test](ev-desk/smoke.md) | The scripts that check the viewer the way a branch tester uses it. |

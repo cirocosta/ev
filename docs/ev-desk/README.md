@@ -21,7 +21,7 @@ pane content to its viewport, while focused offscreen content or a drag
 source may still be declared to retain input ownership. The workbench
 record stores a split tree. The viewer restores a flat row if the tree is
 absent or invalid. It preserves unknown tabs and fields on rewrite and
-backs up an unusable record before replacing it. See [workspace parity](parity-workspace.md#tabs-and-columns)
+backs up an unusable record before replacing it. See [workspace differences](parity.md#workspace-and-commands)
 and [persistence](../../crates/ev-desk/src/persist.rs).
 
 ## The goal
@@ -447,11 +447,9 @@ For native timing and layout dumps, see [Measuring ev-desk](measure.md).
 
 ## Status
 
-Use [the viewer guide](../ev-view/README.md) for supported workflows and
-[the parity matrix](parity.md#area-pages) for scenario-level differences,
-test names and captures. For example, the [composer](parity-composer.md#mentions-in-a-new-session)
-supports repository and directory mentions. [Canvas](parity-canvas.md#canvas)
-opens from `/draw` and from image annotations.
+Use [the viewer guide](../ev-view/README.md) for supported workflows.
+[Viewer compatibility](parity.md) describes remaining differences and
+links to the original scenario tables and capture instructions.
 
 Compare the same poses with `cargo run -p ev-desk -- showcase --auto`.
 [Measuring layout](measure.md#measuring-layout) explains how to capture a pose
@@ -462,7 +460,6 @@ composition or native display timing. Right-to-left layout remains incomplete.
 
 - [Viewer overview](../ev-view/README.md): install and use the viewer.
 - [Monitoring windows](monitoring.md): one pull request in its own app instance.
-- [Parity](parity.md): tracked differences from the old viewer.
 - [Architecture](../architecture.md): the server side of the events.
 - [Smoke test and state round trip](smoke.md): `scripts/desk-smoke.sh` and
   `scripts/desk-state-roundtrip.sh`.

@@ -6,11 +6,8 @@ happens, and lets you send messages, answer approvals and questions, and
 start new sessions. A session is one unit of agent work; the ev server owns
 it, so closing a tab or quitting the viewer does not stop it.
 
-See [the compatibility matrix](../ev-desk/parity.md#area-pages) for
-differences from earlier versions, including the available
-[mentions](../ev-desk/parity-composer.md#mentions-in-a-new-session),
-[image tools](../ev-desk/parity-canvas.md#canvas) and
-[archive actions](../ev-desk/parity-panels.md#archiving-archives-deleting-review).
+See [Viewer compatibility](../ev-desk/parity.md) for changes to the
+workspace, commands, message composer, files and images.
 
 The smallest working example, after `make install` on macOS:
 
@@ -239,5 +236,4 @@ writes the app bundle and the `ev-view` wrapper.
 ## Related
 
 - [ev-desk architecture](../ev-desk/README.md): how the viewer is built, and how to build, test, and measure it.
-- [Parity](../ev-desk/parity.md): differences from the old viewer and remaining gaps.
 - [Getting started](../getting-started.md): the server and a first session.
