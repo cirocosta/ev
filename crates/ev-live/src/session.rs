@@ -773,9 +773,8 @@ impl Folder {
     /// it as sending until the server records it, and as this client's
     /// after. Only the newest [`OWN`] are kept.
     pub fn sent(&mut self, id: &str, text: &str, mode: SubmitMode) {
-        // the same input sent again is no longer in doubt
-        if let Some(own) = self.own.iter_mut().find(|own| *own.id == *id) {
-            self.pending.news |= std::mem::take(&mut own.uncertain);
+        // a retry does not resolve an earlier attempt until it is recorded
+        if self.own.iter().any(|own| *own.id == *id) {
             return;
         }
         if self.own.len() == OWN {
@@ -800,10 +799,10 @@ impl Folder {
         }
     }
 
-    /// Notes that a submit failed: the server does not hold the input.
+    /// Notes that this attempt failed. An earlier uncertain attempt remains.
     pub fn unsent(&mut self, id: &str) {
         let before = self.own.len();
-        self.own.retain(|own| *own.id != *id);
+        self.own.retain(|own| *own.id != *id || own.uncertain);
         self.pending.news |= self.own.len() != before;
     }
 

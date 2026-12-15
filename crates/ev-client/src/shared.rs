@@ -57,7 +57,38 @@ impl std::fmt::Debug for Transport {
     }
 }
 
-/// What a request got back.
+/// A submit that did not return acceptance.
+#[derive(Debug)]
+pub struct SubmitError {
+    pub error: Error,
+    /// An attempt may have been accepted. Retry the same input on the same owner.
+    pub uncertain: bool,
+}
+
+impl SubmitError {
+    fn rejected(error: Error) -> Self {
+        Self {
+            error,
+            uncertain: false,
+        }
+    }
+}
+
+impl std::fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.uncertain {
+            f.write_str("input acceptance unknown: ")?;
+        }
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for SubmitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// What a request that got no answer in time says. Not the follow's
 /// words: a reader of a save's failure must not be told about a stream.
 fn request_timeout() -> Error {
@@ -67,6 +98,7 @@ fn request_timeout() -> Error {
     ))
 }
 
+/// What a request got back.
 pub(crate) struct Reply {
     pub(crate) status: u16,
     etag: Option<String>,
@@ -468,22 +500,44 @@ impl Transport {
         }
     }
 
-    /// Sends input. The server accepts an input id once, so a request that
-    /// failed in transit is sent again with the same id, up to three
-    /// times, as [`Client::submit`] does.
+    /// Sends input, retrying the same id after a transient failure.
     pub async fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        let body = Bytes::from(encode(&Command::Input(input.into()))?);
+        self.submit_with_outcome(session, input)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// Sends input as [`Self::submit`] does, preserving uncertainty across
+    /// attempts. A later refusal cannot rule out an earlier lost answer.
+    pub async fn submit_with_outcome(
+        &self,
+        session: &str,
+        input: &Input,
+    ) -> Result<(), SubmitError> {
+        let body =
+            Bytes::from(encode(&Command::Input(input.into())).map_err(SubmitError::rejected)?);
         let mut tries = 0u32;
+        let mut uncertain = false;
         loop {
             match self.post(session, body.clone()).await {
-                Err(Error::Io(_)) if tries < 2 => tries += 1,
-                Err(Error::Refused { status, .. })
-                    if tries < 2 && crate::follow::transient(status) =>
-                {
-                    tries += 1;
-                    tokio::time::sleep(Duration::from_millis(200) * tries).await;
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    uncertain |= match &error {
+                        Error::Io(_) | Error::Decode(_) => true,
+                        Error::Refused { status, code, .. } => {
+                            *status >= 500 || code.is_empty() || code == "unavailable"
+                        }
+                        Error::Invalid(_) => false,
+                    };
+                    if tries < 2 && error.transient() {
+                        tries += 1;
+                        if matches!(error, Error::Refused { .. }) {
+                            tokio::time::sleep(Duration::from_millis(200) * tries).await;
+                        }
+                    } else {
+                        return Err(SubmitError { error, uncertain });
+                    }
                 }
-                result => return result,
             }
         }
     }

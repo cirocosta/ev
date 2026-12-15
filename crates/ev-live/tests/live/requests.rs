@@ -629,3 +629,43 @@ fn a_handoff_cut_off_in_flight_is_uncertain_and_one_that_never_left_is_not() {
     assert!(!error.is_uncertain(), "it never left: {error}");
     hub.shutdown();
 }
+
+#[test]
+fn a_submit_cancelled_in_flight_is_uncertain_but_queued_input_is_not() {
+    let source = Scripted::default();
+    let log = Arc::clone(&source.log);
+    let hub = Hub::new(
+        Arc::new(source),
+        Wakes::new(|| {}),
+        Config {
+            workers: 2,
+            retain_closed: 0,
+            ..Config::default()
+        },
+    );
+    let requests = hub.requests();
+    let _slot = hub.open(key("a"));
+    let sent = hub.request(&key("a"), submit("hang-1"));
+    wait_for("the submit is in flight", || {
+        started(&log, "a") == ["hang-1"]
+    });
+    let queued = hub.request(&key("a"), submit("hang-2"));
+    hub.close(&key("a"));
+    wait_for("both submissions settle", || {
+        let seen = requests.load();
+        [sent, queued].iter().all(|id| {
+            seen.outcome(&key("a"), *id)
+                .is_some_and(|o| *o != Outcome::Pending)
+        })
+    });
+    let seen = requests.load();
+    let Some(Outcome::Failed(in_flight)) = seen.outcome(&key("a"), sent) else {
+        panic!("in-flight outcome")
+    };
+    let Some(Outcome::Failed(never_sent)) = seen.outcome(&key("a"), queued) else {
+        panic!("queued outcome")
+    };
+    assert!(in_flight.is_uncertain());
+    assert!(!never_sent.is_uncertain());
+    hub.shutdown();
+}

@@ -164,7 +164,8 @@ impl Command {
         self.guarded_title()
             || matches!(
                 self,
-                Self::Planning { .. }
+                Self::Submit { .. }
+                    | Self::Planning { .. }
                     | Self::ImplementPlan { .. }
                     | Self::Shell { .. }
                     | Self::Goal(_)

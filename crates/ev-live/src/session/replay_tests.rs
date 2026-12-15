@@ -328,3 +328,18 @@ fn a_batch_with_an_early_correction_and_a_save_rewinds_no_saves() {
         folder.summarizer.walked() - walked
     );
 }
+
+#[test]
+fn a_refused_retry_keeps_an_earlier_uncertain_input() {
+    let mut folder = Folder::new("s".into());
+    folder.sent(INPUT, TEXT, SubmitMode::Queue);
+    folder.unconfirmed(INPUT);
+    folder.sent(INPUT, TEXT, SubmitMode::Queue);
+    folder.unsent(INPUT);
+    let snap = folder.snapshot(Duration::ZERO);
+    assert!(
+        snap.pending
+            .iter()
+            .any(|row| &*row.id == INPUT && row.uncertain)
+    );
+}

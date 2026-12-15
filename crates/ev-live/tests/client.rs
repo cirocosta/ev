@@ -1614,6 +1614,85 @@ fn a_cut_submit_is_sent_again_with_the_same_input_id() {
 }
 
 #[test]
+fn uncertain_submit_keeps_its_row_and_refusal_removes_only_the_refused_row() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), fixture("idle"));
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    let slot = rig.hub.open(key.clone());
+    live(&slot);
+    let input = "fedcba9876543210fedcba9876543210";
+
+    // All answers can be lost even when the server accepted an attempt.
+    server.fault([Fault::Drop, Fault::Drop, Fault::Drop]);
+    let cut = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let request = send(&rig, &key, submit("cut", cut));
+    let requests = rig.hub.requests().load();
+    let failure = requests.last_error(&key).expect("submit failed");
+    assert_eq!(failure.id, request);
+    assert!(failure.error.is_uncertain(), "{}", failure.error);
+    wait_for("lost response row", WAIT, || {
+        slot.load()
+            .pending
+            .iter()
+            .any(|row| &*row.id == cut && row.uncertain)
+    });
+    let bodies = server.commands(&id(1));
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies.iter().all(|body| body["id"] == cut));
+
+    // A later refusal cannot settle an earlier attempt whose answer was lost.
+    server.fault([Fault::Drop, Fault::Refuse(409, "conflict")]);
+    let request = send(&rig, &key, submit("again", input));
+    let requests = rig.hub.requests().load();
+    let failure = requests.last_error(&key).expect("submit failed");
+    assert_eq!(failure.id, request);
+    assert!(failure.error.is_uncertain(), "{}", failure.error);
+    wait_for("uncertain row", WAIT, || {
+        slot.load()
+            .pending
+            .iter()
+            .any(|row| &*row.id == input && row.uncertain)
+    });
+    let bodies = server.commands(&id(1));
+    assert_eq!(bodies.len(), 5);
+    assert!(bodies[3..].iter().all(|body| body["id"] == input));
+
+    // A later manual retry that is refused cannot disprove the earlier attempt.
+    server.fault([Fault::Refuse(409, "conflict")]);
+    send(&rig, &key, submit("again", input));
+    wait_for("retry refusal processed", WAIT, || {
+        server.commands(&id(1)).len() == 6
+    });
+    assert!(
+        slot.load()
+            .pending
+            .iter()
+            .any(|row| &*row.id == input && row.uncertain),
+        "the earlier uncertain attempt must remain visible"
+    );
+
+    // A refusal on the first attempt is definitive.
+    let refused = "0123456789abcdef0123456789abcdef";
+    server.fault([Fault::Refuse(409, "conflict")]);
+    let request = send(&rig, &key, submit("refused", refused));
+    let requests = rig.hub.requests().load();
+    let failure = requests.last_error(&key).expect("submit refused");
+    assert_eq!(failure.id, request);
+    assert!(!failure.error.is_uncertain(), "{}", failure.error);
+    wait_for("refused row removed", WAIT, || {
+        slot.load().pending.iter().all(|row| &*row.id != refused)
+    });
+    assert!(
+        slot.load()
+            .pending
+            .iter()
+            .any(|row| &*row.id == input && row.uncertain)
+    );
+    rig.hub.shutdown();
+}
+
+#[test]
 fn a_command_the_server_refuses_shows_in_requests_with_its_message() {
     let server = FakeServer::start("alpha");
     server.set_journal(&id(1), fixture("idle"));

@@ -54,20 +54,10 @@ pub(super) async fn run(
     route: Option<crate::DirectoryRoute>,
 ) -> Result<Option<command::TitleEdit>, RequestError> {
     let transport = session_transport(&inner, &session.machine, route.as_ref()).await?;
-    let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
     let result = send(&transport, &session.id, command).await;
     // the command may have changed the session's summary.
     inner.wake_listings();
-    result.map_err(|error| {
-        if error.code() == Some("not_controller") {
-            // the refusal does not name the client; the hub does.
-            RequestError::NotController {
-                controller: "".into(),
-            }
-        } else {
-            failure(&error, switch, unavailable)
-        }
-    })
+    result
 }
 
 /// The typed failure of `error`. For a mode switch, a plan handoff or a
@@ -116,8 +106,38 @@ async fn send(
     transport: &Transport,
     session: &str,
     command: Command,
-) -> Result<Option<command::TitleEdit>, Error> {
+) -> Result<Option<command::TitleEdit>, RequestError> {
     let guarded_title = command.guarded_title();
+    let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
+    let failed = |error: Error| {
+        if error.code() == Some("not_controller") {
+            // the refusal does not name the client; the hub does.
+            RequestError::NotController {
+                controller: "".into(),
+            }
+        } else {
+            failure(&error, switch, unavailable)
+        }
+    };
+    let submit = async |input: Input| {
+        transport
+            .submit_with_outcome(session, &input)
+            .await
+            .map(|()| None)
+            .map_err(|attempt| {
+                if attempt.uncertain {
+                    RequestError::Uncertain(
+                        format!(
+                            "{}; it may have been accepted",
+                            client_error_text(&attempt.error)
+                        )
+                        .into(),
+                    )
+                } else {
+                    failed(attempt.error)
+                }
+            })
+    };
     match command {
         Command::Submit {
             text,
@@ -125,14 +145,14 @@ async fn send(
             mode,
             attachments,
         } => {
-            let input = Input {
+            return submit(Input {
                 id,
                 text,
                 mode: mode.name().into(),
                 attachments,
                 ..Input::default()
-            };
-            transport.submit(session, &input).await
+            })
+            .await;
         }
         Command::Shell { id, command } => transport
             .command(session, &Wire::Shell(command::ShellCommand { id, command }))
@@ -187,7 +207,9 @@ async fn send(
                 expect: expect_title.map(Into::into),
                 ..command::Meta::default()
             };
-            return set_meta(transport, session, meta, guarded_title).await;
+            return set_meta(transport, session, meta, guarded_title)
+                .await
+                .map_err(failed);
         }
         Command::Goal(goal) => transport
             .command(session, &goal_command(goal))
@@ -209,10 +231,11 @@ async fn send(
                 }),
                 ..Input::default()
             };
-            transport.submit(session, &input).await
+            return submit(input).await;
         }
     }
     .map(|()| None)
+    .map_err(failed)
 }
 
 /// The wire form of a goal change.

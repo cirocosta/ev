@@ -384,6 +384,30 @@ fn shift_enter_inserts_a_newline_and_sends_nothing() {
 }
 
 #[test]
+fn an_uncertain_send_keeps_its_identity_for_an_unchanged_retry() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.fail(ev_live::RequestError::Uncertain("response lost".into()));
+    type_and_send(&mut rig, "important");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("the uncertain result shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    let feed = rig.desk().feed().expect("feed");
+    assert!(feed.composer.error().unwrap().contains("unknown"));
+    assert_eq!(feed.composer.field.text(), "important");
+    let Command::Submit { id: first, .. } = bus.sent().remove(0) else {
+        panic!("a submit");
+    };
+    assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    let Command::Submit { id: second, .. } = bus.sent().remove(1) else {
+        panic!("a submit");
+    };
+    assert_eq!(second, first);
+}
+
+#[test]
 fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     bus.refuse("the server is down");

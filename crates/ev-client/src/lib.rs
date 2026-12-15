@@ -47,7 +47,7 @@ pub use bodies::{
 };
 pub use limits::raise_open_files;
 pub use raw_follow::ConnectionStatus;
-pub use shared::Transport;
+pub use shared::{SubmitError, Transport};
 pub mod remotes;
 mod ssh;
 mod stop;

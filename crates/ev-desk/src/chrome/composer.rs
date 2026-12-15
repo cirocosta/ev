@@ -1429,6 +1429,8 @@ impl Composer {
                             RequestError::NotController { .. } => "Another client took control first; your command is still in the box.".into(),
                             RequestError::Failed(_) | RequestError::MemoryWatchDecode(_) => format!("Could not run the shell command: {error}."),
                         }
+                    } else if error.is_uncertain() {
+                        UNKNOWN.into()
                     } else {
                         failure_text(error)
                     });
