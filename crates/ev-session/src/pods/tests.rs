@@ -319,6 +319,21 @@ fn a_pod_runs_the_tools_and_hands_its_workspace_back_on_close() {
     assert!(fixture.pods.workspace(&pod).join("notes.md").is_file());
     assert!(!cwd(&session).join("notes.md").exists());
     assert!(!tools.specs().iter().any(|spec| spec.name == "subagent"));
+    let save = call(
+        "save_attachment",
+        json!({"ref":"a".repeat(64),"path":"fallback.gif"}),
+    );
+    let refuses_save = |tools: &ev_tools::ToolSet| {
+        assert!(!tools.specs().iter().any(|spec| spec.name == save.name));
+        assert!(tools.execute(&save, &never).failed);
+        assert!(!cwd(&session).join("fallback.gif").exists());
+    };
+    refuses_save(&tools);
+    let description = lock(&session.inner).state.session.clone();
+    let manager = lock(&session.manager).take();
+    let unavailable = session.pod_toolset(&description, cwd(&session), Vec::new());
+    *lock(&session.manager) = manager;
+    refuses_save(&unavailable);
 
     let volume = text(&lock(&session.inner).state.session["volume"], "handle").to_owned();
     for refused in [

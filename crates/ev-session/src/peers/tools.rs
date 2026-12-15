@@ -817,17 +817,28 @@ fn projected_context(
     let end = (start + request.limit).min(total);
     let messages: Vec<Value> = (start..end)
         .map(|index| {
-            let (message, origin) = if let Some(message) = prefix.get(index) {
+            let (message, origin, human) = if let Some(message) = prefix.get(index) {
                 let origin = if message.replay.is_some() {
                     "opaque_checkpoint"
                 } else {
                     "summary"
                 };
-                (Cow::Borrowed(message), origin)
+                (Cow::Borrowed(message), origin, false)
             } else {
                 let record = &records[index - prefix.len()];
-                (Cow::Owned(record.message()), super::origin(&record.value()))
+                let raw = record.value();
+                (
+                    Cow::Owned(record.message()),
+                    super::origin(&raw),
+                    record.has_human_attachments(),
+                )
             };
+            let descriptors: Vec<_> = message
+                .attachments
+                .iter()
+                .filter(|_| human)
+                .map(|a| json!({"ref":a.r#ref,"name":a.name,"mime":a.mime,"size":a.size}))
+                .collect();
             let body = if origin == "opaque_checkpoint" {
                 ""
             } else {
@@ -842,7 +853,7 @@ fn projected_context(
                 "index":index,"role":message.role,"origin":origin,
                 "text":ev_tools::cap_at(body,CONTEXT_ITEM),"truncated":body.len() > CONTEXT_ITEM,
                 "tool_calls":calls,"tool_call_id":message.tool_call_id,
-                "attachments":message.attachments.len(),
+                "attachments":message.attachments.len(),"attachment_descriptors":descriptors,
             })
         })
         .collect();

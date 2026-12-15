@@ -3,7 +3,7 @@ use ev_protocol::{Event, State};
 #[test]
 fn legacy_audit_journal_keeps_verification_but_no_turn_ceiling() {
     let mut state = State::default();
-    for line in include_str!("fixtures/goals/legacy-goal.jsonl").lines() {
+    for line in include_str!("../fixtures/goals/legacy-goal.jsonl").lines() {
         let event: Event = serde_json::from_str(line).unwrap();
         state.apply(&event).unwrap();
         if event.seq == 4 {

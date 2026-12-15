@@ -1059,6 +1059,42 @@ async fn child_conflicts_include_ids_and_verification_in_the_wire_body() {
 }
 
 #[tokio::test]
+async fn queued_activity_does_not_hold_a_shared_worker() {
+    let (_root, mut app) = fixture(true);
+    app.shared_mut().handlers = Arc::new(tokio::sync::Semaphore::new(1));
+    let turn = app.activity_turn.clone().lock_owned().await;
+
+    let mut waiting = Box::pin(request(app.clone(), "GET", "/v1/activity", ""));
+    let polled = std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::future::Future::poll(waiting.as_mut(), cx))
+    })
+    .await;
+    assert!(polled.is_pending());
+    assert_eq!(app.handlers.available_permits(), 1);
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        request(app.clone(), "GET", "/v1/info", ""),
+    )
+    .await
+    .expect("an unrelated route can take the shared worker");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // the queued request owns the next turn, even before another poll.
+    drop(turn);
+    assert!(app.activity_turn.try_lock().is_err());
+    drop(waiting);
+    assert!(app.activity_turn.try_lock().is_ok());
+    assert_eq!(app.handlers.available_permits(), 1);
+    assert_eq!(
+        request(app.clone(), "GET", "/v1/activity", "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn blocking_handlers_wait_for_a_free_worker_and_shutdown_does_not() {
     let (_root, app) = fixture(true);
     let all = u32::try_from(BLOCKING_HANDLERS).unwrap();
@@ -6398,6 +6434,39 @@ async fn retired_goal_turn_budget_requests_do_not_change_state() {
     let response = request(app.clone(), "GET", &preview, "").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(session.last_seq(), before);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn goal_start_checks_absence_over_http_and_accepts_an_exact_retry() {
+    let (root, app) = fixture(true);
+    let id = "d".repeat(32);
+    let session = app.sessions.create_raw(json!({"id":id,"cwd":root.path(),"settings":{"provider":"unconfigured-goal-test","permissions":"read-only"}}), Vec::new()).unwrap();
+    let commands = format!("/v1/sessions/{id}/commands");
+    let first = json!({"type":"goal.set","id":"a".repeat(32),"objective":"first","expect":{"kind":"absent"}});
+    for _ in 0..2 {
+        assert_eq!(
+            request(app.clone(), "POST", &commands, &first.to_string())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+    let stale = json!({"type":"goal.set","id":"b".repeat(32),"objective":"stale","expect":{"kind":"absent"}});
+    assert_eq!(
+        request(app.clone(), "POST", &commands, &stale.to_string())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(session.info()["goal"]["objective"], "first");
+    let invalid = json!({"type":"goal.set","id":"c".repeat(32),"objective":"invalid","expect":{"kind":"absent","extra":true}});
+    assert_eq!(
+        request(app.clone(), "POST", &commands, &invalid.to_string())
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
     app.sessions.shutdown().unwrap();
 }
 
