@@ -76,6 +76,8 @@ draw trace, and `EV_DESK_RESIZE_MEASURE_STAY=1` to inspect the final window.
 
 ## Native covered capture and reveal
 
+Run this in the [toolkit repository](https://github.com/cirocosta/ev-ui).
+
 ```sh
 cargo run --locked --release -p ev-ui --features perf --example covered_capture
 ```
@@ -141,7 +143,7 @@ nothing when off.
   rectangle in window points, padding, gap, direction, flags (`hit`,
   `focus`, `clip`, `scroll`, `float`), and for text its content (cut to
   80 characters), first baseline, font size, line height and line count.
-  The format is in `crates/ev-ui/src/dump.rs`.
+  The toolkit documents the format in `crates/ev-ui/src/dump.rs`.
   Virtual lists (the feed, the sidebar's session list) draw retained
   rows, not nodes. While a pose is dumped or guided, each list reports
   what it showed, and the dump lists it after the table's nodes. Such a

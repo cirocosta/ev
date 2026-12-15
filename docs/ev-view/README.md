@@ -206,13 +206,13 @@ This section is for contributors. The viewer is the application crate
 | Crate | Role | Start reading at |
 | --- | --- | --- |
 | `ev-desk` | The application: window, sidebar, tabs, feed, composer, panels, and policy. It builds the binary `ev-view`. | [main.rs](../../crates/ev-desk/src/main.rs), [app.rs](../../crates/ev-desk/src/app.rs), [window.rs](../../crates/ev-desk/src/window.rs) |
-| `ev-ui` | The toolkit: frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input. | [lib.rs](../../crates/ev-ui/src/lib.rs) |
+| `ev-ui` | The toolkit: frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input. | [lib.rs](https://github.com/cirocosta/ev-ui/blob/main/crates/ev-ui/src/lib.rs) |
 | `ev-live` | The data plane: connections, follows, folding, the row model, Markdown blocks, snapshots. | [lib.rs](../../crates/ev-live/src/lib.rs) |
-| `ev-draw` | Geometry, text shaping, display chunks, frames, and the Metal and headless renderers. | [lib.rs](../../crates/ev-draw/src/lib.rs) |
-| `ev-host` | The OS: run loop, windows, input, clipboard, menus, and a scripted host for tests. | [lib.rs](../../crates/ev-host/src/lib.rs) |
+| `ev-draw` | Geometry, text shaping, display chunks, frames, and the Metal and headless renderers. | [lib.rs](https://github.com/cirocosta/ev-ui/blob/main/crates/ev-draw/src/lib.rs) |
+| `ev-host` | The OS: run loop, windows, input, clipboard, menus, and a scripted host for tests. | [lib.rs](https://github.com/cirocosta/ev-ui/blob/main/crates/ev-host/src/lib.rs) |
 | `ev-raster` | Image decoding, static SVG, and Mermaid rasterizing. | [lib.rs](../../crates/ev-raster/src/lib.rs) |
-| `ev-fonts` | The bundled IBM Plex Sans and Mono files. | [lib.rs](../../crates/ev-fonts/src/lib.rs) |
-| `ev-gauge` | The perf harness: cases, allocation and instruction counts, baseline comparison. | [lib.rs](../../crates/ev-gauge/src/lib.rs) |
+| `ev-fonts` | The bundled IBM Plex Sans and Mono files. | [lib.rs](https://github.com/cirocosta/ev-ui/blob/main/crates/ev-fonts/src/lib.rs) |
+| `ev-gauge` | The perf harness: cases, allocation and instruction counts, baseline comparison. | [lib.rs](https://github.com/cirocosta/ev-ui/blob/main/crates/ev-gauge/src/lib.rs) |
 | `ev-edit` | The text buffer, syntax highlighting, and the editor widget. `ev-desk` does not use it yet. | [lib.rs](../../crates/ev-edit/src/lib.rs) |
 
 `ev-desk` also uses `ev-client` to talk to servers and `ev-protocol` for

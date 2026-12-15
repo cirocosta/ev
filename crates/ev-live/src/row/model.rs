@@ -582,6 +582,8 @@ pub struct GroupHead {
     /// "3 commands", "5 tool calls", "2 memory actions", or "2 thoughts"
     /// for a run with no calls.
     pub label: Arc<str>,
+    /// One model progress note covering every displayed call.
+    pub intent: Option<Arc<str>>,
     pub calls: u32,
     /// The thinking segments of the run, which a painter shows beside
     /// the label ("1 thought") when the run has calls too.
@@ -606,6 +608,17 @@ pub struct GroupHead {
     /// The default fold while Compact is off, which is also the row's own
     /// `fold`: always open.
     pub compact_off: Fold,
+}
+
+impl GroupHead {
+    /// The disclosure uses the note only while its children are hidden.
+    pub fn title(&self, open: bool) -> &str {
+        if open {
+            &self.label
+        } else {
+            self.intent.as_deref().unwrap_or(&self.label)
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

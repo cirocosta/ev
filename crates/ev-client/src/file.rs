@@ -1,6 +1,6 @@
 //! Native text-file access and scoped workspace browsing. Saves are never retried.
 use crate::{Client, Error, decode, escape};
-use ev_protocol::{DirectoryListing, DirectoryStatus, FileContent};
+use ev_protocol::{DirectoryListing, DirectoryStatus, FILE_WITH_HEAD_JSON_BYTES, FileContent};
 use std::time::Duration;
 
 pub(crate) const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -70,9 +70,10 @@ impl Client {
     /// named by the skill's exact location (its SKILL.md). Skill files
     /// have their own routes, apart from the workspace's.
     pub fn skill_file(&self, session: &str, skill: &str, path: &str) -> Result<FileContent, Error> {
-        self.get_json_with_timeout(
+        self.get_json_bounded(
             &skill_route(session, "file", skill, path),
             crate::HEAD_TIMEOUT,
+            FILE_WITH_HEAD_JSON_BYTES as u64,
         )
     }
 
@@ -132,13 +133,21 @@ impl Client {
     /// Read existing server-accessible text; relative paths use the session cwd.
     /// Pod snapshots retain confined relative paths.
     pub fn file(&self, session: &str, path: &str) -> Result<FileContent, Error> {
-        self.get_json_with_timeout(&file_path(session, path, false), crate::HEAD_TIMEOUT)
+        self.get_json_bounded(
+            &file_path(session, path, false),
+            crate::HEAD_TIMEOUT,
+            FILE_WITH_HEAD_JSON_BYTES as u64,
+        )
     }
 
     /// Ask for working text and its save version without Git. Older servers
     /// ignore the query flag and include the baseline in the same response.
     pub fn file_working(&self, session: &str, path: &str) -> Result<WorkingFile, Error> {
-        self.get_json_with_timeout(&file_path(session, path, true), crate::HEAD_TIMEOUT)
+        self.get_json_bounded(
+            &file_path(session, path, true),
+            crate::HEAD_TIMEOUT,
+            FILE_WITH_HEAD_JSON_BYTES as u64,
+        )
     }
 
     /// Fetch HEAD using the `head_version` from [`Client::file_working`], not

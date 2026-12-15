@@ -2,7 +2,7 @@
 //! without attaching: it claims no control and sends the session nothing.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::ops::ControlFlow;
 
 use ev_client::{Client, Signal};
@@ -15,12 +15,15 @@ use serde::Serialize;
 use crate::app::App;
 use crate::{Error, Result, args::Args, selection::single_line, turn::Outcome};
 
+mod shell;
+pub(crate) use shell::Shell;
+
 impl App {
     pub fn show(input: &[String]) -> Result<()> {
         let args = Args::plain(
             input,
             &["remote", "last"],
-            &["answer", "transcript", "json"],
+            &["answer", "transcript", "json", "plain"],
         )?;
         let app = Self::find()?;
         let reference = match args.words.as_slice() {
@@ -43,8 +46,18 @@ impl App {
                 "--answer and --transcript are two views; give one".into(),
             ));
         }
+        if args.flag("plain") {
+            if !args.flag("transcript") {
+                return Err(Error::Usage("--plain requires --transcript".into()));
+            }
+            if args.flag("json") {
+                return Err(Error::Usage(
+                    "--plain and --json select different formats".into(),
+                ));
+            }
+        }
         let last = last_turns(&args)?;
-        let (client, session, _) = app.locate(&args, reference)?;
+        let (client, session, _) = app.locate_reusing_server(&args, reference)?;
         let view = if args.flag("transcript") {
             View::Transcript
         } else {
@@ -52,7 +65,7 @@ impl App {
         };
         let history = History::read(&client, &session.id, view)?;
         match history.view {
-            View::Transcript => history.print_turns(last, args.flag("json")),
+            View::Transcript => history.print_turns(last, args.flag("json"), args.flag("plain")),
             View::Answer => history.print_answer(args.flag("json")),
         }
     }
@@ -104,11 +117,11 @@ struct ShownTurn<'a> {
 
 /// A tool call of a turn, and how it came out.
 #[derive(Serialize)]
-struct Tool<'a> {
+pub(crate) struct Tool<'a> {
     name: &'a str,
-    status: &'static str,
+    pub(crate) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    exit_code: Option<i64>,
+    pub(crate) exit_code: Option<i64>,
 }
 
 impl<'a> ShownTurn<'a> {
@@ -190,60 +203,32 @@ fn shell_failure(tool: &ToolCallItem, seq: u64, transcript: &Transcript) -> Opti
     {
         return None;
     }
-    let at = transcript.source(seq)?;
-    let process = transcript.shells.process(at)?;
-    // a run can yield before a later poll observes the exit.
-    let index = process
-        .observations
-        .binary_search_by_key(&seq, |o| o.seq)
-        .ok()?;
-    let observation = &process.observations[index];
-    let measured_exit = || {
-        let lifetime = transcript.state.shell_processes.get(&process.id)?;
-        let origin = transcript.tool(process.origin.0, process.origin.1)?;
-        if lifetime.call_id != origin.call.id {
-            return None;
-        }
-        let ev_protocol::ShellEnd::Exited {
-            exit_code, time, ..
-        } = lifetime.end.as_ref()?
-        else {
-            return None;
-        };
-        let stopped =
-            *exit_code < 0 && lifetime.stop_requests.iter().any(|stop| stop.time <= *time);
-        Some((*exit_code, stopped))
-    };
+    let shell = Shell::at(transcript, seq)?;
+    let observation = shell.observation;
     if observation.running != Some(true) {
         let exit = observation.exit_code.filter(|&exit| exit != 0)?;
-        if exit < 0 && measured_exit() == Some((exit, true)) {
+        if exit < 0
+            && shell
+                .exit()
+                .is_some_and(|e| e.code == exit && e.stop_requested)
+        {
             return None;
         }
         return Some(exit);
     }
-    if process.origin != at {
+    if shell.process.origin != observation.at {
         return None;
     }
-    let (exit_code, stopped) = measured_exit()?;
-    if stopped || exit_code == 0 {
+    let exit = shell.exit()?;
+    if exit.code == 0 || (exit.stop_requested && exit.code < 0) {
         return None;
     }
     // only the originating row looks ahead. a poll that reported the exit owns it.
-    let reported = process.observations[index + 1..].iter().any(|later| {
-        later.running != Some(true)
-            && later.exit_code == Some(exit_code)
-            && transcript.tool(later.at.0, later.at.1).is_some_and(|call| {
-                call.call.arguments["action"] == "poll"
-                    && call.result.as_ref().is_some_and(|result| {
-                        result.seq == later.seq && !result.interrupted && !result.skipped
-                    })
-            })
-    });
-    (!reported).then_some(exit_code)
+    (!shell.reported_later(transcript, exit.code, false)).then_some(exit.code)
 }
 
 impl<'a> Tool<'a> {
-    fn new(tool: &'a ToolCallItem, ended: bool, transcript: &Transcript) -> Self {
+    pub(crate) fn new(tool: &'a ToolCallItem, ended: bool, transcript: &Transcript) -> Self {
         // a subagent call returns once its child starts, but the child's work continues.
         let child_runs = tool.child.is_some()
             && transcript
@@ -348,24 +333,29 @@ impl History {
         {
             return Err(format!("cannot fold session history: {error}"));
         }
-        if matches!(self.view, View::Answer) {
-            self.release_tool_output(seq);
-        }
+        self.release_tool_output(seq);
         Ok(())
     }
 
     fn release_tool_output(&mut self, seq: u64) {
         let transcript = &mut self.transcript;
-        // the shell viewer also indexes output. An answer uses neither copy.
-        transcript.shells = ev_protocol::Shells::default();
-        // the original text determined whether the result has a visible source.
+        let answer = matches!(self.view, View::Answer);
+        if answer {
+            transcript.shells = ev_protocol::Shells::default();
+        }
+        // the original text determined visibility and shell identity. later
+        // delegation updates still compare the subagent's result text.
         if let Some((entry, item)) = transcript.source(seq)
             && let Some(Entry::Turn(turn)) = transcript.entries.get_mut(entry)
             && let Some(Item::Tool(tool)) = turn.items.get_mut(item)
+            && (answer || tool.call.name != ev_protocol::SUBAGENT_TOOL)
             && let Some(result) = &mut tool.result
             && result.seq == seq
         {
             result.text = String::new();
+            if !answer {
+                transcript.shells.release_output((entry, item), seq);
+            }
         }
     }
 
@@ -421,22 +411,35 @@ impl History {
         }
     }
 
-    /// Prints the turns as plain text, or as one JSON array on a line.
-    fn print_turns(&self, last: usize, json: bool) -> Result<()> {
-        let mut out = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
-        self.write_turns(last, json, &mut out)?;
+    /// Select the same turns for all three presentations.
+    fn turns(&self, last: usize) -> impl Iterator<Item = (&Turn, &Outcome)> {
+        // both grow by one at each turn's start.
+        self.transcript
+            .turns()
+            .zip(&self.outcomes)
+            .skip(self.outcomes.len().saturating_sub(last))
+    }
+
+    fn print_turns(&self, last: usize, json: bool, plain: bool) -> Result<()> {
+        let stdout = std::io::stdout().lock();
+        let terminal = !json && !plain && stdout.is_terminal();
+        let mut out = std::io::BufWriter::with_capacity(64 << 10, stdout);
+        if terminal {
+            let mut view = crate::terminal::TerminalTranscript::for_stdout(out.get_ref());
+            for (turn, outcome) in self.turns(last) {
+                view.turn(&mut out, &self.transcript, turn, outcome)?;
+            }
+        } else {
+            self.write_turns(last, json, &mut out)?;
+        }
         Ok(out.flush()?)
     }
 
     /// Writes the turns as they are formatted, so the output is never
     /// held whole: plain text with an empty line between two, or JSON.
     fn write_turns(&self, last: usize, json: bool, out: &mut impl std::io::Write) -> Result<()> {
-        // both grow by one at each turn's start.
         let turns = self
-            .transcript
-            .turns()
-            .zip(&self.outcomes)
-            .skip(self.outcomes.len().saturating_sub(last))
+            .turns(last)
             .map(|(turn, outcome)| ShownTurn::new(turn, outcome, &self.transcript));
         if json {
             use serde::Serializer as _;
@@ -458,6 +461,8 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    mod terminal;
+
     use serde_json::{Value, json};
 
     use super::*;
@@ -769,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_an_answer_releases_tool_output() {
+    fn both_views_release_tool_output_after_indexing_the_result() {
         let output = "x".repeat(16 << 10);
         let shell = json!({"id":"proc","running":false,"exit_code":0,"output":output}).to_string();
         let events = [
@@ -790,7 +795,7 @@ mod tests {
             let history = history_in(view, &events);
             assert_eq!(history.last_answer().unwrap().printed(), Some("done"));
             let transcript = &history.transcript;
-            for (seq, text) in [(4, &shell), (7, &output)] {
+            for seq in [4, 7, 8] {
                 let (entry, item) = transcript.source(seq).unwrap();
                 let result = transcript
                     .tool(entry, item)
@@ -799,17 +804,57 @@ mod tests {
                     .as_ref()
                     .unwrap();
                 assert_eq!(result.seq, seq);
-                match history.view {
-                    View::Answer => assert_eq!(result.text.capacity(), 0, "retained event {seq}"),
-                    View::Transcript => assert_eq!(&result.text, text),
-                }
+                assert_eq!(result.text.capacity(), 0, "retained event {seq}");
             }
             let shell = transcript.source(4).unwrap();
-            assert_eq!(
-                transcript.shells.process(shell).is_some(),
-                matches!(history.view, View::Transcript)
-            );
+            let process = transcript.shells.process(shell);
+            match history.view {
+                View::Answer => assert!(process.is_none()),
+                View::Transcript => {
+                    let process = process.unwrap();
+                    assert_eq!(process.id, "proc");
+                    let [seen] = &process.observations[..] else {
+                        panic!("expected one observation");
+                    };
+                    assert_eq!((seen.seq, seen.exit_code), (4, Some(0)));
+                    assert!(!seen.truncated);
+                    assert!(seen.output.is_none());
+                }
+            }
         }
+    }
+
+    #[test]
+    fn a_nested_poll_releases_its_output_but_keeps_the_exit_and_source() {
+        let output = "x".repeat(16 << 10);
+        let observed = |running, exit_code| {
+            json!({"id":"sh1", "running":running, "exit_code":exit_code, "output":output})
+                .to_string()
+        };
+        let history = history(&[
+            start("t"),
+            calls("p", "codemode"),
+            json!({"type":"codemode.call","codemode_call":{
+                "parent":"p","call":{"id":"s","name":"shell","arguments":{"command":"cargo test"}}}}),
+            json!({"type":"codemode.result","codemode_result":{"parent":"p","call":"s","text":observed(true, None)}}),
+            json!({"type":"codemode.call","codemode_call":{
+                "parent":"p","call":{"id":"r","name":"shell","arguments":{"action":"poll","id":"sh1"}}}}),
+            json!({"type":"codemode.result","codemode_result":{"parent":"p","call":"r","text":observed(false, Some(7))}}),
+            result("p", ""),
+            end("t", "done", ""),
+        ]);
+        let transcript = &history.transcript;
+        for seq in [5, 7] {
+            let shell = Shell::at(transcript, seq).unwrap();
+            assert_eq!(shell.process.origin, transcript.source(5).unwrap());
+            assert_eq!(shell.observation.at, transcript.source(seq).unwrap());
+            assert!(shell.observation.output.is_none());
+            let (entry, item) = shell.observation.at;
+            let tool = transcript.tool(entry, item).unwrap();
+            assert_eq!(tool.result.as_ref().unwrap().text.capacity(), 0);
+        }
+        assert!(history.text().contains("tool shell: failed (exit 7)"));
+        assert_eq!(turns(&history)[0]["tools"][2]["exit_code"], 7);
     }
 
     #[test]

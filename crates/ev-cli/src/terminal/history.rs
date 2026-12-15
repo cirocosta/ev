@@ -1,5 +1,6 @@
 //! Search the same client-local inputs that Up and Down recall.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{Draft, Reconnect, Recovery, Ui};
 
@@ -47,19 +48,33 @@ impl Search {
         } else {
             ""
         };
-        if let Some((_, preview)) = &self.hit {
+        let mut line = if let Some((_, preview)) = &self.hit {
             let budget = columns.saturating_sub(owner.chars().count() + 9);
             let (text, _) = preview.display(budget);
-            return format!("{owner}match: {text}");
-        }
-        let hint = if ui.history.is_empty() {
-            "no previous inputs"
+            format!("{owner}match: {text}")
+        } else if ui.history.is_empty() {
+            format!("{owner}no previous inputs here")
         } else if self.query.is_empty() {
-            "type to search earlier inputs"
+            format!("{owner}type to search")
         } else {
-            "no matching input"
+            format!("{owner}no matching input")
         };
-        format!("{owner}{hint}")
+        // Never shorten a match to make room for help.
+        let keys: &[&str] = if self.hit.is_some() {
+            &["Enter to edit", "↑/↓ browse", "Esc cancel"]
+        } else if !ui.history.is_empty() && self.query.is_empty() {
+            &["↑/↓ browse", "Esc cancel"]
+        } else {
+            &["Esc cancel"]
+        };
+        for key in keys {
+            if line.width() + 5 + key.width() > columns.saturating_sub(3) {
+                break;
+            }
+            line.push_str("  ·  ");
+            line.push_str(key);
+        }
+        line
     }
 }
 

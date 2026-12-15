@@ -80,6 +80,66 @@ fn respond(mut request: io::BufReader<std::os::unix::net::UnixStream>, status: &
 }
 
 #[test]
+fn refining_a_match_restores_the_query_and_caret_and_requires_a_new_enter() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, replies) = fixture(&app, dir.path());
+    ui.draft.set("parked");
+    open(&mut ui);
+    ui.paste(" basil ");
+    key(&mut ui, KeyCode::Left);
+    key(&mut ui, KeyCode::Enter);
+    let req = crate::test_http::accept(&listener, "GET /v1/sessions/abc/files/all");
+    respond(req, "200 OK", r#"{"files":["basil.rs","basil.md"]}"#);
+    ui.receive(drained(&ui, &listener, &replies)).unwrap();
+    let result = ui.paint_prompt();
+    assert_eq!(&*ui.file_picker.as_ref().unwrap().line, "basil.md");
+    assert!(ui.status(52).contains("↑/↓ select"));
+    open(&mut ui);
+    ui.key_read(KeyCode::Enter.into(), result).unwrap();
+    ui.paste(".rs");
+    let row = ui.file_picker.as_ref().unwrap().layout(50, 4);
+    assert_eq!(row.prompt, "file> ");
+    assert_eq!(row.draft, " basil.rs ");
+    ui.paste(&"long".repeat(30));
+    let row = ui.file_picker.as_ref().unwrap().layout(32, 4);
+    assert_eq!(row.prompt, "file« ");
+    assert_eq!(&*ui.draft, "parked");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    key(&mut ui, KeyCode::Esc);
+    assert_eq!(&*ui.draft, "parked");
+}
+
+#[test]
+fn revising_a_pending_query_discards_its_late_reply() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, replies) = fixture(&app, dir.path());
+    let first = query(&mut ui, &listener);
+    open(&mut ui);
+    ui.paste(".rs");
+    assert_eq!(&*ui.file_picker.as_ref().unwrap().line, "bASil.rs");
+    key(&mut ui, KeyCode::Enter);
+    respond(first, "200 OK", r#"{"files":["basil.md"]}"#);
+    ui.receive(replies.recv_timeout(Duration::from_secs(5)).unwrap())
+        .unwrap();
+    assert_eq!(&*ui.file_picker.as_ref().unwrap().line, "searching…");
+    let second = crate::test_http::accept(&listener, "GET /v1/sessions/abc/files/all");
+    respond(second, "200 OK", r#"{"files":["basil.rs","basil.md"]}"#);
+    ui.receive(drained(&ui, &listener, &replies)).unwrap();
+    for width in [36, 52, 80] {
+        let hint = ui.status(width);
+        assert!(!hint.contains("↑/↓"), "{hint}");
+        assert!(hint.contains("Ctrl-T edit query"), "{hint}");
+    }
+    key(&mut ui, KeyCode::Enter);
+    assert_eq!(&*ui.draft, "basil.rs");
+}
+
+#[test]
 fn an_observer_inserts_only_the_painted_match_into_the_recalled_draft() {
     let app = test_app();
     let dir = tempfile::tempdir().unwrap();
@@ -237,6 +297,10 @@ fn partial_pod_no_match_and_server_failure_stay_in_the_composer() {
         assert!(row.draft.starts_with(expected), "{}", row.draft);
         assert_eq!(row.status, "");
         key(&mut ui, KeyCode::Enter);
+        open(&mut ui);
+        let row = ui.file_picker.as_ref().unwrap().layout(56, 4);
+        assert_eq!(row.prompt, "file (pod)> ");
+        assert_eq!(row.draft, "bASil");
         key(&mut ui, KeyCode::Esc);
         ui.paste("!");
         assert_eq!(&*ui.draft, "before afte!r");
@@ -282,7 +346,7 @@ fn a_one_row_pod_picker_keeps_the_position_and_partial_listing_visible() {
     let row = picker.layout(36, 1);
     assert_eq!(row.prompt, "1/8+ partial pod> ");
     assert_eq!(row.draft, "a/basil-0界");
-    assert_eq!(picker.layout(14, 1).prompt, "1/8+> ");
+    assert_eq!(picker.layout(14, 1).prompt, "1/8+« ");
     assert_eq!(picker.layout(3, 1).prompt, "1");
     assert_eq!(row.status, "");
 }
@@ -307,12 +371,19 @@ fn a_narrow_picker_can_reveal_which_directory_a_matching_name_belongs_to() {
     let view = |ui: &Ui<'_>| ui.file_picker.as_ref().unwrap().layout(36, 1).draft;
     let tail = view(&ui);
     assert!(tail.ends_with("settings.json"));
+    let label = |ui: &Ui<'_>| ui.file_picker.as_ref().unwrap().layout(36, 1).prompt;
+    assert_eq!(label(&ui), "1/2« ");
     key(&mut ui, KeyCode::Down);
     assert_eq!(view(&ui), tail);
     let tail_token = ui.paint_prompt();
     ui.key_read(KeyCode::Home.into(), tail_token).unwrap();
     ui.key_read(KeyCode::Enter.into(), tail_token).unwrap();
     assert!(view(&ui).starts_with("web/"));
+    assert_eq!(label(&ui), "2/2» ");
+    for _ in 0..25 {
+        key(&mut ui, KeyCode::Right);
+    }
+    assert_eq!(label(&ui), "2/2↔ ");
     assert_eq!(ui.draft.display(50), parked);
     key(&mut ui, KeyCode::Up);
     key(&mut ui, KeyCode::Home);

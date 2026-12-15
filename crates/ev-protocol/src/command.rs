@@ -114,9 +114,6 @@ pub struct InputCommand {
 #[serde(deny_unknown_fields)]
 pub struct PlanInputCommand {
     pub lineage: String,
-    /// Legacy opt-out of the active Plan check for queued drafts.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub allow_plan_off: bool,
     /// A staged queue must still see this selected mode (including a pending selection).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_planning: Option<bool>,

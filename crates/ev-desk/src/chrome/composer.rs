@@ -322,6 +322,7 @@ pub struct Composer {
     /// The input id of the last failed send, with what it carried (see
     /// [`fingerprint`]).
     retry: Option<(String, String, Send)>,
+    forget_queue_confirm: bool,
     /// The draft handed off from Start, authorized to send once its images upload.
     initial_draft: Option<(u64, u64)>,
     /// The images above the box.
@@ -855,6 +856,10 @@ impl Composer {
         pasted_image: bool,
     ) -> bool {
         self.initial_draft = None;
+        if self.has_plan_queue_retry() {
+            self.say("This draft may already be queued. Restore it and choose Retry queue, or forget its retry before sending a new command.");
+            return false;
+        }
         if self.sent.is_some() || self.slash_sent.is_some() {
             return false;
         }
@@ -916,12 +921,55 @@ impl Composer {
         self.submit_message(hub, session, (mode, closed))
     }
 
+    fn has_plan_queue_retry(&self) -> bool {
+        self.retry
+            .as_ref()
+            .is_some_and(|(_, _, mode)| matches!(mode, Send::PlanQueue { .. }))
+    }
+
+    fn plan_queue_retry(&self) -> Option<Send> {
+        let (_, saved, mode @ Send::PlanQueue { .. }) = self.retry.as_ref()? else {
+            return None;
+        };
+        if self.sent.is_some() {
+            return None;
+        }
+        let attachments = self.attach.ready().ok()?;
+        (fingerprint(self.field.text().trim_end(), &attachments, false) == *saved)
+            .then(|| mode.clone())
+    }
+
+    pub fn retry_queue(&mut self, hub: &Hub, session: &SessionKey, closed: bool) -> bool {
+        let Some(mode) = self.plan_queue_retry() else {
+            return false;
+        };
+        self.submit(hub, session, (mode, closed))
+    }
+
+    pub fn forget_queue_retry(&mut self) {
+        if !self.has_plan_queue_retry() {
+            return;
+        }
+        if self.forget_queue_confirm {
+            self.retry = None;
+            self.forget_queue_confirm = false;
+            self.say("Queue retry forgotten. The earlier attempt may still be queued.");
+        } else {
+            self.forget_queue_confirm = true;
+            self.say("The earlier attempt may still be queued. Confirm forgetting its retry before sending a new message.");
+        }
+    }
+
     fn submit_message(
         &mut self,
         hub: &Hub,
         session: &SessionKey,
         (mode, closed): (Send, bool),
     ) -> bool {
+        if self.has_plan_queue_retry() && self.plan_queue_retry().as_ref() != Some(&mode) {
+            self.say("This draft may already be queued. Restore it and choose Retry queue, or forget its retry before sending a new message.");
+            return false;
+        }
         // an explicit attempt owns subsequent Send, including a control confirmation
         self.initial_draft = None;
         if self.shell_confirm.take().is_some() {
@@ -964,6 +1012,7 @@ impl Composer {
         // knows whether it ever arrived; other text or other images are a
         // new message
         let print = fingerprint(&text, &attachments, shell);
+        self.forget_queue_confirm = false;
         let (input, mode) = match self.retry.take() {
             Some((id, was, prior_mode))
                 if was == print
@@ -1852,6 +1901,10 @@ pub struct Outcome {
     /// Enter (or Cmd-Enter, `true`) was pressed with text in the field.
     pub submitted: Option<bool>,
     pub steer: Option<std::sync::Arc<str>>,
+    /// Retry a staged queue with its original identity and guard.
+    pub retry_queue: bool,
+    /// Forget an unresolved staged queue after a warning.
+    pub forget_queue: bool,
     /// Fork text and its field revision at the activation event.
     pub fork: Option<(String, u64)>,
     /// Explicit shell activation, with the draft revision and whether the queue key was used.
@@ -1871,8 +1924,8 @@ pub struct Outcome {
     pub command: Option<(Slashed, Option<String>)>,
     /// The box changed its own text or highlight: another frame shows it.
     pub redraw: bool,
-    /// An image was pasted into the box.
-    pub pasted: Option<ev_host::ClipboardImage>,
+    /// Images pasted into the box in input order.
+    pub pasted: Vec<ev_host::ClipboardImage>,
     /// What the reader did to the Plan line.
     pub plan: Option<crate::chrome::plan::Act>,
     /// `/plan` or `/goal` turned the box into its mode in this frame.
@@ -2115,6 +2168,35 @@ pub(crate) fn show(
                             true,
                         );
                     });
+                }
+                if composer.plan_queue_retry().is_some()
+                    && button(
+                        ui,
+                        styles,
+                        Some(marks),
+                        Id::new("retry-plan-queue"),
+                        Button::new(Kind::Ghost, "Retry queue"),
+                    )
+                {
+                    out.retry_queue = true;
+                }
+                if composer.has_plan_queue_retry()
+                    && button(
+                        ui,
+                        styles,
+                        Some(marks),
+                        Id::new("forget-plan-queue"),
+                        Button::new(
+                            Kind::Ghost,
+                            if composer.forget_queue_confirm {
+                                "Confirm forget queue retry"
+                            } else {
+                                "Forget queue retry"
+                            },
+                        ),
+                    )
+                {
+                    out.forget_queue = true;
                 }
                 if (view.planning_pending.is_some()
                     || composer.planning_request_waiting()
@@ -2415,8 +2497,7 @@ pub(crate) fn show(
             {
                 out.submitted = Some(!send);
             }
-            // a copied image pasted while the box has the keyboard
-            out.pasted = ui.take_pasted_image_for(field_id);
+            out.pasted.extend(ui.drain_pasted_images_for(field_id));
             if composer.field.revision() != revision {
                 composer.confirm = None;
                 composer.dismiss();

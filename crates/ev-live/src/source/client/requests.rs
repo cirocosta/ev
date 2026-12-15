@@ -174,7 +174,6 @@ async fn send(
                     session,
                     &Wire::PlanInput(command::PlanInputCommand {
                         lineage,
-                        allow_plan_off: false,
                         expected_planning: Some(expected_planning),
                         input: (&input).into(),
                     }),

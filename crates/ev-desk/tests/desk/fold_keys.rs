@@ -114,6 +114,48 @@ fn a_heading_a_closed_fold_hides_hands_the_keyboard_to_that_fold() {
 }
 
 #[test]
+fn a_focused_group_refreshes_its_label_without_changing_its_fold() {
+    use common::events::Journal;
+    use serde_json::{Value, json};
+
+    let mut j = Journal::new(json!({}));
+    j.push(0, "input", json!({"id":"i","text":"go","mode":"queue"}));
+    j.push(0, "turn.start", json!({"id":"t"}));
+    j.push(0, "message", json!({"role":"user","text":"go","input":"i"}));
+    j.push(
+        1,
+        "message",
+        json!({"role":"assistant","phase":"commentary","text":"Check the config.","tool_calls":[
+            {"id":"a","name":"read_file","arguments":{"path":"config"}}
+        ]}),
+    );
+    let (mut rig, bus) = Rig::with_bus(&j.text());
+    rig.desk().focus_feed();
+    rig.nudge();
+    tab(&mut rig, false);
+    tab(&mut rig, false);
+    assert_eq!(ring(&rig).as_deref(), Some("Check the config., collapsed"));
+    let group = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0].1;
+
+    j.call(2, "b", "read_file", json!({"path":"log"}), Value::Null);
+    bus.append(j.text().lines().last().unwrap());
+    rig.settle("the group gets its second call", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot().rows.iter().any(|row| {
+                matches!(&*row.body,
+            RowBody::Group(head) if head.calls == 2)
+            })
+        })
+    });
+    rig.nudge();
+    assert_eq!(
+        rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0].1,
+        group
+    );
+    assert_eq!(ring(&rig).as_deref(), Some("Read 2 files, collapsed"));
+}
+
+#[test]
 fn escape_takes_the_keyboard_off_the_heading_back_to_the_feed() {
     let mut rig = Rig::with_journal(&fixture("recall"));
     rig.desk().focus_feed();

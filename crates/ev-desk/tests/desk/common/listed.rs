@@ -56,6 +56,7 @@ impl Listed {
             refusals: Arc::clone(&f.refusals),
             title_receipt: Arc::clone(&f.title_receipt),
             plan_receipt: Arc::clone(&f.plan_receipt),
+            plan_queue_error: Arc::clone(&f.plan_queue_error),
             later: Arc::clone(&f.later),
             blobs: Arc::clone(&f.blobs),
             facts: Arc::clone(&f.facts),

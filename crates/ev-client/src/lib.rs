@@ -668,6 +668,15 @@ impl Client {
         path: &str,
         timeout: Duration,
     ) -> Result<T, Error> {
+        self.get_json_bounded(path, timeout, MAX_RESPONSE)
+    }
+
+    fn get_json_bounded<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        timeout: Duration,
+        max_bytes: u64,
+    ) -> Result<T, Error> {
         let response = http::request_with_deadline(
             &self.endpoint,
             "GET",
@@ -677,7 +686,7 @@ impl Client {
             (timeout, timeout),
             Some(timeout),
         )?;
-        decode(path, &answer(response, path)?)
+        decode(path, &answer_bounded(response, path, 200, max_bytes)?)
     }
 
     /// Sends `body` as JSON with `method` and answers the response body.
@@ -817,12 +826,18 @@ fn answer(response: http::Response, path: &str) -> Result<Vec<u8>, Error> {
 }
 
 fn answer_status(response: http::Response, path: &str, expected: u16) -> Result<Vec<u8>, Error> {
+    answer_bounded(response, path, expected, MAX_RESPONSE)
+}
+
+fn answer_bounded(
+    response: http::Response,
+    path: &str,
+    expected: u16,
+    max_bytes: u64,
+) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
-    response
-        .body
-        .take(MAX_RESPONSE + 1)
-        .read_to_end(&mut body)?;
-    if body.len() as u64 > MAX_RESPONSE {
+    response.body.take(max_bytes + 1).read_to_end(&mut body)?;
+    if body.len() as u64 > max_bytes {
         return Err(Error::Decode(format!("{path}: response too large")));
     }
     if response.status != expected {

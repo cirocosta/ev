@@ -6,8 +6,8 @@ Usage:
   ev ask --id ID|PREFIX|last [flags] [PROMPT]  Continues that idle session, taking control of it
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
   ev resume [--observe] [flags] [ID|PREFIX|last]  Follow a session. --observe leaves its controller in place.
-  ev show [--remote NAME] [--answer|--transcript [--last N]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order.
-  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N]  With --last, lists the newest matches across machines
+  ev show [--remote NAME] [--answer|--transcript [--last N] [--plain]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order. --plain uses the piped transcript format.
+  ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N] [--plain]  With --last, lists the newest matches across machines. Pipes and --plain use tab-separated rows.
   ev questions list [--remote NAME] SESSION  Lists outstanding async questions as JSON
   ev questions show [--remote NAME] SESSION QUESTION  Reads a card and its saved target as JSON
   ev questions reply [--remote NAME] --target FILE --operation-id ID --answers FILE [--take-control]  Admits a typed reply once

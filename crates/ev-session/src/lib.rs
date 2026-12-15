@@ -1417,6 +1417,8 @@ struct Inner {
     remote_stop_generations: std::collections::HashMap<String, u64>,
     stopping: bool,
     closing: bool,
+    // client whose refreshed fence repaired this close on the loaded session
+    refreshed_archive_client: Option<String>,
     cascading: bool,
     resource_cleanup: ResourceCleanup,
     saving: bool,
@@ -1479,6 +1481,8 @@ pub struct Session {
     subscriber_walk: session_perf::SubscriberWalk,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
+    /// Optional decoder help, used only after releasing the owner lock.
+    skill_matches: Mutex<ev_protocol::authority::SkillMatches>,
     blob_lock: Mutex<()>,
     memory_edits: Mutex<()>,
     lifecycle: Mutex<()>,
@@ -1704,6 +1708,7 @@ impl Session {
                 remote_stop_generations: HashMap::default(),
                 stopping: false,
                 closing: false,
+                refreshed_archive_client: None,
                 cascading: false,
                 resource_cleanup: ResourceCleanup::Pending,
                 saving: false,
@@ -1736,6 +1741,7 @@ impl Session {
             subscriber_walk: session_perf::SubscriberWalk::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
+            skill_matches: Mutex::default(),
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),
@@ -1763,6 +1769,11 @@ impl Session {
     #[cfg(feature = "test-support")]
     pub fn fail_next_journal_sync(&self) {
         lock(&self.inner).journal.fail_next_sync();
+    }
+    /// Inject a one-shot journal sync failure for the specified record type.
+    #[cfg(feature = "test-support")]
+    pub fn fail_journal_sync_for(&self, kind: &'static str) {
+        lock(&self.inner).journal.fail_sync_for(kind);
     }
     /// Run a one-shot test hook after the next journal write and before its sync.
     #[cfg(feature = "test-support")]
@@ -2009,7 +2020,7 @@ impl Session {
         })
     }
     pub fn submit(self: &Arc<Self>, client: &str, input: Input) -> Result<()> {
-        self.submit_input(client, input, None, false, None)
+        self.submit_input(client, input, None, None)
     }
 
     pub fn submit_plan_input(
@@ -2017,10 +2028,9 @@ impl Session {
         client: &str,
         input: Input,
         lineage: &str,
-        allow_plan_off: bool,
         expected_planning: Option<bool>,
     ) -> Result<()> {
-        if (allow_plan_off || expected_planning.is_some()) && input.mode != ev_protocol::QUEUE {
+        if expected_planning.is_some() && input.mode != ev_protocol::QUEUE {
             return Err(SessionError::invalid("a staged Plan draft must be queued"));
         }
         if input.implementation.is_some()
@@ -2035,13 +2045,7 @@ impl Session {
                 "Plan input requires ordinary nonempty input",
             ));
         }
-        self.submit_input(
-            client,
-            input,
-            Some(lineage),
-            allow_plan_off,
-            expected_planning,
-        )
+        self.submit_input(client, input, Some(lineage), expected_planning)
     }
 
     fn prepare_input(input: &mut Input) -> Result<()> {
@@ -2071,7 +2075,6 @@ impl Session {
         client: &str,
         mut input: Input,
         lineage: Option<&str>,
-        allow_plan_off: bool,
         expected_planning: Option<bool>,
     ) -> Result<()> {
         validate_id(&input.id)?;
@@ -2142,7 +2145,7 @@ impl Session {
                     "Plan selection changed before the draft was queued",
                 ));
             }
-        } else if lineage.is_some() && !allow_plan_off && !owner.state.view.planning_enabled() {
+        } else if lineage.is_some() && !owner.state.view.planning_enabled() {
             return Err(SessionError::conflict("Plan mode is no longer on"));
         }
         // any input clears a pause, so a resume may find its turn no longer
@@ -2909,10 +2912,16 @@ impl Session {
     }
 
     fn repair_storage_pending(&self, owner: &mut Inner) -> Result<()> {
+        self.replay_storage(owner, false)
+    }
+
+    // archive admission is rechecked after replay. Until then, do not end a
+    // live turn, discard inputs, refill launches, or start a worker.
+    fn replay_storage(&self, owner: &mut Inner, archive_only: bool) -> Result<()> {
         if owner.unloaded {
             return Err(SessionError::closed());
         }
-        if owner.cancel.is_some() || owner.saving {
+        if owner.cancel.is_some() || owner.saving || (archive_only && owner.forwarding) {
             return Err(SessionError::conflict(
                 "the session is stopping after a storage failure; retry once it settles",
             ));
@@ -2959,6 +2968,12 @@ impl Session {
             }
         }
         owner.broken = None;
+        if archive_only {
+            if owner.state.turn.is_none() {
+                owner.recovery_usage = Default::default();
+            }
+            return Ok(());
+        }
         if cause.is_some() || kinds.iter().any(|kind| kind == "delegation") {
             self.enable_remote_refill();
         }
@@ -3081,7 +3096,7 @@ impl Session {
                 "discard",
                 "discard",
                 json!({"input":input.id,"reason":reason}),
-                AppendClass::Finalization,
+                AppendClass::ArchiveReplayableFinalization,
             )?;
         }
         Ok(())

@@ -69,6 +69,11 @@ pub(super) struct Group {
     pub(super) last: u32,
     pub(super) first_call: u32,
     pub(super) last_call: u32,
+    // a note can precede the work, but never keys its disclosure.
+    first_work: u32,
+    visible: u32,
+    note: Option<(usize, u64)>,
+    intent: Option<usize>,
     pub(super) agg: Agg,
     pub(super) fold: Fold,
 }
@@ -80,25 +85,66 @@ impl Group {
             last: first as u32,
             first_call: NONE,
             last_call: NONE,
+            first_work: NONE,
+            visible: 0,
+            note: None,
+            intent: None,
             agg: Agg::default(),
             fold: Fold::Open,
         }
     }
 
-    pub(super) fn add(&mut self, item: usize, contrib: &Contrib) {
+    pub(super) fn add(
+        &mut self,
+        at: usize,
+        contrib: &Contrib,
+        item: &Item,
+        attachment: Option<u64>,
+        visible: bool,
+    ) {
+        self.visible += u32::from(visible);
         self.agg.add(contrib);
-        self.last = item as u32;
-        if contrib.kind == Member::Call {
+        self.last = at as u32;
+        if let Some(request) = attachment {
+            self.note = Some((at, request));
+            self.intent = None;
+            return;
+        }
+        if self.first_work == NONE {
+            self.first_work = at as u32;
+        }
+        if let Item::Tool(tool) = item
+            && contrib.kind == Member::Call
+        {
+            let covered = self
+                .note
+                .filter(|&(_, request)| request == tool.message_seq)
+                .map(|(note, _)| note);
             if self.first_call == NONE {
-                self.first_call = item as u32;
+                self.first_call = at as u32;
+                self.intent = covered;
+            } else if covered != self.intent {
+                self.intent = None;
             }
-            self.last_call = item as u32;
+            self.last_call = at as u32;
         }
     }
 
     /// Whether the run shows under a head.
     pub(super) fn active(&self) -> bool {
-        self.agg.items() >= 2
+        self.visible != 0
+            && (self.agg.items() >= 2 || (self.note.is_some() && self.first_call != NONE))
+    }
+
+    /// A result can supply the group's first drawable row or remove its last.
+    pub(super) fn change_visibility(&mut self, was: bool, now: bool) -> bool {
+        let active = self.active();
+        self.visible = self.visible - u32::from(was) + u32::from(now);
+        active != self.active()
+    }
+
+    pub(super) fn id(&self, items: &[ItemRows]) -> RowId {
+        RowId::of(super::Kind::Group, items[self.first_work as usize].id.0)
     }
 }
 
@@ -107,6 +153,8 @@ impl Group {
 pub(super) struct TurnRows {
     pub(super) items: Vec<ItemRows>,
     pub(super) groups: Vec<Group>,
+    /// A commentary item still waiting for the next model request.
+    pub(super) pending_note: Option<usize>,
     /// The rows of the items together.
     pub(super) rows: u32,
     /// The turn's end row exists.
@@ -206,7 +254,23 @@ pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, F
             .map_or(t.time, |run| run.start)
     });
     let elapsed = group.agg.elapsed_ms();
-    let body = RowBody::Group(group.agg.head(preview, started, elapsed));
+    let mut head = group.agg.head(preview, started, elapsed);
+    if let Some(Item::Assistant { text, .. }) = group.intent.and_then(|at| turn.items.get(at)) {
+        // The full note is a child row, not part of the head's layout input.
+        let text = text.trim();
+        let end = text
+            .char_indices()
+            .nth(160)
+            .map_or(text.len(), |(at, _)| at);
+        head.intent = Some(
+            text[..end]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into(),
+        );
+    }
+    let body = RowBody::Group(head);
     // the row's own default is the one for Compact off; see `GroupHead`.
     (body, Fold::Open)
 }

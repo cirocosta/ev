@@ -423,7 +423,7 @@ impl Atlas {
                                 if out.command.is_some()
                                     || out.plan.is_some()
                                     || out.edit
-                                    || out.pasted.is_some()
+                                    || !out.pasted.is_empty()
                                 {
                                     composer.say("Preview only; no request sent.");
                                     ui.request_frame();

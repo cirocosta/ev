@@ -31,7 +31,8 @@ use ev_draw::geom::{Point, Size};
 use ev_draw::text::TextStyle;
 use ev_edit::highlight::Span;
 use ev_live::row::document::{self, Document, Field, Piece};
-use ev_live::{Hub, SessionKey, Tree};
+use ev_live::row::model::BlockKind;
+use ev_live::{Hub, RowBody, SessionKey, Tree};
 use ev_ui::surface::{Anchor, Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface};
 use ev_ui::{Context, FrameRequest, Id, SurfaceView};
 use rustc_hash::FxHashMap;
@@ -302,6 +303,14 @@ impl Prepare for PreviewPrepare {
             PreviewRow::Field { first, .. } => Self::field_gap(*first) + Type::UI.line,
             PreviewRow::Notice { .. } => space::S4 + Type::CAPTION.line,
         }
+    }
+
+    fn allow_inline(&self, row: &PreviewRow) -> bool {
+        let PreviewRow::Feed(row, _) = row else {
+            return true;
+        };
+        // a table row measures width candidates from across the table
+        !matches!(row.body(), RowBody::Text(block) if matches!(block.kind, BlockKind::TableRow { .. }))
     }
 
     fn prepare(&self, row: &PreviewRow, cx: &mut PrepareCx<'_>) -> Prepared {

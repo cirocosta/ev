@@ -186,7 +186,6 @@ pub(crate) fn command(call: &Call) -> Reply {
                 client,
                 plan.input.into(),
                 &plan.lineage,
-                plan.allow_plan_off,
                 plan.expected_planning,
             )?;
         }

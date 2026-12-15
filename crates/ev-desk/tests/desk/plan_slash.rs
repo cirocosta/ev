@@ -287,3 +287,66 @@ fn goal_mode_sets_the_text_as_the_objective_and_backspace_leaves_it() {
             .is_some_and(|f| f.composer.field.is_empty() && f.composer.aim().is_none())
     });
 }
+
+#[test]
+fn uncertain_staged_queue_requires_explicit_retry_before_steer() {
+    let prefix = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl")
+        .lines()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (accepted, forget) in [(false, false), (true, false), (false, true)] {
+        let (mut rig, bus) = Rig::with_bus(&prefix);
+        bus.plan_receipt(5, "fixture");
+        bus.fail_plan_queue(ev_live::RequestError::Uncertain("reply lost".into()));
+        bus.hold(true);
+        rig.cmd('l', ev_host::code::L);
+        rig.type_text("/plan my draft");
+        bus.await_entered(1);
+        rig.enter(false);
+        bus.hold(false);
+        bus.append(r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#);
+        rig.settle("queue uncertain", |_| bus.sent().len() == 2);
+        rig.answers_consumed();
+        let first = bus.sent()[1].clone();
+        let id = match &first {
+            Command::PlanQueue { id, .. } => id.clone(),
+            command => panic!("{command:?}"),
+        };
+        if accepted {
+            bus.append(&format!(r#"{{"seq":6,"time":"2026-10-18T10:00:02Z","type":"input","input":{{"id":"{id}","mode":"queue","text":"my draft","plan_only":true}}}}"#));
+            rig.settle("queued event", |desk| desk.feed().unwrap().facts().seq >= 6);
+        }
+        rig.click_label("Steer current turn");
+        rig.pump();
+        assert_eq!(
+            bus.sent().len(),
+            2,
+            "steer must not retry or replace the queue"
+        );
+        assert_eq!(composer(&mut rig).field.text(), "my draft");
+        if forget {
+            composer(&mut rig).field.set_text("different draft");
+            rig.pump();
+            rig.click_label("Steer current turn");
+            rig.pump();
+            assert_eq!(bus.sent().len(), 2);
+            rig.click_label("Forget queue retry");
+            rig.pump();
+            assert_eq!(bus.sent().len(), 2);
+            rig.click_label("Confirm forget queue retry");
+            rig.pump();
+            assert_eq!(bus.sent().len(), 2);
+            rig.click_label("Steer current turn");
+            rig.settle("explicit new steer", |_| bus.sent().len() == 3);
+            assert!(
+                matches!(&bus.sent()[2], Command::Steer { text, turn, .. } if text == "different draft" && turn == "t1")
+            );
+            continue;
+        }
+        rig.click_label("Retry queue");
+        rig.pump();
+        rig.settle("queue retry", |_| bus.sent().len() == 3);
+        assert_eq!(bus.sent()[2], first);
+    }
+}

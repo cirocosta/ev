@@ -81,6 +81,10 @@ You need [Git](https://git-scm.com/downloads),
 first build. On macOS, also install the
 [Xcode command-line tools](https://developer.apple.com/xcode/resources/).
 
+Git must also have read access to the private
+[ev-ui toolkit](https://github.com/cirocosta/ev-ui). Cargo fetches the
+pinned revision using your Git credentials. No sibling checkout is needed.
+
 ```sh
 git clone https://github.com/cirocosta/ev.git
 cd ev

@@ -13,7 +13,7 @@ use ev_protocol::{Entry, Item, Turn};
 
 use super::derive::Deriver;
 use super::entries;
-use super::items::{self, Built, Class, Cx};
+use super::items::{self, Built, Class, Cx, Preamble};
 use super::layout::{EntryKind, Group, ItemRows, NONE, TurnRows, head_body, materialize, new_row};
 use super::model::{Fold, Row};
 use super::{Kind, Piece, RowId};
@@ -72,13 +72,19 @@ impl Deriver<'_> {
                         st.groups.push(Group::new(i));
                         (st.groups.len() - 1) as u32
                     });
-                    st.groups[g as usize].add(i, &built.contrib);
+                    st.groups[g as usize].add(
+                        i,
+                        &built.contrib,
+                        &turn.items[i],
+                        attachment(built.preamble),
+                        !built.pieces.is_empty(),
+                    );
                     group = g;
                 }
                 Class::Hidden => {}
                 Class::Barrier => current = None,
             }
-            note_item(&mut st, i, built.user, &turn.items[i]);
+            note_item(&mut st, i, built.user, &turn.items[i], built.preamble);
             st.items.push(ItemRows {
                 off: 0,
                 len: 0,
@@ -126,7 +132,7 @@ impl Deriver<'_> {
             if is_head {
                 let (body, fold) = head_body(turn, &mut st, g as usize);
                 st.groups[g as usize].fold = fold;
-                let hid = RowId::of(Kind::Group, built.id.0);
+                let hid = st.groups[g as usize].id(&st.items);
                 let old_head = old.and_then(|(old_rows, old_st)| {
                     let o = old_st.items.get(i)?;
                     o.head.then(|| old_rows.get(o.off as usize)).flatten()
@@ -260,19 +266,6 @@ impl Deriver<'_> {
         }
     }
 
-    /// Whether the question item `at` ends the run of its `ask` call,
-    /// which changes how the call takes part.
-    fn question_changes(cx: &Cx<'_>, st: &TurnRows, turn: &Turn, at: usize) -> bool {
-        let Item::Question { question, .. } = &turn.items[at] else {
-            return false;
-        };
-        (0..at)
-            .rev()
-            .take(64)
-            .find(|&j| matches!(&turn.items[j], Item::Tool(t) if t.call.id == question.call_id))
-            .is_some_and(|j| items::classify(cx, j) != st.items[j].class)
-    }
-
     /// Whether the new item `at` is a later `plan` call: the plan row
     /// at the turn's first call takes what it records, so that row is
     /// derived again, and it may only now be a row.
@@ -288,7 +281,7 @@ impl Deriver<'_> {
         entry: usize,
         st: &mut TurnRows,
         turn: &Turn,
-        range: Range<usize>,
+        mut range: Range<usize>,
     ) -> bool {
         let transcript = self.transcript;
         let key = self.index.entries[entry].key;
@@ -299,8 +292,33 @@ impl Deriver<'_> {
             key,
             cwd: &transcript.state.session.cwd,
         };
+        // Only the standalone note and the thoughts after it need replay.
+        // While pending, the note separated those thoughts from earlier work.
+        // Replaying the suffix can now join the preceding group in place.
+        if let Some(note) = st.pending_note
+            && range
+                .clone()
+                .any(|i| matches!(&turn.items[i], Item::Tool(_)))
+            && matches!(items::preamble(&cx, note), Preamble::Attached(_))
+        {
+            let start = self.index.entries[entry].start;
+            let off = st.items[note].off;
+            self.replace(
+                entry,
+                start + off as usize..start + 1 + st.rows as usize,
+                Vec::new(),
+            );
+            st.rows = off - 1;
+            st.call = st.items[note].call as usize;
+            st.items.truncate(note);
+            let groups = st
+                .groups
+                .partition_point(|group| (group.first as usize) < note);
+            st.groups.truncate(groups);
+            range.start = note;
+        }
         for i in range {
-            if Self::question_changes(&cx, st, turn, i) || Self::plan_changes(turn, i) {
+            if Self::plan_changes(turn, i) {
                 return true;
             }
             self.note_report(entry, i);
@@ -326,7 +344,7 @@ impl Deriver<'_> {
             if built.plan {
                 st.plan = i as u32;
             }
-            note_item(st, i, built.user, &turn.items[i]);
+            note_item(st, i, built.user, &turn.items[i], built.preamble);
             // the group the item joins, and whether it forms one.
             let mut group = NONE;
             let mut forms = false;
@@ -341,8 +359,15 @@ impl Deriver<'_> {
                     (st.groups.len() - 1) as u32
                 };
                 let g = &mut st.groups[group as usize];
-                forms = g.agg.items() == 1;
-                g.add(i, &contrib);
+                let was_active = g.active();
+                g.add(
+                    i,
+                    &contrib,
+                    &turn.items[i],
+                    attachment(built.preamble),
+                    !built.pieces.is_empty(),
+                );
+                forms = !was_active && g.active();
             }
             let active = group != NONE && st.groups[group as usize].active();
             // the item is listed before its group's head is built, so
@@ -399,13 +424,15 @@ impl Deriver<'_> {
     fn form_group(&mut self, entry: usize, st: &mut TurnRows, turn: &Turn, g: usize) {
         let first = st.groups[g].first as usize;
         let start = self.index.entries[entry].start;
-        let (off, len) = (st.items[first].off as usize, st.items[first].len as usize);
-        let old = self.rows_of(start + off..start + off + len);
+        let off = st.items[first].off as usize;
+        // A preamble may sit between the first thought and the first call.
+        let end = st.items[st.groups[g].last as usize].off as usize;
+        let old = self.rows_of(start + off..start + end);
         let (body, fold) = head_body(turn, st, g);
         st.groups[g].fold = fold;
-        let hid = RowId::of(Kind::Group, st.items[first].id.0);
+        let hid = st.groups[g].id(&st.items);
         let clock = &mut self.index.clock;
-        let mut new = Vec::with_capacity(len + 1);
+        let mut new = Vec::with_capacity(old.len() + 1);
         new.push(new_row(clock, hid, 1, fold, body));
         for row in old {
             *clock = clock.wrapping_add(1);
@@ -415,12 +442,11 @@ impl Deriver<'_> {
                 ..row
             });
         }
-        self.replace(entry, start + off..start + off + len, new);
+        self.replace(entry, start + off..start + end, new);
         st.items[first].len += 1;
         st.items[first].head = true;
         Self::shift(st, first, 1);
-        // the group's only other member is the item being added, which is
-        // not in `items` yet; items between are hidden and show nothing.
+        // every row already in the group moved one slot right.
     }
 
     /// Builds the head of group `g` again from its totals.
@@ -435,7 +461,7 @@ impl Deriver<'_> {
         let (body, fold) = head_body(turn, st, g);
         st.groups[g].fold = fold;
         let at = self.index.entries[entry].start + st.items[first].off as usize;
-        let hid = RowId::of(Kind::Group, st.items[first].id.0);
+        let hid = st.groups[g].id(&st.items);
         if let Some(old) = self.rows.get(at)
             && old.id == hid
             && old.fold == fold
@@ -532,6 +558,10 @@ impl Deriver<'_> {
         let group = st.items[item].group;
         if group != NONE {
             let g = &mut st.groups[group as usize];
+            if g.change_visibility(!old.is_empty(), !built.pieces.is_empty()) {
+                self.index.pieces = scratch;
+                return true;
+            }
             g.agg.replace(&st.items[item].contrib, &built.contrib);
         }
         let active = group != NONE && st.groups[group as usize].active();
@@ -577,10 +607,22 @@ impl Deriver<'_> {
     }
 }
 
+fn attachment(preamble: Preamble) -> Option<u64> {
+    match preamble {
+        Preamble::Attached(request) => Some(request),
+        _ => None,
+    }
+}
+
 /// Notes what item `i` tells the turn's rows about the turn: whether it
 /// is the latest user message with rows, and whether it is the turn's
 /// first recall.
-fn note_item(st: &mut TurnRows, i: usize, user: bool, item: &Item) {
+fn note_item(st: &mut TurnRows, i: usize, user: bool, item: &Item, preamble: Preamble) {
+    if preamble == Preamble::Pending {
+        st.pending_note = Some(i);
+    } else if !matches!(item, Item::Thinking { .. }) {
+        st.pending_note = None;
+    }
     if user {
         st.last_user = Some(i as u32);
     }

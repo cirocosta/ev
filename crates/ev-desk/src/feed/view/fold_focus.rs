@@ -16,8 +16,9 @@ use super::FeedTab;
 #[derive(Default)]
 pub(super) struct FoldFocus {
     id: Option<u64>,
-    /// The heading's words and its state, as of `open`.
+    /// The heading's words at the cached revision and fold state.
     label: String,
+    rev: u32,
     open: bool,
 }
 
@@ -84,10 +85,15 @@ impl FeedTab {
         focus.open = open;
         focus.label.clear();
         if let Some(row) = self.list.rows().get(index) {
-            let words = super::super::copy::row_text(&row.body);
-            focus
-                .label
-                .push_str(words.lines().next().unwrap_or_default());
+            focus.rev = row.rev;
+            if let ev_live::RowBody::Group(head) = &*row.body {
+                focus.label.push_str(head.title(open));
+            } else {
+                let words = super::super::copy::row_text(&row.body);
+                focus
+                    .label
+                    .push_str(words.lines().next().unwrap_or_default());
+            }
         }
         let state = if open { "expanded" } else { "collapsed" };
         let _ = write!(focus.label, ", {state}");
@@ -130,13 +136,14 @@ impl FeedTab {
     }
 
     /// Where the keyboard's heading is on screen and what it says, when
-    /// it is in view; its words change only when its fold does.
+    /// it is in view; refresh its words on a row or fold change.
     pub fn fold_focus_ring(&mut self) -> Option<(Rect, &str)> {
         use ev_ui::surface::{Row as _, RowList as _};
         let index = self.fold_focus_index()?;
         let id = self.fold_focus.id?;
         let open = self.list.fold_at(index).is_some_and(|fold| fold.open);
-        if open != self.fold_focus.open {
+        let rev = self.list.rows().get(index)?.rev;
+        if open != self.fold_focus.open || rev != self.fold_focus.rev {
             self.label_heading(index);
         }
         let surface = self.view.surface();

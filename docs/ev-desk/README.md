@@ -11,7 +11,7 @@ work yet, and how to go back.
 This page states the design rules, the crates, the threads, and how a
 change is measured. Read it before you add code to any `ev-desk` crate.
 [Status](#status) lists what exists today; the rest of the page is the
-contract that the code is built to.
+contract that the code is built to. See [work grouping](activity-grouping.md) for Desk's feed projection and its differences from iOS.
 
 ## The goal
 
@@ -44,6 +44,11 @@ data.
 
 ## Crates
 
+The [ev-ui workspace](https://github.com/cirocosta/ev-ui) owns `ev-ui`,
+`ev-draw`, `ev-host`, `ev-gauge` and `ev-fonts`. Paths to those crates
+refer to that repository. Image integration tests and the `images_demo`
+and `perf_decode` examples live in `ev-desk`.
+
 ```mermaid
 flowchart TD
     D["ev-desk (application)"] --> U["ev-ui (toolkit)"]
@@ -64,10 +69,10 @@ flowchart TD
 | --- | --- | --- |
 | `ev-gauge` | Perf cases, samples, counting allocator, instruction counters, baseline comparison | none |
 | `ev-fonts` | The bundled IBM Plex Sans and Mono files as bytes, with their license; the old viewer and the diagram code include the same files | none |
-| `ev-draw` | Geometry, color, fonts, shaping, line breaking, glyph atlas, display chunks, frames, the Metal and headless renderers | `ev-gauge`; `ev-raster` and `ev-fonts` in its tests |
-| `ev-raster` | Image decoding, static SVG and Mermaid rasterizing, as plain CPU work for a worker thread; keeps the codecs out of `ev-draw` | `ev-mermaid`, `ev-visuals` |
+| `ev-draw` | Geometry, color, fonts, shaping, line breaking, glyph atlas, display chunks, frames, the Metal and headless renderers | `ev-gauge`; `ev-fonts` for Linux and tests |
+| `ev-raster` | Image decoding, static SVG and Mermaid rasterizing, as plain CPU work for a worker thread; keeps the codecs out of `ev-draw` | `ev-mermaid`, `ev-visuals`, `ev-fonts` |
 | `ev-host` | The OS: application run loop, windows, display link, pointer, keys, text input (IME), clipboard, menus, cursors, wakes from other threads, a scripted host for tests | `ev-gauge` |
-| `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge`; `ev-raster` in its demo |
+| `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-edit` | The text buffer (a rope), tree-sitter highlighting, the file editor and the file preview; `ev-desk` hosts the editor in file tabs (`document.rs`, `file_tabs.rs`) | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-live` | Connections, follows, decoding, folding, the row model, Markdown blocks, the session directory, snapshots, requests | `ev-protocol`, `ev-client`, `ev-gauge` |
 | `ev-desk` | The application: window, sidebar, tabs, feed cards, composer, panels, policy | any crate (it has no rule; its tests start the real `ev-server`) |

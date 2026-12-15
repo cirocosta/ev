@@ -7,6 +7,7 @@ mod feed;
 mod file_picker;
 mod files;
 mod history;
+mod markdown;
 mod output;
 mod queue;
 mod replay;
@@ -14,12 +15,15 @@ mod replies;
 mod requests;
 mod sessions;
 mod shell;
+mod skills;
 mod stream;
+mod transcript;
 mod voice;
 use composer::{Pacer, Paint, PaintedPrompt};
 use editor::{Draft, Recovery};
 pub(crate) use replay::{child_activity, turn_outcome, unmark};
 use requests::{Completion, Failure, Lane, PendingReply, Requests};
+pub(crate) use sessions::SessionRows;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
@@ -29,6 +33,7 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
+pub(crate) use transcript::TerminalTranscript;
 
 use crossterm::{
     cursor,
@@ -78,6 +83,7 @@ enum Update {
     Finished(Completion),
     Located(Box<Located>),
     Print(String),
+    Patch(String),
     Sessions(sessions::Listing),
     FileMatches(std::sync::Weak<()>, Result<files::FileMatches>),
     SettingsAccepted {
@@ -250,6 +256,7 @@ struct Ui<'a> {
     retry_input: Option<Input>,
     shell: Option<shell::Attempt>,
     recorded_output: output::Output,
+    recent_output: output::Recent,
     shell_control: bool,
     /// Lines sent this run, by input id, until the session records them;
     /// a detach names any left, as they may not have arrived.
@@ -292,13 +299,12 @@ struct ForkAttempt {
     input: Input,
 }
 
-fn approval_line(approval: &Approval) -> String {
-    format!("{} requests approval: {}", approval.tool, approval.effect)
-}
-
 /// What compact mode shows of context ev wrote for the model, even when its
 /// body is empty. Do not inspect or unmark the hidden notes.
-fn context_receipt(message: &ev_protocol::Message) -> Option<String> {
+fn context_receipt(
+    message: &ev_protocol::Message,
+    catalog: &[ev_protocol::Skill],
+) -> Option<String> {
     if let Some(recall) = &message.memory {
         let mut receipt = format!("memory: {} recalled", recall.facts.len());
         if !recall.forgotten.is_empty() {
@@ -315,7 +321,10 @@ fn context_receipt(message: &ev_protocol::Message) -> Option<String> {
     if message.skill.is_empty() {
         return None;
     }
-    // a skill's location ends in NAME/SKILL.md.
+    if let Some(skill) = catalog.iter().find(|s| s.path == message.skill) {
+        return Some(format!("skill: {}", skills::field(&skill.name, 256)));
+    }
+    // older histories can contain a location without a catalog.
     let name = message.skill.rsplit('/').nth(1);
     let name = name.filter(|name| !name.is_empty());
     Some(format!("skill: {}", name.unwrap_or(&message.skill)))
@@ -344,20 +353,7 @@ pub fn run(
     let (sender, receiver) = mpsc::sync_channel(64);
     let mut ui = Ui::new(app, client, session, args, prompt, sender.clone());
     let reader = Reader::start(sender, ui.painted_prompt.token.clone());
-    let session = &ui.session;
-    let location = match &session.pod {
-        Some(pod) => format!("pod: {}", pod.place()),
-        None => format!("cwd: {}", session.cwd),
-    };
-    let model = match (session.model.as_str(), session.effort.as_str()) {
-        ("", _) => "unknown".to_owned(),
-        (model, "") => model.to_owned(),
-        (model, effort) => format!("{model}#{effort}"),
-    };
-    ui.print(&format!(
-        "session: {}\n{location}\nmodel: {model}\n\n/help lists commands; Ctrl-D detaches",
-        session.id
-    ))?;
+    ui.banner()?;
     ui.follow();
     if app.local_client(&ui.client) {
         ui.watch_voice(app.paths.client(&app.client_id));
@@ -472,6 +468,7 @@ impl<'a> Ui<'a> {
             retry_input: None,
             shell: None,
             recorded_output: output::Output::default(),
+            recent_output: output::Recent::default(),
             shell_control: !passive,
             unconfirmed: Vec::new(),
             queued_here: HashSet::new(),
@@ -515,41 +512,37 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// The last line as this client leaves. Stopping a client stops no
-    /// work, which is not what stopping a program usually means.
+    /// Leave the resume command on a line of its own for copying.
     fn departure(&self) -> String {
-        let id = &self.session.id;
-        let resume = crate::app::resume_command(&self.args, id);
         if self.closed {
             // scrollback is all that can hold a draft once its session is gone.
             let unsent = self.unsent();
-            if unsent.is_empty() {
+            return if unsent.is_empty() {
                 String::new()
             } else {
                 format!("ev: your unsent draft:\n{}", unsent.join("\n\n"))
-            }
-        } else if self.reconnect == Reconnect::Disconnected {
-            // what was running is unknown: recovery ends a turn the server lost.
-            format!(
-                "ev: detached; the server is unreachable; try {resume} to return{}",
-                self.unconfirmed_note()
-            )
-        } else if self.live
-            && self.reconnect == Reconnect::None
-            && (!self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty())
-        {
-            let interrupt = if self.passive {
-                ""
-            } else {
-                ", then Esc interrupts"
             };
-            format!(
-                "ev: detached; session {id} keeps running; {resume} returns{interrupt}{}",
-                self.unconfirmed_note()
-            )
-        } else {
-            format!("ev: detached; {resume} returns{}", self.unconfirmed_note())
         }
+        let resume = crate::app::resume_command(&self.args, &self.session.id);
+        let notice = if self.reconnect == Reconnect::Disconnected {
+            // what was running is unknown: recovery ends a turn the server lost.
+            "ev: detached. Server unreachable."
+        } else if !self.live || self.reconnect != Reconnect::None {
+            "ev: detached"
+        } else if self.approval.is_some() {
+            "ev: detached. Waiting for approval."
+        } else if self.question.is_some() {
+            "ev: detached. Waiting for an answer."
+        } else if !self.turn.is_empty() || self.state.can_stop() || !self.state.queue().is_empty() {
+            if self.passive {
+                "ev: detached. Work keeps running."
+            } else {
+                "ev: detached. Work keeps running.\nResume and press Esc to interrupt."
+            }
+        } else {
+            "ev: detached"
+        };
+        format!("{notice}\n{resume}{}", self.unconfirmed_note())
     }
 
     /// Lines sent but not yet recorded by the session. On a slow link one may
@@ -597,6 +590,55 @@ impl<'a> Ui<'a> {
             .collect()
     }
 
+    fn banner(&self) -> Result<()> {
+        use unicode_width::UnicodeWidthStr as _;
+
+        let session = &self.session;
+        let model = match (session.model.as_str(), session.effort.as_str()) {
+            ("", _) => "unknown".to_owned(),
+            (model, "") => model.to_owned(),
+            (model, effort) => format!("{model}#{effort}"),
+        };
+        let access = if session.permissions.is_empty() {
+            "access unknown"
+        } else {
+            &session.permissions
+        };
+        let location = if session.pod.is_some() { "pod" } else { "cwd" };
+        let field = |s: &str| display_text(&crate::selection::single_line(s));
+        let mode = if self.passive {
+            "ev  ·  observing"
+        } else {
+            "ev"
+        };
+        let width = usize::from(self.columns()).saturating_sub(3);
+        let mut title = format!("{mode}  ·  {}", field(access));
+        let model = format!("model: {}", field(&model));
+        title.push_str(if title.width() + 5 + model.width() <= width {
+            "  ·  "
+        } else {
+            "\n  "
+        });
+        title.push_str(&model);
+        let shortcuts = "/help commands  ·  Ctrl-R history  ·  Ctrl-T files  ·  Ctrl-D detach";
+        let compact = "/help lists commands; Ctrl-D detaches";
+        let keys = if !self.passive && shortcuts.width() <= width {
+            shortcuts
+        } else if compact.width() <= width {
+            compact
+        } else {
+            "/help  ·  Ctrl-D detach"
+        };
+        self.print_block(&feed::Block::new(
+            feed::Kind::Banner,
+            format!(
+                "  {title}\n  {location}: {}\n  session: {}\n  {keys}",
+                field(&place(session)),
+                field(&session.id)
+            ),
+        ))
+    }
+
     fn print(&self, text: &str) -> Result<()> {
         self.print_block(&feed::Block::new(
             feed::Kind::Detail,
@@ -605,10 +647,14 @@ impl<'a> Ui<'a> {
     }
 
     fn print_block(&self, block: &feed::Block) -> Result<()> {
-        let text = self.grouping.borrow_mut().append(block, self.color);
+        let columns = self.tty.then(|| usize::from(self.columns()));
+        let text = self
+            .grouping
+            .borrow_mut()
+            .append_at(block, self.color, columns);
         let mut out = self.output.lock();
-        if self.tty {
-            self.erase_composer(&mut out, usize::from(self.columns()))?;
+        if let Some(columns) = columns {
+            self.erase_composer(&mut out, columns)?;
             write!(out, "{}\r\n", text.replace('\n', "\r\n"))?;
         } else {
             writeln!(out, "{text}")?;
@@ -849,6 +895,7 @@ impl<'a> Ui<'a> {
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
+            Update::Patch(text) => self.print_block(&feed::Block::new(feed::Kind::Patch, text))?,
             Update::FileMatches(ticket, result) => self.file_matches(&ticket, result),
             Update::Sessions(listing) => self.print(&listing.render(self.columns()))?,
             Update::SettingsAccepted { history, notice } => {
@@ -918,7 +965,7 @@ impl<'a> Ui<'a> {
                     self.reconnect = Reconnect::Disconnected;
                     let resume = crate::app::resume_command(&self.args, &self.session.id);
                     self.print(&format!(
-                        "ev: disconnected: {error}; this reconnects once a server returns; restart the server, or run {resume} in another terminal"
+                        "ev: disconnected: {error}\nRetrying. Restart the server or resume in another terminal.\n{resume}"
                     ))?;
                 }
             }
@@ -964,7 +1011,9 @@ impl<'a> Ui<'a> {
 
     fn unreadable_history(&mut self, seq: u64) -> Result<()> {
         self.state.skip(seq);
+        self.tools.clear();
         self.recorded_output.unreadable();
+        self.recent_output = output::Recent::default();
         self.invalidate_settings_notices()
     }
 
@@ -974,6 +1023,7 @@ impl<'a> Ui<'a> {
         // a full replay cannot prove which journal accepted an earlier request.
         self.reset_shell_proof();
         self.recorded_output = output::Output::default();
+        self.recent_output = output::Recent::default();
         self.queued_here.clear();
         self.queue_edit = None;
         self.withdrawn_edit = None;
@@ -1036,11 +1086,7 @@ impl<'a> Ui<'a> {
         self.session = session;
         self.settings_notices.clear();
         self.streamed = ev_protocol::Streamed::default();
-        self.print(&format!(
-            "ev session {} | {}",
-            self.session.id,
-            place(&self.session)
-        ))?;
+        self.banner()?;
         self.follow();
         Ok(())
     }
@@ -1208,7 +1254,7 @@ impl<'a> Ui<'a> {
         // a stream sends a live frame after each replay; the first one
         // shows what waits for an answer, and later events show the rest.
         let first = !std::mem::replace(&mut self.live, true);
-        for line in self.replay.take(&self.session.id) {
+        for line in self.replay.take(&self.session.id, &self.args) {
             self.print_block(&line)?;
         }
         if first {
@@ -1220,7 +1266,7 @@ impl<'a> Ui<'a> {
             self.retry_decision
                 .take_if(|retry| Some(&retry.approval) != pending);
             if let Some(approval) = &self.approval {
-                self.print(&approval_line(approval))?;
+                self.print_approval(approval)?;
             }
             self.print_question()?;
         }
@@ -1241,6 +1287,11 @@ impl<'a> Ui<'a> {
         let previous_pending = self.state.planning_pending;
         self.apply_history(&event)?;
         match event.kind.as_str() {
+            ev_protocol::TYPE_WORKSPACE_READY if event.persisted() => {
+                if let Some(ready) = event.workspace_ready {
+                    self.state.session.skills = ready.skills;
+                }
+            }
             TYPE_SETTINGS => {
                 self.sent_provider = None;
             }
@@ -1255,8 +1306,10 @@ impl<'a> Ui<'a> {
                 }
             }
             TYPE_TURN_END => self.turn_ended(event.turn_end.map(|end| *end))?,
-            TYPE_MESSAGE => self.message(event.seq, event.message)?,
-            ev_protocol::TYPE_CODEMODE_CALL | ev_protocol::TYPE_CODEMODE_RESULT => {
+            TYPE_MESSAGE if event.persisted() => self.message(event.seq, event.message)?,
+            ev_protocol::TYPE_CODEMODE_CALL | ev_protocol::TYPE_CODEMODE_RESULT
+                if event.persisted() =>
+            {
                 self.nested(event)?;
             }
             TYPE_APPROVAL => {
@@ -1265,12 +1318,19 @@ impl<'a> Ui<'a> {
                         self.deciding.take_if(|id| *id != approval.id);
                         self.retry_decision
                             .take_if(|retry| retry.approval != approval.id);
-                        self.print(&approval_line(&approval))?;
+                        self.print_approval(&approval)?;
                     }
                     self.approval = Some(*approval);
                 }
             }
-            "decision" => self.approval = None,
+            "decision" => {
+                if let Some(approval) = self.approval.take()
+                    && event.persisted()
+                    && let Some(decision) = event.decision
+                {
+                    self.tools.decision(&approval, &decision);
+                }
+            }
             TYPE_QUESTION => self.pending_question(event.question.map(|question| *question))?,
             "answer" => {
                 if let Some(answer) = &event.answer {
@@ -1307,7 +1367,7 @@ impl<'a> Ui<'a> {
                 }
             }
             "close" => {
-                for line in self.replay.take(&self.session.id) {
+                for line in self.replay.take(&self.session.id, &self.args) {
                     self.print_block(&line)?;
                 }
                 self.print("ev: session closed")?;
@@ -1441,6 +1501,7 @@ impl<'a> Ui<'a> {
 
     fn turn_ended(&mut self, ended: Option<ev_protocol::TurnEnd>) -> Result<()> {
         self.turn.clear();
+        self.tools.clear();
         if self.live {
             self.deciding = None;
             self.retry_decision = None;
@@ -1495,26 +1556,21 @@ impl<'a> Ui<'a> {
         let text = if let Some(nested) = event.codemode_call {
             self.tools.start(&nested.parent, &nested.call, width)
         } else if let Some(result) = event.codemode_result {
-            let mut text = self.tools.finish(
-                &result.parent,
-                &compact::Outcome {
-                    id: &result.call,
-                    text: &result.text,
-                    failed: result.failed,
-                    interrupted: result.interrupted,
-                    skipped: false,
-                    facts: result.facts.as_deref(),
-                    run: result.run.as_ref(),
-                    parsed: std::cell::OnceCell::new(),
-                },
-                width,
-            );
-            if !result.attachments.is_empty() {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                let _ = write!(text, "[{} recorded attachments]", result.attachments.len());
-            }
+            let mut outcome = compact::Outcome {
+                id: &result.call,
+                text: &result.text,
+                failed: result.failed,
+                interrupted: result.interrupted,
+                skipped: false,
+                facts: result.facts.as_deref(),
+                run: result.run.as_ref(),
+                ..Default::default()
+            };
+            outcome.lookup =
+                self.recent_output
+                    .record(&self.tools, &result.parent, &outcome, &self.state);
+            let mut text = self.tools.finish(&result.parent, &outcome, width);
+            feed::attachments(&mut text, "", result.attachments.len());
             text
         } else {
             return Ok(());
@@ -1527,7 +1583,7 @@ impl<'a> Ui<'a> {
         if let Some(message) = message {
             let width = usize::from(self.columns());
             let (kind, mut rendered) = if message.role == "tool" {
-                let result = compact::Outcome {
+                let mut result = compact::Outcome {
                     id: &message.tool_call_id,
                     text: &message.text,
                     failed: message.failed,
@@ -1535,22 +1591,31 @@ impl<'a> Ui<'a> {
                     skipped: message.skipped,
                     facts: message.facts.as_deref(),
                     run: message.run.as_ref(),
-                    parsed: std::cell::OnceCell::new(),
+                    ..Default::default()
                 };
                 if seq != 0 && message.human_shell {
                     self.recorded_output.result(&result);
                 }
+                result.lookup = self
+                    .recent_output
+                    .record(&self.tools, "", &result, &self.state);
                 (
                     feed::Kind::Detail,
                     self.tools
                         .finish_from("", &result, width, message.human_shell),
                 )
+            } else if message.role == "assistant" {
+                feed::assistant(
+                    &replay::unmark(&message.text, &message.marks),
+                    message.phase == "commentary" && !message.interrupted && !message.human_shell,
+                )
             } else {
-                let receipt = self.compact.then(|| context_receipt(&message)).flatten();
+                let receipt = self
+                    .compact
+                    .then(|| context_receipt(&message, &self.state.session.skills))
+                    .flatten();
                 let text = receipt.unwrap_or_else(|| {
-                    if !matches!(message.role.as_str(), "user" | "assistant")
-                        || message.text.trim().is_empty()
-                    {
+                    if message.role != "user" || message.text.trim().is_empty() {
                         String::new()
                     } else {
                         replay::clip(&replay::unmark(&message.text, &message.marks), 16 << 10)
@@ -1570,30 +1635,18 @@ impl<'a> Ui<'a> {
                     ),
                     "user" if !message.input.is_empty() => (feed::Kind::Submission, ">"),
                     "user" => (feed::Kind::User, ">"),
-                    "assistant" => (feed::Kind::Assistant, " "),
                     _ => (feed::Kind::Detail, " "),
                 };
                 (
                     kind,
-                    if text.trim().is_empty()
-                        || !matches!(message.role.as_str(), "user" | "assistant")
-                    {
+                    if text.trim().is_empty() || message.role != "user" {
                         String::new()
                     } else {
                         feed::block(symbol, text)
                     },
                 )
             };
-            if !message.attachments.is_empty() {
-                if !rendered.is_empty() {
-                    rendered.push('\n');
-                }
-                let _ = write!(
-                    rendered,
-                    "  [{} recorded attachments]",
-                    message.attachments.len()
-                );
-            }
+            feed::attachments(&mut rendered, "  ", message.attachments.len());
             self.emit_block(feed::Block::new(kind, rendered))?;
             for call in message.tool_calls {
                 let rendered = self.tools.start("", &call, width);
@@ -1601,6 +1654,19 @@ impl<'a> Ui<'a> {
             }
         }
         Ok(())
+    }
+
+    fn attention(&self, text: &str) -> Result<()> {
+        self.print_block(&feed::Block::new(feed::Kind::Attention, text.to_owned()))
+    }
+
+    fn print_approval(&self, approval: &Approval) -> Result<()> {
+        let mut text = format!("{} requests approval: {}", approval.tool, approval.effect);
+        if self.tty && self.controls() {
+            self.tools
+                .append_proposal(&mut text, approval, usize::from(self.columns()));
+        }
+        self.attention(&text)
     }
 
     fn print_question(&self) -> Result<()> {
@@ -1612,9 +1678,9 @@ impl<'a> Ui<'a> {
             for (part, query) in question.questions.iter().enumerate() {
                 let _ = writeln!(text, "{}. {}", part + 1, query.question);
             }
-            self.print(&text)?;
+            self.attention(&text)?;
         } else if let Some(query) = question.questions.get(self.replies.len()) {
-            self.print(&replies::prompt(query, !self.passive))?;
+            self.attention(&replies::prompt(query, !self.passive, self.columns()))?;
         }
         Ok(())
     }
@@ -1654,6 +1720,20 @@ impl<'a> Ui<'a> {
     }
 }
 
+fn stdout_style(stdout: &io::StdoutLock<'_>) -> (usize, bool) {
+    let columns = rustix::termios::tcgetwinsize(stdout)
+        .ok()
+        .map(|size| usize::from(size.ws_col))
+        .filter(|width| *width != 0)
+        .unwrap_or(80);
+    let color = feed::colors(
+        true,
+        std::env::var_os("NO_COLOR").is_some(),
+        std::env::var("TERM").ok().as_deref(),
+    );
+    (columns, color)
+}
+
 fn layout_control(ch: char) -> bool {
     matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
@@ -1665,9 +1745,11 @@ fn display_text(text: &str) -> String {
 fn display_text_with(text: &str, extra_control: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
-        if (character.is_control() && !matches!(character, '\n' | '\t')) || extra_control(character)
+        if (character.is_control() && !matches!(character, '\n' | '\t'))
+            || layout_control(character)
+            || extra_control(character)
         {
-            let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
+            out.extend(character.escape_unicode());
         } else {
             out.push(character);
         }

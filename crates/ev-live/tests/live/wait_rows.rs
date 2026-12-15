@@ -114,7 +114,7 @@ fn item_rebuild_settles_targets_and_a_replacement_with_equal_call_ids_is_exact()
 }
 
 #[test]
-fn a_question_that_rebuilds_its_ask_call_gets_the_question_row() {
+fn a_question_gets_the_question_row_without_a_duplicate_call() {
     let mut feed = Feed::new("s");
     feed.push(
         "message",
@@ -123,7 +123,7 @@ fn a_question_that_rebuilds_its_ask_call_gets_the_question_row() {
     );
     let before = feed.snap();
     assert!(
-        before
+        !before
             .rows
             .iter()
             .any(|r| matches!(&*r.body, RowBody::Tool(t) if t.name.as_ref() == "ask"))

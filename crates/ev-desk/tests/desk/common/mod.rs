@@ -14,6 +14,7 @@ pub mod events;
 pub mod feed_mcp;
 pub mod feed_wait_states;
 pub mod held_catalog;
+pub mod image_queue;
 pub mod ink;
 pub mod listed;
 pub mod machine;
@@ -457,6 +458,18 @@ impl Rig {
         self.click(p.x, p.y);
     }
 
+    /// Sample the scripted clipboard now, leaving the frame to the caller.
+    pub fn queue_paste(&mut self, text: Option<&str>, image: Option<Vec<u8>>) {
+        let host = self.script.host_mut();
+        host.clipboard = text.map(str::to_owned);
+        host.clipboard_image = image;
+        self.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('v'))
+                .with_modifiers(Modifiers::META)
+                .with_code(code::V),
+        ));
+    }
+
     pub fn key(&mut self, key: Key, modifiers: Modifiers, hardware: u16) {
         let event = KeyEvent::new(KeyState::Down, key)
             .with_modifiers(modifiers)
@@ -590,6 +603,7 @@ pub struct Fixture {
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     title_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::TitleEdit>>>,
     plan_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::Accepted>>>,
+    plan_queue_error: Arc<std::sync::Mutex<Option<ev_live::RequestError>>>,
     /// The client that controls the session, as the live frame says.
     pub controller: String,
     /// While set, commands wait before they are answered.
@@ -676,6 +690,7 @@ impl Fixture {
             refusals: Arc::default(),
             title_receipt: Arc::default(),
             plan_receipt: Arc::default(),
+            plan_queue_error: Arc::default(),
             controller: String::new(),
             hold: Arc::default(),
             stall: Arc::default(),
@@ -787,6 +802,7 @@ impl ev_live::Source for Fixture {
         let (commands, refusals) = (Arc::clone(&self.commands), Arc::clone(&self.refusals));
         let (hold, stall) = (Arc::clone(&self.hold), Arc::clone(&self.stall));
         let entered = Arc::clone(&self.entered);
+        let plan_queue_error = Arc::clone(&self.plan_queue_error);
         Box::pin(async move {
             entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let stalls = |command: &ev_live::Command| {
@@ -796,7 +812,13 @@ impl ev_live::Source for Fixture {
             while hold.load(std::sync::atomic::Ordering::SeqCst) || stalls(&command) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
+            let plan_queue = matches!(command, ev_live::Command::PlanQueue { .. });
             commands.lock().expect("commands").push(command);
+            if plan_queue
+                && let Some(error) = plan_queue_error.lock().expect("plan queue error").take()
+            {
+                return Err(error);
+            }
             match refusals.lock().expect("refusals").pop_front() {
                 Some(error) => Err(error),
                 None => Ok(()),
@@ -1146,6 +1168,7 @@ pub struct Bus {
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     title_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::TitleEdit>>>,
     plan_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::Accepted>>>,
+    plan_queue_error: Arc<std::sync::Mutex<Option<ev_live::RequestError>>>,
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
     pub blobs: Blobs,
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
@@ -1378,6 +1401,10 @@ impl Bus {
         self.fail(ev_live::RequestError::new(why));
     }
 
+    pub fn fail_plan_queue(&self, error: ev_live::RequestError) {
+        *self.plan_queue_error.lock().expect("plan queue error") = Some(error);
+    }
+
     pub fn plan_receipt(&self, seq: u64, lineage: &str) {
         *self.plan_receipt.lock().expect("plan receipt") = Some(ev_protocol::command::Accepted {
             seq,
@@ -1569,6 +1596,7 @@ impl Rig {
             refusals: Arc::clone(&fixture.refusals),
             title_receipt: Arc::clone(&fixture.title_receipt),
             plan_receipt: Arc::clone(&fixture.plan_receipt),
+            plan_queue_error: Arc::clone(&fixture.plan_queue_error),
             later: Arc::clone(&fixture.later),
             blobs: Arc::clone(&fixture.blobs),
             facts: Arc::clone(&fixture.facts),
