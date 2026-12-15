@@ -125,6 +125,15 @@ fn save_attachment_uses_retained_human_delivery_and_fork_local_bytes() {
 
 #[test]
 fn save_attachment_refuses_discovered_cwd_swap_between_verify_and_pin() {
+    check_workspace_swap(false);
+}
+
+#[test]
+fn save_attachment_refuses_managed_root_swap_between_verify_and_pin() {
+    check_workspace_swap(true);
+}
+
+fn check_workspace_swap(managed: bool) {
     use ev_store::project::{Definition, recipe_key};
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
@@ -146,8 +155,12 @@ fn save_attachment_refuses_discovered_cwd_swap_between_verify_and_pin() {
         )
         .unwrap();
     let root = Path::new(&intent.path);
-    let cwd = root.join("nested");
-    let detached = root.join("detached");
+    let cwd = if managed {
+        root.to_path_buf()
+    } else {
+        root.join("nested")
+    };
+    let detached = scratch.join("detached");
     let outside = scratch.join("outside");
     let commit = "b".repeat(40);
     let recipe = recipe_key(&intent, &commit);
@@ -196,17 +209,23 @@ fn save_attachment_refuses_discovered_cwd_swap_between_verify_and_pin() {
         "workspace_ready",
         json!({"id":owner,"path":root,"branch":intent.branch,"commit":commit}),
     );
-    let id = new_id();
-    let discovered = manager
-        .write_new(
-            &id,
-            json!({"id":id,"cwd":cwd,
-        "discovery":{"owner":owner,"root":root,"repository":intent.repository},
-        "settings":settings_for_test()}),
-            Vec::new(),
-        )
-        .unwrap();
-    manager.insert_loaded(&id, &discovered);
+    let discovered = if managed {
+        manager.insert_loaded(&owner, &owning_session);
+        owning_session
+    } else {
+        let id = new_id();
+        let session = manager
+            .write_new(
+                &id,
+                json!({"id":id,"cwd":cwd,
+            "discovery":{"owner":owner,"root":root,"repository":intent.repository},
+            "settings":settings_for_test()}),
+                Vec::new(),
+            )
+            .unwrap();
+        manager.insert_loaded(&id, &session);
+        session
+    };
     assert!(discovered.attachment_root.get().is_none());
     discovered.verify_workspace().unwrap();
     let (request, reference) = attached_input(&discovered, GIF);
@@ -236,6 +255,18 @@ fn save_attachment_refuses_discovered_cwd_swap_between_verify_and_pin() {
     assert!(discovered.attachment_root.get().is_none());
 
     fs::remove_file(&cwd).unwrap();
+    fs::rename(&detached, &cwd).unwrap();
+    let result = tool.save(&call, &cancel, || {
+        fs::rename(&cwd, &detached).unwrap();
+        fs::create_dir(&cwd).unwrap();
+    });
+    assert!(
+        result.is_err(),
+        "a replacement directory must not be pinned"
+    );
+    assert!(!cwd.join("saved.gif").exists());
+    assert!(!detached.join("saved.gif").exists());
+    fs::remove_dir(&cwd).unwrap();
     fs::rename(&detached, &cwd).unwrap();
     tool.save(&call, &cancel, || {}).unwrap();
     assert_eq!(fs::read(cwd.join("saved.gif")).unwrap(), GIF);

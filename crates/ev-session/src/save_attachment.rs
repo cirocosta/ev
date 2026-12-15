@@ -136,22 +136,34 @@ impl SaveAttachment {
                 "attachment MIME type does not match the stored bytes",
             ));
         }
-        let admitted = session.verify_workspace_path()?;
-        after_verify();
-        let workspace = if let Some(root) = session.attachment_root.get() {
-            root
+        // keep the same directory open across verification. a path alone does
+        // not identify the directory if it is replaced before the first pin.
+        let candidate = if session.attachment_root.get().is_none() {
+            Some(WorkspaceRoot::pin(Path::new(&session.cwd()))?)
         } else {
-            let cwd = session.cwd();
-            let configured = Path::new(&cwd);
-            // open the admitted path without following any substituted symlink.
-            // plain sessions may start with a configured cwd alias.
-            let root = match admitted {
-                Some(canonical) => WorkspaceRoot::open_admitted(configured, canonical)?,
-                None => WorkspaceRoot::pin(configured)?,
-            };
-            // do not cache an invalid candidate; the next save may retry.
-            root.verify()?;
-            session.attachment_root.get_or_init(|| root)
+            None
+        };
+        let admitted = session.verify_workspace_path()?;
+        let root = session
+            .attachment_root
+            .get()
+            .or(candidate.as_ref())
+            .expect("an existing or candidate workspace root");
+        if admitted
+            .as_ref()
+            .is_some_and(|path| path != &root.canonical)
+        {
+            return Err(SessionError::conflict("attachment workspace root changed"));
+        }
+        after_verify();
+        // do not cache an invalid candidate; the next save may retry.
+        root.verify()?;
+        let workspace = match candidate {
+            Some(root) => session.attachment_root.get_or_init(|| root),
+            None => session
+                .attachment_root
+                .get()
+                .expect("workspace root pinned"),
         };
         publish(
             workspace,
