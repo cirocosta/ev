@@ -62,7 +62,12 @@ struct FirstInputTests {
 
     @Test(arguments: [true, false]) func freshFirstWaitsForColdReplayAndCapability(capabilityFirst: Bool) async throws {
         let firsts = store()
-        let (id, _) = await firsts.start("cold start", incarnation: "fixture", for: ref)
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(id: id, text: "cold start", expectedIncarnation: "fixture", attempted: false),
+            pairing: "",
+            for: ref
+        )
         let receipts = Receipts()
         let client = waitingClient("cold")
         let opened = SessionModel(
@@ -91,7 +96,12 @@ struct FirstInputTests {
 
     @Test(arguments: [true, false]) func createdFirstIgnoresWarmListingAndRejectsReplacement(replaced: Bool) async {
         let firsts = store()
-        let (id, _) = await firsts.start("original", incarnation: "original", for: ref)
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(id: id, text: "original", expectedIncarnation: "original", attempted: false),
+            pairing: "",
+            for: ref
+        )
         let receipts = Receipts()
         let client = waitingClient("warm")
         let opened = SessionModel(
@@ -119,11 +129,17 @@ struct FirstInputTests {
     @Test(arguments: [true, false]) func createdPlanRequiresItsReplayedProof(matches: Bool) async throws {
         let firsts = store()
         let proof = SessionModel.PlanningReceipt(lineage: "plan-lineage", sequence: 2)
-        let (id, _) = await firsts.start(
-            "plan work",
-            incarnation: "fixture",
-            planningReceipt: proof,
-            requiresPlanning: true,
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(
+                id: id,
+                text: "plan work",
+                expectedIncarnation: "fixture",
+                planningReceipt: proof,
+                requiresPlanning: true,
+                attempted: false
+            ),
+            pairing: "",
             for: ref
         )
         let receipts = Receipts()

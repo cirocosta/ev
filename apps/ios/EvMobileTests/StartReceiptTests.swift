@@ -93,7 +93,7 @@ struct StartReceiptTests {
             "fix the race", photos: attempt.photos.map(\.staged), for: ref,
             after: attempt, incarnation: "life", in: store, current: { old }
         ))
-        let ticket = try #require(result.ticket)
+        let ticket = result.ticket
         let files = FirstInputFiles(directory: root)
         let record = try #require(files.read(ref))
         let set = try #require(record.photoSet)
@@ -116,7 +116,7 @@ struct StartReceiptTests {
             "fix the race", photos: attempt.photos.map(\.staged), for: ref,
             after: attempt, in: firsts, current: { old }
         ))
-        let input = try #require(written.saved?.input)
+        let input = written.saved.input
         try await firsts.keep(input, for: ref, pairing: old.pairing)
         #expect(await !StartPairing.recoverUnbound(
             attempt, at: ref, written: written, firsts: firsts, starts: starts, current: { old }
@@ -130,7 +130,7 @@ struct StartReceiptTests {
         let kept = try #require(await StartPairing.keep("fix the race", for: ref, after: sent(on: old), in: store) {
             old
         })
-        #expect(kept.kept)
-        #expect(await store.pending(ref)?.input == FirstInput(id: kept.id, text: "fix the race"))
+        #expect(await store.pending(ref)?.input == kept.saved.input)
+        #expect(kept.saved.input.text == "fix the race")
     }
 }

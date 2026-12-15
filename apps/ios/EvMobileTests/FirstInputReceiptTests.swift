@@ -13,9 +13,8 @@ extension FirstInputTests {
         for (life, pairing) in [("life-b", "pair-a"), ("life-a", "pair-b")] {
             do {
                 _ = try await firsts.keepRecoveredPhotos(
-                    [image],
+                    FirstInput.DraftCopy(incarnation: life, attachments: [image]),
                     matching: input,
-                    life: life,
                     forDraft: false,
                     at: ref,
                     pairing: pairing
@@ -28,9 +27,8 @@ extension FirstInputTests {
         try await firsts.keep(changed, for: ref, pairing: "pair-a")
         do {
             _ = try await firsts.keepRecoveredPhotos(
-                [image],
+                FirstInput.DraftCopy(incarnation: "life-a", attachments: [image]),
                 matching: input,
-                life: "life-a",
                 forDraft: true,
                 at: ref,
                 pairing: "pair-a"
@@ -43,7 +41,12 @@ extension FirstInputTests {
     @Test func attemptedStartCannotReplaceItsSavedPhotoRefs() async throws {
         let firsts = store()
         let photo = StagedPhoto(bytes: Data([1, 2]), mime: "image/png")
-        let (id, _) = await firsts.start("hello", photos: [photo], incarnation: "fixture", for: ref)
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(id: id, text: "hello", photos: [photo], expectedIncarnation: "fixture", attempted: false),
+            pairing: "",
+            for: ref
+        )
         let original = Attachment(ref: "aaa", name: "photo-1", mime: "image/png")
         let replacement = Attachment(ref: "bbb", name: "photo-1", mime: "image/png")
         try? await firsts.attach([replacement], to: id, life: "other", at: ref, pairing: "")
@@ -51,11 +54,8 @@ extension FirstInputTests {
         #expect(await firsts.pending(ref)?.input.attachments.isEmpty == true)
         try await firsts.attach([original], to: id, life: "fixture", at: ref, pairing: "")
         try await firsts.markAttempted(
-            id,
+            FirstInput(id: id, text: "hello", attachments: [original], planningReceipt: nil),
             life: "fixture",
-            text: "hello",
-            attachments: [original],
-            planningReceipt: nil,
             at: ref,
             pairing: ""
         )
@@ -113,8 +113,8 @@ extension FirstInputTests {
     }
 
     @Test func aStartWithNoMessageKeepsNothing() async {
-        let (_, kept) = await store().start("", for: ref)
-        #expect(kept)
+        let kept = await store().start(FirstInput(id: EvID.make(), text: ""), pairing: "", for: ref) != nil
+        #expect(!kept)
         #expect(await store().pending(ref) == nil)
         #expect(!FileManager.default.fileExists(atPath: directory.path()))
     }
@@ -135,7 +135,12 @@ extension FirstInputTests {
     @Test func anImageOnlyStartIsKeptThenAttached() async throws {
         let firsts = store()
         let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
-        let (id, kept) = await firsts.start("", photos: [photo], incarnation: "fixture", for: ref)
+        let id = EvID.make()
+        let kept = await firsts.start(
+            FirstInput(id: id, text: "", photos: [photo], expectedIncarnation: "fixture", attempted: false),
+            pairing: "",
+            for: ref
+        ) != nil
         #expect(kept)
         #expect(await firsts.pending(ref)?.input == FirstInput(
             id: id,
@@ -200,7 +205,8 @@ extension FirstInputTests {
     /// An offer the person has not answered goes once the journal shows
     /// the message arrived after all, as a late delivery would.
     @Test func anOfferGoesWhenItsInputArrives() async throws {
-        let (id, _) = await store().start("late but there", for: ref)
+        let id = EvID.make()
+        _ = await store().start(FirstInput(id: id, text: "late but there"), pairing: "", for: ref)
         try await store().pin("fixture", input: id, at: ref, pairing: "")
         let opened = model(nil, Receipts(), store(), recovers: true)
         try replay(opened)

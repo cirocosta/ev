@@ -3,12 +3,9 @@ import Foundation
 
 /// The message a session was started with, kept on the phone from the
 /// moment the session exists until its server has it (#1566). The page
-/// that sends it may never get to: the system can end the app between
-/// the start and the send. Opening the session again sends it once more
-/// under the same id, which the server knows if it already has it.
-/// After a relaunch it is never sent on its own: the person sends it or
-/// discards it, since by then the session may be another one under the
-/// same id.
+/// that would send it may never appear if the system ends the app.
+/// On relaunch the person decides whether to retry the same input ID or
+/// discard it. A reused session ID alone does not establish ownership.
 struct FirstInput: Codable, Hashable {
     let id: String
     let text: String
@@ -111,11 +108,8 @@ actor FirstInputs {
     }
 
     struct StartResult {
-        let id: String
-        let kept: Bool
-        let created: Bool
-        let saved: Kept?
-        let ticket: StartTicket?
+        let saved: Kept
+        let ticket: StartTicket
     }
 
     private let directory: URL
@@ -135,53 +129,16 @@ actor FirstInputs {
         self.starts = starts
     }
 
-    /// The id a start's first message goes under, and whether it is kept
-    /// on disk: only then may the start let go of its draft. A start with
-    /// no message, as one by voice, keeps nothing.
-    /// `id` is the attempt's, fixed before its create request, so a start
-    /// handed off twice is still one input.
-    func start(
-        _ text: String, photos: [StagedPhoto] = [], id: String = EvID.make(), pairing: String = "",
-        incarnation: String? = nil, planningReceipt: SessionModel.PlanningReceipt? = nil,
-        requiresPlanning: Bool = false,
-        for ref: SessionRef
-    ) -> (id: String, kept: Bool) {
-        let result = startTracked(
-            text,
-            photos: photos,
-            id: id,
-            pairing: pairing,
-            incarnation: incarnation,
-            planningReceipt: planningReceipt,
-            requiresPlanning: requiresPlanning,
-            for: ref
-        )
-        return (result.id, result.kept)
-    }
-
-    func startTracked(
-        _ text: String, photos: [StagedPhoto], id: String, pairing: String, incarnation: String?,
-        planningReceipt: SessionModel.PlanningReceipt?, requiresPlanning: Bool, for ref: SessionRef
-    ) -> StartResult {
-        let input = FirstInput(
-            id: id,
-            text: text,
-            photos: photos,
-            expectedIncarnation: incarnation,
-            planningReceipt: planningReceipt,
-            requiresPlanning: requiresPlanning,
-            attempted: incarnation == nil
-        )
-        _ = files
-        let empty = StartResult(id: id, kept: true, created: false, saved: nil, ticket: nil)
-        let failed = StartResult(id: id, kept: false, created: false, saved: nil, ticket: nil)
-        guard !input.isEmpty else { return empty }
+    /// Pins the original payload before a create hands off its draft.
+    /// Retrying a handoff can reuse only the same pairing and input.
+    func start(_ input: FirstInput, pairing: String, for ref: SessionRef) -> StartResult? {
+        guard !input.isEmpty else { return nil }
         do {
             if var existing = files.read(ref) {
-                guard existing.pairing == pairing, existing.input.id == id,
+                guard existing.pairing == pairing, existing.input.id == input.id,
                       let saved = files.materialize(existing, at: ref),
-                      saved.input.text == text, saved.input.photos == photos,
-                      saved.input.requiresPlanning == requiresPlanning else { return failed }
+                      saved.input.text == input.text, saved.input.photos == input.photos,
+                      saved.input.requiresPlanning == input.requiresPlanning else { return nil }
                 if existing.photoSet == nil {
                     existing = try files.write(saved, at: ref, verified: true)
                 }
@@ -191,7 +148,7 @@ actor FirstInputs {
             let record = try files.write(saved, at: ref, onlyNew: true)
             return result(saved, record: record, created: true)
         } catch {
-            return failed
+            return nil
         }
     }
 
@@ -202,10 +159,10 @@ actor FirstInputs {
         with draft: Draft,
         photos: [StartPhoto],
         life: String,
-        at ref: SessionRef,
-        pairing: String
+        at ref: SessionRef
     ) throws -> StartTicket {
-        guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard let pairing = original.pairing?.pairing,
+              !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               original.prompt?.mode == draft.mode,
               let record = files.read(ref), let kept = files.materialize(record, at: ref),
               kept.pairing == pairing, kept.input.id == original.firstInput,
@@ -231,7 +188,7 @@ actor FirstInputs {
         )
         let replacement = Kept(server: kept.server, session: kept.session, input: input, at: kept.at, pairing: pairing)
         let updated = try files.write(replacement, at: ref, verified: true)
-        guard let ticket = result(replacement, record: updated, created: false).ticket else { throw changedInput() }
+        guard let ticket = result(replacement, record: updated, created: false)?.ticket else { throw changedInput() }
         return ticket
     }
 
@@ -252,20 +209,12 @@ actor FirstInputs {
         try files.update(record, at: ref)
     }
 
-    func markAttempted(
-        _ id: String,
-        life: String,
-        text: String,
-        attachments: [Attachment],
-        planningReceipt: SessionModel.PlanningReceipt?,
-        at ref: SessionRef,
-        pairing: String
-    ) throws {
-        var record = try record(ref, id: id, life: life, pairing: pairing)
-        guard record.input.text.trimmingCharacters(in: .whitespacesAndNewlines) == text,
-              record.input.attachments == attachments, record.input.planningReceipt == planningReceipt
+    func markAttempted(_ input: FirstInput, life: String, at ref: SessionRef, pairing: String) throws {
+        var record = try record(ref, id: input.id, life: life, pairing: pairing)
+        guard record.input.text.trimmingCharacters(in: .whitespacesAndNewlines) == input.text,
+              record.input.attachments == input.attachments, record.input.planningReceipt == input.planningReceipt
         else {
-            throw EvError(status: 0, code: "first_input_changed", message: "The saved message changed.")
+            throw changedInput()
         }
         record.input.attempted = true
         try files.update(record, at: ref)
@@ -287,7 +236,6 @@ actor FirstInputs {
         return kept
     }
 
-    /// The file's record for `ref`, whatever pairing kept it.
     private var files: FirstInputFiles {
         let files = FirstInputFiles(directory: directory)
         if !swept {
@@ -297,9 +245,9 @@ actor FirstInputs {
         return files
     }
 
-    private func result(_ saved: Kept, record: FirstInputFiles.Record, created: Bool) -> StartResult {
+    private func result(_ saved: Kept, record: FirstInputFiles.Record, created: Bool) -> StartResult? {
         guard let set = record.photoSet else {
-            return StartResult(id: saved.input.id, kept: false, created: false, saved: nil, ticket: nil)
+            return nil
         }
         var metadata = saved.input
         metadata.photos = []
@@ -311,7 +259,7 @@ actor FirstInputs {
             revision: set.id,
             created: created
         )
-        return StartResult(id: saved.input.id, kept: true, created: created, saved: saved, ticket: ticket)
+        return StartResult(saved: saved, ticket: ticket)
     }
 
     private func matches(_ record: FirstInputFiles.Record, ticket: StartTicket, ref: SessionRef) -> Bool {
@@ -372,9 +320,11 @@ actor FirstInputs {
     }
 
     func keepRecoveredPhotos(
-        _ attachments: [Attachment], matching original: FirstInput, life: String,
+        _ uploaded: FirstInput.DraftCopy, matching original: FirstInput,
         forDraft: Bool, at ref: SessionRef, pairing: String
     ) throws -> FirstInput {
+        let life = uploaded.incarnation
+        let attachments = uploaded.attachments
         guard !life.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               var record = files.read(ref), let kept = files.materialize(record, at: ref),
               kept.pairing == pairing, kept.input == original,
@@ -385,14 +335,11 @@ actor FirstInputs {
         }
         var input = kept.input
         if forDraft {
-            input.draftCopy = FirstInput.DraftCopy(incarnation: life, attachments: attachments)
+            input.draftCopy = uploaded
+            record.input.draftCopy = uploaded
         } else {
             input.attachments = attachments
-        }
-        if forDraft {
-            record.input.draftCopy = input.draftCopy
-        } else {
-            record.input.attachments = input.attachments
+            record.input.attachments = attachments
         }
         try files.update(record, at: ref)
         return input

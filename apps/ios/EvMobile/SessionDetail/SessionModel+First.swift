@@ -18,8 +18,13 @@ extension SessionModel {
 
     func markFirstAttempted(_ item: Outgoing, incarnation: String) async throws {
         try await firsts.markAttempted(
-            item.id, life: incarnation, text: item.text, attachments: item.attachments,
-            planningReceipt: item.planningReceipt, at: ref, pairing: client.endpoint.pairing
+            FirstInput(
+                id: item.id,
+                text: item.text,
+                attachments: item.attachments,
+                planningReceipt: item.planningReceipt
+            ),
+            life: incarnation, at: ref, pairing: client.endpoint.pairing
         )
     }
 
@@ -138,7 +143,8 @@ extension SessionModel {
         }
         do {
             let saved = try await firsts.keepRecoveredPhotos(
-                attachments, matching: input, life: life, forDraft: forDraft, at: ref, pairing: pairing
+                FirstInput.DraftCopy(incarnation: life, attachments: attachments),
+                matching: input, forDraft: forDraft, at: ref, pairing: pairing
             )
             guard current(), client.endpoint.pairing == pairing else { return nil }
             recovered = saved

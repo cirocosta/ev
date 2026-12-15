@@ -3,6 +3,18 @@ import EvKit
 import Foundation
 import Testing
 
+/// An inbox with one share of two photos, and a start of the first,
+/// handed off: its first message is kept by `FirstInputs`.
+private struct HandedOff {
+    let root: URL
+    let inbox: ShareInbox
+    let photo: URL
+    let other: URL
+    let starts: PendingStarts
+    let firsts: FirstInputs
+    let attempt: Attempt
+}
+
 /// A photo start is on disk before its create request (#1568), and a
 /// relaunch resumes that same attempt: same id, server, pairing, first
 /// input and request, or nothing at all.
@@ -61,7 +73,7 @@ struct PendingStartTests {
         let ref = SessionRef(server: server, id: attempt.id)
         let firsts = FirstInputs(directory: firstsDirectory)
         let starts = PendingStarts(directory: directory)
-        try await starts.save(try #require(PendingStart(attempt)))
+        try await starts.save(#require(PendingStart(attempt)))
         let written = try #require(await StartPairing.keep(
             attempt.prompt!.message, photos: attempt.photos.map(\.staged), for: ref,
             after: attempt, in: firsts, current: { pairing }
@@ -146,7 +158,7 @@ struct PendingStartTests {
         #expect(await starts.all().count == 1, "kept for the pairing it belongs to")
 
         let ref = SessionRef(server: server, id: original.id)
-        _ = await firsts.start("look", id: original.firstInput, pairing: pairing.pairing, for: ref)
+        _ = await firsts.start(FirstInput(id: original.firstInput, text: "look"), pairing: pairing.pairing, for: ref)
         #expect(await firsts.pending(ref, pairing: other.pairing) == nil)
         #expect(await firsts.pending(ref, pairing: pairing.pairing) != nil)
     }
@@ -171,7 +183,7 @@ struct PendingStartTests {
         try await starts.save(#require(PendingStart(attempt, inbox: inbox)))
         let firsts = FirstInputs(directory: firstsDirectory, starts: starts)
         let ref = SessionRef(server: server, id: attempt.id)
-        _ = await firsts.start("look", id: attempt.firstInput, pairing: pairing.pairing, for: ref)
+        _ = await firsts.start(FirstInput(id: attempt.firstInput, text: "look"), pairing: pairing.pairing, for: ref)
         let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
 
         let (released, release) = AsyncStream<Void>.makeStream()
@@ -194,18 +206,6 @@ struct PendingStartTests {
         #expect(await ShareIntake(inbox: inbox).available().isEmpty)
     }
 
-    /// An inbox with one share of two photos, and a start of the first,
-    /// handed off: its first message is kept by `FirstInputs`.
-    private struct HandedOff {
-        let root: URL
-        let inbox: ShareInbox
-        let photo: URL
-        let other: URL
-        let starts: PendingStarts
-        let firsts: FirstInputs
-        let attempt: Attempt
-    }
-
     private func handedOff() async throws -> HandedOff {
         let root = FileManager.default.temporaryDirectory.appending(path: "share-\(UUID().uuidString)")
         let inbox = ShareInbox(root: root)
@@ -223,8 +223,7 @@ struct PendingStartTests {
         try await starts.save(#require(PendingStart(attempt, inbox: inbox)))
         let firsts = FirstInputs(directory: firstsDirectory, starts: starts)
         _ = await firsts.start(
-            "look",
-            id: attempt.firstInput,
+            FirstInput(id: attempt.firstInput, text: "look"),
             pairing: pairing.pairing,
             for: SessionRef(server: server, id: attempt.id)
         )
@@ -359,8 +358,12 @@ struct PendingStartTests {
         #expect(await starts.offered(in: model, firsts: firsts)?.0.session == original.id, "not handed off yet")
 
         // the handoff: kept under the attempt's own input id.
-        let written = await firsts.start("look", id: original.firstInput, pairing: pairing.pairing, for: ref)
-        #expect(written.id == original.firstInput)
+        let written = await firsts.start(
+            FirstInput(id: original.firstInput, text: "look"),
+            pairing: pairing.pairing,
+            for: ref
+        )
+        #expect(written?.saved.input.id == original.firstInput)
         #expect(await starts.offered(in: model, firsts: firsts) == nil, "the session's recovery offers it")
         #expect(await starts.all().isEmpty)
 

@@ -38,16 +38,14 @@ enum StartPairing {
         let message = attempt.prompt?.message ?? ""
         let knownLife: String? = attempt.uncertain || life.isEmpty ? nil : session.incarnation
         guard let written = await keep(
-                  message, photos: attempt.photos.map(\.staged), for: ref, after: attempt,
-                  incarnation: knownLife, in: firsts, current: current
-              ), written.kept, let saved = written.saved, let ticket = written.ticket,
-              saved.pairing == client.endpoint.pairing,
-              saved.input.id == attempt.firstInput, saved.input.text == message,
-              saved.input.photos == attempt.photos.map(\.staged),
-              saved.input.requiresPlanning == (attempt.prompt?.mode == .plan)
+            message, photos: attempt.photos.map(\.staged), for: ref, after: attempt,
+            incarnation: knownLife, in: firsts, current: current
+        ), written.saved.pairing == client.endpoint.pairing
         else {
             throw StartRefusal("The original session identity is unavailable. Review the saved message in the session.")
         }
+        let saved = written.saved
+        let ticket = written.ticket
         if saved.input.expectedIncarnation == nil,
            await recoverUnbound(attempt, at: ref, written: written, firsts: firsts, starts: starts, current: current)
         {
@@ -66,12 +64,13 @@ enum StartPairing {
         _ attempt: Attempt, at ref: SessionRef, written: FirstInputs.StartResult, firsts: FirstInputs = .shared,
         starts: PendingStarts = .shared, current: () -> Endpoint?
     ) async -> Bool {
+        let saved = written.saved
         guard attempt.uncertain, let pairing = attempt.pairing, pairing == current(),
-              let saved = written.saved, let ticket = written.ticket, saved.pairing == pairing.pairing,
+              saved.pairing == pairing.pairing,
               saved.input.id == attempt.firstInput, saved.input.expectedIncarnation == nil,
               saved.input.attempted, saved.input.text == (attempt.prompt?.message ?? ""),
               saved.input.photos == attempt.photos.map(\.staged),
-              await canHandoff(ticket, at: ref, after: attempt, firsts: firsts, current: current),
+              await canHandoff(written.ticket, at: ref, after: attempt, firsts: firsts, current: current),
               await starts.retire(
                   server: ref.server,
                   session: ref.id,
@@ -91,14 +90,15 @@ enum StartPairing {
         incarnation: String? = nil,
         in store: FirstInputs = .shared, current: () -> Endpoint?
     ) async -> FirstInputs.StartResult? {
-        guard let pairing = done.pairing, pairing == current() else { return nil }
-        let written = await store.startTracked(
-            message, photos: photos, id: done.firstInput, pairing: pairing.pairing,
-            incarnation: incarnation, planningReceipt: done.planningReceipt,
-            requiresPlanning: done.prompt?.mode == .plan, for: ref
-        )
+        guard let pairing = done.pairing, pairing == current(), let written = await store.start(
+            FirstInput(
+                id: done.firstInput, text: message, photos: photos, expectedIncarnation: incarnation,
+                planningReceipt: done.planningReceipt, requiresPlanning: done.prompt?.mode == .plan,
+                attempted: incarnation == nil
+            ), pairing: pairing.pairing, for: ref
+        ) else { return nil }
         guard pairing == current() else {
-            if let ticket = written.ticket { await store.rollback(ticket, at: ref) }
+            await store.rollback(written.ticket, at: ref)
             return nil
         }
         return written

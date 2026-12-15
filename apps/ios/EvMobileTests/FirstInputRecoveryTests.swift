@@ -7,19 +7,22 @@ extension FirstInputTests {
     @Test func recoveredPlanFirstKeepsItsSelectionGuardAfterModeChanges() async throws {
         let firsts = store()
         let proof = SessionModel.PlanningReceipt(lineage: "plan-lineage", sequence: 2)
-        let (id, _) = await firsts.start(
-            "plan work",
-            incarnation: "fixture",
-            planningReceipt: proof,
-            requiresPlanning: true,
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(
+                id: id,
+                text: "plan work",
+                expectedIncarnation: "fixture",
+                planningReceipt: proof,
+                requiresPlanning: true,
+                attempted: false
+            ),
+            pairing: "",
             for: ref
         )
         try await firsts.markAttempted(
-            id,
+            FirstInput(id: id, text: "plan work", attachments: [], planningReceipt: proof),
             life: "fixture",
-            text: "plan work",
-            attachments: [],
-            planningReceipt: proof,
             at: ref,
             pairing: ""
         )
@@ -49,7 +52,18 @@ extension FirstInputTests {
 
     @Test func lostPlanSetupOffersSavedDraftWithoutSendingInGo() async throws {
         let firsts = store()
-        let (id, _) = await firsts.start("plan work", incarnation: "fixture", requiresPlanning: true, for: ref)
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(
+                id: id,
+                text: "plan work",
+                expectedIncarnation: "fixture",
+                requiresPlanning: true,
+                attempted: false
+            ),
+            pairing: "",
+            for: ref
+        )
         let receipts = Receipts()
         let opened = model(nil, receipts, store(), recovers: true)
         try replay(opened)
@@ -66,7 +80,8 @@ extension FirstInputTests {
 
     @Test func firstRetryPersistsInitiallyKnownIdentityBeforePosting() async throws {
         let firsts = store()
-        let (id, _) = await firsts.start("hello", for: ref)
+        let id = EvID.make()
+        _ = await firsts.start(FirstInput(id: id, text: "hello"), pairing: "", for: ref)
         let receipts = Receipts()
         let opened = model(FirstInput(id: id, text: "hello"), receipts, firsts)
         fixtureLife(opened)
@@ -89,7 +104,8 @@ extension FirstInputTests {
     /// again if left and opened anew, and sends it under its kept id once
     /// the person says so.
     @Test func anUnsentFirstMessageIsOfferedAfterARelaunch() async throws {
-        let (id, kept) = await store().start("fix the flaky test", for: ref)
+        let id = EvID.make()
+        let kept = await store().start(FirstInput(id: id, text: "fix the flaky test"), pairing: "", for: ref) != nil
         #expect(kept)
         try await store().pin("fixture", input: id, at: ref, pairing: "")
         let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
@@ -119,7 +135,8 @@ extension FirstInputTests {
     /// The server took it before the app ended: the journal shows it, so
     /// nothing is offered, and the kept copy goes.
     @Test func aFirstMessageTheJournalHoldsIsNotOffered() async throws {
-        let (id, _) = await store().start("already there", for: ref)
+        let id = EvID.make()
+        _ = await store().start(FirstInput(id: id, text: "already there"), pairing: "", for: ref)
         try await store().pin("fixture", input: id, at: ref, pairing: "")
         let receipts = Receipts()
         let opened = model(nil, receipts, store(), recovers: true)
@@ -130,7 +147,8 @@ extension FirstInputTests {
     }
 
     @Test func anUnpinnedFirstIsNotSettledByAnotherJournal() async throws {
-        let (id, _) = await store().start("possibly sent", for: ref)
+        let id = EvID.make()
+        _ = await store().start(FirstInput(id: id, text: "possibly sent"), pairing: "", for: ref)
         let opened = model(nil, Receipts(), store(), recovers: true)
         try replay(opened, recorded: [id])
         await until { opened.recovered != nil }
@@ -139,7 +157,7 @@ extension FirstInputTests {
     }
 
     @Test func aDiscardedFirstMessageIsForgotten() async throws {
-        _ = await store().start("never mind", for: ref)
+        _ = await store().start(FirstInput(id: EvID.make(), text: "never mind"), pairing: "", for: ref)
         let opened = model(nil, Receipts(), store(), recovers: true)
         try replay(opened)
         await until { opened.recovered != nil }

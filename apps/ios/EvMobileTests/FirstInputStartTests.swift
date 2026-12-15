@@ -8,10 +8,12 @@ extension FirstInputTests {
         for (text, life, pairing) in [
             ("/plan B", "fixture", ""), ("B", "other", ""), ("B", "fixture", "other"),
         ] {
+            var changed = attempt
+            changed.pairing = Endpoint(baseURL: ref.server, token: "", pairing: pairing)
             await #expect(throws: (any Error).self) {
                 try await firsts.replaceUnattempted(
-                    attempt, with: Draft(text: text, revision: 2), photos: [photo],
-                    life: life, at: ref, pairing: pairing
+                    changed, with: Draft(text: text, revision: 2), photos: [photo],
+                    life: life, at: ref
                 )
             }
         }
@@ -22,34 +24,37 @@ extension FirstInputTests {
         let a = StartPhoto(photo: Composer.Photo(bytes: Data([1]), mime: "image/png"))
         let b = StartPhoto(photo: Composer.Photo(bytes: Data([2]), mime: "image/png"))
         var attempt = Attempt(machine: ref.server, id: ref.id, place: .ownFolder, project: nil)
+        attempt.pairing = Endpoint(baseURL: ref.server, token: "", pairing: "")
         attempt.prompt = Draft(text: "A", revision: 1)
         attempt.photos = [a]
-        let (id, _) = await firsts.start(
-            "A",
-            photos: [a.staged],
-            id: attempt.firstInput,
-            incarnation: "fixture",
+        let id = attempt.firstInput
+        _ = await firsts.start(
+            FirstInput(id: id, text: "A", photos: [a.staged], expectedIncarnation: "fixture", attempted: false),
+            pairing: "",
             for: ref
         )
         await rejectsChangedStart(attempt, firsts: firsts, photo: b)
+        var unpaired = attempt
+        unpaired.pairing = nil
+        await #expect(throws: (any Error).self) {
+            try await firsts.replaceUnattempted(
+                unpaired, with: Draft(text: "B", revision: 2), photos: [b], life: "fixture", at: ref
+            )
+        }
         try await firsts.replaceUnattempted(
             attempt,
             with: Draft(text: "B", revision: 2),
             photos: [b],
             life: "fixture",
-            at: ref,
-            pairing: ""
+            at: ref
         )
         let saved = try #require(await store().pending(ref)?.input)
         #expect(saved.text == "B" && saved.photos == [b.staged])
         let attachment = Attachment(ref: "b", name: "photo-1", mime: "image/png")
         try await firsts.attach([attachment], to: id, life: "fixture", at: ref, pairing: "")
         try await firsts.markAttempted(
-            id,
+            FirstInput(id: id, text: "B", attachments: [attachment], planningReceipt: nil),
             life: "fixture",
-            text: "B",
-            attachments: [attachment],
-            planningReceipt: nil,
             at: ref,
             pairing: ""
         )
@@ -59,8 +64,7 @@ extension FirstInputTests {
                 with: Draft(text: "C", revision: 3),
                 photos: [a],
                 life: "fixture",
-                at: ref,
-                pairing: ""
+                at: ref
             )
         }
         #expect(await store().pending(ref)?.input.photos == [b.staged])
@@ -68,8 +72,13 @@ extension FirstInputTests {
 
     @Test func startPreservesOlderUnboundInputAndAttemptState() async throws {
         let firsts = store()
-        let (id, _) = await firsts.start("earlier", id: "same", for: ref)
-        _ = await firsts.start("later", id: id, incarnation: "replacement", for: ref)
+        let id = "same"
+        _ = await firsts.start(FirstInput(id: id, text: "earlier"), pairing: "", for: ref)
+        _ = await firsts.start(
+            FirstInput(id: id, text: "later", expectedIncarnation: "replacement", attempted: false),
+            pairing: "",
+            for: ref
+        )
         let old = try #require(await store().pending(ref)?.input)
         #expect(old.text == "earlier" && old.expectedIncarnation == nil && old.attempted)
     }
@@ -78,16 +87,24 @@ extension FirstInputTests {
         let firsts = store()
         let planRef = SessionRef(server: ref.server, id: "plan")
         let proof = SessionModel.PlanningReceipt(lineage: "plan-lineage", sequence: 7)
-        let (planID, _) = await firsts.start("plan", incarnation: "created", requiresPlanning: true, for: planRef)
+        let planID = EvID.make()
+        _ = await firsts.start(
+            FirstInput(
+                id: planID,
+                text: "plan",
+                expectedIncarnation: "created",
+                requiresPlanning: true,
+                attempted: false
+            ),
+            pairing: "",
+            for: planRef
+        )
         try await firsts.confirmPlanning(proof, id: planID, life: "created", at: planRef, pairing: "")
         #expect(await store().pending(planRef)?.input.planningReceipt == proof)
         #expect(await store().pending(planRef)?.input.attempted == false)
         try await firsts.markAttempted(
-            planID,
+            FirstInput(id: planID, text: "plan", attachments: [], planningReceipt: proof),
             life: "created",
-            text: "plan",
-            attachments: [],
-            planningReceipt: proof,
             at: planRef,
             pairing: ""
         )
@@ -96,7 +113,12 @@ extension FirstInputTests {
 
     @Test func createdFirstNeverPostsPayloadDifferentFromItsSavedInput() async {
         let firsts = store()
-        let (id, _) = await firsts.start("saved text", incarnation: "fixture", for: ref)
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(id: id, text: "saved text", expectedIncarnation: "fixture", attempted: false),
+            pairing: "",
+            for: ref
+        )
         let receipts = Receipts()
         let client = waitingClient("mismatch")
         let opened = SessionModel(
@@ -150,7 +172,12 @@ extension FirstInputTests {
     @Test func uncertainFirstRetryKeepsItsOriginalTrimmedPayload() async {
         let firsts = store()
         let text = "  keep these words  \n"
-        let (id, _) = await firsts.start(text, incarnation: "fixture", for: ref)
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(id: id, text: text, expectedIncarnation: "fixture", attempted: false),
+            pairing: "",
+            for: ref
+        )
         let firstReceipt = Receipts()
         let client = waitingClient("first")
         let first = SessionModel(

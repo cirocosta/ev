@@ -224,19 +224,6 @@ struct NewSessionView: View {
         }
     }
 
-    private var modelPicker: some View {
-        let name = catalog == nil ? "" : selection.choice.model
-        let restriction = permissions == "ask" ? "Ask" : permissions == "read-only" ? "Read only" : nil
-        let label = catalog == nil && currentCatalog != nil ? "Models unavailable" : name.isEmpty ? "Model" : name
-        let title = [label, restriction].compactMap(\.self).joined(separator: " · ")
-        let effort = catalog == nil ? "" : selection.effort
-        return Menu { settings } label: {
-            Chip(title, symbol: "cpu")
-        }
-        .accessibilityIdentifier("model-picker")
-        .accessibilityValue(effort.isEmpty ? "" : "\(effort.capitalized) effort")
-    }
-
     private var chips: some View {
         NewSessionChoices(
             fleet: model, target: target?.id, project: $project, machine: $machine,
@@ -247,7 +234,15 @@ struct NewSessionView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("repository-chip")
-        } model: { modelPicker } computer: { computerPicker }
+        } model: {
+            StartModelPicker(
+                catalog: catalog, catalogAnswered: currentCatalog != nil, usualName: usualName,
+                selection: $selection, permissions: $permissions
+            ) {
+                error = nil
+                catalogRetry += 1
+            }
+        } computer: { computerPicker }
     }
 
     private var computerName: String {
@@ -391,8 +386,7 @@ private extension NewSessionView {
         do {
             let ref = SessionRef(server: machine, id: saved.session.id)
             let ticket = try await FirstInputs.shared.replaceUnattempted(
-                saved.attempt, with: draft, photos: images, life: saved.session.incarnation,
-                at: ref, pairing: pairing.pairing
+                saved.attempt, with: draft, photos: images, life: saved.session.incarnation, at: ref
             )
             guard model.client(for: machine)?.endpoint == pairing else { throw StartRefusal(StartPairing.replaced) }
             guard created?.attempt == saved.attempt else {
@@ -428,8 +422,7 @@ private extension NewSessionView {
                         with: draft,
                         photos: images,
                         life: life,
-                        at: ref,
-                        pairing: pairing.pairing
+                        at: ref
                     )
                     guard model.client(for: saved.machine)?.endpoint == pairing else {
                         throw StartRefusal(StartPairing.replaced)
@@ -643,68 +636,9 @@ private extension NewSessionView {
 
 /// What the session runs on: a model by its provider, and its effort.
 private extension NewSessionView {
-    @ViewBuilder
-    var settings: some View {
-        if let catalog {
-            Picker("Model", selection: pick) {
-                ForEach(usual?.models ?? catalog.models, id: \.self) {
-                    Text($0).tag(ModelChoice(provider: usualName, model: $0))
-                }
-            }
-            // the other providers the server knows, each a menu of its models.
-            ForEach(others) { other in
-                Picker(other.name, selection: pick) {
-                    ForEach(other.models, id: \.self) { Text($0).tag(ModelChoice(provider: other.name, model: $0)) }
-                }
-                .pickerStyle(.menu)
-            }
-            Picker("Effort", selection: $selection.effort) {
-                ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
-            }
-            .pickerStyle(.menu)
-        } else if currentCatalog != nil {
-            Button("Retry Loading Models", systemImage: "arrow.clockwise") {
-                error = nil
-                catalogRetry += 1
-            }
-        }
-        Picker("Permissions", selection: $permissions) {
-            Text("Full access").tag("full-access")
-            Text("Ask before acting").tag("ask")
-            Text("Read only").tag("read-only")
-        }
-        .pickerStyle(.menu)
-    }
-
-    /// A pick by hand: that provider's model, at an effort it runs at.
-    var pick: Binding<ModelChoice> {
-        Binding {
-            selection.choice
-        } set: { choice in
-            guard let catalog, catalog.offers(choice) else { return }
-            selection.choice = choice
-            selection.deliberate = true
-            selection.effort = catalog.effort(keeping: selection.effort, for: choice)
-        }
-    }
-
-    /// The provider the server uses when none is named, and the rest.
+    /// The provider the server uses when none is named.
     var usualName: String {
         target?.info?.defaults.provider ?? ""
-    }
-
-    var usual: Catalog.Provider? {
-        catalog?.providers.first { $0.name == usualName }
-    }
-
-    var others: [Catalog.Provider] {
-        (catalog?.providers ?? []).filter { $0.name != usual?.name && !$0.models.isEmpty }
-    }
-
-    /// The efforts the chosen model can run at, on its own provider.
-    var efforts: [String] {
-        let offered = catalog?.efforts(for: selection.choice) ?? []
-        return offered.isEmpty ? [selection.effort] : offered
     }
 
     var catalogKey: StartCatalogKey? {
@@ -882,6 +816,15 @@ private extension NewSessionView {
             }
             throw error
         }
+        try await keepAttachments(attachments, input: input, session: session, done: done, ref: ref)
+        created = nil
+        return attachments
+    }
+
+    /// Keep uploaded references and their bytes before handing off the message.
+    func keepAttachments(
+        _ attachments: [Attachment], input: String, session: SessionInfo, done: Attempt, ref: SessionRef
+    ) async throws {
         if !attachments.isEmpty {
             guard let pairing = done.pairing else { throw StartRefusal(StartPairing.replaced) }
             do {
@@ -898,8 +841,6 @@ private extension NewSessionView {
                 throw error
             }
         }
-        created = nil
-        return attachments
     }
 
     /// One try of the request; a photo start is on disk before it goes.
