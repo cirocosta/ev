@@ -291,8 +291,9 @@ A session accepts commands from one client at a time, its controller. A
 session with no controller accepts commands from any client. The
 `control.claim` command makes the caller the controller and takes control
 from whoever held it. After that, commands from another `X-Ev-Client` get
-`409` with code `not_controller`. Reading a session, including its event
-stream, needs no control.
+`409` with code `not_controller`. Guarded inputs, interrupts, and decisions
+can request control on acceptance; see [commands](http-api-commands.md).
+Reading a session, including its event stream, needs no control.
 
 ## Conditional archive
 

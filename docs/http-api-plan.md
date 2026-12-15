@@ -48,10 +48,16 @@ guard returns `400`. An explicit steer uses `input.submit` with the current
 turn and incarnation guard instead, without a planning-selection guard.
 Omitting `expected_planning` from `input.submit_plan` requires Plan mode
 to be active at admission, so that form cannot guard a Go draft.
+To request takeover with a fresh guarded draft, put `take_control: true`
+inside `input` with `expected_incarnation`. The server transfers control only
+if it admits that draft; a stale Plan selection or lineage does not take
+control. See [input recovery](http-api-session-recovery.md#recover-input).
 If the server lacks `session-inputs-v2`, keep the draft and upgrade the server.
 
-After an uncertain reply, retry with the same lineage, input ID, payload,
-and guard. The server recovers an accepted input before checking the current
+After an uncertain reply, preserve the same lineage, input ID, payload,
+and guard for any retry. Check the original owner before retrying; a fresh
+takeover request can still transfer control if the first did not arrive. The server recovers an accepted input before checking the current
 selection. An exact retry can return `200` after Plan mode ends without adding
-a second input. A different lineage returns `409` even for an accepted ID.
+a second input or taking control again. A different lineage returns `409`
+even for an accepted ID.
 Never replace the lineage or input ID to recover an uncertain submit.

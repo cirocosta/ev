@@ -101,7 +101,9 @@ retry. The top-level `seq` remains the sampled high-water mark and may be
 later. A nonblank accepted input on a capable server returns the receipt and
 lineage. Do not advance an event cursor from either response sequence. A valid
 blank non-compaction input without attachments is a successful no-op with no input
-record or receipt. Attachment-only and compaction requests are not blank.
+record or receipt when `take_control` is omitted or false. A takeover request
+requires nonblank text or an attachment. Attachment-only and compaction
+requests are not blank.
 
 After an uncertain response, query the original owner with the input ID.
 
@@ -124,12 +126,14 @@ that removed the input from the queue.
 | `consumed` | A local shell or compaction consumed the input. `resolved_seq` names the discard recording that consumption. |
 
 Check the returned ID and incarnation against the selected session, and compare
-the lineage when one was pinned. A receipt or status proves admission. Delivery
-or consumption does not prove successful completion. Follow the appropriate turn
-to `turn.end` for its outcome. An exact retry uses the frozen request and same
+the lineage when one was pinned. A receipt or status proves admission.
+Control may have changed since then. Follow the appropriate turn to
+`turn.end` for its outcome. An exact retry uses the frozen request and same
 input ID, owner, route, session, and incarnation. A Plan submit also requires
 the original lineage. Do not substitute a new identity or lineage to recover
-an uncertain attempt.
+an uncertain attempt. An exact replay does not take control again if the
+input was recorded. Do not automatically claim control or add takeover after
+an ambiguous response. The original request could still be in flight.
 
 An `input_id_conflict` means this ID belongs to different content or a
 different command. A lookup of that ID cannot establish acceptance of your
@@ -142,9 +146,11 @@ owner. `Client::submit` and its async `Transport` equivalent take
 `SubmitOptions`. Set `expected_incarnation`, and for a guarded queued draft
 also set `plan_lineage` and `expected_planning`. The latter requires a
 nonempty lineage and `queue` mode. Passing `Some(incarnation)` remains an
-incarnation-only shorthand. These methods report whether admission is
-uncertain. They retry a transient failure only with an incarnation or Plan
-lineage fence, using the same request and ID. Swift's
+incarnation-only shorthand. Set `take_control` only for a confirmed takeover.
+It does not apply to setup or shell commands. These methods report whether
+admission is uncertain. They retry a transient failure only with an
+incarnation or Plan lineage fence, using the same request and ID, and do not
+automatically retry a takeover after an ambiguous failure. Swift's
 `EvClient.input` returns `SessionInput`, and `sessionPage` returns `SessionPage`. Callers check
 capabilities and retain the original identity. The desktop and iOS clients keep
 uncertain sends for reconciliation.

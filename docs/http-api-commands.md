@@ -1,38 +1,18 @@
 # Session commands
 
-A command is how a client changes a session: send input, stop a turn,
-answer an approval, switch the model. Every command goes to one route,
-`POST /v1/sessions/{id}/commands`, as a JSON object whose `type` names
-the command. Read [HTTP API](http-api.md) first for how to reach the
-server and for the error format.
+Send a JSON object with a `type` field to `POST /v1/sessions/{id}/commands`.
+See [HTTP API](http-api.md) for connection and error details and
+[an example](http-api-example.md) for a complete session.
 
-In this example, `id` holds the id of an existing session:
+A successful response such as `{"seq": 1}` usually reports the journal
+high-water mark after handling. It may include unrelated records. Use
+[input receipts](http-api-session-recovery.md#recover-input) for admission
+and `turn.end` for completion.
 
-```sh
-sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
-curl --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
-  -d '{"type":"control.claim"}' \
-  "http://localhost/v1/sessions/$id/commands"
-```
-
-Example response, from the server's recorded contract test:
-
-```json
-{"seq": 1}
-```
-
-For ordinary commands, `seq` is the journal high-water mark sampled
-after handling. It can include unrelated records and does not identify
-a record written by the command, prove that it wrote anything, or say
-that its work finished.
-
-- `meta.change` returns the sequence of its metadata record, including
-  on replay with the same recorded `request_id` and matching change.
-  A guarded title edit can also return its `title_edit` receipt.
-- `project.move` returns `project` and the high-water mark sampled while
-  the manager holds the lock of the session it operates on. An exact
-  replay does not append an association and can return a later `seq`
-  than the original association record.
+- `meta.change` returns its metadata record's sequence, including on a
+  matching `request_id` replay. A guarded edit can include `title_edit`.
+- `project.move` returns `project` and the high-water mark sampled under
+  the session lock. Replay can return a later sequence without appending.
 
 ## Rules that every command shares
 
@@ -41,10 +21,9 @@ with `no such session` before the body is decoded. It then decodes the
 body strictly: an unknown `type` or an unknown field answers `400` with
 `invalid command: ...`.
 
-Commands other than `control.claim` and `voice.record` run these checks.
-A guarded `turn.interrupt` with `take_control: true` checks the named turn
-instead of requiring existing control. [Opt-in decisions](#take-control-with-a-decision)
-may also bypass the controller check:
+These checks apply to commands other than `control.claim` and `voice.record`.
+Guarded input, `turn.interrupt`, and [decisions](#take-control-with-a-decision)
+can request `take_control: true` to transfer control on acceptance.
 
 | Check | Failure |
 | --- | --- |
@@ -52,12 +31,9 @@ may also bypass the controller check:
 | No other client controls the session | `409` `not_controller`: `another client controls this session` |
 | A session with a server-managed workspace has finished preparing it | `503` `unavailable`: `the managed workspace is not ready` |
 
-A session without a controller accepts commands from any client. The
-client is the `X-Ev-Client` header of the request. An [atomic decision](#take-control-with-a-decision)
-can bypass the controller check without a separate claim.
-
-Three design rules make commands safe to send again after a lost
-response:
+The `X-Ev-Client` header identifies the caller. A session without a
+controller accepts commands from any client. After a lost response,
+check which retry rule applies.
 
 - A command that creates something carries an `id` that the client
   chooses: 32 lowercase hexadecimal characters. The same id with the same
@@ -111,6 +87,7 @@ been copied back can be claimed so that a client can close it again.
 | --- | --- | --- |
 | `id` | Yes | Client-chosen input id, 32 lowercase hex characters. |
 | `expected_incarnation` | No | Nonempty incarnation from the session entry. A mismatch returns `409` with reason `input_incarnation_mismatch`. See [input recovery](http-api-session-recovery.md#recover-input). |
+| `take_control` | No | Boolean. Request control on fresh admission. Defaults to `false`. |
 | `text` | Yes, unless there are attachments | The message. At most 1 MiB. |
 | `mode` | Yes | `steer` or `queue`. See below. |
 | `attachments` | No | Up to 8 PNG, JPEG, or GIF images. Each names an uploaded blob by `ref`; upload it first using the [guarded blob route](http-api-routes.md#session-files). The server fills in the other fields except `name`. |
@@ -129,8 +106,23 @@ step, and tool calls of that step that have not started are skipped. A `queue`
 input waits until the turn ends. For an explicit steer, use `input.submit`
 with the running `turn` and incarnation guard; it has no planning-selection guard.
 
-An input with blank text and no attachments is accepted and ignored: the
-response is `200` and no record is written; a `compact` input is
+With `take_control: true`, send a nonempty `expected_incarnation` and an
+ordinary input with nonblank text or an attachment. It must be a `queue`
+without `turn`, or a `steer` naming the running `turn`. The server rejects
+special inputs such as compaction, resume, review, voice, plan revision,
+and implementation. A remote parent cannot request input takeover.
+For `input.submit_plan`, put `take_control` and `expected_incarnation` inside
+`input`; the lineage and Plan selection guards still apply. See
+[guarded input recovery](http-api-session-recovery.md#recover-input).
+
+Under the owner lock, the server checks the guards, appends the fresh input,
+then transfers control. Refusals, pending storage repairs and replays leave
+control unchanged. The server never repairs storage during takeover or
+journals the flag. A receipt proves admission only. Settings, explicit
+claims and shell commands remain separate operations.
+
+Without `take_control`, an input with blank text and no attachments is
+accepted and ignored: the response is `200` and no record is written; a `compact` input is
 recorded. A `mode` other than `steer` or `queue` answers `400` with
 `input mode must be steer or queue`.
 
