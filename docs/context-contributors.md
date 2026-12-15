@@ -38,7 +38,8 @@ needs no restart. Use a separate server with its own `EV_STATE`, as
   which adds skill bodies and Plan mode guidance before a request.
 - [runtime.rs](../crates/ev-session/src/runtime.rs): `run_loop` (the
   threshold and the trigger), `compact_inner`, `keep_boundary`,
-  `estimate`, and `capture_prompt`.
+  `estimate`, and `capture_prompt`. [summary.rs](../crates/ev-session/src/runtime/summary.rs)
+  builds the bounded fallback summary request.
 - [hosted.rs](../crates/ev-session/src/runtime/hosted.rs): the loop for
   the `claude` adapter.
 - [authority.rs](../crates/ev-protocol/src/authority.rs):

@@ -344,6 +344,12 @@ an argument, each shows the current value. `ev ask --id ID` with these
 flags changes an idle session before it continues. [Sessions](sessions.md)
 covers the commands themselves.
 
+Selecting the current connection without a model keeps the session's
+current model. Switching to another connection without a model selects
+that connection's default. Newly selected model IDs must be nonblank, at
+most 512 bytes, and contain no control characters. A custom ID need not
+appear in the picker, though the provider must support it.
+
 ## Files in the configuration directory
 
 The configuration directory is `$EV_HOME`, `~/.ev` by default. All files
