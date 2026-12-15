@@ -45,7 +45,8 @@ public struct PlanHandoff: Equatable, Sendable {
     /// goes again as it is, whatever is read now: it is never given a new
     /// id, a newer plan's revision or its text. Otherwise a new one.
     public static func attempt(
-        after last: PlanHandoff?, version: String, content: String, expectedIncarnation: String? = nil, requiresIncarnation: Bool = false, id: () -> String = EvID.make
+        after last: PlanHandoff?, version: String, content: String, expectedIncarnation: String? = nil,
+        requiresIncarnation: Bool = false, id: () -> String = EvID.make
     ) -> PlanHandoff {
         if var pending = last, pending.isPending {
             pending.phase = .sending
@@ -61,7 +62,12 @@ public struct PlanHandoff: Equatable, Sendable {
     /// Exactly what the server takes, the same for each send of it.
     public var command: Command {
         if let expectedIncarnation {
-            return .implementPlanGuarded(id: id, version: version, content: content, expectedIncarnation: expectedIncarnation)
+            return .implementPlanGuarded(
+                id: id,
+                version: version,
+                content: content,
+                expectedIncarnation: expectedIncarnation
+            )
         }
         return .implementPlan(id: id, version: version, content: content)
     }

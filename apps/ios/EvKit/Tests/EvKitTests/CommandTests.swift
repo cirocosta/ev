@@ -114,7 +114,10 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     // a failure after the stream opened is its last frame, with the status
     // a plain response would have carried.
     #expect(throws: EvError.self) {
-        try EvClient.preparation(Data(#"{"type":"error","message":"no","code":"invalid","status":400}"#.utf8), id: "abc")
+        try EvClient.preparation(
+            Data(#"{"type":"error","message":"no","code":"invalid","status":400}"#.utf8),
+            id: "abc"
+        )
     }
 }
 
@@ -383,7 +386,22 @@ func commandConflictKeepsTheOptionalReason(typed: Bool) throws {
     }
 }
 
+@Test(arguments: [
+    (Command.GoalAction.pause, "goal.pause"), (.resume, "goal.resume"), (.clear, "goal.clear"),
+])
+func goalActionsGuardBothCommandAndClaim(action: Command.GoalAction, type: String) throws {
+    let command = Command.goalActionGuarded(action, expectedIncarnation: "life")
+    #expect(try json(command) == ["type": .string(type), "expected_incarnation": .string("life")])
+    #expect(command.claimIncarnation == "life")
+}
+
 @Test func setupCommandsKeepOptionalIncarnation() throws {
+    let goal = Command.setGoal(id: "g", objective: "ship it", expectedIncarnation: "life")
+    #expect(try json(goal) == [
+        "type": .string("goal.set"), "id": .string("g"), "objective": .string("ship it"),
+        "expected_incarnation": .string("life"),
+    ])
+    #expect(goal.claimIncarnation == "life")
     #expect(try json(.setPlanning(true, expectedIncarnation: "life")) == [
         "type": .string("planning.set"), "enabled": .bool(true), "expected_incarnation": .string("life"),
     ])

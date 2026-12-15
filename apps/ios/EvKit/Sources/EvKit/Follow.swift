@@ -190,6 +190,27 @@ public extension EvClient {
                 throw EvError(status: 0, code: "cursor", message: "the session log is another life of it")
             }
         }
+
+        /// Admit the next record or ignore a prefix repeated at replay start.
+        mutating func accept(_ event: Event, replayBoundary: inout Bool) throws -> Bool {
+            if case .live = event.payload {
+                guard cursor >= held else {
+                    throw EvError(status: 0, code: "cursor", message: "the session log is shorter than the view's")
+                }
+                replayBoundary = false
+            }
+            guard event.seq > 0 else { return true }
+            if replayBoundary, event.seq <= cursor { return false }
+            let (next, overflow) = cursor.addingReportingOverflow(1)
+            guard !overflow, event.seq == next else {
+                badSequence += 1
+                throw EvError(status: 0, code: "sequence", message: "the server sent events out of sequence")
+            }
+            replayBoundary = false
+            cursor = event.seq
+            badSequence = 0
+            return true
+        }
     }
 
     /// Reads one connection of the event stream, yielding what arrives
@@ -244,33 +265,10 @@ public extension EvClient {
                 throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
             }
             position.undecodable = 0
-            if case .live = event.payload, position.cursor < position.held {
-                // the replay ended before records the view holds: the
-                // journal started over since. the view starts over too,
-                // as from a cursor past the end, and so does the kept log.
-                throw EvError(status: 0, code: "cursor", message: "the session log is shorter than the view's")
-            }
-            if case .live = event.payload {
-                replayBoundary = false
-            }
-            if event.seq > 0 {
-                // a server may repeat the retained prefix at the start of a
-                // replay. once it advances, every record must be next.
-                if replayBoundary, event.seq <= position.cursor {
-                    continue
-                }
-                let (next, overflow) = position.cursor.addingReportingOverflow(1)
-                guard !overflow, event.seq == next else {
-                    position.badSequence += 1
-                    throw EvError(status: 0, code: "sequence", message: "the server sent events out of sequence")
-                }
-                replayBoundary = false
-                position.cursor = event.seq
-                position.badSequence = 0
-                if log != nil {
-                    unkept.append((event.seq, encoded))
-                    unkeptBytes += encoded.count
-                }
+            guard try position.accept(event, replayBoundary: &replayBoundary) else { continue }
+            if event.seq > 0, log != nil {
+                unkept.append((event.seq, encoded))
+                unkeptBytes += encoded.count
             }
             if let log, !unkept.isEmpty, event.seq == 0 || unkeptBytes > 256 << 10 {
                 log.keep(key, unkept, in: generation, lineage: lineage)

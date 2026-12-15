@@ -235,65 +235,6 @@ public final class EvClient: Sendable {
         }
     }
 
-    public func sessions() async throws -> [SessionInfo] {
-        try await send(request("/v1/sessions"), as: [SessionInfo].self)
-    }
-
-    public func session(_ id: String) async throws -> SessionInfo {
-        try await send(request("/v1/sessions/\(id)"), as: SessionInfo.self)
-    }
-
-    /// Where a new session works on its machine.
-    public enum Place: Hashable, Sendable {
-        /// A persistent folder the server allocates for the session.
-        case ownFolder
-        case directory(String)
-    }
-
-    /// Creates a session on this server's machine.
-    public func createSession(
-        id: String = EvID.make(),
-        place: Place,
-        project: String? = nil,
-        permissions: String? = nil,
-        provider: String? = nil,
-        model: String? = nil,
-        effort: String? = nil
-    ) async throws -> SessionInfo {
-        struct Body: Encodable {
-            var projectID: String?
-            var id: String
-            var cwd: String
-            var general: Bool?
-            var permissions: String?
-            var provider: String?
-            var model: String?
-            var effort: String?
-
-            enum CodingKeys: String, CodingKey {
-                case projectID = "project_id"
-                case id, cwd, general, permissions, provider, model, effort
-            }
-        }
-        let nonempty = { (s: String?) in s.flatMap { $0.isEmpty ? nil : $0 } }
-        var body = Body(
-            projectID: nonempty(project), id: id, cwd: "",
-            permissions: nonempty(permissions), provider: nonempty(provider),
-            model: nonempty(model), effort: nonempty(effort)
-        )
-        switch place {
-        case .ownFolder: body.general = true
-        case let .directory(path): body.cwd = path
-        }
-        // the server refuses unknown fields; nil fields stay off the wire.
-        let data = try JSONEncoder().encode(body)
-        let session = try await send(request("/v1/sessions", method: "POST", body: data), as: SessionInfo.self)
-        guard session.id == id else {
-            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another session")
-        }
-        return session
-    }
-
     /// `GET /v1/sessions/{id}/file`: a text file of the session, by its
     /// path in the session's directory.
     public func file(_ session: String, path: String) async throws -> FileContent {
@@ -364,9 +305,13 @@ public final class EvClient: Sendable {
                   let lineage = receipt.lineage, !lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   details?.lineage.map({ $0 == lineage }) ?? true
             else {
-                throw EvError(status: 502, code: "invalid_result", message: "The server answered with an invalid input receipt")
+                throw EvError(
+                    status: 502,
+                    code: "invalid_result",
+                    message: "The server answered with an invalid input receipt"
+                )
             }
-        } else if details?.nonblank == true && (details?.guarded == true || receipt.hasLineage) {
+        } else if details?.nonblank == true, details?.guarded == true || receipt.hasLineage {
             throw EvError(status: 502, code: "invalid_result", message: "The server omitted the input receipt")
         }
         return receipt
@@ -416,7 +361,8 @@ public final class EvClient: Sendable {
     ) async throws -> Attachment {
         for id in [session, expectedIncarnation] {
             guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  id != ".", id != "..", !id.contains("/"), !id.contains("\\") else {
+                  id != ".", id != "..", !id.contains("/"), !id.contains("\\")
+            else {
                 throw EvError(status: 400, code: "invalid_id", message: "Invalid session ID or incarnation.")
             }
         }
@@ -447,24 +393,6 @@ public final class EvClient: Sendable {
             throw EvError(status: 502, code: "blob_too_large", message: "The attachment is larger than allowed.")
         }
         return data
-    }
-
-    /// Creates session `id` as a fork of `session`, holding its
-    /// conversation through the message recorded at `seq`. The fork works
-    /// in the origin's directory: the conversation is copied, the files
-    /// are shared. Asking again with the same id and seq returns the fork.
-    public func fork(_ session: String, id: String, at seq: UInt64, expectedIncarnation: String? = nil) async throws -> SessionInfo {
-        struct Body: Encodable {
-            var id: String
-            var seq: UInt64
-            var expectedIncarnation: String?
-            enum CodingKeys: String, CodingKey { case id, seq; case expectedIncarnation = "expected_incarnation" }
-        }
-        let body = try JSONEncoder().encode(Body(id: id, seq: seq, expectedIncarnation: expectedIncarnation))
-        return try await send(
-            request("/v1/sessions/\(session)/forks", method: "POST", body: body),
-            as: SessionInfo.self
-        )
     }
 
     /// Fetches the closed fence at a UTF-8 offset in a recorded message.

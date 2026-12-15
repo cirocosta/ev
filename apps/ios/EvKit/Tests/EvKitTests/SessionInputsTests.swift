@@ -2,7 +2,12 @@
 import Foundation
 import Testing
 
-@Test(arguments: [(9, "session-inputs-v2", true), (9, "session-inputs-v1", false), (8, "session-inputs-v2", false), (9, "", false)])
+@Test(arguments: [
+    (9, "session-inputs-v2", true),
+    (9, "session-inputs-v1", false),
+    (8, "session-inputs-v2", false),
+    (9, "", false),
+])
 func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: String, supported: Bool) throws {
     let data = Data("{\"api\":\(api),\"capabilities\":[\"\(capability)\"]}".utf8)
     let info = try JSONDecoder().decode(ServerInfo.self, from: data)
@@ -11,8 +16,8 @@ func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: Stri
 
 @Test func forkIncludesOptionalSourceIncarnation() async throws {
     let client = ServerStub.client { n, request in
-        let body = try! JSONDecoder().decode(JSONValue.self, from: request.httpBody ?? bodyData(request))
-        guard case let .object(object) = body else { Issue.record("not an object"); return .init(status: 500) }
+        guard let body = try? JSONDecoder().decode(JSONValue.self, from: request.httpBody ?? bodyData(request)),
+              case let .object(object) = body else { Issue.record("not an object"); return .init(status: 500) }
         #expect(object["expected_incarnation"] == (n == 0 ? nil : .string("source-life")))
         return .init(body: Data(#"{"id":"fork"}"#.utf8))
     }
@@ -23,12 +28,15 @@ func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: Stri
 @Test func guardedInputReceipt() async throws {
     let id = String(repeating: "a", count: 32)
     let client = ServerStub.client { _, request in
-        let body = try! JSONDecoder().decode(JSONValue.self, from: request.httpBody ?? bodyData(request))
-        guard case let .object(object) = body else { Issue.record("not an object"); return .init(status: 500) }
+        guard let body = try? JSONDecoder().decode(JSONValue.self, from: request.httpBody ?? bodyData(request)),
+              case let .object(object) = body else { Issue.record("not an object"); return .init(status: 500) }
         #expect(object["expected_incarnation"] == .string("life"))
         return .init(body: Data("{\"seq\":9,\"lineage\":\"l\",\"input\":{\"id\":\"\(id)\",\"seq\":7}}".utf8))
     }
-    let receipt = try await client.commandReceipt("s", .submitGuarded(id: id, text: "hi", mode: .queue, expectedIncarnation: "life"))
+    let receipt = try await client.commandReceipt(
+        "s",
+        .submitGuarded(id: id, text: "hi", mode: .queue, expectedIncarnation: "life")
+    )
     #expect(receipt.seq == 9)
     #expect(receipt.input?.id == id)
     #expect(receipt.input?.seq == 7)
@@ -40,7 +48,8 @@ func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: Stri
     var expected: [String: JSONValue] = [
         "type": .string("input.submit_plan"), "lineage": .string("l"), "input": .object(input),
     ]
-    #expect(try json(.submitPlan(id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l")) == expected)
+    #expect(try json(.submitPlan(id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l")) ==
+        expected)
     input["expected_incarnation"] = .string("life")
     expected["input"] = .object(input)
     #expect(try json(.submitPlanGuarded(
@@ -71,7 +80,12 @@ func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: Stri
     let client = ServerStub.client { n, request in
         #expect(request.url?.path == "/v1/sessions/\(id)/inputs/\(id)")
         let returned = n == 0 ? id : String(repeating: "b", count: 32)
-        return .init(body: Data("{\"id\":\"\(returned)\",\"seq\":2,\"lineage\":\"l\",\"incarnation\":\"life\",\"status\":\"delivered\",\"resolved_seq\":3,\"turn\":\"t\"}".utf8))
+        return .init(
+            body: Data(
+                ("{\"id\":\"\(returned)\",\"seq\":2,\"lineage\":\"l\",\"incarnation\":\"life\","
+                    + "\"status\":\"delivered\",\"resolved_seq\":3,\"turn\":\"t\"}").utf8
+            )
+        )
     }
     let input = try await client.input(id, id: id)
     #expect(input.status == .delivered)
@@ -87,7 +101,12 @@ func guardedCapabilityRequiresBothVersionAndExactName(api: Int, capability: Stri
         #expect(request.url?.path == "/v1/session-page")
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems ?? []
         if n == 0 { #expect(query.isEmpty) } else {
-            #expect(query == [.init(name: "limit", value: "50"), .init(name: "status", value: "idle,running"), .init(name: "top_level", value: "true"), .init(name: "cursor", value: "a+/=")])
+            #expect(query == [
+                .init(name: "limit", value: "50"),
+                .init(name: "status", value: "idle,running"),
+                .init(name: "top_level", value: "true"),
+                .init(name: "cursor", value: "a+/="),
+            ])
         }
         return .init(body: Data(#"{"sessions":[{"id":"s","status":"idle"}],"next_cursor":"next"}"#.utf8))
     }
@@ -131,7 +150,7 @@ func bodyData(_ request: URLRequest) -> Data {
     #"{"id":"%ID%","seq":2,"lineage":"l","status":"discarded","resolved_seq":2}"#,
     #"{"id":"%ID%","seq":2,"lineage":"l","status":"consumed","resolved_seq":1}"#,
 ])
-func inputLookupRejectsInvalidState(body: String) async throws {
+func inputLookupRejectsInvalidState(body: String) async {
     let id = String(repeating: "a", count: 32)
     let client = ServerStub.client { _, _ in .init(body: Data(body.replacingOccurrences(of: "%ID%", with: id).utf8)) }
     await #expect(throws: EvError.self) { try await client.input(id, id: id) }
@@ -146,11 +165,14 @@ func inputLookupRejectsInvalidState(body: String) async throws {
     #"{"seq":9,"input":{"id":"%ID%","seq":7}}"#,
     #"{"seq":9,"lineage":" ","input":{"id":"%ID%","seq":7}}"#,
 ])
-func guardedReceiptRejectsInvalidEvidence(body: String) async throws {
+func guardedReceiptRejectsInvalidEvidence(body: String) async {
     let id = String(repeating: "a", count: 32)
     let client = ServerStub.client { _, _ in .init(body: Data(body.replacingOccurrences(of: "%ID%", with: id).utf8)) }
     await #expect(throws: EvError.self) {
-        try await client.commandReceipt("s", .submitGuarded(id: id, text: "hi", mode: .queue, expectedIncarnation: "life"))
+        try await client.commandReceipt(
+            "s",
+            .submitGuarded(id: id, text: "hi", mode: .queue, expectedIncarnation: "life")
+        )
     }
     #expect(ServerStub.requests(of: client).count == 1)
 }
@@ -162,12 +184,29 @@ func guardedReceiptRejectsInvalidEvidence(body: String) async throws {
         return .init(body: Data(body.utf8))
     }
     await #expect(throws: EvError.self) {
-        try await client.commandReceipt("s", .submitPlanGuarded(id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l", expectedIncarnation: "life"))
+        try await client.commandReceipt(
+            "s",
+            .submitPlanGuarded(
+                id: id,
+                text: "hi",
+                mode: .queue,
+                attachments: [],
+                turn: nil,
+                lineage: "l",
+                expectedIncarnation: "life"
+            )
+        )
     }
     await #expect(throws: EvError.self) {
-        try await client.commandReceipt("s", .submitPlan(id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l"))
+        try await client.commandReceipt(
+            "s",
+            .submitPlan(id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l")
+        )
     }
-    #expect(try await client.commandReceipt("s", .submitGuarded(id: id, text: " \n", mode: .queue, expectedIncarnation: "life")).input == nil)
+    #expect(try await client.commandReceipt(
+        "s",
+        .submitGuarded(id: id, text: " \n", mode: .queue, expectedIncarnation: "life")
+    ).input == nil)
 }
 
 @Test(arguments: [
@@ -176,7 +215,7 @@ func guardedReceiptRejectsInvalidEvidence(body: String) async throws {
     #"{"sessions":[{"id":"1"}],"next_cursor":"old"}"#,
     #"{"sessions":[],"next_cursor":"next"}"#,
 ])
-func sessionPageRejectsInvalidProgress(body: String) async throws {
+func sessionPageRejectsInvalidProgress(body: String) async {
     let client = ServerStub.client { _, _ in .init(body: Data(body.utf8)) }
     await #expect(throws: EvError.self) { try await client.sessionPage(limit: 1, cursor: "old") }
 }
@@ -184,7 +223,12 @@ func sessionPageRejectsInvalidProgress(body: String) async throws {
 @Test func inputReceiptDistinguishesMissingFromNullAndModernOmission() async throws {
     let id = String(repeating: "a", count: 32)
     let client = ServerStub.client { n, _ in
-        let bodies = [#"{"seq":9}"#, #"{"seq":9,"input":null}"#, #"{"seq":9,"lineage":"l"}"#, #"{"seq":9,"lineage":"other"}"#]
+        let bodies = [
+            #"{"seq":9}"#,
+            #"{"seq":9,"input":null}"#,
+            #"{"seq":9,"lineage":"l"}"#,
+            #"{"seq":9,"lineage":"other"}"#,
+        ]
         return .init(body: Data(bodies[n].utf8))
     }
     let plain = Command.submit(id: id, text: "hi", mode: .queue)
@@ -192,7 +236,10 @@ func sessionPageRejectsInvalidProgress(body: String) async throws {
     await #expect(throws: (any Error).self) { try await client.commandReceipt("s", plain) }
     await #expect(throws: EvError.self) { try await client.commandReceipt("s", plain) }
     await #expect(throws: EvError.self) {
-        try await client.commandReceipt("s", .submitPlan(id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l"))
+        try await client.commandReceipt(
+            "s",
+            .submitPlan(id: id, text: "hi", mode: .queue, attachments: [], turn: nil, lineage: "l")
+        )
     }
 }
 
@@ -201,19 +248,26 @@ func sessionPageRejectsInvalidProgress(body: String) async throws {
     let encoded = try json(command)
     #expect(encoded["type"] == .string("input.submit"))
     #expect(encoded["expected_incarnation"] == .string("life"))
-    #expect(encoded["implementation"] == .object(["version": .string("v"), "content": .string("plan"), "goal": .bool(true)]))
+    #expect(encoded["implementation"] == .object([
+        "version": .string("v"),
+        "content": .string("plan"),
+        "goal": .bool(true),
+    ]))
 }
 
 @Test func guardedClaimKeepsTheOriginalIncarnation() async throws {
     let id = String(repeating: "a", count: 32)
     let client = ServerStub.client { n, _ in
         switch n {
-        case 0: return .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8))
-        case 1: return .init(body: Data(#"{"seq":1}"#.utf8))
-        default: return .init(body: Data("{\"seq\":3,\"lineage\":\"l\",\"input\":{\"id\":\"\(id)\",\"seq\":2}}".utf8))
+        case 0: .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8))
+        case 1: .init(body: Data(#"{"seq":1}"#.utf8))
+        default: .init(body: Data("{\"seq\":3,\"lineage\":\"l\",\"input\":{\"id\":\"\(id)\",\"seq\":2}}".utf8))
         }
     }
-    _ = try await client.commandReceiptClaiming("s", .submitGuarded(id: id, text: "hi", mode: .queue, expectedIncarnation: "life"))
+    _ = try await client.commandReceiptClaiming(
+        "s",
+        .submitGuarded(id: id, text: "hi", mode: .queue, expectedIncarnation: "life")
+    )
     let requests = ServerStub.requests(of: client)
     #expect(requests.count == 3)
     let body = try JSONDecoder().decode(JSONValue.self, from: requests[1].httpBody ?? bodyData(requests[1]))
@@ -223,7 +277,10 @@ func sessionPageRejectsInvalidProgress(body: String) async throws {
 @Test func aRefusedGuardedClaimDoesNotFallBackOrRetry() async {
     let client = ServerStub.client { _, _ in .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8)) }
     await #expect(throws: EvError.self) {
-        try await client.commandReceiptClaiming("s", .submitGuarded(id: "a", text: "hi", mode: .queue, expectedIncarnation: "life"))
+        try await client.commandReceiptClaiming(
+            "s",
+            .submitGuarded(id: "a", text: "hi", mode: .queue, expectedIncarnation: "life")
+        )
     }
     #expect(ServerStub.requests(of: client).count == 2)
 }

@@ -12,7 +12,13 @@ private let ref = String(repeating: "ab", count: 32)
         #expect((request.httpBody ?? bodyData(request)) == bytes)
         return .init(body: Data(#"{"ref":"\#(ref)","mime":"image/png"}"#.utf8))
     }
-    let guarded = try await client.uploadBlob("s", expectedIncarnation: "first-life", data: bytes, mime: "image/png", name: "image")
+    let guarded = try await client.uploadBlob(
+        "s",
+        expectedIncarnation: "first-life",
+        data: bytes,
+        mime: "image/png",
+        name: "image"
+    )
     let plain = try await client.uploadBlob("s", data: bytes, mime: "image/png", name: "image")
     #expect(guarded == Attachment(ref: ref, name: "image", mime: "image/png"))
     #expect(plain == guarded)
@@ -42,7 +48,13 @@ func refusedUploadNeverFallsBackToAnUnguardedPost(status: Int) async {
     for invalid in ["", " ", ".", "..", "a/b", "a\\b"] {
         for (session, incarnation) in [(invalid, "life"), ("s", invalid)] {
             await #expect(throws: EvError.self) {
-                try await client.uploadBlob(session, expectedIncarnation: incarnation, data: Data([1]), mime: "image/png", name: "photo")
+                try await client.uploadBlob(
+                    session,
+                    expectedIncarnation: incarnation,
+                    data: Data([1]),
+                    mime: "image/png",
+                    name: "photo"
+                )
             }
         }
     }
@@ -58,7 +70,7 @@ func refusedUploadNeverFallsBackToAnUnguardedPost(status: Int) async {
     #expect(asked.first?.httpMethod == "GET")
 }
 
-@Test func blobReportsAMissingAttachment() async throws {
+@Test func blobReportsAMissingAttachment() async {
     let client = ServerStub.client { _, _ in
         ServerStub.Answer(status: 404, body: Data(#"{"error":"no such blob","code":"not_found"}"#.utf8))
     }
@@ -66,7 +78,7 @@ func refusedUploadNeverFallsBackToAnUnguardedPost(status: Int) async {
     #expect(error?.status == 404)
 }
 
-@Test func blobRefusesARefThatIsNotADigest() async throws {
+@Test func blobRefusesARefThatIsNotADigest() async {
     let client = ServerStub.client { _, _ in ServerStub.Answer() }
     for bad in ["", "../info", "ab/cd", String(repeating: "a", count: 65)] {
         await #expect(throws: EvError.self) { try await client.blob("demo", ref: bad) }

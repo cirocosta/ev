@@ -58,10 +58,15 @@ public extension EvClient {
         if let cursor { query.append(.init(name: "cursor", value: cursor)) }
         let page = try await send(request("/v1/session-page", query: query), as: SessionPage.self)
         guard page.sessions.count <= (limit ?? 50),
-              page.nextCursor.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0 != cursor }) ?? true,
+              page.nextCursor
+                  .map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0 != cursor }) ?? true,
               !(page.sessions.isEmpty && page.nextCursor != nil)
         else {
-            throw EvError(status: 502, code: "invalid_result", message: "The server answered with an invalid session page")
+            throw EvError(
+                status: 502,
+                code: "invalid_result",
+                message: "The server answered with an invalid session page"
+            )
         }
         return page
     }
