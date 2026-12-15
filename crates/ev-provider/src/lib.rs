@@ -302,7 +302,9 @@ pub trait Provider: Send + Sync {
     ) -> Result<Response, Error> {
         Err(Error::CompactionUnsupported)
     }
-    /// Whether this adapter can consume its matching opaque native checkpoint.
+    /// Whether this adapter consumes matching opaque native checkpoints.
+    /// An adapter that returns true must also compact histories containing
+    /// those checkpoints. Text fallback refuses to quote opaque replay.
     fn supports_native_replay(&self) -> bool {
         false
     }

@@ -38,6 +38,15 @@ fn converse_from(session: &Arc<Session>, first: usize, last: usize) {
     }
 }
 
+fn append_fixture_checkpoint(session: &Session, start: usize) {
+    append_event(
+        session,
+        "compact",
+        "compact",
+        json!({"start":start,"replay":{"provider":"codex","model":"test-model","items":[{"type":"compaction","encrypted_content":"checkpoint-marker"}]}}),
+    );
+}
+
 fn last_turn_end(session: &Session) -> Value {
     session
         .events()
@@ -77,6 +86,7 @@ struct CheckpointFactory {
     requests: Arc<Mutex<Vec<Value>>>,
     compact_next: AtomicBool,
     reject_next: AtomicBool,
+    unsupported_next: AtomicBool,
     hold_compact: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 impl RuntimeFactory for CheckpointFactory {
@@ -86,6 +96,7 @@ impl RuntimeFactory for CheckpointFactory {
             requests: self.requests.clone(),
             automatic: self.compact_next.swap(false, Ordering::AcqRel),
             reject: AtomicBool::new(self.reject_next.swap(false, Ordering::AcqRel)),
+            unsupported: self.unsupported_next.swap(false, Ordering::AcqRel),
             hold_compact: self.hold_compact.clone(),
         }))
     }
@@ -111,6 +122,7 @@ struct CheckpointWire {
     requests: Arc<Mutex<Vec<Value>>>,
     automatic: bool,
     reject: AtomicBool,
+    unsupported: bool,
     hold_compact: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 impl Provider for CheckpointWire {
@@ -162,6 +174,9 @@ impl Provider for CheckpointWire {
     ) -> std::result::Result<Response, Error> {
         let hold = lock(&self.hold_compact).take();
         lock(&self.requests).push(serde_json::from_slice(&self.codex.encode(request, true)?)?);
+        if self.unsupported {
+            return Err(Error::CompactionUnsupported);
+        }
         if let Some(release) = hold {
             release
                 .recv_timeout(Duration::from_secs(5))
@@ -203,6 +218,7 @@ fn checkpoint_config(root: &Path) -> (Config, Arc<CheckpointFactory>) {
         requests: Arc::default(),
         compact_next: AtomicBool::new(false),
         reject_next: AtomicBool::new(false),
+        unsupported_next: AtomicBool::new(false),
         hold_compact: Arc::default(),
     });
     config.runtime = Some(capture.clone());
@@ -241,6 +257,46 @@ fn reactive_compaction_omits_the_tool_preamble() {
     assert!(has_preamble(&requests[4]));
     drop(requests);
     manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unsupported_native_compaction_keeps_its_opaque_checkpoint() {
+    let root = std::env::temp_dir().join(format!("ev-native-contract-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let (config, capture) = checkpoint_config(&root);
+    let manager = Manager::open(config).unwrap();
+    let session = inherited_volume(&manager, &new_id());
+    converse(&session, 3);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 4);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    converse_from(&session, 5, 5);
+    let before = lock(&capture.requests).len();
+    capture.unsupported_next.store(true, Ordering::Release);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 6);
+    let end = last_turn_end(&session);
+    assert_eq!(end["status"], "error", "{end}");
+    assert!(
+        text(&end, "error").contains("cannot summarize an opaque native checkpoint"),
+        "{end}"
+    );
+    assert_eq!(count(&session, "compact"), 1);
+    assert_eq!(
+        lock(&capture.requests).len(),
+        before + 1,
+        "no text completion after the unsupported native attempt"
+    );
+    converse_from(&session, 7, 7);
+    assert!(
+        lock(&capture.requests).last().unwrap()["input"]
+            .to_string()
+            .contains("opaque-fixture")
+    );
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -679,24 +735,7 @@ fn fallback_compaction_replays_raw_history_when_checkpoint_is_unsupported() {
         },
     );
     converse(&session, 2);
-    {
-        let mut owner = lock(&session.inner);
-        let checkpoint = json!({
-            "start":1,
-            "replay":{"provider":"codex","model":"test-model","items":[
-                {"type":"compaction","encrypted_content":"checkpoint-marker"}
-            ]}
-        });
-        session
-            .append(
-                &mut owner,
-                "compact",
-                "compact",
-                checkpoint,
-                AppendClass::Normal,
-            )
-            .unwrap();
-    }
+    append_fixture_checkpoint(&session, 1);
     // A chat adapter with the same identity cannot consume the opaque replay.
     converse_from(&session, 3, 3);
     let normal = script.requests().last().unwrap().clone();
@@ -800,12 +839,7 @@ fn automatic_compaction_replays_history_when_native_checkpoint_is_unsupported() 
         },
     );
     converse(&session, 2);
-    append_event(
-        &session,
-        "compact",
-        "compact",
-        json!({"start":1,"replay":{"provider":"codex","model":"test-model","items":[{"type":"compaction","encrypted_content":"checkpoint-marker"}]}}),
-    );
+    append_fixture_checkpoint(&session, 1);
     active.store(true, Ordering::Release);
     converse_from(&session, 3, 3);
     assert_eq!(last_turn_end(&session)["status"], "done");
@@ -861,12 +895,7 @@ fn non_native_adapter_uses_raw_checkpoint_boundary_for_memory_corrections() {
             .any(|m| m.text.contains("synthetic ferret marker"))
     );
     let start = lock(&session.inner).state.message_records.len() - 2;
-    append_event(
-        &session,
-        "compact",
-        "compact",
-        json!({"start":start,"replay":{"provider":"codex","model":"test-model","items":[{"type":"compaction","encrypted_content":"checkpoint-marker"}]}}),
-    );
+    append_fixture_checkpoint(&session, start);
     correct_memory(&session, id, None);
     converse_from(&session, 3, 3);
     let request = script.requests().pop().unwrap();
