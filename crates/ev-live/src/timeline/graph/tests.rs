@@ -737,7 +737,7 @@ fn profiler_splits_observations_without_inventing_missing_process_or_model_phase
         history.measured_shells = Arc::new([("call-1".into(), proof)].into_iter().collect());
         let next = built(&history, Some((5, 88)), 100);
         let call = child(child(child(&next, "debug"), "command"), "cargo test");
-        assert!(call.children.is_empty());
+        assert_eq!(call.children.len(), 0);
         assert_eq!(call.inclusive_ms, 68);
     }
 }
@@ -828,7 +828,7 @@ fn shell_runs_with_matching_previews_keep_exact_identity() {
     let flame = flame::Flame::build(&graph, window, &mut Walk::new(None)).unwrap();
     let mut bars = Vec::new();
     flame.visible(2, 0..flame.root().unwrap().end, 1, |_, bar| {
-        bars.push((bar.id, bar.label.clone()))
+        bars.push((bar.id, bar.label.clone()));
     });
     assert_eq!(bars.len(), 2);
     assert_ne!(bars[0].0, bars[1].0);

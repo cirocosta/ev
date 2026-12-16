@@ -702,18 +702,13 @@ impl super::Directory {
             return;
         }
         let hide = self.filter.hide_closed;
-        let dirty: Vec<SessionKey> = self.dirty.drain().collect();
+        let mut dirty: Vec<SessionKey> = self.dirty.drain().collect();
         // leave every tree that changed, then join the new ones, so a
         // search never meets a tree it has no up-to-date order for. A
         // leaf at the top that stays where it sorts is one row set in
         // place, which is what most changes are.
-        let mut leaving = Vec::with_capacity(dirty.len());
+        dirty.retain(|key| !self.leave(key));
         for key in dirty {
-            if !self.leave(&key) {
-                leaving.push(key);
-            }
-        }
-        for key in leaving {
             let Some(root) = self
                 .by_key
                 .get(&key)

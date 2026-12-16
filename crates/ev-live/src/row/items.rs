@@ -611,10 +611,11 @@ fn build_tool(
         previews.remove(location);
     }
     let mut surface = process.map(|process| previews.surface(process));
-    // the snapshot knows what the report cannot yet: the call waits for
-    // the reader's approval and has not started
+    // only a turn that ended can retain an undecided approval after
+    // the session stopped waiting. skip the scan on ordinary appends.
     if let Some(surface) = surface.as_mut()
         && surface.status == ProcessStatus::Awaiting
+        && (cx.turn.end.is_some() || cx.transcript.state.approval.is_some())
         && cx.turn.items.iter().any(|item| {
             matches!(item, Item::Approval { approval, decision: None, .. }
                 if approval.call_id == call.id)

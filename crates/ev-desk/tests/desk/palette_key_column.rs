@@ -104,9 +104,8 @@ fn an_actions_key_is_never_marked() {
                 && i.fill_paint() == text
                 && x >= r.x
                 && x <= r.x + r.w
-                && y >= 80.0
-                && y <= 570.0)
-                .then_some(y)
+                && (80.0..=570.0).contains(&y))
+            .then_some(y)
         })
         .min_by(|a, b| {
             (a - r.y - r.h / 2.0)

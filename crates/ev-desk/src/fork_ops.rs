@@ -404,7 +404,8 @@ impl Desk {
             };
             if reviewing && intent.input.is_some() && button("restore-fork", "Restore saved draft")
             {
-                self.restore_fork(index, &dir.to_owned());
+                let dir = dir.to_path_buf();
+                self.restore_fork(index, &dir);
                 return;
             }
             let label = if reviewing {
@@ -552,10 +553,10 @@ impl Desk {
                     target,
                     discard: true,
                     source_binding: None,
-                })
+                });
             }
             Err(error) => {
-                self.fork_notice(&source, format!("Could not discard saved fork: {error}"))
+                self.fork_notice(&source, format!("Could not discard saved fork: {error}"));
             }
         }
     }
@@ -689,7 +690,7 @@ impl Desk {
                 let created = intent.created;
                 self.forks.saved.push(intent);
                 if !created {
-                    request.source_binding = active.source_binding.clone();
+                    request.source_binding.clone_from(&active.source_binding);
                 }
                 // validate before splitting off the create request: that request
                 // no longer carries the frozen input for the transport to check.

@@ -1625,8 +1625,8 @@ static DELIVERED_INPUT: OnceLock<String> = OnceLock::new();
 /// unattended input. Once: `--json` owes its object from the session on,
 /// and so starts it before the turn does.
 fn watch_signals(client: &Client, args: &Args, session: &SessionInfo) {
-    let id = &session.id;
     static WATCHED: Once = Once::new();
+    let id = &session.id;
     WATCHED.call_once(|| {
         let resume = resume_command(args, id);
         let close = session_command("close", args, id);

@@ -264,9 +264,9 @@ fn restored_reference_needs_the_same_live_incarnation_without_upload() {
     send(&mut rig, "saved image");
     rig.settle("saved image sent", |_| !bus.sent().is_empty());
     assert!(
-        matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. } if attachments == &[attachment.clone()])
+        matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. } if attachments.as_slice() == std::slice::from_ref(&attachment))
     );
-    assert!(bus.uploads().is_empty());
+    assert_eq!(bus.uploads().len(), 0);
 
     let (mut replaced, bus) = Rig::with_bus(&calm_session());
     let saved = ev_desk::record::workbench::SavedChip {
@@ -289,7 +289,7 @@ fn restored_reference_needs_the_same_live_incarnation_without_upload() {
         matches!(&chips.chips()[0].state, State::Failed(why) if why.contains("cannot be verified"))
     );
     assert!(!chips.chips()[0].can_retry());
-    assert!(bus.uploads().is_empty());
+    assert_eq!(bus.uploads().len(), 0);
 }
 
 #[test]
@@ -333,8 +333,8 @@ fn restored_image_waits_for_a_matching_owner_without_rechecking_each_frame() {
         rig.desk().feed().unwrap().composer.attach.saved(),
         vec![saved]
     );
-    assert!(bus.uploads().is_empty());
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.uploads().len(), 0);
+    assert_eq!(bus.sent().len(), 0);
 
     // A new replay for the same session eventually supplies the recorded
     // incarnation. Its live route can bind the still-ready reference.
@@ -377,7 +377,7 @@ fn restored_image_waits_for_a_matching_owner_without_rechecking_each_frame() {
         matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. }
         if attachments == &[attachment])
     );
-    assert!(bus.uploads().is_empty());
+    assert_eq!(bus.uploads().len(), 0);
 }
 
 #[test]
@@ -410,7 +410,7 @@ fn ready_paste_keeps_its_incarnation_when_saved_after_route_retirement() {
         matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. }
         if attachments == &[saved[0].attachment.clone().unwrap()])
     );
-    assert!(bus.uploads().is_empty());
+    assert_eq!(bus.uploads().len(), 0);
 }
 
 #[test]
@@ -445,7 +445,7 @@ fn restored_reference_does_not_rebind_after_route_retirement() {
     bus.retire_follow();
     rig.cmd('l', code::L);
     send(&mut rig, "keep image");
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent().len(), 0);
     assert!(matches!(
         &rig.desk().feed().unwrap().composer.attach.chips()[0].state,
         State::Failed(_)

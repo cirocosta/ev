@@ -692,8 +692,9 @@ mod tests {
         assert_eq!(draft.refs.pills[0].source.name, "pr-4127");
         // an unfinished or unreadable one stays as typed
         let mut draft = Draft::new("Review @gh-pr:cirocosta/ev#tip and @gh:a/b");
-        assert!(draft.refs.pills.is_empty());
-        assert!(draft.refs.unresolved(&draft.message).eq([7..30].iter()));
+        assert_eq!(draft.refs.pills.len(), 0);
+        let broken_token = 7..30;
+        assert!(draft.refs.unresolved(&draft.message).eq([&broken_token]));
         // a place is a pill too, and sets where the session runs
         let draft = Draft::new("@project:agi fix it");
         assert_eq!(draft.message.text(), "agi fix it");
@@ -720,7 +721,7 @@ mod tests {
             draft.refs.follow_edits(&draft.message);
         }
         assert_eq!(draft.message.text(), "go @machine:a @machine:b ");
-        assert!(draft.refs.pills.is_empty());
+        assert_eq!(draft.refs.pills.len(), 0);
         assert_eq!(machine(&draft), "local");
         // two redos put the pills back, with the target they named
         for _ in 0..2 {
@@ -736,7 +737,8 @@ mod tests {
         let mut draft = Draft::new("Review @gh-pr:a/b#tip");
         // the caret is in the broken token: not drawn red, still refused
         assert_eq!(draft.refs.unresolved(&draft.message).count(), 0);
-        assert_eq!(draft.refs.unresolved_all(&draft.message), [7..21]);
+        let broken_token = 7..21;
+        assert_eq!(draft.refs.unresolved_all(&draft.message), [broken_token]);
     }
 
     #[test]
@@ -752,7 +754,7 @@ mod tests {
         assert_eq!(draft.message.text(), "see @gh:a/b ");
         let region = draft.refs.follow_edits(&draft.message).unwrap();
         assert!(!draft.lift(region));
-        assert!(draft.refs.pills.is_empty());
+        assert_eq!(draft.refs.pills.len(), 0);
         // escape keeps a token as text, a space after it too
         let mut draft = Draft::new("ping @types/node");
         draft.refs.literal.push(5..16);

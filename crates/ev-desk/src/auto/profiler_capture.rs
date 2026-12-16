@@ -104,7 +104,9 @@ fn overview_cells(window: &Window) -> usize {
         .find(|n| n["kind"] == "button" && n["name"] == "command")
         .unwrap();
     let row = command["parent"].as_u64().unwrap();
-    let plot = nodes[row as usize]["parent"].as_u64().unwrap();
+    let plot = nodes[usize::try_from(row).expect("layout row fits in usize")]["parent"]
+        .as_u64()
+        .unwrap();
     let depth = nodes
         .iter()
         .find(|n| n["parent"] == plot && n["i"].as_u64().is_some_and(|i| i < row))
@@ -133,15 +135,13 @@ fn scripts() -> String {
         "message",
         json!({"role":"user","text":"build"}),
     );
-    for (i, command) in [
+    let commands = [
         "set -e\ncargo test",
         "set -e\ncargo test",
         "set -e\ncargo build",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let t = 1 + i as u32 * 2;
+    ];
+    for (i, command) in (0_u32..).zip(commands) {
+        let t = 1 + i * 2;
         j.call(
             t,
             &format!("c{i}"),
@@ -174,7 +174,7 @@ fn sample_hover_resize(window: &mut Window, directory: &Path, name: &str) {
             window.measured_draw(&mut samples);
         }
     }
-    assert!(!samples.is_empty());
+    assert_ne!(samples.len(), 0);
     assert!(
         samples.iter().all(|sample| sample.2 <= 200),
         "unbounded visible node count"

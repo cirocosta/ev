@@ -44,6 +44,7 @@ pub struct Companion {
     line: u32,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct PreviewOpen {
     companion: Option<u64>,
     line: Option<u32>,
@@ -280,7 +281,7 @@ impl Desk {
                 // keeping this route supersedes the saved preview's reopen
                 self.detach_companion(source, Some(session));
             } else {
-                companion.shared_root = shared_root.clone();
+                companion.shared_root.clone_from(&shared_root);
             }
         }
         let tab = self.views.file_mut(source).expect("refreshed file");

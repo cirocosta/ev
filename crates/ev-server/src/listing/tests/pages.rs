@@ -1,6 +1,7 @@
 use super::super::page::{MAX_PAGE_BYTES, PAGE_OVERHEAD};
 use super::*;
 use axum::http::StatusCode;
+use std::fmt::Write as _;
 
 async fn page_json(app: &App, path: &str, status: StatusCode) -> Value {
     let response = get(app, path).await.unwrap();
@@ -132,10 +133,7 @@ async fn cursors_survive_refresh_but_reject_a_changed_listing() {
         let event = json!({"seq":1,"time":time,"type":"session","session":{"id":id,"cwd":root.path(),"parent":parent}});
         let mut journal = format!("{event}\n");
         if closed {
-            journal.push_str(&format!(
-                "{}\n",
-                json!({"seq":2,"time":time,"type":"close"})
-            ));
+            writeln!(journal, "{}", json!({"seq":2,"time":time,"type":"close"})).unwrap();
         }
         std::fs::write(
             root.path().join(format!("state/sessions/{id}.jsonl")),

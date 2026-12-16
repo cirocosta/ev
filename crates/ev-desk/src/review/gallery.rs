@@ -45,53 +45,7 @@ impl Gallery {
         styles: &Styles,
         marks: &mut Vec<Mark>,
     ) {
-        let mut open_sample = false;
-        ui.container(
-            Id::new("review-gallery-toolbar"),
-            &Style::row()
-                .padding(Edges::xy(space::S8, 0.0))
-                .gap(space::S12),
-            |ui| {
-                if let Some(state) = segmented(
-                    ui,
-                    styles,
-                    Id::new("repository-state"),
-                    &[
-                        "Ready",
-                        "Loading",
-                        "Empty",
-                        "Unavailable",
-                        "PR access denied",
-                    ],
-                    self.state,
-                ) && state != self.state
-                {
-                    *self = Self {
-                        state,
-                        ..Self::new(cx)
-                    };
-                }
-                if self.current == 1
-                    && button(
-                        ui,
-                        styles,
-                        None,
-                        Id::new("back"),
-                        Button::new(Kind::Ghost, "Back to Changes"),
-                    )
-                {
-                    self.current = 0;
-                } else if self.current == 0 && self.state == 0 {
-                    open_sample = button(
-                        ui,
-                        styles,
-                        None,
-                        Id::new("pinned-sample"),
-                        Button::new(Kind::Ghost, "Open sample commit"),
-                    );
-                }
-            },
-        );
+        let open_sample = self.toolbar(ui, cx, styles);
         if self.state == 3 && self.repo.error.is_none() {
             self.repo.error = Some("This directory is outside a Git worktree.".to_owned());
         }
@@ -169,6 +123,57 @@ impl Gallery {
             self.current = 1;
             ui.request_frame();
         }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, cx: &Context, styles: &Styles) -> bool {
+        let mut open_sample = false;
+        ui.container(
+            Id::new("review-gallery-toolbar"),
+            &Style::row()
+                .padding(Edges::xy(space::S8, 0.0))
+                .gap(space::S12),
+            |ui| {
+                if let Some(state) = segmented(
+                    ui,
+                    styles,
+                    Id::new("repository-state"),
+                    &[
+                        "Ready",
+                        "Loading",
+                        "Empty",
+                        "Unavailable",
+                        "PR access denied",
+                    ],
+                    self.state,
+                ) && state != self.state
+                {
+                    *self = Self {
+                        state,
+                        ..Self::new(cx)
+                    };
+                }
+                if self.current == 1
+                    && button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("back"),
+                        Button::new(Kind::Ghost, "Back to Changes"),
+                    )
+                {
+                    self.current = 0;
+                } else if self.current == 0 && self.state == 0 {
+                    open_sample = button(
+                        ui,
+                        styles,
+                        None,
+                        Id::new("pinned-sample"),
+                        Button::new(Kind::Ghost, "Open sample commit"),
+                    );
+                }
+            },
+        );
+        open_sample
     }
 
     pub(crate) fn layout(&mut self, cx: &mut LogicalLayoutCx<'_>) -> bool {

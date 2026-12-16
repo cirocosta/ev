@@ -117,6 +117,7 @@ impl Records {
     }
 
     #[cfg(feature = "probe")]
+    #[must_use]
     pub fn with_draft_read_gate(mut self, gate: std::sync::Arc<DraftReadGate>) -> Self {
         self.draft_read_gate = Some(gate);
         self

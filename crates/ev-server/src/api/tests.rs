@@ -143,18 +143,13 @@ async fn guarded_input_takeover_rejects_stale_guards_and_replay_does_not_claim()
                     .unwrap(),
             )
         };
+        let claim = || command("desk", json!({"type":"control.claim"}));
         let setup = command("desk", json!({"type":"planning.set","enabled":false}))
             .await
             .unwrap();
         assert_eq!(setup.status(), StatusCode::OK);
         let lineage = value(setup).await["lineage"].clone();
-        assert_eq!(
-            command("desk", json!({"type":"control.claim"}))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
+        assert_eq!(claim().await.unwrap().status(), StatusCode::OK);
         let incarnation = session.info()["incarnation"].clone();
         let input = json!({"id":"b".repeat(32),"mode":"queue","text":"work",
             "expected_incarnation":incarnation,"take_control":true});
@@ -166,37 +161,30 @@ async fn guarded_input_takeover_rejects_stale_guards_and_replay_does_not_claim()
             body
         };
         let before = session.last_seq();
-        let mut no_guard = body.clone();
-        let fields = if plan {
-            &mut no_guard["input"]
-        } else {
-            &mut no_guard
-        };
-        fields
-            .as_object_mut()
-            .unwrap()
-            .remove("expected_incarnation");
-        assert_eq!(
-            command("phone", no_guard).await.unwrap().status(),
-            StatusCode::BAD_REQUEST
-        );
-        let mut blank = body.clone();
-        let fields = if plan {
-            &mut blank["input"]
-        } else {
-            &mut blank
-        };
-        fields["text"] = json!("  ");
-        assert_eq!(
-            command("phone", blank).await.unwrap().status(),
-            StatusCode::BAD_REQUEST
-        );
-        let mut stale = body.clone();
-        if plan {
-            stale["input"]["expected_incarnation"] = json!("other");
-        } else {
-            stale["expected_incarnation"] = json!("other");
+        for field in ["expected_incarnation", "text"] {
+            let mut invalid = body.clone();
+            let fields = if plan {
+                &mut invalid["input"]
+            } else {
+                &mut invalid
+            };
+            if field == "text" {
+                fields[field] = json!("  ");
+            } else {
+                fields.as_object_mut().unwrap().remove(field);
+            }
+            assert_eq!(
+                command("phone", invalid).await.unwrap().status(),
+                StatusCode::BAD_REQUEST
+            );
         }
+        let mut stale = body.clone();
+        let fields = if plan {
+            &mut stale["input"]
+        } else {
+            &mut stale
+        };
+        fields["expected_incarnation"] = json!("other");
         let refused = command("phone", stale).await.unwrap();
         assert_eq!(refused.status(), StatusCode::CONFLICT);
         assert_eq!(value(refused).await["reason"], "input_incarnation_mismatch");
@@ -219,13 +207,7 @@ async fn guarded_input_takeover_rejects_stale_guards_and_replay_does_not_claim()
         tokio::time::timeout(Duration::from_secs(5), model.0.notified())
             .await
             .unwrap();
-        assert_eq!(
-            command("desk", json!({"type":"control.claim"}))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
-        );
+        assert_eq!(claim().await.unwrap().status(), StatusCode::OK);
         let before_replay = session.last_seq();
         let replay = command("phone", body).await.unwrap();
         assert_eq!(replay.status(), StatusCode::OK);
@@ -247,6 +229,10 @@ async fn guarded_input_takeover_rejects_stale_guards_and_replay_does_not_claim()
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "receipt recovery spans admission, delivery, unload and replay"
+)]
 async fn input_receipt_recovery_uses_durable_input_ids() {
     let id = "a".repeat(32);
     let (_root, app, session, model, release) = input_receipt_fixture(&id);
@@ -1696,7 +1682,48 @@ async fn delayed_archive_and_input_leave_a_replacement_session_untouched() {
     app.sessions.shutdown().unwrap();
 }
 
+async fn check_archive_fences(
+    app: &App,
+    archive: &str,
+    refreshed: &Value,
+    session: &ev_session::Session,
+    workspace: &std::path::Path,
+    digit: &str,
+) {
+    let seq = session.last_seq();
+    let closed = session.is_closed();
+    for (field, wrong, code) in [
+        (
+            "expected_turn",
+            json!("other-turn"),
+            "archive_turn_mismatch",
+        ),
+        (
+            "expected_incarnation",
+            json!("other-incarnation"),
+            "archive_incarnation_mismatch",
+        ),
+        (
+            "keep_workspace",
+            json!(!refreshed["keep_workspace"].as_bool().unwrap_or(false)),
+            "invalid",
+        ),
+    ] {
+        let mut stale = refreshed.clone();
+        stale[field] = wrong;
+        let refused = request(app.clone(), "PUT", archive, &stale.to_string()).await;
+        assert_eq!(value(refused).await["code"], code, "case {digit}: {field}");
+        assert_eq!(session.last_seq(), seq);
+        assert_eq!(session.is_closed(), closed);
+        assert!(workspace.exists());
+    }
+}
+
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "archive retry cases share one durable lifecycle"
+)]
 async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
     let (_root, app) = fixture(true);
     for (digit, refresh, cascade, fail_completion) in [
@@ -1724,7 +1751,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
         assert_eq!(started.status(), StatusCode::OK, "{}", value(started).await);
         let running = value(request(app.clone(), "GET", &path, "").await).await;
         assert_eq!(running["status"], "running");
-        assert!(!running["turn"].as_str().unwrap().is_empty());
+        assert_ne!(running["turn"].as_str().unwrap(), "");
         let mut body = json!({"expected_incarnation":running["incarnation"],
             "expected_turn":running["turn"], "force":true});
         if fail_completion {
@@ -1756,30 +1783,11 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
         );
         assert!(workspace.exists());
 
+        assert!(!session.is_closed());
         let mut refreshed = body.clone();
         refreshed["expected_turn"] = after["turn"].clone();
         refreshed["expected_incarnation"] = after["incarnation"].clone();
-        for (field, wrong, code) in [
-            (
-                "expected_turn",
-                json!("other-turn"),
-                "archive_turn_mismatch",
-            ),
-            (
-                "expected_incarnation",
-                json!("other-incarnation"),
-                "archive_incarnation_mismatch",
-            ),
-            ("keep_workspace", json!(!fail_completion), "invalid"),
-        ] {
-            let mut stale = refreshed.clone();
-            stale[field] = wrong;
-            let refused = request(app.clone(), "PUT", &archive, &stale.to_string()).await;
-            assert_eq!(value(refused).await["code"], code, "case {digit}: {field}");
-            assert_eq!(session.last_seq(), seq);
-            assert!(!session.is_closed());
-            assert!(workspace.exists());
-        }
+        check_archive_fences(&app, &archive, &refreshed, &session, workspace, digit).await;
         let mut unfenced = refreshed.clone();
         unfenced
             .as_object_mut()
@@ -1820,25 +1828,7 @@ async fn archive_retries_close_after_refresh_observes_durable_turn_end() {
             let refused = crate::router(app.clone()).oneshot(other).await.unwrap();
             assert_eq!(value(refused).await["code"], "not_controller");
             assert_eq!(session.last_seq(), seq + 1);
-            for (field, wrong, code) in [
-                (
-                    "expected_turn",
-                    json!("other-turn"),
-                    "archive_turn_mismatch",
-                ),
-                (
-                    "expected_incarnation",
-                    json!("other-incarnation"),
-                    "archive_incarnation_mismatch",
-                ),
-                ("keep_workspace", json!(false), "invalid"),
-            ] {
-                let mut stale = refreshed.clone();
-                stale[field] = wrong;
-                let refused = request(app.clone(), "PUT", &archive, &stale.to_string()).await;
-                assert_eq!(value(refused).await["code"], code, "case {digit}: {field}");
-                assert_eq!(session.last_seq(), seq + 1);
-            }
+            check_archive_fences(&app, &archive, &refreshed, &session, workspace, digit).await;
             let refused = request(app.clone(), "PUT", &archive, &unfenced.to_string()).await;
             assert_eq!(value(refused).await["code"], "archive_turn_mismatch");
             assert_eq!(session.last_seq(), seq + 1);
@@ -1926,13 +1916,13 @@ async fn archive_retries_failed_completion_after_workspace_removal() {
     let body = r#"{"expected_turn":"","force":true}"#;
 
     // pause after durable close and removal intent, before removing files.
-    let blocker = managed.root().join("staging").join(format!("remove-{id}"));
-    std::fs::write(&blocker, "unowned").unwrap();
+    let obstruction = managed.root().join("staging").join(format!("remove-{id}"));
+    std::fs::write(&obstruction, "unowned").unwrap();
     let blocked = request(app.clone(), "PUT", &archive, body).await;
     assert_eq!(value(blocked).await["reason"], "archive_closed");
     assert!(session.is_closed());
     assert!(workspace.exists());
-    std::fs::remove_file(&blocker).unwrap();
+    std::fs::remove_file(&obstruction).unwrap();
 
     let seq = session.last_seq();
     session.fail_next_journal_sync();
@@ -2282,6 +2272,10 @@ fn directory_home_is_expanded_only_by_the_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "volume retry spans restart and source changes"
+)]
 async fn organizational_project_volume_http_preserves_inputs_and_retry() {
     let (root, app) = fixture(true);
     let project = ev_protocol::WorkProject {
@@ -2945,6 +2939,10 @@ async fn claim(app: &App, id: &str) -> Response {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "turn replacement and control transfer share one lifecycle"
+)]
 async fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
     let (root, app) = fixture(true);
     let id = "a".repeat(32);
@@ -5193,6 +5191,10 @@ async fn native_editor_accessible_paths_round_trip() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the file version cases share one Git baseline and counter"
+)]
 async fn deferred_file_head_is_bound_to_the_resolved_working_version() {
     let (root, app) = fixture(true);
     let repo = root.path().canonicalize().unwrap().join("repo");
@@ -6944,6 +6946,26 @@ async fn retired_goal_turn_budget_requests_do_not_change_state() {
     app.sessions.shutdown().unwrap();
 }
 
+async fn reject_invalid_goal_incarnations(
+    app: &App,
+    commands: &str,
+    body: &mut Value,
+    session: &ev_session::Session,
+    before: &[Value],
+) {
+    for invalid in [json!(null), json!(""), json!(42)] {
+        body["expected_incarnation"] = invalid;
+        assert_eq!(
+            request(app.clone(), "POST", commands, &body.to_string())
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+        assert_eq!(session.events(), before);
+    }
+}
+
 #[tokio::test]
 async fn goal_set_checks_incarnation_before_acceptance_or_retry() {
     let (root, app) = fixture(true);
@@ -6960,16 +6982,7 @@ async fn goal_set_checks_incarnation_before_acceptance_or_retry() {
         "session_incarnation_mismatch"
     );
     assert_eq!(session.events(), before);
-    for invalid in [json!(null), json!(""), json!(42)] {
-        body["expected_incarnation"] = invalid;
-        assert_eq!(
-            request(app.clone(), "POST", &commands, &body.to_string())
-                .await
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
-        assert_eq!(session.events(), before);
-    }
+    reject_invalid_goal_incarnations(&app, &commands, &mut body, &session, &before).await;
     for kind in ["goal.edit", "goal.pause", "goal.resume", "goal.clear"] {
         let mut change = json!({"type":kind,"expected_incarnation":"wrong"});
         if kind == "goal.edit" {
@@ -6981,16 +6994,7 @@ async fn goal_set_checks_incarnation_before_acceptance_or_retry() {
             value(rejected).await["reason"],
             "session_incarnation_mismatch"
         );
-        for invalid in [json!(null), json!(""), json!(42)] {
-            change["expected_incarnation"] = invalid;
-            assert_eq!(
-                request(app.clone(), "POST", &commands, &change.to_string())
-                    .await
-                    .status(),
-                StatusCode::BAD_REQUEST,
-                "{kind}"
-            );
-        }
+        reject_invalid_goal_incarnations(&app, &commands, &mut change, &session, &before).await;
         assert_eq!(session.events(), before);
     }
     body["expected_incarnation"] = incarnation.clone();
@@ -7737,6 +7741,10 @@ async fn planning_receipt_names_the_owner_journal_even_without_an_append() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Plan admission and retries share one ordered session"
+)]
 async fn planning_guarded_post_checks_journal_mode_and_input_identity() {
     let (root, app) = fixture(true);
     let id = "cccccccccccccccccccccccccccccccc";
@@ -8031,17 +8039,9 @@ async fn a_panicking_handler_answers_500() {
 async fn setup_commands_guard_session_incarnation_before_effects() {
     let (root, app) = fixture(true);
     let id = "a".repeat(32);
-    assert!(
-        request(
-            app.clone(),
-            "POST",
-            "/v1/sessions",
-            &json!({"id":id,"cwd":root.path()}).to_string()
-        )
-        .await
-        .status()
-        .is_success()
-    );
+    let body = json!({"id":id,"cwd":root.path()}).to_string();
+    let create = || request(app.clone(), "POST", "/v1/sessions", &body);
+    assert!(create().await.status().is_success());
     let session_path = format!("/v1/sessions/{id}");
     let old =
         value(request(app.clone(), "GET", &session_path, "").await).await["incarnation"].clone();
@@ -8057,17 +8057,7 @@ async fn setup_commands_guard_session_incarnation_before_effects() {
             .status(),
         StatusCode::OK
     );
-    assert_eq!(
-        request(
-            app.clone(),
-            "POST",
-            "/v1/sessions",
-            &json!({"id":id,"cwd":root.path()}).to_string()
-        )
-        .await
-        .status(),
-        StatusCode::OK
-    );
+    assert_eq!(create().await.status(), StatusCode::OK);
     let session = app.sessions.get(&id).unwrap();
     let incarnation = session.info()["incarnation"].clone();
     assert_ne!(old, incarnation);
@@ -8085,10 +8075,8 @@ async fn setup_commands_guard_session_incarnation_before_effects() {
         stale["expected_incarnation"] = old.clone();
         let response = request(app.clone(), "POST", &path, &stale.to_string()).await;
         assert_eq!(response.status(), StatusCode::CONFLICT, "{stale}");
-        assert_eq!(
-            value(response).await["reason"],
-            "session_incarnation_mismatch"
-        );
+        let error = value(response).await;
+        assert_eq!(error["reason"], "session_incarnation_mismatch");
         assert_eq!(session.last_seq(), before);
         assert_eq!(
             session.subscribe(0).unwrap().live["live"]["controller"],
@@ -8127,10 +8115,8 @@ async fn setup_commands_guard_session_incarnation_before_effects() {
     ] {
         let response = request(app.clone(), "POST", &path, &command.to_string()).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
-        assert_eq!(
-            value(response).await["reason"],
-            "session_incarnation_mismatch"
-        );
+        let error = value(response).await;
+        assert_eq!(error["reason"], "session_incarnation_mismatch");
         assert_eq!(session.last_seq(), after);
     }
     for command in [

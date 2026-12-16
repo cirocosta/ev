@@ -84,7 +84,7 @@ impl PageQuery {
 
 pub(crate) fn page(
     app: &App,
-    query: PageQuery,
+    query: &PageQuery,
     turn: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<Vec<u8>, ServerError> {
     let kept = current(app)?;
@@ -118,7 +118,7 @@ pub(crate) fn page(
         let row = &projection.rows[span.row];
         let begin = span.start;
         let end = begin + row.len as usize;
-        if !query.hint.matches(row) {
+        if !query.hint.matches(*row) {
             continue;
         }
         let size = row.len as usize + usize::from(count > 0);

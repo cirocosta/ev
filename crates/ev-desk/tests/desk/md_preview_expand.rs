@@ -1345,7 +1345,7 @@ fn theme_change_replaces_modal_tiles_without_changing_its_owner_or_inline_reader
     rig.pump();
     assert!(rig.rect_of("Expanded diagram").is_some());
     let new = modal_tiles(&rig);
-    assert!(!new.is_empty());
+    assert_ne!(new, []);
     assert!(new.iter().all(|key| !old.contains(key)));
     let bg = ev_desk::theme::palette(false).get(PaletteIndex(ev_desk::theme::role::BG));
     assert!(
@@ -1357,8 +1357,9 @@ fn theme_change_replaces_modal_tiles_without_changing_its_owner_or_inline_reader
                 .pixels()
                 .unwrap()
                 .data()
-                .chunks_exact(4)
-                .any(|pixel| pixel == [bg.r, bg.g, bg.b, 255])
+                .as_chunks::<4>()
+                .0
+                .contains(&[bg.r, bg.g, bg.b, 255])
         }),
         "every resolved modal tile has the current canvas color"
     );

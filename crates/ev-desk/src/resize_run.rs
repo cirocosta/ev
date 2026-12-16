@@ -72,6 +72,10 @@ struct ResizeRun {
     frames: Vec<Frame>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "feed following, live resize, transaction and geometry are independent observations"
+)]
 struct Frame {
     time: FrameTime,
     size: (f32, f32),

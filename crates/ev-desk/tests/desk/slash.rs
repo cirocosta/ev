@@ -235,7 +235,7 @@ fn stop_keeps_its_text_when_the_turn_id_is_missing() {
         composer(&mut rig).notice(),
         Some("The running turn is unavailable; nothing was stopped.")
     );
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent().len(), 0);
 }
 
 #[test]

@@ -24,6 +24,7 @@ use ev_ui::surface::{Change, Surface};
 use ev_ui::{Id, PaintCx, Style, SurfaceView, TextFieldState, Ui};
 
 use crate::app::{Desk, Notice, NoticeHost};
+use crate::chrome::composer::{Aim, conversation_column, conversation_field, conversation_frame};
 use crate::chrome::empty;
 use crate::chrome::mentions::{Line, PickerView};
 use crate::chrome::picker::{self, Staged, Which};
@@ -249,7 +250,7 @@ pub(crate) struct Start {
     retry: bool,
     /// The mode `/plan` or `/goal` turned the box into: the session
     /// starts in it.
-    pub aim: Option<crate::chrome::composer::Aim>,
+    pub aim: Option<Aim>,
 }
 
 /// The picker of Home's mentions.
@@ -728,7 +729,7 @@ impl Desk {
     }
 
     /// The mode `/plan` or `/goal` turned the Home page's box into.
-    pub fn start_aim(&self) -> Option<crate::chrome::composer::Aim> {
+    pub fn start_aim(&self) -> Option<Aim> {
         self.start.as_ref()?.aim
     }
 
@@ -974,7 +975,7 @@ impl Desk {
         let Some(start) = &self.start else {
             return;
         };
-        if start.aim == Some(crate::chrome::composer::Aim::Goal) && !self.home_images.is_empty() {
+        if start.aim == Some(Aim::Goal) && !self.home_images.is_empty() {
             self.home_image_notice = Some(crate::chrome::composer::GOAL_ATTACHMENTS.into());
             self.again = true;
             return;
@@ -1957,7 +1958,6 @@ impl Desk {
     }
 
     fn confirm_pending_discard(&mut self, ui: &mut Ui, serial: u64) {
-        use crate::chrome::composer::{conversation_column, conversation_frame};
         let mut discard = false;
         let mut keep = false;
         ui.container(Id::new("discard-pending"), &conversation_frame(), |ui| {
@@ -1987,9 +1987,6 @@ impl Desk {
     }
 
     pub(crate) fn declare_pending_start(&mut self, ui: &mut Ui, serial: u64) {
-        use crate::chrome::composer::{
-            conversation_column, conversation_field, conversation_frame,
-        };
         let Some(pending) = self.pending_starts.get_mut(&serial) else {
             return;
         };
@@ -2267,7 +2264,6 @@ impl Desk {
         let Some(tab) = self.tabs.get_mut(at) else {
             return;
         };
-        use crate::chrome::composer::Aim;
         let key = &tab.key;
         let snap = Arc::clone(tab.data.facts());
         let hub = self.wiring.hub();

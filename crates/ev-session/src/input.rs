@@ -51,7 +51,7 @@ impl Session {
         let options = options.into();
         options.check(&input).map_err(SessionError::invalid)?;
         let lineage = options.plan_lineage;
-        let expected_incarnation = options.expected_incarnation;
+        let incarnation = options.expected_incarnation;
         validate_id(&input.id)?;
         input.check_plan_revision().map_err(SessionError::invalid)?;
         input
@@ -71,14 +71,12 @@ impl Session {
             input.from = ev_protocol::INPUT_FROM_PARENT.into();
         }
         if input.implementation.is_some() {
-            return self
-                .implement_plan(client, &input, expected_incarnation)
-                .map(Some);
+            return self.implement_plan(client, &input, incarnation).map(Some);
         }
         Self::prepare_input(&mut input)?;
         if let Some(revision) = input.plan_revision.as_deref() {
             return self
-                .submit_plan_feedback(client, &input, revision, expected_incarnation)
+                .submit_plan_feedback(client, &input, revision, incarnation)
                 .map(Some);
         }
         let mut owner = lock(&self.inner);
@@ -111,7 +109,7 @@ impl Session {
         let transfer = self.admit_with_control(&owner, client, options.take_control)?;
         if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
-            if let Some(receipt) = recorded(&owner, &input, expected_incarnation, lineage)? {
+            if let Some(receipt) = recorded(&owner, &input, incarnation, lineage)? {
                 return Ok(Some(receipt));
             }
         }

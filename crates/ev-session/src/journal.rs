@@ -136,6 +136,13 @@ fn is_record(line: &[u8], seq: u64) -> bool {
     serde_json::from_slice::<Seq>(line).is_ok_and(|record| record.seq == seq)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy)]
+enum SyncFailure {
+    Any,
+    Kind(&'static str),
+}
+
 pub(crate) struct Journal {
     storage: Box<dyn Storage>,
     pub(crate) file: (u64, u64),
@@ -154,7 +161,7 @@ pub(crate) struct Journal {
     /// timing route reads it without the session's lock.
     worst_sync: Arc<AtomicU64>,
     #[cfg(any(test, feature = "test-support"))]
-    fail_sync: Option<Option<&'static str>>,
+    fail_sync: Option<SyncFailure>,
     #[cfg(feature = "test-support")]
     before_sync: Option<Box<dyn FnOnce() + Send>>,
     /// Write only this many bytes of the next write, then fail.
@@ -456,8 +463,9 @@ impl Journal {
         write_lines(self.storage.as_mut(), records)?;
         // every admitted command is durable before execution or publication.
         #[cfg(any(test, feature = "test-support"))]
-        if self.fail_sync.is_some_and(|kind| {
-            kind.is_none_or(|kind| records.iter().any(|line| decode(line)["type"] == kind))
+        if self.fail_sync.is_some_and(|failure| match failure {
+            SyncFailure::Any => true,
+            SyncFailure::Kind(kind) => records.iter().any(|line| decode(line)["type"] == kind),
         }) {
             self.fail_sync = None;
             return Err(std::io::Error::other("injected sync failure").into());
@@ -484,11 +492,11 @@ impl Journal {
     }
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fail_next_sync(&mut self) {
-        self.fail_sync = Some(None);
+        self.fail_sync = Some(SyncFailure::Any);
     }
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fail_sync_for(&mut self, kind: &'static str) {
-        self.fail_sync = Some(Some(kind));
+        self.fail_sync = Some(SyncFailure::Kind(kind));
     }
     #[cfg(feature = "test-support")]
     pub(crate) fn before_next_sync(&mut self, before_sync: impl FnOnce() + Send + 'static) {

@@ -476,6 +476,14 @@ fn terminal_window(stdout_is_terminal: bool) -> Option<std::fs::File> {
     }
 }
 
+fn terminal_colors(tty: bool) -> bool {
+    feed::colors(
+        tty,
+        std::env::var_os("NO_COLOR").is_some(),
+        std::env::var("TERM").ok().as_deref(),
+    )
+}
+
 impl<'a> Ui<'a> {
     fn new(
         app: &'a App,
@@ -573,11 +581,7 @@ impl<'a> Ui<'a> {
             voice_stop: Arc::new(AtomicBool::new(false)),
             output: io::stdout(),
             tty,
-            color: feed::colors(
-                tty,
-                std::env::var_os("NO_COLOR").is_some(),
-                std::env::var("TERM").ok().as_deref(),
-            ),
+            color: terminal_colors(tty),
             window: terminal_window(tty),
             fallback_size: std::cell::OnceCell::new(),
             composer: std::cell::RefCell::new(None),
@@ -806,35 +810,7 @@ impl<'a> Ui<'a> {
 
     fn failed(&mut self, error: &Error, failure: Failure) -> Result<()> {
         if let Failure::Decision(decision) = failure {
-            if self
-                .deciding
-                .take_if(|id| *id == decision.approval)
-                .is_none()
-            {
-                return Ok(());
-            }
-            if error.write_refusal_code() == Some("not_controller") {
-                self.observe_controller("");
-                return self.print(&format!("ev: {error}"));
-            }
-            if !self.live
-                || self
-                    .approval
-                    .as_ref()
-                    .is_some_and(|a| a.id == decision.approval)
-            {
-                let refusal = error.write_refusal_code();
-                if !matches!(refusal, Some("closed" | "not_found")) {
-                    self.retry_decision = Some(decision);
-                }
-                let outcome = if refusal.is_some() {
-                    "refused"
-                } else {
-                    "unconfirmed"
-                };
-                return self.print(&format!("ev: decision {outcome}: {error}"));
-            }
-            return Ok(());
+            return self.decision_failed(error, decision);
         }
         if let Failure::Reply(answer) = &failure
             && self
@@ -914,6 +890,38 @@ impl<'a> Ui<'a> {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn decision_failed(&mut self, error: &Error, decision: ev_protocol::Decision) -> Result<()> {
+        if self
+            .deciding
+            .take_if(|id| *id == decision.approval)
+            .is_none()
+        {
+            return Ok(());
+        }
+        let refusal = error.write_refusal_code();
+        if refusal == Some("not_controller") {
+            self.observe_controller("");
+            return self.print(&format!("ev: {error}"));
+        }
+        if !self.live
+            || self
+                .approval
+                .as_ref()
+                .is_some_and(|a| a.id == decision.approval)
+        {
+            if !matches!(refusal, Some("closed" | "not_found")) {
+                self.retry_decision = Some(decision);
+            }
+            let outcome = if refusal.is_some() {
+                "refused"
+            } else {
+                "unconfirmed"
+            };
+            return self.print(&format!("ev: decision {outcome}: {error}"));
         }
         Ok(())
     }
@@ -1529,11 +1537,9 @@ impl<'a> Ui<'a> {
         }
         if let Some(prompt) = self.initial.take() {
             let lineage = self.lineage.clone();
-            let same = session_incarnation(&self.session)
-                .ok()
-                .is_some_and(|incarnation| {
-                    self.state.session.incarnation.as_deref() == Some(incarnation)
-                });
+            let same = session_incarnation(&self.session).is_ok_and(|incarnation| {
+                self.state.session.incarnation.as_deref() == Some(incarnation)
+            });
             let ready = self.display_history.complete()
                 && same
                 && self.state.session.id == self.session.id

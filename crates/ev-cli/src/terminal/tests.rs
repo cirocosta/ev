@@ -1942,7 +1942,7 @@ fn stale_enter_cannot_send_to_a_changed_turn() {
             ui.turn = replacement.into();
             ui.key_read(KeyCode::Enter.into(), painted).unwrap();
             assert_eq!(&*ui.draft, draft);
-            assert!(ui.unconfirmed.is_empty());
+            assert_eq!(ui.unconfirmed, []);
         }
     }
 }
@@ -5636,8 +5636,13 @@ fn definitive_refusal_permits_new_intent(app: &App, original: &Input, requested:
         Failure::Input(Box::new(original.clone())),
     )
     .unwrap();
+    let mode = if matches!(requested, Delivery::Queue) {
+        "queue"
+    } else {
+        "steer"
+    };
     assert!(
-        ui.queue_message("draft", requested.clone()).unwrap(),
+        ui.queue_message("draft", requested).unwrap(),
         "a definitive refusal permits a new intent"
     );
     let Update::Finished(Completion {
@@ -5648,14 +5653,7 @@ fn definitive_refusal_permits_new_intent(app: &App, original: &Input, requested:
         panic!("expected fresh input");
     };
     assert_ne!(input.id, original.id);
-    assert_eq!(
-        input.mode,
-        if matches!(requested, Delivery::Queue) {
-            "queue"
-        } else {
-            "steer"
-        }
-    );
+    assert_eq!(input.mode, mode);
     drop(ui);
     drop(updates);
 }
@@ -5838,7 +5836,7 @@ fn uncertain_fork_retry_keeps_prompt_for_review_on_returned_target() {
     assert_eq!(&*ui.draft, "/fork hello");
     assert!(ui.fork_attempt.is_some());
     assert!(ui.initial.is_none());
-    assert!(ui.unconfirmed.is_empty());
+    assert_eq!(ui.unconfirmed, []);
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         io::ErrorKind::WouldBlock
@@ -5852,7 +5850,7 @@ fn uncertain_fork_retry_keeps_prompt_for_review_on_returned_target() {
     ui.switch(selected).unwrap();
     assert_eq!(&*ui.draft, "hello");
     assert!(ui.initial.is_none());
-    assert!(ui.unconfirmed.is_empty());
+    assert_eq!(ui.unconfirmed, []);
 }
 
 #[test]
@@ -5972,7 +5970,7 @@ fn only_a_successful_verified_fork_can_arm_the_first_prompt() {
             assert!(ui.initial.is_none());
             assert_eq!(&*ui.draft, "hello");
         }
-        assert!(ui.unconfirmed.is_empty());
+        assert_eq!(ui.unconfirmed, []);
     }
 }
 
@@ -5998,6 +5996,6 @@ fn switching_sessions_disarms_initial_prompt_and_keeps_both_drafts() {
         replay_header(&mut ui, "different");
         ui.lineage = Some("other-journal".into());
         ui.go_live(None).unwrap();
-        assert!(ui.unconfirmed.is_empty());
+        assert_eq!(ui.unconfirmed, []);
     }
 }

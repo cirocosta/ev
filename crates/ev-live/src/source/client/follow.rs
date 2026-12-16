@@ -240,10 +240,8 @@ mod tests {
         let old_server = server(Endpoint::Tcp(old.local_addr().unwrap().to_string()));
         let new_server = server(Endpoint::Tcp(new.local_addr().unwrap().to_string()));
         let source = ClientSource::new(ClientConfig::new("route-test"));
-        source
-            .inner
-            .registry
-            .found(vec![old_server], Instant::now());
+        let registry = &source.inner.registry;
+        registry.found(vec![old_server], Instant::now());
         let (release, held) = oneshot::channel::<()>();
         let old_task = tokio::spawn(async move {
             let (stream, _) = old.accept().await.unwrap();
@@ -301,10 +299,7 @@ mod tests {
         })
         .await
         .unwrap();
-        source
-            .inner
-            .registry
-            .found(vec![new_server], Instant::now());
+        registry.found(vec![new_server], Instant::now());
         timeout(Duration::from_secs(3), async {
             while let Some(batch) = rx.recv().await {
                 seen.extend(batch.signals);
@@ -323,11 +318,9 @@ mod tests {
                 "replacement requested at {request}"
             );
         }
-        if expect_reset {
-            let reset = seen
-                .iter()
-                .position(|s| matches!(s, Signal::Reset))
-                .unwrap();
+        let reset = seen.iter().position(|s| matches!(s, Signal::Reset));
+        assert_eq!(reset.is_some(), expect_reset);
+        if let Some(reset) = reset {
             let seqs = seen
                 .iter()
                 .enumerate()
@@ -336,8 +329,6 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(seqs.len(), 2);
             assert!(seqs[0] < reset && reset < seqs[1]);
-        } else {
-            assert!(!seen.iter().any(|s| matches!(s, Signal::Reset)));
         }
     }
 

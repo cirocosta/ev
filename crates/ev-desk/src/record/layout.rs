@@ -37,10 +37,6 @@ pub struct Compact {
     epoch: u64,
 }
 
-pub(super) fn is_zero(epoch: &u64) -> bool {
-    *epoch == 0
-}
-
 impl Compact {
     /// Whether groups start collapsed.
     pub fn on(self) -> bool {

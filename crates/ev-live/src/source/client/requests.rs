@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use ev_client::{Error, Transport};
+use ev_client::{Error, SubmitOptions, Transport};
 use ev_protocol::command::{self, Command as Wire};
 use ev_protocol::{Answer, Decision, Input};
 
@@ -189,6 +189,10 @@ async fn set_meta(
 /// Sends `command`, moving its text and lists into the wire value: the
 /// transport borrows that value for delivery, and for a retry, so
 /// nothing is copied on the way.
+#[expect(
+    clippy::too_many_lines,
+    reason = "translate every command in one exhaustive match"
+)]
 async fn send(
     transport: &Transport,
     session: &str,
@@ -198,6 +202,13 @@ async fn send(
     let guarded_title = command.guarded_title();
     let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
     let failed = |error| command_failure(&error, switch, unavailable);
+    let submit_options = |take_control| SubmitOptions {
+        take_control,
+        ..expected.into()
+    };
+    let send_input = async |input, options: SubmitOptions<'_>| {
+        submit(transport, session, input, options, failed).await
+    };
     match command {
         Command::Submit {
             text,
@@ -206,18 +217,8 @@ async fn send(
             attachments,
             take_control,
         } => {
-            return submit(
-                transport,
-                session,
-                text_input(id, text, mode.name(), attachments),
-                ev_client::SubmitOptions {
-                    expected_incarnation: expected,
-                    take_control,
-                    ..Default::default()
-                },
-                failed,
-            )
-            .await;
+            let input = text_input(id, text, mode.name(), attachments);
+            return send_input(input, submit_options(take_control)).await;
         }
         Command::PlanQueue {
             id,
@@ -227,19 +228,13 @@ async fn send(
             attachments,
             take_control,
         } => {
-            return submit(
-                transport,
-                session,
-                text_input(id, text, ev_protocol::QUEUE, attachments),
-                ev_client::SubmitOptions {
-                    expected_incarnation: expected,
-                    plan_lineage: Some(&lineage),
-                    expected_planning: Some(expected_planning),
-                    take_control,
-                },
-                failed,
-            )
-            .await;
+            let input = text_input(id, text, ev_protocol::QUEUE, attachments);
+            let options = SubmitOptions {
+                plan_lineage: Some(&lineage),
+                expected_planning: Some(expected_planning),
+                ..submit_options(take_control)
+            };
+            return send_input(input, options).await;
         }
         Command::Steer {
             id,
@@ -250,30 +245,19 @@ async fn send(
         } => {
             let mut input = text_input(id, text, ev_protocol::STEER, attachments);
             input.turn = Some(turn.into());
-            return submit(
-                transport,
-                session,
-                input,
-                ev_client::SubmitOptions {
-                    expected_incarnation: expected,
-                    take_control,
-                    ..Default::default()
-                },
-                failed,
-            )
-            .await;
+            return send_input(input, submit_options(take_control)).await;
         }
-        Command::Shell { id, command } => transport
-            .command(
-                session,
-                &Wire::Shell(command::ShellCommand {
-                    id,
-                    command,
-                    expected_incarnation: expected.map(str::to_owned),
-                }),
-            )
-            .await
-            .map(drop),
+        Command::ImplementPlan { id, plan } => {
+            return send_input(plan_input(id, &plan), expected.into()).await;
+        }
+        Command::Shell { id, command } => {
+            let shell = Wire::Shell(command::ShellCommand {
+                id,
+                command,
+                expected_incarnation: expected.map(str::to_owned),
+            });
+            transport.command(session, &shell).await.map(drop)
+        }
         Command::Decide {
             approval,
             approved,
@@ -304,16 +288,18 @@ async fn send(
             effort,
         } => configure(transport, session, provider, model, effort, expected).await,
         Command::Interrupt { turn, take_control } => {
-            if let Some(expected) = expected {
-                transport
-                    .interrupt_guarded(session, &turn, expected, take_control)
-                    .await
-            } else if !take_control {
-                transport.interrupt(session, &turn).await
-            } else {
+            if take_control && expected.is_none() {
                 return Err(RequestError::new(
                     "Taking control requires a bound interrupt.",
                 ));
+            }
+            match expected {
+                Some(life) => {
+                    transport
+                        .interrupt_guarded(session, &turn, life, take_control)
+                        .await
+                }
+                None => transport.interrupt(session, &turn).await,
             }
         }
         Command::Claim => claim(transport, session, expected).await,
@@ -339,16 +325,6 @@ async fn send(
         Command::Planning { enabled } => planning(transport, session, enabled, expected)
             .await
             .map(drop),
-        Command::ImplementPlan { id, plan } => {
-            return submit(
-                transport,
-                session,
-                plan_input(id, &plan),
-                expected.into(),
-                failed,
-            )
-            .await;
-        }
     }
     .map(|()| None)
     .map_err(failed)
@@ -374,7 +350,7 @@ async fn submit(
     transport: &Transport,
     session: &str,
     input: Input,
-    options: ev_client::SubmitOptions<'_>,
+    options: SubmitOptions<'_>,
     failed: impl FnOnce(Error) -> RequestError,
 ) -> Result<Option<command::TitleEdit>, RequestError> {
     if options.take_control

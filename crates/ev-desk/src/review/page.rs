@@ -88,8 +88,7 @@ pub(super) fn show(
     review.sha_copy.expire(ui);
     review.graph.marks.clear();
     review.graph.clip = None;
-    if review.pull.is_some() {
-        let pull = review.pull.as_mut().expect("checked above");
+    if let Some(pull) = review.pull.as_mut() {
         super::pull::show(ui, styles, pull);
         return None;
     }

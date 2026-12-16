@@ -493,7 +493,7 @@ fn permission_rows(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) -
     for (at, (mode, what)) in PERMISSIONS.iter().enumerate() {
         // the mode, what it allows at the right, a check on the current one
         let row = Item {
-            aside: what,
+            aside: popup::Aside::Text(what),
             checked: *mode == current,
             ..Item::new(mode)
         };
@@ -515,8 +515,7 @@ fn permission_rows(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) -
 /// both in the faint ink.
 fn refused(ui: &mut Ui, styles: &Styles, at: u64, label: &str, why: &str) {
     let row = Item {
-        aside: why,
-        prose: true,
+        aside: popup::Aside::Wrapped(why),
         enabled: false,
         ..Item::new(label)
     };

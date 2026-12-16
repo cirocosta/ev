@@ -16,6 +16,7 @@ use crate::app::Desk;
 use crate::chrome::composer::{self, Action, Outcome, Send};
 use crate::feed::hit::Hit;
 use crate::feed::search::Back;
+use crate::feed::view::PresentedAction;
 use crate::ops::find;
 
 impl Desk {
@@ -380,7 +381,6 @@ impl Desk {
         };
         let hub = self.wiring.hub();
         let snap = std::sync::Arc::clone(tab.data.facts());
-        use crate::feed::view::PresentedAction;
         let action = if out.shell.is_some() {
             Some(PresentedAction::Shell)
         } else if out.submitted == Some(true) {

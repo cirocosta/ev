@@ -1247,31 +1247,8 @@ impl Ui<'_> {
         {
             self.print("ev: goal unchanged")?;
         } else {
-            let expect = entry
-                .goal_target
-                .as_ref()
-                .map(|target| target.expect.clone());
-            let incarnation = match self.input_guard(None) {
-                Ok(incarnation) => Some(incarnation),
-                Err(error) => {
-                    return self.print(&format!("ev: {error}. Goal not changed; draft kept"));
-                }
-            };
-            match &mut command {
-                Command::GoalSet(set) => {
-                    set.expect = expect;
-                    set.expected_incarnation = incarnation;
-                }
-                Command::GoalEdit(edit) => {
-                    edit.expect = expect;
-                    edit.expected_incarnation = incarnation;
-                }
-                Command::GoalPause(guard)
-                | Command::GoalResume(guard)
-                | Command::GoalClear(guard) => {
-                    guard.expected_incarnation = incarnation;
-                }
-                _ => {}
+            if let Err(error) = self.guard_goal_command(&mut command, &entry) {
+                return self.print(&format!("ev: {error}. Goal not changed; draft kept"));
             }
             let fence = self.setup_fence();
             if self
@@ -1291,6 +1268,29 @@ impl Ui<'_> {
         }
         self.draft.clear();
         self.remember_entry(entry);
+        Ok(())
+    }
+
+    fn guard_goal_command(&self, command: &mut Command, entry: &Entry) -> Result<()> {
+        let expect = entry
+            .goal_target
+            .as_ref()
+            .map(|target| target.expect.clone());
+        let incarnation = Some(self.input_guard(None)?);
+        match command {
+            Command::GoalSet(set) => {
+                set.expect = expect;
+                set.expected_incarnation = incarnation;
+            }
+            Command::GoalEdit(edit) => {
+                edit.expect = expect;
+                edit.expected_incarnation = incarnation;
+            }
+            Command::GoalPause(guard) | Command::GoalResume(guard) | Command::GoalClear(guard) => {
+                guard.expected_incarnation = incarnation;
+            }
+            _ => {}
+        }
         Ok(())
     }
 
@@ -1380,11 +1380,10 @@ impl Ui<'_> {
                         attempt.target
                     )));
                 }
-                let incarnation = session_incarnation(&fork).map_err(|error| {
+                let incarnation = session_incarnation(&fork).inspect_err(|_| {
                     attempt
                         .uncertain
                         .store(true, std::sync::atomic::Ordering::Release);
-                    error
                 })?;
                 let saved = attempt.guard.get_or_init(|| incarnation.to_owned());
                 if saved != incarnation {

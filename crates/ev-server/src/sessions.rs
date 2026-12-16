@@ -64,7 +64,7 @@ pub(crate) async fn page(call: Call) -> Reply {
     let permit = call.app.handlers.clone().acquire_owned().await;
     crate::api::blocking(permit, move || {
         let _page_turn = page_turn;
-        let body = crate::listing::page(&call.app, query, turn)?;
+        let body = crate::listing::page(&call.app, &query, turn)?;
         Ok(bytes_response(body, "application/json", "no-store"))
     })
     .await
@@ -204,7 +204,7 @@ pub(crate) fn command(call: &Call) -> Reply {
     let client = call.client.as_str();
     match command {
         Command::Claim(claim) => {
-            session.claim_guarded(client, claim.expected_incarnation.as_deref())?
+            session.claim_guarded(client, claim.expected_incarnation.as_deref())?;
         }
         Command::Input(input) => return submit(&session, client, input, None, None),
         Command::PlanInput(plan) => {

@@ -331,6 +331,19 @@ pub(crate) fn ms(time: Time) -> i64 {
     time.timestamp_millis()
 }
 
+fn record_shell_calls(turn: &Turn, shell_calls: &mut FxHashMap<Arc<str>, Option<i64>>) {
+    for item in &turn.items {
+        if let Item::Tool(tool) = item
+            && tool.call.name == "shell"
+        {
+            shell_calls.insert(
+                tool.call.id.as_str().into(),
+                tool.result.as_ref().map(|r| ms(r.time)),
+            );
+        }
+    }
+}
+
 /// The spans of the turn at `entry`, its newest event at `now`.
 fn turn_spans(
     t: &Transcript,
@@ -346,16 +359,7 @@ fn turn_spans(
     let steps = turn.steps(now);
     let at_now = ms(end);
     let open = |stop: i64| running && stop >= at_now;
-    for item in &turn.items {
-        if let Item::Tool(tool) = item
-            && tool.call.name == "shell"
-        {
-            shell_calls.insert(
-                tool.call.id.as_str().into(),
-                tool.result.as_ref().map(|r| ms(r.time)),
-            );
-        }
-    }
+    record_shell_calls(turn, shell_calls);
     let mut nodes = Vec::with_capacity(steps.len() + 1);
     nodes.push(Node {
         span: Span {

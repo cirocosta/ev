@@ -292,31 +292,7 @@ impl Deriver<'_> {
             key,
             cwd: &transcript.state.session.cwd,
         };
-        // Only the standalone note and the thoughts after it need replay.
-        // While pending, the note separated those thoughts from earlier work.
-        // Replaying the suffix can now join the preceding group in place.
-        if let Some(note) = st.pending_note
-            && range
-                .clone()
-                .any(|i| matches!(&turn.items[i], Item::Tool(_)))
-            && matches!(items::preamble(&cx, note), Preamble::Attached(_))
-        {
-            let start = self.index.entries[entry].start;
-            let off = st.items[note].off;
-            self.replace(
-                entry,
-                start + off as usize..start + 1 + st.rows as usize,
-                Vec::new(),
-            );
-            st.rows = off - 1;
-            st.call = st.items[note].call as usize;
-            st.items.truncate(note);
-            let groups = st
-                .groups
-                .partition_point(|group| (group.first as usize) < note);
-            st.groups.truncate(groups);
-            range.start = note;
-        }
+        self.replay_pending_note(st, &mut range, &cx);
         for i in range {
             if Self::plan_changes(turn, i) {
                 return true;
@@ -345,30 +321,7 @@ impl Deriver<'_> {
                 st.plan = i as u32;
             }
             note_item(st, i, built.user, &turn.items[i], built.preamble);
-            // the group the item joins, and whether it forms one.
-            let mut group = NONE;
-            let mut forms = false;
-            if class == Class::Run {
-                let joined = Self::previous_visible(st, i)
-                    .filter(|&p| st.items[p].class == Class::Run)
-                    .map(|p| st.items[p].group);
-                group = if let Some(g) = joined {
-                    g
-                } else {
-                    st.groups.push(Group::new(i));
-                    (st.groups.len() - 1) as u32
-                };
-                let g = &mut st.groups[group as usize];
-                let was_active = g.active();
-                g.add(
-                    i,
-                    &contrib,
-                    &turn.items[i],
-                    attachment(built.preamble),
-                    !built.pieces.is_empty(),
-                );
-                forms = !was_active && g.active();
-            }
+            let (group, forms) = Self::join_group(st, turn, i, &built);
             let active = group != NONE && st.groups[group as usize].active();
             // the item is listed before its group's head is built, so
             // that the head can read its hint.
@@ -417,6 +370,61 @@ impl Deriver<'_> {
             self.refresh_turn_head(entry, turn);
         }
         false
+    }
+
+    /// Adds an item to its group and reports whether the group became active.
+    fn join_group(st: &mut TurnRows, turn: &Turn, i: usize, built: &Built) -> (u32, bool) {
+        if built.class != Class::Run {
+            return (NONE, false);
+        }
+        let group = if let Some(previous) =
+            Self::previous_visible(st, i).filter(|&p| st.items[p].class == Class::Run)
+        {
+            st.items[previous].group
+        } else {
+            st.groups.push(Group::new(i));
+            (st.groups.len() - 1) as u32
+        };
+        let run = &mut st.groups[group as usize];
+        let was_active = run.active();
+        run.add(
+            i,
+            &built.contrib,
+            &turn.items[i],
+            attachment(built.preamble),
+            !built.pieces.is_empty(),
+        );
+        (group, !was_active && run.active())
+    }
+
+    fn replay_pending_note(&mut self, st: &mut TurnRows, range: &mut Range<usize>, cx: &Cx<'_>) {
+        let entry = cx.entry;
+        let turn = cx.turn;
+        // Only the standalone note and the thoughts after it need replay.
+        // While pending, the note separated those thoughts from earlier work.
+        // Replaying the suffix can now join the preceding group in place.
+        if let Some(note) = st.pending_note
+            && range
+                .clone()
+                .any(|i| matches!(&turn.items[i], Item::Tool(_)))
+            && matches!(items::preamble(cx, note), Preamble::Attached(_))
+        {
+            let start = self.index.entries[entry].start;
+            let off = st.items[note].off;
+            self.replace(
+                entry,
+                start + off as usize..start + 1 + st.rows as usize,
+                Vec::new(),
+            );
+            st.rows = off - 1;
+            st.call = st.items[note].call as usize;
+            st.items.truncate(note);
+            let groups = st
+                .groups
+                .partition_point(|group| (group.first as usize) < note);
+            st.groups.truncate(groups);
+            range.start = note;
+        }
     }
 
     /// Group `g` has its second member: its first member's rows move

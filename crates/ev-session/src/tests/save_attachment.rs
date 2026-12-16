@@ -133,62 +133,52 @@ fn save_attachment_refuses_managed_root_swap_between_verify_and_pin() {
     check_workspace_swap(true);
 }
 
-fn check_workspace_swap(managed: bool) {
+fn check_workspace_swap(use_root: bool) {
     use ev_store::project::{Definition, recipe_key};
     use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
     let (scratch, manager, _) = fixture(&Script::default());
     let owner = new_id();
-    let intent = manager
-        .provisioner()
-        .unwrap()
-        .intent(
-            &owner,
-            "sample",
-            &Definition {
-                repository: "https://github.com/example/sample.git".into(),
-                base_branch: "main".into(),
-            },
-            &"a".repeat(64),
-            None,
-        )
+    let definition = Definition {
+        repository: "https://github.com/example/sample.git".into(),
+        base_branch: "main".into(),
+    };
+    let provisioner = manager.provisioner().unwrap();
+    let intent = provisioner
+        .intent(&owner, "sample", &definition, &"a".repeat(64), None)
         .unwrap();
     let root = Path::new(&intent.path);
-    let cwd = if managed {
+    let cwd = if use_root {
         root.to_path_buf()
     } else {
         root.join("nested")
     };
-    let detached = scratch.join("detached");
-    let outside = scratch.join("outside");
     let commit = "b".repeat(40);
     let recipe = recipe_key(&intent, &commit);
     for dir in [
         root.join(".git/objects"),
         root.join(".git/refs"),
         cwd.clone(),
-        outside.clone(),
     ] {
         fs::create_dir_all(dir).unwrap();
     }
-    let mut owner_file = fs::OpenOptions::new()
+    let mut marker_file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(root.join(".git/ev-owner.json"))
         .unwrap();
-    owner_file
+    marker_file
         .set_permissions(fs::Permissions::from_mode(0o600))
         .unwrap();
-    owner_file
-        .write_all(
-            json!({"kind":"workspace","id":owner,"request":intent.request_hash,
-                "endpoint":intent.endpoint,"commit":commit,"recipe":recipe})
-            .to_string()
-            .as_bytes(),
-        )
-        .unwrap();
+    write!(
+        marker_file,
+        "{}",
+        json!({"kind":"workspace","id":owner,"request":intent.request_hash,
+            "endpoint":intent.endpoint,"commit":commit,"recipe":recipe})
+    )
+    .unwrap();
     let owning_session = manager
         .write_new(
             &owner,
@@ -197,19 +187,19 @@ fn check_workspace_swap(managed: bool) {
             Vec::new(),
         )
         .unwrap();
-    append_event(
-        &owning_session,
-        "workspace_base",
-        "workspace_base",
-        json!({"commit":commit,"recipe_key":recipe}),
-    );
-    append_event(
-        &owning_session,
-        "workspace_ready",
-        "workspace_ready",
-        json!({"id":owner,"path":root,"branch":intent.branch,"commit":commit}),
-    );
-    let discovered = if managed {
+    for (kind, event) in [
+        (
+            "workspace_base",
+            json!({"commit":commit,"recipe_key":recipe}),
+        ),
+        (
+            "workspace_ready",
+            json!({"id":owner,"path":root,"branch":intent.branch,"commit":commit}),
+        ),
+    ] {
+        append_event(&owning_session, kind, kind, event);
+    }
+    let discovered = if use_root {
         manager.insert_loaded(&owner, &owning_session);
         owning_session
     } else {
@@ -226,52 +216,54 @@ fn check_workspace_swap(managed: bool) {
         manager.insert_loaded(&id, &session);
         session
     };
-    assert!(discovered.attachment_root.get().is_none());
-    discovered.verify_workspace().unwrap();
-    let (request, reference) = attached_input(&discovered, GIF);
-    discovered.submit("client", request).unwrap();
-    done(&discovered);
-
-    let tool = crate::save_attachment::SaveAttachment::new(&discovered);
-    let call = call(&reference, "saved.png");
-    let cancel = AtomicBool::new(false);
-    let mut swapped = false;
-    let result = tool.save(&call, &cancel, || {
-        fs::rename(&cwd, &detached).unwrap();
-        symlink(&outside, &cwd).unwrap();
-        swapped = true;
-    });
-    assert!(
-        swapped,
-        "save failed before the swap: {:?}",
-        result.as_ref().err()
-    );
-    assert!(
-        !outside.join("saved.gif").exists(),
-        "saved outside the workspace"
-    );
-    assert!(result.is_err());
-    assert!(!detached.join("saved.gif").exists());
-    assert!(discovered.attachment_root.get().is_none());
-
-    fs::remove_file(&cwd).unwrap();
-    fs::rename(&detached, &cwd).unwrap();
-    let result = tool.save(&call, &cancel, || {
-        fs::rename(&cwd, &detached).unwrap();
-        fs::create_dir(&cwd).unwrap();
-    });
-    assert!(
-        result.is_err(),
-        "a replacement directory must not be pinned"
-    );
-    assert!(!cwd.join("saved.gif").exists());
-    assert!(!detached.join("saved.gif").exists());
-    fs::remove_dir(&cwd).unwrap();
-    fs::rename(&detached, &cwd).unwrap();
-    tool.save(&call, &cancel, || {}).unwrap();
-    assert_eq!(fs::read(cwd.join("saved.gif")).unwrap(), GIF);
+    check_attachment_swaps(&discovered, &cwd, &scratch);
     manager.shutdown().unwrap();
     fs::remove_dir_all(scratch).unwrap();
+}
+
+fn check_attachment_swaps(discovered: &Arc<Session>, cwd: &Path, scratch: &Path) {
+    let detached = scratch.join("detached");
+    let outside = scratch.join("outside");
+    fs::create_dir(&outside).unwrap();
+    assert!(discovered.attachment_root.get().is_none());
+    discovered.verify_workspace().unwrap();
+    let (request, reference) = attached_input(discovered, GIF);
+    discovered.submit("client", request).unwrap();
+    done(discovered);
+
+    let tool = crate::save_attachment::SaveAttachment::new(discovered);
+    let call = call(&reference, "saved.png");
+    let cancel = AtomicBool::new(false);
+    for link in [true, false] {
+        let mut swapped = false;
+        let result = tool.save(&call, &cancel, || {
+            fs::rename(cwd, &detached).unwrap();
+            if link {
+                std::os::unix::fs::symlink(&outside, cwd).unwrap();
+            } else {
+                fs::create_dir(cwd).unwrap();
+            }
+            swapped = true;
+        });
+        assert!(
+            swapped,
+            "save failed before the swap: {:?}",
+            result.as_ref().err()
+        );
+        assert!(result.is_err(), "a replacement must not be pinned");
+        assert!(!outside.join("saved.gif").exists());
+        assert!(!cwd.join("saved.gif").exists());
+        assert!(!detached.join("saved.gif").exists());
+        if link {
+            fs::remove_file(cwd).unwrap();
+        } else {
+            fs::remove_dir(cwd).unwrap();
+        }
+        fs::rename(&detached, cwd).unwrap();
+        assert!(discovered.attachment_root.get().is_none());
+    }
+    tool.save(&call, &cancel, || {}).unwrap();
+    assert_eq!(fs::read(cwd.join("saved.gif")).unwrap(), GIF);
 }
 
 #[test]

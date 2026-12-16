@@ -189,6 +189,8 @@ impl Pulls {
     /// Draws the inbox. Returns the selected row, which opens its own tab.
     #[allow(clippy::too_many_lines)] // the list and its error lanes share one frame
     pub(super) fn show(&mut self, ui: &mut Ui, styles: &Styles) -> Option<(u64, String)> {
+        // Limit the list to a readable column on wide windows.
+        const WIDTH: f32 = 640.0;
         if self.pages.is_empty()
             && let Some(error) = &self.page_error
         {
@@ -238,9 +240,6 @@ impl Pulls {
             return None;
         }
         let mut open = None;
-        /// A compact inbox: the list keeps a readable column instead of
-        /// spanning a wide window edge to edge.
-        const WIDTH: f32 = 640.0;
         let list = Style::column()
             .size(Sizing::grow_between(0.0, WIDTH), Sizing::GROW)
             .padding(ev_ui::Edges::xy(space::S8, space::S8));

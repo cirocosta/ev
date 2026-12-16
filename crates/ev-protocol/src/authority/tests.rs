@@ -927,18 +927,12 @@ fn reused_decodes_match_fresh_ones() {
         s.apply_line(&raw, &Bytes::from(line)).unwrap();
     }
     fn check(s: &AuthoritativeState, decoded: &mut DecodedMessages) {
-        let fresh = s
-            .conversation_records(ReplayTarget::Native {
-                provider: "codex",
-                model: "m",
-            })
-            .decode();
-        let reused = s
-            .conversation_records(ReplayTarget::Native {
-                provider: "codex",
-                model: "m",
-            })
-            .decode_reusing(decoded);
+        let target = ReplayTarget::Native {
+            provider: "codex",
+            model: "m",
+        };
+        let fresh = s.conversation_records(target).decode();
+        let reused = s.conversation_records(target).decode_reusing(decoded);
         let values = |messages: Vec<Arc<model::Message>>| {
             messages.iter().map(|m| json!(**m)).collect::<Vec<_>>()
         };

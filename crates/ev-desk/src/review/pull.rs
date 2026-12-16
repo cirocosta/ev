@@ -55,6 +55,13 @@ const OTHER_REPOSITORY: &str = "This checkout now resolves to a different GitHub
 const OTHER_REPOSITORY_MONITOR: &str = "This checkout resolves to a different GitHub \
      repository than this window's pull request.";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    Idle,
+    Read,
+    Resolve,
+}
+
 /// One pull request's conversation tab. The machine, root and number name
 /// it; the scope names the repository the conversation must come from.
 pub(super) struct Pull {
@@ -70,13 +77,8 @@ pub(super) struct Pull {
     /// A monitoring window has no inbox to go back to, so its words differ.
     other_repository: &'static str,
     pending: Option<(u64, Lane)>,
-    /// The content on screen belongs to an older read, and the next frame
-    /// reads it again without hiding it.
-    refresh: bool,
-    /// An explicit refresh asks the checkout for its repository again, so a
-    /// changed origin is refused instead of reading another repository's
-    /// pull request.
-    revalidate: bool,
+    /// Whether to read again or resolve the checkout before reading.
+    refresh: Refresh,
     error: Option<String>,
     /// The comment above the conversation is a stale hint, not a fatal error:
     /// the rows and their scroll stay readable behind it.
@@ -109,8 +111,7 @@ impl Pull {
                 OTHER_REPOSITORY
             },
             pending: None,
-            refresh: true,
-            revalidate: false,
+            refresh: Refresh::Read,
             error: None,
             stale: false,
             target_confirmed: false,
@@ -158,15 +159,15 @@ impl Pull {
             self.scope = None;
             self.target_confirmed = false;
         }
-        let revalidate = std::mem::take(&mut self.revalidate);
-        if self.scope.is_none() || revalidate {
+        if self.scope.is_none() || self.refresh == Refresh::Resolve {
+            self.refresh = Refresh::Read;
             self.pending = Some((ticket, Lane::Resolve));
             return Some(Request::Resolve(root.to_owned()));
         }
-        if self.detail.is_some() && !self.refresh {
+        if self.detail.is_some() && self.refresh == Refresh::Idle {
             return None;
         }
-        self.refresh = false;
+        self.refresh = Refresh::Idle;
         self.pending = Some((ticket, Lane::Read));
         Some(Request::Conversation(
             self.scope.as_ref()?.clone(),
@@ -205,7 +206,7 @@ impl Pull {
                         // the resolved route may be the one that already
                         // showed content, or a replacement for a retired one:
                         // read through it either way
-                        self.refresh = true;
+                        self.refresh = Refresh::Read;
                     }
                     _ => {
                         self.error = Some(
@@ -311,8 +312,7 @@ impl Pull {
         if self.pending.is_none() {
             self.error = None;
             self.stale = false;
-            self.refresh = true;
-            self.revalidate = true;
+            self.refresh = Refresh::Resolve;
         }
     }
 
@@ -978,7 +978,7 @@ mod tests {
         use ev_live::github_pulls::ConversationFailureKind::Transient;
 
         let mut pull = loaded();
-        pull.refresh = true;
+        pull.refresh = Refresh::Read;
         assert!(pull.request("root", 2).is_some());
         assert!(pull.answer(2, failure(Transient, "slow down")));
         assert!(pull.detail.is_some(), "the last read stays readable");
@@ -996,7 +996,7 @@ mod tests {
 
         for kind in [Missing, Forbidden] {
             let mut pull = loaded();
-            pull.refresh = true;
+            pull.refresh = Refresh::Read;
             assert!(pull.request("root", 2).is_some());
             assert!(pull.answer(2, failure(kind, "gone")));
             assert!(pull.detail.is_none(), "{kind:?}: the detail is cleared");
@@ -1012,7 +1012,7 @@ mod tests {
         use ev_live::github_pulls::ConversationFailureKind::Missing;
 
         let mut pull = loaded();
-        pull.refresh = true;
+        pull.refresh = Refresh::Read;
         assert!(pull.request("root", 2).is_some());
         assert!(!pull.answer(1, failure(Missing, "gone")), "a late ticket");
         assert!(pull.detail.is_some());
