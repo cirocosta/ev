@@ -90,16 +90,31 @@ final class Receipts {
     }
 
     /// Lets the model's send tasks run until `count` submissions arrived.
-    func settle(posts count: Int) async {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while posted.count < count {
-            guard ContinuousClock.now < deadline else {
-                Issue.record("Expected \(count) posts, received \(posted.count).")
-                return
-            }
-            await Task.yield()
+    func settle(posts count: Int, sourceLocation: SourceLocation = #_sourceLocation) async {
+        if await !waitForDelivery({ self.posted.count >= count }) {
+            Issue.record("Expected \(count) posts, received \(posted.count).", sourceLocation: sourceLocation)
         }
     }
+}
+
+/// Wait for an observed state, with a deadline so a missing event fails the test.
+@MainActor
+func waitForDelivery(_ ready: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !ready(), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(10))
+        if Task.isCancelled { return false }
+    }
+    return ready()
+}
+
+@MainActor
+func requireFailure(
+    _ model: SessionModel,
+    _ id: String,
+    sourceLocation: SourceLocation = #_sourceLocation
+) async throws {
+    try #require(await waitForDelivery { model.failed(id) }, "input did not fail", sourceLocation: sourceLocation)
 }
 
 @MainActor

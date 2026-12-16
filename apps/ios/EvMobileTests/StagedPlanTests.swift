@@ -31,7 +31,8 @@ private final class HeldPlanningFeed: @unchecked Sendable {
     }
 
     func client() async throws -> EvClient {
-        for _ in 0 ..< 2000 {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
             if let port = listener.port, port.rawValue != 0 {
                 let url = URL(string: "http://127.0.0.1:\(port.rawValue)")!
                 return EvClient(
@@ -128,11 +129,13 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         try model.receive(planningFrame(selected, seq: 1))
         model.receive(liveFrame())
         let id = try #require(model.send("keep this selection", mode: .queue))
+        defer { receipts.deliver(id) }
         try model.receive(planningFrame(!selected, seq: 2))
-        for _ in 0 ..< 1000 where !model.failed(id) && receipts.posted.isEmpty { await Task.yield() }
+        #expect(await waitForDelivery { model.failed(id) || !receipts.posted.isEmpty }, "send did not settle")
+        #expect(model.failed(id), "the stale selection was not refused")
+        #expect(model.outgoing.first?.rejected == true)
         #expect(receipts.posted.isEmpty)
         #expect(model.outgoing.first?.expectedPlanning == selected)
-        if !receipts.posted.isEmpty { receipts.deliver(id) }
     }
 
     @Test func anUploadedDraftPhotoCannotMoveToAReplacement() async throws {
@@ -157,10 +160,10 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         model.receive(.named("two"))
         model.receive(liveFrame())
         let id = model.send("photo", mode: .queue, attachments: [image])
-        for _ in 0 ..< 100 where receipts.posted.isEmpty { await Task.yield() }
-        #expect(id == nil && receipts.posted.isEmpty)
+        defer { if let id { receipts.deliver(id) } }
+        try #require(id == nil, "a stale photo produced a send")
+        #expect(receipts.posted.isEmpty)
         #expect(model.error?.summary.localizedCaseInsensitiveContains("photo") == true)
-        if let id, !receipts.posted.isEmpty { receipts.deliver(id) }
         let reuploaded = try #require(await model.upload(
             Data([1, 2]),
             mime: "image/png",
@@ -168,6 +171,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
             expectedIncarnation: "life-b"
         ))
         let sent = try #require(model.send("photo", mode: .queue, attachments: [reuploaded]))
+        defer { receipts.deliver(sent) }
         await receipts.settle(posts: 1)
         #expect(receipts.incarnations == ["life-b"] && receipts.planLineages == ["two"])
         receipts.deliver(sent)
@@ -193,8 +197,9 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
         model.receive(liveFrame())
         let id = try #require(model.send("hold", mode: .queue))
+        defer { receipts.deliver(id) }
         try model.receive(planningFrame(!selected, seq: 3))
-        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        try await requireFailure(model, id)
         #expect(receipts.posted.isEmpty)
         #expect(model.outgoing.first?.expectedPlanning == selected)
     }
@@ -207,17 +212,17 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         model.supportsSessionInputs = true
         let following = Task { await model.follow() }
         defer { following.cancel() }
-        for _ in 0 ..< 2000 where !model.caughtUp { try await Task.sleep(for: .milliseconds(1)) }
-        guard model.caughtUp else { Issue.record("held feed did not reach live"); return }
+        try #require(await waitForDelivery { model.caughtUp }, "held feed did not reach live")
         guard case let .accepted(receipt) = await model.confirmPlan(selected) else {
             Issue.record("selection was not acknowledged"); return
         }
         #expect(!model.confirmsPlanning(receipt, enabled: selected))
         #expect(server.sent().count == 1)
         server.release()
-        for _ in 0 ..< 2000 where !model.confirmsPlanning(receipt, enabled: selected) {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        try #require(
+            await waitForDelivery { model.confirmsPlanning(receipt, enabled: selected) },
+            "planning did not settle"
+        )
         #expect(model.state.planningPending == selected)
         #expect(model.confirmsPlanning(receipt, enabled: selected))
         let id = try #require(model.send(
@@ -226,7 +231,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
             planningReceipt: receipt,
             expectedPlanning: selected
         ))
-        for _ in 0 ..< 2000 where server.sent().count < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        try #require(await waitForDelivery { server.sent().count >= 2 }, "request did not arrive")
         let sent = server.sent()
         #expect(sent.count == 2)
         if sent.count == 2 {
@@ -258,6 +263,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         #expect(model.state.planningPending == selected)
         #expect(model.state.planningSelected == selected)
         let id = try #require(model.send("next", mode: .queue))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         #expect(receipts.posted == [id] && receipts.modes == [.queue])
         #expect(receipts.planLineages == ["one"] && receipts.selectedModes == [selected])
@@ -269,8 +275,9 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let receipts = Receipts()
         let model = try runningSelection(selected, receipts: receipts)
         let id = try #require(model.send("hold", mode: .queue))
+        defer { receipts.deliver(id) }
         try model.receive(planningFrame(!selected, seq: 4))
-        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        try await requireFailure(model, id)
         #expect(receipts.posted.isEmpty)
         let item = try #require(model.outgoing.first)
         #expect(item.rejected && item.expectedPlanning == selected)
@@ -283,7 +290,8 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let offered = model.displayedInput(mode: .queue, state: model.state, planning: selected, proof: nil)
         try model.receive(planningFrame(!selected, seq: 4))
         let id = try #require(model.sendDisplayed("hold", intent: offered))
-        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        defer { receipts.deliver(id) }
+        try await requireFailure(model, id)
         #expect(receipts.posted.isEmpty)
         let item = try #require(model.outgoing.first)
         #expect(item.rejected && item.expectedPlanning == selected && item.planningReceipt == offered.receipt)
@@ -325,6 +333,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let intent = model.displayedInput(mode: .steer, state: model.state, planning: true, proof: proof)
         try model.receive(planningFrame(false, seq: 4))
         let id = try #require(model.sendDisplayed("steer", intent: intent))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         #expect(receipts.modes == [.steer] && receipts.turns == ["turn-a"])
         #expect(receipts.selectedModes == [nil] && receipts.planLineages == [nil])
@@ -335,12 +344,13 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let receipts = Receipts()
         let model = try runningSelection(selected, receipts: receipts)
         let id = try #require(model.send("same words", mode: .queue))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         receipts.lose(id)
-        for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+        try await requireFailure(model, id)
         try model.receive(planningFrame(!selected, seq: 4))
         try model.retry(#require(model.outgoing.first))
-        for _ in 0 ..< 1000 where receipts.posted.count < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        await receipts.settle(posts: 2)
         #expect(receipts.posted == [id, id] && receipts.claims == 0)
         #expect(receipts.takeControls == [false, false])
         #expect(receipts.selectedModes == [selected, selected] && receipts.planLineages == ["one", "one"])
@@ -348,7 +358,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         if receipts.posted.count == 2 {
             receipts.fail(id, with: EvError(status: 409, code: "conflict", message: "selection changed"))
         }
-        for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+        try await requireFailure(model, id)
         #expect(model.outgoing.first?.uncertain == true && model.outgoing.first?.rejected == false)
     }
 
@@ -356,9 +366,10 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let receipts = Receipts()
         let model = try runningSelection(true, receipts: receipts)
         let id = try #require(model.send("keep", mode: .queue))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         receipts.fail(id, with: EvError(status: 400, code: "invalid", message: "unknown field"))
-        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        try await requireFailure(model, id)
         #expect(receipts.posted == [id] && receipts.selectedModes == [true])
         #expect(model.outgoing.first?.rejected == true)
     }
@@ -371,12 +382,13 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         model.receive(liveFrame())
         let proof = SessionModel.PlanningReceipt(lineage: "one", sequence: 1)
         let id = try #require(model.send("plan this", mode: .queue, planningReceipt: proof))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         receipts.lose(id)
-        for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+        try await requireFailure(model, id)
         try model.receive(planningFrame(false, seq: 2))
         try model.retry(#require(model.outgoing.first))
-        for _ in 0 ..< 1000 where receipts.posted.count < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        await receipts.settle(posts: 2)
         #expect(receipts.posted == [id, id])
         #expect(model.outgoing.first?.planningReceipt == proof)
         if receipts.posted.count == 2 { receipts.deliver(id) }
@@ -388,6 +400,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let receipts = Receipts()
         let model = try runningSelection(selected, receipts: receipts)
         let id = try #require(model.send("hello", mode: .queue))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
         await receipts.settle(posts: 2)
@@ -398,14 +411,14 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         #expect(receipts.selectedModes == [selected, selected] && receipts.turns == [nil, nil])
         #expect(receipts.images == [[], []])
         receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "still controlled"))
-        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        try await requireFailure(model, id)
         #expect(receipts.posted == [id, id] && model.outgoing.first?.rejected == true)
 
         // Retrying the frozen input does not renew permission to take control.
         try model.retry(#require(model.outgoing.first))
         await receipts.settle(posts: 3)
         receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "still controlled"))
-        for _ in 0 ..< 1000 where !model.failed(id) && receipts.posted.count == 3 { await Task.yield() }
+        try #require(await waitForDelivery { model.failed(id) || receipts.posted.count > 3 }, "retry did not settle")
         #expect(model.failed(id) && receipts.takeControls == [false, true, false])
         if receipts.posted.count > 3 { receipts.deliver(id) }
     }
@@ -414,6 +427,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let receipts = Receipts()
         let model = try runningSelection(true, receipts: receipts)
         let id = try #require(model.send("steer", mode: .steer("turn-a")))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
         await receipts.settle(posts: 2)
@@ -430,6 +444,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let model = try runningSelection(true, receipts: receipts)
         let target = SessionModel.InputTarget(mode, runningTurn: model.state.runningTurn)
         let id = try #require(model.send("hold", mode: target))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         model.receive(.reset)
         fixtureLife(model)
@@ -437,7 +452,7 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         try model.receive(planningFrame(true, seq: 1))
         model.receive(liveFrame())
         receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
-        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        try await requireFailure(model, id)
         #expect(model.failed(id))
         #expect(receipts.posted == [id] && receipts.claims == 0 && receipts.takeControls == [false])
         #expect(model.outgoing.first?.text == "hold")
@@ -450,10 +465,11 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let model = try runningSelection(true, receipts: receipts, pairingAvailable: { paired })
         let target = SessionModel.InputTarget(mode, runningTurn: model.state.runningTurn)
         let id = try #require(model.send("hold", mode: target))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         paired = false
         receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
-        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        try await requireFailure(model, id)
         #expect(model.failed(id))
         #expect(receipts.posted == [id] && receipts.claims == 0 && receipts.takeControls == [false])
         #expect(model.outgoing.first?.text == "hold")
@@ -463,10 +479,11 @@ private final class HeldPlanningFeed: @unchecked Sendable {
         let receipts = Receipts()
         let model = try runningSelection(true, receipts: receipts)
         let id = try #require(model.send("hold", mode: .queue))
+        defer { receipts.deliver(id) }
         await receipts.settle(posts: 1)
         try model.receive(planningFrame(false, seq: 4))
         receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "not controller"))
-        for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+        try await requireFailure(model, id)
         #expect(model.failed(id))
         #expect(receipts.posted == [id] && receipts.claims == 0 && receipts.takeControls == [false])
         #expect(model.outgoing.first?.text == "hold")

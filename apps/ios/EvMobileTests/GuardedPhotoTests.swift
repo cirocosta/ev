@@ -1,13 +1,21 @@
 @testable import ev
 @testable import EvKit
 import Foundation
+import Synchronization
 import Testing
 
 final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
-    private static let lock = NSLock()
-    private nonisolated(unsafe) static var capability: [String: Bool] = [:]
-    private nonisolated(unsafe) static var counts: [String: Int] = [:]
-    private nonisolated(unsafe) static var uploads: [String: [String]] = [:]
+    private struct State {
+        var supported = false
+        var infoCount = 0
+        var uploads: [String] = []
+        var posts = 0
+        var holdNext = false
+        var held: (CapabilityAndPhotoStub, String)?
+    }
+
+    private static let states = Mutex([String: State]())
+
     static func client(pairing: String = "") -> EvClient {
         let name = UUID().uuidString
         let config = URLSessionConfiguration.ephemeral
@@ -19,32 +27,60 @@ final class CapabilityAndPhotoStub: URLProtocol, @unchecked Sendable {
         )
     }
 
-    static func set(_ value: Bool, for client: EvClient) { lock.withLock { capability[client.clientName] = value } }
-    static func infoCount(_ client: EvClient) -> Int { lock.withLock { counts[client.clientName, default: 0] } }
-    static func uploadPaths(_ client: EvClient) -> [String] { lock.withLock { uploads[client.clientName] ?? [] } }
+    private static func state(_ client: EvClient) -> State {
+        states.withLock { $0[client.clientName, default: State()] }
+    }
+
+    static func set(_ value: Bool, for client: EvClient) {
+        states.withLock { $0[client.clientName, default: State()].supported = value }
+    }
+
+    static func infoCount(_ client: EvClient) -> Int { state(client).infoCount }
+    static func uploadPaths(_ client: EvClient) -> [String] { state(client).uploads }
+    static func postCount(_ client: EvClient) -> Int { state(client).posts }
+    static func holdNextInfo(_ client: EvClient) {
+        states.withLock { $0[client.clientName, default: State()].holdNext = true }
+    }
+
+    static func isHeld(_ client: EvClient) -> Bool { state(client).held != nil }
+    static func release(_ client: EvClient) {
+        let answer = states.withLock { states in
+            let held = states[client.clientName]?.held
+            states[client.clientName]?.held = nil
+            states[client.clientName]?.holdNext = false
+            return held
+        }
+        if let (pending, body) = answer { pending.respond(body) }
+    }
+
     override static func canInit(with _: URLRequest) -> Bool { true }
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let name = request.value(forHTTPHeaderField: "X-Ev-Client") ?? ""
-        let photo = request.url!.path.hasSuffix("/blobs")
-        let (supported, number) = Self.lock.withLock { () -> (Bool, Int) in
-            if photo {
-                Self.uploads[name, default: []].append(request.url!.path)
-            } else {
-                Self.counts[name, default: 0] += 1
+        let answer = Self.states.withLock { states -> String? in
+            var state = states[name, default: State()]
+            defer { states[name] = state }
+            if request.url!.path.hasSuffix("/blobs") {
+                state.uploads.append(request.url!.path)
+                return #"{"ref":"abc","mime":"image/png"}"#
             }
-            return (Self.capability[name, default: false], Self.counts[name, default: 0])
+            if request.httpMethod == "POST" { state.posts += 1 }
+            state.infoCount += 1
+            let body = state.supported ? #"{"api":9,"capabilities":["session-inputs-v3"]}"#
+                : #"{"api":9,"capabilities":["session-inputs-v2"]}"#
+            guard state.holdNext else { return body }
+            state.holdNext = false
+            state.held = (self, body)
+            return nil
         }
-        let body = photo ? #"{"ref":"abc","mime":"image/png"}"#
-            :
-            (supported ? #"{"api":9,"capabilities":["session-inputs-v3"]}"# :
-                #"{"api":9,"capabilities":["session-inputs-v2"]}"#)
-        DispatchQueue.global().asyncAfter(deadline: .now() + (number == 1 && !photo ? 0.2 : 0.01)) { [self] in
-            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data(body.utf8))
-            client?.urlProtocolDidFinishLoading(self)
-        }
+        if let answer { respond(answer) }
+    }
+
+    private func respond(_ body: String) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 
     override func stopLoading() {}
@@ -173,107 +209,83 @@ private final class HeldPhotoStub: URLProtocol, @unchecked Sendable {
     #expect(reopened.recovered?.photos == [photo])
 }
 
-@MainActor @Test func recoveredPinnedPhotosReuseStoredRefsAndKeepBytesUntilReceipt() async throws {
-    let client = InputLookupStub.client(status: 404, incarnation: nil)
-    let ref = SessionRef(server: client.endpoint.baseURL, id: "s")
-    let firsts = FirstInputs(
-        directory: FileManager.default.temporaryDirectory
-            .appending(path: "stored-photo-\(UUID())")
-    )
-    let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
-    let attachment = Attachment(ref: "abc", name: "photo-1", mime: "image/png")
-    try await firsts.keep(
-        FirstInput(id: "old", text: "", attachments: [attachment], photos: [photo], expectedIncarnation: "fixture"),
-        for: ref
-    )
-    let receipts = Receipts()
+@MainActor private func recoveredPhotoModel(_ client: EvClient, _ firsts: FirstInputs, _ receipts: Receipts)
+    -> SessionModel
+{
     let model = SessionModel(
-        client: client,
-        id: "s",
-        info: fixtureInfo(),
-        recovers: true,
-        firsts: firsts,
-        submit: receipts.submit
+        client: client, id: "s", info: fixtureInfo(), recovers: true, firsts: firsts, submit: receipts.submit
     )
     fixtureReady(model)
-    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
-    model.sendRecovered()
-    for _ in 0 ..< 1000 where receipts.posted.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
-    #expect(receipts.posted == ["old"])
-    #expect(receipts.images == [[attachment]])
-    #expect(InputLookupStub.postCount(client) == 0)
-    #expect(await firsts.pending(ref)?.input.photos == [photo])
-    receipts.deliver("old")
-    for _ in 0 ..< 1000 where await firsts.pending(ref) != nil { try await Task.sleep(for: .milliseconds(1)) }
-    #expect(await firsts.pending(ref) == nil)
+    return model
 }
 
-@MainActor @Test func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch() async throws {
+@MainActor @Test(arguments: [false, true])
+func lostRecoveredPhotoReceiptReusesExactSavedRefsAfterRelaunch(pinned: Bool) async throws {
     let client = CapabilityAndPhotoStub.client()
     let ref = SessionRef(server: client.endpoint.baseURL, id: "s")
     let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "lost-photo-\(UUID())"))
     let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
-    let input = FirstInput(id: "old", text: "recover this", photos: [photo], expectedIncarnation: "fixture")
+    let stored = Attachment(ref: "saved", name: "photo-1", mime: "image/png")
+    let input = FirstInput(
+        id: "old", text: pinned ? "" : "recover this",
+        attachments: pinned ? [stored] : [], photos: [photo], expectedIncarnation: "fixture"
+    )
     try await firsts.keep(input, for: ref)
     let firstReceipt = Receipts()
-    let first = SessionModel(
-        client: client,
-        id: "s",
-        info: fixtureInfo(),
-        recovers: true,
-        firsts: firsts,
-        submit: firstReceipt.submit
-    )
-    fixtureReady(first)
+    let first = recoveredPhotoModel(client, firsts, firstReceipt)
     for _ in 0 ..< 1000 where first.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
     first.sendRecovered()
     for _ in 0 ..< 1000 where firstReceipt.posted.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
     #expect(firstReceipt.posted == [input.id])
     let sent = try #require(firstReceipt.images.first)
-    #expect(sent.count == 1 && CapabilityAndPhotoStub
-        .uploadPaths(client) == ["/v1/sessions/s/incarnations/fixture/blobs"])
+    #expect(sent.count == 1)
+    if pinned { #expect(sent == [stored]) }
+    let uploads = pinned ? [] : ["/v1/sessions/s/incarnations/fixture/blobs"]
+    #expect(CapabilityAndPhotoStub.uploadPaths(client) == uploads)
     #expect(await firsts.pending(ref)?.input.attachments == sent)
     #expect(await firsts.pending(ref)?.input.photos == [photo])
+    #expect(CapabilityAndPhotoStub.postCount(client) == 0)
     firstReceipt.lose(input.id)
     for _ in 0 ..< 1000 where !first.failed(input.id) { try await Task.sleep(for: .milliseconds(1)) }
+    try #require(first.failed(input.id))
+    #expect(await firsts.pending(ref)?.input.photos == [photo])
+    #expect(await firsts.pending(ref)?.input.attachments == sent)
 
     let secondReceipt = Receipts()
-    let reopened = SessionModel(
-        client: client,
-        id: "s",
-        info: fixtureInfo(),
-        recovers: true,
-        firsts: firsts,
-        submit: secondReceipt.submit
-    )
-    fixtureReady(reopened)
+    let reopened = recoveredPhotoModel(client, firsts, secondReceipt)
     for _ in 0 ..< 1000 where reopened.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
     reopened.sendRecovered()
     for _ in 0 ..< 1000 where secondReceipt.posted.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
     #expect(secondReceipt.posted == [input.id])
     #expect(secondReceipt.images == [sent])
     #expect(secondReceipt.texts == [input.text] && secondReceipt.incarnations == ["fixture"])
-    #expect(CapabilityAndPhotoStub.uploadPaths(client).count == 1)
+    #expect(CapabilityAndPhotoStub.uploadPaths(client) == uploads)
+    #expect(await firsts.pending(ref)?.input.photos == [photo])
+    #expect(CapabilityAndPhotoStub.postCount(client) == 0)
     secondReceipt.deliver(input.id)
+    for _ in 0 ..< 1000 where await firsts.pending(ref) != nil { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(await firsts.pending(ref) == nil)
 }
 
 @MainActor @Test func reconnectRechecksCapabilityAndIgnoresOldResponse() async throws {
     let client = CapabilityAndPhotoStub.client()
     let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: Receipts().submit)
     CapabilityAndPhotoStub.set(false, for: client)
+    CapabilityAndPhotoStub.holdNextInfo(client)
+    defer { CapabilityAndPhotoStub.release(client) }
     let stale = Task { await model.resolveSessionInputs(force: true) }
-    while CapabilityAndPhotoStub.infoCount(client) == 0 { await Task.yield() }
+    try #require(await waitForDelivery { CapabilityAndPhotoStub.isHeld(client) })
     model.receive(.disconnected)
     CapabilityAndPhotoStub.set(true, for: client)
     model.receive(.connected)
-    for _ in 0 ..< 1000 where model.supportsSessionInputs != true { try await Task.sleep(for: .milliseconds(1)) }
+    try #require(await waitForDelivery { model.supportsSessionInputs == true })
+    CapabilityAndPhotoStub.release(client)
     await stale.value
     #expect(model.supportsSessionInputs == true)
     CapabilityAndPhotoStub.set(false, for: client)
     model.receive(.disconnected)
     model.receive(.connected)
-    for _ in 0 ..< 1000 where model.supportsSessionInputs != false { try await Task.sleep(for: .milliseconds(1)) }
-    #expect(model.supportsSessionInputs == false)
+    try #require(await waitForDelivery { model.supportsSessionInputs == false })
 }
 
 @MainActor @Test func recoveredPhotoCopySurvivesRestartAndReusesUpload() async throws {

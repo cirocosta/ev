@@ -8,12 +8,13 @@ import Testing
     let model = session(receipts)
     model.supportsSessionInputs = nil
     let id = try #require(model.send("hello", mode: .queue))
+    defer { receipts.deliver(id) }
     #expect(model.outgoing.first?.expectedIncarnation == "fixture")
-    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    try await requireFailure(model, id)
     #expect(receipts.posted.isEmpty)
     model.supportsSessionInputs = true
     try model.retry(#require(model.outgoing.first))
-    for _ in 0 ..< 1000 where receipts.posted.isEmpty { await Task.yield() }
+    await receipts.settle(posts: 1)
     #expect(receipts.posted == [id])
     #expect(receipts.incarnations == ["fixture"])
     receipts.deliver(id)
@@ -23,19 +24,27 @@ import Testing
     let receipts = Receipts()
     let client = CapabilityAndPhotoStub.client()
     CapabilityAndPhotoStub.set(true, for: client)
+    CapabilityAndPhotoStub.holdNextInfo(client)
+    defer { CapabilityAndPhotoStub.release(client) }
     let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: receipts.submit)
     fixtureLife(model)
     model.receive(.named("l"))
     model.receive(liveFrame())
     let verification = Task { await model.resolveSessionInputs(force: true) }
-    while CapabilityAndPhotoStub.infoCount(client) == 0 { await Task.yield() }
+    defer { verification.cancel() }
+    try #require(
+        await waitForDelivery { CapabilityAndPhotoStub.isHeld(client) },
+        "capability request did not start"
+    )
     let id = try #require(model.send("hello", mode: .queue))
-    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    defer { receipts.deliver(id) }
+    try await requireFailure(model, id)
     model.receive(.reset)
     fixtureReady(model, incarnation: "replacement")
+    CapabilityAndPhotoStub.release(client)
     await verification.value
     try model.retry(#require(model.outgoing.first))
-    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    try await requireFailure(model, id)
     #expect(receipts.posted.isEmpty)
     #expect(model.outgoing.first?.expectedIncarnation == "fixture")
 }
@@ -47,10 +56,11 @@ import Testing
     model.receive(.named("l"))
     model.receive(liveFrame())
     let id = try #require(model.send("hello", mode: .queue))
-    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    defer { receipts.deliver(id) }
+    try await requireFailure(model, id)
     fixtureReady(model)
     try model.retry(#require(model.outgoing.first))
-    for _ in 0 ..< 1000 where !model.failed(id) { await Task.yield() }
+    try await requireFailure(model, id)
     #expect(receipts.posted.isEmpty)
     #expect(model.outgoing.first?.expectedIncarnation == nil)
     #expect(model.outgoing.first?.rejected == true)
@@ -141,21 +151,22 @@ func guardedModel(_ client: EvClient, _ receipts: Receipts) throws -> SessionMod
     let client = InputLookupStub.client(status: 404, incarnation: nil)
     let model = try guardedModel(client, receipts)
     let id = try #require(model.send("hello", mode: .queue))
+    defer { receipts.deliver(id) }
     await receipts.settle(posts: 1)
     receipts.lose(id)
-    while !model.failed(id) { await Task.yield() }
+    try await requireFailure(model, id)
     #expect(receipts.incarnations == ["shown"])
     #expect(model.outgoing.first?.uncertain == true)
     model.supportsSessionInputs = false
     try model.retry(#require(model.outgoing.first))
-    while !model.failed(id) { await Task.yield() }
+    try await requireFailure(model, id)
     #expect(receipts.posted == [id])
     model.supportsSessionInputs = true
     try model.retry(#require(model.outgoing.first))
     await receipts.settle(posts: 2)
     #expect(receipts.incarnations == ["shown", "shown"])
     receipts.reject(id)
-    while !model.failed(id) { await Task.yield() }
+    try await requireFailure(model, id)
     #expect(model.outgoing.first?.rejected == false)
     #expect(InputLookupStub.count(client) == 2)
 }
@@ -166,9 +177,12 @@ func ambiguousSendRequiresMatchingLife(life: String) async throws {
     let client = InputLookupStub.client(status: 200, incarnation: life)
     let model = try guardedModel(client, receipts)
     let id = try #require(model.send("hello", mode: .queue))
+    defer { receipts.deliver(id) }
     await receipts.settle(posts: 1)
     receipts.lose(id)
-    while model.outgoing.first?.failure == nil, model.outgoing.first?.acknowledged != true { await Task.yield() }
+    try #require(await waitForDelivery {
+        model.outgoing.first?.failure != nil || model.outgoing.first?.acknowledged == true
+    }, "lookup did not settle")
     #expect(model.outgoing.first?.acknowledged == (life == "shown"))
     #expect(model.outgoing.first?.uncertain == (life != "shown"))
     #expect(InputLookupStub.count(client) == 1)
@@ -183,9 +197,9 @@ func ambiguousSendRequiresMatchingLife(life: String) async throws {
     model.receive(.named("l"))
     model.receive(liveFrame())
     let input = try #require(model.send("hello", mode: .queue))
-    while !model.failed(input) { await Task.yield() }
+    try await requireFailure(model, input)
     try model.retry(#require(model.outgoing.first))
-    while !model.failed(input) { await Task.yield() }
+    try await requireFailure(model, input)
     #expect(InputLookupStub.postCount(client) == 2)
     #expect(model.outgoing.first?.uncertain == true)
 }
@@ -203,6 +217,7 @@ func ambiguousSendRequiresMatchingLife(life: String) async throws {
         from: Data(#"{"id":"\#(sessionID)","incarnation":"original"}"#.utf8)
     )
     let receipts = Receipts()
+    defer { receipts.deliver(inputID) }
     let model = SessionModel(
         client: client,
         id: sessionID,
@@ -214,6 +229,7 @@ func ambiguousSendRequiresMatchingLife(life: String) async throws {
     )
     model.supportsSessionInputs = true
     let follow = Task { await model.follow() }
+    defer { follow.cancel() }
     await receipts.settle(posts: 1)
     follow.cancel()
     #expect(await FirstInputs(directory: directory).pending(ref)?.input.expectedIncarnation == "original")
@@ -231,6 +247,7 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "first-guard-\(UUID())"))
     try await firsts.keep(FirstInput(id: inputID, text: "hello", expectedIncarnation: "original"), for: ref)
     let receipts = Receipts()
+    defer { receipts.deliver(inputID) }
     let model = SessionModel(
         client: client,
         id: sessionID,
@@ -243,20 +260,21 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let event = #"{"seq":1,"type":"session","session":{"id":"\#(sessionID)","incarnation":"\#(life)"}}"#
     try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(event.utf8))))
     model.receive(liveFrame())
-    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
-    #expect(model.recovered?.expectedIncarnation == "original")
+    try #require(await waitForDelivery { model.recovered != nil }, "input was not recovered")
+    let recovered = try #require(model.recovered)
+    #expect(recovered.expectedIncarnation == "original")
+    #expect(model.needsNewDraft(recovered) == (life != "original"))
     model.sendRecovered()
-    for _ in 0 ..< 1000 where receipts.posted.isEmpty && model.outgoing.first?.failure == nil {
-        try await Task.sleep(for: .milliseconds(1))
-    }
     if life == "original" {
+        await receipts.settle(posts: 1)
         #expect(InputLookupStub.count(client) == 1)
         #expect(receipts.incarnations == ["original"])
         receipts.reject(inputID)
     } else {
+        #expect(model.outgoing.isEmpty)
         #expect(receipts.posted.isEmpty)
         #expect(InputLookupStub.count(client) == 0)
-        #expect(model.recovered?.id == inputID)
+        #expect(model.recovered == recovered)
     }
 }
 
@@ -268,6 +286,7 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "first-guard-\(UUID())"))
     try await firsts.keep(FirstInput(id: inputID, text: "hello", expectedIncarnation: "original"), for: ref)
     let receipts = Receipts()
+    defer { receipts.deliver(inputID) }
     let model = SessionModel(
         client: client,
         id: sessionID,
@@ -277,9 +296,9 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
         submit: receipts.submit
     )
     model.receive(liveFrame())
-    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    try #require(await waitForDelivery { model.recovered != nil }, "input was not recovered")
     model.sendRecovered()
-    for _ in 0 ..< 1000 where model.outgoing.first?.failure == nil { try await Task.sleep(for: .milliseconds(1)) }
+    try #require(await waitForDelivery { model.outgoing.first?.failure != nil }, "input did not fail")
     #expect(receipts.posted.isEmpty)
     #expect(model.outgoing.first?.expectedIncarnation == "original")
     #expect(model.outgoing.first?.uncertain == true)
@@ -293,6 +312,7 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "first-guard-\(UUID())"))
     try await firsts.keep(FirstInput(id: inputID, text: "hello", expectedIncarnation: "original"), for: ref)
     let receipts = Receipts()
+    defer { receipts.deliver(inputID) }
     let model = SessionModel(
         client: client,
         id: sessionID,
@@ -305,9 +325,9 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let event = #"{"seq":1,"type":"session","session":{"id":"\#(sessionID)","incarnation":"original"}}"#
     try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(event.utf8))))
     model.receive(liveFrame())
-    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    try #require(await waitForDelivery { model.recovered != nil }, "input was not recovered")
     model.sendRecovered()
-    for _ in 0 ..< 1000 where model.outgoing.first?.acknowledged != true { try await Task.sleep(for: .milliseconds(1)) }
+    try #require(await waitForDelivery { model.outgoing.first?.acknowledged == true }, "input was not acknowledged")
     #expect(model.outgoing.first?.acknowledged == true)
     #expect(receipts.posted.isEmpty)
     #expect(await firsts.pending(ref) == nil)
@@ -334,7 +354,8 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     )
     model.supportsSessionInputs = true
     let follow = Task { await model.follow() }
-    for _ in 0 ..< 1000 where !model.failed(inputID) { try await Task.sleep(for: .milliseconds(1)) }
+    defer { follow.cancel() }
+    try await requireFailure(model, inputID)
     follow.cancel()
     #expect(model.outgoing.first?.uncertain == true)
     #expect(model.outgoing.first?.acknowledged == false)
@@ -349,12 +370,13 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     model.receive(.named("l"))
     model.receive(liveFrame())
     let id = try #require(model.send("hello", mode: .queue))
-    for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+    defer { receipts.deliver(id) }
+    try await requireFailure(model, id)
     #expect(model.failed(id))
     #expect(receipts.posted.isEmpty)
     model.supportsSessionInputs = false
     try model.retry(#require(model.outgoing.first))
-    for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+    try await requireFailure(model, id)
     #expect(model.failed(id))
     #expect(receipts.posted.isEmpty)
 }
@@ -363,13 +385,14 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let receipts = Receipts()
     let model = try guardedModel(InputLookupStub.client(status: 404, incarnation: nil), receipts)
     let id = try #require(model.send("hello", mode: .queue))
+    defer { receipts.deliver(id) }
     await receipts.settle(posts: 1)
     model.receive(.reset)
     let event = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"replacement"}}"#
     try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(event.utf8))))
     model.receive(liveFrame())
     receipts.deliver(id)
-    for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+    try await requireFailure(model, id)
     #expect(model.outgoing.first?.acknowledged == false)
     #expect(model.outgoing.first?.uncertain == true)
 }
@@ -383,7 +406,7 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     model.receive(.named("l"))
     model.receive(liveFrame())
     let input = try #require(model.send("hello", mode: .queue))
-    for _ in 0 ..< 1000 where !model.failed(input) { try await Task.sleep(for: .milliseconds(1)) }
+    try await requireFailure(model, input)
     #expect(model.failed(input))
     #expect(InputLookupStub.postCount(client) == 2)
 }
@@ -402,7 +425,8 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     model.receive(.named("l"))
     model.receive(liveFrame())
     let id = try #require(model.send("hello", mode: .queue))
-    for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+    defer { receipts.deliver(id) }
+    try await requireFailure(model, id)
     #expect(model.failed(id) && receipts.posted.isEmpty)
     let restoredID = String(repeating: "b", count: 32)
     try await firsts.keep(FirstInput(id: restoredID, text: "restore"), for: ref)
@@ -416,7 +440,7 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     )
     restored.supportsSessionInputs = nil
     restored.receive(liveFrame())
-    for _ in 0 ..< 1000 where restored.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    try #require(await waitForDelivery { restored.recovered != nil }, "input was not recovered")
     restored.sendRecovered()
     #expect(restored.recovered?.id == restoredID && receipts.posted.isEmpty)
 }
@@ -442,7 +466,7 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     )
     model.supportsSessionInputs = nil
     model.receive(liveFrame())
-    for _ in 0 ..< 1000 where model.recovered == nil { try await Task.sleep(for: .milliseconds(1)) }
+    try #require(await waitForDelivery { model.recovered != nil }, "input was not recovered")
     model.sendRecovered()
     #expect(model.recovered?.id == input)
     #expect(!model.uploadingRecovered)
@@ -464,9 +488,10 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     model.receive(liveFrame())
     let proof = SessionModel.PlanningReceipt(lineage: "original-lineage", sequence: 2)
     let input = try #require(model.send("plan this", mode: .queue, planningReceipt: proof))
+    defer { receipts.deliver(input) }
     await receipts.settle(posts: 1)
     receipts.lose(input)
-    for _ in 0 ..< 1000 where !model.failed(input) { try await Task.sleep(for: .milliseconds(1)) }
+    try await requireFailure(model, input)
     #expect(model.outgoing.first?.uncertain == true)
     #expect(model.outgoing.first?.acknowledged == false)
 }
@@ -477,7 +502,8 @@ func recoveredGuardNeverTargetsReplacement(life: String) async throws {
     let model = try guardedModel(client, receipts)
     model.supportsSessionInputs = false
     let id = try #require(model.send("hello", mode: .queue))
-    for _ in 0 ..< 1000 where !model.failed(id) { try await Task.sleep(for: .milliseconds(1)) }
+    defer { receipts.deliver(id) }
+    try await requireFailure(model, id)
     #expect(model.failed(id))
     #expect(model.outgoing.first?.failure?.localizedCaseInsensitiveContains("upgrade") == true)
     #expect(receipts.posted.isEmpty)
