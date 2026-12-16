@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use ev_live::{Command, Fate, GoalCommand, Outcome, RequestId, SessionKey, Status};
-use ev_protocol::command::ExpectTitle;
+use ev_protocol::command::{ExpectGoal, ExpectTitle};
 use ev_ui::{Id, Ui};
 
 use crate::app::{Desk, NoticeHost};
-use crate::chrome::details::{Details, Field, FieldSave, GoalAct, Out};
+use crate::chrome::details::{Field, FieldSave, GoalAct, GoalWitness, Out};
 use crate::memory_ops::Owner;
 use crate::pane_ops::Origin;
 use crate::panes::Resource;
@@ -50,6 +50,22 @@ const UNKNOWN: &str = "The result of the save is unknown. Your text is kept; \
                        saving again writes the same text.";
 const UNKNOWN_TITLE: &str =
     "The result of the save is unknown. Check the current title before saving again.";
+
+fn goal_target(
+    hub: &ev_live::Hub,
+    key: &SessionKey,
+    shown: &GoalWitness,
+) -> Option<(ExpectGoal, ev_live::SubmitBinding)> {
+    let goal = shown.goal.as_ref();
+    if goal.status == ev_protocol::GOAL_CLEARED {
+        return None;
+    }
+    let binding = hub.submit_binding(key);
+    shown
+        .binding
+        .same_owner(&binding)
+        .then(|| (ExpectGoal::from(goal), binding))
+}
 
 impl Desk {
     /// Opens the existing Details title editor for an explicit rename.
@@ -141,25 +157,32 @@ impl Desk {
         if let Some(save) = out.save.take() {
             self.save_field(serial, key, save);
         }
-        if let Some(act) = out.goal.take() {
-            let goal = match act {
-                GoalAct::Pause => GoalCommand::Pause,
-                GoalAct::Resume => GoalCommand::Resume,
-                GoalAct::Clear => GoalCommand::Clear,
-            };
-            // one change at a time: the buttons are off while it is out
-            if !self.details.get(key).is_some_and(Details::goal_busy) {
-                let hub = self.wiring.hub();
-                let request = hub.request_submit(key, Command::Goal(goal), hub.submit_binding(key));
-                if let Some(d) = self.details.get_mut(key) {
-                    d.set_goal(true, None);
+        if let Some(action) = out.goal.take()
+            && let Some(details) = self.details.get_mut(key)
+            && !details.goal_busy()
+        {
+            let hub = self.wiring.hub();
+            let result = action.and_then(|(act, shown)| {
+                let (expect, binding) = goal_target(hub, key, &shown)
+                    .ok_or("The goal is unavailable. Review it before acting.")?;
+                let goal = match act {
+                    GoalAct::Pause => GoalCommand::Pause(expect),
+                    GoalAct::Resume => GoalCommand::Resume(expect),
+                    GoalAct::Clear => GoalCommand::Clear(expect),
+                };
+                Ok(hub.request_submit(key, Command::Goal(goal), binding))
+            });
+            match result {
+                Ok(request) => {
+                    details.set_goal(true, None);
+                    self.goal_sent.push(GoalSent {
+                        key: key.clone(),
+                        request,
+                    });
                 }
-                self.goal_sent.push(GoalSent {
-                    key: key.clone(),
-                    request,
-                });
-                self.again = true;
+                Err(message) => details.set_goal(false, Some(message.into())),
             }
+            self.again = true;
         }
         if std::mem::take(&mut out.refresh) {
             self.refresh_label(serial, key);
@@ -243,27 +266,52 @@ impl Desk {
             text,
             generation,
             expect_title,
+            goal_base,
         } = save;
         let hub = self.wiring.hub();
-        let command = match field {
-            Field::Title => Command::SetMeta {
-                title: Some(text.clone()),
-                description: None,
-                expect_title,
-            },
-            Field::Description => Command::SetMeta {
-                title: None,
-                description: Some(text.clone()),
-                expect_title: None,
-            },
-            Field::Goal => Command::Goal(GoalCommand::Edit {
-                objective: text.clone(),
-            }),
-        };
-        let request = if field == Field::Goal {
-            hub.request_submit(key, command, hub.submit_binding(key))
-        } else {
-            hub.request(key, command)
+        let request = match field {
+            Field::Goal => {
+                let Some((expect, binding)) = goal_base
+                    .as_ref()
+                    .and_then(|base| goal_target(hub, key, base))
+                else {
+                    if let Some(edit) = self
+                        .details
+                        .get_mut(key)
+                        .and_then(|details| details.edit.open.as_mut())
+                        && edit.generation == generation
+                    {
+                        edit.saving = false;
+                        edit.error = Some("The goal is unavailable; your draft is kept.".into());
+                    }
+                    self.again = true;
+                    return;
+                };
+                hub.request_submit(
+                    key,
+                    Command::Goal(GoalCommand::Edit {
+                        objective: text.clone(),
+                        expect,
+                    }),
+                    binding,
+                )
+            }
+            Field::Title => hub.request(
+                key,
+                Command::SetMeta {
+                    title: Some(text.clone()),
+                    description: None,
+                    expect_title,
+                },
+            ),
+            Field::Description => hub.request(
+                key,
+                Command::SetMeta {
+                    title: None,
+                    description: Some(text.clone()),
+                    expect_title: None,
+                },
+            ),
         };
         self.details_saves.push(Save {
             serial,

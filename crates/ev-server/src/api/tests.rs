@@ -7058,6 +7058,116 @@ async fn goal_set_checks_incarnation_before_acceptance_or_retry() {
     app.sessions.shutdown().unwrap();
 }
 
+async fn goal_command(app: &App, path: &str, client: &str, body: Value) -> StatusCode {
+    crate::router(app.clone())
+        .oneshot(
+            Request::post(path)
+                .header("X-Ev-Client", client)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn goal_actions_refuse_a_replaced_goal() {
+    for action in ["pause", "resume", "clear"] {
+        let id = "d".repeat(32);
+        let (_root, app, session, model, release) = input_receipt_fixture(&id);
+        let commands = format!("/v1/sessions/{id}/commands");
+        let send =
+            async |client: &str, body: Value| goal_command(&app, &commands, client, body).await;
+        assert_eq!(
+            send("test", json!({"type":"control.claim"})).await,
+            StatusCode::OK
+        );
+        let a = "a".repeat(32);
+        let b = "b".repeat(32);
+        let goal =
+            |id: &str, objective: &str| json!({"type":"goal.set", "id":id, "objective":objective});
+        assert_eq!(send("test", goal(&a, "first")).await, StatusCode::OK);
+        tokio::time::timeout(Duration::from_secs(5), model.0.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            send("test", json!({"type":"goal.clear"})).await,
+            StatusCode::OK
+        );
+        assert_eq!(send("test", goal(&b, "replacement")).await, StatusCode::OK);
+        if action == "resume" {
+            assert_eq!(
+                send("test", json!({"type":"goal.pause"})).await,
+                StatusCode::OK
+            );
+        }
+        let before = session.info();
+        assert_eq!(before["controller"], "test");
+        let seq = session.last_seq();
+        let incarnation = before["incarnation"].clone();
+        let command = |goal_id: &str, objective: &str| {
+            json!({
+                "type":format!("goal.{action}"), "expected_incarnation":incarnation,
+                "expect":{"kind":"matching", "id":goal_id, "objective":objective}, "take_control":true
+            })
+        };
+        let stale = command(&a, "first");
+        for missing in ["expected_incarnation", "expect"] {
+            let mut invalid = stale.clone();
+            invalid.as_object_mut().unwrap().remove(missing);
+            assert_eq!(
+                send("phone", invalid).await,
+                StatusCode::BAD_REQUEST,
+                "{action}: {missing}"
+            );
+        }
+        assert_eq!(
+            send("phone", stale.clone()).await,
+            StatusCode::CONFLICT,
+            "{action}"
+        );
+        assert_eq!(session.last_seq(), seq, "{action}");
+        let after = session.info();
+        assert_eq!(after["controller"], "test", "{action}");
+        assert_eq!(after["goal"], before["goal"], "{action}");
+        assert_eq!(after["queued"], before["queued"], "{action}");
+        let current = command(&b, "replacement");
+        assert_eq!(
+            send("phone", current.clone()).await,
+            StatusCode::OK,
+            "{action}"
+        );
+        let accepted = session.last_seq();
+        assert!(accepted > seq, "{action}");
+        assert_eq!(session.info()["controller"], "phone", "{action}");
+        assert_eq!(
+            send("test", json!({"type":"control.claim"})).await,
+            StatusCode::OK
+        );
+        // only a retry for the same goal is a no-op.
+        for (request, status) in [(stale, StatusCode::CONFLICT), (current, StatusCode::OK)] {
+            assert_eq!(send("phone", request).await, status, "{action}");
+            assert_eq!(session.last_seq(), accepted, "{action}");
+            assert_eq!(session.info()["controller"], "test", "{action}");
+        }
+        assert!(
+            session
+                .events()
+                .iter()
+                .filter(|event| event["type"] == "goal")
+                .all(|event| {
+                    event["goal"].get("expect").is_none()
+                        && event["goal"].get("take_control").is_none()
+                })
+        );
+        for _ in 0..4 {
+            let _ = release.send(());
+        }
+        app.sessions.shutdown().unwrap();
+    }
+}
+
 #[tokio::test]
 async fn goal_start_checks_absence_over_http_and_accepts_an_exact_retry() {
     let (root, app) = fixture(true);

@@ -2952,6 +2952,133 @@ fn goal_start_and_budget_history_keep_the_seen_target() {
 }
 
 #[test]
+fn absent_goal_actions_do_not_send_or_discard_a_pause_draft() {
+    let app = test_app();
+    for action in ["pause", "resume"] {
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        let text = format!("/goal {action}");
+        ui.draft.set(&text);
+        ui.send_line(text.clone(), "queue").unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert!(ui.history.is_empty());
+    }
+    let mut ui = test_ui(&app);
+    ui.live = true;
+    ui.draft.set("/goal clear");
+    ui.send_line("/goal clear".into(), "queue").unwrap();
+    assert!(ui.draft.is_empty());
+    assert_eq!(ui.history_lines(), ["/goal clear"]);
+}
+
+#[test]
+fn observer_absent_or_stale_goal_actions_do_not_claim_control() {
+    let app = test_app();
+    for (action, stale) in [
+        ("pause", false),
+        ("resume", false),
+        ("clear", false),
+        ("clear", true),
+    ] {
+        let (sender, updates) = mpsc::sync_channel(64);
+        let mut ui = test_ui_with_sender(&app, "", sender);
+        ui.live = true;
+        ui.controller = "other".into();
+        let text = format!("/goal {action}");
+        ui.draft.set(&text);
+        if stale {
+            ui.state.goal = Some(ev_protocol::Goal {
+                id: "new".into(),
+                objective: "new".into(),
+                status: ev_protocol::GOAL_WORKING.into(),
+                ..Default::default()
+            });
+            ui.draft.goal_target = Some(Arc::new(history::GoalTarget {
+                generation: ui.generation,
+                expect: ev_protocol::command::ExpectGoal::Matching {
+                    id: "old".into(),
+                    objective: "old".into(),
+                    finished: false,
+                },
+            }));
+        }
+        ui.send_line(text.clone(), "queue").unwrap();
+        if action == "clear" && !stale {
+            assert!(ui.draft.is_empty());
+        } else {
+            assert_eq!(&*ui.draft, text);
+        }
+        // A barrier on the urgent lane proves no earlier claim was queued.
+        let (started, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        assert!(
+            ui.schedule(Lane::Urgent, Failure::Report, move |_, _| {
+                started.send(()).unwrap();
+                wait.recv().unwrap();
+                Ok(None)
+            })
+            .is_ok()
+        );
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(updates.try_recv().is_err(), "unexpected claim for {text}");
+        release.send(()).unwrap();
+    }
+}
+
+#[test]
+fn stale_goal_key_fence_does_not_block_a_leading_space_message() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let (sender, _updates) = mpsc::sync_channel(64);
+    let mut ui = test_ui_with_sender(&app, "", sender);
+    ui.live = true;
+    ui.draft.set("  /goal hello");
+    let before = ui.paint_prompt();
+    ui.painted_prompt.goal_changed();
+    ui.key_read(KeyCode::Enter.into(), before).unwrap();
+    assert_eq!(ui.unconfirmed[0].1, "  /goal hello");
+}
+
+#[test]
+fn goal_action_rejects_a_key_read_before_replacement_and_keeps_history_target() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let (sender, _updates) = mpsc::sync_channel(64);
+    let mut ui = test_ui_with_sender(&app, "", sender);
+    ui.live = true;
+    let goal_event = |seq, id| {
+        serde_json::from_value(serde_json::json!({
+            "seq": seq, "time":"2026-10-23T00:00:00Z", "type":"goal",
+            "goal":{"action":"set", "id":id, "objective":id}
+        }))
+        .unwrap()
+    };
+    ui.apply_event(goal_event(1, "a")).unwrap();
+    ui.draft.set("/goal pause");
+    let before = ui.paint_prompt();
+    ui.apply_event(goal_event(2, "b")).unwrap();
+    ui.key_read(KeyCode::Enter.into(), before).unwrap();
+    assert_eq!(&*ui.draft, "/goal pause");
+    assert!(ui.history.is_empty());
+    let after = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), before).unwrap();
+    assert!(ui.history.is_empty());
+    ui.key_read(KeyCode::Enter.into(), after).unwrap();
+    let entry = ui.history.last().unwrap().clone();
+    assert_eq!(
+        entry.goal_target.as_ref().unwrap().expect,
+        ev_protocol::command::ExpectGoal::from(ui.current_goal().unwrap())
+    );
+    // A recovered or recalled action cannot silently follow another goal.
+    ui.apply_event(goal_event(3, "c")).unwrap();
+    ui.recover_draft(&entry.text);
+    ui.draft.goal_target = entry.goal_target;
+    ui.send_line("/goal pause".into(), "queue").unwrap();
+    assert_eq!(&*ui.draft, "/goal pause");
+    assert_eq!(ui.history.len(), 1);
+}
+
+#[test]
 fn goal_changes_send_the_selected_incarnation() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("goal.sock");
@@ -2989,6 +3116,13 @@ fn goal_changes_send_the_selected_incarnation() {
         assert_eq!(body["expected_incarnation"], "fixture");
         if kind == "goal.set" {
             assert_eq!(body["expect"], serde_json::json!({"kind":"absent"}));
+        } else {
+            assert_eq!(
+                body["expect"],
+                serde_json::json!({
+                    "kind":"matching", "id":"first", "objective":"first"
+                })
+            );
         }
         respond(&mut request, "200 OK", r#"{"seq":1}"#);
         drop(request);

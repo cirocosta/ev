@@ -479,22 +479,31 @@ pub enum GoalCommand {
     Set {
         id: String,
         objective: String,
+        expect: ev_protocol::command::ExpectGoal,
+        take_control: bool,
     },
     /// Changes the objective without changing the token budget.
     Edit {
         objective: String,
+        expect: ev_protocol::command::ExpectGoal,
     },
-    Pause,
-    Resume,
-    Clear,
+    Pause(ev_protocol::command::ExpectGoal),
+    Resume(ev_protocol::command::ExpectGoal),
+    Clear(ev_protocol::command::ExpectGoal),
 }
 
 impl GoalCommand {
     /// A new goal with a fresh id.
-    pub fn set(objective: &str) -> Self {
+    pub fn set(
+        objective: &str,
+        expect: ev_protocol::command::ExpectGoal,
+        take_control: bool,
+    ) -> Self {
         Self::Set {
             id: ev_client::new_input_id(),
             objective: objective.into(),
+            expect,
+            take_control,
         }
     }
 }

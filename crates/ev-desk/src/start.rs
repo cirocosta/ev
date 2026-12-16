@@ -2288,7 +2288,11 @@ impl Desk {
                 composer.dismiss();
                 let request = hub.request_submit(
                     key,
-                    ev_live::Command::Goal(ev_live::GoalCommand::set(&text)),
+                    ev_live::Command::Goal(ev_live::GoalCommand::set(
+                        &text,
+                        ev_protocol::command::ExpectGoal::Absent {},
+                        false,
+                    )),
                     binding.clone(),
                 );
                 composer.aim_request(request, "change the goal", Aim::Goal);

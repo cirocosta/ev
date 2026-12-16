@@ -158,6 +158,9 @@ impl Desk {
                     .presented_binding(hub, crate::feed::view::PresentedAction::Turn)
             })
             .flatten();
+        let goal_target = (command == Command::Goal && value.is_some())
+            .then(|| tab.data.presented_goal(hub))
+            .flatten();
         let (running, busy, turn) = {
             let snap = tab.data.facts();
             (
@@ -173,6 +176,13 @@ impl Desk {
                 composer.set_box("/stop");
             }
             composer.say("Wait for the displayed session to catch up before stopping.");
+            self.again = true;
+            return;
+        }
+        if command == Command::Goal && value.is_some() && goal_target.is_none() {
+            composer.clear_goal_confirmation();
+            composer
+                .say("Wait for the displayed session and goal to catch up. Your draft is kept.");
             self.again = true;
             return;
         }
@@ -205,11 +215,13 @@ impl Desk {
             && let Some(client) = composer.other_controller().map(str::to_owned)
             && !composer.armed_for(command, target)
         {
-            let again = match value {
-                Some(value) => format!("{} {value}", command.name()),
-                None => command.name().to_owned(),
-            };
-            composer.set_box(&again);
+            if command != Command::Goal || composer.aim() != Some(Aim::Goal) {
+                let again = match value {
+                    Some(value) => format!("{} {value}", command.name()),
+                    None => command.name().to_owned(),
+                };
+                composer.set_box(&again);
+            }
             let hint = send_key.map_or_else(
                 || "Press Enter again".to_owned(),
                 |k| format!("Press {k} again"),
@@ -246,10 +258,13 @@ impl Desk {
                     }
                 }
                 (Command::Goal, Some(objective)) => {
-                    let binding = hub.submit_binding(&key);
-                    composer.claim_if_needed_bound(hub, &key, &binding);
-                    let id =
-                        hub.request_submit(&key, Cmd::Goal(GoalCommand::set(objective)), binding);
+                    let (binding, expect) = goal_target.expect("checked displayed goal");
+                    let take_control = composer.other_controller().is_some();
+                    let id = hub.request_submit(
+                        &key,
+                        Cmd::Goal(GoalCommand::set(objective, expect, take_control)),
+                        binding,
+                    );
                     composer.aim_request(id, "change the goal", Aim::Goal);
                 }
                 // `/plan` enters Plan mode; the Plan line's Leave sends "off"

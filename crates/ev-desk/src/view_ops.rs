@@ -336,6 +336,28 @@ impl Desk {
         let now = crate::zone::now((self.clock)());
         let details = self.details.entry(key.clone()).or_default();
         details.list(&dir, &key);
+        let pending = snap.facts.goal.as_ref().and_then(|goal| {
+            snap.live_incarnation()?;
+            let binding = details
+                .shown_goal
+                .as_ref()
+                .map(|(_, witness)| &witness.binding)
+                .filter(|binding| binding.observed(&snap) && binding.incarnation().is_some())
+                .cloned()
+                .unwrap_or_else(|| self.wiring.hub().submit_binding(&key));
+            (binding.observed(&snap) && binding.incarnation().is_some()).then(|| {
+                details::GoalWitness {
+                    goal: Arc::clone(goal),
+                    running: snap.running,
+                    binding,
+                }
+            })
+        });
+        let shown = details
+            .shown_goal
+            .as_ref()
+            .filter(|(shown, _)| *shown == serial)
+            .map(|(_, witness)| witness.clone());
         let cx = Context { key: &key, now };
         let (styles, marks) = (&self.styles, &mut self.marks);
         let mut out = details::Out::default();
@@ -343,8 +365,9 @@ impl Desk {
             if grab {
                 ui.focus(Id::new("details"));
             }
-            out = details::show(ui, styles, marks, details, &snap, &cx);
+            out = details::show(ui, styles, marks, details, &snap, shown.as_ref(), &cx);
         });
+        details.pending_goal = Some((serial, pending));
         crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
         self.details_out(ui, serial, &key, &mut out);
     }

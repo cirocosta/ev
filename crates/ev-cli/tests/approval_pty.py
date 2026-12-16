@@ -79,6 +79,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.event("session", 1, session=dict(session, id=current))
             if scenario == "preview":
                 self.event("planning", 2, planning={"enabled": True})
+                self.event("goal", 3, goal={"action": "set", **shown_goal})
             self.event("live", live={"controller": self.headers["X-Ev-Client"]})
             stop.wait(15)
         elif scenario in ("goal-draft", "goal-start") and self.path.startswith(path + "/events?"):
@@ -187,6 +188,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply({})
             return
         if scenario == "preview" and cmd["type"] == "goal.pause":
+            assert cmd["expect"] == {"kind": "matching", **shown_goal}, cmd
             received.set()
             self.reply({})
             return

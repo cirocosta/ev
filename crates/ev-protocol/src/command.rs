@@ -53,11 +53,11 @@ pub enum Command {
     #[serde(rename = "goal.edit")]
     GoalEdit(GoalEdit),
     #[serde(rename = "goal.pause")]
-    GoalPause(SessionGuard),
+    GoalPause(GoalGuard),
     #[serde(rename = "goal.resume")]
-    GoalResume(SessionGuard),
+    GoalResume(GoalGuard),
     #[serde(rename = "goal.clear")]
-    GoalClear(SessionGuard),
+    GoalClear(GoalGuard),
     /// Moves the session to another work project.
     #[serde(rename = "project.move")]
     Project(Project),
@@ -103,6 +103,33 @@ pub struct SessionGuard {
 
 /// Takes control, optionally fencing the session incarnation.
 pub type Claim = SessionGuard;
+
+/// Optionally fences a goal action to the session and goal the client saw.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GoalGuard {
+    #[serde(
+        default,
+        deserialize_with = "crate::present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_goal",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expect: Option<ExpectGoal>,
+    /// Take control only when a fresh guarded action is admitted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_control: bool,
+}
+
+fn present_goal<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ExpectGoal>, D::Error> {
+    ExpectGoal::deserialize(deserializer).map(Some)
+}
 
 /// Conditions on one submission. These are never part of a journaled input.
 #[derive(Clone, Copy, Debug, Default)]
@@ -464,8 +491,15 @@ pub struct GoalSet {
     pub expected_incarnation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_goal",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub expect: Option<ExpectGoal>,
+    /// Take control only when a fresh guarded action is admitted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_control: bool,
 }
 /// Changes the objective, the budget, or both.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -481,8 +515,15 @@ pub struct GoalEdit {
     pub objective: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_budget: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_goal",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub expect: Option<ExpectGoal>,
+    /// Take control only when a fresh guarded action is admitted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub take_control: bool,
 }
 
 /// The goal a client saw. A budget change leaves this expectation valid.
@@ -666,6 +707,32 @@ mod tests {
 
     fn decode(text: &str) -> Result<Command, serde_json::Error> {
         serde_json::from_str(text)
+    }
+
+    #[test]
+    fn goal_action_guards_round_trip_and_reject_null_or_unknown_fields() {
+        for action in ["goal.pause", "goal.resume", "goal.clear"] {
+            let mut wire = serde_json::json!({"type": action});
+            let command: Command = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(command).unwrap(), wire);
+            wire["expected_incarnation"] = "inc".into();
+            wire["expect"] = serde_json::json!({"kind":"matching", "id":"g", "objective":"work"});
+            let command: Command = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(command).unwrap(), wire);
+            for field in ["expected_incarnation", "expect"] {
+                let mut null = wire.clone();
+                null[field] = serde_json::Value::Null;
+                assert!(serde_json::from_value::<Command>(null).is_err());
+            }
+            wire["take_control"] = true.into();
+            let command: Command = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(command).unwrap(), wire);
+            let mut null = wire.clone();
+            null["take_control"] = serde_json::Value::Null;
+            assert!(serde_json::from_value::<Command>(null).is_err());
+            wire["unknown"] = true.into();
+            assert!(serde_json::from_value::<Command>(wire).is_err());
+        }
     }
 
     #[test]

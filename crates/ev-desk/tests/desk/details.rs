@@ -5,8 +5,8 @@ use crate::common;
 
 use common::{Rig, journal_titled};
 use ev_draw::geom::Rect;
-use ev_live::Command;
-use ev_protocol::command::{ExpectTitle, TitleEdit};
+use ev_live::{Command, GoalCommand};
+use ev_protocol::command::{ExpectGoal, ExpectTitle, TitleEdit};
 
 /// The first node with this label whose left edge is at `from` or more.
 fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
@@ -720,6 +720,84 @@ fn goal_commands(bus: &common::Bus) -> usize {
         .iter()
         .filter(|c| matches!(c, Command::Goal(_)))
         .count()
+}
+
+fn original_goal() -> ExpectGoal {
+    ExpectGoal::Matching {
+        id: "g1".into(),
+        objective: "Ship the viewer".into(),
+        finished: false,
+    }
+}
+
+#[test]
+fn queued_clear_does_not_target_a_replacement_before_repaint() {
+    use ev_host::{Button, Event, Pointer, PointerKind};
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+    let button = node_from(&rig, "Clear", 272.0).expect("clear");
+    let at = (button.x + button.w / 2.0, button.y + button.h / 2.0);
+    for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, at).with_button(Button::Left),
+        ));
+    }
+    bus.append(r#"{"seq":8,"time":"2026-10-18T10:00:06Z","type":"goal","goal":{"id":"g2","action":"set","objective":"A replacement"}}"#);
+    let started = std::time::Instant::now();
+    while rig.desk().feed().unwrap().slot().load().seq < 8 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rig.pump();
+    common::barrier::nothing_was_sent(&mut rig, &bus);
+}
+
+#[test]
+fn goal_action_keeps_the_displayed_target_when_the_owner_changes_it() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+    bus.hold(true);
+    press(&mut rig, "Pause");
+    bus.await_entered(1);
+    bus.append(r#"{"seq":8,"time":"2026-10-18T10:00:06Z","type":"goal","goal":{"id":"g2","action":"set","objective":"A replacement"}}"#);
+    rig.settle("replacement goal", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.facts().facts.goal.as_ref().is_some_and(|g| g.id == "g2"))
+    });
+    bus.refuse("the goal changed");
+    bus.hold(false);
+    rig.settle("the original action arrives", |_| goal_commands(&bus) == 1);
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Goal(GoalCommand::Pause(expect))] if *expect == original_goal())
+    );
+}
+
+#[test]
+fn goal_edit_keeps_its_original_target_and_draft_after_replacement() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+    press(&mut rig, "Edit");
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text("Revised objective");
+    bus.append(r#"{"seq":8,"time":"2026-10-18T10:00:06Z","type":"goal","goal":{"id":"g2","action":"set","objective":"A replacement"}}"#);
+    rig.settle("replacement goal", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.facts().facts.goal.as_ref().is_some_and(|g| g.id == "g2"))
+    });
+    bus.refuse("the goal changed");
+    rig.enter(false);
+    rig.settle("edit refused", |desk| {
+        goal_commands(&bus) == 1 && desk.hub().requests().load().pending(&session()) == 0
+    });
+    rig.nudge();
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Goal(GoalCommand::Edit { objective, expect })] if objective == "Revised objective" && *expect == original_goal())
+    );
+    assert!(labelled(&rig, "What should the session reach?"));
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("Revised objective")
+    );
 }
 
 fn press(rig: &mut Rig, label: &str) {

@@ -464,25 +464,34 @@ async fn planning(
 
 /// The wire form of a goal change.
 fn goal_command(goal: GoalCommand, expected: Option<&str>) -> Wire {
-    let guard = command::SessionGuard {
+    let guard = |expect| command::GoalGuard {
         expected_incarnation: expected.map(str::to_owned),
+        expect: Some(expect),
+        take_control: false,
     };
     match goal {
-        GoalCommand::Set { id, objective } => Wire::GoalSet(command::GoalSet {
+        GoalCommand::Set {
             id,
             objective,
-            expected_incarnation: guard.expected_incarnation,
-            token_budget: None,
-            expect: None,
-        }),
-        GoalCommand::Edit { objective } => Wire::GoalEdit(command::GoalEdit {
+            expect,
+            take_control,
+        } => Wire::GoalSet(command::GoalSet {
+            id,
             objective,
-            expected_incarnation: guard.expected_incarnation,
+            expected_incarnation: expected.map(str::to_owned),
+            token_budget: None,
+            expect: Some(expect),
+            take_control,
+        }),
+        GoalCommand::Edit { objective, expect } => Wire::GoalEdit(command::GoalEdit {
+            objective,
+            expected_incarnation: expected.map(str::to_owned),
+            expect: Some(expect),
             ..Default::default()
         }),
-        GoalCommand::Pause => Wire::GoalPause(guard),
-        GoalCommand::Resume => Wire::GoalResume(guard),
-        GoalCommand::Clear => Wire::GoalClear(guard),
+        GoalCommand::Pause(expect) => Wire::GoalPause(guard(expect)),
+        GoalCommand::Resume(expect) => Wire::GoalResume(guard(expect)),
+        GoalCommand::Clear(expect) => Wire::GoalClear(guard(expect)),
     }
 }
 

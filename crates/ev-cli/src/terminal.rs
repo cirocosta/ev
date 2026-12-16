@@ -1374,6 +1374,29 @@ impl<'a> Ui<'a> {
         }
     }
 
+    fn fold_record(&mut self, event: &Event) -> Result<()> {
+        // accepting a plan as a goal can also replace the current goal.
+        let changes_goal = event.kind == ev_protocol::TYPE_GOAL
+            || event.kind == ev_protocol::TYPE_INPUT
+                && event
+                    .input
+                    .as_ref()
+                    .and_then(|input| input.implementation.as_ref())
+                    .is_some_and(|plan| plan.goal);
+        let target = |ui: &Self| {
+            ui.current_goal()
+                .map_or(ev_protocol::command::ExpectGoal::Absent {}, Into::into)
+        };
+        let previous_goal = changes_goal.then(|| target(self));
+        self.state
+            .apply(event)
+            .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
+        if previous_goal.is_some_and(|shown| shown != target(self)) {
+            self.painted_prompt.goal_changed();
+        }
+        Ok(())
+    }
+
     fn apply_history(&mut self, event: &Event) -> Result<()> {
         // the fold forgets a discarded input, and the feed never showed it.
         let discard = event
@@ -1392,9 +1415,7 @@ impl<'a> Ui<'a> {
             })
             .map(|input| (input.text.clone(), input.compact));
         if event.persisted() {
-            self.state
-                .apply(event)
-                .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
+            self.fold_record(event)?;
             self.shell_event(event);
             self.recorded_output.record(event);
         }

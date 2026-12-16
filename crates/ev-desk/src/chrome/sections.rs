@@ -18,7 +18,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::controls::{Button, Kind, button_styled};
-use super::details::{Editor, Field, GoalAct, Look, Out, edit_box, tilde};
+use super::details::{Editor, Field, GoalAct, GoalWitness, Look, Out, edit_box, tilde};
 use crate::icons::{self, Icon, Mark};
 use crate::theme::ink;
 use crate::theme::{Styles, height, icon, radius, slots, space};
@@ -689,6 +689,7 @@ pub(super) fn show(
     state: &mut State,
     (edit, panel): (&mut Editor, &mut super::memory::Panel),
     snap: &SessionSnap,
+    shown_goal: Option<&GoalWitness>,
     place: (&str, usize, &Arc<str>),
     out: &mut Out,
 ) {
@@ -717,14 +718,20 @@ pub(super) fn show(
         .goal
         .as_ref()
         .filter(|g| g.status != ev_protocol::GOAL_CLEARED && !g.objective.trim().is_empty());
-    if explicit.is_none() && snap.description().is_none() && !edit.is(Field::Description) {
+    if explicit.is_none()
+        && snap.description().is_none()
+        && !edit.is(Field::Description)
+        && !edit.is(Field::Goal)
+    {
         // nothing to say: one faint line, with the way to say it
         empty_line(ui, look, "No goal", "Set a goal", || {
             edit.start(Field::Description, "");
         });
     } else {
         section(ui, look, marks, closed, "Goal", "", |ui, _| {
-            goal(ui, look, rows, edit, snap, explicit, change, out);
+            goal(
+                ui, look, rows, edit, snap, shown_goal, explicit, change, out,
+            );
         });
     }
     if let Some(label) = facts
@@ -1131,10 +1138,15 @@ fn goal(
     rows: &Rows,
     edit: &mut Editor,
     snap: &SessionSnap,
+    shown: Option<&GoalWitness>,
     explicit: Option<&Arc<ev_protocol::Goal>>,
     change: &GoalChange,
     out: &mut Out,
 ) {
+    if edit.is(Field::Goal) {
+        edit_box(ui, look, edit, "What should the session reach?", None, out);
+        return;
+    }
     let Some(goal) = explicit else {
         if edit.is(Field::Description) {
             edit_box(ui, look, edit, "What is this session for?", None, out);
@@ -1143,10 +1155,17 @@ fn goal(
         purpose(ui, look, edit, snap, out);
         return;
     };
-    if edit.is(Field::Goal) {
-        edit_box(ui, look, edit, "What should the session reach?", None, out);
-        return;
-    }
+    let target = shown
+        .filter(|old| {
+            old.binding.observed(snap)
+                && old.binding.incarnation().is_some()
+                && old.running == snap.running
+                && old.goal.id == goal.id
+                && old.goal.objective == goal.objective
+                && old.goal.status == goal.status
+                && resumable(&old.goal) == resumable(goal)
+        })
+        .ok_or("The goal changed. Review it before acting.");
     let (word, paint, active, mut paused) = stand(&goal.status, snap.running);
     // a spent budget whose cap was raised or removed resumes like a pause;
     // while it is still spent, the goal says how to go on
@@ -1179,10 +1198,15 @@ fn goal(
                 ("Pause", GoalAct::Pause)
             };
             if action(ui, look, "act", label, !change.busy, true) {
-                out.goal = Some(act);
+                out.goal = Some(target.map(|shown| (act, shown.clone())));
             }
             if action(ui, look, "edit", "Edit", !change.busy, false) {
-                edit.start(Field::Goal, &goal.objective);
+                match target {
+                    Ok(shown) => {
+                        edit.start(Field::Goal, &goal.objective).goal_base = Some(shown.clone());
+                    }
+                    Err(message) => out.goal = Some(Err(message)),
+                }
             }
         }
         if action(
@@ -1193,7 +1217,7 @@ fn goal(
             !change.busy,
             !(active || paused),
         ) {
-            out.goal = Some(GoalAct::Clear);
+            out.goal = Some(target.map(|shown| (GoalAct::Clear, shown.clone())));
         }
     });
     if spent && !paused {

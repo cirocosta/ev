@@ -600,6 +600,26 @@ fn stale_presented_turn_never_targets_its_replacement() {
     }
 }
 
+#[test]
+fn stale_presented_goal_keeps_the_start_draft() {
+    let (mut rig, bus) = Rig::controlled_session(&head("idle", 4), "terminal-1");
+    rig.settle("the control frame", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    rig.cmd('l', code::L);
+    rig.type_text("/goal ship it");
+    rig.enter(false);
+    assert_eq!(bus.sent(), []);
+    let gate = hold_stale_feed(&mut rig, &bus, 6, |bus| {
+        bus.append(r#"{"seq":5,"time":"2026-10-18T10:00:03Z","type":"goal","goal":{"id":"replacement","action":"set","objective":"other work"}}"#);
+    });
+    rig.cmd('l', code::L);
+    rig.enter(false);
+    assert_no_dispatch(&mut rig, &bus, "ship it");
+    gate.release();
+}
+
 // Keep the old feed on screen while the slot receives new facts.
 fn hold_stale_feed(
     rig: &mut Rig,

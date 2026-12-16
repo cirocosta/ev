@@ -107,9 +107,38 @@ fn same_plan(a: &SessionSnap, b: &SessionSnap) -> bool {
             == b.facts.planning.as_ref().is_some_and(|plan| plan.enabled)
 }
 
+fn same_goal(a: &SessionSnap, b: &SessionSnap) -> bool {
+    fn key(snap: &SessionSnap) -> Option<(&str, &str, bool)> {
+        snap.facts
+            .goal
+            .as_deref()
+            .filter(|goal| goal.status != ev_protocol::GOAL_CLEARED)
+            .map(|goal| {
+                (
+                    goal.id.as_str(),
+                    goal.objective.as_str(),
+                    matches!(
+                        goal.status.as_str(),
+                        ev_protocol::GOAL_COMPLETED | ev_protocol::GOAL_VERIFIED
+                    ),
+                )
+            })
+    }
+    if a.facts
+        .goal
+        .as_ref()
+        .zip(b.facts.goal.as_ref())
+        .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+    {
+        return true;
+    }
+    key(a) == key(b)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum PresentedAction {
     Turn,
+    Goal,
     Send,
     Queue,
     Shell,
@@ -448,6 +477,7 @@ impl FeedTab {
             same_owner(shown, snap)
                 && match action {
                     PresentedAction::Turn => same_turn(shown, snap),
+                    PresentedAction::Goal => same_goal(shown, snap),
                     PresentedAction::Send => same_turn(shown, snap) && same_plan(shown, snap),
                     PresentedAction::Queue => {
                         self.composer.queue_target(shown) == self.composer.queue_target(snap)
@@ -459,6 +489,22 @@ impl FeedTab {
         };
         (binding.observed(shown) && agrees(self.facts()) && agrees(&self.slot.load()))
             .then_some(binding)
+    }
+
+    pub(crate) fn presented_goal(
+        &self,
+        hub: &Hub,
+    ) -> Option<(ev_live::SubmitBinding, ev_protocol::command::ExpectGoal)> {
+        let binding = self.presented_binding(hub, PresentedAction::Goal)?;
+        let goal = self
+            .presented
+            .as_ref()?
+            .facts
+            .goal
+            .as_deref()
+            .filter(|goal| goal.status != ev_protocol::GOAL_CLEARED);
+        let expect = goal.map_or(ev_protocol::command::ExpectGoal::Absent {}, Into::into);
+        Some((binding, expect))
     }
 
     /// The generation of the snapshot shown.
@@ -751,6 +797,9 @@ impl FeedTab {
             if !same_owner(old, &self.snap) || !same_plan(old, &self.snap) {
                 self.composer.clear_presented_confirmation();
             } else {
+                if !same_goal(old, &self.snap) {
+                    self.composer.clear_goal_confirmation();
+                }
                 if !same_turn(old, &self.snap) {
                     self.composer.clear_turn_confirmation();
                 }

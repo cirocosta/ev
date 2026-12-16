@@ -198,8 +198,8 @@ pub(crate) struct Journal {
     queued: std::collections::VecDeque<(String, String)>,
     /// The provider, model and effort a client configured.
     settings: (String, String, String),
-    /// The id of the goal a client set.
-    goal: Option<String>,
+    /// The goal a client set, for expectation checks.
+    goal: Option<ev_protocol::Goal>,
     /// The text of the turn's prompt.
     prompt: String,
     /// The last call's approval was denied: its result says so.
@@ -502,20 +502,49 @@ impl Journal {
 
     /// A change of the goal, as the server records it.
     fn goal(&mut self, goal: GoalCommand, out: &mut Vec<Signal>) -> Result<(), String> {
+        let expect = match &goal {
+            GoalCommand::Set { expect, .. }
+            | GoalCommand::Edit { expect, .. }
+            | GoalCommand::Pause(expect)
+            | GoalCommand::Resume(expect)
+            | GoalCommand::Clear(expect) => expect,
+        };
+        if !expect.matches(self.goal.as_ref()) {
+            return Err("the goal changed".into());
+        }
         let change = match goal {
-            GoalCommand::Set { id, objective } => {
-                self.goal = Some(id.clone());
+            GoalCommand::Set { id, objective, .. } => {
+                self.goal = Some(ev_protocol::Goal {
+                    id: id.clone(),
+                    objective: objective.clone(),
+                    status: ev_protocol::GOAL_WORKING.into(),
+                    ..Default::default()
+                });
                 json!({"id": id, "action": "set", "objective": objective})
             }
             other => {
-                let id = self.goal.clone().ok_or("no goal is set")?;
+                let current = self.goal.as_mut().ok_or("no goal is set")?;
+                let id = current.id.clone();
                 match other {
-                    GoalCommand::Edit { objective } => {
+                    GoalCommand::Edit { objective, .. } => {
+                        if !objective.is_empty() {
+                            current.objective.clone_from(&objective);
+                        }
                         json!({"id": id, "action": "edit", "objective": objective})
                     }
-                    GoalCommand::Pause => json!({"id": id, "action": "pause"}),
-                    GoalCommand::Resume => json!({"id": id, "action": "resume"}),
-                    _ => json!({"id": id, "action": "clear"}),
+                    GoalCommand::Pause(_) => {
+                        current.status = ev_protocol::GOAL_PAUSED.into();
+                        json!({"id": id, "action": "pause"})
+                    }
+                    GoalCommand::Resume(_) => {
+                        current.status = ev_protocol::GOAL_WORKING.into();
+                        json!({"id": id, "action": "resume"})
+                    }
+                    GoalCommand::Clear(_) => {
+                        self.goal = None;
+                        json!({"id": id, "action": "clear"})
+                    }
+                    GoalCommand::Set { .. } => unreachable!(),
                 }
             }
         };
@@ -870,6 +899,42 @@ mod tests {
             journal.step(&mut out, frames);
         }
         (journal, out)
+    }
+
+    #[test]
+    fn stale_goal_expectations_do_not_change_the_journal() {
+        use ev_protocol::command::ExpectGoal;
+        let mut journal = Journal::new(1, "s", "/work");
+        let mut out = Vec::new();
+        journal
+            .goal(
+                GoalCommand::Set {
+                    id: "a".into(),
+                    objective: "first".into(),
+                    expect: ExpectGoal::Absent {},
+                    take_control: false,
+                },
+                &mut out,
+            )
+            .unwrap();
+        let current = ExpectGoal::Matching {
+            id: "a".into(),
+            objective: "first".into(),
+            finished: false,
+        };
+        journal
+            .goal(
+                GoalCommand::Edit {
+                    objective: "revised".into(),
+                    expect: current.clone(),
+                },
+                &mut out,
+            )
+            .unwrap();
+        let count = out.len();
+        assert!(journal.goal(GoalCommand::Clear(current), &mut out).is_err());
+        assert_eq!(out.len(), count);
+        assert_eq!(journal.goal.as_ref().unwrap().objective, "revised");
     }
 
     #[test]

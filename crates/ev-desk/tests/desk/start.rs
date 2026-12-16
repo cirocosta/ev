@@ -1567,7 +1567,14 @@ fn check_goal_handoff(sourced: bool) {
     rig.settle("the goal is set", |_| !sent(&ledger).is_empty());
     let sent = sent(&ledger);
     assert!(
-        matches!(&sent[..], [Command::Goal(_)]),
+        matches!(
+            &sent[..],
+            [Command::Goal(ev_live::GoalCommand::Set {
+                expect: ev_protocol::command::ExpectGoal::Absent {},
+                take_control: false,
+                ..
+            })]
+        ),
         "the words are the goal, not a message: {sent:?}"
     );
 }
