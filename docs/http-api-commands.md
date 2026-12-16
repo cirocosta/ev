@@ -22,8 +22,8 @@ body strictly: an unknown `type` or an unknown field answers `400` with
 `invalid command: ...`.
 
 These checks apply to commands other than `control.claim` and `voice.record`.
-Guarded input, `turn.interrupt`, and [decisions](#take-control-with-a-decision)
-can request `take_control: true` to transfer control on acceptance.
+Guarded input, `turn.interrupt`, [decisions](#take-control-with-a-decision)
+and [goals](#goals) can request `take_control: true` on fresh acceptance.
 
 | Check | Failure |
 | --- | --- |
@@ -63,7 +63,8 @@ The request body may be at most 2 MiB.
 | `planning.set` | Turn Plan mode on or off | Yes |
 | `goal.set` | Start a goal | Yes, with the same `id`, objective, and budget |
 | `goal.edit` | Change the goal's objective or budget | Same resulting goal; appends a record each time |
-| `goal.pause`, `goal.resume`, `goal.clear` | Pause, resume, or remove the goal | Yes |
+| `goal.pause`, `goal.clear` | Pause or remove the goal | Retry with the same goal expectation |
+| `goal.resume` | Restart work on the goal | Check the journal first. Another resume can queue work after the previous turn ends. |
 | `project.move` | Move the session to another work project | Yes, with the same `request_id` and content |
 | `voice.record` | Record a voice conversation event | No; each call appends a record |
 
@@ -377,16 +378,14 @@ the exact request and do not generate a new `request_id`.
 
 ## Goals
 
-The working model verifies the goal. `GET /v1/info` lists `"goals-v2"`
-in `capabilities` for a default work adapter that carries ev goal tools.
-Provider rows advertise `"goals-v2"` for each adapter that supports them.
-Claude Code owns its tools; `goal.set` and `goal.resume` answer `409` for
-that adapter. All goal commands accept optional `expected_incarnation`.
+The working model verifies the goal. `GET /v1/info` advertises `goals-v2` for the default
+adapter and per provider. Claude Code owns its tools and returns `409` for `goal.set`
+and `goal.resume`. All goal commands accept optional `expected_incarnation`, `expect` and `take_control`.
 
 | `type` | Other fields | Preconditions |
 | --- | --- | --- |
-| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `token_budget` and `expect` (optional) | Plan mode is off. |
-| `goal.edit` | `objective`, `token_budget`, `expect` (all optional) | The session has a goal. |
+| `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `token_budget` (optional) | Plan mode is off. |
+| `goal.edit` | `objective`, `token_budget` (both optional) | The session has a goal. |
 | `goal.pause` | None | The session has a goal. |
 | `goal.resume` | None | The session has a goal; Plan mode is off. |
 | `goal.clear` | None | None. |
@@ -396,21 +395,25 @@ queues a continuation when no work is queued or running. A token budget
 of `0` removes the cap. Omission starts without a cap on set and leaves
 it unchanged on edit. Editing preserves usage. Resume answers `409` at or above the cap.
 
-`goal.set` accepts `"expect":{"kind":"absent"}`. Both commands accept `"expect":{"kind":"matching","id":"...","objective":"..."}`. Add `"finished":true` to require a finished goal.
-A mismatch returns `409` before changing the goal or queue. Budget changes alone preserve a match.
-The check is optional. The server does not journal `expect`.
+To act on a displayed goal, send its session incarnation and
+`"expect":{"kind":"matching","id":"...","objective":"..."}`. Add `"finished":true` to
+require a finished goal. Budget changes preserve a match. Use `"expect":{"kind":"absent"}`
+with `goal.set` to start only if no goal exists.
+
+A mismatch returns `409` without changing the goal, queue or controller. To take control on a
+fresh change, send `take_control: true` with both guards. Repeats transfer no control.
+Guards stay out of the journal. If an older server rejects these fields with `400`,
+do not remove them or send a separate claim.
 
 Without a goal, `goal.edit`, `goal.pause`, and `goal.resume` answer `409`
 with `the session has no goal to change; set one first`. With Plan mode on,
 `goal.set` and `goal.resume` answer `409` with
 `leave planning mode before starting a goal`.
 
-Repeats: `goal.set` with a recorded `id` and the same objective and
-token budget answers `200` without a second goal; other content answers `409`
-with `this goal id was already used; set a new goal with a new id`.
-`goal.pause` on a paused goal, `goal.clear` with no goal or a cleared
-one, and `goal.resume` on a goal that is already being worked on all
-answer `200` and append nothing.
+Repeating `goal.set` with the same ID, objective and budget returns `200` even after replacement.
+Reusing the ID with different content returns `409`. Pausing a paused goal, clearing the same
+cleared goal or resuming a goal with work in progress appends nothing. Check the journal after
+a lost resume response. Resuming an idle goal can queue a new continuation.
 
 ### Goal records and status
 
