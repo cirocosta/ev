@@ -612,7 +612,7 @@ impl Diff {
         let mut surface = Surface::new(Arc::new(Draw(Arc::clone(&cx.shapes))), &cx.pool);
         surface.fill(rows.clone(), [], width);
         let mut source = BTreeMap::new();
-        for row in rows.0.iter() {
+        for row in &rows.0 {
             if let Some(file) = row.group {
                 for (side, line) in row.content.source_lines().into_iter().flatten() {
                     source.entry((file, side, line)).or_insert(row.id);

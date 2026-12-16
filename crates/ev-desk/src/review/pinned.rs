@@ -149,10 +149,10 @@ impl Reader {
             });
             let commit = review.pinned.as_ref();
             let has_source = commit.is_some() || review.worktree.is_some();
-            if let Some(commit) = commit {
-                if self.show_message {
-                    self.message.declare(ui, commit, clipboard);
-                }
+            if let Some(commit) = commit
+                && self.show_message
+            {
+                self.message.declare(ui, commit, clipboard);
             }
             self.show_patch = has_source
                 && review

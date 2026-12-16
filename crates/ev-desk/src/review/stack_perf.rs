@@ -181,7 +181,12 @@ fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
         .collect();
     let patches: super::StackPatches = (1..=N).map(|i| (i, patch_rows(&files[i], rows))).collect();
     let bytes: usize = patches.values().map(PreparedPatch::fixture_bytes).sum();
-    run.note("prepared_bytes_excluding_map", bytes as f64);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "gauge notes report byte counts as f64"
+    )]
+    let reported_bytes = bytes as f64;
+    run.note("prepared_bytes_excluding_map", reported_bytes);
     for _ in 0..41 {
         let mut review = Review::new(&cx, "local".into(), "/fixture".into(), Some("head".into()));
         review.pinned = Some(super::body::PreparedCommit::new(
@@ -348,9 +353,14 @@ fn retired_payload(run: &mut Run) {
                 "unified_settled_prepared_bytes",
             ]
         };
-        run.note(initial_key, peak as f64);
-        run.note(retired_key, retained as f64);
-        run.note(settled_key, settled as f64);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "gauge notes report byte counts as f64"
+        )]
+        let (peak, retained, settled) = (peak as f64, retained as f64, settled as f64);
+        run.note(initial_key, peak);
+        run.note(retired_key, retained);
+        run.note(settled_key, settled);
         patches.insert(1_usize, patch_rows(&files[1], 50_000));
         active.show_stack(&files, &patches, split, false);
         assert!(active.patch_ready(1));

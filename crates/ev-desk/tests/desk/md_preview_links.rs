@@ -4,7 +4,7 @@
 //! feed's find bar.
 
 use crate::common;
-use crate::md_preview::{painted, shown, toggle, with_file};
+use crate::md_preview::{painted, shown, toggle, wait_for_draw, with_file};
 
 use common::Rig;
 use ev_desk::feed::hit::Hit;
@@ -87,9 +87,7 @@ fn a_heading_link_scrolls_and_web_and_mail_links_go_to_the_host() {
 fn cmd_f_searches_the_companion_previews_rows() {
     let (mut rig, _bus) = with_file("guide.md", &document());
     rig.preview_shortcut();
-    rig.settle("companion is ready", |desk| {
-        desk.shown_preview().is_some_and(|p| p.drawn())
-    });
+    wait_for_draw(&mut rig, "companion is ready");
     rig.cmd('f', code::F);
     assert!(rig.rect_of("Find in preview").is_some());
     assert!(

@@ -5,10 +5,13 @@
 use crate::common;
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use common::{Bus, Rig, journal_titled};
 use ev_desk::file_tabs::FileMode;
-use ev_desk::md_preview::PreviewRow;
+use ev_desk::md_preview::{MdPreview, PreviewRow};
+use ev_desk::panes::Resource;
+use ev_desk::views::Body;
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, TextEvent, code};
 use ev_live::RowBody;
 use ev_live::row::model::BlockKind;
@@ -37,6 +40,12 @@ pub fn load(rig: &mut Rig, bus: &Bus, n: usize, text: &str) {
 pub fn toggle(rig: &mut Rig) {
     rig.desk().toggle_file_preview();
     rig.nudge();
+}
+
+pub(super) fn wait_for_draw(rig: &mut Rig, what: &str) {
+    rig.settle(what, |desk| {
+        desk.shown_preview().is_some_and(MdPreview::drawn)
+    });
 }
 
 #[test]
@@ -99,9 +108,7 @@ fn review_reopen_keeps_saved_preview_during_read_failure_and_retry() {
     let original = rig.desk().views().shown.unwrap();
     rig.preview_shortcut();
     let preview = rig.desk().views().shown.unwrap();
-    rig.settle("saved preview paints", |desk| {
-        desk.shown_preview().is_some_and(|p| p.drawn())
-    });
+    wait_for_draw(&mut rig, "saved preview paints");
     rig.desk().close_view(original);
     rig.nudge();
     assert!(rig.desk().views().get(original).is_none());
@@ -210,7 +217,6 @@ fn review_explicit_line_survives_pending_reattach_and_plain_open_preserves_it() 
 
 #[test]
 fn open_preview_creates_a_companion_that_follows_unsaved_text() {
-    use ev_desk::views::Body;
     let (mut rig, bus) = with_file("notes.md", "A paragraph.\n");
     rig.resize(1440.0, 900.0);
     let source = rig.desk().views().shown.unwrap();
@@ -218,16 +224,13 @@ fn open_preview_creates_a_companion_that_follows_unsaved_text() {
     let companion = rig.desk().views().shown.unwrap();
     assert_ne!(source, companion);
     assert_eq!(rig.desk().preview_source(companion), Some(source));
-    rig.settle("the companion paints the file", |desk| {
-        desk.shown_preview().is_some_and(|p| p.drawn())
-    });
+    wait_for_draw(&mut rig, "the companion paints the file");
     assert!(
         painted(&mut rig)
             .iter()
             .any(|line| line.contains("A paragraph"))
     );
     move_preview_beside(&mut rig);
-    use ev_desk::panes::Resource;
     assert_ne!(
         rig.desk().panes().placement(Resource::View(source)),
         rig.desk().panes().placement(Resource::View(companion)),
@@ -311,7 +314,7 @@ fn inline_visuals_use_the_preview_pane_instead_of_the_prose_column() {
                 .count()
                 == 3
         });
-        assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+        assert!(rig.images.wait_idle(Duration::from_secs(20)));
         rig.nudge();
 
         let (clip, svg) = {
@@ -376,15 +379,12 @@ fn move_preview_beside(rig: &mut Rig) {
 
 #[test]
 fn closing_a_clean_editor_keeps_its_preview() {
-    use ev_desk::panes::Resource;
     let (mut rig, bus) = with_file("notes.md", "# Saved heading\n");
     rig.resize(1440.0, 900.0);
     let editor = rig.desk().views().shown.unwrap();
     rig.preview_shortcut();
     let preview = rig.desk().views().shown.unwrap();
-    rig.settle("preview paints before closing", |desk| {
-        desk.shown_preview().is_some_and(|p| p.drawn())
-    });
+    wait_for_draw(&mut rig, "preview paints before closing");
     move_preview_beside(&mut rig);
     let pane = rig.desk().panes().placement(Resource::View(preview));
     assert_ne!(pane, rig.desk().panes().placement(Resource::View(editor)));
@@ -461,14 +461,16 @@ enum ReturnIntervention {
     OpenEditor,
 }
 
-fn detached_preview_return(intervene: ReturnIntervention) {
-    use ev_desk::panes::Resource;
-    use ev_desk::views::Body;
-
-    let text = (0..120).fold(String::new(), |mut text, n| {
+fn sectioned_text() -> String {
+    let mut text = String::new();
+    for n in 0..120 {
         writeln!(text, "## Section {n}\n\nParagraph {n}.\n").unwrap();
-        text
-    });
+    }
+    text
+}
+
+fn detached_preview_return(intervene: ReturnIntervention) {
+    let text = sectioned_text();
     let (mut rig, bus) = with_file("notes.md", &text);
     rig.resize(1440.0, 900.0);
     let original = rig.desk().file_tabs().shown_tab().unwrap();
@@ -479,9 +481,7 @@ fn detached_preview_return(intervene: ReturnIntervention) {
     );
     rig.preview_shortcut();
     let preview = rig.desk().views().shown.unwrap();
-    rig.settle("preview draws", |desk| {
-        desk.shown_preview().is_some_and(|p| p.drawn())
-    });
+    wait_for_draw(&mut rig, "preview draws");
     move_preview_beside(&mut rig);
     let pane = rig.desk().panes().placement(Resource::View(preview));
     let tabs = rig.desk().tabs();
@@ -542,6 +542,7 @@ fn detached_preview_return(intervene: ReturnIntervention) {
     } else {
         top
     };
+    let visible = tab.host.editor().visible_lines();
     assert_eq!(tab.host.editor().document().line(), expected_line as usize);
     assert_eq!(desk.preview_source(preview), Some(reopened));
     match intervene {
@@ -555,23 +556,15 @@ fn detached_preview_return(intervene: ReturnIntervention) {
         ),
         ReturnIntervention::OpenEditor => {
             assert_eq!(desk.views().shown, Some(reopened));
-            assert_eq!(
-                tab.host.editor().visible_lines().start,
-                0,
-                "no stale scroll"
-            );
+            assert_eq!(visible.start, 0, "no stale scroll");
             assert!(
-                tab.host
-                    .editor()
-                    .visible_lines()
-                    .contains(&(expected_line as usize)),
-                "newer line {expected_line} not in {:?}",
-                tab.host.editor().visible_lines()
+                visible.contains(&(expected_line as usize)),
+                "newer line {expected_line} not in {visible:?}"
             );
         }
         ReturnIntervention::None => {
             assert_eq!(desk.views().shown, Some(reopened));
-            assert_eq!(tab.host.editor().visible_lines().start, top as usize);
+            assert_eq!(visible.start, top as usize);
         }
     }
 }
@@ -587,7 +580,6 @@ fn a_new_open_on_the_saving_route_supersedes_the_detached_preview_return() {
 }
 
 fn detached_preview_return_during_shared_editor_save(supersede: bool) {
-    use ev_desk::panes::Resource;
     use ev_live::SessionKey;
 
     let (mut rig, bus) = with_file("notes.md", "# Shared notes\n");
@@ -595,9 +587,7 @@ fn detached_preview_return_during_shared_editor_save(supersede: bool) {
     let (editor, a) = (original.serial, original.session().clone());
     rig.preview_shortcut();
     let preview = rig.desk().views().shown.unwrap();
-    rig.settle("preview draws", |desk| {
-        desk.shown_preview().is_some_and(|p| p.drawn())
-    });
+    wait_for_draw(&mut rig, "preview draws");
     move_preview_beside(&mut rig);
     let pane = rig.desk().panes().placement(Resource::View(preview));
 
@@ -667,9 +657,7 @@ fn dirty_companion() -> (Rig, Bus, u64, u64) {
     rig.nudge();
     rig.preview_shortcut();
     let preview = rig.desk().views().shown.unwrap();
-    rig.settle("the companion paints the draft", |desk| {
-        desk.shown_preview().is_some_and(|p| p.drawn())
-    });
+    wait_for_draw(&mut rig, "the companion paints the draft");
     assert!(painted(&mut rig).iter().any(|s| s.contains("FirstDraft")));
     (rig, bus, editor, preview)
 }
@@ -727,7 +715,6 @@ fn discard_suppresses_installed_draft_and_rejects_late_draft_worker() {
         .expect("late draft ticket");
 
     // Leave the last painted rows waiting on the manual prepare pool.
-    use std::time::Duration;
     rig.desk()
         .shown_preview_mut()
         .unwrap()
@@ -842,7 +829,7 @@ pub fn painted(rig: &mut Rig) -> Vec<String> {
     preview_text(rig.desk().shown_preview().expect("a preview"))
 }
 
-pub fn preview_text(preview: &ev_desk::md_preview::MdPreview) -> Vec<String> {
+pub fn preview_text(preview: &MdPreview) -> Vec<String> {
     let surface = preview.view.surface();
     let mut out: Vec<(f32, f32, String)> = surface
         .shown_rows()
@@ -1541,11 +1528,7 @@ fn front_matter_is_a_block_of_fields_before_the_text() {
 
 #[test]
 fn switching_keeps_the_reader_near_the_same_line() {
-    let text = (0..120).fold(String::new(), |mut out, n| {
-        use std::fmt::Write as _;
-        let _ = write!(out, "## Section {n}\n\nParagraph {n}.\n\n");
-        out
-    });
+    let text = sectioned_text();
     let (mut rig, _bus) = with_file("long.md", &text);
     // the editor at line 200: section 50's heading
     rig.desk()
@@ -1558,10 +1541,7 @@ fn switching_keeps_the_reader_near_the_same_line() {
     rig.nudge();
     toggle(&mut rig);
     shown(&mut rig);
-    let top = rig
-        .desk()
-        .shown_preview()
-        .and_then(ev_desk::md_preview::MdPreview::top_line);
+    let top = rig.desk().shown_preview().and_then(MdPreview::top_line);
     assert_eq!(top, Some(200), "the heading on line 200 at the top");
     assert!(painted(&mut rig).first().is_some_and(|t| t == "Section 50"));
     // the preview scrolled on: the editor opens at the line on top
@@ -1573,7 +1553,7 @@ fn switching_keeps_the_reader_near_the_same_line() {
     let top = rig
         .desk()
         .shown_preview()
-        .and_then(ev_desk::md_preview::MdPreview::top_line)
+        .and_then(MdPreview::top_line)
         .expect("a line on top");
     assert!(top > 200, "scrolled down to {top}");
     toggle(&mut rig);
@@ -1636,15 +1616,11 @@ fn a_markdown_file_opens_as_a_preview_from_a_link_and_in_the_editor_otherwise() 
     rig.settle("the guide is asked for", |_| bus.file_calls().len() == 1);
     // long enough to scroll: line 3 (from 1) is "Paragraph 1."
     let guide = (1..80).fold(String::from("# Guide\n\n"), |mut out, n| {
-        use std::fmt::Write as _;
         let _ = write!(out, "Paragraph {n}.\n\n");
         out
     });
     load(&mut rig, &bus, 0, &guide);
-    rig.settle("the companion paints the guide", |desk| {
-        desk.shown_preview().is_some_and(|preview| preview.drawn())
-    });
-    use ev_desk::views::Body;
+    wait_for_draw(&mut rig, "the companion paints the guide");
     let desk = rig.desk();
     let views = desk.views();
     let source = desk
@@ -1657,9 +1633,7 @@ fn a_markdown_file_opens_as_a_preview_from_a_link_and_in_the_editor_otherwise() 
     assert_eq!(tab.mode, FileMode::Edit);
     // its line 3 (from 1) is the piece on top
     assert_eq!(
-        rig.desk()
-            .shown_preview()
-            .and_then(ev_desk::md_preview::MdPreview::top_line),
+        rig.desk().shown_preview().and_then(MdPreview::top_line),
         Some(2)
     );
     // a text file opens in the editor from a link

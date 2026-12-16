@@ -8,6 +8,7 @@ use crate::fake_server::{self, FakeServer, HeldResponse};
 use crate::md_preview::{painted, preview_text, type_in_editor};
 use ev_desk::app::{Desk, Setup};
 use ev_desk::keys::{Action, PaneAction};
+use ev_desk::md_preview::MdPreview;
 use ev_desk::staged_feed::ID;
 use ev_host::code;
 use ev_live::{ClientConfig, ClientSource, Firehose, SessionKey};
@@ -100,7 +101,7 @@ fn a_moved_route_keeps_painted_rows_and_rejects_its_pending_build() {
     gate.hold(true);
     old.set_file(ID, PATH, "Pending\n", "b2");
     rig.settle("new disk build is queued", |desk| {
-        desk.shown_preview().is_some_and(|p| p.asking())
+        desk.shown_preview().is_some_and(MdPreview::asking)
     });
     rig.desk().close_view(editor);
     rig.nudge();
@@ -165,7 +166,7 @@ fn a_failed_check_keeps_the_painted_document_instead_of_a_pending_empty_build() 
     gate.hold(true);
     server.set_file(ID, PATH, "", "b2");
     rig.settle("empty disk build is queued", |desk| {
-        desk.shown_preview().is_some_and(|p| p.asking())
+        desk.shown_preview().is_some_and(MdPreview::asking)
     });
     server.refuse_file(ID, PATH, 404, "not_found", "file is missing");
     rig.settle("missing file is reported", |desk| {

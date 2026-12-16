@@ -2,6 +2,7 @@
 
 use super::{Scratch, Server, config_for, machine, session_id};
 use crate::common::{self, Rig};
+use crate::md_preview::{painted, wait_for_draw};
 use ev_client::{Client, Create, Endpoint};
 use ev_desk::app::{Desk, Setup};
 use ev_draw::image::ImageKey;
@@ -28,7 +29,7 @@ const PROMPT: &str = "Save the two attached screenshots.";
 const NAMES: [&str; 2] = ["first.jpg", "second.png"];
 const DESTINATIONS: [&str; 2] = ["docs/images/a.jpg", "docs/images/b.png"];
 const SAVED: [&str; 2] = ["docs/images/a.png", "docs/images/b.png"];
-const SIZES: [(u32, u32); 2] = [(60, 30), (100, 40)];
+const SIZES: [(u16, u16); 2] = [(60, 30), (100, 40)];
 const CHAT_WAIT: Duration = Duration::from_secs(15);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -44,7 +45,7 @@ async fn saved_chat_screenshots_draw_in_an_already_open_preview() {
     let endpoint = Endpoint::Socket(server.socket.clone());
     let key = SessionKey::new(&machine(&server).await, &session_id(61));
     let result = tokio::task::spawn_blocking(move || {
-        exercise_preview(client, endpoint, key, &work, &chat);
+        exercise_preview(&client, endpoint, &key, &work, &chat);
     })
     .await;
     server.stop().await;
@@ -52,9 +53,9 @@ async fn saved_chat_screenshots_draw_in_an_already_open_preview() {
 }
 
 fn exercise_preview(
-    client: Client,
+    client: &Client,
     endpoint: Endpoint,
-    key: SessionKey,
+    key: &SessionKey,
     work: &Path,
     chat: &TcpListener,
 ) {
@@ -75,7 +76,7 @@ fn exercise_preview(
     let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
     rig.resize(1440.0, 900.0);
     rig.settle("the scratch session is selected and live", |desk| {
-        desk.active_key() == Some(&key)
+        desk.active_key() == Some(key)
             && desk.feed().is_some_and(|feed| {
                 let snap = feed.snapshot();
                 snap.status == Status::Live && Path::new(snap.facts.cwd.as_ref()) == work
@@ -86,7 +87,7 @@ fn exercise_preview(
         "the editor has the nested document from the selected server",
         |desk| {
             desk.shown_file_tab_mut().is_some_and(|tab| {
-                tab.session() == &key && *tab.host.phase() == ev_desk::document::Phase::Ready
+                tab.session() == key && *tab.host.phase() == ev_desk::document::Phase::Ready
             })
         },
     );
@@ -94,17 +95,16 @@ fn exercise_preview(
     rig.preview_shortcut();
     let preview = rig.desk().views().shown.unwrap();
     assert_ne!(source, preview);
-    rig.settle("the original document is drawn", |desk| {
-        desk.shown_preview().is_some_and(|p| p.drawn())
-    });
+    wait_for_draw(&mut rig, "the original document is drawn");
     assert!(
-        crate::md_preview::painted(&mut rig)
+        painted(&mut rig)
             .iter()
             .any(|line| line.contains("Screenshots"))
     );
 
     let before = workspace_before(work);
-    let screenshots = SIZES.map(|(w, h)| common::png(w, h));
+    let pixel_sizes = SIZES.map(|(w, h)| (u32::from(w), u32::from(h)));
+    let screenshots = pixel_sizes.map(|(w, h)| common::png(w, h));
     let attachments: Vec<_> = screenshots
         .iter()
         .zip(NAMES)
@@ -194,7 +194,7 @@ fn exercise_preview(
         })
         .collect();
     assert_eq!(resolved, expected, "final frame images in Markdown order");
-    for (key, size) in resolved.into_iter().zip(SIZES) {
+    for (key, size) in resolved.into_iter().zip(pixel_sizes) {
         assert_eq!(
             rig.images.resolve(key).expect("drawn image pixels").size(),
             size
@@ -206,7 +206,7 @@ fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn preview_image(desk: &Desk, (width, height): (u32, u32)) -> Option<ImageKey> {
+fn preview_image(desk: &Desk, (width, height): (u16, u16)) -> Option<ImageKey> {
     desk.shown_preview()?
         .view
         .surface()
@@ -214,8 +214,8 @@ fn preview_image(desk: &Desk, (width, height): (u32, u32)) -> Option<ImageKey> {
         .filter_map(|row| row.chunk)
         .flat_map(ev_draw::chunk::Chunk::images)
         .find(|image| {
-            image.rect.w.to_bits() == (width as f32).to_bits()
-                && image.rect.h.to_bits() == (height as f32).to_bits()
+            image.rect.w.to_bits() == f32::from(width).to_bits()
+                && image.rect.h.to_bits() == f32::from(height).to_bits()
         })
         .map(|image| image.key)
 }
@@ -284,7 +284,11 @@ async fn timeout_chat(
                         .any(|tool| tool["function"]["name"] == name)
                 );
             }
-            tool_call("discover", "session_context", json!({"section":"messages"}))
+            tool_call(
+                "discover",
+                "session_context",
+                &json!({"section":"messages"}),
+            )
         })
         .await;
         let mut refs = Vec::new();
@@ -312,7 +316,7 @@ async fn timeout_chat(
             tool_call(
                 "save-first",
                 "save_attachment",
-                json!({"ref":refs[0],"path":DESTINATIONS[0]}),
+                &json!({"ref":refs[0],"path":DESTINATIONS[0]}),
             )
         })
         .await;
@@ -321,7 +325,7 @@ async fn timeout_chat(
             tool_call(
                 "save-second",
                 "save_attachment",
-                json!({"ref":refs[1],"path":DESTINATIONS[1]}),
+                &json!({"ref":refs[1],"path":DESTINATIONS[1]}),
             )
         })
         .await;
@@ -335,7 +339,7 @@ async fn timeout_chat(
     .expect("loopback chat did not complete");
 }
 
-fn tool_call(id: &str, name: &str, arguments: Value) -> Value {
+fn tool_call(id: &str, name: &str, arguments: &Value) -> Value {
     json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
         "function":{"name":name,"arguments":arguments.to_string()}}]})
 }

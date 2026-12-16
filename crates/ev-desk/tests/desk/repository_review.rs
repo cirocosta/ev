@@ -159,56 +159,22 @@ fn visible_history_reloads_when_head_moves() {
 
 #[test]
 fn unchanged_worktree_polls_recover_an_oversized_patch_and_reach_the_ninth_file() {
-    use ev_protocol::git_review::{ChangeGroup, Patch, PatchUnavailable, WorktreeFile};
+    use ev_protocol::git_review::{ChangeGroup, Patch, PatchUnavailable};
     use std::time::Duration;
 
+    const REFUSAL: &str = "This file is too large to preview.";
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.resize(1440.0, 950.0);
-    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    wait_for(&mut rig, &bus, 1);
-    draw_reply(
-        &mut rig,
-        &bus,
-        0,
-        Answer::Repository(Repository {
-            root: "/w".into(),
-            head: Some("b".repeat(40)),
-            ..Repository::default()
-        }),
-    );
-    wait_for(&mut rig, &bus, 3);
-    draw_reply(&mut rig, &bus, 1, Answer::History(History::default()));
-    draw_reply(
-        &mut rig,
-        &bus,
-        2,
-        Answer::WorktreeSummary(WorktreeSummary {
-            staged: 0,
-            unstaged: 9,
-        }),
-    );
-    rig.click_label("Unstaged changes");
-    let files = Answer::Worktree(
-        (0..9)
-            .map(|i| WorktreeFile {
-                group: if i == 0 {
-                    ChangeGroup::Untracked
-                } else {
-                    ChangeGroup::Unstaged
-                },
-                file: File {
-                    path: format!("file-{i}.txt"),
-                    status: FileStatus::Modified,
-                    added: 1,
-                    removed: 1,
-                    binary: false,
-                    unreadable_path: false,
-                    mode: None,
-                },
-            })
-            .collect(),
-    );
-    let mut next = 3;
+    let rows: Vec<_> = (0..9)
+        .map(|i| {
+            let mut file = modified(&format!("file-{i}.txt"));
+            if i == 0 {
+                file.group = ChangeGroup::Untracked;
+            }
+            file
+        })
+        .collect();
+    let mut next = open_unstaged_roster(&mut rig, &bus, rows.clone());
+    let files = Answer::Worktree(rows);
     let answer_list = |rig: &mut Rig, next: &mut usize| {
         wait_for(rig, &bus, *next + 1);
         assert_eq!(
@@ -228,31 +194,25 @@ fn unchanged_worktree_polls_recover_an_oversized_patch_and_reach_the_ninth_file(
         *next += 1;
         path
     };
-    answer_list(&mut rig, &mut next);
-    const REFUSAL: &str = "This file is too large to preview.";
-    {
-        let mut calls = bus.git.lock().unwrap();
-        assert_eq!(
-            calls[next].query.operation,
-            Operation::WorktreePatch {
-                group: ChangeGroup::Untracked,
+    assert_eq!(
+        bus.git.lock().unwrap()[next].query.operation,
+        Operation::WorktreePatch {
+            group: ChangeGroup::Untracked,
+            path: "file-0.txt".into(),
+        }
+    );
+    answer(
+        &bus,
+        next,
+        Answer::Patch(Patch {
+            diff: ev_protocol::DiffFacts {
                 path: "file-0.txt".into(),
-            }
-        );
-        calls[next]
-            .reply
-            .take()
-            .unwrap()
-            .send(Ok(Answer::Patch(Patch {
-                diff: ev_protocol::DiffFacts {
-                    path: "file-0.txt".into(),
-                    ..Default::default()
-                },
-                unavailable: Some(PatchUnavailable::Oversized),
-                ..Patch::default()
-            })))
-            .unwrap();
-    }
+                ..Default::default()
+            },
+            unavailable: Some(PatchUnavailable::Oversized),
+            ..Patch::default()
+        }),
+    );
     next += 1;
     let shows_refusal = |desk: &ev_desk::app::Desk| shows_patch(desk, REFUSAL);
     rig.settle("file-local refusal is shown", |desk| shows_refusal(desk));
@@ -289,12 +249,11 @@ fn a_file_local_worktree_refusal_keeps_its_neighbour_loading() {
         Refusal::Older("only regular untracked files can be previewed"),
     ] {
         let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-        let (refused, next) = open_unstaged_files(
+        let refused = open_unstaged_roster(
             &mut rig,
             &bus,
             vec![untracked("link"), untracked("small.txt")],
         );
-        assert_eq!(next, 5);
         assert_eq!(
             bus.git.lock().unwrap()[refused].query.operation,
             Operation::WorktreePatch {
@@ -347,13 +306,13 @@ fn a_file_local_worktree_refusal_keeps_its_neighbour_loading() {
 
 #[test]
 fn a_repository_failure_still_stops_the_whole_reader() {
+    const FAILURE: &str = "the Git worktree at this location changed; reopen the repository";
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    let (refused, next) = open_unstaged_files(
+    let refused = open_unstaged_roster(
         &mut rig,
         &bus,
         vec![untracked("link"), untracked("small.txt")],
     );
-    const FAILURE: &str = "the Git worktree at this location changed; reopen the repository";
     bus.git.lock().unwrap()[refused]
         .reply
         .take()
@@ -367,7 +326,7 @@ fn a_repository_failure_still_stops_the_whole_reader() {
         rig.pump();
     }
     assert!(
-        bus.git.lock().unwrap()[next..]
+        bus.git.lock().unwrap()[refused + 1..]
             .iter()
             .all(|call| !matches!(call.query.operation, Operation::WorktreePatch { .. })),
         "a repository failure must not keep requesting files"
@@ -1007,7 +966,7 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
                 Scroll::new((0.0, 20_000.0), ScrollUnit::Pixels).with_position((1000.0, 300.0)),
             ));
             rig.pump();
-            let (x, y, w, h) = rig.rect_of("Split").expect("Split control");
+            let (x, y, width, height) = rig.rect_of("Split").expect("Split control");
             assert!(rig.rect_of("Before").is_none());
             rig.script.host_mut().clipboard = None;
             rig.send(Event::Key(
@@ -1017,7 +976,8 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             ));
             for kind in [PointerKind::Down, PointerKind::Up] {
                 rig.send(Event::Pointer(
-                    Pointer::new(kind, (x + w / 2.0, y + h / 2.0)).with_button(Button::Left),
+                    Pointer::new(kind, (x + width / 2.0, y + height / 2.0))
+                        .with_button(Button::Left),
                 ));
             }
             let before = rig.frames();
@@ -1215,6 +1175,11 @@ fn open_unstaged_roster(
         }),
     );
     rig.click_label("Unstaged changes");
+    wait_for(rig, bus, 4);
+    assert_eq!(
+        bus.git.lock().unwrap()[3].query.operation,
+        Operation::Worktree
+    );
     draw_reply(rig, bus, 3, list);
     wait_for(rig, bus, 5);
     assert!(matches!(
@@ -1222,17 +1187,6 @@ fn open_unstaged_roster(
         Operation::WorktreePatch { .. }
     ));
     4
-}
-
-/// Opens Unstaged Changes with `rows` and returns the first patch request
-/// and the next free call index.
-fn open_unstaged_files(
-    rig: &mut Rig,
-    bus: &Bus,
-    rows: Vec<ev_protocol::git_review::WorktreeFile>,
-) -> (usize, usize) {
-    let first = open_unstaged_roster(rig, bus, rows);
-    (first, first + 1)
 }
 
 fn small_patch() -> Answer {

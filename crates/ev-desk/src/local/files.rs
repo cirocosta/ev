@@ -633,7 +633,7 @@ mod tests {
                 .collect()
         };
         let before = acl();
-        assert!(!before.is_empty());
+        assert_ne!(before.len(), 0);
         let original = File::open(&path).unwrap();
         super::super::mac_file::set_file_flags(&original, libc::UF_HIDDEN).unwrap();
         rustix::fs::fsetxattr(

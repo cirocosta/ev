@@ -476,7 +476,7 @@ impl Review {
 
     pub(crate) fn set_worktree(&mut self, side: WorktreeSide) {
         self.worktree = Some(side);
-        self.label = side.label().to_owned();
+        side.label().clone_into(&mut self.label);
     }
 
     pub(crate) fn restore_workspace(&mut self, workspace: &str) {
@@ -886,57 +886,14 @@ impl Review {
         } else {
             return false;
         };
-        let ReviewRequest { operation, stack } = request;
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
-                if choosing {
-                    self.picker.error = Some(error.to_string());
-                    return true;
-                }
-                if operation == Operation::Discover && !self.initialized && self.picker.auto_prompt
-                {
-                    self.picker.open();
-                }
-                if matches!(operation, Operation::History { offset, .. } if offset > 0) {
-                    self.more = true;
-                }
-                let message = error.to_string();
-                if let Operation::WorktreePatch { group, path } = &operation
-                    && let Some(refusal) = legacy_preview_refusal(*group, &error)
-                {
-                    if let Some(route) = stack
-                        .as_ref()
-                        .filter(|route| route.matches(&self.patch, None, path, compare_path))
-                    {
-                        self.accept_patch(route, diff::PreparedPatch::unavailable(refusal));
-                    }
-                    // a stale route consumed this ticket and its refusal
-                    // named a list that is no longer shown
-                    return true;
-                }
-                if operation == Operation::Worktree {
-                    self.worktree_refresh = false;
-                }
-                if self.worktree.is_some() {
-                    // a failed roster keeps its idle cadence instead of
-                    // retrying on every frame
-                    self.live_after = Some(now + self.idle_gap());
-                }
-                self.error = Some(
-                    if matches!(
-                        operation,
-                        Operation::Worktree | Operation::WorktreePatch { .. }
-                    ) && message.contains("unknown variant `worktree")
-                    {
-                        "Update the server to view uncommitted changes.".to_owned()
-                    } else {
-                        message
-                    },
-                );
+                self.answer_error(now, choosing, &request, &error, compare_path);
                 return true;
             }
         };
+        let ReviewRequest { operation, stack } = request;
         match (answer, operation) {
             (Received::Answer(Answer::Repository(repo)), Operation::Discover) => {
                 self.accept_repository(repo, choosing);
@@ -1008,6 +965,60 @@ impl Review {
         }
         self.sync_patch();
         true
+    }
+
+    fn answer_error(
+        &mut self,
+        now: Time,
+        choosing: bool,
+        request: &ReviewRequest,
+        error: &RequestError,
+        compare_path: impl FnOnce(),
+    ) {
+        if choosing {
+            self.picker.error = Some(error.to_string());
+            return;
+        }
+        let ReviewRequest { operation, stack } = request;
+        if *operation == Operation::Discover && !self.initialized && self.picker.auto_prompt {
+            self.picker.open();
+        }
+        if matches!(operation, Operation::History { offset, .. } if *offset > 0) {
+            self.more = true;
+        }
+        let message = error.to_string();
+        if let Operation::WorktreePatch { group, path } = operation
+            && let Some(refusal) = legacy_preview_refusal(*group, error)
+        {
+            if let Some(route) = stack
+                .as_ref()
+                .filter(|route| route.matches(&self.patch, None, path, compare_path))
+            {
+                self.accept_patch(route, diff::PreparedPatch::unavailable(refusal));
+            }
+            // a stale route consumed this ticket and its refusal
+            // named a list that is no longer shown
+            return;
+        }
+        if *operation == Operation::Worktree {
+            self.worktree_refresh = false;
+        }
+        if self.worktree.is_some() {
+            // a failed roster keeps its idle cadence instead of
+            // retrying on every frame
+            self.live_after = Some(now + self.idle_gap());
+        }
+        self.error = Some(
+            if matches!(
+                operation,
+                Operation::Worktree | Operation::WorktreePatch { .. }
+            ) && message.contains("unknown variant `worktree")
+            {
+                "Update the server to view uncommitted changes.".to_owned()
+            } else {
+                message
+            },
+        );
     }
 
     fn accept_patch(&mut self, route: &StackRoute, patch: diff::PreparedPatch) {

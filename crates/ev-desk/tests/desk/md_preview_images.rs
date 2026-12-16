@@ -3,6 +3,7 @@
 use crate::common::{self, Rig};
 use crate::md_preview::{shown, toggle};
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
@@ -156,7 +157,7 @@ fn image_rig_with_save(
                 path: request.document.to_string(),
                 line: 0,
                 shown: true,
-                extra: Default::default(),
+                extra: BTreeMap::new(),
             });
     }
     let firehose = Arc::new(ev_live::Firehose::new(common::calm()));
@@ -569,7 +570,10 @@ fn deferred_preview_link_keeps_the_companion_line_and_image_route() {
     rig.desk().open_file_as(&b.document, 3, true);
     assert_eq!(rig.desk().views().shown, Some(preview));
     assert_eq!(rig.desk().views().get(preview).unwrap().owner, a.session);
-    assert_eq!(*requests.lock().unwrap(), [a.clone()]);
+    assert_eq!(
+        requests.lock().unwrap().as_slice(),
+        std::slice::from_ref(&a)
+    );
     // A second request on the same route without a line must not erase it.
     confirm_workspace(&mut rig, &b);
     rig.desk().open_file_as(&b.document, 0, true);
@@ -788,7 +792,10 @@ fn deferred_preview_after_close_save(keep_companion: bool) {
         rig.desk().views().shown,
         Some(if keep_companion { preview } else { editor })
     );
-    assert_eq!(*requests.lock().unwrap(), [a.clone()]);
+    assert_eq!(
+        requests.lock().unwrap().as_slice(),
+        std::slice::from_ref(&a)
+    );
     acknowledge_save(&mut rig, ack);
 
     assert!(
