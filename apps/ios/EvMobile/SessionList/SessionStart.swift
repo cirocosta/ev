@@ -6,6 +6,7 @@ import Observation
 @MainActor @Observable
 final class SessionStart {
     var attempt: Attempt?
+    var restoring = false
     /// A made session whose photos still need uploading.
     var created: (session: SessionInfo, attempt: Attempt)?
     /// The saved or edited payload chosen for a resumed start.
@@ -13,8 +14,17 @@ final class SessionStart {
 
     enum Outcome {
         case ready(SessionInfo, Attempt)
-        case review(Started)
-        case goalRefused(Started, EvError)
+        case waiting(Started, String)
+    }
+
+    /// A new pairing cannot resume the old session's uploads.
+    func checkPairing(in model: SessionsModel) throws {
+        guard let saved = created, let original = saved.attempt.pairing,
+              let current = model.client(for: saved.attempt.machine)?.endpoint, current != original
+        else { return }
+        created = nil
+        resumeChoice = nil
+        throw StartRefusal(StartPairing.replaced)
     }
 
     func replaceDraft(_ id: String, draft: Draft, photos: [StartPhoto], model: SessionsModel) async -> String? {
@@ -150,9 +160,11 @@ final class SessionStart {
                 attempt.firstInputTicket = ticket
             case .review:
                 let ref = SessionRef(server: attempt.machine, id: session.id)
-                self.attempt = nil
                 resumeChoice = nil
-                return .review(Started(ref: ref, message: "", pairing: attempt.pairing, recovers: true))
+                return .waiting(
+                    Started(ref: ref, message: "", pairing: attempt.pairing, recovers: true),
+                    "The session started, but its original identity is unknown. Open it to review your saved message."
+                )
             }
         }
         do {
@@ -173,8 +185,10 @@ final class SessionStart {
             }
         } catch let refusal as EvError where attempt.refusedGoal(refusal) {
             let ref = SessionRef(server: attempt.machine, id: session.id)
-            self.attempt = nil
-            return .goalRefused(Started(ref: ref, message: "", pairing: attempt.pairing), refusal)
+            return .waiting(
+                Started(ref: ref, message: "", pairing: attempt.pairing),
+                ErrorText(refusal)?.summary ?? refusal.localizedDescription
+            )
         }
         return .ready(session, attempt)
     }
@@ -273,5 +287,40 @@ final class SessionStart {
                 try? await Task.sleep(for: .seconds(3600))
             }
         #endif
+    }
+}
+
+extension SessionStart {
+    /// Freeze the message that Start will send before the first suspension.
+    /// A choice belongs to one attempt, even when the destination changes.
+    struct Payload {
+        let draft: Draft
+        let photos: [StartPhoto]
+        let asksChoice: Bool
+        let replacing: String?
+        let goalPhotoConflict: Bool
+        let canSend: Bool
+    }
+
+    func payload(resuming saved: Attempt?, draft: Draft, photos: DraftPhotos) -> Payload {
+        let choice = resumeChoice.flatMap { $0.id == saved?.id ? $0.useDraft : nil }
+        let selected = choice == false ? saved : nil
+        let message = selected?.prompt ?? draft
+        let images = selected?.photos ?? photos.items
+        let asks = choice == nil && saved.map { ResumePayload.differs($0, draft: draft, photos: photos.items) } == true
+
+        // A scan can find a photo. Wait for it without warning about an empty inbox.
+        let pending = selected == nil && photos.isPreparing
+        let checking = selected == nil && (restoring || photos.adopting)
+        let conflict = message.mode == .goal && (pending || !images.isEmpty)
+        let ready = !asks && !checking && !pending && !conflict
+        return Payload(
+            draft: message,
+            photos: images,
+            asksChoice: asks,
+            replacing: choice == true ? saved?.id : nil,
+            goalPhotoConflict: conflict,
+            canSend: ready && (!message.message.isEmpty || !images.isEmpty)
+        )
     }
 }

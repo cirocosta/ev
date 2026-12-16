@@ -136,7 +136,10 @@ extension Composer {
                 ) } == true))
     }
 
+    private var goalHasPhotos: Bool { !attachments.isEmpty || uploading || picking || !photos.isEmpty }
+
     private var status: String? {
+        if aim != nil, goalHasPhotos { return Draft.goalPhotoConflict }
         if menuSuperseded { return "Plan change superseded" }
         if menuUnknown != nil { return "Plan change unconfirmed" }
         if planRequest != nil { return "Confirming Plan change…" }
@@ -470,11 +473,11 @@ extension Composer {
                 if aim != nil || (canSend && (planDraft == nil || !empty)) {
                     ComposerAction(
                         title: aim != nil ? "Set Goal" : "Send", symbol: aim != nil ? "flag.fill" : "arrow.up",
-                        look: empty || uploading ? .idle : .ready, accent: glow
+                        look: empty || uploading || (aim != nil && goalHasPhotos) ? .idle : .ready, accent: glow
                     ) {
                         if aim != nil { setGoal() } else { submit(intent) }
                     }
-                    .disabled(aim != nil && (settingGoal || empty || !goalAvailable))
+                    .disabled(aim != nil && (settingGoal || empty || !goalAvailable || goalHasPhotos))
                 }
             }
         }
@@ -507,7 +510,7 @@ extension Composer {
     private func setGoal() {
         let objective = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let intent = aim, planDraft == nil, planRequest == nil, goalAvailable, !settingGoal,
-              !objective.isEmpty, let incarnation = captureIncarnation() else { return }
+              !goalHasPhotos, !objective.isEmpty, let incarnation = captureIncarnation() else { return }
         let command = Command.setGoal(id: EvID.make(), objective: objective, expectedIncarnation: incarnation)
         let submittedRevision = revision
         let submittedText = draft

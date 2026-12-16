@@ -42,6 +42,8 @@ struct StartSettings: Equatable, Codable {
 /// The words a text start sends, and which revision of the draft they
 /// were: equal text typed again is another revision (#1499).
 struct Draft: Equatable {
+    static let goalPhotoConflict = "Remove the photos or send them as a message."
+
     enum Mode: String, CaseIterable {
         case plan = "/plan"
         case goal = "/goal"

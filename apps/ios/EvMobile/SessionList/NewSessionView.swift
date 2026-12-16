@@ -75,7 +75,7 @@ struct NewSessionView: View {
         }
         .background { Theme.background.ignoresSafeArea() }
         .sheet(isPresented: $addingRepository) {
-            RepositorySheet(selected: chosen, recent: repositories) { all in
+            RepositorySheet(selected: place.chosen, recent: repositories) { all in
                 // an address added by hand is remembered; recents keep their order.
                 let known = Set(repositories.map(RecentRepositories.identity))
                 for repository in all where !known.contains(RecentRepositories.identity(repository)) {
@@ -88,9 +88,13 @@ struct NewSessionView: View {
         .onAppear {
             showing.appear()
             // a restored start holds its shared files before adoption looks.
-            Task {
-                await findPendingStart()
-                adoptShares()
+            if !sessionStart.restoring {
+                sessionStart.restoring = true
+                Task {
+                    await findPendingStart()
+                    sessionStart.restoring = false
+                    adoptShares()
+                }
             }
             #if DEBUG
                 if StartPhotoFixture.isOn, photos.isEmpty, started == 0 {
@@ -158,7 +162,7 @@ struct NewSessionView: View {
     private var chips: some View {
         NewSessionChoices(
             fleet: model, target: target?.id, project: $project, machine: $machine,
-            repositoryTitle: place.repositoryTitle, computerName: computerName
+            repositoryTitle: place.repositoryTitle
         ) {
             Button { addingRepository = true } label: {
                 Chip(place.repositoryTitle, symbol: "arrow.triangle.branch")
@@ -173,54 +177,16 @@ struct NewSessionView: View {
                 error = nil
                 catalogRetry += 1
             }
-        } computer: { computerPicker }
-    }
-
-    private var computerName: String {
-        model.machines.count == 1 ? model.label(0) : model.present(machine).map(name(of:)) ?? "Least busy"
-    }
-
-    @ViewBuilder private var computerPicker: some View {
-        if model.machines.count == 1 {
-            Chip(model.label(0), symbol: "desktopcomputer", showsMenu: false)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Computer")
-                .accessibilityValue(model.label(0))
-                .accessibilityIdentifier("computer-assigned")
-        } else if model.machines.count > 1 {
-            Menu {
-                Picker("Computer", selection: $machine) {
-                    Text("Least busy").tag(URL?.none)
-                    ForEach(Array(model.machines.enumerated()), id: \.element.id) { i, m in
-                        Text(model.label(i)).tag(Optional(m.id))
-                    }
-                }
-            } label: {
-                Chip(computerName, symbol: "desktopcomputer")
-            }
         }
     }
 
-    private var canStart: Bool {
-        canBegin && target != nil && photos.preparing == 0 && !asksPayload
-            && (resumes || !field.draft.message.isEmpty || sendsPhotos)
-    }
-
-    /// Photos alone start a session; Goal mode has no first message to
-    /// carry them, so its objective is still needed.
-    private var sendsPhotos: Bool {
-        !photos.items.isEmpty && field.mode != .goal
+    private var payload: SessionStart.Payload {
+        sessionStart.payload(resuming: resumable, draft: field.draft, photos: photos)
     }
 
     /// Only one completed start can be offered on return to this page.
     private var canBegin: Bool {
         !starting && waiting == nil
-    }
-
-    /// A kept text attempt the page still asks for: Start resumes it, with
-    /// its own words.
-    private var resumes: Bool {
-        (sessionStart.attempt?.prompt != nil && retries(live: false)) || uploadsAgain
     }
 
     /// A session already made for this start still waits for its photos.
@@ -263,22 +229,8 @@ private extension NewSessionView {
     /// what is typed stays here. either way the session is made by
     /// `create`, with the choice checked where it goes.
     func start(live: Bool = false) async {
-        // a replaced pairing cannot resume the old created session.
-        if let saved = sessionStart.created, let old = saved.attempt.pairing,
-           let current = model.client(for: saved.attempt.machine)?.endpoint, current != old
-        {
-            sessionStart.created = nil
-            sessionStart.resumeChoice = nil
-            error = StartPairing.replaced
-            return
-        }
-        // a new start needs words, unless it speaks; a resume has its own.
-        guard let target, canBegin, live ? catalog != nil || retries(live: true) : canStart else { return }
-        // typing goes on while the session is made: only this draft is its.
-        // a resume of the saved message checks the mode it was sent in.
-        let saved = sessionStart.resumeChoice?.useDraft == false ? resumable?.prompt : nil
-        let draft = live ? nil : saved ?? field.draft
-        let images = live || field.mode == .goal ? [] : photos.items
+        let selected = payload
+        guard let target, canBegin, live ? catalog != nil || retries(live: true) : selected.canSend else { return }
         let asked = showing.current
         starting = true
         error = nil
@@ -286,18 +238,16 @@ private extension NewSessionView {
             starting = false
             progress = nil
         }
-        if !live, let choice = sessionStart.resumeChoice, choice.useDraft, let draft,
-           let failure = await sessionStart.replaceDraft(
-               choice.id,
-               draft: draft,
-               photos: images,
-               model: model
-           )
-        {
-            error = failure
-            return
-        }
         do {
+            try sessionStart.checkPairing(in: model)
+            if !live, let id = selected.replacing,
+               let failure = await sessionStart.replaceDraft(
+                   id, draft: selected.draft, photos: selected.photos, model: model
+               )
+            {
+                error = failure
+                return
+            }
             let session: SessionInfo, done: Attempt
             if !live, uploadsAgain, let created = sessionStart.created {
                 (session, done) = created
@@ -305,20 +255,12 @@ private extension NewSessionView {
                 // another start: a session left waiting keeps its photos
                 // on disk, offered when it is opened from the list.
                 sessionStart.created = nil
-                switch try await create(on: target, live: live, draft: draft, photos: images) {
+                switch try await create(on: target, payload: live ? nil : selected) {
                 case let .ready(info, attempt):
                     (session, done) = (info, attempt)
-                case let .review(started):
+                case let .waiting(started, reason):
                     waiting = WaitingStart(session: started)
-                    let refusal = StartRefusal(
-                        "The session started, but its original identity is unknown. "
-                            + "Open it to review your saved message."
-                    )
-                    error = ErrorText(refusal)?.summary ?? refusal.localizedDescription
-                    return
-                case let .goalRefused(started, refusal):
-                    waiting = WaitingStart(session: started)
-                    error = ErrorText(refusal)?.summary ?? refusal.localizedDescription
+                    error = reason
                     return
                 }
             }
@@ -329,9 +271,8 @@ private extension NewSessionView {
     }
 
     /// Check the selected settings before the owner sends the attempt.
-    func create(
-        on target: Machine, live: Bool, draft: Draft?, photos: [StartPhoto]
-    ) async throws -> SessionStart.Outcome {
+    func create(on target: Machine, payload: SessionStart.Payload?) async throws -> SessionStart.Outcome {
+        let live = payload == nil
         var attempt = Attempt.next(
             after: sessionStart.attempt, place: place, project: project.name, live: live, chosen: machine,
             target: target.id
@@ -346,7 +287,8 @@ private extension NewSessionView {
         }
         // a resume sends the photos of its first try, as its words.
         guard attempt.confirms(
-            now, projectID: projectID, permissions: permissions, prompt: draft, photos: photos, issues: issues
+            now, projectID: projectID, permissions: permissions, prompt: payload?.draft,
+            photos: payload?.photos ?? [], issues: issues
         ) else {
             sessionStart.attempt = attempt // the menu moved on since it was sent: said once.
             throw StartRefusal(
@@ -394,9 +336,10 @@ private extension NewSessionView {
             // with nothing to start it is plainly not ready; the accent
             // arrives with the text.
             ComposerAction(
-                title: resumes ? "Resume" : mode == .goal ? "Set Goal" : "Start",
+                title: resumable != nil ? "Resume" : mode == .goal ? "Set Goal" : "Start",
                 symbol: mode == .goal ? "flag.fill" : "arrow.up",
-                look: starting ? .busy : canStart ? .ready : .idle, accent: glow
+                look: starting ? .busy : canBegin && target != nil && payload.canSend ? .ready : .idle,
+                accent: glow
             ) {
                 Task { await start() }
             }
@@ -501,13 +444,6 @@ private extension NewSessionView {
     }
 }
 
-/// How the place a session starts in is named and chosen.
-private extension NewSessionView {
-    var chosen: [EvClient.Repository] {
-        place.chosen
-    }
-}
-
 /// A start's photos and how its session is reached (#1568).
 private extension NewSessionView {
     /// The session `done` made gets its first message: kept, its photos
@@ -584,16 +520,16 @@ private extension NewSessionView {
         return sessionStart.attempt?.prompt != nil && retries(live: false) ? sessionStart.attempt : nil
     }
 
-    /// Its saved message is not the draft, and the person has not said
-    /// which goes: Start waits for that choice.
-    var asksPayload: Bool {
-        guard let resumable, sessionStart.resumeChoice?.id != resumable.id else { return false }
-        return ResumePayload.differs(resumable, draft: field.draft, photos: photos.items)
-    }
-
     /// Shared pictures that wait for room, and a start whose saved
     /// message differs from the draft.
     @ViewBuilder var photoNotes: some View {
+        let selected = payload
+        if selected.goalPhotoConflict, !selected.asksChoice {
+            Text(Draft.goalPhotoConflict)
+                .font(.footnote)
+                .foregroundStyle(Theme.failed)
+                .accessibilityIdentifier("goal-photo-conflict")
+        }
         if photos.sharesWaiting > 0 {
             let waiting = photos.sharesWaiting
             Text("\(waiting) more shared picture\(waiting == 1 ? "" : "s") wait for room.")
@@ -601,7 +537,7 @@ private extension NewSessionView {
                 .foregroundStyle(Theme.inkDim)
                 .accessibilityIdentifier("shares-waiting")
         }
-        if asksPayload, let resumable {
+        if selected.asksChoice, let resumable {
             SavedStartCard(attempt: resumable, machine: name(of: resumable.machine), busy: !canBegin) {
                 sessionStart.resumeChoice = (resumable.id, false)
                 Task { await start() }
@@ -646,7 +582,7 @@ private extension NewSessionView {
 
     /// Takes pictures shared from another app while this page is on screen.
     func adoptShares() {
-        guard showing.visible else { return }
+        guard showing.visible, !sessionStart.restoring else { return }
         photos.adoptShares { error = $0 }
     }
 }
