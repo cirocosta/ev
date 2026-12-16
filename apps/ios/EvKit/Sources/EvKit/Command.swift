@@ -49,12 +49,17 @@ public enum Command: Encodable, Sendable {
     )
     case setPlanning(Bool, expectedIncarnation: String? = nil)
     /// Sets the objective the session works toward until it is done.
-    case setGoal(id: String, objective: String, expectedIncarnation: String? = nil)
+    case setGoal(
+        id: String, objective: String, expectedIncarnation: String? = nil,
+        expect: GoalExpectation? = nil, takeControl: Bool = false
+    )
     case pauseGoal
     case resumeGoal
     case clearGoal
     /// Acts on a goal only in the selected session incarnation.
-    case goalActionGuarded(GoalAction, expectedIncarnation: String)
+    case goalActionGuarded(
+        GoalAction, expectedIncarnation: String, expect: GoalExpectation? = nil, takeControl: Bool = false
+    )
     /// Accepts the plan as presented and starts its implementation as a
     /// goal: the exact revision and text that were reviewed.
     case implementPlan(id: String, version: String, content: String)
@@ -239,17 +244,21 @@ extension Command {
     /// The ways of working beyond a message: a goal, and a plan accepted.
     private func encodeWork(into c: inout KeyedEncodingContainer<Keys>) throws {
         switch self {
-        case let .setGoal(id, objective, incarnation):
+        case let .setGoal(id, objective, incarnation, expect, takeControl):
             try c.encode("goal.set", forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(objective, forKey: .objective)
             try c.encodeIfPresent(incarnation, forKey: .expectedIncarnation)
+            try c.encodeIfPresent(expect, forKey: .expect)
+            try c.encodeIfTrue(takeControl, forKey: .takeControl)
         case .pauseGoal: try c.encode("goal.pause", forKey: .type)
         case .resumeGoal: try c.encode("goal.resume", forKey: .type)
         case .clearGoal: try c.encode("goal.clear", forKey: .type)
-        case let .goalActionGuarded(action, incarnation):
+        case let .goalActionGuarded(action, incarnation, expect, takeControl):
             try c.encode("goal.\(action.rawValue)", forKey: .type)
             try c.encode(incarnation, forKey: .expectedIncarnation)
+            try c.encodeIfPresent(expect, forKey: .expect)
+            try c.encodeIfTrue(takeControl, forKey: .takeControl)
         case let .implementPlan(id, version, content):
             try Self.encodeImplementation(&c, id, version, content, nil)
         case let .implementPlanGuarded(id, version, content, incarnation):
@@ -331,9 +340,9 @@ extension Command {
     /// This command takes control only if the server accepts it. The caller
     /// must revalidate guarded inputs before sending the returned command.
     public var takingControl: Command? {
+        let nonblank: (String) -> Bool = { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         func valid(_ mode: InputMode, _ turn: String?, _ life: String) -> Bool {
-            let nonblank: (String) -> Bool = { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            return nonblank(life) && (mode == .queue || (turn.map(nonblank) ?? false))
+            nonblank(life) && (mode == .queue || (turn.map(nonblank) ?? false))
         }
         return switch self {
         case let .submitGuarded(id, text, mode, attachments, turn, life, false) where valid(mode, turn, life):
@@ -359,6 +368,11 @@ extension Command {
                 expectedPlanning: planning,
                 takeControl: true
             )
+        case let .setGoal(id, objective, life?, expect?, false)
+            where nonblank(id) && nonblank(objective) && nonblank(life) && (expect.isAbsent || expect.hasTarget):
+            .setGoal(id: id, objective: objective, expectedIncarnation: life, expect: expect, takeControl: true)
+        case let .goalActionGuarded(action, life, expect?, false) where nonblank(life) && expect.hasTarget:
+            .goalActionGuarded(action, expectedIncarnation: life, expect: expect, takeControl: true)
         case let .interrupt(turn?, false, incarnation) where !turn.isEmpty:
             .interrupt(turn: turn, takeControl: true, expectedIncarnation: incarnation)
         case let .decide(approval, approved, reason, false):
@@ -371,10 +385,18 @@ extension Command {
 
     var claimIncarnation: String? {
         switch self {
-        case let .goalActionGuarded(_, incarnation): incarnation
+        case let .goalActionGuarded(_, incarnation, _, _): incarnation
         case let .changeSettings(_, _, _, incarnation), let .setPlanning(_, incarnation),
-             let .setGoal(_, _, incarnation): incarnation
+             let .setGoal(_, _, incarnation, _, _): incarnation
         default: nil
+        }
+    }
+
+    /// A witnessed goal must never be preceded by an independent claim.
+    var hasGoalExpectation: Bool {
+        switch self {
+        case let .setGoal(_, _, _, expect, _), let .goalActionGuarded(_, _, expect, _): expect != nil
+        default: false
         }
     }
 
@@ -382,6 +404,7 @@ extension Command {
     var takesControl: Bool {
         switch self {
         case .claimControlGuarded: true
+        case let .setGoal(_, _, _, _, takeControl), let .goalActionGuarded(_, _, _, takeControl): takeControl
         case let .interrupt(_, takeControl, _): takeControl
         case let .decide(_, _, _, takeControl): takeControl
         case let .answer(_, _, _, takeControl): takeControl

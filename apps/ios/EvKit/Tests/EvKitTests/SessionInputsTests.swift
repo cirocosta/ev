@@ -332,3 +332,51 @@ func guardedInputsNeverAutomaticallyClaim(takeControl: Bool) async {
     let body = try JSONDecoder().decode(JSONValue.self, from: requests[1].httpBody ?? bodyData(requests[1]))
     #expect(body == .object(["type": .string("control.claim"), "expected_incarnation": .string("life")]))
 }
+
+@Test func witnessedGoalsTakeControlOnlyWithTheSameCommand() async throws {
+    let expect = GoalExpectation(Goal(plan: "original", id: "old"))
+    let commands: [Command] = [
+        .setGoal(id: "new", objective: "next", expectedIncarnation: "life", expect: expect),
+        .goalActionGuarded(.pause, expectedIncarnation: "life", expect: expect),
+        .goalActionGuarded(.resume, expectedIncarnation: "life", expect: expect),
+        .goalActionGuarded(.clear, expectedIncarnation: "life", expect: expect),
+    ]
+    for command in commands {
+        let client = ServerStub.client { n, _ in
+            n == 0 ? .init(status: 409, body: Data(#"{"code":"not_controller"}"#.utf8))
+                : .init(body: Data(#"{"seq":1}"#.utf8))
+        }
+        _ = try await client.commandReceiptClaiming("s", command)
+        let requests = ServerStub.requests(of: client)
+        try #require(requests.count == 2)
+        var original = try JSONDecoder().decode(
+            [String: JSONValue].self, from: requests[0].httpBody ?? bodyData(requests[0])
+        )
+        let retry = try JSONDecoder().decode(
+            [String: JSONValue].self, from: requests[1].httpBody ?? bodyData(requests[1])
+        )
+        #expect(original["take_control"] == nil)
+        original["take_control"] = .bool(true)
+        #expect(retry == original)
+    }
+}
+
+@Test func witnessedGoalsNeverClaimAfterAmbiguousOrMalformedRefusal() async {
+    let expect = GoalExpectation(nil)
+    let malformed = GoalExpectation(Goal(plan: "", id: ""))
+    let commands: [(Command, Int)] = [
+        (.setGoal(id: "g", objective: "work", expectedIncarnation: nil, expect: expect), 409),
+        (.setGoal(id: "g", objective: "work", expectedIncarnation: " ", expect: expect), 409),
+        (.goalActionGuarded(.clear, expectedIncarnation: "life", expect: malformed), 409),
+        (.goalActionGuarded(.clear, expectedIncarnation: "life", expect: GoalExpectation(nil)), 409),
+        (.goalActionGuarded(.clear, expectedIncarnation: "life", expect: expect, takeControl: true), 409),
+        (.goalActionGuarded(.clear, expectedIncarnation: "life", expect: expect), 502),
+    ]
+    for (command, status) in commands {
+        let client = ServerStub.client { _, _ in
+            .init(status: status, body: Data(#"{"code":"not_controller"}"#.utf8))
+        }
+        await #expect(throws: EvError.self) { try await client.commandReceiptClaiming("s", command) }
+        #expect(ServerStub.requests(of: client).count == 1)
+    }
+}

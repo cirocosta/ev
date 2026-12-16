@@ -435,6 +435,7 @@ extension Composer {
 
     private func card(state: SessionModel.State) -> some View {
         let running = state.isRunning
+        let goalTarget = (state.goal, state.incarnation)
         let intent = model.displayedInput(mode: mode, state: state, planning: intendedPlanning, proof: proof)
         return ComposerCard(
             placeholder: placeholder(running: running), text: editor,
@@ -475,7 +476,7 @@ extension Composer {
                         title: aim != nil ? "Set Goal" : "Send", symbol: aim != nil ? "flag.fill" : "arrow.up",
                         look: empty || uploading || (aim != nil && goalHasPhotos) ? .idle : .ready, accent: glow
                     ) {
-                        if aim != nil { setGoal() } else { submit(intent) }
+                        if aim != nil { setGoal(goalTarget) } else { submit(intent) }
                     }
                     .disabled(aim != nil && (settingGoal || empty || !goalAvailable || goalHasPhotos))
                 }
@@ -507,18 +508,20 @@ extension Composer {
 }
 
 extension Composer {
-    private func setGoal() {
+    private func setGoal(_ target: (Goal?, String)) {
+        let (shown, incarnation) = target
         let objective = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let intent = aim, planDraft == nil, planRequest == nil, goalAvailable, !settingGoal,
-              !goalHasPhotos, !objective.isEmpty, let incarnation = captureIncarnation() else { return }
-        let command = Command.setGoal(id: EvID.make(), objective: objective, expectedIncarnation: incarnation)
+              !goalHasPhotos, !objective.isEmpty else { return }
+        let id = EvID.make()
+        let expect = GoalExpectation(shown)
         let submittedRevision = revision
         let submittedText = draft
         settingGoal = true
         sent += 1
         Task {
             defer { settingGoal = false }
-            if await model.goal(command),
+            if await model.setGoal(id: id, objective: objective, expectedIncarnation: incarnation, expect: expect),
                aim == intent, revision == submittedRevision, draft == submittedText
             {
                 draft = ""

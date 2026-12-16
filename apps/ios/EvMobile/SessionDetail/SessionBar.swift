@@ -104,7 +104,7 @@ struct SessionBar: View {
                     .transition(.rise(reduced: reduceMotion))
             }
             if model.caughtUp, !yields, let goal = model.state.goal {
-                GoalBar(goal: goal, model: model)
+                GoalBar(goal: goal, incarnation: model.state.incarnation, model: model)
                     .transition(.rise(reduced: reduceMotion))
             }
             // one composer, whether or not a conversation by voice runs:

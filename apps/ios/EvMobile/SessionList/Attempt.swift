@@ -414,7 +414,10 @@ extension Attempt {
                     "The original session identity is unavailable. Open the session to review your goal."
                 )
             }
-            command = .setGoal(id: id, objective: prompt.message, expectedIncarnation: session.incarnation)
+            command = .setGoal(
+                id: id, objective: prompt.message, expectedIncarnation: session.incarnation,
+                expect: GoalExpectation(nil)
+            )
         }
         let receipt = try await client.commandReceipt(session.id, command)
         guard mode == .plan else { return nil }

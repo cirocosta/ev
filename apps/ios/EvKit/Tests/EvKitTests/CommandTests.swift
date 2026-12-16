@@ -417,3 +417,37 @@ func goalActionsGuardBothCommandAndClaim(action: Command.GoalAction, type: Strin
         "type": .string("settings.change"), "model": .string("m"), "expected_incarnation": .string("life"),
     ])
 }
+
+@Test func goalExpectationsEncodeOnlyTheObservedIdentity() throws {
+    let absent = GoalExpectation(nil)
+    #expect(try json(.setGoal(id: "next", objective: "new", expect: absent)) == [
+        "type": .string("goal.set"), "id": .string("next"), "objective": .string("new"),
+        "expect": .object(["kind": .string("absent")]),
+    ])
+    var goal = Goal(plan: "original", id: "first")
+    let matching: [String: JSONValue] = [
+        "kind": .string("matching"), "id": .string("first"), "objective": .string("original"),
+    ]
+    for status in [Goal.Status.working, .paused, .blocked, .spent] {
+        goal.status = status
+        for action in [Command.GoalAction.pause, .resume, .clear] {
+            let command = Command.goalActionGuarded(action, expectedIncarnation: "life", expect: GoalExpectation(goal))
+            #expect(try json(command) == [
+                "type": .string("goal.\(action.rawValue)"), "expected_incarnation": .string("life"),
+                "expect": .object(matching),
+            ])
+            #expect(command.claimIncarnation == "life")
+        }
+    }
+    goal.status = .done
+    var finished = matching
+    finished["finished"] = .bool(true)
+    #expect(try json(.setGoal(id: "next", objective: "new", expectedIncarnation: "life", expect: GoalExpectation(goal)))
+        == [
+            "type": .string("goal.set"), "id": .string("next"), "objective": .string("new"),
+            "expected_incarnation": .string("life"), "expect": .object(finished),
+        ])
+    #expect(try json(.pauseGoal) == ["type": .string("goal.pause")])
+    #expect(try json(.resumeGoal) == ["type": .string("goal.resume")])
+    #expect(try json(.clearGoal) == ["type": .string("goal.clear")])
+}
