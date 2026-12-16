@@ -199,7 +199,7 @@ impl Hint {
         })
     }
 
-    fn matches(self, row: &Row) -> bool {
+    fn matches(self, row: Row) -> bool {
         (!self.top_level || row.top_level)
             && (self.statuses == 0 || self.statuses & row.status != 0)
     }
@@ -337,7 +337,7 @@ fn project(
         }
         let start = end + 1;
         end = start + row.len as usize;
-        if !hint.matches(row) {
+        if !hint.matches(*row) {
             continue;
         }
         let bytes = &body[start..end];
