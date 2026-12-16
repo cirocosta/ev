@@ -356,10 +356,13 @@ fn overlapping_small_frames_can_be_inspected_without_time_slicing() {
     assert!(rig.rect_of("Inspect small frames").is_some());
 }
 
-#[test]
-fn right_section_survives_graph_growth_and_jumps_to_the_selected_call() {
-    use crate::common::timeline::complete;
-    use ev_live::timeline::graph::GraphPhase;
+fn growth_event(seq: usize, second: i64, kind: &str, payload: serde_json::Value) -> String {
+    let mut event = serde_json::json!({"seq":seq,"time":chrono::DateTime::from_timestamp(1_800_000_000+second,0).unwrap().to_rfc3339(),"type":kind});
+    event[kind.replace('.', "_")] = payload;
+    event.to_string()
+}
+
+fn growth_journal() -> String {
     use serde_json::json;
     let calls: Vec<_> = (0..49).map(|i| json!({"id":format!("call-{i}"),"name":"shell","arguments":{"action":"run","command":format!("command {i}")}})).collect();
     let mut records = vec![
@@ -372,17 +375,20 @@ fn right_section_survives_graph_growth_and_jumps_to_the_selected_call() {
         records.push((2, "message", json!({"role":"tool","tool_call_id":format!("call-{i}"),"text":"done","run":{"start":chrono::DateTime::from_timestamp(1_800_000_001,0).unwrap().to_rfc3339(),"duration_ms":1000}})));
     }
     records.push((2, "turn.end", json!({"id":"turn","status":"done"})));
-    let make = |seq: usize, second: i64, kind: &str, payload: serde_json::Value| {
-        let mut event = json!({"seq":seq,"time":chrono::DateTime::from_timestamp(1_800_000_000+second,0).unwrap().to_rfc3339(),"type":kind});
-        event[kind.replace('.', "_")] = payload;
-        event.to_string()
-    };
-    let journal = records
+    records
         .into_iter()
         .enumerate()
-        .map(|(i, (second, kind, payload))| make(i + 1, second, kind, payload))
+        .map(|(i, (second, kind, payload))| growth_event(i + 1, second, kind, payload))
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+#[test]
+fn right_section_survives_graph_growth_and_jumps_to_the_selected_call() {
+    use crate::common::timeline::complete;
+    use ev_live::timeline::graph::GraphPhase;
+    use serde_json::json;
+    let journal = growth_journal();
     let mut rig = TimelineRig::new(&journal);
     rig.desk().open_timeline_view();
     rig.laid_out();
@@ -417,11 +423,11 @@ fn right_section_survives_graph_growth_and_jumps_to_the_selected_call() {
         .hold_next(GraphPhase::Result);
     let base = 55;
     let later = [
-        make(base,3,"turn.start",json!({"id":"next"})),
-        make(base+1,3,"message",json!({"role":"user","text":"grow"})),
-        make(base+2,3,"message",json!({"role":"assistant","tool_calls":[{"id":"growth","name":"shell","arguments":{"action":"run","command":"growth"}}]})),
-        make(base+3,25,"message",json!({"role":"tool","tool_call_id":"growth","text":"done","run":{"start":chrono::DateTime::from_timestamp(1_800_000_003,0).unwrap().to_rfc3339(),"duration_ms":22000}})),
-        make(base+4,25,"turn.end",json!({"id":"next","status":"done"})),
+        growth_event(base,3,"turn.start",json!({"id":"next"})),
+        growth_event(base+1,3,"message",json!({"role":"user","text":"grow"})),
+        growth_event(base+2,3,"message",json!({"role":"assistant","tool_calls":[{"id":"growth","name":"shell","arguments":{"action":"run","command":"growth"}}]})),
+        growth_event(base+3,25,"message",json!({"role":"tool","tool_call_id":"growth","text":"done","run":{"start":chrono::DateTime::from_timestamp(1_800_000_003,0).unwrap().to_rfc3339(),"duration_ms":22000}})),
+        growth_event(base+4,25,"turn.end",json!({"id":"next","status":"done"})),
     ].join("\n");
     rig.append(&later);
     complete("held graph update", gate.entered());

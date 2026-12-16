@@ -2,16 +2,18 @@
 //! labels. Desk asks only for visible, legible bars and lays out their controls.
 
 use ev_draw::color::{Paint, PaletteIndex};
+use ev_draw::text::TextStyle;
 use ev_host::{Cursor, Key};
 use ev_live::timeline::Kind as Activity;
 use ev_live::timeline::graph::Grouping;
-use ev_live::timeline::graph::flame::{Flame, FrameId};
+use ev_live::timeline::graph::flame::{Flame, FlameBar, FrameId};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui};
 
 use super::{Out, calm};
 use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::page_shell::typed;
 use crate::theme::{Styles, Type, radius, role, space};
+use crate::timeline::breakdown::Breakdown;
 use crate::timeline::{EDGE, TimelineView};
 
 const BAR_HEIGHT: f32 = 26.0;
@@ -52,65 +54,9 @@ pub(super) fn show(
         .padding(Edges::xy(EDGE, space::S8))
         .gap(space::S8)
         .clip();
-    let regular = typed(styles, Type::UI, role::TEXT_2);
-    let medium = typed(styles, Type::UI.weight(600), role::TEXT);
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .align(Align::Start, Align::Center)
-        .gap(space::S8);
+    let chrome = FlameChrome::new(styles);
     ui.container(Id::new("session-profiler"), &body, |ui| {
-        ui.container(Id::new("profile-toolbar"), &row, |ui| {
-            ui.label(
-                Id::new("profile-heading"),
-                "Session flame graph",
-                &medium,
-                false,
-            );
-            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            let by_turn = nav.grouping == Grouping::Turns;
-            if button(
-                ui, styles, None, Id::new("profile-group"),
-                Button::new(Kind::Ghost, if by_turn { "By turn" } else { "Hot paths" }),
-            ) {
-                nav.grouping = if by_turn { Grouping::HotPaths } else { Grouping::Turns };
-                ui.request_frame();
-            }
-            if button(
-                ui,
-                styles,
-                None,
-                Id::new("profile-reset"),
-                Button::new(Kind::Ghost, "Reset zoom").enabled(nav.focus.is_some() || !nav.sections.is_empty()),
-            ) || ui.input().pressed(Key::Escape) && (nav.focus.is_some() || !nav.sections.is_empty())
-            {
-                nav.focus = None;
-                nav.pick = None;
-                nav.sections.clear();
-                ui.request_frame();
-            }
-            if button(
-                ui,
-                styles,
-                None,
-                Id::new("profile-refresh"),
-                Button::new(Kind::Ghost, "Refresh"),
-            ) {
-                nav.refresh();
-                ui.request_frame();
-            }
-        });
-        ui.container(Id::new("profile-readme"), &row, |ui| {
-            ui.label(
-                Id::new("profile-unit"),
-                if running {
-                    "Running · times reflect the latest profile snapshot"
-                } else {
-                    "Width shows activity time. Parallel work adds."
-                },
-                &regular,
-                true,
-            );
-        });
+        chrome.toolbar(ui, nav, running);
 
         let panel = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
@@ -143,70 +89,171 @@ pub(super) fn show(
                 }
             }
         });
-        if hidden || !nav.sections.is_empty() {
-            ui.container(Id::new("profile-sections"), &row, |ui| {
-                if hidden && bounds.end - bounds.start > 1 && button(
-                    ui, styles, None, Id::new("profile-inspect"),
-                    Button::new(Kind::Ghost, "Inspect small frames"),
-                ) {
-                    nav.sections.push(false);
+        chrome.sections(ui, nav, hidden, &bounds);
+        chrome.details(ui, nav, selected, focus.id, out);
+        chrome.metrics(ui, nav, selected);
+        let hint = if selected.kind == Some(Activity::Process) {
+            "Recorded process lifetime, not CPU time. The shell invocation includes time outside it."
+        } else if selected.kind == Some(Activity::Shell) {
+            "Shell timing is harness-observed, not CPU time."
+        } else if profile.depth() > focus.depth + MAX_DEPTH {
+            "Zoom into a frame to reveal deeper activity. Chart shows chronology."
+        } else if running {
+            "Open spans are provisional. Switch to Chart to see elapsed time and overlap."
+        } else {
+            "Click a frame to inspect it. Use Inspect small frames to zoom by activity weight."
+        };
+        ui.label(Id::new("profile-hint"), hint, &chrome.regular, true);
+    });
+    if let Some(id) = next {
+        nav.pick = Some(id);
+        ui.request_frame();
+    }
+}
+
+struct FlameChrome<'a> {
+    styles: &'a Styles,
+    row: Style,
+    regular: TextStyle,
+    medium: TextStyle,
+}
+
+impl<'a> FlameChrome<'a> {
+    fn new(styles: &'a Styles) -> Self {
+        let regular = typed(styles, Type::UI, role::TEXT_2);
+        let medium = typed(styles, Type::UI.weight(600), role::TEXT);
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center)
+            .gap(space::S8);
+        Self {
+            styles,
+            row,
+            regular,
+            medium,
+        }
+    }
+
+    fn action(&self, ui: &mut Ui, key: &str, label: &str, enabled: bool) -> bool {
+        button(
+            ui,
+            self.styles,
+            None,
+            Id::new(key),
+            Button::new(Kind::Ghost, label).enabled(enabled),
+        )
+    }
+
+    fn toolbar(&self, ui: &mut Ui, nav: &mut Breakdown, running: bool) {
+        ui.container(Id::new("profile-toolbar"), &self.row, |ui| {
+            ui.label(
+                Id::new("profile-heading"),
+                "Session flame graph",
+                &self.medium,
+                false,
+            );
+            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            let (group, next) = match nav.grouping {
+                Grouping::Turns => ("By turn", Grouping::HotPaths),
+                Grouping::HotPaths => ("Hot paths", Grouping::Turns),
+            };
+            if self.action(ui, "profile-group", group, true) {
+                nav.grouping = next;
+                ui.request_frame();
+            }
+            let zoomed = nav.focus.is_some() || !nav.sections.is_empty();
+            if self.action(ui, "profile-reset", "Reset zoom", zoomed)
+                || zoomed && ui.input().pressed(Key::Escape)
+            {
+                nav.focus = None;
+                nav.pick = None;
+                nav.sections.clear();
+                ui.request_frame();
+            }
+            if self.action(ui, "profile-refresh", "Refresh", true) {
+                nav.refresh();
+                ui.request_frame();
+            }
+        });
+        ui.container(Id::new("profile-readme"), &self.row, |ui| {
+            let unit = if running {
+                "Running · times reflect the latest profile snapshot"
+            } else {
+                "Width shows activity time. Parallel work adds."
+            };
+            ui.label(Id::new("profile-unit"), unit, &self.regular, true);
+        });
+    }
+
+    fn sections(
+        &self,
+        ui: &mut Ui,
+        nav: &mut Breakdown,
+        hidden: bool,
+        bounds: &std::ops::Range<u64>,
+    ) {
+        if !hidden && nav.sections.is_empty() {
+            return;
+        }
+        ui.container(Id::new("profile-sections"), &self.row, |ui| {
+            if hidden
+                && bounds.end - bounds.start > 1
+                && self.action(ui, "profile-inspect", "Inspect small frames", true)
+            {
+                nav.sections.push(false);
+                nav.pick = None;
+                ui.request_frame();
+            }
+            if let Some(section) = nav.sections.last_mut() {
+                let right = *section;
+                let previous =
+                    self.action(ui, "profile-previous-section", "Previous section", right);
+                let next = self.action(ui, "profile-next-section", "Next section", !right);
+                if previous || next {
+                    *section = next;
                     nav.pick = None;
                     ui.request_frame();
                 }
-                if let Some(&right) = nav.sections.last() {
-                    if button(ui, styles, None, Id::new("profile-previous-section"),
-                        Button::new(Kind::Ghost, "Previous section").enabled(right)) {
-                        *nav.sections.last_mut().expect("section") = false;
-                        nav.pick = None;
-                        ui.request_frame();
-                    }
-                    if button(ui, styles, None, Id::new("profile-next-section"),
-                        Button::new(Kind::Ghost, "Next section").enabled(!right)) {
-                        *nav.sections.last_mut().expect("section") = true;
-                        nav.pick = None;
-                        ui.request_frame();
-                    }
-                    if button(ui, styles, None, Id::new("profile-out-section"),
-                        Button::new(Kind::Ghost, "Zoom out")) {
-                        nav.sections.pop();
-                        nav.pick = None;
-                        ui.request_frame();
-                    }
+                if self.action(ui, "profile-out-section", "Zoom out", true) {
+                    nav.sections.pop();
+                    nav.pick = None;
+                    ui.request_frame();
                 }
-            });
-        }
-        ui.container(Id::new("profile-details"), &row, |ui| {
+            }
+        });
+    }
+
+    fn details(
+        &self,
+        ui: &mut Ui,
+        nav: &mut Breakdown,
+        selected: &FlameBar,
+        focus: FrameId,
+        out: &mut Out,
+    ) {
+        ui.container(Id::new("profile-details"), &self.row, |ui| {
             ui.label_truncating(
                 Id::new("profile-name"),
                 &selected.label,
-                &medium,
+                &self.medium,
                 Truncate::End,
             );
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            if button(
-                ui,
-                styles,
-                None,
-                Id::new("profile-zoom"),
-                Button::new(Kind::Ghost, "Zoom to frame").enabled(selected.id != focus.id),
-            ) {
+            if self.action(ui, "profile-zoom", "Zoom to frame", selected.id != focus) {
                 nav.focus = Some(selected.id);
                 nav.sections.clear();
                 ui.request_frame();
             }
             if let Some(target) = selected.target
-                && button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("profile-jump"),
-                    Button::new(Kind::Ghost, "Show in transcript"),
-                )
+                && self.action(ui, "profile-jump", "Show in transcript", true)
             {
                 out.jump = Some(target);
             }
         });
-        ui.container(Id::new("profile-metrics"), &row, |ui| {
+    }
+
+    fn metrics(&self, ui: &mut Ui, nav: &Breakdown, selected: &FlameBar) {
+        ui.container(Id::new("profile-metrics"), &self.row, |ui| {
             for (key, label, value) in [
                 ("activity", "Activity", &nav.metrics[0]),
                 (
@@ -221,26 +268,10 @@ pub(super) fn show(
                 ("self", "Not in child frames", &nav.metrics[2]),
             ] {
                 let id = Id::new(key);
-                ui.label(id, label, &regular, false);
-                ui.label(id.with(1), value, &medium, false);
+                ui.label(id, label, &self.regular, false);
+                ui.label(id.with(1), value, &self.medium, false);
             }
         });
-        let hint = if selected.kind == Some(Activity::Process) {
-            "Recorded process lifetime, not CPU time. The shell invocation includes time outside it."
-        } else if selected.kind == Some(Activity::Shell) {
-            "Shell timing is harness-observed, not CPU time."
-        } else if profile.depth() > focus.depth + MAX_DEPTH {
-            "Zoom into a frame to reveal deeper activity. Chart shows chronology."
-        } else if running {
-            "Open spans are provisional. Switch to Chart to see elapsed time and overlap."
-        } else {
-            "Click a frame to inspect it. Use Inspect small frames to zoom by activity weight."
-        };
-        ui.label(Id::new("profile-hint"), hint, &regular, true);
-    });
-    if let Some(id) = next {
-        nav.pick = Some(id);
-        ui.request_frame();
     }
 }
 
@@ -365,6 +396,10 @@ fn level(
 /// Adjacent work in one cell can include small gaps; this is an overview,
 /// while each selectable bar retains its exact interval.
 #[allow(clippy::cast_precision_loss)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "projected chart coordinates are screen points"
+)]
 fn overview(
     ui: &mut Ui,
     profile: &Flame,
@@ -450,6 +485,6 @@ mod tests {
         path[0] = false;
         assert_eq!(section_bounds(0..120, &mut path), 0..30);
         assert_eq!(section_bounds(0..1, &mut path), 0..1);
-        assert!(path.is_empty());
+        assert_eq!(path.len(), 0);
     }
 }
