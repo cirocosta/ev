@@ -215,15 +215,8 @@ fn repair_and_repeated_interruptions_preserve_answer_and_receipts() {
         let mut owner = lock(&session.inner);
         assert!(!owner.journal.pending());
         assert_eq!(owner.state.queue().len(), 0);
-        assert_eq!(
-            owner
-                .state
-                .view
-                .async_card(&req.target.question)
-                .unwrap()
-                .status,
-            Status::Open
-        );
+        let card = owner.state.view.async_card(&req.target.question).unwrap();
+        assert_eq!(card.status, Status::Open);
         owner.journal.limit = None;
         owner.journal.fail_next_sync();
     }

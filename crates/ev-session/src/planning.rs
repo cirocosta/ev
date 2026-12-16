@@ -593,7 +593,7 @@ mod tests {
         assert!(owner.state.view.planning_enabled());
         assert_eq!(owner.state.view.planning_pending, None);
         assert!(owner.state.turn.is_none());
-        assert!(owner.state.queue().is_empty());
+        assert_eq!(owner.state.queue(), &[]);
         assert_eq!(owner.state.view.goal.as_ref().unwrap().status, "paused");
     }
 

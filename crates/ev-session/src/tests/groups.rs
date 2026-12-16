@@ -308,14 +308,14 @@ fn archive_rechecks_the_turn_after_replaying_worker_finalization() {
         assert!(!owner.ending());
         assert_eq!(owner.state.queue()[0].id, queued.id);
     }
-    assert!(asked(&script).is_empty());
+    assert_eq!(asked(&script), Vec::<String>::new());
     manager
         .archive_with(&session.id(), "client", archive(""))
         .unwrap();
     assert!(session.is_closed());
     assert_eq!(kinds(&session.events(), "turn.end"), 1);
     assert_eq!(kinds(&session.events(), "close"), 1);
-    assert!(asked(&script).is_empty());
+    assert_eq!(asked(&script), Vec::<String>::new());
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -407,7 +407,7 @@ fn retry_close_finalization(turn: &str, kind: &str, seed: (&'static str, &'stati
     assert_eq!(kinds(&events, kind), 1);
     assert_eq!(kinds(&events, "close"), 1);
     assert!(lock(&session.inner).state.archive_complete());
-    assert!(asked(&script).is_empty());
+    assert_eq!(asked(&script), Vec::<String>::new());
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -462,7 +462,7 @@ fn archive_cascade_resumes_closing_after_replaying_turn_end() {
     assert_eq!(kinds(&events, "turn.end"), 1);
     assert_eq!(kinds(&events, "close"), 1);
     assert!(lock(&session.inner).state.archive_complete());
-    assert!(asked(&script).is_empty());
+    assert_eq!(asked(&script), Vec::<String>::new());
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -520,7 +520,7 @@ fn archive_does_not_repair_or_run_an_uncertain_turn_opening() {
         assert!(!owner.ending());
         assert!(owner.cancel.is_none());
     }
-    assert!(asked(&script).is_empty());
+    assert_eq!(asked(&script), Vec::<String>::new());
     // an operation that normally repairs storage can still run the opening.
     session
         .submit(

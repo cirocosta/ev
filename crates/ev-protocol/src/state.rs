@@ -993,7 +993,7 @@ impl State {
         // delivering a model message. A discarded draft does not supersede one.
         match state {
             InputState::Delivered { resolved_seq, .. } => {
-                self.last_delivered_seq = Some(*resolved_seq)
+                self.last_delivered_seq = Some(*resolved_seq);
             }
             InputState::Consumed { .. } => self.last_delivered_seq = None,
             InputState::Queued | InputState::Discarded { .. } => {}
