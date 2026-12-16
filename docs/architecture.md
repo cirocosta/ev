@@ -14,9 +14,10 @@ those rules protect.
 
 ## Crate map
 
-The workspace has 27 crates under `crates/`. The `ev` binary is `ev-cli`:
-it holds the terminal client and also links `ev-server`, so `ev serve`
-runs the server from the same executable.
+The workspace crates live under `crates/`. The shared viewer toolkit comes
+from the pinned `ev-ui` repository. The `ev-cli` crate builds the `ev` binary.
+It includes the terminal client and links `ev-server` so `ev serve` runs
+the server from the same executable.
 
 ```mermaid
 flowchart TD
@@ -32,7 +33,7 @@ flowchart TD
 | Layer | Crate | What it holds |
 | --- | --- | --- |
 | Protocol and client | `ev-protocol` | Event and command types, the folds that check them, and the transcript view model. It does no I/O. |
-| | `ev-client` | A blocking client of the server's HTTP API, over the local socket or TCP. |
+| | `ev-client` | Blocking `Client` and async `Transport` for the HTTP API over the local socket or TCP. |
 | | `ev-cli` | The terminal client, argument parsing, and the composition of the `ev` executable. |
 | Server and session | `ev-server` | The HTTP boundary, the route table, and the local daemon lifecycle. |
 | | `ev-session` | Session ownership, journals, the turn loop, recovery, and cursor subscriptions. |
@@ -51,31 +52,16 @@ flowchart TD
 | | `ev-live` | The viewer's data plane: connections, follows, folding, the row model, and snapshots. It never draws. |
 | | `ev-draw`, `ev-host` | Text shaping, display chunks, and the Metal and headless renderers; the OS layer (run loop, windows, input, clipboard). |
 | | `ev-raster`, `ev-fonts` | Image, SVG, and Mermaid rasterizing for worker threads; the bundled IBM Plex fonts as bytes. |
-| | `ev-gauge`, `ev-edit` | The perf harness (cases, counting allocator, baselines); the text buffer, highlighting, and editor widget, not used by `ev-desk` yet. |
+| | `ev-gauge`, `ev-edit` | Performance measurement and the text editor used by `ev-desk`. |
 | Diagrams | `ev-mermaid` | Mermaid diagrams parsed and laid out into a plain scene. |
 | | `ev-visuals` | Preparation of a bounded SVG subset. |
 | | `ev-validate` | Validation of the diagram fences in a Markdown message, without a window. |
 
 [check-crates.sh](../scripts/check-crates.sh) runs as part of `make check`
-and fails when a crate reaches an ev crate outside its allowed set:
-
-| Crate | May depend on these ev crates |
-| --- | --- |
-| `ev-protocol` | none |
-| `ev-client` | `ev-protocol` |
-| `ev-gauge`, `ev-fonts` | none |
-| `ev-raster` | `ev-mermaid`, `ev-visuals` |
-| `ev-draw` | `ev-gauge`, `ev-raster`, `ev-fonts`, `ev-mermaid`, `ev-visuals` |
-| `ev-host` | `ev-gauge` |
-| `ev-ui` | `ev-draw`, `ev-host`, `ev-gauge`, `ev-raster`, `ev-mermaid`, `ev-visuals` |
-| `ev-live` | `ev-client`, `ev-protocol`, `ev-gauge` |
-| `ev-edit` | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
-| `ev-dictation` | `ev-voice`, `ev-provider`, `ev-protocol` |
-
-`ev-desk` has no rule and may depend on any crate. A client never links
-server code, `ev-live` never links drawing code, and the reusable viewer
-crates never link the application. `ev-session` does depend on `ev-client`,
-because a session on one server can run child sessions on another. See [ev-desk architecture](ev-desk/README.md) for how the
+and defines the allowed ev dependencies for the crates it checks. The
+`ev-client` crate does not link server code, and `ev-live` does not link
+drawing code. `ev-session` uses `ev-client` to run child sessions on
+another server. See [ev-desk architecture](ev-desk/README.md) for how the
 viewer is built, [Viewer overview](ev-view/README.md) for what it does, and
 [Diagrams](diagrams.md) for the last group.
 

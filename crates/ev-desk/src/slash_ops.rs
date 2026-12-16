@@ -44,8 +44,9 @@ fn change_planning(
     } else if composer.sending() || composer.planning_request_waiting() || saving {
         composer.say("Wait for pending saves and messages before changing Plan mode");
     } else {
-        composer.claim_if_needed(hub, key);
-        let id = hub.request(key, Cmd::Planning { enabled });
+        let binding = hub.submit_binding(key);
+        composer.claim_if_needed_bound(hub, key, &binding);
+        let id = hub.request_submit(key, Cmd::Planning { enabled }, binding);
         composer.planning_request(id, enabled);
         return true;
     }
@@ -151,22 +152,58 @@ impl Desk {
         };
         let hub = self.wiring.hub();
         let key = tab.key.clone();
-        let (running, busy) = {
+        let stop_binding = (command == Command::Stop)
+            .then(|| {
+                tab.data
+                    .presented_binding(hub, crate::feed::view::PresentedAction::Turn)
+            })
+            .flatten();
+        let (running, busy, turn) = {
             let snap = tab.data.facts();
-            (snap.running, snap.facts.planning_selection_blocker)
+            (
+                snap.running,
+                snap.facts.planning_selection_blocker,
+                snap.open_turn.clone(),
+            )
         };
         let composer = &mut tab.data.composer;
+        if command == Command::Stop && stop_binding.is_none() {
+            composer.clear_stop_confirmation();
+            if composer.field.text().is_empty() {
+                composer.set_box("/stop");
+            }
+            composer.say("Wait for the displayed session to catch up before stopping.");
+            self.again = true;
+            return;
+        }
+        if command == Command::Goal && value.is_some() && !composer.attach.is_empty() {
+            composer.say(composer::GOAL_ATTACHMENTS);
+            self.again = true;
+            return;
+        }
         if command == Command::Goal && composer.planning_request_waiting() {
             composer.say("Wait for Plan mode confirmation before changing the goal");
             self.again = true;
             return;
         }
+        let turn = turn.as_deref().unwrap_or_default();
+        if command == Command::Stop && running && turn.trim().is_empty() {
+            composer.say("The running turn is unavailable; nothing was stopped.");
+            self.again = true;
+            return;
+        }
+        // A second Enter confirms the same action on the same turn.
+        let target = if command == Command::Stop {
+            Some(turn)
+        } else {
+            value
+        };
         // another client's control: the first Enter arms, the second runs;
         // typing `/plan` is the ask itself, and takes control at once
         if command.needs_control()
             && command != Command::Plan
             && let Some(client) = composer.other_controller().map(str::to_owned)
-            && !composer.armed_for(command, value)
+            && !composer.armed_for(command, target)
         {
             let again = match value {
                 Some(value) => format!("{} {value}", command.name()),
@@ -200,13 +237,8 @@ impl Desk {
             match (command, value) {
                 (Command::Stop, _) if !running => composer.say("No turn is running"),
                 (Command::Stop, _) => {
-                    composer.claim_if_needed(hub, &key);
-                    let id = hub.request(
-                        &key,
-                        Cmd::Interrupt {
-                            turn: String::new(),
-                        },
-                    );
+                    let binding = stop_binding.expect("checked displayed stop target");
+                    let id = composer.request_stop(hub, &key, turn, binding);
                     if composer.planning_request_waiting() {
                         composer.stop_sent(id);
                     } else {
@@ -214,8 +246,10 @@ impl Desk {
                     }
                 }
                 (Command::Goal, Some(objective)) => {
-                    composer.claim_if_needed(hub, &key);
-                    let id = hub.request(&key, Cmd::Goal(GoalCommand::set(objective)));
+                    let binding = hub.submit_binding(&key);
+                    composer.claim_if_needed_bound(hub, &key, &binding);
+                    let id =
+                        hub.request_submit(&key, Cmd::Goal(GoalCommand::set(objective)), binding);
                     composer.aim_request(id, "change the goal", Aim::Goal);
                 }
                 // `/plan` enters Plan mode; the Plan line's Leave sends "off"

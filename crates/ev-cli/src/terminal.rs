@@ -28,7 +28,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
@@ -49,12 +49,56 @@ use ev_protocol::{
     TYPE_QUESTION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
 };
 
-use crate::app::{App, Located};
+use crate::app::{App, Located, claim, require_session_inputs, session_incarnation};
 use crate::{Error, Result, args::Args};
 
 // the server will repeat a refusal, so retrying the same input cannot help.
 fn definitive_refusal(error: &Error) -> bool {
-    matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
+    matches!(
+        error.write_refusal_code(),
+        Some("conflict" | "invalid" | "not_controller")
+    )
+}
+
+/// A queued command must not inherit a new connection's capabilities.
+struct SetupFence(Arc<AtomicU64>, u64);
+impl SetupFence {
+    fn check(&self) -> Result<()> {
+        if self.0.load(Ordering::Acquire) != self.1 {
+            return Err(Error::Message(
+                "session connection changed; command not sent".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn submit_input(
+    client: &Client,
+    session: &str,
+    input: &Input,
+    guard: &str,
+    plan: Option<(&str, bool)>,
+) -> Result<Option<SessionInfo>> {
+    client
+        .submit(
+            session,
+            input,
+            ev_client::SubmitOptions {
+                expected_incarnation: Some(guard),
+                plan_lineage: plan.map(|(lineage, _)| lineage),
+                expected_planning: plan.map(|(_, expected)| expected),
+                take_control: false,
+            },
+        )
+        .map(|_| None)
+        .map_err(|failure| {
+            if failure.uncertain {
+                Error::Message(failure.to_string())
+            } else {
+                Error::Client(failure.error)
+            }
+        })
 }
 
 struct Raw;
@@ -91,7 +135,8 @@ enum Update {
         history: u64,
         notice: SettingsNotice,
     },
-    ImplementationAttempt(Box<Input>),
+    ImplementationAttempt(Box<Input>, String),
+    InputCapabilities(u64, Result<()>),
     Closed,
     Voice(Box<ev_client::VoiceSignal>),
     WatchVoice(Client),
@@ -256,6 +301,9 @@ struct Ui<'a> {
     controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
+    input_capability_ready: bool,
+    input_capability_epoch: Arc<AtomicU64>,
+    input_guards: HashMap<String, String>,
     retry_input_uncertain: bool,
     shell: Option<shell::Attempt>,
     recorded_output: output::Output,
@@ -299,9 +347,12 @@ struct Ui<'a> {
 #[derive(Clone)]
 struct ForkAttempt {
     source: String,
+    source_incarnation: String,
     target: String,
     seq: u64,
-    input: Input,
+    prompt: String,
+    guard: Arc<OnceLock<String>>,
+    uncertain: Arc<AtomicBool>,
 }
 
 /// What compact mode shows of context ev wrote for the model, even when its
@@ -363,7 +414,7 @@ pub fn run(
     prompt: String,
 ) -> Result<()> {
     if !args.flag("observe") {
-        client.claim(&session.id)?;
+        claim(&client, &session.id, session_incarnation(&session)?)?;
     }
     let raw = Raw::enter()?;
     let (sender, receiver) = mpsc::sync_channel(64);
@@ -435,8 +486,6 @@ impl<'a> Ui<'a> {
         sender: mpsc::SyncSender<Envelope>,
     ) -> Self {
         let current_generation = Arc::new(AtomicU64::new(0));
-        let requests = Requests::new(sender.clone(), current_generation.clone());
-        let stream = stream::Stream::new(sender.clone());
         let passive = args.flag("observe");
         let controller = if passive {
             session.controller.clone()
@@ -486,9 +535,9 @@ impl<'a> Ui<'a> {
             reconnect: Reconnect::None,
             voice_disconnected: false,
             generation: 0,
-            stream,
-            sender,
-            requests,
+            stream: stream::Stream::new(sender.clone()),
+            sender: sender.clone(),
+            requests: Requests::new(sender, current_generation.clone()),
             plan_preview: std::sync::Weak::new(),
             current_generation,
             passive,
@@ -496,6 +545,9 @@ impl<'a> Ui<'a> {
             controller,
             state: ev_protocol::State::default(),
             retry_input: None,
+            input_capability_ready: !passive,
+            input_capability_epoch: Arc::default(),
+            input_guards: HashMap::new(),
             retry_input_uncertain: false,
             shell: None,
             recorded_output: output::Output::default(),
@@ -578,7 +630,7 @@ impl<'a> Ui<'a> {
         let lines: Vec<&str> = self
             .unconfirmed
             .iter()
-            .filter(|(id, _)| !self.state.seen(id))
+            .filter(|(id, _)| !self.input_seen(id))
             .map(|(_, text)| text.as_str())
             .collect();
         if lines.is_empty() {
@@ -703,15 +755,8 @@ impl<'a> Ui<'a> {
     ) -> std::result::Result<(), Failure> {
         let client = self.client.clone();
         let id = self.session.id.clone();
-        let passive = self.passive;
         self.requests
-            .enqueue(self.generation, lane, failure, move || {
-                let session = action(client.clone(), id)?;
-                if !passive && let Some(session) = &session {
-                    client.claim(&session.id)?;
-                }
-                Ok(session)
-            })
+            .enqueue(self.generation, lane, failure, move || action(client, id))
     }
     fn action(
         &self,
@@ -730,7 +775,26 @@ impl<'a> Ui<'a> {
             return self.shell_finished(ticket, completion.result.as_ref().err());
         }
         match completion.result {
-            Ok(Some(session)) => self.switch(*session),
+            Ok(Some(session)) => {
+                // Only the fork request can authorize its first prompt. Opening
+                // the same target later is a chance to inspect it.
+                let initial = match completion.failure {
+                    Failure::Fork(_) => self.fork_attempt.take_if(|attempt| {
+                        attempt.target == session.id
+                            && !attempt.uncertain.load(Ordering::Acquire)
+                            && attempt
+                                .guard
+                                .get()
+                                .is_some_and(|guard| session.incarnation.as_ref() == Some(guard))
+                    }),
+                    _ => None,
+                };
+                self.switch(*session)?;
+                self.initial = initial
+                    .map(|fork| fork.prompt)
+                    .filter(|text| !text.is_empty());
+                Ok(())
+            }
             Ok(None) => Ok(()),
             Err(error) => match completion.failure {
                 Failure::QueueEdit(ticket) => self.queue_edit_failed(&ticket, &error),
@@ -749,7 +813,7 @@ impl<'a> Ui<'a> {
             {
                 return Ok(());
             }
-            if matches!(error, Error::Client(err) if err.code() == Some("not_controller")) {
+            if error.write_refusal_code() == Some("not_controller") {
                 self.observe_controller("");
                 return self.print(&format!("ev: {error}"));
             }
@@ -759,12 +823,15 @@ impl<'a> Ui<'a> {
                     .as_ref()
                     .is_some_and(|a| a.id == decision.approval)
             {
-                let refused = matches!(error, Error::Client(err @ ev_client::Error::Refused { status: 400..=499, .. }) if !err.transient());
-                let gone = matches!(error, Error::Client(err) if matches!(err.code(), Some("closed" | "not_found")));
-                if !gone {
+                let refusal = error.write_refusal_code();
+                if !matches!(refusal, Some("closed" | "not_found")) {
                     self.retry_decision = Some(decision);
                 }
-                let outcome = if refused { "refused" } else { "unconfirmed" };
+                let outcome = if refusal.is_some() {
+                    "refused"
+                } else {
+                    "unconfirmed"
+                };
                 return self.print(&format!("ev: decision {outcome}: {error}"));
             }
             return Ok(());
@@ -779,7 +846,7 @@ impl<'a> Ui<'a> {
             return Ok(());
         }
         self.print(&format!("ev: {error}"))?;
-        if matches!(&error,Error::Client(error) if error.code()==Some("not_controller")) {
+        if error.write_refusal_code() == Some("not_controller") {
             self.observe_controller("");
         }
         let (failure, plan) = match failure {
@@ -808,7 +875,9 @@ impl<'a> Ui<'a> {
                 {
                     self.print("ev: implementation was not submitted; review the saved plan before /plan implement")?;
                 } else if definitive_refusal(error) && !self.retry_input_uncertain {
-                    self.retry_input = None;
+                    if let Some(input) = self.retry_input.take() {
+                        self.input_guards.remove(&input.id);
+                    }
                     self.print("ev: implementation refused; review the saved plan and present it again before retrying")?;
                 } else {
                     self.retry_input_uncertain = true;
@@ -822,9 +891,16 @@ impl<'a> Ui<'a> {
                 // have been returned again, not refused.
                 if refused.load(std::sync::atomic::Ordering::Acquire) {
                     self.fork_attempt = None;
+                } else if let Some(attempt) = &self.fork_attempt {
+                    let target = attempt.target.clone();
+                    let spelling = format!("/fork {}", attempt.prompt);
+                    if self.draft.is_empty() {
+                        self.recover_draft(&spelling);
+                    }
+                    self.print(&format!("ev: fork {target} is unconfirmed; retry the original /fork, use /resume {target} to review it, or /fork --forget to start another"))?;
                 }
             }
-            Failure::Input(input) if !self.state.seen(&input.id) => {
+            Failure::Input(input) if !self.input_seen(&input.id) => {
                 self.input_failed(*input, plan.as_ref(), error)?;
             }
             Failure::Reply(answer) => {
@@ -853,17 +929,17 @@ impl<'a> Ui<'a> {
                 .retry_input
                 .as_ref()
                 .is_some_and(|retry| retry.id == input.id);
-        let refused = definitive_refusal(error) && !prior_uncertain;
+        let attempt_refused = definitive_refusal(error);
+        let input_refused = attempt_refused && !prior_uncertain;
         let uncertain = prior_uncertain
-            || (!definitive_refusal(error)
-                && self.unconfirmed.iter().any(|(id, _)| *id == input.id));
-        if prior_uncertain && definitive_refusal(error) {
+            || (!attempt_refused && self.unconfirmed.iter().any(|(id, _)| *id == input.id));
+        if prior_uncertain && attempt_refused {
             self.print(
                 "ev: the earlier input is still unconfirmed; retry the original or check the feed",
             )?;
         }
         // a first definitive refusal says the line did not arrive.
-        if refused {
+        if input_refused {
             self.unconfirmed.retain(|(id, _)| *id != input.id);
             self.queued_here.remove(&input.id);
         }
@@ -889,9 +965,10 @@ impl<'a> Ui<'a> {
         self.retry_input_uncertain = uncertain;
         self.retry_plan_input = plan
             .as_ref()
-            .filter(|_| !refused)
+            .filter(|_| !input_refused)
             .map(|(lineage, expected)| (input.id.clone(), lineage.clone(), *expected));
-        self.retry_input = (plan.is_none() || !refused).then_some(input);
+        self.retry_input = (plan.is_none() || !input_refused).then_some(input);
+        self.prune_input_guards();
         Ok(())
     }
 
@@ -957,12 +1034,11 @@ impl<'a> Ui<'a> {
                 return Ok(Paint::Now);
             }
             Update::Terminal(TerminalEvent::Resize(_, _), _) => return Ok(Paint::Now),
-            Update::Follow(Signal::Connected) if self.reconnect == Reconnect::Disconnected => {
-                self.reconnect = Reconnect::Replaying;
-                self.print("ev: reconnected")?;
-            }
-            Update::Terminal(_, _) | Update::Follow(Signal::Connected | Signal::KeepAlive) => {
-                return Ok(Paint::Unchanged);
+            Update::Terminal(_, _) => return Ok(Paint::Unchanged),
+            Update::Follow(signal) => {
+                if self.follow_update(signal)? == Paint::Unchanged {
+                    return Ok(Paint::Unchanged);
+                }
             }
             Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
@@ -986,12 +1062,10 @@ impl<'a> Ui<'a> {
                 self.planning_unconfirmed = false;
                 self.planning_receipt = Some((receipt, enabled));
             }
-            Update::Follow(Signal::Lineage(id)) => {
-                self.lineage = Some(id);
-                self.settle_planning_receipt();
-            }
             Update::Located(target) => {
                 let (client, session, machine) = *target;
+                self.input_capability_ready = !self.passive;
+                self.input_capability_epoch.fetch_add(1, Ordering::AcqRel);
                 if client.endpoint() != self.client.endpoint() {
                     self.forget_shell();
                 }
@@ -999,35 +1073,19 @@ impl<'a> Ui<'a> {
                 self.args.set_remote(machine);
                 self.switch(session)?;
             }
-            Update::ImplementationAttempt(input) => {
-                if !self.state.seen(&input.id) {
+            Update::InputCapabilities(epoch, result) => {
+                if epoch == self.input_capability_epoch.load(Ordering::Acquire) {
+                    self.input_capability_ready = result.is_ok();
+                    if let Err(error) = result {
+                        self.print(&format!("ev: input capability check failed: {error}"))?;
+                    }
+                }
+            }
+            Update::ImplementationAttempt(input, guard) => {
+                if !self.input_seen(&input.id) {
+                    self.input_guards.insert(input.id.clone(), guard);
                     self.retry_input = Some(*input);
                 }
-            }
-            Update::Follow(Signal::Event(event)) => {
-                self.event(*event)?;
-                self.acknowledge_settings()?;
-            }
-            Update::Follow(Signal::Lost(error)) => {
-                if self.reconnect != Reconnect::Disconnected {
-                    self.shell_control(false);
-                    self.reconnect = Reconnect::Disconnected;
-                    let resume = crate::app::resume_command(&self.args, &self.session.id);
-                    self.print(&format!(
-                        "ev: disconnected: {error}\nRetrying. Restart the server or resume in another terminal.\n{resume}"
-                    ))?;
-                }
-            }
-            Update::Follow(Signal::Unreadable(seq, error)) => {
-                self.display_history.unreadable();
-                self.unreadable_history(seq)?;
-                self.print(&format!("ev: unreadable event {seq}: {error}"))?;
-            }
-            Update::Follow(Signal::Reset) => {
-                self.invalidate_settings_notices()?;
-                self.display_history.reset(self.live);
-                self.forget_history();
-                self.print("ev: history cursor reset; replaying")?;
             }
         }
         self.release_planning_send()?;
@@ -1035,6 +1093,57 @@ impl<'a> Ui<'a> {
             self.cancel_file_picker();
         }
         Ok(Paint::Soon)
+    }
+
+    fn follow_update(&mut self, signal: Signal) -> Result<Paint> {
+        match signal {
+            Signal::Connected if self.reconnect == Reconnect::Disconnected => {
+                self.reconnect = Reconnect::Replaying;
+                if !self.passive {
+                    self.refresh_input_capabilities();
+                }
+                self.print("ev: reconnected")?;
+            }
+            Signal::Connected | Signal::KeepAlive => return Ok(Paint::Unchanged),
+            Signal::Lineage(id) => {
+                self.lineage = Some(id);
+                self.settle_planning_receipt();
+            }
+            Signal::Event(event) => {
+                self.event(*event)?;
+                self.acknowledge_settings()?;
+            }
+            Signal::Lost(error) => {
+                if self.reconnect != Reconnect::Disconnected {
+                    self.shell_control(false);
+                    self.disconnect();
+                    let resume = crate::app::resume_command(&self.args, &self.session.id);
+                    self.print(&format!(
+                        "ev: disconnected: {error}\nRetrying. Restart the server or resume in another terminal.\n{resume}"
+                    ))?;
+                }
+            }
+            Signal::Unreadable(seq, error) => {
+                self.display_history.unreadable();
+                self.unreadable_history(seq)?;
+                self.print(&format!("ev: unreadable event {seq}: {error}"))?;
+            }
+            Signal::Reset => {
+                // A replaced journal can reset the cursor without a preceding Lost.
+                self.disconnect();
+                self.invalidate_settings_notices()?;
+                self.display_history.reset(self.live);
+                self.forget_history();
+                self.print("ev: history cursor reset; replaying")?;
+            }
+        }
+        Ok(Paint::Soon)
+    }
+
+    fn disconnect(&mut self) {
+        self.input_capability_ready = false;
+        self.input_capability_epoch.fetch_add(1, Ordering::AcqRel);
+        self.reconnect = Reconnect::Disconnected;
     }
 
     fn acknowledge_settings(&mut self) -> Result<()> {
@@ -1116,13 +1225,9 @@ impl<'a> Ui<'a> {
     }
 
     fn switch(&mut self, session: SessionInfo) -> Result<()> {
-        if self
+        let fork = self
             .fork_attempt
-            .as_ref()
-            .is_some_and(|attempt| attempt.target == session.id)
-        {
-            self.fork_attempt = None;
-        }
+            .take_if(|attempt| attempt.target == session.id);
         self.transition = false;
         self.planning_waiting = false;
         self.planning_unconfirmed = false;
@@ -1140,6 +1245,7 @@ impl<'a> Ui<'a> {
         // the next session never records the last one's lines.
         let note = self.unconfirmed_note();
         self.unconfirmed.clear();
+        let pending_initial = self.initial.take();
         if !note.is_empty() {
             let _ = self.print(note.trim_start());
         }
@@ -1150,6 +1256,7 @@ impl<'a> Ui<'a> {
         self.display_history = replay::DisplayHistory::default();
         self.shell_control(true);
         self.retry_input = None;
+        self.input_guards.clear();
         self.retry_input_uncertain = false;
         self.implementation_pending = false;
         self.implementation_forget_confirm = false;
@@ -1160,6 +1267,13 @@ impl<'a> Ui<'a> {
         };
         self.turn.clone_from(&session.turn);
         self.session = session;
+        if let Some(prompt) = pending_initial {
+            self.keep_initial_prompt(&prompt);
+        }
+        if let Some(attempt) = fork.filter(|attempt| !attempt.prompt.is_empty()) {
+            self.keep_initial_prompt(&attempt.prompt);
+            self.print("ev: fork prompt kept for review in the draft or history")?;
+        }
         self.settings_notices.clear();
         self.streamed = ev_protocol::Streamed::default();
         self.banner()?;
@@ -1167,7 +1281,63 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
+    fn setup_fence(&self) -> SetupFence {
+        SetupFence(
+            self.input_capability_epoch.clone(),
+            self.input_capability_epoch.load(Ordering::Acquire),
+        )
+    }
+
+    fn prune_input_guards(&mut self) {
+        let retry = self.retry_input.as_ref().map(|input| input.id.as_str());
+        self.input_guards.retain(|id, _| {
+            retry == Some(id.as_str()) || self.unconfirmed.iter().any(|(pending, _)| pending == id)
+        });
+    }
+
+    fn input_seen(&self, id: &str) -> bool {
+        self.state.seen(id)
+            && self
+                .input_guards
+                .get(id)
+                .is_none_or(|guard| self.state.session.incarnation.as_ref() == Some(guard))
+    }
+
+    fn refresh_input_capabilities(&self) {
+        let epoch = self.input_capability_epoch.load(Ordering::Acquire);
+        let report = self.reporter();
+        self.action(Lane::Normal, move |client, _| {
+            report(Update::InputCapabilities(
+                epoch,
+                require_session_inputs(&client),
+            ));
+            Ok(None)
+        });
+    }
+
+    fn input_guard(&self, input: Option<&Input>) -> Result<String> {
+        if !self.input_capability_ready {
+            return Err(Error::Message(
+                "input capability is not confirmed after reconnect. Resume the session to retry"
+                    .into(),
+            ));
+        }
+        if let Some(guard) = input.and_then(|input| self.input_guards.get(&input.id)) {
+            return Ok(guard.clone());
+        }
+        session_incarnation(&self.session).map(str::to_owned)
+    }
+
     fn input_recorded(&mut self, input: &Input) {
+        if self
+            .input_guards
+            .get(&input.id)
+            .is_some_and(|guard| self.state.session.incarnation.as_ref() != Some(guard))
+        {
+            return;
+        }
+        self.input_guards.remove(&input.id);
+        self.retry_plan_input.take_if(|(id, _, _)| id == &input.id);
         self.unconfirmed.retain(|(id, _)| id != &input.id);
         if input.implementation.is_some() {
             self.implementation_pending = false;
@@ -1358,7 +1528,31 @@ impl<'a> Ui<'a> {
             self.recover_draft(&commands::message_spelling(&text));
         }
         if let Some(prompt) = self.initial.take() {
-            self.queue_message(&prompt, "queue")?;
+            let lineage = self.lineage.clone();
+            let same = session_incarnation(&self.session)
+                .ok()
+                .is_some_and(|incarnation| {
+                    self.state.session.incarnation.as_deref() == Some(incarnation)
+                });
+            let ready = self.display_history.complete()
+                && same
+                && self.state.session.id == self.session.id
+                && self.controls();
+            let sent = if let (true, Some(lineage)) = (ready, lineage) {
+                self.queue_message(
+                    &prompt,
+                    commands::Delivery::PlanQueue {
+                        lineage,
+                        expected_planning: self.state.planning_selected(),
+                    },
+                )?
+            } else {
+                false
+            };
+            if !sent {
+                self.keep_initial_prompt(&prompt);
+                self.print("ev: initial prompt was not sent; review it in the draft or history after checking the session and Plan mode")?;
+            }
         }
         Ok(())
     }
@@ -1507,7 +1701,13 @@ impl<'a> Ui<'a> {
             && self.question.is_none()
             && *self.draft == text
         {
-            self.submit_with_plan(&text, "plan-queue", Some((lineage, *enabled)))?;
+            self.submit(
+                &text,
+                commands::Delivery::PlanQueue {
+                    lineage,
+                    expected_planning: *enabled,
+                },
+            )?;
         }
         self.settle_planning_receipt();
         Ok(())

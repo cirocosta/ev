@@ -47,6 +47,7 @@ struct SessionsView: View {
         // one projection of scope and search, before rows go by day: the
         // sections, Select and the empty state all read it (#1544).
         let shown = model.sessions.sections(in: scope, query: search)
+        let clients = Dictionary(model.machines.map { ($0.id, $0.client) }, uniquingKeysWith: { first, _ in first })
         let hasMatches = !shown.isEmpty
         // a selection only while picking: a list that holds one at rest
         // took the first Back after any sheet on the session it opened.
@@ -83,13 +84,13 @@ struct SessionsView: View {
                 .errorDetail(failure, hint: "Dismisses this message")
             }
             // live sessions get the weight Mail gives unread mail, without a dot.
-            section("Needs you", shown.needs, prominent: true)
-            section("Running", shown.running, prominent: true)
+            section("Needs you", shown.needs, clients: clients, prominent: true)
+            section("Running", shown.running, clients: clients, prominent: true)
             // by day, as Mail and Messages date what is behind you.
             let rest = Days().sections(of: shown.rest)
-            section("Today", rest.today)
-            section("Yesterday", rest.yesterday)
-            section("Earlier", rest.earlier)
+            section("Today", rest.today, clients: clients)
+            section("Yesterday", rest.yesterday, clients: clients)
+            section("Earlier", rest.earlier, clients: clients)
         }
         .listStyle(.plain)
         .listSectionSpacing(Space.card)
@@ -137,9 +138,11 @@ struct SessionsView: View {
             Button("Stop Turn and Archive") { Task { await archive(ask.session, stopping: ask.turn) } }
             Button("Cancel", role: .cancel) {}
         } message: { ask in
-            Text(ask.movedOn
-                ? "Another turn started since you looked. Archiving stops it."
-                : "A turn is under way. Archiving stops it.")
+            Text(
+                ask.movedOn
+                    ? "Another turn started since you looked. Archiving stops it."
+                    : "A turn is under way. Archiving stops it."
+            )
         }
         .confirmationDialog(
             "Stop subagents and archive?", isPresented: Binding { blocked != nil } set: {
@@ -245,11 +248,17 @@ struct SessionsView: View {
     }
 
     @ViewBuilder
-    private func section(_ title: String, _ list: [SessionInfo], prominent: Bool = false) -> some View {
+    private func section(
+        _ title: String,
+        _ list: [SessionInfo],
+        clients: [URL: EvClient],
+        prominent: Bool = false
+    ) -> some View {
         if !list.isEmpty {
             Section {
                 // ids repeat across machines; the server makes a row unique.
                 ForEach(list, id: \.ref) { s in
+                    let client = s.server.flatMap { clients[$0] }
                     NavigationLink(value: s.ref) {
                         // a machine's own list need not repeat its name.
                         SessionRow(
@@ -270,9 +279,9 @@ struct SessionsView: View {
                     .selectionDisabled(!s.pickable || bulk.working)
                     .contextMenu {
                         decisions(for: s)
-                        if s.status == "running", !s.turn.isEmpty {
+                        if s.status == "running" {
                             Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
-                                Task { await model.interrupt(s) }
+                                Task { await model.interrupt(s, client: client) }
                             }
                         }
                         Button("Copy Session ID", systemImage: "doc.on.doc") {
@@ -533,10 +542,12 @@ struct SessionPeek: View {
                     .foregroundStyle(Theme.inkDim)
                     .lineLimit(8)
             } else {
-                Text(session.status == "running" && !session.activity.isEmpty
-                    ? session.activity.sentenceCased : session.place)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.inkDim)
+                Text(
+                    session.status == "running" && !session.activity.isEmpty
+                        ? session.activity.sentenceCased : session.place
+                )
+                .font(.subheadline)
+                .foregroundStyle(Theme.inkDim)
             }
         }
         .padding(16)

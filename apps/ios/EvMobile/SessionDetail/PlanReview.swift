@@ -192,7 +192,16 @@ struct PlanSheet: View {
             let current = file.version == presented
             let unconfirmed = phase == .unconfirmed
             VStack(spacing: Space.close) {
-                PlanNotice(phase: phase, refusal: model.handoff?.refusal, asked: asked, current: current)
+                if model.supportsSessionInputs == false {
+                    Text(SessionModel.upgradeMessage).font(.meta).foregroundStyle(Theme.failed)
+                }
+                PlanNotice(
+                    phase: phase,
+                    disposition: model.handoff?.disposition,
+                    refusal: model.handoff?.refusal,
+                    asked: asked,
+                    current: current
+                )
                 Button {
                     accept(file)
                 } label: {
@@ -210,8 +219,8 @@ struct PlanSheet: View {
                 .buttonStyle(.glassProminent)
                 // an unconfirmed handoff goes again as it was read, even
                 // when the draft has changed since.
-                .disabled(phase == .sending || !(current || unconfirmed))
-                Text("It works turn after turn until the plan is done.")
+                .disabled(model.supportsSessionInputs == false || phase == .sending || !(current || unconfirmed))
+                Text("The request may wait in the queue before work starts.")
                     .font(.meta)
                     .foregroundStyle(Theme.inkDim)
             }
@@ -326,6 +335,7 @@ private struct PlanComment: View {
 /// a handoff that could not be confirmed, a refusal, or a changed draft.
 private struct PlanNotice: View {
     let phase: PlanHandoff.Phase?
+    let disposition: SessionInput.Status?
     /// The server refused a retry: said, though the first send may stand.
     let refusal: String?
     let asked: Bool
@@ -341,9 +351,8 @@ private struct PlanNotice: View {
     }
 
     private var refused: Bool {
-        if case .refused = phase {
-            return asked
-        }
+        if phase == .discarded { return true }
+        if case .refused = phase { return asked }
         return false
     }
 
@@ -352,6 +361,10 @@ private struct PlanNotice: View {
 
     private var text: String? {
         switch phase {
+        case .discarded:
+            "The implementation request was discarded before delivery. Review and implement the plan again."
+        case .settled where disposition == .queued:
+            "The implementation request was accepted and is waiting for delivery."
         case .unconfirmed:
             // calm: nothing failed for certain, and trying again is safe.
             [refusal, Self.unconfirmed].compactMap(\.self).joined(separator: " ")

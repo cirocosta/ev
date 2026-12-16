@@ -103,13 +103,7 @@ impl Source for Scripted {
         self.fixture.follow(session, after, cancel, out)
     }
 
-    fn request(
-        &self,
-        session: SessionKey,
-        command: ev_live::Command,
-    ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
-        self.fixture.request(session, command)
-    }
+    crate::common::forward_fixture_commands!();
 
     fn models(
         &self,

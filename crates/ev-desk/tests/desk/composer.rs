@@ -10,7 +10,7 @@ use ev_desk::persist::Persist;
 use ev_desk::record::Records;
 use ev_desk::showcase;
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time, code};
-use ev_live::{Command, SessionKey, SubmitMode};
+use ev_live::{Command, SessionKey};
 use ev_protocol::Reply;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -24,6 +24,11 @@ fn head(name: &str, n: usize) -> String {
 fn calm_session() -> String {
     // a finished turn: nothing runs, nothing waits
     head("idle", 10)
+}
+
+/// An idle fixture with a verified live session owner.
+fn live_idle(n: usize) -> String {
+    common::with_incarnation(&head("idle", n))
 }
 
 fn type_and_send(rig: &mut Rig, text: &str) {
@@ -92,7 +97,7 @@ fn shell_enter_sends_only_the_literal_script_and_keeps_the_staged_effort() {
         matches!(&sent[..], [
         Command::Shell { .. },
         Command::Configure { effort, .. },
-        Command::Submit { text, .. },
+        Command::PlanQueue { text, .. },
     ] if effort == "high" && text == "use effort"),
         "{sent:?}"
     );
@@ -117,7 +122,7 @@ fn shell_mode_requires_a_literal_leading_bang_and_a_nonempty_script() {
     settle_sent(&mut rig, &bus, 1);
     let sent = bus.sent();
     assert!(
-        matches!(&sent[..], [Command::Submit { text, .. }]
+        matches!(&sent[..], [Command::PlanQueue { text, .. }]
         if text == " !printf 'not a command'"),
         "{sent:?}"
     );
@@ -354,7 +359,7 @@ fn enter_sends_the_message_with_a_fresh_input_id_and_the_field_clears_when_it_is
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     type_and_send(&mut rig, "hello there");
     settle_sent(&mut rig, &bus, 1);
-    let Command::Submit { text, id, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { text, id, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(text, "hello there");
@@ -365,7 +370,7 @@ fn enter_sends_the_message_with_a_fresh_input_id_and_the_field_clears_when_it_is
     // the next message has its own id
     type_and_send(&mut rig, "again");
     settle_sent(&mut rig, &bus, 2);
-    let Command::Submit { id: second, .. } = bus.sent().remove(1) else {
+    let Command::PlanQueue { id: second, .. } = bus.sent().remove(1) else {
         panic!("a submit");
     };
     assert_ne!(id, second);
@@ -384,6 +389,30 @@ fn shift_enter_inserts_a_newline_and_sends_nothing() {
 }
 
 #[test]
+fn an_uncertain_send_keeps_its_identity_for_an_unchanged_retry() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.fail(ev_live::RequestError::Uncertain("response lost".into()));
+    type_and_send(&mut rig, "important");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("the uncertain result shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    let feed = rig.desk().feed().expect("feed");
+    assert!(feed.composer.error().unwrap().contains("unknown"));
+    assert_eq!(feed.composer.field.text(), "important");
+    let Command::PlanQueue { id: first, .. } = bus.sent().remove(0) else {
+        panic!("a submit");
+    };
+    assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    let Command::PlanQueue { id: second, .. } = bus.sent().remove(1) else {
+        panic!("a submit");
+    };
+    assert_eq!(second, first);
+}
+
+#[test]
 fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     bus.refuse("the server is down");
@@ -398,14 +427,14 @@ fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
         Some("Could not send: the server is down. Your message is back in the box.")
     );
     assert_eq!(feed.composer.field.text(), "important", "the draft is kept");
-    let Command::Submit { id: first, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: first, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
     // the same text again: the same id, and now it is accepted
     rig.enter(false);
     settle_sent(&mut rig, &bus, 2);
-    let Command::Submit {
+    let Command::PlanQueue {
         id: second, text, ..
     } = bus.sent().remove(1)
     else {
@@ -427,7 +456,7 @@ fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
     rig.enter(false);
     settle_sent(&mut rig, &bus, 4);
     let sent = bus.sent();
-    let (Command::Submit { id: a, .. }, Command::Submit { id: b, .. }) = (&sent[2], &sent[3])
+    let (Command::PlanQueue { id: a, .. }, Command::PlanQueue { id: b, .. }) = (&sent[2], &sent[3])
     else {
         panic!("submits");
     };
@@ -455,23 +484,254 @@ fn enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn() {
     settle_sent(&mut rig, &bus, 3);
     let sent = bus.sent();
     assert!(
-        matches!(&sent[0], Command::Submit { text, mode, .. }
-            if text == "change course" && *mode == SubmitMode::Steer),
+        matches!(&sent[0], Command::Steer { text, turn, .. }
+            if text == "change course" && turn == "t1"),
         "Enter during a turn steers it: {:?}",
         sent[0]
     );
     assert!(
-        matches!(&sent[1], Command::Submit { text, mode, .. }
-            if text == "later" && *mode == SubmitMode::Queue),
+        matches!(&sent[1], Command::PlanQueue { text, lineage, expected_planning: false, .. }
+            if text == "later" && lineage == "fixture"),
         "Cmd-Enter queues for the next turn: {:?}",
         sent[1]
     );
     assert_eq!(
         sent[2],
         Command::Interrupt {
-            turn: String::new()
+            turn: "t1".into(),
+            take_control: false
         }
     );
+}
+
+#[test]
+fn enter_keeps_the_draft_if_the_observed_turn_ends_before_admission() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.hold(true);
+    bus.refuse("the turn to steer has ended");
+    type_and_send(&mut rig, "change course");
+    bus.await_entered(1);
+    bus.replace_running_turn(&mut rig);
+    bus.hold(false);
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("steer refusal", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    assert!(
+        matches!(&bus.sent()[0], Command::Steer { text, turn, .. } if text == "change course" && turn == "t1")
+    );
+    assert_eq!(composer_text(&mut rig), "change course");
+    assert_eq!(bus.sent().len(), 1);
+}
+
+#[test]
+fn enter_keeps_the_draft_if_the_running_turn_has_no_id() {
+    let journal =
+        head("idle", 3).replace(r#""turn_start":{"id":"t1"}"#, r#""turn_start":{"id":""}"#);
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    let snap = rig.desk().feed().unwrap().snapshot();
+    assert!(snap.running);
+    assert!(snap.open_turn.is_none());
+    type_and_send(&mut rig, "keep this");
+    assert_eq!(composer_text(&mut rig), "keep this");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.notice(),
+        Some("The running turn is unavailable; your draft is kept.")
+    );
+    assert!(bus.sent().is_empty());
+}
+
+#[test]
+fn escape_does_not_stop_without_a_turn_id() {
+    let journal =
+        head("idle", 3).replace(r#""turn_start":{"id":"t1"}"#, r#""turn_start":{"id":""}"#);
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    assert!(rig.desk().feed().unwrap().snapshot().running);
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.notice(),
+        Some("The running turn is unavailable; nothing was stopped.")
+    );
+    assert!(bus.sent().is_empty());
+}
+
+#[test]
+fn escape_keeps_the_observed_turn_when_a_replacement_starts() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.hold(true);
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    bus.await_entered(1);
+    bus.replace_running_turn(&mut rig);
+    bus.hold(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(&bus.sent()[0], Command::Interrupt { turn, take_control: false } if turn == "t1")
+    );
+}
+
+#[test]
+fn stale_presented_turn_never_targets_its_replacement() {
+    let journal = live_idle(4);
+    for draft in ["", "/stop", "change course"] {
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        rig.cmd('l', code::L);
+        if !draft.is_empty() {
+            rig.type_text(draft);
+        }
+        assert_eq!(
+            rig.desk().feed().unwrap().snapshot().open_turn.as_deref(),
+            Some("t1")
+        );
+        let gate = hold_stale_feed(&mut rig, &bus, 7, Bus::append_replacement_turn);
+        let feed = rig.desk().feed().unwrap();
+        assert_eq!(feed.snapshot().open_turn.as_deref(), Some("t1"));
+        assert_eq!(feed.facts().open_turn.as_deref(), Some("t2"));
+        rig.cmd('l', code::L);
+        if draft.is_empty() {
+            rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+        } else {
+            rig.enter(false);
+        }
+
+        assert_no_dispatch(&mut rig, &bus, draft);
+        gate.release();
+    }
+}
+
+// Keep the old feed on screen while the slot receives new facts.
+fn hold_stale_feed(
+    rig: &mut Rig,
+    bus: &Bus,
+    first_row: u64,
+    publish: impl FnOnce(&Bus),
+) -> ev_desk::feed::view::CatchGate {
+    use ev_desk::keys::{Action, PaneAction};
+    use serde_json::json;
+
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    publish(bus);
+    let rows = ev_desk::feed::view::CATCH_UP_ROWS + 1;
+    let messages = (0..rows)
+        .map(|n| {
+            json!({
+                "seq": first_row + n as u64, "time":"2026-10-18T10:00:04Z", "type":"message",
+                "message":{"role":"assistant", "text":format!("new row {n}")}
+            })
+            .to_string()
+        })
+        .collect::<Vec<_>>();
+    bus.append(&messages.join("\n"));
+    rig.settle("new rows published", |desk| {
+        desk.feed().unwrap().slot().load().seq == first_row + rows as u64 - 1
+    });
+    let gate = rig.desk().feed().unwrap().catch_gate();
+    gate.hold();
+    rig.desk().set_settings_open(false);
+    rig.nudge();
+    assert!(rig.desk().feed().unwrap().catching());
+    rig.desk().open_files_view();
+    rig.desk().run(Action::Pane(PaneAction::Merge));
+    rig.nudge();
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    assert!(rig.desk().feed().unwrap().catching());
+    gate
+}
+
+// The marker follows any prior action on the same session worker.
+fn assert_no_dispatch(rig: &mut Rig, bus: &Bus, draft: &str) {
+    let key = rig.desk().feed().unwrap().key().clone();
+    let marker = Command::Configure {
+        provider: String::new(),
+        model: String::new(),
+        effort: "barrier".into(),
+    };
+    rig.desk().hub().request(&key, marker.clone());
+    rig.settle("command barrier", |_| bus.sent().contains(&marker));
+    assert_eq!(bus.sent(), [marker], "stale input with draft {draft:?}");
+    assert_eq!(composer_text(rig), draft);
+}
+
+#[test]
+fn explicit_queue_and_shell_keep_draft_when_the_presented_owner_changes() {
+    let journal = live_idle(10);
+    for (draft, queue) in [("queue this", true), ("!pwd", false)] {
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        rig.cmd('l', code::L);
+        rig.type_text(draft);
+        let old = rig.desk().feed().unwrap().snapshot().clone();
+        let gate = hold_stale_feed(&mut rig, &bus, 11, Bus::replace_follow_owner);
+        let feed = rig.desk().feed().unwrap();
+        assert!(!old.same_source(&feed.slot().load()));
+        assert!(old.same_source(feed.snapshot()));
+        rig.cmd('l', code::L);
+        if queue {
+            rig.key(Key::Enter, Modifiers::META, code::RETURN);
+        } else {
+            rig.enter(false);
+        }
+        assert_no_dispatch(&mut rig, &bus, draft);
+        gate.release();
+    }
+}
+
+#[test]
+fn explicit_queue_and_shell_keep_draft_when_plan_changes_unseen() {
+    let journal = live_idle(10);
+    for (draft, queue) in [("queue this", true), ("!pwd", false)] {
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        rig.cmd('l', code::L);
+        rig.type_text(draft);
+        let event = r#"{"seq":11,"time":"2026-10-18T10:00:33Z","type":"planning","planning":{"enabled":true}}"#;
+        let gate = hold_stale_feed(&mut rig, &bus, 12, |bus| bus.append(event));
+        let feed = rig.desk().feed().unwrap();
+        assert!(
+            !feed
+                .snapshot()
+                .facts
+                .planning
+                .as_ref()
+                .is_some_and(|p| p.enabled)
+        );
+        assert!(
+            feed.slot()
+                .load()
+                .facts
+                .planning
+                .as_ref()
+                .is_some_and(|p| p.enabled)
+        );
+        rig.cmd('l', code::L);
+        if queue {
+            rig.key(Key::Enter, Modifiers::META, code::RETURN);
+        } else {
+            rig.enter(false);
+        }
+        assert_no_dispatch(&mut rig, &bus, draft);
+        gate.release();
+    }
+}
+
+#[test]
+fn explicit_queue_survives_a_turn_change_on_the_same_owner_and_plan() {
+    let journal = live_idle(4);
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    rig.cmd('l', code::L);
+    rig.type_text("later");
+    let gate = hold_stale_feed(&mut rig, &bus, 7, Bus::append_replacement_turn);
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.snapshot().open_turn.as_deref(), Some("t1"));
+    assert_eq!(feed.slot().load().open_turn.as_deref(), Some("t2"));
+    rig.cmd('l', code::L);
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(&bus.sent()[..], [Command::PlanQueue { text, expected_planning: false, .. }] if text == "later")
+    );
+    gate.release();
 }
 
 #[test]
@@ -505,8 +765,8 @@ fn an_active_human_shell_cannot_be_steered_but_a_message_can_be_queued() {
     settle_sent(&mut rig, &bus, 1);
     let sent = bus.sent();
     assert!(
-        matches!(&sent[..], [Command::Submit { text, mode: SubmitMode::Queue, .. }]
-            if text == draft),
+        matches!(&sent[..], [Command::PlanQueue { text, lineage, expected_planning: false, .. }]
+            if text == draft && lineage == "fixture"),
         "{sent:?}"
     );
     rig.settle("the queued draft cleared on acceptance", |desk| {
@@ -531,8 +791,8 @@ fn with_no_turn_running_enter_and_cmd_enter_both_start_a_turn() {
         assert!(
             matches!(
                 command,
-                Command::Submit {
-                    mode: SubmitMode::Queue,
+                Command::PlanQueue {
+                    expected_planning: false,
                     ..
                 }
             ),
@@ -834,8 +1094,8 @@ fn the_message_draft_is_kept_while_a_question_is_answered() {
 }
 
 #[test]
-fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
-    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+fn another_clients_control_asks_then_sends_with_takeover() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
     rig.settle("the control frame", |desk| {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
@@ -857,15 +1117,16 @@ fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
     std::thread::sleep(std::time::Duration::from_millis(30));
     assert_eq!(bus.sent(), []);
     rig.enter(false);
-    settle_sent(&mut rig, &bus, 2);
+    settle_sent(&mut rig, &bus, 1);
     let sent = bus.sent();
-    assert_eq!(sent[0], Command::Claim, "control first, then the message");
-    assert!(matches!(&sent[1], Command::Submit { text, .. } if text == "take it"));
+    assert!(
+        matches!(&sent[..], [Command::PlanQueue { text, take_control: true, .. }] if text == "take it")
+    );
 }
 
 #[test]
-fn sending_confirms_control_and_escape_claims_before_stopping() {
-    let (mut rig, bus) = Rig::with_control(&head("idle", 4), "terminal-1");
+fn sending_confirms_control_and_escape_takes_control_with_stop() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(4), "terminal-1");
     rig.settle("the control frame", |desk| {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
@@ -874,21 +1135,25 @@ fn sending_confirms_control_and_escape_claims_before_stopping() {
     rig.type_text("now");
     rig.enter(false);
     rig.enter(false);
-    settle_sent(&mut rig, &bus, 2);
-    assert_eq!(bus.sent()[0], Command::Claim);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(&bus.sent()[0], Command::Steer { turn, take_control: true, .. } if turn == "t1")
+    );
     rig.settle("accepted", |desk| {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
     });
     rig.cmd('l', code::L);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    settle_sent(&mut rig, &bus, 4);
-    assert_eq!(bus.sent()[2], Command::Claim);
-    assert!(matches!(bus.sent()[3], Command::Interrupt { .. }));
+    settle_sent(&mut rig, &bus, 2);
+    assert!(
+        matches!(&bus.sent()[1], Command::Interrupt { turn, take_control: true } if turn == "t1")
+    );
+    assert_eq!(bus.sent().len(), 2);
 }
 
 #[test]
 fn a_refusal_for_control_puts_the_text_back_and_asks_to_take_it() {
-    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let (mut rig, bus) = Rig::with_bus(&live_idle(10));
     bus.refuse_control("terminal-1");
     type_and_send(&mut rig, "mine");
     settle_sent(&mut rig, &bus, 1);
@@ -907,6 +1172,31 @@ fn a_refusal_for_control_puts_the_text_back_and_asks_to_take_it() {
         feed.composer.takeover_prompt(),
         "A terminal controls this session. Press Enter again to take control and send."
     );
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::PlanQueue { id: first, take_control: false, .. }, Command::PlanQueue { id: second, take_control: true, .. }] if first == second)
+    );
+}
+
+#[test]
+fn refused_confirmed_steer_sends_no_separate_claim_and_keeps_draft() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(4), "terminal-1");
+    rig.settle("control observed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    bus.refuse("the turn to steer has ended");
+    type_and_send(&mut rig, "change course");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("refusal shown", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Steer { turn, take_control: true, .. }] if turn == "t1")
+    );
+    assert_eq!(composer_text(&mut rig), "change course");
 }
 
 #[test]
@@ -986,7 +1276,7 @@ fn drafts_belong_to_the_session_and_survive_switching_tabs_and_relaunching() {
 
 #[test]
 fn editing_the_draft_drops_the_takeover_confirmation() {
-    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
     rig.settle("the control frame", |desk| {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
@@ -1001,9 +1291,10 @@ fn editing_the_draft_drops_the_takeover_confirmation() {
     std::thread::sleep(std::time::Duration::from_millis(30));
     assert_eq!(bus.sent(), [], "nothing took control or sent");
     rig.enter(false);
-    settle_sent(&mut rig, &bus, 2);
-    assert_eq!(bus.sent()[0], Command::Claim);
-    assert!(matches!(&bus.sent()[1], Command::Submit { text, .. } if text == "ab"));
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { text, take_control: true, .. } if text == "ab")
+    );
 }
 
 #[test]
@@ -1022,7 +1313,7 @@ fn text_typed_while_a_send_is_outstanding_stays_after_it_is_accepted() {
     });
     // only the accepted submission left the box
     assert_eq!(composer_text(&mut rig), "second");
-    let Command::Submit { text, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { text, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(text, "first");
@@ -1043,7 +1334,7 @@ fn accepting_a_message_keeps_a_later_bang_as_a_message() {
         assert_eq!(composer_text(&mut rig), " !printf hi");
         rig.enter(false);
         settle_sent(&mut rig, &bus, 2);
-        assert!(matches!(&bus.sent()[1], Command::Submit { text, .. } if text == " !printf hi"));
+        assert!(matches!(&bus.sent()[1], Command::PlanQueue { text, .. } if text == " !printf hi"));
     }
 }
 
@@ -1090,12 +1381,12 @@ fn a_failed_send_keeps_what_was_typed_meanwhile_and_the_failed_text() {
     });
     assert_eq!(composer_text(&mut rig), "first more");
     // the box now holds more than was sent, so it is a new message
-    let Command::Submit { id: failed, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: failed, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     rig.enter(false);
     settle_sent(&mut rig, &bus, 2);
-    let Command::Submit {
+    let Command::PlanQueue {
         id: again, text, ..
     } = bus.sent().remove(1)
     else {
@@ -1156,7 +1447,7 @@ fn a_successful_send_does_not_wait_for_an_unrelated_command_that_is_pending() {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
     });
     assert!(
-        matches!(bus.sent().as_slice(), [Command::Submit { .. }]),
+        matches!(bus.sent().as_slice(), [Command::Steer { .. }]),
         "the stop has not been answered: {:?}",
         bus.sent()
     );
@@ -1174,6 +1465,7 @@ fn flood(rig: &mut Rig, n: usize) {
             &key,
             Command::Interrupt {
                 turn: String::new(),
+                take_control: false,
             },
         );
     }
@@ -1262,7 +1554,7 @@ fn a_send_whose_outcome_the_hub_dropped_unread_comes_back_as_unknown_and_retries
         "nothing claims acceptance: {error}"
     );
     assert_eq!(feed.composer.field.text(), "important");
-    let Command::Submit { id: first, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: first, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
@@ -1271,7 +1563,7 @@ fn a_send_whose_outcome_the_hub_dropped_unread_comes_back_as_unknown_and_retries
     let before = bus.sent().len();
     rig.enter(false);
     rig.settle("the retry arrives", |_| bus.sent().len() > before);
-    let Some(Command::Submit { id, text, .. }) = bus.sent().into_iter().last() else {
+    let Some(Command::PlanQueue { id, text, .. }) = bus.sent().into_iter().last() else {
         panic!("a submit");
     };
     assert_eq!((id, text.as_str()), (first, "important"));
@@ -1454,7 +1746,7 @@ fn a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once() {
             effort: "high".into()
         }
     );
-    assert!(matches!(&sent[1], Command::Submit { text, .. } if text == "with a new effort"));
+    assert!(matches!(&sent[1], Command::PlanQueue { text, .. } if text == "with a new effort"));
     rig.settle("the pick is spent", |desk| {
         desk.feed().is_some_and(|f| f.composer.staged.is_empty())
     });
@@ -1464,7 +1756,7 @@ fn a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     let sent = bus.sent();
     assert_eq!(sent.len(), 3, "{sent:?}");
-    assert!(matches!(&sent[2], Command::Submit { .. }));
+    assert!(matches!(&sent[2], Command::PlanQueue { .. }));
 }
 
 #[test]
@@ -1527,7 +1819,7 @@ fn a_failed_configure_does_not_submit_and_keeps_the_draft_and_the_pick() {
     // the retry configures again, then sends
     rig.enter(false);
     settle_sent(&mut rig, &bus, 3);
-    assert!(matches!(bus.sent()[2], Command::Submit { .. }));
+    assert!(matches!(bus.sent()[2], Command::PlanQueue { .. }));
 }
 
 #[test]
@@ -1544,7 +1836,7 @@ fn enter_without_text_sends_nothing_and_a_draft_can_be_sent() {
     rig.cmd('l', code::L);
     rig.enter(false);
     settle_sent(&mut rig, &bus, 1);
-    assert!(matches!(&bus.sent()[0], Command::Submit { text, .. } if text == "by button"));
+    assert!(matches!(&bus.sent()[0], Command::PlanQueue { text, .. } if text == "by button"));
 }
 
 /// The left edge of the node with this label, from the frame on screen.
@@ -1658,6 +1950,7 @@ fn a_discard_the_hub_has_not_published_yet_stays_followed_until_it_fails() {
     let composer = follow(
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
         |composer, id| {
             assert_eq!(composer.discard("i1", &["i1"], false), Discard::Dispatch);
@@ -1676,6 +1969,7 @@ fn a_stop_the_hub_has_not_published_yet_keeps_reading_stopping() {
     let composer = follow(
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
         Composer::stop_sent,
         Some(Composer::is_stopping),
@@ -1695,6 +1989,7 @@ fn a_stop_whose_outcome_the_hub_dropped_unread_says_the_result_is_unknown() {
         &key,
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
     );
     let mut composer = Composer::new("");
@@ -1726,9 +2021,131 @@ fn a_loose_id_the_hub_has_not_published_yet_is_acknowledged_once() {
     follow(
         Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         },
         Composer::loose,
         None,
+    );
+}
+
+#[test]
+fn an_uncertain_retry_keeps_the_original_input_mode() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.fail(ev_live::RequestError::Uncertain("response lost".into()));
+    type_and_send(&mut rig, "important");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("the uncertain result shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    rig.pump();
+    assert_eq!(
+        bus.sent().len(),
+        1,
+        "a changed mode cannot retry an uncertain input"
+    );
+    rig.click_label("Retry steer");
+    settle_sent(&mut rig, &bus, 2);
+    let sent = bus.sent();
+    let (
+        Command::Steer {
+            id: first,
+            turn: first_turn,
+            ..
+        },
+        Command::Steer {
+            id: second,
+            turn: second_turn,
+            ..
+        },
+    ) = (&sent[0], &sent[1])
+    else {
+        panic!("submits")
+    };
+    assert_eq!(first, second);
+    assert_eq!(first_turn, "t1");
+    assert_eq!(first_turn, second_turn);
+}
+
+#[test]
+fn an_uncertain_takeover_retry_never_claims_control_again() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
+    rig.settle("control observed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    bus.fail(ev_live::RequestError::Uncertain(
+        "input response lost".into(),
+    ));
+    type_and_send(&mut rig, "important");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("input uncertain", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.retry_id().is_some() && !f.composer.sending())
+    });
+    rig.desk().feed().unwrap().composer.staged.effort = "high".into();
+    rig.click_label("Retry queue");
+    rig.click_label("Retry queue");
+    settle_sent(&mut rig, &bus, 2);
+    let sent = bus.sent();
+    let [
+        Command::PlanQueue {
+            id: first,
+            take_control: true,
+            ..
+        },
+        Command::PlanQueue {
+            id: second,
+            take_control: false,
+            ..
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("expected one takeover followed by a non-taking retry: {sent:?}");
+    };
+    assert_eq!(first, second);
+}
+
+#[test]
+fn a_failed_claim_does_not_start_the_guarded_input() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
+    rig.settle("control observed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    pick_effort(&mut rig, "high");
+    bus.refuse("claim unavailable");
+    type_and_send(&mut rig, "keep this message");
+    assert!(rig.desk().feed().unwrap().composer.confirming());
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("claim failure", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.composer
+                .error()
+                .is_some_and(|e| e.contains("claim unavailable"))
+        })
+    });
+    assert_eq!(bus.sent(), [Command::Claim]);
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.composer.field.text(), "keep this message");
+    assert!(feed.composer.retry_id().is_some());
+}
+
+#[test]
+fn confirmed_takeover_with_staged_settings_keeps_separate_setup() {
+    let (mut rig, bus) = Rig::with_control(&live_idle(10), "terminal-1");
+    rig.settle("control observed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    pick_effort(&mut rig, "high");
+    type_and_send(&mut rig, "configure first");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 3);
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Claim, Command::Configure { effort, .. }, Command::PlanQueue { take_control: false, text, .. }] if effort == "high" && text == "configure first")
     );
 }
 
@@ -1748,8 +2165,14 @@ fn uncertain_input_mode_changes_never_create_a_new_request() {
         rig.answers_consumed();
         let first = bus.sent()[0].clone();
         if accepted {
-            let Command::Submit { id, .. } = &first else {
-                panic!("expected ordinary input");
+            let id = match &first {
+                Command::Steer { id, .. } if !first_queue => id,
+                Command::PlanQueue {
+                    id,
+                    expected_planning: false,
+                    ..
+                } if first_queue => id,
+                _ => panic!("expected ordinary input: {first:?}"),
             };
             let mode = if first_queue { "queue" } else { "steer" };
             bus.append(&format!(r#"{{"seq":5,"time":"2026-10-18T10:00:01Z","type":"input","input":{{"id":"{id}","mode":"{mode}","text":"draft"}}}}"#));

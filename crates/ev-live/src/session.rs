@@ -212,6 +212,7 @@ pub struct SessionSnap {
     pub rows: Tree<Row>,
     pub status: Status,
     pub(crate) follow_origin: Option<Arc<crate::DirectoryRoute>>,
+    pub(crate) incarnation: Option<Arc<str>>,
     pub lineage: Option<Arc<str>>,
     /// The session's journal holds a `close`; separate from `status`.
     pub closed: bool,
@@ -320,8 +321,27 @@ pub fn diffs_here() -> u64 {
 }
 
 impl SessionSnap {
+    /// Whether two snapshots came from the same session and machine registration.
+    /// A match alone does not authorize a write to a legacy or retired source.
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.incarnation == other.incarnation
+            && self.follow_origin == other.follow_origin
+    }
+
+    /// The incarnation of an open session on the current live follow.
+    /// Use this to filter saved references before acquiring a write binding.
+    pub fn live_incarnation(&self) -> Option<&str> {
+        self.current_origin()?;
+        self.incarnation.as_deref().filter(|s| !s.trim().is_empty())
+    }
+
     /// The endpoint of the live session displayed by this snapshot.
     pub fn voice_origin(&self) -> Option<&crate::DirectoryRoute> {
+        self.current_origin()
+    }
+
+    fn current_origin(&self) -> Option<&crate::DirectoryRoute> {
         if self.closed || self.status != Status::Live {
             return None;
         }
@@ -363,6 +383,7 @@ impl SessionSnap {
             rows: Tree::new(),
             status: Status::Connecting,
             follow_origin: None,
+            incarnation: None,
             lineage: None,
             closed: false,
             seq: 0,
@@ -789,9 +810,8 @@ impl Folder {
     /// it as sending until the server records it, and as this client's
     /// after. Only the newest [`OWN`] are kept.
     pub fn sent(&mut self, id: &str, text: &str, mode: SubmitMode) {
-        // the same input sent again is no longer in doubt
-        if let Some(own) = self.own.iter_mut().find(|own| *own.id == *id) {
-            self.pending.news |= std::mem::take(&mut own.uncertain);
+        // a retry does not resolve an earlier attempt until it is recorded
+        if self.own.iter().any(|own| *own.id == *id) {
             return;
         }
         if self.own.len() == OWN {
@@ -816,10 +836,10 @@ impl Folder {
         }
     }
 
-    /// Notes that a submit failed: the server does not hold the input.
+    /// Notes that this attempt failed. An earlier uncertain attempt remains.
     pub fn unsent(&mut self, id: &str) {
         let before = self.own.len();
-        self.own.retain(|own| *own.id != *id);
+        self.own.retain(|own| *own.id != *id || own.uncertain);
         self.pending.news |= self.own.len() != before;
     }
 
@@ -1265,6 +1285,7 @@ impl Folder {
             rows,
             status: self.status.clone(),
             follow_origin: self.follow_origin.clone(),
+            incarnation: state.session.incarnation.as_deref().map(Arc::from),
             lineage: self.lineage.clone(),
             closed: self.closed,
             seq: self.seq,

@@ -2,7 +2,10 @@ use crate::ErrorCode;
 use crate::error::dirty_as_invalid;
 use crate::journal::AppendClass;
 use crate::{Arc, BTreeMap, Inner, Result, Session, SessionError, Value, json, lock, text};
-use ev_protocol::{Fact, FactSource, Version, authority::MessageRecord};
+use ev_protocol::{
+    Fact, FactSource, Version,
+    authority::{MessageRecord, ReplayTarget},
+};
 use ev_store::memory::{self, Draft, Edit, Pool};
 use serde::Deserialize as _;
 
@@ -237,25 +240,18 @@ impl Session {
         }
         Ok(())
     }
-    /// Recall against the same provider and effective model as the next request.
-    pub(crate) fn recall(
-        &self,
-        provider: &str,
-        model: &str,
-        query: &str,
-        fresh: bool,
-    ) -> Result<()> {
-        self.recall_memory(provider, model, Some((query, fresh)))
+    /// Recall against the same checkpoint projection as the next request.
+    pub(crate) fn recall(&self, target: ReplayTarget<'_>, query: &str, fresh: bool) -> Result<()> {
+        self.recall_memory(target, Some((query, fresh)))
     }
 
-    pub(crate) fn recall_corrections(&self, provider: &str, model: &str) -> Result<()> {
-        self.recall_memory(provider, model, None)
+    pub(crate) fn recall_corrections(&self, target: ReplayTarget<'_>) -> Result<()> {
+        self.recall_memory(target, None)
     }
 
     fn recall_memory(
         &self,
-        provider: &str,
-        model: &str,
+        target: ReplayTarget<'_>,
         selection: Option<(&str, bool)>,
     ) -> Result<()> {
         let Some(store) = &self.config.memory else {
@@ -264,7 +260,7 @@ impl Session {
         // decode after the lock: a copied line record shares its bytes.
         let (checkpoint, records, session_facts, project, turn, budget) = {
             let owner = lock(&self.inner);
-            let start = owner.state.conversation_start(provider, model);
+            let start = owner.state.conversation_start(target);
             let records: Vec<_> = owner.state.memory_records(start).cloned().collect();
             let checkpoint = owner.state.checkpoint_memory(start);
             if selection.is_none() && records.is_empty() && checkpoint.is_none() {
@@ -1003,7 +999,14 @@ mod tests {
         });
         assert!(!added.failed, "{}", added.text);
         session
-            .recall("codex", "test-model", "question", true)
+            .recall(
+                ReplayTarget::Native {
+                    provider: "codex",
+                    model: "test-model",
+                },
+                "question",
+                true,
+            )
             .unwrap();
         record(
             &session,
@@ -1032,8 +1035,15 @@ mod tests {
         );
         turn(&fork);
         let before = fork.events().len();
-        fork.recall("codex", "test-model", "question", false)
-            .unwrap();
+        fork.recall(
+            ReplayTarget::Native {
+                provider: "codex",
+                model: "test-model",
+            },
+            "question",
+            false,
+        )
+        .unwrap();
         let events = fork.events();
         assert_eq!(
             events.len(),
@@ -1119,7 +1129,14 @@ mod tests {
         let query = session.recall_query();
         assert_eq!(query, "bravo please");
         session
-            .recall("codex", "test-model", &query, false)
+            .recall(
+                ReplayTarget::Native {
+                    provider: "codex",
+                    model: "test-model",
+                },
+                &query,
+                false,
+            )
             .unwrap();
         let owner = lock(&session.inner);
         let last = owner.state.message_records.last().unwrap().value();

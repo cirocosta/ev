@@ -23,9 +23,8 @@
 //! acknowledged when they finish.
 //!
 //! **Modes.** [`Send`] says what a send means: steer the running turn or
-//! queue for after it. [`command`] is the one place that maps it to the
-//! data plane's `SubmitMode`, which the client sends as the input's
-//! `mode`.
+//! queue for after it. A draft keeps that decision and the target turn
+//! across control changes and retries.
 //!
 //! **Control.** When another client controls the session, the first
 //! Enter asks to confirm and the second takes control (`Command::Claim`)
@@ -65,7 +64,7 @@ use ev_draw::text::TextStyle;
 use ev_host::{Event, Time};
 use ev_live::{
     Command, Fate, Hub, Models, PendingInput, RequestError, RequestId, Requests, SessionKey,
-    SubmitMode,
+    SubmitBinding, SubmitMode,
 };
 use ev_protocol::{Attachment, Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Submit, TextFieldState, TextFieldStyle, Ui};
@@ -92,58 +91,23 @@ pub const MAX_LINES: u32 = 10;
 /// What a send means.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Send {
-    /// Enter during a turn: the model gets the message at its next step.
-    Steer,
+    /// Run the literal command in the session workspace.
+    Shell,
     /// Steer only the turn shown when the reader chose this action.
-    SteerTurn(std::sync::Arc<str>),
+    Steer(Arc<str>),
     /// Enter with no turn, or Cmd-Enter: its own turn, after the one that
     /// runs.
     Queue,
+    /// An ordinary queue guarded by the selection the reader saw.
+    GuardedQueue {
+        lineage: String,
+        expected_planning: bool,
+    },
     /// Queue only in the journal that confirmed the Plan selection.
     PlanQueue {
         lineage: String,
         expected_planning: bool,
     },
-}
-
-/// The request that carries `text` as input `id` in `mode`.
-pub fn command(text: String, id: String, mode: Send) -> Command {
-    command_with(text, id, mode, Vec::new())
-}
-
-/// The request that carries `text` and the images the server holds as
-/// input `id` in `mode`.
-pub fn command_with(text: String, id: String, mode: Send, attachments: Vec<Attachment>) -> Command {
-    let mode = match mode {
-        Send::Steer => SubmitMode::Steer,
-        Send::SteerTurn(turn) => {
-            return Command::Steer {
-                id,
-                text,
-                turn: turn.to_string(),
-                attachments,
-            };
-        }
-        Send::Queue => SubmitMode::Queue,
-        Send::PlanQueue {
-            lineage,
-            expected_planning,
-        } => {
-            return Command::PlanQueue {
-                id,
-                text,
-                lineage,
-                expected_planning,
-                attachments,
-            };
-        }
-    };
-    Command::Submit {
-        text,
-        id,
-        mode,
-        attachments,
-    }
 }
 
 /// How the product names a controlling client: by what it is, never by
@@ -199,21 +163,6 @@ fn remainder(now: &str, sent: &str) -> String {
     }
 }
 
-/// What a send carries, for telling a retry of it from a new message:
-/// the text and the images it names.
-fn fingerprint(text: &str, attachments: &[Attachment], shell: bool) -> String {
-    let mut print = if shell {
-        format!("shell\0{text}")
-    } else {
-        text.to_owned()
-    };
-    for attachment in attachments {
-        print.push('\u{0}');
-        print.push_str(&attachment.reference);
-    }
-    print
-}
-
 /// How a failed request reads to the composer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -256,24 +205,123 @@ fn failure_text(error: &RequestError) -> String {
     }
 }
 
+fn send_failure(sent: &Sent, fate: Fate<'_>) -> String {
+    if sent.draft.is_shell() {
+        return match fate {
+            Fate::Failed(RequestError::Uncertain(message)) =>
+                format!("{message}. Check the feed; Enter with the same draft reuses this command's ID."),
+            Fate::Failed(RequestError::NotController { .. }) =>
+                "Another client took control first; your command is still in the box.".into(),
+            Fate::Failed(error) => format!("Could not run the shell command: {error}."),
+            _ => "Shell command acceptance is unknown. Check the feed; Enter with the same draft reuses this command's ID.".into(),
+        };
+    }
+    match (&sent.step, fate) {
+        (SendStep::Claim(_), Fate::Failed(error)) => {
+            format!("Could not take control: {error}. Your message is back in the box.")
+        }
+        (SendStep::Claim(_), _) => {
+            "Could not confirm control. Your message is back in the box.".into()
+        }
+        (SendStep::Configure, Fate::Failed(error)) if classify(error) == Failure::Other => {
+            format!("Could not switch the model: {error}. Your message is back in the box.")
+        }
+        (SendStep::Configure, Fate::Unknown) => {
+            "Could not confirm the model change. Your message is back in the box.".into()
+        }
+        (_, Fate::Failed(error)) if !error.is_uncertain() => failure_text(error),
+        _ => UNKNOWN.into(),
+    }
+}
+
+/// A retry reuses the input ID, owner, and original mode only while
+/// the entire submitted draft is unchanged.
+struct Draft {
+    input: String,
+    binding: SubmitBinding,
+    text: String,
+    attachments: Vec<Attachment>,
+    mode: Send,
+}
+
+enum SendStep {
+    Claim(Box<Command>),
+    Configure,
+    Submit,
+}
+
+impl Draft {
+    fn is_shell(&self) -> bool {
+        self.mode == Send::Shell
+    }
+
+    fn configure_or_submit(
+        &self,
+        hub: &Hub,
+        session: &SessionKey,
+        configure: Option<Command>,
+    ) -> (RequestId, SendStep) {
+        match configure {
+            Some(command) => (
+                hub.request_submit(session, command, self.binding.clone()),
+                SendStep::Configure,
+            ),
+            None => (self.submit(hub, session, false), SendStep::Submit),
+        }
+    }
+
+    fn submit(&self, hub: &Hub, session: &SessionKey, take_control: bool) -> RequestId {
+        hub.request_submit(session, self.command(take_control), self.binding.clone())
+    }
+
+    fn command(&self, take_control: bool) -> Command {
+        let id = self.input.clone();
+        match &self.mode {
+            Send::Shell => Command::Shell {
+                id,
+                command: shell_source(&self.text).expect("a shell draft").into(),
+            },
+            Send::Steer(turn) => Command::Steer {
+                id,
+                text: self.text.clone(),
+                turn: turn.to_string(),
+                attachments: self.attachments.clone(),
+                take_control,
+            },
+            Send::Queue => Command::Submit {
+                id,
+                text: self.text.clone(),
+                mode: SubmitMode::Queue,
+                attachments: self.attachments.clone(),
+                take_control,
+            },
+            Send::PlanQueue {
+                lineage,
+                expected_planning,
+            }
+            | Send::GuardedQueue {
+                lineage,
+                expected_planning,
+            } => Command::PlanQueue {
+                id,
+                text: self.text.clone(),
+                lineage: lineage.clone(),
+                expected_planning: *expected_planning,
+                attachments: self.attachments.clone(),
+                take_control,
+            },
+        }
+    }
+}
+
 /// A send that waits for its outcome.
-#[derive(Clone, Debug, PartialEq, Eq)]
 struct Sent {
     request: RequestId,
-    input: String,
-    /// The text the request carries: what an acceptance takes out of the
-    /// box, and a failure puts back.
-    text: String,
-    /// The images it carries, and the chips they came from: an acceptance
-    /// takes those chips away, a failure leaves them.
-    attachments: Vec<Attachment>,
+    draft: Draft,
+    /// The attachment chips to remove only after acceptance.
     chips: Vec<u64>,
-    mode: Send,
-    shell: bool,
     draft_revision: u64,
-    /// The request is the `Configure` that comes before the submit: the
-    /// submit goes when it is accepted, and never when it fails.
-    configuring: bool,
+    step: SendStep,
     recovering: bool,
     /// The picks the send carried: an acceptance clears them unless the
     /// reader picked again meanwhile.
@@ -309,6 +357,12 @@ struct SlashSent {
     planning: Option<bool>,
 }
 
+struct StartGuard {
+    incarnation: Option<String>,
+    aim: Option<Aim>,
+    revision: (u64, u64),
+}
+
 /// One session's composer.
 // independent facts of one box, not a state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -320,13 +374,13 @@ pub struct Composer {
     /// panel takes the box's place until it is sent or put away.
     pub replying: Option<Arc<Question>>,
     sent: Option<Sent>,
-    /// The input id of the last failed send, with what it carried (see
-    /// [`fingerprint`]).
-    retry: Option<(String, String, Send)>,
+    retry: Option<Draft>,
     forget_input_confirm: bool,
     input_uncertain: bool,
     /// The draft handed off from Start, authorized to send once its images upload.
     initial_draft: Option<(u64, u64)>,
+    start_guard: Option<StartGuard>,
+    start_binding: Option<SubmitBinding>,
     /// The images above the box.
     pub attach: Attachments,
     /// The revision of the chips the records last saw.
@@ -735,6 +789,7 @@ impl Composer {
             || !self.field.text().trim().is_empty()
             || self.form.has_local_work()
             || !self.attach.is_empty()
+            || self.start_guard.is_some()
             || self.sending()
     }
 
@@ -746,7 +801,7 @@ impl Composer {
     /// The input id the next send of the same text will carry: the one of
     /// the failed send, kept for the retry.
     pub fn retry_id(&self) -> Option<&str> {
-        self.retry.as_ref().map(|(id, _, _)| id.as_str())
+        self.retry.as_ref().map(|draft| draft.input.as_str())
     }
 
     /// The client that controls the session instead of this one.
@@ -788,6 +843,7 @@ impl Composer {
         if self.seen_controller != client {
             self.seen_controller.clear();
             self.seen_controller.push_str(client);
+            self.armed = None;
             self.refused_by = None;
             self.confirm = None;
             self.shell_confirm = None;
@@ -806,13 +862,72 @@ impl Composer {
 
     pub(crate) fn cancel_initial(&mut self) {
         self.initial_draft = None;
+        self.start_guard = None;
+        self.start_binding = None;
     }
 
-    pub(crate) fn start_draft(&mut self, text: &str, images: Attachments) {
+    pub(crate) fn start_draft(
+        &mut self,
+        text: &str,
+        images: Attachments,
+        incarnation: Option<String>,
+        aim: Option<Aim>,
+    ) {
         self.field.set_text(text);
         self.attach = images;
-        self.initial_draft =
-            (!text.is_empty() || !self.attach.is_empty()).then(|| self.draft_revision());
+        // Photos can arrive while the workspace is being prepared.
+        if aim == Some(Aim::Goal) && !self.attach.is_empty() {
+            self.cancel_initial();
+            self.set_aim(aim);
+            self.say(GOAL_ATTACHMENTS);
+            return;
+        }
+        let revision = self.draft_revision();
+        self.initial_draft = (!text.is_empty() || !self.attach.is_empty()).then_some(revision);
+        self.start_guard = Some(StartGuard {
+            incarnation,
+            aim,
+            revision,
+        });
+    }
+
+    pub(crate) fn start_setup(
+        &mut self,
+        snap: &ev_live::SessionSnap,
+        hub: &Hub,
+        session: &SessionKey,
+    ) -> Option<(Option<Aim>, SubmitBinding)> {
+        let guard = self.start_guard.as_ref()?;
+        if guard.revision != self.draft_revision() {
+            self.cancel_initial();
+            return None;
+        }
+        let Some(expected) = guard.incarnation.as_deref().filter(|id| !id.is_empty()) else {
+            self.cancel_initial();
+            self.say("Could not confirm the created session. Review the draft and photos before sending.");
+            return None;
+        };
+        if snap.status != ev_live::Status::Live || snap.lineage.as_deref().is_none_or(str::is_empty)
+        {
+            return None;
+        }
+        let binding = hub.submit_binding(session);
+        if !binding.matches_live_incarnation(expected) {
+            self.cancel_initial();
+            self.say("The session changed. Review the draft and photos before sending.");
+            return None;
+        }
+        if snap.closed || (!snap.controller.ours && !snap.controller.client.is_empty()) {
+            self.cancel_initial();
+            self.say(
+                "The session is closed or controlled elsewhere. Review the draft before sending.",
+            );
+            return None;
+        }
+        let aim = guard.aim;
+        self.start_guard = None;
+        self.start_binding = Some(binding.clone());
+        Some((aim, binding))
     }
 
     pub(crate) fn draft_revision(&self) -> (u64, u64) {
@@ -820,12 +935,26 @@ impl Composer {
     }
 
     /// Attempts the first send after the presented composer has handled this frame's edits.
-    pub(crate) fn submit_initial(&mut self, hub: &Hub, session: &SessionKey, closed: bool) -> bool {
+    pub(crate) fn submit_initial(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        snap: &ev_live::SessionSnap,
+    ) -> bool {
+        if self.start_guard.is_some()
+            || self.planning_request_waiting()
+            || self.planning_unconfirmed
+        {
+            return false;
+        }
         let Some(draft) = self.initial_draft else {
             return false;
         };
         if draft != self.draft_revision() {
-            self.initial_draft = None;
+            self.cancel_initial();
+            return false;
+        }
+        if snap.status != ev_live::Status::Live {
             return false;
         }
         if self.draft.is_some()
@@ -839,10 +968,20 @@ impl Composer {
         }
         // a handed-off draft must never execute a command without an explicit Enter
         if self.shell_draft() {
-            self.initial_draft = None;
+            self.cancel_initial();
             return false;
         }
-        self.submit_message(hub, session, (Send::Queue, closed));
+        if let Some(original) = &self.start_binding
+            && !original.same_owner(&hub.submit_binding(session))
+        {
+            self.cancel_initial();
+            self.say("The session changed. Review the draft and photos before sending.");
+            return false;
+        }
+        let Some(mode) = self.queue_mode(snap) else {
+            return false;
+        };
+        self.submit_message(hub, session, (mode, snap.closed), false, None);
         true
     }
 
@@ -856,8 +995,9 @@ impl Composer {
         session: &SessionKey,
         blocked: Option<&str>,
         pasted_image: bool,
+        binding: SubmitBinding,
     ) -> bool {
-        self.initial_draft = None;
+        self.cancel_initial();
         if self.has_uncertain_input_retry() {
             self.say("This draft may already be sent. Restore it and choose Retry, or forget its retry before sending a new command.");
             return false;
@@ -888,7 +1028,7 @@ impl Composer {
         if (self.other.is_some() || self.refused_by.is_some())
             && (self.confirm.is_none() || self.shell_confirm != Some(revision))
         {
-            self.confirm = Some(Send::Queue);
+            self.confirm = Some(Send::Shell);
             self.shell_confirm = Some(revision);
             return false;
         }
@@ -897,8 +1037,9 @@ impl Composer {
         self.send(
             hub,
             session,
-            (Send::Queue, self.field.text().to_owned(), Vec::new()),
-            true,
+            (Send::Shell, self.field.text().to_owned(), Vec::new()),
+            binding,
+            false,
         );
         true
     }
@@ -908,19 +1049,19 @@ impl Composer {
     /// waits, or in a closed session (which says so). When another client
     /// controls the session the first call asks for a confirmation and
     /// the second takes control and sends.
-    pub fn submit(
+    pub(crate) fn submit(
         &mut self,
         hub: &Hub,
         session: &SessionKey,
         (mode, closed): (Send, bool),
+        binding: SubmitBinding,
     ) -> bool {
         self.planning_send = None;
-        // The field may have changed after the submit event in this frame.
-        // Never send an exact fork draft as an ordinary conversation input.
+        // The field can change again after a submit event in the same frame.
         if slash::fork_prompt(self.field.text()).is_some() {
             return false;
         }
-        self.submit_message(hub, session, (mode, closed))
+        self.submit_message(hub, session, (mode, closed), false, Some(binding))
     }
 
     fn has_uncertain_input_retry(&self) -> bool {
@@ -931,17 +1072,19 @@ impl Composer {
         if !self.has_uncertain_input_retry() || self.sent.is_some() {
             return None;
         }
-        let (_, saved, mode) = self.retry.as_ref()?;
+        let saved = self.retry.as_ref()?;
         let attachments = self.attach.ready().ok()?;
-        (fingerprint(self.field.text().trim_end(), &attachments, false) == *saved)
-            .then(|| mode.clone())
+        (self.field.text().trim_end() == saved.text
+            && attachments == saved.attachments
+            && !saved.is_shell())
+        .then(|| saved.mode.clone())
     }
 
     pub fn retry_input(&mut self, hub: &Hub, session: &SessionKey, closed: bool) -> bool {
         let Some(mode) = self.uncertain_input_retry() else {
             return false;
         };
-        self.submit_message_checked(hub, session, (mode, closed), true)
+        self.submit_message(hub, session, (mode, closed), true, None)
     }
 
     pub fn forget_input_retry(&mut self) {
@@ -964,16 +1107,8 @@ impl Composer {
         hub: &Hub,
         session: &SessionKey,
         (mode, closed): (Send, bool),
-    ) -> bool {
-        self.submit_message_checked(hub, session, (mode, closed), false)
-    }
-
-    fn submit_message_checked(
-        &mut self,
-        hub: &Hub,
-        session: &SessionKey,
-        (mode, closed): (Send, bool),
         explicit_retry: bool,
+        presented: Option<SubmitBinding>,
     ) -> bool {
         if self.has_uncertain_input_retry()
             && (self.uncertain_input_retry().as_ref() != Some(&mode)
@@ -992,7 +1127,19 @@ impl Composer {
             return false;
         }
         // an image that is not ready holds the message back, and says which
-        let attachments = match self.attach.ready() {
+        // A direct composer action carries the presentation the reader
+        // confirmed. A retry or automatic handoff cannot request takeover.
+        let explicit_action = presented.is_some();
+        let binding = self.start_binding.take().unwrap_or_else(|| {
+            self.retry
+                .as_ref()
+                .filter(|draft| draft.text == text)
+                .map_or_else(
+                    || presented.unwrap_or_else(|| hub.submit_binding(session)),
+                    |draft| draft.binding.clone(),
+                )
+        });
+        let attachments = match self.attach.ready_for(&binding) {
             Ok(attachments) => attachments,
             Err(why) => {
                 self.notice = Some(why);
@@ -1008,8 +1155,17 @@ impl Composer {
             self.confirm = Some(mode);
             return false;
         }
+        let take_control = explicit_action
+            && self.confirm.as_ref() == Some(&mode)
+            && !self.has_uncertain_input_retry();
         self.confirm = None;
-        self.send(hub, session, (mode, text, attachments), false);
+        self.send(
+            hub,
+            session,
+            (mode, text, attachments),
+            binding,
+            take_control,
+        );
         true
     }
 
@@ -1018,31 +1174,34 @@ impl Composer {
         hub: &Hub,
         session: &SessionKey,
         (mode, text, attachments): (Send, String, Vec<Attachment>),
-        shell: bool,
+        binding: SubmitBinding,
+        take_control: bool,
     ) {
-        // what a failed send carried goes out under its old id: the server
-        // knows whether it ever arrived; other text or other images are a
-        // new message
-        let print = fingerprint(&text, &attachments, shell);
         self.forget_input_confirm = false;
         let recovering = self.has_uncertain_input_retry()
             && self.uncertain_input_retry().as_ref() == Some(&mode);
-        let (input, mode) = match self.retry.take() {
-            Some((id, was, prior_mode))
-                if was == print
-                    && (prior_mode == mode || matches!(prior_mode, Send::PlanQueue { .. })) =>
+        let draft = match self.retry.take() {
+            Some(draft)
+                if draft.text == text && draft.attachments == attachments && draft.mode == mode =>
             {
-                (id, prior_mode)
+                draft
             }
-            _ => (ev_client::new_input_id(), mode),
+            _ => Draft {
+                input: ev_client::new_input_id(),
+                binding,
+                text,
+                attachments,
+                mode,
+            },
         };
+        let shell = draft.is_shell();
         let chips = self.attach.ready_ids();
         if shell && self.other.is_none() && self.refused_by.is_some() {
-            self.loose.push(hub.request(session, Command::Claim));
-        } else {
-            self.claim_if_needed(hub, session);
+            self.loose
+                .push(hub.request_submit(session, Command::Claim, draft.binding.clone()));
+        } else if shell {
+            self.claim_if_needed_bound(hub, session, &draft.binding);
         }
-        let text_sent = text.clone();
         // a pick goes first, and the message only when it is accepted
         let configure = (!shell && !recovering)
             .then(|| {
@@ -1054,32 +1213,23 @@ impl Composer {
                 )
             })
             .flatten();
-        let configuring = configure.is_some();
-        let request = hub.request(
-            session,
-            configure.unwrap_or_else(|| {
-                if shell {
-                    Command::Shell {
-                        id: input.clone(),
-                        command: shell_source(&text).expect("a shell draft").into(),
-                    }
-                } else {
-                    command_with(text, input.clone(), mode.clone(), attachments.clone())
-                }
-            }),
-        );
+        let (request, step) = match (take_control, configure) {
+            // A separately requested settings change needs control first.
+            (true, Some(change)) => (
+                hub.request_submit(session, Command::Claim, draft.binding.clone()),
+                SendStep::Claim(Box::new(change)),
+            ),
+            (true, None) => (draft.submit(hub, session, true), SendStep::Submit),
+            (false, change) => draft.configure_or_submit(hub, session, change),
+        };
         self.error = None;
         self.notice = None;
         self.sent = Some(Sent {
             request,
-            input,
-            text: text_sent,
-            attachments,
+            draft,
             chips,
-            mode,
-            shell,
             draft_revision: self.field.revision(),
-            configuring,
+            step,
             recovering,
             staged: self.staged.clone(),
         });
@@ -1281,6 +1431,35 @@ impl Composer {
         }
     }
 
+    pub(crate) fn clear_stop_confirmation(&mut self) {
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|(command, _)| *command == Slashed::Stop)
+        {
+            self.armed = None;
+        }
+    }
+
+    pub(crate) fn clear_presented_confirmation(&mut self) {
+        self.clear_stop_confirmation();
+        self.confirm = None;
+        self.shell_confirm = None;
+    }
+
+    pub(crate) fn clear_turn_confirmation(&mut self) {
+        self.clear_stop_confirmation();
+        if matches!(self.confirm, Some(Send::Steer(_))) {
+            self.confirm = None;
+        }
+    }
+
+    pub(crate) fn clear_shell_confirmation(&mut self) {
+        if self.shell_confirm.take().is_some() {
+            self.confirm = None;
+        }
+    }
+
     /// Records a command's request: its text stays in the box until the
     /// server accepts it.
     pub fn slash_request(&mut self, request: RequestId, what: &'static str) {
@@ -1354,62 +1533,97 @@ impl Composer {
         }
     }
 
-    /// The outcome of the `Configure` that goes before a message: its
-    /// acceptance sends the message, its failure keeps the draft and says
-    /// why, and the message is not sent.
-    fn observe_configure(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
-        let Some(asked) = self.sent.as_ref().map(|s| s.request) else {
+    /// Advance one confirmed step at a time, keeping the frozen draft
+    /// and input ID even if a later attempt fails during setup.
+    fn observe_send(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
+        let Some(pending) = &self.sent else { return };
+        let fate = requests.fate(session, pending.request);
+        if fate == Fate::Waiting {
+            return;
+        }
+        let Some(mut sent) = self.sent.take() else {
             return;
         };
-        // what was sent is taken, not copied, and only when its fate is in
-        match requests.fate(session, asked) {
-            Fate::Accepted => {
-                let Some(sent) = self.sent.take() else {
+        if fate != Fate::Unknown {
+            hub.acknowledge(session, sent.request);
+        }
+        if fate == Fate::Accepted {
+            let configure = match sent.step {
+                SendStep::Claim(change) => Some(*change),
+                SendStep::Configure => None,
+                SendStep::Submit => {
+                    self.accept_send(&sent);
                     return;
-                };
-                hub.acknowledge(session, sent.request);
-                let request = hub.request(
-                    session,
-                    command_with(
-                        sent.text.clone(),
-                        sent.input.clone(),
-                        sent.mode.clone(),
-                        sent.attachments.clone(),
-                    ),
-                );
-                self.sent = Some(Sent {
-                    request,
-                    configuring: false,
-                    ..sent
-                });
-            }
-            Fate::Failed(error) => {
-                let Some(sent) = self.sent.take() else {
-                    return;
-                };
-                if let RequestError::NotController { controller } = error {
-                    self.confirm = Some(sent.mode);
-                    if !controller.is_empty() {
-                        self.refused_by = Some(controller.to_string());
-                    }
                 }
-                self.error = Some(match classify(error) {
-                    Failure::Control => {
-                        "Another client took control first; your message is back in the box"
-                            .to_owned()
-                    }
-                    Failure::Closed => CLOSED.to_owned(),
-                    Failure::Other => format!(
-                        "Could not switch the model: {error}. Your message is back in the box."
-                    ),
+            };
+            (sent.request, sent.step) = sent.draft.configure_or_submit(hub, session, configure);
+            self.sent = Some(sent);
+            return;
+        }
+
+        if let Fate::Failed(RequestError::NotController { controller }) = fate {
+            if sent.draft.is_shell() {
+                self.refused_by = Some(if controller.is_empty() {
+                    "?".into()
+                } else {
+                    controller.to_string()
                 });
-                hub.acknowledge(session, sent.request);
+                let same = self.shell_draft() && self.field.revision() == sent.draft_revision;
+                self.confirm = same.then(|| sent.draft.mode.clone());
+                self.shell_confirm = same.then_some(sent.draft_revision);
+            } else if !self.shell_draft() {
+                self.confirm = Some(match &sent.draft.mode {
+                    Send::PlanQueue { .. } => Send::Queue,
+                    mode => mode.clone(),
+                });
+                if !controller.is_empty() {
+                    self.refused_by = Some(controller.to_string());
+                }
             }
-            Fate::Unknown => {
-                self.error = Some(UNKNOWN.to_owned());
-                self.sent = None;
+        }
+        let input_unknown = !sent.draft.is_shell()
+            && matches!(sent.step, SendStep::Submit)
+            && (fate == Fate::Unknown
+                || matches!(fate, Fate::Failed(error) if error.is_uncertain()));
+        self.input_uncertain |= input_unknown;
+        self.error = Some(if self.input_uncertain && !sent.draft.is_shell() {
+            UNKNOWN.to_owned()
+        } else {
+            send_failure(&sent, fate)
+        });
+        if !sent.draft.is_shell() {
+            let merged = stack(&sent.draft.text, self.field.text());
+            if merged != self.field.text() {
+                self.field.set_text(&merged);
             }
-            Fate::Waiting => {}
+        }
+        self.retry = (self.input_uncertain
+            || !matches!(&sent.draft.mode, Send::PlanQueue { .. })
+            || !matches!(sent.step, SendStep::Submit))
+        .then_some(sent.draft);
+    }
+
+    /// Only the accepted text and chips leave. The user may have typed
+    /// more or changed model while the request was in flight.
+    fn accept_send(&mut self, sent: &Sent) {
+        let draft = self.field.text();
+        if sent.draft.is_shell() {
+            if self.field.revision() == sent.draft_revision && draft == sent.draft.text {
+                self.field.set_text("");
+            }
+            self.refused_by = None;
+        } else if !self.shell_draft() {
+            let left = remainder(draft, &sent.draft.text);
+            if left != draft {
+                self.field.set_text(&left);
+            }
+        }
+        self.attach.remove_sent(&sent.chips);
+        self.error = None;
+        self.retry = None;
+        self.input_uncertain = false;
+        if !sent.draft.is_shell() && !sent.recovering && self.staged == sent.staged {
+            self.staged = Staged::default();
         }
     }
 
@@ -1446,13 +1660,22 @@ impl Composer {
     }
 
     /// Takes control before an action that does so on its first use
-    /// (Stop, a decision, an answer), when another client has it.
+    /// (a decision or an answer), when another client has it.
     pub fn claim_if_needed(&mut self, hub: &Hub, session: &SessionKey) {
         if self.other.is_some() {
-            // its outcome is not shown: every caller sends the action it
-            // claims for right after, on the same ordered queue, and that
-            // action fails as `NotController` when the claim did not hold
-            let id = hub.request(session, Command::Claim);
+            let binding = hub.submit_binding(session);
+            self.claim_if_needed_bound(hub, session, &binding);
+        }
+    }
+
+    pub(crate) fn claim_if_needed_bound(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        binding: &SubmitBinding,
+    ) {
+        if self.other.is_some() {
+            let id = hub.request_submit(session, Command::Claim, binding.clone());
             self.loose.push(id);
         }
     }
@@ -1473,6 +1696,23 @@ impl Composer {
         self.deciding.is_some()
     }
 
+    pub(crate) fn request_stop(
+        &self,
+        hub: &Hub,
+        session: &SessionKey,
+        turn: &str,
+        binding: SubmitBinding,
+    ) -> RequestId {
+        hub.request_submit(
+            session,
+            Command::Interrupt {
+                turn: turn.into(),
+                take_control: self.other_controller().is_some(),
+            },
+            binding,
+        )
+    }
+
     /// Records the stop that was sent: the status reads "Stopping" until
     /// it finishes. Only `stopping` follows it, so one branch owns its
     /// outcome: a refusal is told, and the id is acknowledged once.
@@ -1490,8 +1730,6 @@ impl Composer {
     /// the draft and shows its error, an acceptance clears the field. Only
     /// the outcome of the composer's own request counts, and it is
     /// acknowledged once acted on.
-    // reconcile request outcomes against the same draft in one pass
-    #[allow(clippy::too_many_lines)]
     pub fn observe(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
         self.loose.retain(|id| match requests.fate(session, *id) {
             Fate::Accepted | Fate::Failed(_) => {
@@ -1507,125 +1745,7 @@ impl Composer {
         self.observe_stop(hub, requests, session);
         self.observe_slash(hub, requests, session);
         self.observe_decision(hub, requests, session, None);
-        let asked = self.sent.as_ref().map(|s| (s.request, s.configuring));
-        if let Some((_, true)) = asked {
-            self.observe_configure(hub, requests, session);
-        } else if let Some((asked, false)) = asked {
-            // what was sent is taken, not copied, and only when its fate
-            // is in: a send that waits costs nothing to look at
-            match requests.fate(session, asked) {
-                Fate::Failed(error) => {
-                    let Some(sent) = self.sent.take() else {
-                        return;
-                    };
-                    if let RequestError::NotController { controller } = error {
-                        if sent.shell {
-                            self.refused_by = Some(if controller.is_empty() {
-                                "?".into()
-                            } else {
-                                controller.to_string()
-                            });
-                            let same =
-                                self.shell_draft() && self.field.revision() == sent.draft_revision;
-                            self.confirm = same.then(|| sent.mode.clone());
-                            self.shell_confirm = same.then_some(sent.draft_revision);
-                        } else if !self.shell_draft() {
-                            self.confirm = Some(match &sent.mode {
-                                Send::PlanQueue { .. } => Send::Queue,
-                                mode => mode.clone(),
-                            });
-                            if !controller.is_empty() {
-                                self.refused_by = Some(controller.to_string());
-                            }
-                        }
-                    }
-                    self.error = Some(if sent.shell {
-                        match error {
-                            RequestError::Uncertain(_) => format!("{error}. Check the feed; Enter with the same draft reuses this command's ID."),
-                            RequestError::NotController { .. } => "Another client took control first; your command is still in the box.".into(),
-                            RequestError::Failed(_) | RequestError::MemoryWatchDecode(_) => format!("Could not run the shell command: {error}."),
-                        }
-                    } else if error.is_uncertain() || self.input_uncertain {
-                        UNKNOWN.to_owned()
-                    } else {
-                        failure_text(error)
-                    });
-                    // the failed text is back in the box without losing
-                    // what was typed since (the old viewer's
-                    // `composer::stack`)
-                    if !sent.shell {
-                        let merged = stack(&sent.text, self.field.text());
-                        if merged != self.field.text() {
-                            self.field.set_text(&merged);
-                        }
-                    }
-                    self.input_uncertain |= !sent.shell && error.is_uncertain();
-                    self.retry = (self.input_uncertain
-                        || !matches!(sent.mode, Send::PlanQueue { .. }))
-                    .then(|| {
-                        (
-                            sent.input,
-                            fingerprint(&sent.text, &sent.attachments, sent.shell),
-                            sent.mode,
-                        )
-                    });
-                    hub.acknowledge(session, sent.request);
-                }
-                Fate::Accepted => {
-                    let Some(sent) = self.sent.take() else {
-                        return;
-                    };
-                    // only the accepted text leaves the box: what was
-                    // typed while the request was outstanding stays
-                    let draft = self.field.text();
-                    if sent.shell {
-                        if self.field.revision() == sent.draft_revision && draft == sent.text {
-                            self.field.set_text("");
-                        }
-                        self.refused_by = None;
-                    } else if !self.shell_draft() {
-                        let left = remainder(draft, &sent.text);
-                        if left != draft {
-                            self.field.set_text(&left);
-                        }
-                    }
-                    self.attach.remove_sent(&sent.chips);
-                    self.error = None;
-                    self.retry = None;
-                    self.input_uncertain = false;
-                    if !sent.shell && !sent.recovering && self.staged == sent.staged {
-                        self.staged = Staged::default();
-                    }
-                    hub.acknowledge(session, sent.request);
-                }
-                Fate::Unknown => {
-                    let Some(sent) = self.sent.take() else {
-                        return;
-                    };
-                    // the hub dropped the outcome before this read it:
-                    // it may have been accepted or have failed. Nothing
-                    // is assumed: the text goes back in the box and the
-                    // same input id stays for the retry, which the
-                    // server records once when the text is the same
-                    self.error = Some(if sent.shell {
-                        "Shell command acceptance is unknown. Check the feed; Enter with the same draft reuses this command's ID.".into()
-                    } else {
-                        let merged = stack(&sent.text, self.field.text());
-                        if merged != self.field.text() {
-                            self.field.set_text(&merged);
-                        }
-                        UNKNOWN.into()
-                    });
-                    self.input_uncertain = !sent.shell;
-                    self.retry = Some((
-                        sent.input,
-                        fingerprint(&sent.text, &sent.attachments, sent.shell),
-                        sent.mode,
-                    ));
-                }
-                Fate::Waiting => {}
-            }
-        }
+        self.observe_send(hub, requests, session);
         if let Some(request) = self.form.sent {
             match requests.fate(session, request) {
                 // the picks and the words stay: the reader sends again
@@ -1695,7 +1815,8 @@ impl Composer {
             && snap.question.is_none()
             && self.replying.is_none()
             && self.other_controller().is_none()
-            && self.submit(hub, session, (mode, snap.closed))
+            && slash::fork_prompt(self.field.text()).is_none()
+            && self.submit_message(hub, session, (mode, snap.closed), false, None)
     }
 
     pub fn planning_send_blocked(&self) -> bool {
@@ -1745,6 +1866,41 @@ impl Composer {
             self.planning_receipt = None;
         }
         self.planning_receipt.is_some() || snap.facts.planning_pending.is_some()
+    }
+
+    /// Freeze the observed selection and journal for an ordinary queued message.
+    pub(crate) fn queue_mode(&self, snap: &ev_live::SessionSnap) -> Option<Send> {
+        let (lineage, selected) = self.queue_target(snap)?;
+        Some(Send::GuardedQueue {
+            lineage: lineage.to_owned(),
+            expected_planning: selected,
+        })
+    }
+
+    pub(crate) fn queue_target<'a>(
+        &self,
+        snap: &'a ev_live::SessionSnap,
+    ) -> Option<(&'a str, bool)> {
+        let lineage = snap
+            .lineage
+            .as_deref()
+            .filter(|lineage| !lineage.is_empty() && snap.status == ev_live::Status::Live)?;
+        let selected = self
+            .planning_receipt
+            .as_ref()
+            .filter(|(receipt, _)| receipt.lineage.as_deref() == Some(lineage))
+            .map_or_else(
+                || {
+                    snap.facts.planning_pending.unwrap_or_else(|| {
+                        snap.facts
+                            .planning
+                            .as_ref()
+                            .is_some_and(|plan| plan.enabled)
+                    })
+                },
+                |(_, expected)| *expected,
+            );
+        Some((lineage, selected))
     }
 
     fn observe_slash(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
@@ -1992,6 +2148,9 @@ const VOICE_INSET: f32 = 9.0;
 /// What a closed session says where the composer was.
 pub const CLOSED: &str = "This session is closed";
 
+pub(crate) const GOAL_ATTACHMENTS: &str =
+    "Goals cannot include photos. Remove the photos to set a goal, or send them in a message.";
+
 /// Declares the composer and returns what the reader did.
 // the panels of one frame, in order
 #[allow(clippy::too_many_lines)]
@@ -2224,9 +2383,10 @@ pub(crate) fn show(
                         Id::new("retry-plan-queue"),
                         Button::new(
                             Kind::Ghost,
-                            if composer.uncertain_input_retry().is_some_and(|mode| {
-                                matches!(mode, Send::Steer | Send::SteerTurn(_))
-                            }) {
+                            if composer
+                                .uncertain_input_retry()
+                                .is_some_and(|mode| matches!(mode, Send::Steer(_)))
+                            {
                                 "Retry steer"
                             } else {
                                 "Retry queue"
@@ -2246,9 +2406,10 @@ pub(crate) fn show(
                             Kind::Ghost,
                             match (
                                 composer.forget_input_confirm,
-                                composer.retry.as_ref().is_some_and(|(_, _, mode)| {
-                                    matches!(mode, Send::Steer | Send::SteerTurn(_))
-                                }),
+                                composer
+                                    .retry
+                                    .as_ref()
+                                    .is_some_and(|draft| matches!(&draft.mode, Send::Steer(_))),
                             ) {
                                 (true, true) => "Confirm forget steer retry",
                                 (false, true) => "Forget steer retry",
@@ -2278,7 +2439,11 @@ pub(crate) fn show(
                 }
                 if view.pending > 0 && composer.sending() {
                     ui.container(Id::new("sending-box"), &line, |ui| {
-                        let text = if composer.sent.as_ref().is_some_and(|sent| sent.shell) {
+                        let text = if composer
+                            .sent
+                            .as_ref()
+                            .is_some_and(|sent| sent.draft.is_shell())
+                        {
                             "Starting shell command…"
                         } else {
                             "Sending…"
@@ -3037,23 +3202,5 @@ mod tests {
         assert_eq!(c.take_aim(), Some(Aim::Goal));
         assert_eq!(c.field.text(), "ab");
         assert_eq!(c.field.selection(), (1, 1));
-    }
-
-    #[test]
-    fn the_two_modes_map_to_the_two_submit_modes() {
-        for (mode, wire) in [
-            (Send::Steer, SubmitMode::Steer),
-            (Send::Queue, SubmitMode::Queue),
-        ] {
-            assert_eq!(
-                command("hi".into(), "id1".into(), mode),
-                Command::Submit {
-                    text: "hi".into(),
-                    id: "id1".into(),
-                    mode: wire,
-                    attachments: Vec::new(),
-                }
-            );
-        }
     }
 }

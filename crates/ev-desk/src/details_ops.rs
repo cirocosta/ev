@@ -149,7 +149,8 @@ impl Desk {
             };
             // one change at a time: the buttons are off while it is out
             if !self.details.get(key).is_some_and(Details::goal_busy) {
-                let request = self.wiring.hub().request(key, Command::Goal(goal));
+                let hub = self.wiring.hub();
+                let request = hub.request_submit(key, Command::Goal(goal), hub.submit_binding(key));
                 if let Some(d) = self.details.get_mut(key) {
                     d.set_goal(true, None);
                 }
@@ -259,7 +260,11 @@ impl Desk {
                 objective: text.clone(),
             }),
         };
-        let request = hub.request(key, command);
+        let request = if field == Field::Goal {
+            hub.request_submit(key, command, hub.submit_binding(key))
+        } else {
+            hub.request(key, command)
+        };
         self.details_saves.push(Save {
             serial,
             key: key.clone(),

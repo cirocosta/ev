@@ -34,6 +34,10 @@ impl RuntimeFactory for Capture {
 }
 
 impl Provider for Adapter {
+    fn supports_native_replay(&self) -> bool {
+        self.codex.supports_native_replay()
+    }
+
     fn model(&self) -> &str {
         self.codex.model()
     }
@@ -93,12 +97,16 @@ impl Provider for Adapter {
 }
 
 fn fixture() -> (Capture, PathBuf, Manager, Arc<Session>) {
+    fixture_for(SOL)
+}
+
+fn fixture_for(model: &str) -> (Capture, PathBuf, Manager, Arc<Session>) {
     let capture = Capture::default();
     let (root, manager, session) = fixture_as(
         Arc::new(capture.clone()),
         Settings {
             provider: "codex".into(),
-            model: SOL.into(),
+            model: model.into(),
             effort: "medium".into(),
             ..settings_for_test()
         },
@@ -215,6 +223,13 @@ fn reasoning_effort_resume_and_model_switch_keep_durable_milestones() {
     turn(&session, "after resume with unchanged selection");
     configure(&session, "gpt-6-luna", "");
     turn(&session, "unsupported in-history update");
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(capture.clone()));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
     configure(&session, SOL, "low");
     turn(&session, "after return to the supported model");
 
@@ -224,18 +239,80 @@ fn reasoning_effort_resume_and_model_switch_keep_durable_milestones() {
         .map(|bytes| serde_json::from_slice(bytes).unwrap())
         .collect();
     assert_eq!(requests.len(), 5);
-    assert_eq!(requests[2]["reasoning"]["effort"], "high");
-    assert_eq!(updates(&requests[2]), ["medium", "high", "high"]);
+    let mut before = requests[1].clone();
+    let mut resumed = requests[2].clone();
+    let before_input = before["input"].take();
+    let resumed_input = resumed["input"].take();
+    assert_eq!(before, resumed, "resumption changed the request envelope");
+    assert!(
+        resumed_input
+            .as_array()
+            .unwrap()
+            .starts_with(before_input.as_array().unwrap()),
+        "resumption changed the request prefix"
+    );
+    assert_eq!(updates(&requests[2]), ["medium", "high"]);
     assert_eq!(requests[3]["reasoning"]["effort"], "high");
     assert_eq!(updates(&requests[3]), [] as [&str; 0]);
     assert_eq!(requests[4]["reasoning"]["effort"], "low");
-    assert_eq!(updates(&requests[4]), ["medium", "high", "high", "low"]);
+    assert_eq!(updates(&requests[4]), ["medium", "high", "low"]);
     assert!(
         requests
             .iter()
             .all(|request| request["prompt_cache_key"] == requests[0]["prompt_cache_key"])
     );
     drop(encoded);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn terra_preserves_the_cached_prefix_on_resume_and_fork() {
+    let (capture, root, manager, session) = fixture_for("gpt-6.1-terra");
+    let id = text(&session.info(), "id").to_owned();
+    turn(&session, "first");
+    configure(&session, "", "high");
+    turn(&session, "second");
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(capture.clone()));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    turn(&session, "third");
+    let boundary = session
+        .events()
+        .into_iter()
+        .rev()
+        .find(|event| event["type"] == "message")
+        .unwrap()["seq"]
+        .as_u64()
+        .unwrap();
+    let fork = manager.fork(&id, &new_id(), boundary).unwrap();
+    turn(&fork, "independent branch");
+    let requests = lock(&capture.requests);
+    let before: Value = serde_json::from_slice(&requests[1]).unwrap();
+    let after: Value = serde_json::from_slice(&requests[2]).unwrap();
+    assert_eq!(before["reasoning"], after["reasoning"]);
+    assert!(
+        after["input"]
+            .as_array()
+            .unwrap()
+            .starts_with(before["input"].as_array().unwrap())
+    );
+    assert_eq!(updates(&after), ["medium", "high"]);
+    let branch: Value = serde_json::from_slice(&requests[3]).unwrap();
+    assert_eq!(branch["reasoning"], after["reasoning"]);
+    assert_eq!(branch["prompt_cache_key"], after["prompt_cache_key"]);
+    assert!(
+        branch["input"]
+            .as_array()
+            .unwrap()
+            .starts_with(after["input"].as_array().unwrap())
+    );
+    assert_eq!(updates(&branch), ["medium", "high"]);
+    drop(requests);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

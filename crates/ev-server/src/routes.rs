@@ -67,6 +67,7 @@ pub(crate) enum Handler {
     Async(fn(Call) -> Pending),
     /// Takes a catalogue turn before it takes a blocking worker.
     SessionList,
+    SessionPage,
 }
 
 pub(crate) struct Route {
@@ -250,11 +251,13 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/terminals/{}", CLIENT, Empty, Blocking(terminal::describe)),
         route(M::DELETE, "/v1/terminals/{}", CLIENT, Empty, Blocking(terminal::close)),
         // sessions
+        route(M::GET, "/v1/session-page", CLIENT, Empty, Handler::SessionPage),
         route(M::GET, "/v1/sessions", CLIENT, Empty, Handler::SessionList),
         route(M::POST, "/v1/sessions", CLIENT, JSON, Blocking(sessions::create)),
         route(M::GET, "/v1/sessions/{}/events", CLIENT, Empty, Async(sessions::events)),
         // every command a client sends a session; each takes any client.
         route(M::POST, "/v1/sessions/{}/commands", CLIENT, JSON, Blocking(sessions::command)),
+        route(M::GET, "/v1/sessions/{}/inputs/{}", CLIENT, Empty, Blocking(sessions::input_status)),
         route(M::GET, "/v1/sessions/{}/questions", CLIENT, Empty, Blocking(sessions::questions)),
         route(M::GET, "/v1/sessions/{}/questions/{}", CLIENT, Empty, Blocking(sessions::question)),
         route(M::POST, "/v1/sessions/{}/questions/{}/{}", CLIENT, Read(128 << 10), Blocking(sessions::question_operation)),
@@ -276,6 +279,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/image", CLIENT, Empty, Blocking(sessions::image)),
         route(M::GET, "/v1/sessions/{}/document/image", CLIENT, Empty, Blocking(sessions::document_image)),
         route(M::POST, "/v1/sessions/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob)),
+        route(M::POST, "/v1/sessions/{}/incarnations/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob_guarded)),
         route(M::GET, "/v1/sessions/{}/blobs/{}", CLIENT, Empty, Blocking(sessions::blob)),
         route(M::GET, "/v1/sessions/{}/visual-preview", CLIENT, Empty, Async(crate::visual_preview::get)),
         route(M::POST, "/v1/mermaid-preview", CLIENT, Read(16 << 10), Async(crate::visual_preview::post_mermaid)),

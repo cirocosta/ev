@@ -92,7 +92,6 @@ fn waits(
                 },
             ),
             None,
-            super::refused,
         )
         .unwrap();
     waits.into_inner()
@@ -215,4 +214,146 @@ fn the_waits_stop_growing_at_half_the_longest() {
     assert!((MAX_DELAY / 2..MAX_DELAY).contains(&backoff.wait()));
     backoff.reset();
     assert!((FIRST_DELAY..2 * FIRST_DELAY).contains(&backoff.wait()));
+}
+
+#[test]
+fn replaced_lineage_resets_before_replay() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
+    let server = std::thread::spawn(move || {
+        let first = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#;
+        let close = r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"close"}"#;
+        for (lineage, body, after) in [
+            ("old", format!("{first}\n"), 0),
+            ("new", format!("{close}\n"), 1),
+            ("new", format!("{first}\n{close}\n"), 0),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains(&format!("after={after} ")));
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            write!(stream, "HTTP/1.1 200 OK\r\nX-Ev-Lineage: {lineage}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let mut signals = Vec::new();
+    Client::new(endpoint, "test")
+        .follow_paced(
+            "s",
+            0,
+            |signal| {
+                signals.push(match signal {
+                    Signal::Connected => "connected",
+                    Signal::Lineage(_) => "lineage",
+                    Signal::Lost(_) => "lost",
+                    Signal::Reset => "reset",
+                    Signal::Event(_) => "event",
+                    _ => "other",
+                });
+                ControlFlow::Continue(())
+            },
+            (
+                Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(1)),
+                |_| false,
+            ),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        signals,
+        [
+            "connected",
+            "lineage",
+            "event",
+            "lost",
+            "reset",
+            "connected",
+            "lineage",
+            "event",
+            "event"
+        ]
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn complete_corrupt_records_end_both_followers() {
+    for body in [
+        "not json\n",
+        "{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n",
+    ] {
+        for stoppable in [false, true] {
+            let (client, server) = crate::tests::server(vec![body.into()]);
+            let mut lost = false;
+            let mut handle = |signal| {
+                if matches!(signal, Signal::Lost(_)) {
+                    lost = true;
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            };
+            let result = if stoppable {
+                client.follow_until("s", 0, &crate::Stop::new(), &mut handle)
+            } else {
+                client.follow("s", 0, &mut handle)
+            };
+            server.join().unwrap();
+            assert!(
+                matches!(result, Err(crate::Error::Decode(_))),
+                "{body:?}, stoppable={stoppable}, result={result:?}"
+            );
+            assert!(!lost);
+        }
+    }
+}
+
+#[test]
+fn cut_records_reconnect_from_the_last_complete_sequence() {
+    let first = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"message"}"#;
+    let second = r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"message"}"#;
+    let close =
+        |seq| format!("{{\"seq\":{seq},\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"close\"}}\n");
+    // A JSON object without a newline is still part of the cut record.
+    for (suffix, replay, expected) in [
+        (r#"{"seq":2,"#, close(2), &[1, 2][..]),
+        (second, format!("{second}\n{}", close(3)), &[1, 2, 3]),
+    ] {
+        let (client, requests) = crate::tests::server(vec![format!("{first}\n{suffix}"), replay]);
+        let mut seqs = Vec::new();
+        let mut reconnects = 0;
+        client
+            .follow_paced(
+                "s",
+                0,
+                |signal| {
+                    if let Signal::Event(event) = signal {
+                        seqs.push(event.seq);
+                    }
+                    ControlFlow::Continue(())
+                },
+                (
+                    Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(1)),
+                    |_| {
+                        reconnects += 1;
+                        reconnects > 1
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        assert_eq!(seqs, expected, "cut at {suffix:?}");
+        assert_eq!(reconnects, 1, "cut at {suffix:?}");
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 2, "cut at {suffix:?}");
+        assert!(requests[0].0.contains("after=0 "), "cut at {suffix:?}");
+        assert!(requests[1].0.contains("after=1 "), "cut at {suffix:?}");
+    }
 }

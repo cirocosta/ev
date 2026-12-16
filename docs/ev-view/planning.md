@@ -18,8 +18,8 @@ any code changes. The smallest example, typed in the viewer's
 Typing `/plan` and a space turns the message box into Plan mode: the
 command leaves the box, the box takes Plan mode's color, and the words
 after it stay as your next message. A word such as `/planner` stays
-text. Home's box does the same: the new session asks for Plan mode
-before it receives the words. `/goal` on Home starts the session with
+text. Home's box does the same: the new session confirms Plan mode
+before it sends the words. `/goal` on Home starts the session with
 the words as its goal.
 
 From a script, `ev ask --plan -- "Add a --dry-run flag"` turns Plan mode
@@ -95,6 +95,11 @@ material risks or assumptions.
   To address that turn directly, choose **Steer current turn** in the
   viewer or use `/steer TEXT` in the terminal. If that turn has ended,
   ev refuses the steer rather than delivering it to the next turn.
+- A queued message keeps the Plan selection it was sent with. If the
+  selection changes before the server accepts it, the message stays in
+  the composer for review. If the result is unknown, **Retry queue**
+  sends the same request. **Forget queue retry** requires confirmation:
+  the earlier request may already have been accepted.
 - Implementing a plan still requires an idle, open session: no running
   turn, no queued input, and no unfinished or undelivered child work.
 - You cannot change Plan mode while a goal is working:
@@ -122,6 +127,15 @@ material risks or assumptions.
    it revises it.
 4. Wait for **Plan ready**.
 
+On Home, the viewer waits for the new session and confirmation of its
+Plan selection before sending the first request. If it cannot establish
+the session identity, or the session was replaced, it keeps the draft
+and photos local for review. An edit while the session opens also stops
+automatic submission; review the draft and send it from the session. If
+the first message is refused or its result is unknown, its text and
+photos remain for manual retry. The retry uses the same input and does
+not upload the same photos again.
+
 The Plan line appears once there is something to act on: a draft
 file, a failed check, or a ready plan. It starts with a state label,
 followed by the draft's path or a note about the file:
@@ -132,7 +146,7 @@ followed by the draft's path or a note about the file:
 | **Plan ready** | The model presented the plan, the saved file still matches what it presented, and the session is idle. |
 | **Plan changed; review and present it again** | Shown after the path: the file changed after the model presented it. |
 | **Plan draft check failed** | The viewer could not read the file. |
-| **Plan** | The mode is off, no goal is in progress, and the draft from earlier is still available. |
+| **Plan** | The mode is off, no uncleared goal remains, and the draft from earlier is still available. |
 
 A plan stops being ready when you send a new message, when the draft is
 saved through the viewer, when Plan mode is switched, or when a turn
@@ -149,9 +163,10 @@ box. The draft file stays.
 
 When the Plan line reads **Plan ready**, click **Implement until
 complete**. First clear your own unsent work:
-the viewer refuses while the message field holds text, or while
-attachments, review comments, a fork draft, an unsaved file, or a
-pending send exist.
+the viewer refuses while the message field holds text or attachments,
+a send is pending, or a draft editor or file has unsaved work. If another
+client controls the session, the first click asks you to take control;
+click again to take control and implement.
 
 Acceptance is one step. The viewer sends the exact version and text of
 the plan that you reviewed. The server checks them against the file and
@@ -179,7 +194,8 @@ If the request gets no reply, for example because the connection
 dropped, it may still have succeeded. The Plan line shows **Retry
 implementation**, which resends the same request; the server recognizes
 the repeat and does not start a second run. A definite refusal clears the
-retry.
+retry. The retry disappears if the plan moves on or its presented
+version changes.
 
 ## While the goal runs
 
@@ -189,26 +205,30 @@ continues while the goal is working and its optional token budget permits
 it. The handoff starts without a token cap. A stopped or failed turn or a
 restart pauses the goal.
 
-The inspector's **Goal** section shows **Working**, **Paused**, **Blocked**,
-**Budget reached**, or **Complete**, plus the token budget and the objective.
-Historical goals may show **Verified**. Resuming preserves usage.
-Editing first puts `/goal edit OBJECTIVE` in an empty
-composer; an existing composer draft stays intact.
+The inspector's **Goal** section shows the status, token usage and
+objective. Historical goals may show **Verified**. Use **Pause** or
+**Resume** for a working or paused goal, **Edit** to change its objective
+in the inspector, and **Clear** to remove it. Resuming preserves usage.
+A goal stopped by its budget can resume once its cap is raised or removed.
+The composer keeps its goal color and status when the inspector is hidden.
 
-The **Plan** section opens the available draft file in the editor, even
-after Plan mode ends or when no progress steps have been recorded. The
-section offers **Recheck** when a draft is unavailable, so a paused goal
-can recover from a failed check without sending a message. The
-viewer does not show a separate accepted-plan reader. The timeline stays
-available. The composer keeps its goal color and indicator when the
-inspector is folded or hidden.
+The inspector's **Plan** section shows the progress checklist recorded by
+the `plan` tool. It is separate from the Plan mode draft. Use the Plan
+line above the composer to open or recheck that draft when the line is
+available. The line is hidden after Plan mode ends while a goal remains.
 
 To set, raise or remove a token cap, send `goal.edit` with `token_budget`
 through the [session API](../http-api-commands.md#goals).
 
 A goal does not need Plan mode. Typing `/goal` and a space turns the composer into
 Goal mode; Enter sets its text as the objective and starts the goal
-directly, with the same tools and Goal section.
+directly, with the same tools and Goal section. Goals cannot include
+photos: remove the photos before setting a goal, or send them in a message.
+On Home, a goal with photos does not create a session. If a photo is added
+while a workspace is being prepared, the resulting session keeps the goal
+draft and photo for review instead of sending the goal or uploading the
+photo.
+
 [Goals](../goals.md) covers the token budget and stop conditions.
 
 ## Mode changes in the feed
@@ -226,7 +246,6 @@ blocked, budget-limited, or cleared. Legacy verification has its own label.
   verdict that queues another turn draw none.
 - A separator is not a button and not a message from the model. It stays
   visible beside folded tool calls and is left out of copied answer text.
-- Review comments made before separators existed keep their targets.
 - A fork does not copy the source session's planning and goal events, so
   it shows no separators for them.
 
@@ -236,18 +255,14 @@ blocked, budget-limited, or cleared. Legacy verification has its own label.
   `present_plan`, the readiness checks, and `implement_plan`, the
   single-entry handoff.
 - [goals.rs](../../crates/ev-session/src/goals.rs): `Session::goal` for
-  set, edit, pause, resume, and clear, and `after_turn`, which runs the
-  audit and queues the next turn.
+  set, edit, pause, resume, and clear. `after_turn` queues a continuation
+  when the working goal and pending work permit it.
 - [goal.rs](../../crates/ev-protocol/src/goal.rs): `Goal`, its statuses,
-  verdicts, and `DEFAULT_GOAL_BUDGET`.
+  optional token budget, and historical audit verdicts.
 - [state.rs](../../crates/ev-protocol/src/state.rs):
   `planning_switch_ready`, and the events that clear a presented plan.
 - [context.rs](../../crates/ev-session/src/context.rs): the planning
   instructions the model receives.
-- [session/planning.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/planning.rs)
-  (ev-view): the Plan line, the recheck, and the implement request.
-- [inspector.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/inspector.rs) and
-  [judging.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/judging.rs):
-  the goal controls and verdicts in the feed.
-- The Decisions role resolves to the judge in `ev-provider`; start from
-  `goals_available` in [goals.rs](../../crates/ev-session/src/goals.rs).
+- [plan_ops.rs](../../crates/ev-desk/src/plan_ops.rs) and
+  [plan.rs](../../crates/ev-desk/src/chrome/plan.rs): the viewer's Plan
+  actions and presentation.

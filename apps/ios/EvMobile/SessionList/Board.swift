@@ -54,6 +54,9 @@ struct Started: Hashable {
     /// The pairing it was sent on (#1691): see `opening(on:)` and
     /// `StartPairing`.
     var pairing: Endpoint?
+    var incarnation: String?
+    var planningReceipt: SessionModel.PlanningReceipt?
+    var recovers = false
 
     /// What a page made with `endpoint`'s client sends and opens by
     /// itself: the start's message and its room, on the pairing that
@@ -121,9 +124,11 @@ struct Board: View {
                     on(started.ref.server) { client in
                         let once = started.opening(on: client.endpoint)
                         SessionView(
-                            client: client, id: started.ref.id, initial: model.session(started.ref),
+                            sessions: model, client: client, id: started.ref.id, initial: model.session(started.ref),
                             first: once.message, firstID: once.input, firstAttachments: once.attachments,
-                            planning: once.planning, live: once.live
+                            planning: once.planning, live: once.live, recovers: once.recovers,
+                            firstIncarnation: once.incarnation,
+                            firstPlanningReceipt: once.planningReceipt
                         )
                         .onAppear { opened(started.ref) }
                         .onDisappear { closed(started.ref) }
@@ -141,7 +146,7 @@ struct Board: View {
                     on(ref.server) { client in
                         // a start the app ended before it sent: sent now (#1566).
                         SessionView(
-                            client: client, id: ref.id, initial: model.session(ref), recovers: true
+                            sessions: model, client: client, id: ref.id, initial: model.session(ref), recovers: true
                         )
                         .onAppear { opened(ref) }
                         .onDisappear { closed(ref) }

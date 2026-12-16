@@ -380,6 +380,20 @@ impl Desk {
         };
         let hub = self.wiring.hub();
         let snap = std::sync::Arc::clone(tab.data.facts());
+        use crate::feed::view::PresentedAction;
+        let action = if out.shell.is_some() {
+            Some(PresentedAction::Shell)
+        } else if out.submitted == Some(true) {
+            Some(PresentedAction::Queue)
+        } else if out.submitted == Some(false) {
+            Some(PresentedAction::Send)
+        } else {
+            None
+        };
+        let presented = action.and_then(|action| tab.data.presented_binding(hub, action));
+        let turn_presented = (out.escape || out.action.is_some() || out.steer.is_some())
+            .then(|| tab.data.presented_binding(hub, PresentedAction::Turn))
+            .flatten();
         let key = tab.key.clone();
         // a question that waits comes first; a card's reply panel only
         // while none does
@@ -388,38 +402,40 @@ impl Desk {
         let question = snap.question.as_deref().or(card);
         let mut card_reply = None;
         let composer = &mut tab.data.composer;
-        // Enter steers a running turn; Cmd-Enter queues; with no turn
-        // both start one
-        let planning_queues = composer.planning_queues(&snap);
-        let mode = |queue: bool| {
-            if snap.running && !queue && !planning_queues {
-                Send::Steer
-            } else {
-                Send::Queue
-            }
-        };
+        let plan_start_ready = out.aim != Some(composer::Aim::Plan)
+            || out.submitted.is_none()
+            || composer.queue_mode(&snap).is_some();
         let mut goal = None;
+        let mut start_uploads = None;
         let sent = if let Some((revision, queue)) = out.shell {
-            let blocked = if queue {
-                Some("Shell commands are not queued. Press Enter to run.")
-            } else if snap.closed {
-                Some(composer::CLOSED)
-            } else if snap
-                .facts
-                .planning
-                .as_ref()
-                .is_some_and(|plan| plan.enabled)
-            {
-                Some("Turn off Plan mode before running a shell command.")
-            } else if snap.facts.permissions.as_ref() == "read-only" {
-                Some("This session has read-only permissions.")
-            } else if snap.running || !snap.pending.is_empty() {
-                Some("Wait for this session to be idle before running a shell command.")
+            if revision != composer.field.revision() {
+                false
+            } else if queue {
+                composer.say("Shell commands are not queued. Press Enter to run.");
+                false
+            } else if let Some(binding) = &presented {
+                let blocked = if snap.closed {
+                    Some(composer::CLOSED)
+                } else if snap
+                    .facts
+                    .planning
+                    .as_ref()
+                    .is_some_and(|plan| plan.enabled)
+                {
+                    Some("Turn off Plan mode before running a shell command.")
+                } else if snap.facts.permissions.as_ref() == "read-only" {
+                    Some("This session has read-only permissions.")
+                } else if snap.running || !snap.pending.is_empty() {
+                    Some("Wait for this session to be idle before running a shell command.")
+                } else {
+                    None
+                };
+                composer.submit_shell(hub, &key, blocked, pasted, binding.clone())
             } else {
-                None
-            };
-            revision == composer.field.revision()
-                && composer.submit_shell(hub, &key, blocked, pasted)
+                composer.clear_presented_confirmation();
+                composer.say("Wait for the displayed session to catch up; your draft is kept.");
+                false
+            }
         } else if out.aim == Some(composer::Aim::Plan) && out.submitted.is_some() {
             // stage only if the Plan request below is admitted.
             false
@@ -435,10 +451,21 @@ impl Desk {
             composer.forget_input_retry();
             false
         } else if let Some(turn) = &out.steer {
-            composer.submit(hub, &key, (Send::SteerTurn(turn.clone()), snap.closed))
+            if snap.running
+                && snap.open_turn.as_ref() == Some(turn)
+                && let Some(mode) = steer_turn(Some(turn))
+                && let Some(binding) = &turn_presented
+            {
+                composer.submit(hub, &key, (mode, snap.closed), binding.clone())
+            } else {
+                composer.clear_presented_confirmation();
+                composer.say("Wait for the displayed session to catch up; your draft is kept.");
+                false
+            }
         } else {
             !composer.shell_draft()
                 && out.submitted.is_some_and(|queue| {
+                    composer.cancel_initial();
                     if !queue && composer.planning_request_waiting() {
                         composer.stage_planning_send();
                         return false;
@@ -454,7 +481,40 @@ impl Desk {
                             .say("Wait for the shell command to finish, or queue this message.");
                         return false;
                     }
-                    composer.submit(hub, &key, (mode(queue), snap.closed))
+                    let Some(binding) = &presented else {
+                        composer.clear_presented_confirmation();
+                        composer
+                            .say("Wait for the displayed session to catch up; your draft is kept.");
+                        return false;
+                    };
+                    let mode = if snap.running && !queue && !composer.planning_queues(&snap) {
+                        let Some(mode) = steer_turn(snap.open_turn.as_ref()) else {
+                            composer.say("The running turn is unavailable; your draft is kept.");
+                            return false;
+                        };
+                        mode
+                    } else {
+                        let Some(mode) = composer.queue_mode(&snap) else {
+                            composer.say(
+                                "Wait for the live session before queueing; your draft is kept.",
+                            );
+                            return false;
+                        };
+                        mode
+                    };
+                    if composer
+                        .attach
+                        .chips()
+                        .iter()
+                        .any(|chip| matches!(chip.state, crate::chrome::attach::State::Local))
+                    {
+                        composer.cancel_initial();
+                        start_uploads =
+                            Some((binding.clone(), composer.attach.start_uploads(binding)));
+                        composer.say("Uploading photos. Press Enter again when they are ready.");
+                        return false;
+                    }
+                    composer.submit(hub, &key, (mode, snap.closed), binding.clone())
                 })
         };
         if let Some(question) = question {
@@ -516,18 +576,19 @@ impl Desk {
                 self.focus_feed = true;
             }
         }
-        match action {
-            Some(Action::Stop) => {
-                composer.claim_if_needed(hub, &key);
-                let id = hub.request(
-                    &key,
-                    Cmd::Interrupt {
-                        turn: String::new(),
-                    },
-                );
+        if let Some(Action::Stop) = action {
+            if let Some(binding) = turn_presented
+                && let Some(turn) = snap
+                    .open_turn
+                    .as_deref()
+                    .filter(|turn| !turn.trim().is_empty())
+            {
+                let id = composer.request_stop(hub, &key, turn, binding);
                 composer.stop_sent(id);
+            } else {
+                composer.clear_stop_confirmation();
+                composer.say("The running turn is unavailable; nothing was stopped.");
             }
-            None => {}
         }
         if sent {
             tab.data.follow_latest();
@@ -541,8 +602,20 @@ impl Desk {
         if let Some((command, value)) = &out.command {
             self.run_slash_at(tab_index, *command, value.as_deref());
         }
+        if let Some((binding, work)) = start_uploads {
+            for step in work {
+                self.attach_start_bound(&key, step, binding.clone());
+            }
+        }
         if out.aim == Some(composer::Aim::Plan) {
-            if out.submitted.is_some() {
+            if !plan_start_ready {
+                if let Some(tab) = self.tabs.get_mut(tab_index) {
+                    tab.data.composer.set_aim(None);
+                    tab.data.composer.say(
+                        "Wait for the live session, then choose Plan again. Your draft is kept.",
+                    );
+                }
+            } else if out.submitted.is_some() {
                 self.run_slash_staging_plan_at(tab_index);
             } else {
                 self.run_slash_at(tab_index, crate::slash::Command::Plan, None);
@@ -932,6 +1005,12 @@ impl Desk {
         self.focus_feed = true;
         self.again = true;
     }
+}
+
+fn steer_turn(turn: Option<&Arc<str>>) -> Option<Send> {
+    turn.filter(|turn| !turn.trim().is_empty())
+        .cloned()
+        .map(Send::Steer)
 }
 
 /// The scheme of `url`, when it has one: the letters before a `:` that

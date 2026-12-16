@@ -1,5 +1,5 @@
 @testable import ev
-import EvKit
+@testable import EvKit
 import Foundation
 import Testing
 
@@ -9,7 +9,7 @@ import Testing
 /// and forgotten once the server has it, by its receipt or its journal
 /// record, or once they discard it. Other sends touch nothing.
 @MainActor
-@Suite struct FirstInputTests {
+struct FirstInputTests {
     let directory = FileManager.default.temporaryDirectory.appending(path: "first-inputs-\(UUID().uuidString)")
     let ref = SessionRef(server: URL(string: "http://127.0.0.1:9")!, id: "s")
 
@@ -17,19 +17,28 @@ import Testing
         FirstInputs(directory: directory)
     }
 
+    func waitingClient(_ name: String) -> EvClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WaitingFeedStub.self]
+        return EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""), clientName: name, configuration: config)
+    }
+
     func model(
         _ first: FirstInput?, _ receipts: Receipts, _ firsts: FirstInputs, recovers: Bool = false
     ) -> SessionModel {
-        let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""))
-        return SessionModel(
-            client: client, id: ref.id, info: nil, first: first?.text, firstID: first?.id,
+        let client = waitingClient("first")
+        let model = SessionModel(
+            client: client, id: ref.id, info: fixtureInfo(id: ref.id), first: first?.text, firstID: first?.id,
             recovers: recovers, firsts: firsts, submit: receipts.submit
         )
+        model.supportsSessionInputs = true
+        return model
     }
 
     /// The replay of the journal: `recorded` inputs, then the frame that
     /// says the replay is in.
     func replay(_ model: SessionModel, recorded: [String] = []) throws {
+        fixtureLife(model)
         for (n, id) in recorded.enumerated() {
             try model.receive(recordedInput(id, seq: UInt64(n + 2)))
         }
@@ -51,180 +60,120 @@ import Testing
         }
     }
 
-    /// The app ended before the session page sent it. Opened from the
-    /// list, the session offers it, sends nothing on its own, offers it
-    /// again if left and opened anew, and sends it under its kept id once
-    /// the person says so.
-    @Test func anUnsentFirstMessageIsOfferedAfterARelaunch() async throws {
-        let (id, kept) = await store().start("fix the flaky test", for: ref)
-        #expect(kept)
-        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        #expect(files == ["3e2562b540856de83cb1fbb1770ad87c9b9e6607b96adfdbba7d21f68dc5d1ed.json"])
-        let receipts = Receipts()
-        let opened = model(nil, receipts, store(), recovers: true)
-        try replay(opened)
-        await until { opened.recovered != nil }
-        #expect(opened.recovered == FirstInput(id: id, text: "fix the flaky test"))
-        #expect(receipts.posted.isEmpty, "nothing sent on its own")
-
-        // left without a choice, and opened again: still offered.
-        let again = model(nil, receipts, store(), recovers: true)
-        try replay(again)
-        await until { again.recovered != nil }
-        #expect(again.recovered?.id == id)
-
-        again.sendRecovered()
-        await until { !receipts.posted.isEmpty }
-        #expect(receipts.posted == [id], "the original id, which the server knows if it has it")
-        #expect(await store().pending(ref) != nil, "kept while the receipt is out")
-        receipts.deliver(id)
-        await until { await store().pending(ref) == nil }
-        #expect(await store().pending(ref) == nil)
-    }
-
-    /// The server took it before the app ended: the journal shows it, so
-    /// nothing is offered, and the kept copy goes.
-    @Test func aFirstMessageTheJournalHoldsIsNotOffered() async throws {
-        let (id, _) = await store().start("already there", for: ref)
-        let receipts = Receipts()
-        let opened = model(nil, receipts, store(), recovers: true)
-        try replay(opened, recorded: [id])
-        await until { await store().pending(ref) == nil }
-        #expect(opened.recovered == nil)
-        #expect(receipts.posted.isEmpty)
-    }
-
-    @Test func aDiscardedFirstMessageIsForgotten() async throws {
-        _ = await store().start("never mind", for: ref)
-        let opened = model(nil, Receipts(), store(), recovers: true)
-        try replay(opened)
-        await until { opened.recovered != nil }
-        await opened.discardRecovered()
-        #expect(opened.recovered == nil)
-        #expect(await store().pending(ref) == nil)
-    }
-
-    @Test func aLostReceiptKeepsItAndARefusalForgetsIt() async throws {
+    @Test(arguments: [true, false]) func freshFirstWaitsForColdReplayAndCapability(capabilityFirst: Bool) async throws {
         let firsts = store()
-        let lost = FirstInput(id: "i1", text: "one")
-        try await firsts.keep(lost, for: ref)
-        let receipts = Receipts()
-        await post(model(lost, receipts, firsts), receipts)
-        receipts.lose("i1")
-        for _ in 0 ..< 50 {
-            await Task.yield()
-        }
-        #expect(await firsts.pending(ref)?.input == lost, "delivery unknown: opening again sends it again")
-
-        let again = Receipts()
-        await post(model(lost, again, firsts), again)
-        again.reject("i1")
-        await until { await firsts.pending(ref) == nil }
-        #expect(await firsts.pending(ref) == nil, "refused: never sent again")
-    }
-
-    /// The receipt is lost, but the journal records the input: that
-    /// settles it as surely as a receipt.
-    @Test func itsJournalRecordSettlesIt() async throws {
-        let firsts = store()
-        let input = FirstInput(id: String(format: "%032x", 7), text: "same text")
-        try await firsts.keep(input, for: ref)
-        let receipts = Receipts()
-        let opened = model(input, receipts, firsts)
-        opened.receive(liveFrame())
-        await post(opened, receipts)
-        receipts.lose(input.id)
-        try opened.receive(recordedInput(input.id, seq: 2))
-        await until { await firsts.pending(ref) == nil }
-        #expect(await firsts.pending(ref) == nil)
-    }
-
-    /// A late settlement of an older start leaves a newer one's record.
-    @Test func settlingAnOlderStartKeepsANewerOne() async throws {
-        let firsts = store()
-        try await firsts.keep(FirstInput(id: "old", text: "a"), for: ref)
-        try await firsts.keep(FirstInput(id: "new", text: "b"), for: ref)
-        await firsts.settle("old", at: ref)
-        #expect(await firsts.pending(ref)?.input.id == "new")
-    }
-
-    @Test func aStartWithNoMessageKeepsNothing() async {
-        let (_, kept) = await store().start("", for: ref)
-        #expect(kept)
-        #expect(await store().pending(ref) == nil)
-        #expect(!FileManager.default.fileExists(atPath: directory.path()))
-    }
-
-    /// A file kept before images could be attached still reads (#1568).
-    @Test func aTextOnlyFileFromBeforeImagesStillDecodes() throws {
-        let file = #"{"server":"http://127.0.0.1:9","session":"s","input":{"id":"i","text":"old"},"#
-            + #""at":0,"pairing":"p"}"#
-        let kept = try JSONDecoder().decode(FirstInputs.Kept.self, from: Data(file.utf8))
-        #expect(kept.input == FirstInput(id: "i", text: "old"))
-        #expect(kept.input.attachments.isEmpty && kept.input.photos.isEmpty)
-        // one kept before pairings were named is discarded, never offered.
-        let unnamed = #"{"server":"http://127.0.0.1:9","session":"s","input":{"id":"i","text":"old"},"at":0}"#
-        #expect((try? JSONDecoder().decode(FirstInputs.Kept.self, from: Data(unnamed.utf8))) == nil)
-    }
-
-    /// Photos alone are a message: kept by their bytes from the start,
-    /// then by their refs once uploaded, under the same id.
-    @Test func anImageOnlyStartIsKeptThenAttached() async throws {
-        let firsts = store()
-        let photo = StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")
-        let (id, kept) = await firsts.start("", photos: [photo], for: ref)
-        #expect(kept)
-        #expect(await firsts.pending(ref)?.input == FirstInput(id: id, text: "", photos: [photo]))
-
-        let image = EvKit.Attachment(ref: "blob1", name: "photo-1", mime: "image/png")
-        try await firsts.attach([image], to: "another", at: ref)
-        #expect(await firsts.pending(ref)?.input.photos == [photo], "only the input it holds")
-        try await firsts.attach([image], to: id, at: ref)
-        #expect(await firsts.pending(ref)?.input == FirstInput(id: id, text: "", attachments: [image]))
-    }
-
-    /// A start's photos go with its first message, with no words needed.
-    @Test func aStartedImageOnlyMessageSendsItsAttachments() async {
-        let image = EvKit.Attachment(ref: "blob1", name: "photo-1", mime: "image/png")
-        let receipts = Receipts()
-        let client = EvClient(endpoint: Endpoint(baseURL: ref.server, token: ""))
-        let started = SessionModel(
-            client: client, id: ref.id, info: nil, first: "", firstID: "i1", firstAttachments: [image],
-            firsts: store(), submit: receipts.submit
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(id: id, text: "cold start", expectedIncarnation: "fixture", attempted: false),
+            pairing: "",
+            for: ref
         )
-        #expect(started.outgoing.map(\.attachments) == [[image]])
-        await post(started, receipts)
-        #expect(receipts.posted == ["i1"])
-        #expect(receipts.texts == [""] && receipts.images == [[image]])
-    }
-
-    /// Recovered after a relaunch, the message goes with the images it
-    /// was kept with, under its kept id, once the person sends it.
-    @Test func aRecoveredMessageSendsItsAttachments() async throws {
-        let image = EvKit.Attachment(ref: "blob1", name: "photo-1", mime: "image/jpeg")
-        let firsts = store()
-        try await firsts.keep(FirstInput(id: "i1", text: "", attachments: [image]), for: ref)
         let receipts = Receipts()
-        let opened = model(nil, receipts, firsts, recovers: true)
-        try replay(opened)
-        await until { opened.recovered != nil }
-        #expect(opened.recovered?.summary == "1 image")
-        #expect(receipts.posted.isEmpty, "nothing sent on its own")
-        opened.sendRecovered()
+        let client = waitingClient("cold")
+        let opened = SessionModel(
+            client: client,
+            id: ref.id,
+            info: nil,
+            first: "cold start",
+            firstID: id,
+            firstIncarnation: "fixture",
+            firsts: firsts,
+            submit: receipts.submit
+        )
+        let following = Task { await opened.follow() }
+        await until { opened.follower > 0 }
+        #expect(receipts.posted.isEmpty)
+        if capabilityFirst { opened.supportsSessionInputs = true }
+        let event = #"{"type":"session","session":{"id":"s","incarnation":"fixture"}}"#
+        try opened.receive(.event(JSONDecoder().decode(Event.self, from: Data(event.utf8))))
+        opened.receive(liveFrame())
+        if !capabilityFirst { opened.supportsSessionInputs = true }
         await until { !receipts.posted.isEmpty }
-        #expect(receipts.posted == ["i1"] && receipts.images == [[image]])
+        #expect(receipts.posted == [id])
+        receipts.deliver(id)
+        following.cancel()
     }
 
-    /// An offer the person has not answered goes once the journal shows
-    /// the message arrived after all, as a late delivery would.
-    @Test func anOfferGoesWhenItsInputArrives() async throws {
-        let (id, _) = await store().start("late but there", for: ref)
-        let opened = model(nil, Receipts(), store(), recovers: true)
-        try replay(opened)
-        await until { opened.recovered != nil }
-        try opened.receive(recordedInput(id, seq: 9))
-        await until { await store().pending(ref) == nil }
-        #expect(opened.recovered == nil)
-        #expect(await store().pending(ref) == nil)
+    @Test(arguments: [true, false]) func createdFirstIgnoresWarmListingAndRejectsReplacement(replaced: Bool) async {
+        let firsts = store()
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(id: id, text: "original", expectedIncarnation: "original", attempted: false),
+            pairing: "",
+            for: ref
+        )
+        let receipts = Receipts()
+        let client = waitingClient("warm")
+        let opened = SessionModel(
+            client: client,
+            id: ref.id,
+            info: fixtureInfo(),
+            first: "original",
+            firstID: id,
+            firstIncarnation: "original",
+            firsts: firsts,
+            submit: receipts.submit
+        )
+        let following = Task { await opened.follow() }
+        await until { opened.follower > 0 }
+        fixtureLife(opened, incarnation: replaced ? "replacement" : "original")
+        opened.receive(liveFrame())
+        await until { opened.failed(id) || !receipts.posted.isEmpty }
+        #expect(receipts.posted == (replaced ? [] : [id]))
+        #expect(receipts.incarnations == (replaced ? [] : ["original"]))
+        #expect(await firsts.pending(ref)?.input.expectedIncarnation == "original")
+        if !replaced { receipts.deliver(id) }
+        following.cancel()
+    }
+
+    @Test(arguments: [true, false]) func createdPlanRequiresItsReplayedProof(matches: Bool) async throws {
+        let firsts = store()
+        let proof = SessionModel.PlanningReceipt(lineage: "plan-lineage", sequence: 2)
+        let id = EvID.make()
+        _ = await firsts.start(
+            FirstInput(
+                id: id,
+                text: "plan work",
+                expectedIncarnation: "fixture",
+                planningReceipt: proof,
+                requiresPlanning: true,
+                attempted: false
+            ),
+            pairing: "",
+            for: ref
+        )
+        let receipts = Receipts()
+        let client = waitingClient("plan")
+        var sentPlanLineage: String?
+        let opened = SessionModel(
+            client: client,
+            id: ref.id,
+            info: nil,
+            first: "plan work",
+            firstID: id,
+            firstIncarnation: "fixture",
+            firstPlanningReceipt: proof,
+            firsts: firsts,
+            submit: { command in
+                if case let .submitPlanGuarded(_, _, _, _, _, lineage, _, selected, _) = command {
+                    sentPlanLineage = lineage
+                    #expect(selected == true)
+                }
+                try await receipts.submit(command)
+            }
+        )
+        let following = Task { await opened.follow() }
+        await until { opened.follower > 0 }
+        fixtureLife(opened)
+        opened.receive(.named(matches ? "plan-lineage" : "other-lineage"))
+        let frame = #"{"seq":2,"type":"planning","planning":{"enabled":true}}"#
+        try opened.receive(.event(JSONDecoder().decode(Event.self, from: Data(frame.utf8))))
+        opened.receive(liveFrame())
+        await until { !receipts.posted.isEmpty || opened.failed(id) }
+        #expect(receipts.posted == (matches ? [id] : []))
+        #expect(sentPlanLineage == (matches ? proof.lineage : nil))
+        #expect(await firsts.pending(ref)?.input.planningReceipt == proof)
+        if matches { receipts.deliver(id) }
+        following.cancel()
     }
 }

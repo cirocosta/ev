@@ -431,6 +431,9 @@ impl Provider for Codex {
     fn supports_commentary_phase(&self) -> bool {
         true
     }
+    fn supports_native_replay(&self) -> bool {
+        true
+    }
     fn history_effort(&self) -> Option<ReasoningEffort> {
         self.history_effort
     }
@@ -1091,7 +1094,12 @@ impl<'a> Stream<'a> {
                 return Ok(true);
             }
             "response.failed" | "response.incomplete" | "error" => {
-                (self.usage, self.reported) = usage(&value["response"]["usage"]);
+                let reported_usage = if value["response"]["usage"].is_null() && kind == "error" {
+                    &value["usage"]
+                } else {
+                    &value["response"]["usage"]
+                };
+                (self.usage, self.reported) = usage(reported_usage);
                 let fault = if value["response"]["error"].is_null() {
                     &value
                 } else {

@@ -3,16 +3,14 @@ import SwiftUI
 
 /// Keep the placement choices together at accessibility sizes, with
 /// Model directly available.
-struct NewSessionChoices<Repository: View, Model: View, Computer: View>: View {
+struct NewSessionChoices<Repository: View, Model: View>: View {
     let fleet: SessionsModel
     let target: URL?
     @Binding var project: StartProject
     @Binding var machine: URL?
     let repositoryTitle: String
-    let computerName: String
     @ViewBuilder let repository: () -> Repository
     @ViewBuilder let model: () -> Model
-    @ViewBuilder let computer: () -> Computer
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var addingProject = false
 
@@ -23,7 +21,7 @@ struct NewSessionChoices<Repository: View, Model: View, Computer: View>: View {
                     projectPicker
                     repository()
                     if fleet.machines.count > 1 {
-                        computer()
+                        computerPicker
                     }
                 } label: {
                     Chip(fleet.machines.count == 1 ? "Where · \(computerName)" : "Where", symbol: "mappin.and.ellipse")
@@ -36,7 +34,7 @@ struct NewSessionChoices<Repository: View, Model: View, Computer: View>: View {
             }
             model()
             if !typeSize.isAccessibilitySize {
-                computer()
+                computerPicker
             }
         }
         .padding(.horizontal, Space.card)
@@ -45,6 +43,32 @@ struct NewSessionChoices<Repository: View, Model: View, Computer: View>: View {
             ProjectSheet(model: fleet, preferredMachine: target) { created, server in
                 project = StartProject(name: created.name, created: (created, server))
                 machine = server
+            }
+        }
+    }
+
+    private var computerName: String {
+        if fleet.machines.count == 1 { return fleet.label(0) }
+        return fleet.machines.firstIndex { $0.id == machine }.map(fleet.label) ?? "Least busy"
+    }
+
+    @ViewBuilder private var computerPicker: some View {
+        if fleet.machines.count == 1 {
+            Chip(fleet.label(0), symbol: "desktopcomputer", showsMenu: false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Computer")
+                .accessibilityValue(fleet.label(0))
+                .accessibilityIdentifier("computer-assigned")
+        } else if fleet.machines.count > 1 {
+            Menu {
+                Picker("Computer", selection: $machine) {
+                    Text("Least busy").tag(URL?.none)
+                    ForEach(Array(fleet.machines.enumerated()), id: \.element.id) { i, m in
+                        Text(fleet.label(i)).tag(Optional(m.id))
+                    }
+                }
+            } label: {
+                Chip(computerName, symbol: "desktopcomputer")
             }
         }
     }

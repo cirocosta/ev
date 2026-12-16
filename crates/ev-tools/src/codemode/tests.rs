@@ -89,6 +89,26 @@ fn instruction_examples_match_the_language() {
 }
 
 #[test]
+fn spec_only_filters_builtin_guidance_for_unavailable_tools() {
+    let normal = spec(None);
+    let reads = spec_with_tools(None, |_| false);
+    for name in ["experiment", "write_file", "edit_file"] {
+        assert!(normal.description.contains(name));
+        assert!(!reads.description.contains(name));
+    }
+    assert!(reads.description.contains("read_file"));
+    assert_eq!(normal.parameters, reads.parameters);
+    let lab = tempfile::tempdir().unwrap();
+    let custom = "{{if experiment}}description{{end}}";
+    std::fs::write(lab.path().join("codemode-tool.md"), custom).unwrap();
+    assert!(
+        spec_with_tools(Some(lab.path()), |_| false)
+            .description
+            .starts_with(custom)
+    );
+}
+
+#[test]
 fn map_reads_a_nested_array() {
     let source = r#"(let doc {"rows":[{"n":2},{"n":5}]} rows (get doc "rows") (map row rows (get row "n")))"#;
     assert_eq!(ok(source), "[2,5]");

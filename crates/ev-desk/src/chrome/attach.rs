@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use ev_live::UploadError;
+use ev_live::{SubmitBinding, UploadError};
 use ev_protocol::Attachment;
 use ev_raster::prepare::{self, Prepared};
 
@@ -95,6 +95,8 @@ pub struct Chip {
     ticket: u64,
     source: Source,
     prepared: Option<Arc<Prepared>>,
+    owner: Option<SubmitBinding>,
+    saved_incarnation: Option<String>,
     /// Set when the chip goes: a worker that has not begun skips it.
     cancel: Arc<AtomicBool>,
 }
@@ -165,6 +167,8 @@ pub struct Attachments {
     /// added, removed or ready): not with progress or a failure, which
     /// the record does not hold.
     saved_revision: u64,
+    /// Last follow publication checked for a matching restored image.
+    restore_checked: Option<u64>,
     /// Changes when a reader changes the draft's images, excluding work progress.
     content_revision: u64,
     local: bool,
@@ -230,11 +234,15 @@ impl Attachments {
         reply
     }
 
-    pub(crate) fn start_uploads(&mut self) -> Vec<Work> {
+    pub(crate) fn start_uploads(&mut self, binding: &SubmitBinding) -> Vec<Work> {
         self.local = false;
         self.chips
             .iter_mut()
             .filter_map(|chip| {
+                // A Home worker can finish after the composer has moved to the tab.
+                if chip.state == State::Preparing && chip.owner.is_none() {
+                    chip.bind(binding.clone());
+                }
                 (chip.state == State::Local)
                     .then(|| chip.upload(chip.prepared.clone().expect("local pixels")))
             })
@@ -258,9 +266,11 @@ impl Attachments {
         self.content_revision
     }
 
-    pub(crate) fn ready_drawing(&mut self, attachment: Attachment) {
+    pub(crate) fn ready_drawing(&mut self, attachment: Attachment, owner: SubmitBinding) {
         let name = attachment.name.clone();
-        self.stage(&name, State::Ready(attachment), false);
+        let id = self.stage(&name, State::Ready(attachment), false);
+        let chip = self.chip_mut(id);
+        chip.bind(owner);
     }
 
     pub(crate) fn ready_image(&self, id: u64) -> Option<(&Attachment, ReadyImage)> {
@@ -284,8 +294,10 @@ impl Attachments {
         &mut self,
         original: &ReadyImage,
         attachment: Attachment,
+        owner: SubmitBinding,
     ) -> Option<&mut Chip> {
         let chip = self.chips.iter_mut().find(|chip| original.matches(chip))?;
+        chip.bind(owner);
         chip.detail = fmt::bytes(attachment.size);
         chip.state = State::Ready(attachment);
         chip.ticket = ticket();
@@ -318,6 +330,8 @@ impl Attachments {
             ticket: ticket(),
             source: Source::Bytes(Arc::default()),
             prepared: None,
+            owner: None,
+            saved_incarnation: None,
             cancel: Arc::default(),
         });
         self.saved_revision += 1;
@@ -325,33 +339,35 @@ impl Attachments {
         id
     }
 
-    /// What the record keeps of the chips: a ready one names its
-    /// attachment, the others the file they came from, if any.
+    /// Keep a local path for explicit retry. A ready reference is tied to
+    /// the session incarnation that accepted it.
     pub fn saved(&self) -> Vec<SavedChip> {
         self.chips
             .iter()
-            .map(|chip| match &chip.state {
-                State::Ready(attachment) => SavedChip {
+            .map(|chip| {
+                let (attachment, incarnation) = match &chip.state {
+                    State::Ready(attachment) => {
+                        (Some(attachment.clone()), chip.saved_incarnation.clone())
+                    }
+                    _ => (None, None),
+                };
+                SavedChip {
                     name: chip.name.clone(),
-                    attachment: Some(attachment.clone()),
-                    path: None,
-                },
-                _ => SavedChip {
-                    name: chip.name.clone(),
-                    attachment: None,
+                    attachment,
+                    incarnation,
                     path: match &chip.source {
                         Source::Path(path) => Some(path.to_string_lossy().into_owned()),
                         _ => None,
                     },
-                },
+                }
             })
             .collect()
     }
 
-    /// Puts back the chips of the record, after the old viewer
-    /// (`attaching.rs:163`, `restore_interrupted`): a ready image is ready
-    /// again, as the server still holds it; one that did not finish is
-    /// failed. A chip with a file is `Checking` until the worker, which
+    /// Restores chips without uploading. A recorded ready reference is usable
+    /// only when its saved incarnation matches the current live owner. Older
+    /// records without owner proof need an explicit retry or reattachment.
+    /// A chip with a file is `Checking` until the worker, which
     /// the window starts from [`Attachments::take_checks`], says whether
     /// the file is still there ([`Attachments::checked`]): the UI thread
     /// never probes the path. Returns the line for the box naming what
@@ -361,8 +377,34 @@ impl Attachments {
         let mut gone = false;
         for item in saved {
             if let Some(attachment) = &item.attachment {
-                self.stage(&item.name, State::Ready(attachment.clone()), false);
-                continue;
+                if let Some(incarnation) =
+                    item.incarnation.as_deref().filter(|s| !s.trim().is_empty())
+                {
+                    let id = self.stage(&item.name, State::Ready(attachment.clone()), false);
+                    self.restore_checked = None;
+                    let chip = self.chip_mut(id);
+                    chip.saved_incarnation = Some(incarnation.to_owned());
+                    chip.source = item
+                        .path
+                        .as_ref()
+                        .map_or(Source::Lost, |path| Source::Path(PathBuf::from(path)));
+                    continue;
+                }
+                if item.path.is_none() {
+                    unfinished.push(item.name.as_str());
+                    gone = true;
+                    let id = self.stage(
+                        &item.name,
+                        State::Failed(
+                            "Saved image has no verified owner. Remove it and attach it again."
+                                .into(),
+                        ),
+                        false,
+                    );
+                    let chip = self.chip_mut(id);
+                    chip.source = Source::Lost;
+                    continue;
+                }
             }
             unfinished.push(item.name.as_str());
             let Some(path) = item.path.as_deref().map(PathBuf::from) else {
@@ -459,6 +501,8 @@ impl Attachments {
             ticket,
             source: source.clone(),
             prepared: None,
+            owner: None,
+            saved_incarnation: None,
             cancel: Arc::clone(&cancel),
         });
         self.saved_revision += 1;
@@ -534,6 +578,169 @@ impl Attachments {
         reply
     }
 
+    #[cfg(feature = "probe")]
+    pub(crate) fn bind_staged(&mut self, id: u64, owner: SubmitBinding) {
+        self.chip_mut(id).bind(owner);
+    }
+
+    pub(crate) fn bind_upload(&mut self, ticket: u64, owner: SubmitBinding) {
+        if let Some(chip) = self.by_ticket(ticket) {
+            chip.bind(owner);
+        }
+    }
+
+    /// Check once per restore or follow publication, even in hidden tabs.
+    /// Unrelated publications need no binding or follow-map lock.
+    pub(crate) fn reconcile_restored(
+        &mut self,
+        hub: &ev_live::Hub,
+        key: &ev_live::SessionKey,
+        slot: &ev_live::Slot<ev_live::SessionSnap>,
+    ) {
+        if self.chips.is_empty() {
+            return;
+        }
+        let generation = slot.generation();
+        if self.restore_checked == Some(generation) {
+            return;
+        }
+        self.restore_checked = Some(generation);
+        let mut waiting = self
+            .chips
+            .iter_mut()
+            .filter(|chip| {
+                chip.owner.is_none()
+                    && chip.saved_incarnation.is_some()
+                    && matches!(chip.state, State::Ready(_))
+            })
+            .peekable();
+        if waiting.peek().is_none() {
+            return;
+        }
+        let snap = slot.load();
+        if let Some(life) = snap.live_incarnation() {
+            let mut owner = None;
+            for chip in waiting.filter(|chip| chip.saved_incarnation.as_deref() == Some(life)) {
+                let binding = owner.get_or_insert_with(|| hub.submit_binding(key));
+                if !binding.observed(&snap) || !binding.matches_live_incarnation(life) {
+                    break;
+                }
+                chip.owner = Some(binding.clone());
+            }
+        }
+        hub.retire(snap);
+    }
+
+    pub(crate) fn prepared_for_owner(
+        &mut self,
+        ticket: u64,
+        answer: Result<Arc<Prepared>, String>,
+        current: &SubmitBinding,
+    ) -> (Reply, Option<SubmitBinding>) {
+        let original = self
+            .chips
+            .iter()
+            .find(|chip| chip.ticket == ticket)
+            .and_then(|chip| chip.owner.clone());
+        let mut reply = self.prepared(ticket, answer);
+        if let Some(Work::Upload { ticket, name, .. }) = &reply.work {
+            if original
+                .as_ref()
+                .is_none_or(|binding| !binding.same_owner(current))
+            {
+                let failed = self.uploaded(
+                    *ticket,
+                    Err(UploadError::Failed {
+                        name: name.as_str().into(),
+                        reason: "The session owner changed; retry the image.".into(),
+                    }),
+                );
+                reply.work = None;
+                reply.say = failed.say;
+                return (reply, None);
+            }
+        }
+        (reply, original)
+    }
+
+    pub(crate) fn upload_owner_matches(&self, ticket: u64, owner: &SubmitBinding) -> bool {
+        self.chips
+            .iter()
+            .find(|chip| chip.ticket == ticket)
+            .and_then(|chip| chip.owner.as_ref())
+            .is_some_and(|binding| binding.same_owner(owner))
+    }
+
+    fn verify_owner(chip: &mut Chip, owner: &SubmitBinding) -> Result<(), String> {
+        if chip.owner.is_none()
+            && let Some(expected) = chip.saved_incarnation.as_deref()
+        {
+            match owner.incarnation() {
+                None => {
+                    return Err(
+                        "Wait for the session to reconnect before using saved images.".into(),
+                    );
+                }
+                Some(actual) if actual == expected => {
+                    if !owner.matches_live_incarnation(expected) {
+                        return Err(
+                            "Wait for the session to reconnect before using saved images.".into(),
+                        );
+                    }
+                    chip.owner = Some(owner.clone());
+                }
+                Some(_) => {}
+            }
+        }
+        if chip
+            .owner
+            .as_ref()
+            .is_some_and(|binding| binding.same_owner(owner))
+        {
+            return Ok(());
+        }
+        let why = if chip.can_retry() {
+            "The session owner changed; retry or remove this image."
+        } else {
+            "The saved image owner cannot be verified; remove it and attach it again."
+        };
+        chip.fail(why.into());
+        Err(why.into())
+    }
+
+    pub(crate) fn ready_for(&mut self, owner: &SubmitBinding) -> Result<Vec<Attachment>, String> {
+        let attachments = self.ready()?;
+        for chip in &mut self.chips {
+            if let Err(error) = Self::verify_owner(chip, owner) {
+                if matches!(chip.state, State::Failed(_)) {
+                    self.saved_revision += 1;
+                }
+                return Err(error);
+            }
+        }
+        Ok(attachments)
+    }
+
+    pub(crate) fn verify_ready_image(
+        &mut self,
+        id: u64,
+        owner: &SubmitBinding,
+    ) -> Result<(), String> {
+        let chip = self
+            .chips
+            .iter_mut()
+            .find(|chip| chip.id == id)
+            .ok_or("Image no longer exists.")?;
+        if !matches!(chip.state, State::Ready(_)) {
+            return Err("Image is not ready.".into());
+        }
+        let result = Self::verify_owner(chip, owner);
+        if result.is_err() && matches!(chip.state, State::Failed(_)) {
+            self.saved_revision += 1;
+        }
+        result
+    }
+
     /// The upload of the step `ticket` sent `percent` of the image.
     pub fn progress(&mut self, ticket: u64, percent: u8) {
         if let Some(chip) = self.by_ticket(ticket)
@@ -559,9 +766,9 @@ impl Attachments {
             Ok(mut attachment) => {
                 attachment.name.clone_from(&chip.name);
                 chip.detail = fmt::bytes(attachment.size);
-                chip.state = State::Ready(attachment);
-                // the server holds it now
+                // A completed upload only needs the server reference and thumbnail.
                 chip.prepared = None;
+                chip.state = State::Ready(attachment);
             }
             Err(error) => {
                 // the old viewer's words (`attaching.rs:640`)
@@ -645,7 +852,10 @@ impl Attachments {
         for chip in &self.chips {
             match &chip.state {
                 State::Ready(attachment) => ready.push(attachment.clone()),
-                State::Failed(_) => {
+                State::Failed(why) => {
+                    if !chip.can_retry() {
+                        return Err(format!("{}: {why}", chip.name));
+                    }
                     return Err(format!(
                         "{} did not upload. Retry it or remove it.",
                         chip.name
@@ -669,13 +879,32 @@ impl Attachments {
 }
 
 impl Chip {
+    // Remember the incarnation before the route can retire. Restoring a
+    // saved reference still requires a matching live owner.
+    fn bind(&mut self, owner: SubmitBinding) {
+        self.saved_incarnation = owner.incarnation().map(str::to_owned);
+        self.owner = Some(owner);
+    }
+
+    pub(crate) fn editable_image(&self) -> bool {
+        matches!(&self.state, State::Ready(attachment)
+            if matches!(attachment.mime.as_str(), "image/png" | "image/jpeg")
+                && !attachment.reference.is_empty())
+    }
+
     pub(crate) fn annotatable(&self) -> Option<&Attachment> {
         let State::Ready(attachment) = &self.state else {
             return None;
         };
-        (matches!(attachment.mime.as_str(), "image/png" | "image/jpeg")
-            && !attachment.reference.is_empty())
-        .then_some(attachment)
+        if self
+            .owner
+            .as_ref()
+            .and_then(SubmitBinding::incarnation)
+            .is_none()
+        {
+            return None;
+        }
+        self.editable_image().then_some(attachment)
     }
 
     /// The ticket of the step in flight: the answer to it carries this.
@@ -748,7 +977,48 @@ mod tests {
             name: name.to_owned(),
             attachment: None,
             path: Some(path.to_owned()),
+            incarnation: None,
         }
+    }
+
+    #[test]
+    fn legacy_ready_chips_require_explicit_recovery() {
+        let mut chips = Attachments::default();
+        let old = SavedChip {
+            name: "lost.png".into(),
+            attachment: Some(attachment(10)),
+            path: None,
+            incarnation: None,
+        };
+        let with_file = SavedChip {
+            name: "file.png".into(),
+            attachment: Some(attachment(10)),
+            path: Some("/tmp/file.png".into()),
+            incarnation: None,
+        };
+        chips.restore(&[old, with_file]);
+        assert!(
+            matches!(&chips.chips()[0].state, State::Failed(why) if why.contains("no verified owner"))
+        );
+        assert!(!chips.chips()[0].can_retry());
+        assert_eq!(chips.chips()[1].state, State::Checking);
+        let work = chips.take_checks();
+        chips.checked(ticket_of(&work[0]), true);
+        assert!(matches!(chips.chips()[1].state, State::Failed(_)));
+        assert!(chips.chips()[1].can_retry());
+    }
+
+    #[test]
+    fn saved_incarnation_survives_a_restore_before_first_use() {
+        let mut chips = Attachments::default();
+        let saved = SavedChip {
+            name: "ready.png".into(),
+            attachment: Some(attachment(10)),
+            path: None,
+            incarnation: Some("original".into()),
+        };
+        chips.restore(std::slice::from_ref(&saved));
+        assert_eq!(chips.saved(), vec![saved]);
     }
 
     #[test]

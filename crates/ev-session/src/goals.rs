@@ -17,7 +17,16 @@ impl Session {
             || !self.uses_claude(text(&owner.state.session["settings"], "provider"))
     }
 
-    pub fn goal(self: &Arc<Self>, client: &str, mut change: Value) -> Result<()> {
+    pub fn goal(self: &Arc<Self>, client: &str, change: Value) -> Result<()> {
+        self.goal_guarded(client, change, None)
+    }
+
+    pub fn goal_guarded(
+        self: &Arc<Self>,
+        client: &str,
+        mut change: Value,
+        expected_incarnation: Option<&str>,
+    ) -> Result<()> {
         let action = text(&change, "action").to_owned();
         validate_change(&mut change, &action)?;
         let expect = change
@@ -27,6 +36,11 @@ impl Session {
             .transpose()?;
         let input = prompt_input(&mut change, &action)?;
         let mut owner = lock(&self.inner);
+        crate::input::check_incarnation(
+            &owner,
+            expected_incarnation,
+            "session_incarnation_mismatch",
+        )?;
         self.action(&owner, client)?;
         if repeats(&owner, &action, &change)?
             || input.as_deref().is_some_and(|id| owner.state.view.seen(id))

@@ -559,22 +559,25 @@ impl Ui<'_> {
             ) {
                 return Ok(());
             }
+            let message_prompt = matches!(painted.prompt, Prompt::Message | Prompt::Observing);
+            let steer_command = self.draft.split_whitespace().next() == Some("/steer");
+            let message_enter = key.code == KeyCode::Enter
+                && (!self.draft.starts_with('/') || self.draft.starts_with("//"));
+            let stale_turn = token < painted.escape_since
+                || painted.interrupt_turn.as_deref() != self.interrupt_target();
+            let stale_shell = message_prompt
+                && (!self.draft.shell_painted || token < painted.shell_since)
+                && super::shell::command(&self.draft).is_some();
+            let stale_queue_edit =
+                token < painted.queue_since && self.draft.split_whitespace().eq(["/queue", "edit"]);
             if key.code == KeyCode::Esc {
-                let turn = self.interrupt_target();
-                if token < painted.escape_since || painted.interrupt_turn.as_deref() != turn {
+                if stale_turn {
                     return Ok(());
                 }
-            } else if (self.draft.split_whitespace().next() == Some("/steer")
-                && self.draft.starts_with('/')
-                && (token < painted.escape_since
-                    || painted.interrupt_turn.as_deref() != self.interrupt_target()))
-                || (!self.draft.shell_painted || token < painted.shell_since)
-                    && super::shell::command(&self.draft).is_some()
-                    && matches!(painted.prompt, Prompt::Message | Prompt::Observing)
+            } else if message_prompt && (steer_command || message_enter) && stale_turn
+                || stale_shell
                 || token < painted.send_since
-                || token < painted.queue_since
-                    && self.draft.starts_with("/queue")
-                    && self.draft.split_whitespace().eq(["/queue", "edit"])
+                || stale_queue_edit
             {
                 return Ok(());
             }
@@ -748,8 +751,14 @@ impl Ui<'_> {
             }
         } else if let Some(turn) = self.interrupt_target() {
             let turn = turn.to_owned();
+            let incarnation = match self.input_guard(None) {
+                Ok(guard) => guard,
+                Err(error) => return self.print(&format!("ev: cannot safely interrupt: {error}")),
+            };
+            let fence = self.setup_fence();
             self.action(Lane::Urgent, move |client, id| {
-                no_session(client.interrupt(&id, &turn))
+                fence.check()?;
+                no_session(client.interrupt_guarded(&id, &turn, &incarnation, false))
             });
         }
         Ok(())
@@ -778,7 +787,7 @@ impl Ui<'_> {
         self.search = None;
         if !entry.text.is_empty() && self.history.last() != Some(&entry) {
             self.history.push(entry);
-            if self.history.len() > 100 {
+            if self.history.len() > history::LIMIT {
                 self.history.remove(0);
             }
         }

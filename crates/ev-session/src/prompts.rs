@@ -21,7 +21,7 @@ const READ_ONLY: &str = "Read-only session: this session's permission mode is `r
 const READ_ONLY_CHILDREN: &str = "A subagent you start is read-only too.";
 const READ_ONLY_CLAUDE: &str = "Read-only session: this session's permission mode is `read-only`. Every native tool except Read, Glob and Grep is refused before it runs, and no one can approve it. Read, search, and report what you find.";
 
-fn read_only(session: &Value) -> bool {
+pub(crate) fn read_only(session: &Value) -> bool {
     text(&session["settings"], "permissions") == ev_protocol::PERMISSIONS_READ_ONLY
 }
 
@@ -31,7 +31,8 @@ fn read_only(session: &Value) -> bool {
 pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>) -> String {
     let offers = |name: &str| offered.iter().any(|tool| tool.name == name);
     let mut result = prompt_text(lab, "system.md", SYSTEM).trim_end().to_owned();
-    guarded(&mut result, NATIVE, offers);
+    result.push_str("\n\n");
+    ev_tools::codemode::append_guarded(&mut result, NATIVE, offers);
     // a pod session's tools work in the pod's workspace.
     let cwd = crate::pods::pod_workspace(session);
     if !cwd.is_empty() {
@@ -57,10 +58,17 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
     }
     if let Some(pod) = session["pod"].as_object() {
         let field = |key: &str| pod.get(key).and_then(Value::as_str).unwrap_or("");
+        let tools = if read_only(session) {
+            "shell and file tools"
+        } else {
+            "shell, experiment, and file tools"
+        };
         // a machine over SSH shares its account; say so, and claim no
         // limits it does not enforce.
         let text = match field("provider") {
-            "ssh" => "Machine: your shell, experiment, and file tools run on a Linux machine reached over SSH, in a directory of your own on a shared account. Nothing isolates you: files and processes outside the working directory belong to the machine and its other users, so change them only when asked. CPU and memory limits are not enforced. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.".to_owned(),
+            "ssh" => format!(
+                "Machine: your {tools} run on a Linux machine reached over SSH, in a directory of your own on a shared account. Nothing isolates you: files and processes outside the working directory belong to the machine and its other users, so change them only when asked. CPU and memory limits are not enforced. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped."
+            ),
             provider => {
                 let (instance, place) = if provider == "docker" {
                     ("a Docker container", "container")
@@ -68,7 +76,7 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
                     ("a Kubernetes pod", "pod")
                 };
                 format!(
-                    "Pod: your shell, experiment, and file tools run in {instance} of your own, from image {}, limited to {} CPUs and {} of memory. Install what you need with the image's package manager; nothing outside the {place} changes. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
+                    "Pod: your {tools} run in {instance} of your own, from image {}, limited to {} CPUs and {} of memory. Install what you need with the image's package manager; nothing outside the {place} changes. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
                     field("image"),
                     field("cpu"),
                     field("memory")
@@ -191,24 +199,6 @@ fn section(target: &mut String, text: &str) {
         target.push_str("\n\n");
         target.push_str(text);
     }
-}
-
-/// Appends a section that guards what it says about single tools: its text
-/// from `{{if tool ...}}` to the next `{{end}}` is left out unless the
-/// request offers every tool the guard names.
-fn guarded(target: &mut String, text: &str, offers: impl Fn(&str) -> bool) {
-    target.push_str("\n\n");
-    let mut rest = text.trim();
-    while let Some((before, guard)) = rest.split_once("{{if ") {
-        target.push_str(before);
-        let (tools, after) = guard.split_once("}}").unwrap_or((guard, ""));
-        let (span, after) = after.split_once("{{end}}").unwrap_or((after, ""));
-        if tools.split(' ').all(&offers) {
-            target.push_str(span);
-        }
-        rest = after;
-    }
-    target.push_str(rest);
 }
 
 /// The copies the working directory holds, each with the revision it came

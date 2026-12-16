@@ -18,5 +18,4 @@ The original `aside` case was removed when tool-free asides were retired.
 
 These fixtures remain usable without Go. They are evidence of the source
 implementation, not fixtures generated from the replacement Rust fold. The
-Go generator is retained locally at `.agi.local/authority-fixtures/generate.go`
-for this migration workspace; the base commit identifies the source oracle.
+base commit identifies the source oracle. The generator is not tracked here.

@@ -13,6 +13,29 @@ impl RuntimeFactory for NoModel {
 }
 
 #[test]
+fn stale_shell_incarnation_has_no_effect() {
+    let model = Arc::new(NoModel::default());
+    let (root, manager, session) = fixture_with(model.clone());
+    let before = session.events();
+    let error = session
+        .submit_shell(
+            "owner",
+            ShellCommand {
+                id: new_id(),
+                command: "printf x >> ran".into(),
+                expected_incarnation: Some("previous-life".into()),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.reason, Some("session_incarnation_mismatch"));
+    assert_eq!(session.events(), before);
+    assert!(!root.join("ran").exists());
+    assert_eq!(model.0.load(Ordering::Acquire), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn explicit_shell_is_model_free_scoped_and_replay_safe() {
     let root = std::env::temp_dir().join(format!("ev-human-shell-test-{}", new_id()));
     let cwd = root.join("workspace");
@@ -39,6 +62,7 @@ fn explicit_shell_is_model_free_scoped_and_replay_safe() {
     let shell = ShellCommand {
         id:new_id(),
         command:"printf '%s|%s|%s\n' \"$PWD\" \"$EV_SHELL_SCOPE\" \"${EV_MODEL_ONLY-unset}\"; printf x >> ran; exit 7".into(),
+        expected_incarnation: None,
     };
     assert!(session.submit_shell("observer", shell.clone()).is_err());
     session.submit_shell("owner", shell.clone()).unwrap();
@@ -136,6 +160,7 @@ fn shell_can_start_as_soon_as_an_idle_model_or_shell_turn_ends() {
                 ShellCommand {
                     id: new_id(),
                     command: "true".into(),
+                    expected_incarnation: None,
                 },
             )
             .unwrap();
@@ -158,6 +183,7 @@ fn an_interrupted_shell_only_hands_off_queued_input_after_a_durable_end() {
                 ShellCommand {
                     id: new_id(),
                     command: "sleep 30".into(),
+                    expected_incarnation: None,
                 },
             )
             .unwrap();
@@ -207,6 +233,7 @@ fn interrupt_stops_only_the_owned_shell_and_busy_rejects_a_second_command() {
     let shell = ShellCommand {
         id: new_id(),
         command: "printf started; sleep 30".into(),
+        expected_incarnation: None,
     };
     session.submit_shell("owner", shell.clone()).unwrap();
     wait(|| {
@@ -221,7 +248,8 @@ fn interrupt_stops_only_the_owned_shell_and_busy_rejects_a_second_command() {
                 "owner",
                 ShellCommand {
                     id: new_id(),
-                    command: "true".into()
+                    command: "true".into(),
+                    expected_incarnation: None,
                 }
             )
             .is_err()
@@ -262,6 +290,7 @@ fn plan_and_read_only_refuse_before_recording_a_command() {
     let shell = || ShellCommand {
         id: new_id(),
         command: "true".into(),
+        expected_incarnation: None,
     };
     let (root, manager, session) = fixture(&Script::default());
     session.planning("owner", true).unwrap();
@@ -299,6 +328,7 @@ fn uncertain_opening_repairs_to_unknown_without_launch_or_provider() {
     let shell = ShellCommand {
         id: new_id(),
         command: "printf x >> ran".into(),
+        expected_incarnation: None,
     };
     lock(&session.inner).journal.fail_next_sync();
     assert!(session.submit_shell("owner", shell.clone()).is_err());
@@ -329,6 +359,7 @@ fn an_incomplete_shell_receipt_never_acknowledges_a_retry() {
     let shell = ShellCommand {
         id: new_id(),
         command: "printf x >> ran".into(),
+        expected_incarnation: None,
     };
     {
         let mut owner = lock(&session.inner);

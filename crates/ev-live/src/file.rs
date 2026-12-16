@@ -379,19 +379,16 @@ pub(crate) fn read_error(error: &Error) -> FileReadError {
 pub(crate) fn save_error(error: &Error) -> SaveError {
     let message = client_error_text(error);
     match (error, error.code()) {
+        (_, Some("saved_uncertain")) => SaveError::Unconfirmed(message.as_ref().into()),
+        _ if error.write_may_have_succeeded() => {
+            SaveError::Uncertain(format!("{message}; the save may have completed").into())
+        }
         (_, Some("conflict")) => SaveError::Conflict { server: None },
         (_, Some("not_controller")) => SaveError::NotController,
-        (_, Some("saved_uncertain")) => SaveError::Unconfirmed(message.as_ref().into()),
         (Error::Refused { code, .. }, _) if !code.is_empty() => SaveError::Refused {
             code: code.as_str().into(),
             message: message.as_ref().into(),
         },
-        // everything that can fail after the request left may hide a save
-        // that happened: the connection, a body that is no file (the
-        // server answered 200 and the client could not read it), and the
-        // answers a proxy gives during a cut or a crash, which carry no
-        // code of the server's: a refusal without a code is never taken
-        // as proof that nothing was written.
         (Error::Io(_) | Error::Decode(_) | Error::Refused { .. }, _) => {
             SaveError::Uncertain(format!("{message}; the save may have completed").into())
         }
@@ -551,6 +548,7 @@ mod tests {
             status: 400,
             code: code.into(),
             text: text.into(),
+            reason: None,
         }
     }
 
@@ -589,6 +587,7 @@ mod tests {
             status: 504,
             code: String::new(),
             text: "gateway timeout".into(),
+            reason: None,
         };
         assert!(matches!(save_error(&cut), SaveError::Uncertain(_)));
         assert!(matches!(
@@ -605,6 +604,19 @@ mod tests {
             save_error(&Error::Invalid("no route".into())),
             SaveError::Failed(_)
         ));
+    }
+
+    #[test]
+    fn coded_gateway_failures_do_not_look_like_save_refusals() {
+        for code in ["conflict", "not_controller", "internal"] {
+            let error = Error::Refused {
+                status: 504,
+                code: code.into(),
+                text: "gateway timeout".into(),
+                reason: None,
+            };
+            assert!(matches!(save_error(&error), SaveError::Uncertain(_)));
+        }
     }
 
     #[test]
@@ -633,6 +645,7 @@ mod tests {
                 status,
                 code: String::new(),
                 text: String::new(),
+                reason: None,
             };
             assert!(
                 matches!(save_error(&proxy), SaveError::Uncertain(_)),

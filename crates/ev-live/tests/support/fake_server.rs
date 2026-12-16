@@ -109,6 +109,7 @@ struct Journal {
 
 struct State {
     api: u32,
+    capabilities: Vec<String>,
     name: String,
     machines: Vec<Value>,
     models: Value,
@@ -212,6 +213,7 @@ impl FakeServer {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 api: ev_protocol::API,
+                capabilities: vec![ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY.into()],
                 name: name.into(),
                 machines: Vec::new(),
                 models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),
@@ -378,6 +380,12 @@ impl FakeServer {
         let out = f(&mut self.shared.state.lock());
         self.change();
         out
+    }
+
+    /// The capabilities `/v1/info` reports.
+    pub fn set_capabilities(&self, capabilities: &[&str]) {
+        self.shared.state.lock().capabilities =
+            capabilities.iter().map(|s| (*s).to_owned()).collect();
     }
 
     /// The API version `/v1/info` reports.
@@ -1026,8 +1034,7 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
                 let state = shared.state.lock();
                 json!({"api": state.api, "name": state.name, "build": "fake",
                     "sessions_directory": state.sessions_directory,
-                    "defaults": state.defaults,
-                    "capabilities": [ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY]})
+                    "defaults": state.defaults, "capabilities": state.capabilities})
             };
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await
         }
@@ -1087,6 +1094,28 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
                 }
                 ("POST", "label") => label_route(shared, stream, id).await,
                 ("POST", "blobs") => upload_route(shared, stream, id, request).await,
+                ("POST", tail) if tail.starts_with("incarnations/") && tail.ends_with("/blobs") => {
+                    let expected = tail
+                        .trim_start_matches("incarnations/")
+                        .trim_end_matches("/blobs");
+                    let matches = {
+                        let state = shared.state.lock();
+                        state
+                            .sessions
+                            .get(id)
+                            .and_then(|journal| journal.lines.first())
+                            .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                            .and_then(|event| {
+                                event["session"]["incarnation"].as_str().map(str::to_owned)
+                            })
+                            .is_some_and(|incarnation| incarnation == expected)
+                    };
+                    if matches {
+                        upload_route(shared, stream, id, request).await
+                    } else {
+                        refuse(stream, 409, "conflict", "session incarnation changed").await
+                    }
+                }
                 ("GET", blob) if blob.starts_with("blobs/") => {
                     let key = (id.to_owned(), blob["blobs/".len()..].to_owned());
                     let (bytes, gate) = {
@@ -1371,6 +1400,20 @@ async fn command(
         let mut state = shared.state.lock();
         if !state.sessions.contains_key(id) || state.sessions[id].hidden {
             Err((404, "not_found", "no such session"))
+        } else if body
+            .get("expected_incarnation")
+            .or_else(|| body["input"].get("expected_incarnation"))
+            .is_some_and(|expected| {
+                state.sessions[id]
+                    .lines
+                    .first()
+                    .and_then(|line| serde_json::from_str::<Value>(line).ok())
+                    .and_then(|event| event["session"]["incarnation"].as_str().map(str::to_owned))
+                    .as_deref()
+                    != expected.as_str()
+            })
+        {
+            Err((409, "conflict", "session incarnation changed"))
         } else if let Some(fault) = state.faults.pop_front() {
             match fault {
                 Fault::Drop => return Ok(()),
@@ -1395,11 +1438,20 @@ async fn command(
     };
     match outcome {
         Ok(seq) => {
+            let answer = if body["type"] == "planning.set" {
+                json!({"seq": seq, "lineage": "fake-lineage"})
+            } else if body["type"] == "input.submit_plan" {
+                json!({"seq": seq, "input": {"id": body["input"]["id"], "seq": seq}, "lineage": body["lineage"]})
+            } else if body["type"] == "input.submit" && body.get("expected_incarnation").is_some() {
+                json!({"seq": seq, "input": {"id": body["id"], "seq": seq}, "lineage": "fake-lineage"})
+            } else {
+                json!({"seq": seq})
+            };
             respond(
                 stream,
                 200,
                 &[("Content-Type", "application/json".into())],
-                json!({"seq": seq}).to_string().as_bytes(),
+                answer.to_string().as_bytes(),
             )
             .await
         }

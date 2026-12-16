@@ -77,13 +77,16 @@ fn an_accepted_handoff_keeps_saying_implementing_until_the_plan_moves_on() {
 }
 
 #[test]
-fn a_cut_handoff_leaves_its_pending_row_marked_and_a_retry_clears_the_mark() {
+fn a_cut_handoff_stays_unconfirmed_until_the_input_is_recorded() {
     let (mut rig, bus) = retry_offered();
     // the server may hold the input: the row stays, and says it is not
     // confirmed rather than sending
     rig.until_shown("Unconfirmed");
     assert!(rig.rect_of("Sending").is_none());
+    let id = input_id(&bus);
     rig.click_label("Retry implementation");
-    rig.until_gone("Unconfirmed");
     rig.settle("sent twice", |_| bus.sent().len() >= 2);
+    rig.until_shown("Unconfirmed");
+    bus.append(&implementation_input(&id, 25, "v1"));
+    rig.until_gone("Unconfirmed");
 }

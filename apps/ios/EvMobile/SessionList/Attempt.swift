@@ -42,6 +42,8 @@ struct StartSettings: Equatable, Codable {
 /// The words a text start sends, and which revision of the draft they
 /// were: equal text typed again is another revision (#1499).
 struct Draft: Equatable {
+    static let goalPhotoConflict = "Remove the photos or send them as a message."
+
     enum Mode: String, CaseIterable {
         case plan = "/plan"
         case goal = "/goal"
@@ -112,6 +114,11 @@ struct Attempt: Equatable {
     /// kept with it before its create request: a start handed off twice,
     /// across a relaunch, is still one input.
     var firstInput = EvID.make()
+    var planningReceipt: SessionModel.PlanningReceipt?
+    /// The verified first-input record for the current created session.
+    var firstInputTicket: FirstInputs.StartTicket?
+    /// A goal retry may target only the life returned by its first create.
+    var goalIncarnation: String?
     /// The GitHub issues the request carries, frozen with it: a retry or
     /// a resume after a relaunch sends the same request.
     var issues: [EvClient.GitHubIssueInput] = []
@@ -336,15 +343,6 @@ struct DraftField: Equatable {
 }
 
 extension Attempt {
-    var openingCommand: Command? {
-        guard let prompt else { return nil }
-        switch prompt.mode {
-        case .plan: return .setPlanning(true)
-        case .goal: return .setGoal(id: id, objective: prompt.message)
-        case nil: return nil
-        }
-    }
-
     func validateOpeningCommand() throws {
         if let prompt, prompt.mode == .goal, prompt.message.utf8.count > 16384 {
             throw StartRefusal("Shorten the goal to 16,384 UTF-8 bytes or fewer.")
@@ -357,12 +355,75 @@ extension Attempt {
             || (error.status == 409 && error.code == "conflict")
     }
 
+    var requiresGuardedInput: Bool {
+        guard !live else { return false }
+        return prompt?.mode == .goal || requiresFirstInput
+    }
+
+    var requiresFirstInput: Bool {
+        guard !live, prompt?.mode != .goal else { return false }
+        return prompt?.mode == .plan || !(prompt?.message ?? "").isEmpty || !photos.isEmpty
+    }
+
+    mutating func pinGoal(session: SessionInfo) throws {
+        guard prompt?.mode == .goal else { return }
+        guard !uncertain, session.id == id,
+              !session.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              goalIncarnation == nil || goalIncarnation == session.incarnation
+        else {
+            throw StartRefusal("The original session identity is unavailable. Open the session to review your goal.")
+        }
+        goalIncarnation = session.incarnation
+    }
+
     @MainActor
-    func beginMode(on client: EvClient, in model: SessionsModel, session: String) async throws {
-        guard let openingCommand else { return }
+    func requireGuardedServer(on client: EvClient, in model: SessionsModel) async throws -> ServerInfo {
         guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
-        // the next attempt uses this session and the same goal id.
-        try await client.command(session, openingCommand)
+        let known = model.machines.first { $0.client.cacheScope == client.cacheScope }?.info
+        let server: ServerInfo = if let known { known } else { try await client.info() }
+        guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
+        guard server.supportsSessionInputs else { throw StartRefusal(SessionModel.upgradeMessage) }
+        return server
+    }
+
+    @MainActor
+    @discardableResult
+    func beginMode(
+        on client: EvClient,
+        in model: SessionsModel,
+        session: SessionInfo,
+        server: ServerInfo? = nil
+    ) async throws -> SessionModel.PlanningReceipt? {
+        guard let prompt, let mode = prompt.mode else { return nil }
+        guard self.client(in: model) != nil else { throw StartRefusal(StartPairing.replaced) }
+        if let server {
+            guard server.supportsSessionInputs else { throw StartRefusal(SessionModel.upgradeMessage) }
+        } else {
+            _ = try await requireGuardedServer(on: client, in: model)
+        }
+        guard !session.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw StartRefusal("The session's identity is unavailable.")
+        }
+        let command: Command
+        switch mode {
+        case .plan:
+            command = .setPlanning(true, expectedIncarnation: session.incarnation)
+        case .goal:
+            guard !uncertain, session.id == id, goalIncarnation == session.incarnation else {
+                throw StartRefusal(
+                    "The original session identity is unavailable. Open the session to review your goal."
+                )
+            }
+            command = .setGoal(id: id, objective: prompt.message, expectedIncarnation: session.incarnation)
+        }
+        let receipt = try await client.commandReceipt(session.id, command)
+        guard mode == .plan else { return nil }
+        guard let sequence = receipt.seq, sequence > 0, let lineage = receipt.lineage,
+              !lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            throw StartRefusal("Plan confirmation was unavailable. Try starting again.")
+        }
+        return SessionModel.PlanningReceipt(lineage: lineage, sequence: sequence)
     }
 
     /// Pins the request to the pairing it is sent on.

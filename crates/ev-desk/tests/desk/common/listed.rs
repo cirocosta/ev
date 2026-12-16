@@ -46,33 +46,7 @@ impl Listed {
 
     /// The handles of the fixture's commands, folders and files.
     pub fn bus(&self) -> Bus {
-        let f = &self.fixture;
-        Bus {
-            forks: Arc::clone(&f.forks),
-            hold: Arc::clone(&f.hold),
-            stall: Arc::clone(&f.stall),
-            commands: Arc::clone(&f.commands),
-            entered: Arc::clone(&f.entered),
-            refusals: Arc::clone(&f.refusals),
-            title_receipt: Arc::clone(&f.title_receipt),
-            plan_receipt: Arc::clone(&f.plan_receipt),
-            plan_queue_error: Arc::clone(&f.plan_queue_error),
-            later: Arc::clone(&f.later),
-            blobs: Arc::clone(&f.blobs),
-            facts: Arc::clone(&f.facts),
-            dirs: Arc::clone(&f.dirs),
-            dir_polled: Arc::clone(&f.dir_polled),
-            status_paths: Arc::clone(&f.status_paths),
-            files: Arc::clone(&f.files),
-            retired_file_session: Arc::clone(&f.retired_file_session),
-            git: Arc::clone(&f.git),
-            uploaded: Arc::clone(&f.uploaded),
-            upload_entered: Arc::clone(&f.upload_entered),
-            upload_hold: Arc::clone(&f.upload_hold),
-            upload_refusals: Arc::clone(&f.upload_refusals),
-            upload_refusals_named: Arc::clone(&f.upload_refusals_named),
-            host: Arc::clone(&f.host),
-        }
+        self.fixture.bus()
     }
 }
 
@@ -87,13 +61,7 @@ impl Source for Listed {
         self.fixture.follow(session, after, cancel, out)
     }
 
-    fn request(
-        &self,
-        session: SessionKey,
-        command: ev_live::Command,
-    ) -> ev_live::BoxFuture<'static, Result<(), ev_live::RequestError>> {
-        self.fixture.request(session, command)
-    }
+    crate::common::forward_fixture_commands!();
 
     fn models(
         &self,

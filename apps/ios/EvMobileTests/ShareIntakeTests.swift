@@ -100,6 +100,23 @@ struct ShareIntakeTests {
         #expect(await ShareIntake(inbox: inbox).available().map(\.lastPathComponent) == ["01"])
     }
 
+    @Test func goalWaitsForInboxDiscoveryBeforeChoosingItsPayload() async throws {
+        let inbox = try inbox(sharing: 1, images: true)
+        let photos = DraftPhotos(shares: ShareIntake(inbox: inbox))
+        let start = SessionStart()
+        let draft = Draft(text: "ship it", revision: 1, mode: .goal)
+        start.restoring = true
+        #expect(!start.payload(resuming: nil, draft: draft, photos: photos).canSend)
+        start.restoring = false
+        photos.adoptShares { _ in Issue.record("could not prepare shared photo") }
+        // The main actor has not yielded to the inbox scan yet.
+        let checking = start.payload(resuming: nil, draft: draft, photos: photos)
+        #expect(!checking.canSend && !checking.goalPhotoConflict)
+        await until { photos.items.count == 1 }
+        let ready = start.payload(resuming: nil, draft: draft, photos: photos)
+        #expect(!ready.canSend && ready.goalPhotoConflict && ready.photos.count == 1)
+    }
+
     /// Removing a shared photo takes its thumbnail out at once; the file
     /// goes on a worker, and while that is held no adoption, on this page
     /// or another, takes it back.

@@ -27,18 +27,25 @@ struct StartPhoto: Identifiable, Equatable {
     /// Uploads a start's photos to the session it made, through the
     /// pairing it was sent on.
     @MainActor static func upload(
-        _ staged: [StartPhoto], to session: String, after done: Attempt, in model: SessionsModel,
+        _ staged: [StartPhoto], to session: SessionInfo, after done: Attempt, in model: SessionsModel,
         progress: (String) -> Void
     ) async throws -> [Attachment] {
         guard !staged.isEmpty else { return [] }
         guard let client = done.client(in: model) else { throw StartRefusal(StartPairing.replaced) }
+        guard session.id == done.id, !session.incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw StartRefusal("The new session's identity is unavailable. No photos were sent.")
+        }
+        _ = try await done.requireGuardedServer(on: client, in: model)
         var attachments: [Attachment] = []
         do {
             for (i, item) in staged.enumerated() {
                 progress(staged.count == 1 ? "Uploading the photo…" : "Uploading photo \(i + 1) of \(staged.count)…")
-                try await attachments.append(
-                    client.uploadBlob(session, data: item.photo.bytes, mime: item.photo.mime, name: "photo-\(i + 1)")
+                let attachment = try await client.uploadBlob(
+                    session.id, expectedIncarnation: session.incarnation,
+                    data: item.photo.bytes, mime: item.photo.mime, name: "photo-\(i + 1)"
                 )
+                guard done.client(in: model) === client else { throw StartRefusal(StartPairing.replaced) }
+                attachments.append(attachment)
             }
         } catch {
             let reason = ErrorText(error)?.summary ?? error.localizedDescription

@@ -2,10 +2,9 @@
 //! workspace and skill files.
 use std::sync::Arc;
 
-use ev_protocol::command::{Accepted, Command, Configure};
-use ev_protocol::{ArchiveRequest, Change, MetaChange, Parent, Settings};
+use ev_protocol::command::{Accepted, Command, Configure, InputCommand, InputReceipt};
+use ev_protocol::{ArchiveRequest, Change, CreateSession, ForkSession, MetaChange};
 use ev_session::{Session, SessionError, SkillRoot};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::ServerError;
@@ -58,36 +57,62 @@ pub(crate) async fn list(call: Call) -> Reply {
     .await
 }
 
+pub(crate) async fn page(call: Call) -> Reply {
+    let query = crate::listing::PageQuery::parse(&call.query)?;
+    let page_turn = call.app.listing.page_turn.clone().lock_owned().await;
+    let turn = call.app.listing.turn.clone().lock_owned().await;
+    let permit = call.app.handlers.clone().acquire_owned().await;
+    crate::api::blocking(permit, move || {
+        let _page_turn = page_turn;
+        let body = crate::listing::page(&call.app, query, turn)?;
+        Ok(bytes_response(body, "application/json", "no-store"))
+    })
+    .await
+}
+
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
-    let request: Create = call.json()?;
-    let mut settings = app.providers.defaults()?;
-    let catalog = app.providers.catalog()?;
-    select_model(&mut settings, &catalog, &request.provider, &request.model)?;
-    if !request.effort.is_empty() {
-        settings.effort = request.effort;
-    }
-    if !request.permissions.is_empty() {
-        settings.permissions = request.permissions;
-    }
-    if !ev_protocol::valid_permissions(&settings.permissions) {
+    let request: CreateSession = call.json()?;
+    if !request.permissions.is_empty() && !ev_protocol::valid_permissions(&request.permissions) {
         return Err(ServerError::invalid(
             "permissions must be full-access, ask or read-only",
         ));
     }
-    let permissions = settings.permissions.clone();
+    if request.general && (!request.cwd.is_empty() || request.parent.is_some()) {
+        return Err(ServerError::invalid(
+            "general sessions cannot specify cwd or parent",
+        ));
+    }
+    if request.project_id.is_some() && request.parent.is_some() {
+        return Err(ServerError::invalid(
+            "a child inherits its project association",
+        ));
+    }
     let cwd = if request.cwd.is_empty() {
         app.config.cwd.to_string_lossy().into_owned()
     } else {
         expand_home(&request.cwd)?
     };
+    let mut settings =
+        match app
+            .providers
+            .session_settings(&request.provider, &request.model, &request.effort)
+        {
+            Ok(settings) => settings,
+            Err(error) => {
+                // A successful create can outlive the provider it selected.
+                if let Some(session) = app.sessions.existing_create(&request, &cwd)? {
+                    return Ok(json_response(session.created(&request.permissions)?));
+                }
+                return Err(error.into());
+            }
+        };
+    if !request.permissions.is_empty() {
+        settings.permissions = request.permissions;
+    }
+    let permissions = settings.permissions.clone();
     let environment = app.environment(request.env);
     let session = if request.general {
-        if !request.cwd.is_empty() || request.parent.is_some() {
-            return Err(ServerError::invalid(
-                "general sessions cannot specify cwd or parent",
-            ));
-        }
         app.sessions.create_general_in_project(
             &request.id,
             environment,
@@ -95,11 +120,6 @@ pub(crate) fn create(call: &Call) -> Reply {
             request.project_id.as_deref(),
         )?
     } else if let Some(project_id) = request.project_id.as_deref() {
-        if request.parent.is_some() {
-            return Err(ServerError::invalid(
-                "a child inherits its project association",
-            ));
-        }
         app.sessions
             .create_in_project(&request.id, &cwd, environment, &settings, project_id)?
     } else {
@@ -137,6 +157,10 @@ pub(crate) fn show(call: Call) -> Pending {
             }
         }
     })
+}
+
+pub(crate) fn input_status(call: &Call) -> Reply {
+    Ok(json_response(session(call)?.input_status(call.param(1))?))
 }
 
 pub(crate) fn questions(call: &Call) -> Reply {
@@ -179,39 +203,22 @@ pub(crate) fn command(call: &Call) -> Reply {
         .map_err(|e| ServerError::invalid(format!("invalid command: {e}")))?;
     let client = call.client.as_str();
     match command {
-        Command::Claim(_) => session.claim(client)?,
-        Command::Input(input) => session.submit(client, input.into())?,
+        Command::Claim(claim) => {
+            session.claim_guarded(client, claim.expected_incarnation.as_deref())?
+        }
+        Command::Input(input) => return submit(&session, client, input, None, None),
         Command::PlanInput(plan) => {
-            session.submit_plan_input(
+            return submit(
+                &session,
                 client,
-                plan.input.into(),
-                &plan.lineage,
+                plan.input,
+                Some(&plan.lineage),
                 plan.expected_planning,
-            )?;
+            );
         }
         Command::Shell(shell) => session.submit_shell(client, shell)?,
         Command::Discard(discard) => session.discard(client, &discard.input)?,
-        Command::Interrupt(interrupt) => {
-            let turn = interrupt.expect.as_ref().map(|expect| expect.turn.as_str());
-            if let Some(confirmation) = &interrupt.stop_children {
-                if interrupt.take_control {
-                    return Err(ServerError::invalid(
-                        "take_control cannot be combined with stop_children",
-                    ));
-                }
-                session.interrupt_with_children(client, turn, confirmation)?;
-            } else if turn == Some("") {
-                return Err(ServerError::invalid(
-                    "expect.turn names a turn; omit expect to interrupt whichever runs",
-                ));
-            } else {
-                session.interrupt_with_control(
-                    client,
-                    turn.unwrap_or_default(),
-                    interrupt.take_control,
-                )?;
-            }
-        }
+        Command::Interrupt(interrupt) => session.interrupt_command(client, &interrupt)?,
         Command::Decide(decision) => {
             let take_control = decision.take_control;
             session.decide_with_control(client, decision.into(), take_control)?;
@@ -238,18 +245,40 @@ pub(crate) fn command(call: &Call) -> Reply {
             }));
         }
         Command::Planning(planning) => {
-            let (seq, lineage) = session.planning_receipt(client, planning.enabled)?;
+            let (seq, lineage) = session.planning_receipt(
+                client,
+                planning.enabled,
+                planning.expected_incarnation.as_deref(),
+            )?;
             return Ok(json_response(Accepted {
                 seq,
                 lineage: Some(lineage),
                 ..Accepted::default()
             }));
         }
-        Command::GoalSet(goal) => session.goal(client, goal_change("set", &goal)?)?,
-        Command::GoalEdit(goal) => session.goal(client, goal_change("edit", &goal)?)?,
-        Command::GoalPause(_) => session.goal(client, json!({"action":"pause"}))?,
-        Command::GoalResume(_) => session.goal(client, json!({"action":"resume"}))?,
-        Command::GoalClear(_) => session.goal(client, json!({"action":"clear"}))?,
+        Command::GoalSet(mut goal) => {
+            let expected = goal.expected_incarnation.take();
+            session.goal_guarded(client, goal_change("set", &goal)?, expected.as_deref())?;
+        }
+        Command::GoalEdit(mut goal) => {
+            let expected = goal.expected_incarnation.take();
+            session.goal_guarded(client, goal_change("edit", &goal)?, expected.as_deref())?;
+        }
+        Command::GoalPause(guard) => session.goal_guarded(
+            client,
+            json!({"action":"pause"}),
+            guard.expected_incarnation.as_deref(),
+        )?,
+        Command::GoalResume(guard) => session.goal_guarded(
+            client,
+            json!({"action":"resume"}),
+            guard.expected_incarnation.as_deref(),
+        )?,
+        Command::GoalClear(guard) => session.goal_guarded(
+            client,
+            json!({"action":"clear"}),
+            guard.expected_incarnation.as_deref(),
+        )?,
         Command::Project(project) => {
             // the manager decides under the lock of the session it loads,
             // which an unload in between can make another than `session`.
@@ -270,6 +299,37 @@ pub(crate) fn command(call: &Call) -> Reply {
         ..Accepted::default()
     }))
 }
+
+fn submit(
+    session: &Arc<Session>,
+    client: &str,
+    mut input: InputCommand,
+    plan_lineage: Option<&str>,
+    expected_planning: Option<bool>,
+) -> Reply {
+    let expected = input.expected_incarnation.take();
+    let id = input.id.clone();
+    let options = ev_protocol::command::SubmitOptions {
+        expected_incarnation: expected.as_deref(),
+        plan_lineage,
+        expected_planning,
+        take_control: input.take_control,
+    };
+    let admission = session.submit_receipt(client, input.into(), options)?;
+    let mut answer = Accepted {
+        seq: session.last_seq(),
+        ..Accepted::default()
+    };
+    if let Some(receipt) = admission {
+        answer.input = Some(InputReceipt {
+            id,
+            seq: receipt.seq,
+        });
+        answer.lineage = Some(receipt.lineage);
+    }
+    Ok(json_response(answer))
+}
+
 fn goal_change(action: &str, fields: &impl serde::Serialize) -> Result<Value, ServerError> {
     let mut change = encode(fields)?;
     change["action"] = json!(action);
@@ -279,69 +339,26 @@ fn encode(fields: &impl serde::Serialize) -> Result<Value, ServerError> {
     serde_json::to_value(fields).map_err(|e| ServerError::internal(e.to_string()))
 }
 fn configure(call: &Call, session: &Session, change: Configure) -> Result<(), ServerError> {
-    let mut change = Change {
+    let expected = change.expected_incarnation;
+    if let Some(expected) = expected.as_deref() {
+        session.check_incarnation(expected)?;
+    }
+    let change = Change {
         provider: change.provider,
         model: change.model,
         effort: change.effort,
     };
     if change == Change::default() {
-        session.configure(&call.client, change)?;
+        session.configure_checked(&call.client, expected.as_deref(), |_| Ok(change))?;
         return Ok(());
     }
-    let catalog = call.app.providers.settings_catalog()?;
-    if !change.provider.is_empty() {
-        // reject catalog errors before the client is prompted to claim control.
-        let mut settings = Settings::default();
-        select_model(&mut settings, &catalog, &change.provider, &change.model)?;
-        change.model = settings.model;
-    }
-    session.configure_checked(&call.client, |current| {
-        validate_effort(&catalog, current, &change)?;
-        Ok(change)
+    let resolve = call.app.providers.prepare_change(change)?;
+    session.configure_checked(&call.client, expected.as_deref(), |current| {
+        resolve(current).map_err(|error| SessionError::invalid(error.to_string()))
     })?;
     Ok(())
 }
 
-fn validate_effort(catalog: &Value, current: &Settings, change: &Change) -> ev_session::Result<()> {
-    let current_provider = nonempty(&current.provider).unwrap_or("codex");
-    let provider = nonempty(&change.provider).unwrap_or(current_provider);
-    let model = nonempty(&change.model).unwrap_or(&current.model);
-    if change.effort.is_empty() && provider == current_provider && model == current.model {
-        // leave existing settings alone when the command changes no selection.
-        return Ok(());
-    }
-    let Some(entry) = catalog_provider(catalog, provider) else {
-        return Ok(());
-    };
-    let model = nonempty(model)
-        .or_else(|| entry["default_model"].as_str())
-        .unwrap_or_default();
-    let Some(allowed) = entry["model_efforts"][model]
-        .as_array()
-        .or_else(|| entry["efforts"].as_array())
-    else {
-        return Ok(());
-    };
-    let effort = nonempty(&change.effort).unwrap_or(&current.effort);
-    let accepts = |values: &[Value]| values.iter().any(|value| value.as_str() == Some(effort));
-    if !allowed.is_empty()
-        && !accepts(allowed)
-        && !entry["legacy_efforts"]
-            .as_array()
-            .is_some_and(|values| accepts(values))
-    {
-        let allowed = allowed.iter().filter_map(Value::as_str).collect::<Vec<_>>();
-        return Err(SessionError::invalid(format!(
-            "effort {effort:?} is not supported for model {model:?} on provider {provider:?}; allowed efforts: {}",
-            allowed.join(", ")
-        )));
-    }
-    Ok(())
-}
-
-fn nonempty(value: &str) -> Option<&str> {
-    (!value.is_empty()).then_some(value)
-}
 /// Archives the session: its turn stops and it takes no more input.
 pub(crate) fn archive(call: &Call) -> Reply {
     let session = call.app.sessions.get(call.param(0))?;
@@ -387,11 +404,16 @@ pub(crate) fn delete(call: &Call) -> Reply {
 }
 pub(crate) fn fork(call: &Call) -> Reply {
     // a matching target can confirm the request even after the source is deleted.
-    let request: Fork = call.json()?;
+    let request: ForkSession = call.json()?;
     Ok(json_response(
         call.app
             .sessions
-            .fork(call.param(0), &request.id, request.seq)?
+            .fork_checked(
+                call.param(0),
+                &request.id,
+                request.seq,
+                request.expected_incarnation.as_deref(),
+            )?
             .info(),
     ))
 }
@@ -483,6 +505,12 @@ pub(crate) fn document_image(call: &Call) -> Reply {
 pub(crate) fn put_blob(call: &Call) -> Reply {
     Ok(json_response(session(call)?.put_blob(&call.body)?))
 }
+
+pub(crate) fn put_blob_guarded(call: &Call) -> Reply {
+    Ok(json_response(
+        session(call)?.put_blob_guarded(&call.body, call.param(1))?,
+    ))
+}
 pub(crate) fn blob(call: &Call) -> Reply {
     let data = call
         .app
@@ -536,67 +564,6 @@ pub(crate) fn skill_image(call: &Call) -> Reply {
     Ok(bytes_response(data, mime, "no-store"))
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Create {
-    id: String,
-    cwd: String,
-    general: bool,
-    project_id: Option<String>,
-    env: Vec<String>,
-    provider: String,
-    model: String,
-    effort: String,
-    permissions: String,
-    parent: Option<Parent>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fork {
-    id: String,
-    seq: u64,
-}
-fn catalog_provider<'a>(catalog: &'a Value, provider: &str) -> Option<&'a Value> {
-    catalog["providers"]
-        .as_array()?
-        .iter()
-        .find(|p| p["name"].as_str() == Some(provider))
-}
-
-fn select_model(
-    settings: &mut Settings,
-    catalog: &Value,
-    provider: &str,
-    model: &str,
-) -> ev_session::Result<()> {
-    if !provider.is_empty() && provider != settings.provider {
-        let entry = catalog_provider(catalog, provider)
-            .ok_or_else(|| SessionError::invalid(format!("unknown provider {provider:?}")))?;
-        settings.provider = provider.into();
-        settings.model = entry
-            .get("models")
-            .and_then(Value::as_array)
-            .and_then(|m| m.first())
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .into();
-        if model.is_empty() && entry["invalid_default_model"].as_bool() == Some(true) {
-            return Err(SessionError::invalid(format!(
-                "default model {:?} for provider {provider:?} is invalid; specify an exact model ID",
-                settings.model
-            )));
-        }
-    }
-    if !model.is_empty() {
-        settings.model = model.into();
-    }
-    if settings.model.is_empty() {
-        return Err(SessionError::invalid(
-            "provider has no default model; specify a model",
-        ));
-    }
-    Ok(())
-}
 pub(crate) fn expand_home(path: &str) -> Result<String, ServerError> {
     if path != "~" && !path.starts_with("~/") {
         return Ok(path.into());

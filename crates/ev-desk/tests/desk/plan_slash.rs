@@ -117,6 +117,115 @@ fn a_running_turn_accepts_plan_selection_without_losing_the_draft() {
 }
 
 #[test]
+fn a_confirmed_queue_keeps_its_selection_when_a_peer_switches() {
+    let (mut rig, bus) = Rig::controlled_session(&calm(), "terminal-1");
+    rig.settle("other controller", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    bus.hold(true);
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("keep this draft");
+    rig.enter(false);
+    rig.enter(false);
+    bus.await_entered(1);
+    bus.append(
+        r#"{"seq":18,"time":"2026-10-18T10:08:00Z","type":"planning","planning":{"enabled":true}}"#,
+    );
+    rig.settle("peer selection observed", |desk| {
+        desk.feed().unwrap().facts().seq >= 18
+    });
+    bus.fail_plan_queue(RequestError::new("planning selection changed"));
+    bus.hold(false);
+    rig.settle("request refused", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::PlanQueue { expected_planning: false, take_control: true, text, .. }] if text == "keep this draft")
+    );
+    assert_eq!(composer(&mut rig).field.text(), "keep this draft");
+}
+
+#[test]
+fn a_queued_draft_keeps_the_observed_selection_when_a_peer_switches() {
+    for selected in [false, true] {
+        let journal = if selected { planning(None) } else { calm() };
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        bus.hold(true);
+        rig.cmd('l', ev_host::code::L);
+        rig.type_text("keep this draft");
+        rig.enter(false);
+        bus.await_entered(1);
+        let seq = if selected { 19 } else { 18 };
+        bus.append(&format!(r#"{{"seq":{seq},"time":"2026-10-18T10:08:00Z","type":"planning","planning":{{"enabled":{}}}}}"#, !selected));
+        rig.settle("peer selection observed", |desk| {
+            desk.feed().unwrap().facts().seq >= seq
+        });
+        bus.fail_plan_queue(RequestError::new("planning selection changed"));
+        bus.hold(false);
+        rig.settle("queued request", |_| !bus.sent().is_empty());
+        let first = bus.sent()[0].clone();
+        assert!(
+            matches!(&first, Command::PlanQueue { lineage, expected_planning, text, .. }
+            if lineage == "fixture" && *expected_planning == selected && text == "keep this draft"),
+            "{first:?}"
+        );
+        rig.settle("selection conflict", |desk| {
+            desk.feed()
+                .is_some_and(|f| f.composer.error().is_some() && !f.composer.sending())
+        });
+        assert_eq!(composer(&mut rig).field.text(), "keep this draft");
+        assert_eq!(bus.sent().len(), 1, "no unguarded retry");
+        rig.enter(false);
+        rig.settle("new selection submitted", |_| bus.sent().len() == 2);
+        let (
+            Command::PlanQueue { id: old, .. },
+            Command::PlanQueue {
+                id: new,
+                expected_planning,
+                ..
+            },
+        ) = (&first, &bus.sent()[1])
+        else {
+            panic!("guarded queues")
+        };
+        assert_ne!(old, new, "a changed selection is a new input");
+        assert_eq!(*expected_planning, !selected);
+    }
+}
+
+#[test]
+fn an_uncertain_guarded_queue_retries_the_original_selection() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    bus.hold(true);
+    bus.fail_plan_queue(RequestError::Uncertain("reply lost".into()));
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("draft");
+    rig.enter(false);
+    bus.await_entered(1);
+    bus.append(
+        r#"{"seq":18,"time":"2026-10-18T10:08:00Z","type":"planning","planning":{"enabled":true}}"#,
+    );
+    rig.settle("new selection", |desk| {
+        desk.feed().unwrap().facts().seq >= 18
+    });
+    bus.hold(false);
+    rig.settle("uncertain queue", |_| !bus.sent().is_empty());
+    rig.answers_consumed();
+    let first = bus.sent()[0].clone();
+    assert!(matches!(
+        &first,
+        Command::PlanQueue {
+            expected_planning: false,
+            ..
+        }
+    ));
+    rig.click_label("Retry queue");
+    rig.settle("exact retry", |_| bus.sent().len() == 2);
+    assert_eq!(bus.sent()[1], first);
+}
+
+#[test]
 fn a_pending_plan_queues_enter_but_explicit_steer_names_the_open_turn() {
     let prefix = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl")
         .lines()
@@ -142,8 +251,14 @@ fn a_pending_plan_queues_enter_but_explicit_steer_names_the_open_turn() {
                 assert_eq!(turn, "t1");
                 assert_eq!(text, "my draft");
             }
-            Command::Submit { mode, text, .. } if !steer => {
-                assert_eq!(*mode, ev_live::SubmitMode::Queue);
+            Command::PlanQueue {
+                lineage,
+                expected_planning,
+                text,
+                ..
+            } if !steer => {
+                assert_eq!(lineage, "fixture");
+                assert!(*expected_planning);
                 assert_eq!(text, "my draft");
             }
             command => panic!("unexpected command: {command:?}"),
@@ -176,7 +291,7 @@ fn a_send_during_plan_confirmation_queues_only_for_a_matching_receipt() {
         bus.await_entered(1);
         rig.enter(false);
         assert_eq!(composer(&mut rig).field.text(), "my draft");
-        assert!(bus.sent().is_empty());
+        assert_eq!(bus.sent(), []);
         if feed_first {
             bus.append(event);
             if next_turn {
@@ -385,7 +500,7 @@ fn same_frame_plan_text_and_enter_stages_until_plan_is_confirmed() {
     rig.pump();
     bus.await_entered(1);
     assert_eq!(composer(&mut rig).field.text(), "my draft");
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), []);
     bus.hold(false);
     rig.settle("planning request and staged draft", |_| {
         bus.sent().len() == 2
@@ -406,7 +521,7 @@ fn enter_during_pending_leave_queues_after_its_own_receipt() {
     bus.await_entered(1);
     rig.type_text("draft");
     rig.enter(false);
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), []);
     bus.hold(false);
     rig.settle("leave and staged draft", |_| bus.sent().len() == 2);
     assert_eq!(bus.sent()[0], Command::Planning { enabled: false });

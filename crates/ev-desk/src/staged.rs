@@ -223,6 +223,7 @@ impl Source for Staged {
                 .map_err(|_| ev_live::RequestError::new("staged fork gate closed"))?;
             Ok(ev_live::Forked {
                 target,
+                incarnation: Some("staged".into()),
                 first_input: Ok(()),
             })
         })
@@ -1758,7 +1759,7 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
             &[(
                 "sub",
                 "subagent",
-                json!({"task": "Write the timeline's parity rows"}),
+                json!({"task": "Document the timeline breakdown"}),
             )],
             "",
         );
@@ -1766,9 +1767,9 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
             158.2,
             "delegation",
             json!({"action": "start", "child": child, "call": "sub",
-                "task": "Write the timeline's parity rows", "permissions": "ask", "status": "running"}),
+                "task": "Document the timeline breakdown", "permissions": "ask", "status": "running"}),
         );
-        w.result("sub", 158.3, 236.0, "subagent done: the rows are written");
+        w.result("sub", 158.3, 236.0, "subagent done: the guide is updated");
         w.answer(
             236.0,
             251.0,
@@ -1780,18 +1781,18 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
         kid.push(
             158.2,
             "session",
-            json!({"id": child, "cwd": "/work/ev", "title": "Write the timeline's parity rows",
+            json!({"id": child, "cwd": "/work/ev", "title": "Document the timeline breakdown",
                 "parent": {"session": TIMELINE_ID, "call": "sub"},
                 "settings": {"model": "gpt-6.1-sol", "permissions": "ask"}}),
         );
-        kid.turn(158.3, "c1", "Write the timeline's parity rows");
+        kid.turn(158.3, "c1", "Document the timeline breakdown");
         kid.answer(
             158.3,
             171.0,
             &[(
                 "k1",
                 "read_file",
-                json!({"path": "/work/ev/docs/ev-desk/parity-panels.md"}),
+                json!({"path": "/work/ev/docs/ev-desk/session-profiler.md"}),
             )],
             "",
         );
@@ -1802,12 +1803,12 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
             &[(
                 "k2",
                 "edit_file",
-                json!({"path": "/work/ev/docs/ev-desk/parity-panels.md", "old": "a", "new": "b"}),
+                json!({"path": "/work/ev/docs/ev-desk/session-profiler.md", "old": "a", "new": "b"}),
             )],
             "",
         );
         kid.result("k2", 204.1, 204.5, "edited");
-        kid.answer(204.5, 234.0, &[], "Three rows written.");
+        kid.answer(204.5, 234.0, &[], "Breakdown documented.");
         kid.end(235.0, "c1");
         // seven minutes idle, then a short second turn
         w.turn(680.0, "t2", "Run the window tests once more");
@@ -1918,6 +1919,7 @@ mod missing_tests {
                 text: "must not send".into(),
                 mode: ev_live::SubmitMode::Steer,
                 attachments: Vec::new(),
+                take_control: false,
             },
         ] {
             let mut request = source.request(key.clone(), command);

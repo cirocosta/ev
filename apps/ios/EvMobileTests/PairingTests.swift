@@ -387,7 +387,7 @@ func pairingAgainAtTheSameAddressIsANewPairing(token: String) async throws {
 
     let firsts = FirstInputs(directory: FileManager.default.temporaryDirectory.appending(path: "f-\(UUID())"))
     let ref = SessionRef(server: url, id: "s")
-    _ = await firsts.start("look", pairing: first, for: ref)
+    try await firsts.keep(FirstInput(id: "input", text: "look"), for: ref, pairing: first)
     #expect(await firsts.pending(ref, pairing: second) == nil, "not offered to the new pairing")
     #expect(await firsts.pending(ref, pairing: first) != nil)
 }

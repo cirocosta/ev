@@ -12,6 +12,74 @@ enum StartPairing {
     static let replaced = "This machine was paired again while the session started. "
         + "Your words are still here: start again to send them."
 
+    enum Admission {
+        case ready(FirstInputs.StartTicket)
+        case review
+    }
+
+    /// Verify the saved payload before releasing the pending start's copy.
+    @MainActor static func canHandoff(
+        _ ticket: FirstInputs.StartTicket, at ref: SessionRef, after attempt: Attempt,
+        firsts: FirstInputs = .shared, current: () -> Endpoint?
+    ) async -> Bool {
+        guard let pairing = attempt.pairing, pairing == current(),
+              await firsts.isIntact(ticket, at: ref) else { return false }
+        return pairing == current()
+    }
+
+    /// Keeps the first input and decides whether the created session can send it.
+    /// An unbound uncertain input is offered for review instead.
+    @MainActor static func admitFirst(
+        _ attempt: Attempt, session: SessionInfo, client: EvClient,
+        firsts: FirstInputs = .shared, starts: PendingStarts = .shared, current: () -> Endpoint?
+    ) async throws -> Admission {
+        let ref = SessionRef(server: attempt.machine, id: session.id)
+        let life = session.incarnation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = attempt.prompt?.message ?? ""
+        let knownLife: String? = attempt.uncertain || life.isEmpty ? nil : session.incarnation
+        guard let written = await keep(
+            message, photos: attempt.photos.map(\.staged), for: ref, after: attempt,
+            incarnation: knownLife, in: firsts, current: current
+        ), written.saved.pairing == client.endpoint.pairing
+        else {
+            throw StartRefusal("The original session identity is unavailable. Review the saved message in the session.")
+        }
+        let saved = written.saved
+        let ticket = written.ticket
+        if saved.input.expectedIncarnation == nil,
+           await recoverUnbound(attempt, at: ref, written: written, firsts: firsts, starts: starts, current: current)
+        {
+            return .review
+        }
+        guard let pinned = saved.input.expectedIncarnation, !pinned.isEmpty, pinned == session.incarnation,
+              await firsts.isCurrent(ticket, at: ref), attempt.pairing == current()
+        else {
+            throw StartRefusal("The original session identity is unavailable. Review the saved message in the session.")
+        }
+        return .ready(ticket)
+    }
+
+    /// Hand an uncertain create to recovery without adopting the reply's life.
+    @MainActor static func recoverUnbound(
+        _ attempt: Attempt, at ref: SessionRef, written: FirstInputs.StartResult, firsts: FirstInputs = .shared,
+        starts: PendingStarts = .shared, current: () -> Endpoint?
+    ) async -> Bool {
+        let saved = written.saved
+        guard attempt.uncertain, let pairing = attempt.pairing, pairing == current(),
+              saved.pairing == pairing.pairing,
+              saved.input.id == attempt.firstInput, saved.input.expectedIncarnation == nil,
+              saved.input.attempted, saved.input.text == (attempt.prompt?.message ?? ""),
+              saved.input.photos == attempt.photos.map(\.staged),
+              await canHandoff(written.ticket, at: ref, after: attempt, firsts: firsts, current: current),
+              await starts.retire(
+                  server: ref.server,
+                  session: ref.id,
+                  input: attempt.firstInput,
+                  pairing: pairing.pairing
+              ) != nil else { return false }
+        return pairing == current()
+    }
+
     /// Keeps the start's first message on disk for the session at `ref`
     /// (see `FirstInputs`), while `done` still lands on its pairing:
     /// `current` is the machine's pairing as it is at each call. Nil when
@@ -19,15 +87,18 @@ enum StartPairing {
     /// pairing to offer, and the draft stays.
     @MainActor static func keep(
         _ message: String, photos: [StagedPhoto] = [], for ref: SessionRef, after done: Attempt,
+        incarnation: String? = nil,
         in store: FirstInputs = .shared, current: () -> Endpoint?
-    ) async -> (id: String, kept: Bool)? {
-        guard let pairing = done.pairing, pairing == current() else { return nil }
-        let written = await store.start(
-            message, photos: photos, id: done.firstInput, pairing: pairing.pairing, for: ref
-        )
-        // paired again during the hop to the store: only this input goes.
+    ) async -> FirstInputs.StartResult? {
+        guard let pairing = done.pairing, pairing == current(), let written = await store.start(
+            FirstInput(
+                id: done.firstInput, text: message, photos: photos, expectedIncarnation: incarnation,
+                planningReceipt: done.planningReceipt, requiresPlanning: done.prompt?.mode == .plan,
+                attempted: incarnation == nil
+            ), pairing: pairing.pairing, for: ref
+        ) else { return nil }
         guard pairing == current() else {
-            await store.settle(written.id, at: ref)
+            await store.rollback(written.ticket, at: ref)
             return nil
         }
         return written

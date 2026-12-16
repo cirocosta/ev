@@ -30,6 +30,13 @@ use crate::request::{
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// The session and incarnation confirmed by a successful creation reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedSession {
+    pub key: SessionKey,
+    pub incarnation: Option<String>,
+}
+
 /// Why a folder listing failed, as far as a picker must tell them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectoryFailure {
@@ -312,6 +319,18 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source sends no commands")) })
     }
 
+    /// Sends an input, goal change, or setup under the original session binding.
+    /// A Plan mode selection returns its journal receipt when available. Sources
+    /// must implement this explicitly; delegating to an unguarded request is unsafe.
+    fn request_submit(
+        &self,
+        _session: SessionKey,
+        _command: Command,
+        _binding: crate::SubmitBinding,
+    ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
+        Box::pin(async { Err(RequestError::new("this source cannot send bound commands")) })
+    }
+
     /// Selects Plan mode and returns its journal receipt when available.
     fn request_planning(
         &self,
@@ -445,7 +464,7 @@ pub trait Source: Send + Sync + 'static {
         &self,
         machine: Arc<str>,
         create: Create,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<CreatedSession, RequestError>> {
         let _ = (machine, create);
         Box::pin(async { Err(RequestError::new("this source starts no sessions")) })
     }
@@ -456,7 +475,7 @@ pub trait Source: Send + Sync + 'static {
         machine: Arc<str>,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<CreatedSession, RequestError>> {
         let _ = (machine, create, progress);
         Box::pin(async {
             Err(RequestError::new(
@@ -472,7 +491,7 @@ pub trait Source: Send + Sync + 'static {
         route: DirectoryRoute,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<CreatedSession, RequestError>> {
         let _ = (machine, route, create, progress);
         Box::pin(async {
             Err(RequestError::new(
@@ -526,36 +545,19 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source has no journals")) })
     }
 
-    /// Uploads `image` to `session`, for an input to name; `progress`
-    /// learns how many bytes went out. A source that takes no images
-    /// keeps this default, which refuses.
+    /// Uploads for the same observed owner as the eventual input.
+    /// `progress` receives the total number of bytes sent so far.
     fn upload(
-        &self,
-        session: SessionKey,
-        image: Image,
-        progress: Arc<dyn Fn(usize) + Send + Sync>,
-    ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
-        let _ = (session, progress);
-        Box::pin(async move {
-            Err(UploadError::Failed {
-                name: image.name.into(),
-                reason: "this source takes no images".into(),
-            })
-        })
-    }
-
-    /// Uploads only through the registration that admitted the start.
-    fn upload_on_route(
         &self,
         _session: SessionKey,
         image: Image,
         _progress: Arc<dyn Fn(usize) + Send + Sync>,
-        _route: DirectoryRoute,
+        _binding: crate::SubmitBinding,
     ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
         Box::pin(async move {
             Err(UploadError::Failed {
                 name: image.name.into(),
-                reason: START_ROUTE_LOST.into(),
+                reason: "this source takes no images".into(),
             })
         })
     }

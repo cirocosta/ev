@@ -200,10 +200,23 @@ fn fresh_enter_on_shell_posts_the_literal_command() {
     let (post, body) = request(&listener);
     assert_eq!(body["type"], "shell.run");
     assert_eq!(body["command"], command);
+    assert_eq!(body["expected_incarnation"], "fixture");
     assert!(body["id"].as_str().is_some_and(|id| !id.is_empty()));
     accept(post);
     completed(&mut ui, &updates);
     assert_eq!(&*ui.draft, "");
+    quiet(&ui, &updates, &listener);
+}
+
+#[test]
+fn shell_requires_confirmed_input_capability() {
+    let app = test_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ui, listener, updates) = attached(&app, dir.path());
+    ui.input_capability_ready = false;
+    ui.draft.set("/shell true");
+    press(&mut ui, KeyCode::Enter);
+    assert_eq!(&*ui.draft, "/shell true");
     quiet(&ui, &updates, &listener);
 }
 
@@ -408,6 +421,8 @@ fn a_full_reset_cannot_retry_the_previous_journals_uncertain_shell() {
             ..Default::default()
         }))
         .unwrap();
+        // A fresh capability result must not release the old shell retry.
+        ui.update(Update::InputCapabilities(1, Ok(()))).unwrap();
         press(&mut ui, KeyCode::Enter);
         quiet(&ui, &updates, &listener);
         ui.draft.set("/shell");
@@ -624,6 +639,17 @@ fn a_replayed_shell_opening_settles_only_the_original_draft_after_losing_control
             drop(post);
             completed(&mut ui, &updates);
             ui.update(Update::Follow(Signal::Connected)).unwrap();
+            let mut info = crate::test_http::accept(&listener, "GET /v1/info");
+            let body = format!(r#"{{"api":{}}}"#, ev_protocol::API);
+            write!(
+                info.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            drop(info);
+            completed(&mut ui, &updates);
+            completed(&mut ui, &updates);
         } else {
             ui.observe_controller("other");
             accept(post);

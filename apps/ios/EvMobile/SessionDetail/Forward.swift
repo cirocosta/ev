@@ -67,6 +67,11 @@ final class Forwards {
         }
     }
 
+    struct Unavailable: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
     struct Attempt: Identifiable, Equatable {
         /// The input id, made once.
         let id: String
@@ -75,6 +80,8 @@ final class Forwards {
         /// The session and its machine, in words.
         let place: String
         let text: String
+        let incarnation: String
+        let pairing: Endpoint
         var state: State
         /// An attempt ended without the server's word; a refusal after
         /// that proves nothing.
@@ -90,7 +97,7 @@ final class Forwards {
         case needsControl
     }
 
-    typealias Submit = @MainActor (SessionRef, Command) async throws -> Void
+    typealias Submit = @MainActor (SessionRef, Endpoint, Command) async throws -> Void
 
     /// How a delivery ended, for the sheet of that answer alone: another
     /// answer's sheet may be open when it does.
@@ -116,21 +123,42 @@ final class Forwards {
 
     /// Starts a delivery, unless the answer already has one under way.
     @discardableResult
-    func send(_ text: String, answer: AnswerRef, to: SessionRef, place: String) -> Task<Void, Never>? {
+    func send(
+        _ text: String, answer: AnswerRef, to: SessionRef, place: String,
+        supportsSessionInputs: Bool? = nil, incarnation: String? = nil, pairing: Endpoint? = nil
+    ) -> Task<Void, Never>? {
         guard attempt(for: answer) == nil else { return nil }
+        guard supportsSessionInputs == true, let incarnation, let pairing, pairing.baseURL == to.server,
+              !incarnation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            let message = supportsSessionInputs == false ? SessionModel.upgradeMessage
+                : "The destination's session identity is unavailable."
+            outcomes[answer] = .refused(ErrorText(summary: message))
+            return nil
+        }
         outcomes[answer] = nil
-        let attempt = Attempt(id: EvID.make(), answer: answer, to: to, place: place, text: text, state: .sending)
+        let attempt = Attempt(
+            id: EvID.make(),
+            answer: answer,
+            to: to,
+            place: place,
+            text: text,
+            incarnation: incarnation,
+            pairing: pairing,
+            state: .sending
+        )
         attempts.append(attempt)
         return Task { await deliver(attempt.id, claiming: false) }
     }
 
-    /// Sends the same attempt again; `claiming` takes control of the
-    /// session first, which only the person can ask for.
+    /// Sends the same attempt again; only a confirmed control refusal can
+    /// authorize taking control with the input.
     @discardableResult
     func retry(_ id: String, claiming: Bool = false) -> Task<Void, Never>? {
         guard let i = attempts.firstIndex(where: { $0.id == id }), attempts[i].state != .sending else { return nil }
+        let takeControl = claiming && attempts[i].state == .needsControl && !attempts[i].uncertain
         attempts[i].state = .sending
-        return Task { await deliver(id, claiming: claiming) }
+        return Task { await deliver(id, claiming: takeControl) }
     }
 
     /// The sheet of `answer` has shown how its delivery ended.
@@ -147,18 +175,19 @@ final class Forwards {
     private func deliver(_ id: String, claiming: Bool) async {
         guard let attempt = attempts.first(where: { $0.id == id }) else { return }
         do {
-            if claiming {
-                try await submit(attempt.to, .claimControl)
-            }
             // queued: it waits its turn when the session is at work.
-            try await submit(attempt.to, .submit(id: attempt.id, text: attempt.text, mode: .queue))
+            let command = Command.submitGuarded(
+                id: attempt.id, text: attempt.text, mode: .queue, expectedIncarnation: attempt.incarnation,
+                takeControl: claiming
+            )
+            try await submit(attempt.to, attempt.pairing, command)
             attempts.removeAll { $0.id == id }
             outcomes[attempt.answer] = .delivered
         } catch {
             guard let i = attempts.firstIndex(where: { $0.id == id }) else { return }
-            let unsent = error is Disconnected || (error as? EvError)?.isRefusal == true
+            let unsent = error is Disconnected || error is Unavailable || (error as? EvError)?.isRefusal == true
             let refused = unsent && !attempts[i].uncertain
-            if refused, (error as? EvError)?.code == "not_controller" {
+            if refused, let error = error as? EvError, error.status == 409, error.code == "not_controller" {
                 attempts[i].state = .needsControl
             } else if refused {
                 attempts.remove(at: i)
@@ -293,7 +322,10 @@ struct ForwardSheet: View {
         let machine = sessions.machines.count > 1 && !session.machine.isEmpty ? " on \(session.machine)" : ""
         sessions.forwards.send(
             Forwarded.message(note: note, text: forwarded.text),
-            answer: forwarded.answer, to: ref, place: "“\(session.displayTitle)”\(machine)"
+            answer: forwarded.answer, to: ref, place: "“\(session.displayTitle)”\(machine)",
+            supportsSessionInputs: sessions.machines.first { $0.id == ref.server }?.info?
+                .supportsSessionInputs, incarnation: session.incarnation,
+            pairing: sessions.client(for: ref.server)?.endpoint
         )
     }
 }

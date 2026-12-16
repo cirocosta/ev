@@ -130,16 +130,10 @@ impl Ui<'_> {
         else {
             return Ok(());
         };
-        if matches!(
-            error,
-            Error::Client(refusal @ ev_client::Error::Refused {
-                status: 400..=499,
-                ..
-            }) if !refusal.transient()
-        ) {
+        if let Some(code) = error.write_refusal_code() {
             self.queue_edit = None;
             self.painted_prompt.queue_changed();
-            if matches!(error, Error::Client(err) if err.code() == Some("not_controller")) {
+            if code == "not_controller" {
                 self.observe_controller("");
             }
             return self.print(&format!("ev: withdrawal refused: {error}"));

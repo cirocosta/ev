@@ -19,7 +19,8 @@ use futures_util::FutureExt as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::follow::{
-    Backoff, Decoded, FIRST_DELAY, MAX_DELAY, PARALLEL_BYTES, decode_lines, deliver_decoded,
+    Backoff, Decoded, FIRST_DELAY, Lineage, MAX_DELAY, PARALLEL_BYTES, decode_lines,
+    deliver_decoded, response_lineage,
 };
 use crate::raw_follow::{HEAD_WAIT, IDLE_WAIT, network_error, refusal, timeout_error};
 use crate::{Error, Signal, Transport};
@@ -28,6 +29,33 @@ use crate::{Error, Signal, Transport};
 /// together, so a replay arrives in blocks big enough to decode away from
 /// the runtime's workers and one callback pays for many reads.
 const GATHER: usize = 512 << 10;
+
+/// A session cursor retained across separate follow calls. Keep it with the
+/// consumer that accepted its batches, and do not reuse it for another session.
+#[derive(Default)]
+pub struct FollowCursor {
+    after: u64,
+    lineage: Lineage,
+    reset_on_next: bool,
+}
+
+impl FollowCursor {
+    /// An initial cursor has no lineage until its first connection.
+    pub fn new(after: u64) -> Self {
+        Self {
+            after,
+            ..Self::default()
+        }
+    }
+
+    /// Call when the endpoint changes. Legacy streams cannot prove that the
+    /// new endpoint has the same journal, so the next follow resets them.
+    pub fn endpoint_changed(&mut self) {
+        if !matches!(self.lineage, Lineage::Named(_)) {
+            self.reset_on_next = true;
+        }
+    }
+}
 
 /// How a connection attempt ended without an error.
 enum Step {
@@ -47,7 +75,10 @@ impl Transport {
     /// Connection changes arrive as [`Signal::Connected`],
     /// [`Signal::Lost`] and [`Signal::Reset`], each in a batch of its own.
     /// A session the server refuses ends the follow with the refusal (a
-    /// `404` is `code() == Some("not_found")`).
+    /// `404` is `code() == Some("not_found")`). The first cursor is
+    /// unpinned; subsequent streams check lineage when the cursor is nonzero.
+    /// Two streams without lineage retain legacy cursor behavior. A complete
+    /// malformed frame or invalid sequence ends the follow with a decode error.
     pub async fn follow_batches<F, Fut>(
         &self,
         session: &str,
@@ -59,15 +90,16 @@ impl Transport {
         F: FnMut(Vec<Signal>) -> Fut,
         Fut: Future<Output = ControlFlow<()>>,
     {
-        self.follow_batches_from(session, (after, None), cancel, handle)
+        self.follow_batches_resuming(session, &mut FollowCursor::new(after), cancel, handle)
             .await
     }
 
-    /// Resume from a cursor with the lineage that supplied it.
-    pub async fn follow_batches_from<F, Fut>(
+    /// Follows with a cursor retained across calls, including terminal errors
+    /// and dropped futures. Cursor advances only when the handler accepts a batch.
+    pub async fn follow_batches_resuming<F, Fut>(
         &self,
         session: &str,
-        (mut after, mut lineage): (u64, Option<String>),
+        cursor: &mut FollowCursor,
         cancel: CancellationToken,
         mut handle: F,
     ) -> Result<(), Error>
@@ -80,9 +112,22 @@ impl Transport {
         }
         let mut backoff = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::new());
         loop {
+            if cursor.reset_on_next {
+                let flow = tokio::select! {
+                    () = cancel.cancelled() => return Ok(()),
+                    flow = handle(vec![Signal::Reset]) => flow,
+                };
+                cursor.after = 0;
+                cursor.lineage = Lineage::Unpinned;
+                cursor.reset_on_next = false;
+                if flow.is_break() {
+                    return Ok(());
+                }
+            }
             let attempt = self.stream_once(
                 session,
-                (&mut after, &mut lineage),
+                &mut cursor.after,
+                &mut cursor.lineage,
                 &mut backoff,
                 &mut handle,
             );
@@ -93,29 +138,14 @@ impl Transport {
             let lost = match result {
                 Ok(Step::Done) => return Ok(()),
                 Ok(Step::Reconnect) => "event stream ended; reconnecting".to_owned(),
-                result
-                    if matches!(result, Ok(Step::Reset))
-                        || result
-                            .as_ref()
-                            .err()
-                            .is_some_and(|error| error.code() == Some("cursor")) =>
-                {
-                    after = 0;
-                    let flow = tokio::select! {
-                        () = cancel.cancelled() => return Ok(()),
-                        flow = handle(vec![Signal::Reset]) => flow,
-                    };
-                    if flow.is_break() {
-                        return Ok(());
-                    }
+                Ok(Step::Reset) => {
+                    cursor.reset_on_next = true;
                     continue;
                 }
-                // what a retry can mend: the connection, a proxy's cut, a
-                // stream that does not decode (it resumes from the cursor).
-                Err(error @ (Error::Io(_) | Error::Decode(_))) => error.to_string(),
+                // a complete malformed frame cannot be repaired by retrying
+                // the same cursor; a transport cut can.
                 Err(error) if error.transient() => error.to_string(),
                 Err(error) => return Err(error),
-                Ok(Step::Reset) => unreachable!(),
             };
             let flow = tokio::select! {
                 () = cancel.cancelled() => return Ok(()),
@@ -135,7 +165,8 @@ impl Transport {
     async fn stream_once<F, Fut>(
         &self,
         session: &str,
-        (after, lineage): (&mut u64, &mut Option<String>),
+        after: &mut u64,
+        lineage: &mut Lineage,
         backoff: &mut Backoff,
         handle: &mut F,
     ) -> Result<Step, Error>
@@ -149,7 +180,7 @@ impl Transport {
                 &format!("/v1/sessions/{session}/events?after={after}"),
             )
             .header("Accept", "application/x-ndjson");
-        let mut response = {
+        let response = {
             // a permit while waiting for the head: see `CONNECTING`.
             let _permit = self.shared.connecting.acquire().await;
             tokio::time::timeout(HEAD_WAIT, request.send())
@@ -158,89 +189,109 @@ impl Transport {
                 .map_err(network_error)?
         };
         if response.status() != reqwest::StatusCode::OK {
-            return Err(refusal(response).await?);
+            let error = refusal(response).await?;
+            return if error.code() == Some("cursor") {
+                Ok(Step::Reset)
+            } else {
+                Err(error)
+            };
         }
-        let received = response
-            .headers()
-            .get("x-ev-lineage")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let changed = lineage
-            .as_ref()
-            .is_some_and(|old| received.as_ref() != Some(old));
-        *lineage = received;
-        if changed && *after != 0 {
+        if !lineage.accept(*after, response_lineage(response.headers())?) {
             return Ok(Step::Reset);
         }
         backoff.reset();
         let mut connected = vec![Signal::Connected];
-        if let Some(id) = lineage {
-            connected.push(Signal::Lineage(id.clone()));
+        if let Some(id) = lineage.name() {
+            connected.push(Signal::Lineage(id.to_owned()));
         }
         if handle(connected).await.is_break() {
             return Ok(Step::Done);
         }
-        // the replay may start at or before `after`, as a reconnect's
-        // does: persisted events up to it are skipped.
-        let mut boundary = true;
-        let mut pending: Vec<u8> = Vec::new();
-        let (mut closed, mut live) = (false, false);
-        loop {
-            let first = tokio::time::timeout(IDLE_WAIT, response.chunk())
-                .await
-                .map_err(|_| timeout_error())?
-                .map_err(network_error)?;
-            let Some(first) = first else {
-                return Ok(Step::Reconnect);
-            };
-            pending.extend_from_slice(&first);
-            let mut ended = false;
-            while pending.len() < GATHER {
-                match response.chunk().now_or_never() {
-                    Some(Ok(Some(chunk))) => pending.extend_from_slice(&chunk),
-                    Some(Ok(None)) => {
-                        ended = true;
-                        break;
-                    }
-                    Some(Err(error)) => return Err(network_error(error)),
-                    None => break,
+        read_stream(response, after, handle).await
+    }
+}
+
+/// Delivers one stream until it ends, fails, or the handler stops.
+async fn read_stream<F, Fut>(
+    mut response: reqwest::Response,
+    after: &mut u64,
+    handle: &mut F,
+) -> Result<Step, Error>
+where
+    F: FnMut(Vec<Signal>) -> Fut,
+    Fut: Future<Output = ControlFlow<()>>,
+{
+    // the replay may start at or before `after`, as a reconnect's
+    // does: persisted events up to it are skipped.
+    let mut boundary = true;
+    let mut pending: Vec<u8> = Vec::new();
+    let (mut closed, mut live) = (false, false);
+    loop {
+        let first = tokio::time::timeout(IDLE_WAIT, response.chunk())
+            .await
+            .map_err(|_| timeout_error())?
+            .map_err(network_error)?;
+        let Some(first) = first else {
+            return Ok(Step::Reconnect);
+        };
+        pending.extend_from_slice(&first);
+        let mut ended = false;
+        while pending.len() < GATHER {
+            match response.chunk().now_or_never() {
+                Some(Ok(Some(chunk))) => pending.extend_from_slice(&chunk),
+                Some(Ok(None)) => {
+                    ended = true;
+                    break;
                 }
+                Some(Err(error)) => return Err(network_error(error)),
+                None => break,
             }
-            let Some(cut) = pending.iter().rposition(|&byte| byte == b'\n') else {
-                if pending.len() > crate::MAX_EVENT_LINE {
-                    return Err(Error::Decode(
-                        "remote event exceeds the maximum frame size".into(),
-                    ));
-                }
-                if ended {
-                    return Ok(Step::Reconnect);
-                }
-                continue;
-            };
-            let tail = pending.split_off(cut + 1);
-            let block = std::mem::replace(&mut pending, tail);
-            let decoded = decode_block(block).await?;
-            let mut signals = Vec::with_capacity(decoded.len());
-            let outcome = deliver_block(decoded, after, &mut boundary, &mut signals, &mut closed);
-            // what was read before a bad frame still counts: the cursor
-            // moved past it.
-            live |= signals
-                .iter()
-                .any(|signal| matches!(signal, Signal::Event(e) if e.kind == TYPE_LIVE));
-            if !signals.is_empty() && handle(signals).await.is_break() {
-                return Ok(Step::Done);
-            }
-            outcome?;
-            // a replay that ends in `close` is over at its `live` frame.
-            if closed && (live || ended) {
-                return Ok(Step::Done);
+        }
+        let Some(cut) = pending.iter().rposition(|&byte| byte == b'\n') else {
+            if pending.len() > crate::MAX_EVENT_LINE {
+                return Err(Error::Decode(
+                    "remote event exceeds the maximum frame size".into(),
+                ));
             }
             if ended {
                 return Ok(Step::Reconnect);
             }
-            if pending.capacity() > 64 << 10 && pending.len() < 4 << 10 {
-                pending = Vec::from(pending.as_slice());
+            continue;
+        };
+        let tail = pending.split_off(cut + 1);
+        let block = std::mem::replace(&mut pending, tail);
+        let decoded = decode_block(block).await?;
+        let mut signals = Vec::with_capacity(decoded.len());
+        let mut next_after = *after;
+        let outcome = deliver_block(
+            decoded,
+            &mut next_after,
+            &mut boundary,
+            &mut signals,
+            &mut closed,
+        );
+        // what was read before a bad frame still counts: the cursor
+        // moved past it.
+        live |= signals
+            .iter()
+            .any(|signal| matches!(signal, Signal::Event(e) if e.kind == TYPE_LIVE));
+        if !signals.is_empty() {
+            let flow = handle(signals).await;
+            *after = next_after;
+            if flow.is_break() {
+                return Ok(Step::Done);
             }
+        }
+        outcome?;
+        // a replay that ends in `close` is over at its `live` frame.
+        if closed && (live || ended) {
+            return Ok(Step::Done);
+        }
+        if ended {
+            return Ok(Step::Reconnect);
+        }
+        if pending.capacity() > 64 << 10 && pending.len() < 4 << 10 {
+            pending = Vec::from(pending.as_slice());
         }
     }
 }

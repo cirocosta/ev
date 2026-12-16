@@ -1,4 +1,5 @@
 //! Saved proposals and their single-record same-session handoff.
+use crate::input::{Admission, recorded};
 use crate::journal::AppendClass;
 use crate::{
     Arc, AtomicBool, Inner, Input, Ordering, Result, Session, SessionError, json, lock, text,
@@ -190,28 +191,33 @@ impl Session {
         ))
     }
 
-    pub(crate) fn implement_plan(self: &Arc<Self>, client: &str, input: &Input) -> Result<()> {
-        let outcome = (|| {
+    pub(crate) fn implement_plan(
+        self: &Arc<Self>,
+        client: &str,
+        input: &Input,
+        expected_incarnation: Option<&str>,
+    ) -> Result<Admission> {
+        let outcome: Result<Admission> = (|| {
             let (cwd, path) = {
                 let mut owner = lock(&self.inner);
-                if let Some(seq) = owner.state.view.input_source(&input.id) {
-                    return crate::resubmitted(&owner, seq, input);
+                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                    return Ok(receipt);
                 }
                 self.action(&owner, client)?;
                 if owner.broken.is_some() {
                     self.repair_storage(&mut owner)?;
                 }
-                if let Some(seq) = owner.state.view.input_source(&input.id) {
-                    return crate::resubmitted(&owner, seq, input);
+                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                    return Ok(receipt);
                 }
                 self.implementation_ready(&owner, client, input)?
             };
-            self.with_plan_file(&cwd, &path, |file| {
+            let receipt = self.with_plan_file(&cwd, &path, |file| {
                 #[cfg(test)]
                 after_read();
                 let mut owner = lock(&self.inner);
-                if let Some(seq) = owner.state.view.input_source(&input.id) {
-                    return crate::resubmitted(&owner, seq, input);
+                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                    return Ok(receipt);
                 }
                 self.implementation_ready(&owner, client, input)?;
                 let intent = input.implementation.as_ref().unwrap();
@@ -231,16 +237,16 @@ impl Session {
                     AppendClass::Normal,
                 )?;
                 self.changed.notify_all();
-                Ok(())
+                Ok(Admission::latest(&owner))
             })?;
             self.start_turn();
-            Ok(())
+            Ok(receipt)
         })();
         if let Err(error) = outcome {
             // include admission, repair and read errors: none resolves an uncertain append.
             let owner = lock(&self.inner);
-            if let Some(seq) = owner.state.view.input_source(&input.id) {
-                return crate::resubmitted(&owner, seq, input);
+            if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                return Ok(receipt);
             }
             if owner.broken.is_some() || owner.journal.pending() {
                 return Err(SessionError::unavailable(format!(
@@ -254,7 +260,7 @@ impl Session {
             }
             return Err(error);
         }
-        Ok(())
+        outcome
     }
 
     pub(crate) fn submit_plan_feedback(
@@ -262,19 +268,20 @@ impl Session {
         client: &str,
         input: &Input,
         revision: &str,
-    ) -> Result<()> {
-        let outcome = (|| {
+        expected_incarnation: Option<&str>,
+    ) -> Result<Admission> {
+        let outcome: Result<Admission> = (|| {
             let (cwd, path) = {
                 let mut owner = lock(&self.inner);
-                if let Some(seq) = owner.state.view.input_source(&input.id) {
-                    return crate::resubmitted(&owner, seq, input);
+                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                    return Ok(receipt);
                 }
                 self.action(&owner, client)?;
                 if owner.broken.is_some() {
                     self.repair_storage(&mut owner)?;
                 }
-                if let Some(seq) = owner.state.view.input_source(&input.id) {
-                    return crate::resubmitted(&owner, seq, input);
+                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                    return Ok(receipt);
                 }
                 let path = feedback_path(&owner, revision)?;
                 (
@@ -282,10 +289,10 @@ impl Session {
                     path.to_owned(),
                 )
             };
-            self.with_plan_file(&cwd, &path, |file| {
+            let receipt = self.with_plan_file(&cwd, &path, |file| {
                 let mut owner = lock(&self.inner);
-                if let Some(seq) = owner.state.view.input_source(&input.id) {
-                    return crate::resubmitted(&owner, seq, input);
+                if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                    return Ok(receipt);
                 }
                 self.action(&owner, client)?;
                 if feedback_path(&owner, revision)? != path || file.version != revision {
@@ -299,15 +306,15 @@ impl Session {
                     AppendClass::Normal,
                 )?;
                 self.changed.notify_all();
-                Ok(())
+                Ok(Admission::latest(&owner))
             })?;
             self.start_turn();
-            Ok(())
+            Ok(receipt)
         })();
         if let Err(error) = outcome {
             let owner = lock(&self.inner);
-            if let Some(seq) = owner.state.view.input_source(&input.id) {
-                return crate::resubmitted(&owner, seq, input);
+            if let Some(receipt) = recorded(&owner, input, expected_incarnation, None)? {
+                return Ok(receipt);
             }
             if owner.broken.is_some() || owner.journal.pending() {
                 return Err(SessionError::unavailable(format!(
@@ -319,7 +326,7 @@ impl Session {
             }
             return Err(error);
         }
-        Ok(())
+        outcome
     }
 }
 
@@ -475,6 +482,53 @@ mod tests {
             lock(&self.session.inner).cancel = None;
             self.manager.shutdown().unwrap();
             let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn plan_handoffs_return_the_original_input_receipt() {
+        for implementation in [false, true] {
+            let f = Fixture::new();
+            f.present();
+            f.hold_dispatch();
+            let mut input = f.input();
+            if !implementation {
+                let revision = input.implementation.take().unwrap().version;
+                input.text = "revise".into();
+                input.mode = "queue".into();
+                input.plan_revision = Some(revision.into());
+            }
+            let incarnation = lock(&f.session.inner)
+                .state
+                .view
+                .session
+                .incarnation
+                .clone()
+                .unwrap();
+            let first = f
+                .session
+                .submit_receipt("human", input.clone(), Some(incarnation.as_str()))
+                .unwrap()
+                .unwrap();
+            let event = f
+                .session
+                .events()
+                .into_iter()
+                .find(|event| event["seq"] == first.seq)
+                .unwrap();
+            assert_eq!(event["input"]["id"], input.id);
+            std::fs::remove_file(f.root.join(&f.path)).unwrap();
+            assert_eq!(
+                f.session
+                    .submit_receipt("human", input.clone(), Some(incarnation.as_str()))
+                    .unwrap(),
+                Some(first)
+            );
+            let error = f
+                .session
+                .submit_receipt("human", input, Some("wrong"))
+                .unwrap_err();
+            assert_eq!(error.reason, Some("input_incarnation_mismatch"));
         }
     }
 
@@ -1177,7 +1231,7 @@ mod tests {
         let f = Fixture::new();
         f.session.planning("human", false).unwrap();
         f.append("turn.start", "turn_start", json!({"id":"running"}));
-        let (boundary, _) = f.session.planning_receipt("human", true).unwrap();
+        let (boundary, _) = f.session.planning_receipt("human", true, None).unwrap();
         f.session
             .record(json!({"role":"assistant","text":"current turn"}))
             .unwrap();

@@ -6,9 +6,8 @@ happens, and lets you send messages, answer approvals and questions, and
 start new sessions. A session is one unit of agent work; the ev server owns
 it, so closing a tab or quitting the viewer does not stop it.
 
-The viewer was rewritten. Some workflows that this documentation
-describes are not built yet; [transition](../ev-desk/transition.md) lists
-them and [parity](../ev-desk/parity.md) gives the detail.
+See [Viewer compatibility](../ev-desk/parity.md) for changes to the
+workspace, commands, message composer, files and images.
 
 The smallest working example, after `make install` on macOS:
 
@@ -21,9 +20,8 @@ window, and, for contributors, the crates that make it up.
 
 ## Install
 
-On this branch the viewer is the crate `ev-desk`, which builds the binary
-`ev-view` (see [ev-desk](../ev-desk/README.md)); the install paths and
-commands below are unchanged. The previous implementation is deleted.
+The viewer is the crate `ev-desk`, which builds the binary `ev-view`
+(see [ev-desk](../ev-desk/README.md)).
 
 On macOS, `make install` builds the release `ev` command-line interface
 (CLI) and the viewer, and installs three things:
@@ -67,7 +65,7 @@ Finder or the Dock. Both paths run the same code.
 | `ev view open ID` | Opens the session with that ID, or the first listed session whose ID starts with `ID`, on any machine. |
 | `ev view DIR` | Creates a session on the local server with `DIR` as its working directory, then opens it. |
 | `ev view DIR --resume ID` | Opens an existing local session that works in `DIR` instead of creating one. |
-| `ev view settings` | Opens the Settings page (a placeholder on this branch). |
+| `ev view settings` | Opens the Settings page. |
 | `ev view sessions` | Prints the sessions of every machine and exits. No window. |
 | `ev view dump [--full] FILE` | Prints a file of session events (one JSON event per line) as text and exits. |
 | `ev view dump [--full] --live ID` | Prints a session as its server has it now and exits. |
@@ -86,7 +84,7 @@ ev session 0123456789abcdef0123456789abcdef on local | /Users/you/src/app
 `ev view open ID` does not check that a prefix is unique: when several
 sessions match, the viewer opens the first one it lists, so pass enough
 of the ID to name one session. When no session matches, the viewer shows
-no error and opens the session if a machine lists it later.
+no error and waits up to two minutes for a machine to list it.
 
 `--resume` takes a lowercase hexadecimal session ID or a unique prefix of
 one; an ambiguous prefix fails with `session prefix "ID" is ambiguous`.
@@ -184,10 +182,9 @@ open later in this login with `launchctl setenv EV_LOGIN_PATH 0`.
 
 ## Tour of the window
 
-The window has three parts. The sidebar on the left lists sessions. The
-middle holds one or more columns; each column has a strip of tabs and
-shows one tab at a time. The inspector on the right shows details of the
-session in focus.
+The sidebar lists sessions. The workbench holds one or more panes, each
+with a strip of tabs and one visible tab. Panes can sit side by side or
+stack. Details and other secondary views open as tabs.
 
 | To learn about | Read |
 | --- | --- |
@@ -199,7 +196,7 @@ session in focus.
 | The terminal tab | [Terminal](terminal.md) |
 | Plan mode | [Planning](planning.md) |
 | Forking a conversation | [Forks](forks.md) |
-| The inspector and other secondary panels | [Panels](panels.md) |
+| Details and other secondary views | [Panels](panels.md) |
 | Dictation into any app | [Dictation](dictation.md) |
 | Drawing on images | [Canvas](canvas.md) |
 
@@ -218,7 +215,7 @@ This section is for contributors. The viewer is the application crate
 | `ev-raster` | Image decoding, static SVG, and Mermaid rasterizing. | [lib.rs](../../crates/ev-raster/src/lib.rs) |
 | `ev-fonts` | The bundled IBM Plex Sans and Mono files. | [lib.rs](https://github.com/cirocosta/ev-ui/blob/main/crates/ev-fonts/src/lib.rs) |
 | `ev-gauge` | The perf harness: cases, allocation and instruction counts, baseline comparison. | [lib.rs](https://github.com/cirocosta/ev-ui/blob/main/crates/ev-gauge/src/lib.rs) |
-| `ev-edit` | The text buffer, syntax highlighting, and the editor widget. `ev-desk` does not use it yet. | [lib.rs](../../crates/ev-edit/src/lib.rs) |
+| `ev-edit` | The text buffer, syntax highlighting, and the editor widget. `ev-desk` uses it for editing. | [lib.rs](../../crates/ev-edit/src/lib.rs) |
 
 `ev-desk` also uses `ev-client` to talk to servers and `ev-protocol` for
 wire types and the `Transcript` that folds a session's events (through
@@ -229,14 +226,13 @@ wire types and the `Transcript` that folds a session's events (through
 
 The launch path crosses three places:
 [view.rs](../../crates/ev-cli/src/view.rs) in the CLI resolves directory
-launches, [main.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/main.rs) parses the viewer's
-own arguments and builds the menu bar, and
-[instance.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/instance.rs) hands a second launch
+launches, [cli.rs](../../crates/ev-desk/src/cli.rs) parses the viewer's
+own arguments, and
+[instance.rs](../../crates/ev-desk/src/instance.rs) hands a second launch
 to the running viewer. [install.sh](../../packaging/macos/install.sh)
 writes the app bundle and the `ev-view` wrapper.
 
 ## Related
 
 - [ev-desk architecture](../ev-desk/README.md): how the viewer is built, and how to build, test, and measure it.
-- [Parity](../ev-desk/parity.md) and [transition](../ev-desk/transition.md): what the new viewer has not built yet.
 - [Getting started](../getting-started.md): the server and a first session.

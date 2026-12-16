@@ -38,7 +38,8 @@ needs no restart. Use a separate server with its own `EV_STATE`, as
   which adds skill bodies and Plan mode guidance before a request.
 - [runtime.rs](../crates/ev-session/src/runtime.rs): `run_loop` (the
   threshold and the trigger), `compact_inner`, `keep_boundary`,
-  `estimate`, and `capture_prompt`.
+  `estimate`, and `capture_prompt`. [summary.rs](../crates/ev-session/src/runtime/summary.rs)
+  builds the bounded fallback summary request.
 - [hosted.rs](../crates/ev-session/src/runtime/hosted.rs): the loop for
   the `claude` adapter.
 - [authority.rs](../crates/ev-protocol/src/authority.rs):
@@ -46,6 +47,3 @@ needs no restart. Use a separate server with its own `EV_STATE`, as
   messages.
 - [tools.rs](../crates/ev-session/src/peers/tools.rs): the
   `session_context` tool.
-- [prompts.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/prompts.rs) and
-  [compaction.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/compaction.rs) in the
-  previous viewer: the Prompt view and the paused-compaction block.

@@ -205,7 +205,7 @@ fn cmd_enter_saves_and_closes_without_sending() {
     });
     let sent = bus.sent();
     assert!(
-        matches!(&sent[..], [ev_live::Command::Submit { text, .. }] if text == "Xabc"),
+        matches!(&sent[..], [ev_live::Command::PlanQueue { expected_planning: false, text, .. }] if text == "Xabc"),
         "only the composer's own send: {sent:?}"
     );
 }

@@ -22,6 +22,9 @@ other_path = "/v1/sessions/" + other
 stamp = "2026-11-13T00:00:00Z"
 session = dict(id=sid, cwd=root, status="running", updated=stamp,
                model="fixture-model", effort="medium")
+capabilities = [] if scenario in ("unsupported", "observe") else ["session-inputs-v3"]
+if capabilities:
+    session["incarnation"] = "selected"
 decisions = []
 commands = []
 previews = []
@@ -73,7 +76,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif scenario in ("navigation", "preview") and self.path.startswith((path + "/events?", other_path + "/events?")):
             self.reply()
             current = other if self.path.startswith(other_path) else sid
-            self.event("session", 1, session={"id": current, "cwd": root})
+            self.event("session", 1, session=dict(session, id=current))
             if scenario == "preview":
                 self.event("planning", 2, planning={"enabled": True})
             self.event("live", live={"controller": self.headers["X-Ev-Client"]})
@@ -107,7 +110,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 stop.wait(10)
         elif self.path.startswith(path + "/events?") and scenario == "replay":
             self.reply()
-            self.event("session", 1, session={"id": sid, "cwd": root})
+            self.event("session", 1, session=session)
             seq = 2
             for turn in ("first", "second"):
                 self.event("turn.start", seq, turn_start={"id": turn})
@@ -127,7 +130,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.path.startswith(path + "/events?"):
             self.reply()
             if not advance.is_set():
-                self.event("session", 1, session={"id": sid, "cwd": root})
+                self.event("session", 1, session=session)
                 self.event("turn.start", 2, turn_start={"id": "turn"})
                 if scenario == "observe":
                     self.event("message", 3, message={"role": "assistant", "tool_calls": [
@@ -164,7 +167,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             stop.wait(15)
         else:
             version = "new-build" if scenario == "navigation" and advance.is_set() else build
-            self.reply({"/v1/info": {"api": int(api), "build": version}, path: session,
+            self.reply({"/v1/info": {"api": int(api), "build": version, "capabilities": capabilities}, path: session,
                         "/v1/sessions": [session], other_path: dict(session, id=other)}[self.path])
 
     def unexpected_write(self):
@@ -174,12 +177,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_PUT = do_PATCH = do_DELETE = unexpected_write
 
     def do_POST(self):
-        if scenario == "observe" or not self.path.endswith("/commands"):
+        if scenario in ("observe", "unsupported") or not self.path.endswith("/commands"):
             self.unexpected_write()
             return
         cmd = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         commands.append(cmd["type"])
         if cmd["type"] == "control.claim":
+            assert cmd["expected_incarnation"] == session["incarnation"], cmd
             self.reply({})
             return
         if scenario == "preview" and cmd["type"] == "goal.pause":
@@ -192,7 +196,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if cmd["type"] == "goal.edit":
                 received.set()
                 assert receipt.wait(10)
-            if "expect" in cmd and cmd["expect"] != {"kind": "matching", **current}:
+            if cmd["expect"] != {"kind": "matching", **current}:
                 self.reply({"code": "conflict", "error": "the goal changed"}, 409)
             else:
                 self.reply({})
@@ -492,7 +496,7 @@ def exercise(proc):
     assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
 
 
-if scenario in ("navigation", "preview", "goal-draft", "goal-start"):
+if scenario in ("navigation", "unsupported", "preview", "goal-draft", "goal-start"):
     session["status"] = "idle"
 if scenario == "observe":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -504,6 +508,16 @@ else:
     args = []
 with server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    if scenario == "unsupported":
+        for args in (["ask", "hello"], ["ask", "--id", sid, "hello"],
+                     ["ask", "--plan", "--id", sid, "hello"],
+                     ["resume", sid], ["resume", "--effort", "high", sid], ["--", "hello"]):
+            result = subprocess.run([binary, *args], cwd=root, env=env, stdin=slave,
+                                    stdout=slave, stderr=subprocess.PIPE, timeout=5)
+            assert not commands, (args, commands)
+            assert result.returncode == 1 and b"session-inputs-v3" in result.stderr, result
+            assert b"update" in result.stderr.lower(), result
+        sys.exit(0)
     launched = time.perf_counter_ns()
     proc = subprocess.Popen([binary, "resume", *args, sid], cwd=root, env=env, stdin=slave,
                             stdout=slave, stderr=slave, start_new_session=True)

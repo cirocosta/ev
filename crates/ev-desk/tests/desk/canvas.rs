@@ -121,6 +121,95 @@ fn a_staged_image_pill_opens_annotate_and_carries_no_extra_icons() {
 }
 
 #[test]
+fn restored_image_can_open_canvas_after_owner_verification() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    let key = rig.desk().active_key().unwrap().clone();
+    let incarnation = rig
+        .desk()
+        .hub()
+        .submit_binding(&key)
+        .incarnation()
+        .unwrap()
+        .to_owned();
+    bus.set_blob_for(key, ORIGINAL, png(320, 160));
+    rig.desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(&[ev_desk::record::workbench::SavedChip {
+            name: CHIP_NAME.into(),
+            attachment: Some(ev_protocol::Attachment {
+                reference: ORIGINAL.into(),
+                name: CHIP_NAME.into(),
+                mime: "image/png".into(),
+                width: 320,
+                height: 160,
+                ..Default::default()
+            }),
+            incarnation: Some(incarnation),
+            path: None,
+        }]);
+    rig.nudge();
+    rig.click_label("Edit image Screenshot 1");
+    assert!(rig.rect_of("Cancel").is_some());
+    bus.retire_follow();
+    rig.nudge();
+    assert!(
+        rig.center_of("The session owner changed; reopen the image.")
+            .is_some()
+    );
+    assert!(rig.center_of("Retry image").is_none());
+}
+
+#[test]
+fn drawing_requires_a_live_session_owner_and_keeps_the_command() {
+    for retired in [false, true] {
+        let journal = journal_titled("Canvas", &[("hi", "hello")]);
+        let journal = if retired {
+            journal
+        } else {
+            journal.replace(r#","incarnation":"fixture-life""#, "")
+        };
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        if retired {
+            bus.retire_follow();
+        }
+        rig.cmd('l', code::L);
+        rig.type_text("/draw");
+        rig.enter(false);
+        assert!(rig.rect_of("Drawing surface").is_none());
+        assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "/draw");
+        assert_eq!(
+            rig.desk().notice(),
+            Some("Wait for the session to reconnect before opening a drawing.")
+        );
+        assert_eq!(bus.uploads_entered(), 0);
+    }
+}
+
+#[test]
+fn drawing_does_not_upload_after_its_route_is_retired() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+    rig.cmd('l', code::L);
+    rig.type_text("/draw");
+    rig.enter(false);
+    draw_arrow(&mut rig);
+    bus.retire_follow();
+    rig.click_label("Attach drawing");
+    let started = Instant::now();
+    while rig
+        .center_of("The session owner changed; this drawing cannot be uploaded.")
+        .is_none()
+    {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        rig.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(bus.uploads_entered(), 0);
+}
+
+#[test]
 fn cancel_stays_put_when_a_portrait_decodes() {
     cancel_during_decode((800, 1200), Some((800, 1200)));
 }
@@ -523,7 +612,7 @@ fn a_late_annotation_does_not_replace_the_attachment_a_send_locked() {
     });
     assert!(matches!(
         bus.sent().as_slice(),
-        [Command::Submit { attachments, .. }] if attachments.len() == 1 && attachments[0].reference == ORIGINAL
+        [Command::PlanQueue { expected_planning: false, attachments, .. }] if attachments.len() == 1 && attachments[0].reference == ORIGINAL
     ));
     assert!(rig.desk().feed().unwrap().composer.attach.is_empty());
 }

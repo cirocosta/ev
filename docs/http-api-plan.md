@@ -1,4 +1,4 @@
-# Submit input in Plan mode
+# Guard queued input by selected mode
 
 Send both commands to `POST /v1/sessions/{id}/commands` using the same
 session and client. Start with an idle session and enter
@@ -6,7 +6,7 @@ session and client. Start with an idle session and enter
 [`planning.set`](http-api-commands.md#planningset):
 
 ```json
-{"type":"planning.set","enabled":true}
+{"type":"planning.set","enabled":true,"expected_incarnation":"incarnation-from-session-entry"}
 ```
 
 The server returns `200` with a receipt, for example:
@@ -26,24 +26,38 @@ input with nonblank text or at least one attachment. Omit `implementation`,
 For example:
 
 ```json
-{"type":"input.submit_plan","lineage":"9c3baf657eb3f3ca0b1b48b849ed5510","input":{"id":"0123456789abcdef0123456789abcdef","mode":"queue","text":"Draft the implementation plan"}}
+{"type":"input.submit_plan","lineage":"9c3baf657eb3f3ca0b1b48b849ed5510","expected_planning":true,"input":{"id":"0123456789abcdef0123456789abcdef","mode":"queue","text":"Draft the implementation plan","expected_incarnation":"incarnation-from-session-entry"}}
 ```
 
-The owner checks `lineage` against the journal. It does not use the receipt's
-`seq` as a precondition. For a new input, choose the guard that expresses
-the intended action.
+The incarnation checks require `session-inputs-v3` and an incarnation in the
+session entry. For older peers, see [input recovery](http-api-session-recovery.md#recover-input).
 
-- The example omits `expected_planning`. It requires Plan mode to be active
-  at admission. Once Plan mode ends, a fresh request of this form gets `409`.
-- For a draft staged while changing modes, include `expected_planning`
-  (`true` for Plan, `false` for Go) alongside `lineage` and set `input.mode`
-  to `queue`. This compares the current selection, including a pending change.
-  A matching selection admits the draft even before the change takes effect.
-  A mismatch returns `409`. Older servers can reject this field with `400`.
-  Keep the guard and update the server.
+The owner checks `lineage` against its journal. The receipt sequence is a
+high-water mark, so it does not identify a particular activation of Plan mode.
+For queued ordinary drafts, including a draft sent from an idle session,
+set `expected_planning` to the selected mode: `true` for Plan, `false` for
+Go. The field belongs beside `lineage`, not inside `input`. Use the lineage
+from the current journal, such as the `planning.set` receipt or the event
+stream's `X-Ev-Lineage` header. The owner compares the selection, including
+a pending mode change. A matching selection admits the draft before that
+change takes effect. A mismatch returns `409`. The guard checks the current
+selection, not a particular activation of that mode.
 
-After an uncertain reply, retry with the same lineage, input ID, payload,
-and guard. The server recovers an accepted input before checking the current
+`expected_planning` requires `input.mode` set to `queue`. A `steer` with this
+guard returns `400`. An explicit steer uses `input.submit` with the current
+turn and incarnation guard instead, without a planning-selection guard.
+Omitting `expected_planning` from `input.submit_plan` requires Plan mode
+to be active at admission, so that form cannot guard a Go draft.
+To request takeover with a fresh guarded draft, put `take_control: true`
+inside `input` with `expected_incarnation`. The server transfers control only
+if it admits that draft; a stale Plan selection or lineage does not take
+control. See [input recovery](http-api-session-recovery.md#recover-input).
+If the server lacks `session-inputs-v3`, keep the draft and upgrade the server.
+
+After an uncertain reply, preserve the same lineage, input ID, payload,
+and guard for any retry. Check the original owner before retrying; a fresh
+takeover request can still transfer control if the first did not arrive. The server recovers an accepted input before checking the current
 selection. An exact retry can return `200` after Plan mode ends without adding
-a second input. A different lineage returns `409` even for an accepted ID.
+a second input or taking control again. A different lineage returns `409`
+even for an accepted ID.
 Never replace the lineage or input ID to recover an uncertain submit.

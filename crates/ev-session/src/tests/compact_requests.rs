@@ -38,6 +38,15 @@ fn converse_from(session: &Arc<Session>, first: usize, last: usize) {
     }
 }
 
+fn append_fixture_checkpoint(session: &Session, start: usize) {
+    append_event(
+        session,
+        "compact",
+        "compact",
+        json!({"start":start,"replay":{"provider":"codex","model":"test-model","items":[{"type":"compaction","encrypted_content":"checkpoint-marker"}]}}),
+    );
+}
+
 fn last_turn_end(session: &Session) -> Value {
     session
         .events()
@@ -77,6 +86,7 @@ struct CheckpointFactory {
     requests: Arc<Mutex<Vec<Value>>>,
     compact_next: AtomicBool,
     reject_next: AtomicBool,
+    unsupported_next: AtomicBool,
     hold_compact: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 impl RuntimeFactory for CheckpointFactory {
@@ -86,6 +96,7 @@ impl RuntimeFactory for CheckpointFactory {
             requests: self.requests.clone(),
             automatic: self.compact_next.swap(false, Ordering::AcqRel),
             reject: AtomicBool::new(self.reject_next.swap(false, Ordering::AcqRel)),
+            unsupported: self.unsupported_next.swap(false, Ordering::AcqRel),
             hold_compact: self.hold_compact.clone(),
         }))
     }
@@ -111,9 +122,13 @@ struct CheckpointWire {
     requests: Arc<Mutex<Vec<Value>>>,
     automatic: bool,
     reject: AtomicBool,
+    unsupported: bool,
     hold_compact: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
 }
 impl Provider for CheckpointWire {
+    fn supports_native_replay(&self) -> bool {
+        true
+    }
     fn model(&self) -> &str {
         self.codex.model()
     }
@@ -159,6 +174,9 @@ impl Provider for CheckpointWire {
     ) -> std::result::Result<Response, Error> {
         let hold = lock(&self.hold_compact).take();
         lock(&self.requests).push(serde_json::from_slice(&self.codex.encode(request, true)?)?);
+        if self.unsupported {
+            return Err(Error::CompactionUnsupported);
+        }
         if let Some(release) = hold {
             release
                 .recv_timeout(Duration::from_secs(5))
@@ -200,6 +218,7 @@ fn checkpoint_config(root: &Path) -> (Config, Arc<CheckpointFactory>) {
         requests: Arc::default(),
         compact_next: AtomicBool::new(false),
         reject_next: AtomicBool::new(false),
+        unsupported_next: AtomicBool::new(false),
         hold_compact: Arc::default(),
     });
     config.runtime = Some(capture.clone());
@@ -238,6 +257,46 @@ fn reactive_compaction_omits_the_tool_preamble() {
     assert!(has_preamble(&requests[4]));
     drop(requests);
     manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unsupported_native_compaction_keeps_its_opaque_checkpoint() {
+    let root = std::env::temp_dir().join(format!("ev-native-contract-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let (config, capture) = checkpoint_config(&root);
+    let manager = Manager::open(config).unwrap();
+    let session = inherited_volume(&manager, &new_id());
+    converse(&session, 3);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 4);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    converse_from(&session, 5, 5);
+    let before = lock(&capture.requests).len();
+    capture.unsupported_next.store(true, Ordering::Release);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 6);
+    let end = last_turn_end(&session);
+    assert_eq!(end["status"], "error", "{end}");
+    assert!(
+        text(&end, "error").contains("cannot summarize an opaque native checkpoint"),
+        "{end}"
+    );
+    assert_eq!(count(&session, "compact"), 1);
+    assert_eq!(
+        lock(&capture.requests).len(),
+        before + 1,
+        "no text completion after the unsupported native attempt"
+    );
+    converse_from(&session, 7, 7);
+    assert!(
+        lock(&capture.requests).last().unwrap()["input"]
+            .to_string()
+            .contains("opaque-fixture")
+    );
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -455,6 +514,26 @@ fn context_inspector_matches_the_inherited_volume_after_reopen() {
         true
     );
 
+    // The same connection ID and model no longer imply Codex replay support
+    // when its configured adapter changes.
+    let (mut providers, revision) = store.config().unwrap();
+    let connection = providers
+        .connections
+        .iter_mut()
+        .find(|c| c.id == "codex")
+        .unwrap();
+    connection.adapter = "chat".into();
+    connection.base_url = "http://127.0.0.1:1".into();
+    providers.defaults.work.model = pinned_model.model().into();
+    providers.defaults.realtime.connection.clear();
+    providers.defaults.realtime.enabled = false;
+    providers.defaults.dictation.connection.clear();
+    providers.defaults.dictation.enabled = false;
+    store.save(&revision, providers).unwrap();
+    let switched = context_page(&session, "overview", 0);
+    assert_eq!(switched["opaque_checkpoint"], false);
+    assert!(switched["messages"].as_u64().unwrap() > 0);
+
     session
         .configure(
             "client",
@@ -579,6 +658,266 @@ fn a_compaction_request_compacts_once_and_sends_no_message() {
 }
 
 #[test]
+fn fallback_compaction_omits_foreign_replay_but_keeps_conversation() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = chat_fixture(&script);
+    {
+        let mut owner = lock(&session.inner);
+        let oversized = "opaque-replay-marker".repeat(30_000);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"fixture"})),
+            (
+                "message",
+                "message",
+                json!({"role":"user","text":"original request"}),
+            ),
+            (
+                "message",
+                "message",
+                json!({
+                    "role":"assistant","text":"inspection",
+                    "tool_calls":[{"id":"c","name":"read_file","arguments":{"path":"important.rs"}}],
+                    "replay":{"provider":"codex-output","model":"old-model","items":[
+                        {"type":"reasoning","encrypted_content":oversized},
+                        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"inspection"}]},
+                        {"type":"function_call","call_id":"c","name":"read_file","arguments":r#"{"path":"important.rs"}"#}
+                    ]}
+                }),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":"c","text":"important result"}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","text":"done"}),
+            ),
+            (
+                "turn.end",
+                "turn_end",
+                json!({"id":"fixture","status":"done"}),
+            ),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    converse_from(&session, 2, 2);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    let summary = &requests.last().unwrap().messages[0].text;
+    assert!(!summary.contains("opaque-replay-marker"));
+    for expected in [
+        "original request",
+        "inspection",
+        "important.rs",
+        "important result",
+    ] {
+        assert!(summary.contains(expected), "missing {expected}");
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fallback_compaction_replays_raw_history_when_checkpoint_is_unsupported() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture_as(
+        Arc::new(script.clone()),
+        Settings {
+            provider: "codex".into(),
+            ..settings_for_test()
+        },
+    );
+    converse(&session, 2);
+    append_fixture_checkpoint(&session, 1);
+    // A chat adapter with the same identity cannot consume the opaque replay.
+    converse_from(&session, 3, 3);
+    let normal = script.requests().last().unwrap().clone();
+    let chat = ev_provider::chat::Chat::new(ev_provider::chat::Config::new(
+        "codex".into(),
+        "test-model".into(),
+        "http://127.0.0.1:1".into(),
+        Arc::new(|| unreachable!()),
+    ))
+    .unwrap();
+    assert!(!chat.supports_native_replay());
+    let body = chat.body(&normal).unwrap().to_string();
+    assert!(body.contains("question 1"));
+    assert!(!body.contains("checkpoint-marker"));
+    script.reply(Message {
+        role: "assistant".into(),
+        text: "summary of question 1".into(),
+        ..Message::default()
+    });
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 4);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    let summary = &requests.last().unwrap().messages[0].text;
+    assert!(summary.contains("question 1"), "{summary}");
+    assert!(!summary.contains("checkpoint-marker"), "{summary}");
+    let id = text(&session.info(), "id").to_owned();
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    converse_from(&session, 5, 5);
+    let request = script.requests().pop().unwrap();
+    assert!(
+        request
+            .messages
+            .iter()
+            .any(|message| message.text.contains("summary of question 1"))
+    );
+    assert!(
+        !request
+            .messages
+            .iter()
+            .any(|message| message.text.contains("checkpoint-marker"))
+    );
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automatic_compaction_replays_history_when_native_checkpoint_is_unsupported() {
+    #[derive(Clone)]
+    struct Threshold {
+        script: Script,
+        active: Arc<AtomicBool>,
+    }
+    impl Provider for Threshold {
+        fn model(&self) -> &str {
+            self.script.model()
+        }
+        fn context_budget(&self) -> Option<(usize, usize)> {
+            Some((
+                128_000,
+                if self.active.load(Ordering::Acquire) {
+                    1
+                } else {
+                    120_000
+                },
+            ))
+        }
+        fn complete(
+            &self,
+            request: &Request,
+            cancel: &AtomicBool,
+            progress: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<Response, Error> {
+            self.script.complete(request, cancel, progress)
+        }
+    }
+    impl RuntimeFactory for Threshold {
+        fn provider(&self, _: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+            Ok(Box::new(self.clone()))
+        }
+    }
+    let script = Script::new(vec![]);
+    let active = Arc::new(AtomicBool::new(false));
+    let runtime = Threshold {
+        script: script.clone(),
+        active: active.clone(),
+    };
+    let (root, manager, session) = fixture_as(
+        Arc::new(runtime),
+        Settings {
+            provider: "codex".into(),
+            ..settings_for_test()
+        },
+    );
+    converse(&session, 2);
+    append_fixture_checkpoint(&session, 1);
+    active.store(true, Ordering::Release);
+    converse_from(&session, 3, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    let summary = requests
+        .iter()
+        .find(|request| request.instructions.starts_with("Summarize"))
+        .unwrap();
+    assert!(summary.messages[0].text.contains("question 1"));
+    assert!(!summary.messages[0].text.contains("checkpoint-marker"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn non_native_adapter_uses_raw_checkpoint_boundary_for_memory_corrections() {
+    let root = std::env::temp_dir().join(format!("ev-raw-memory-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let script = Script::new(vec![]);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    config.memory = Some(Arc::new(
+        ev_store::memory::Store::open(root.join("memory"), "fixture").unwrap(),
+    ));
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "codex".into(),
+                ..settings_for_test()
+            },
+            None,
+        )
+        .unwrap();
+    let fact = session
+        .memory_add(
+            "client",
+            json!({"level":"session","text":"synthetic ferret marker"}),
+        )
+        .unwrap();
+    let id = text(&fact, "id");
+    converse(&session, 2);
+    assert!(
+        script
+            .requests()
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.text.contains("synthetic ferret marker"))
+    );
+    let start = lock(&session.inner).state.message_records.len() - 2;
+    append_fixture_checkpoint(&session, start);
+    correct_memory(&session, id, None);
+    converse_from(&session, 3, 3);
+    let request = script.requests().pop().unwrap();
+    let text = request
+        .messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("synthetic ferret marker"), "{text}");
+    assert!(
+        text.contains(&format!("Forgotten since you saw them: {id}")),
+        "{text}"
+    );
+    assert!(!text.contains("checkpoint-marker"));
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn fallback_compaction_keeps_only_its_summary_across_reopen() {
     let summary = "the work so far";
     let retained = "retained reply reasoning";
@@ -635,6 +974,144 @@ fn fallback_compaction_keeps_only_its_summary_across_reopen() {
         ]
     );
     assert!(!body.to_string().contains(discarded));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fallback_compaction_repeats_after_reopening_a_large_summary() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = chat_fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    converse(&session, 2);
+    script.reply(Message {
+        role: "assistant".into(),
+        text: format!("SUMMARY-START{}SUMMARY-END", "x".repeat(600_000)),
+        ..Message::default()
+    });
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 3);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    converse_from(&session, 4, 5);
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 6);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    let transcript: Value =
+        serde_json::from_str(&requests.last().unwrap().messages[0].text).unwrap();
+    assert_eq!(transcript["checkpoints"][0]["truncated"], true);
+    assert!(text(&transcript["checkpoints"][0], "text_head").contains("SUMMARY-START"));
+    assert!(text(&transcript["checkpoints"][0], "text_tail").contains("SUMMARY-END"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fallback_compaction_keeps_initial_task_past_large_middle_result() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = chat_fixture(&script);
+    fs::create_dir_all(root.join("home")).unwrap();
+    fs::write(
+        root.join("home/models-router.json"),
+        br#"[{"id":"test-model","context_tokens":10000000,"auto_compact_tokens":9000000}]"#,
+    )
+    .unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"fixture"})),
+            (
+                "message",
+                "message",
+                json!({"role":"user","text":"never publish without approval"}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"c","name":"read_file","arguments":{"path":"log"}}]}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":"c","text":"x".repeat(700_000)}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","text":"recent analysis"}),
+            ),
+            (
+                "turn.end",
+                "turn_end",
+                json!({"id":"fixture","status":"done"}),
+            ),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+    }
+    converse_from(&session, 2, 3);
+    // The next turn selects a smaller context than the one that produced the tool result.
+    fs::write(
+        root.join("home/models-router.json"),
+        br#"[{"id":"test-model","context_tokens":32000}]"#,
+    )
+    .unwrap();
+    let before = script.requests().len();
+    script.reply(Message {
+        role: "assistant".into(),
+        text: "summary with original task".into(),
+        ..Message::default()
+    });
+    session.submit("client", compact_request()).unwrap();
+    ended(&session, 4);
+    assert_eq!(last_turn_end(&session)["status"], "done");
+    let requests = script.requests();
+    assert_eq!(requests.len(), before + 1);
+    let summary = requests.last().unwrap();
+    assert_eq!(summary.max_output_tokens, Some(8000));
+    let prompt = &summary.messages[0].text;
+    assert!(prompt.len() + summary.instructions.len() + 8000 + 256 <= 32_000);
+    let transcript: Value = serde_json::from_str(prompt).unwrap();
+    assert_eq!(
+        transcript["records"][0]["text"],
+        "never publish without approval"
+    );
+    assert!(
+        transcript["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|record| { record["tool_call_id"] == "c" && record["truncated"] == true })
+    );
+    assert_eq!(transcript["records"][3]["text"], "recent analysis");
+    let id = text(&session.info(), "id").to_owned();
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    let (request, _) =
+        session.request_without_tools(ev_protocol::authority::ReplayTarget::Native {
+            provider: "router",
+            model: "test-model",
+        });
+    assert!(
+        request.messages[0]
+            .text
+            .contains("summary with original task")
+    );
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -900,10 +1377,16 @@ fn checkpoint_starts(session: &Session, id: &str) -> (usize, usize, bool) {
     let owner = lock(&session.inner);
     let a = owner
         .state
-        .conversation_start("codex", "checkpoint-model-a");
+        .conversation_start(ev_protocol::authority::ReplayTarget::Native {
+            provider: "codex",
+            model: "checkpoint-model-a",
+        });
     let b = owner
         .state
-        .conversation_start("codex", "checkpoint-model-b");
+        .conversation_start(ev_protocol::authority::ReplayTarget::Native {
+            provider: "codex",
+            model: "checkpoint-model-b",
+        });
     let has = owner.state.memory_records(a).any(|message| {
         message.value()["memory"]["facts"]
             .as_array()

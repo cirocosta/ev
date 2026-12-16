@@ -72,15 +72,15 @@ pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
     Command, Fate, ForkImage, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer,
     MemoryEvent, MemoryRequest, OUTCOMES, Outcome, Refreshed, RequestError, RequestFailure,
-    RequestId, Requests, SessionRequests, SubmitMode, UploadError,
+    RequestId, Requests, SessionRequests, SubmitBinding, SubmitMode, UploadError,
 };
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};
 pub use slot::{Slot, Wakes};
 pub use source::{
-    Batch, BoxFuture, DeferredHead, DirectoryError, DirectoryFailure, DirectoryRoute,
-    DocumentImageRequest, FolderRead, FolderRoute, HostDirectoryReply, OpenFile, Relisted, Signal,
-    Source,
+    Batch, BoxFuture, CreatedSession, DeferredHead, DirectoryError, DirectoryFailure,
+    DirectoryRoute, DocumentImageRequest, FolderRead, FolderRoute, HostDirectoryReply, OpenFile,
+    Relisted, Signal, Source,
 };
 pub use timeline::{TimelineSnap, TimelineWatch};
 pub use tree::{Change, MAX_REGIONS, Tree};

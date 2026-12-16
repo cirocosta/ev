@@ -1,7 +1,5 @@
-//! The images above the box survive a relaunch the way the old viewer's
-//! did (`144c5067:crates/ev-view/src/session/local.rs:73`): a ready one is
-//! ready again; one that did not finish comes back failed, with Retry
-//! only when its file can still be read. The record never holds bytes.
+//! Saved images survive a relaunch only with an owner proof; unfinished
+//! images require an explicit retry when their original file remains.
 
 use crate::common;
 
@@ -92,7 +90,7 @@ fn chips_come_back_after_a_relaunch_and_only_a_readable_file_can_retry() {
     );
     assert_eq!(
         now.iter().map(|c| c.2).collect::<Vec<_>>(),
-        [true, false, true, false]
+        [false, false, true, false]
     );
     let notice = rig
         .desk()
@@ -112,7 +110,7 @@ fn chips_come_back_after_a_relaunch_and_only_a_readable_file_can_retry() {
             matches!(&f.composer.attach.chips()[2].state, State::Failed(w) if w.contains("takes no images"))
         })
     });
-    // a ready chip rides in a message again from its attachment alone
+    // the ready reference retains its saved incarnation for first use.
     assert!(matches!(
         rig.desk().feed().expect("feed").composer.attach.chips()[0].state,
         State::Ready(_)

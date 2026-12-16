@@ -26,6 +26,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ev_protocol::Reply;
 use ev_protocol::command::{ExpectTitle, TitleEdit};
@@ -50,6 +51,82 @@ pub const OUTCOMES: usize = 64;
 /// Sessions whose last error is kept once nothing of theirs waits.
 const KEPT_ERRORS: usize = 256;
 
+/// The observed owner and incarnation frozen with one input ID.
+#[derive(Clone, Debug)]
+pub struct SubmitBinding(pub(crate) Arc<SubmitContext>);
+
+impl Eq for SubmitBinding {}
+
+impl PartialEq for SubmitBinding {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct SubmitContext {
+    pub(crate) session: SessionKey,
+    pub(crate) incarnation: Option<Arc<str>>,
+    pub(crate) live: bool,
+    pub(crate) origin: Option<Arc<crate::DirectoryRoute>>,
+    pub(crate) start_route: Option<crate::DirectoryRoute>,
+    pub(crate) may_be_accepted: AtomicBool,
+}
+
+impl SubmitBinding {
+    /// Compare the observed source with a rendered snapshot. The transport
+    /// separately requires a live route and a nonempty incarnation for writes.
+    pub fn observed(&self, snapshot: &crate::SessionSnap) -> bool {
+        self.0.incarnation == snapshot.incarnation
+            && self.0.origin == snapshot.follow_origin
+            && self.0.session.id == snapshot.id
+    }
+
+    /// Whether both bindings identify the same still-current session owner.
+    pub fn same_owner(&self, other: &Self) -> bool {
+        let a = &self.0;
+        let b = &other.0;
+        a.session == b.session
+            && a.incarnation
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            && a.incarnation == b.incarnation
+            && a.origin
+                .as_deref()
+                .zip(b.origin.as_deref())
+                .is_some_and(|(a, b)| a.is_current() && b.is_current() && a == b)
+            && a.start_route == b.start_route
+            && a.start_route
+                .as_ref()
+                .is_none_or(crate::DirectoryRoute::is_current)
+    }
+
+    /// The selected incarnation, only while its observed owner is current.
+    pub fn incarnation(&self) -> Option<&str> {
+        self.same_owner(self)
+            .then_some(self.0.incarnation.as_deref())
+            .flatten()
+    }
+
+    /// Whether this live feed still belongs to the session returned by create.
+    pub fn matches_live_incarnation(&self, incarnation: &str) -> bool {
+        self.0.live && self.incarnation() == Some(incarnation)
+    }
+
+    pub(crate) fn failed(&self, error: RequestError) -> RequestError {
+        if error.is_uncertain() {
+            self.0.may_be_accepted.store(true, Ordering::Release);
+            error
+        } else if self.0.may_be_accepted.load(Ordering::Acquire) {
+            RequestError::Uncertain(
+                format!("{error}; an earlier attempt may have been accepted").into(),
+            )
+        } else {
+            error
+        }
+    }
+}
+
 /// What the UI asks of a session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -62,6 +139,7 @@ pub enum Command {
         id: String,
         mode: SubmitMode,
         attachments: Vec<ev_protocol::Attachment>,
+        take_control: bool,
     },
     /// Queues a staged draft only in the journal and mode it was sent for.
     PlanQueue {
@@ -70,6 +148,7 @@ pub enum Command {
         lineage: String,
         expected_planning: bool,
         attachments: Vec<ev_protocol::Attachment>,
+        take_control: bool,
     },
     /// Steers only the named turn; never starts another turn.
     Steer {
@@ -77,6 +156,7 @@ pub enum Command {
         text: String,
         turn: String,
         attachments: Vec<ev_protocol::Attachment>,
+        take_control: bool,
     },
     /// Runs a command in the selected session, without a model turn.
     Shell { id: String, command: String },
@@ -98,8 +178,9 @@ pub enum Command {
     /// outcome send the same request again; the owner answers a repeated
     /// operation with its first receipt and never takes a second reply.
     QuestionOperation(Box<ev_protocol::async_question::Request>),
-    /// Cancels the running turn (`turn` empty: whichever runs).
-    Interrupt { turn: String },
+    /// Cancels the named turn (`turn` empty: whichever runs for legacy callers).
+    /// A bound interrupt can atomically take control when explicitly allowed.
+    Interrupt { turn: String, take_control: bool },
     /// Removes an input the server recorded and no turn has read yet (a
     /// [`PendingInput`](crate::PendingInput) that is `recorded`). It
     /// never takes control: another client's control fails it as
@@ -152,15 +233,39 @@ pub enum Command {
         /// shared with the read that produced it, not copied.
         plan: Arc<ev_protocol::FileContent>,
     },
-    /// Takes control of the session from whoever has it. It is the only
-    /// command that takes control: a command refused with
-    /// [`RequestError::NotController`] is never claimed and sent again
-    /// for the user, who confirms first and then sends `Claim` and the
-    /// command again.
+    /// Takes control of the session. For a confirmed stop, use
+    /// [`Command::Interrupt`] with `take_control` so the turn is checked first.
     Claim,
 }
 
 impl Command {
+    pub(crate) fn input_takes_control(&self) -> bool {
+        matches!(
+            self,
+            Self::Submit {
+                take_control: true,
+                ..
+            } | Self::PlanQueue {
+                take_control: true,
+                ..
+            } | Self::Steer {
+                take_control: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn is_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Submit { .. }
+                | Self::Steer { .. }
+                | Self::PlanQueue { .. }
+                | Self::ImplementPlan { .. }
+                | Self::Shell { .. }
+        )
+    }
+
     pub(crate) fn guarded_title(&self) -> bool {
         matches!(
             self,
@@ -285,6 +390,12 @@ pub struct ForkRequest {
     pub seq: u64,
     /// Skip creation only if this exact fork's creation is already confirmed.
     pub created: bool,
+    /// The selected source life, required before creation.
+    pub source_incarnation: Option<String>,
+    /// The in-memory route observed at creation, when available.
+    pub source_binding: Option<SubmitBinding>,
+    /// The incarnation returned by the confirmed creation, for retry.
+    pub incarnation: Option<String>,
     /// `None` creates an idle fork.
     pub input: Option<ForkInput>,
 }
@@ -322,6 +433,7 @@ pub struct ForkImage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forked {
     pub target: SessionKey,
+    pub incarnation: Option<String>,
     /// `Ok(())` if no first input was requested or the server accepted it.
     pub first_input: Result<(), RequestError>,
 }
@@ -715,6 +827,7 @@ pub(crate) struct Queued {
     pub(crate) id: RequestId,
     pub(crate) command: Command,
     pub(crate) route: Option<crate::DirectoryRoute>,
+    pub(crate) submit: Option<SubmitBinding>,
 }
 
 /// Owns the outcomes and publishes them: it takes every note that is
@@ -830,6 +943,60 @@ fn named(error: RequestError, snap: &Slot<SessionSnap>) -> RequestError {
     }
 }
 
+fn planning_outcome(receipt: Option<ev_protocol::command::Accepted>) -> Outcome {
+    receipt.map_or(Outcome::Accepted, |receipt| {
+        Outcome::PlanningSaved(Arc::new(receipt))
+    })
+}
+
+fn title_outcome(title: Option<ev_protocol::command::TitleEdit>) -> Outcome {
+    title.map_or(Outcome::Accepted, |title| {
+        Outcome::TitleSaved(Arc::new(title))
+    })
+}
+
+async fn deliver(
+    source: &dyn Source,
+    session: &SessionKey,
+    command: Command,
+    submit: Option<SubmitBinding>,
+    route: Option<crate::DirectoryRoute>,
+) -> Result<Outcome, RequestError> {
+    // A pinned start route can retire while the command waits in the queue.
+    // Refuse before dispatch, including sources that handle bound writes separately.
+    if route.as_ref().is_some_and(|route| !route.is_current()) {
+        return Err(RequestError::new(
+            "The original session connection changed. Reopen the session before sending.",
+        ));
+    }
+    if let Some(binding) = submit {
+        source
+            .request_submit(session.clone(), command, binding)
+            .await
+            .map(planning_outcome)
+    } else if let Command::Planning { enabled } = command {
+        source
+            .request_planning(session.clone(), enabled)
+            .await
+            .map(planning_outcome)
+    } else if let Some(route) = route {
+        source
+            .request_on_route(session.clone(), command, route)
+            .await
+            .map(title_outcome)
+    } else if command.guarded_title() {
+        source
+            .request_with_title_receipt(session.clone(), command)
+            .await
+            .map(title_outcome)
+    } else {
+        source
+            .request(session.clone(), command)
+            .await
+            .map(|()| Outcome::Accepted)
+    }
+}
+
 /// Sends one session's commands to the source, in order, until the follow
 /// is cancelled or its queue is dropped.
 pub(crate) async fn worker(
@@ -850,52 +1017,31 @@ pub(crate) async fn worker(
             () = cancel.cancelled() => None,
             queued = queue.recv() => queued,
         };
-        let Some(Queued { id, command, route }) = queued else {
+        let Some(Queued {
+            id,
+            command,
+            route,
+            submit,
+        }) = queued
+        else {
             break;
         };
         let undo = undo(&command);
         // the cancelled follow ends a request that may have left: for a
         // command that acts without being seen, that is not a refusal
         let open = command.may_act_unseen();
-        let send = async {
-            if let Command::Planning { enabled } = command {
-                source
-                    .request_planning(session.clone(), enabled)
-                    .await
-                    .map(|receipt| {
-                        receipt.map_or(Outcome::Accepted, |receipt| {
-                            Outcome::PlanningSaved(Arc::new(receipt))
-                        })
-                    })
-            } else if let Some(route) = route {
-                source
-                    .request_on_route(session.clone(), command, route)
-                    .await
-                    .map(|title| {
-                        title.map_or(Outcome::Accepted, |title| {
-                            Outcome::TitleSaved(Arc::new(title))
-                        })
-                    })
-            } else if command.guarded_title() {
-                source
-                    .request_with_title_receipt(session.clone(), command)
-                    .await
-                    .map(|title| {
-                        title.map_or(Outcome::Accepted, |title| {
-                            Outcome::TitleSaved(Arc::new(title))
-                        })
-                    })
-            } else {
-                source
-                    .request(session.clone(), command)
-                    .await
-                    .map(|()| Outcome::Accepted)
-            }
-        };
-        let outcome = tokio::select! {
+        let binding = command.is_input().then(|| submit.clone()).flatten();
+        let send = deliver(&*source, &session, command, submit, route);
+        let mut outcome = tokio::select! {
             () = cancel.cancelled() => Err(if open { cut() } else { closed() }),
             outcome = send => outcome,
         };
+        if let Some(binding) = binding {
+            outcome = outcome.map_err(|error| binding.failed(error));
+            if outcome.is_ok() {
+                binding.0.may_be_accepted.store(true, Ordering::Release);
+            }
+        }
         if let Err(error) = &outcome {
             // the follow shows no input that the server does not hold; an
             // input it may hold stays, marked, until the events say
@@ -920,14 +1066,21 @@ pub(crate) async fn worker(
     }
     // what is still queued will never be sent.
     queue.close();
-    while let Ok(Queued { id, command, .. }) = queue.try_recv() {
+    while let Ok(Queued {
+        id,
+        command,
+        submit,
+        ..
+    }) = queue.try_recv()
+    {
         if let Some(local) = undo(&command) {
             let _ = locals.send(local);
         }
+        let prior_input = command.is_input().then_some(submit).flatten();
         let _ = notes.send(Note::Failed {
             session: session.clone(),
             id,
-            error: closed(),
+            error: prior_input.map_or_else(closed, |binding| binding.failed(closed())),
             counted: true,
         });
     }

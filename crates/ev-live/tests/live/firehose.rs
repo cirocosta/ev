@@ -47,7 +47,12 @@ async fn a_followed_session_replays_then_goes_live_at_its_rate() {
     let cancel = CancellationToken::new();
     let task = tokio::spawn(firehose.follow(key.clone(), 0, cancel.clone(), tx));
 
-    assert_eq!(rx.recv().await.expect("batch").signals, [Signal::Connected]);
+    let greeting = rx.recv().await.expect("connection");
+    assert!(matches!(
+        greeting.signals.as_slice(),
+        [Signal::Connected, Signal::FollowOrigin(origin), Signal::Lineage(lineage)]
+            if origin.is_current() && lineage == &key.id
+    ));
     let mut last_seq = 0;
     let mut live_at = None;
     let started = Instant::now();
@@ -74,10 +79,7 @@ async fn a_followed_session_replays_then_goes_live_at_its_rate() {
     let rate = per_sec(persisted_live, live.elapsed());
     assert!((400.0..=1500.0).contains(&rate), "{rate} events/s live");
     assert!(frames > 0, "streamed text frames came with the events");
-    assert_eq!(
-        firehose.delivered(&key),
-        last_seq.max(firehose.delivered(&key))
-    );
+    assert!(firehose.delivered(&key) >= last_seq);
 
     // pausing stops the events; cancelling ends the task.
     firehose.pause_live();
@@ -308,6 +310,7 @@ mod commands {
             id: "in-1".into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         })
         .await
         .expect("accepted");
@@ -352,6 +355,7 @@ mod commands {
             id: "in-steer".into(),
             mode: ev_live::SubmitMode::Steer,
             attachments: Vec::new(),
+            take_control: false,
         })
         .await
         .expect("accepted");
@@ -360,6 +364,7 @@ mod commands {
             id: "in-queued".into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         })
         .await
         .expect("accepted");
@@ -417,6 +422,7 @@ mod commands {
                 id: id.into(),
                 mode: ev_live::SubmitMode::Queue,
                 attachments: Vec::new(),
+                take_control: false,
             })
             .await
             .expect("accepted");
@@ -498,6 +504,7 @@ mod commands {
         f.until_quiet().await;
         f.request(Command::Interrupt {
             turn: String::new(),
+            take_control: false,
         })
         .await
         .expect("a turn runs");

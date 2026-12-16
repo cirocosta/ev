@@ -11,6 +11,7 @@
         @State private var model: SessionModel?
         @State private var draft = ""
         @State private var attachments: [Attachment] = []
+        @State private var uploads = 0
         @State private var answering: Question?
         @State private var live = LiveVoice()
 
@@ -22,7 +23,8 @@
                     .accessibilityIdentifier("gallery-sent")
                 if let model {
                     SessionBar(
-                        model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering
+                        model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
+                        uploads: $uploads
                     ) {}
                 }
             }
@@ -45,7 +47,9 @@
                     )
                 }
             }
+            model.supportsSessionInputs = true
             for line in [
+                #"{"seq":0,"type":"session","session":{"id":"gallery","incarnation":"fixture"}}"#,
                 #"{"seq":1,"time":"2026-11-25T10:00:00Z","type":"turn.start","turn_start":{"id":"tB"}}"#,
                 #"{"type":"live","live":{"text":"","controller":""}}"#,
             ] {
@@ -54,6 +58,7 @@
                 }
             }
             let image = Attachment(ref: "gallery-image", name: "screenshot.png", mime: "image/png", width: 4, height: 4)
+            model.rememberDraftAttachments([image], incarnation: "fixture")
             model.send("", mode: .steer("tA"), attachments: [image])
             return model
         }

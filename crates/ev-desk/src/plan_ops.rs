@@ -39,16 +39,37 @@ const REVIEW: &str =
 
 /// The request that hands a plan over, kept for a retry.
 pub(crate) struct Attempt {
-    /// The request in flight; `None` once it ended.
-    request: Option<RequestId>,
-    /// The server accepted it. The line keeps saying "Implementing" until
-    /// the snapshot shows what the input did to the plan (the old
-    /// viewer's `submitting`), so a second click cannot send a new input
-    /// id for a plan the server already took.
-    accepted: bool,
+    step: Handoff,
     id: String,
+    binding: ev_live::SubmitBinding,
     /// The draft the reader reviewed, shared with the read.
     plan: Arc<FileContent>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handoff {
+    Claim(RequestId),
+    Submit(RequestId),
+    Retry,
+    // Keep showing "Implementing" until the plan changes in the feed.
+    Accepted,
+}
+
+impl Attempt {
+    fn request(&self) -> Option<RequestId> {
+        match self.step {
+            Handoff::Claim(id) | Handoff::Submit(id) => Some(id),
+            Handoff::Accepted | Handoff::Retry => None,
+        }
+    }
+
+    fn submit(&mut self, hub: &ev_live::Hub, key: &SessionKey) {
+        let command = Cmd::ImplementPlan {
+            id: self.id.clone(),
+            plan: Arc::clone(&self.plan),
+        };
+        self.step = Handoff::Submit(hub.request_submit(key, command, self.binding.clone()));
+    }
 }
 
 /// The state of one session's Plan line.
@@ -75,7 +96,7 @@ impl PlanCheck {
     /// followed by `settle_plans` first.
     fn settle_attempt(&mut self, plan: &PlanningState) {
         let moved = self.attempt.as_ref().is_some_and(|a| {
-            a.request.is_none()
+            a.request().is_none()
                 && (!plan.enabled
                     || plan
                         .proposal
@@ -145,7 +166,7 @@ pub(crate) fn line<'a>(snap: &'a SessionSnap, check: Option<&'a PlanCheck>) -> O
         },
         changed: draft.changed(plan),
         implement: match attempt {
-            Some(a) if a.request.is_some() || a.accepted => Some("Implementing\u{2026}"),
+            Some(a) if a.step != Handoff::Retry => Some("Implementing\u{2026}"),
             Some(_) => Some("Retry implementation"),
             None if state == PlanState::Ready => Some("Implement until complete"),
             None => None,
@@ -281,7 +302,7 @@ impl Desk {
         if check
             .attempt
             .as_ref()
-            .is_some_and(|a| a.request.is_some() || a.accepted)
+            .is_some_and(|a| a.step != Handoff::Retry)
         {
             return;
         }
@@ -326,7 +347,7 @@ impl Desk {
             self.again = true;
             return;
         }
-        let attempt = if let Some(attempt) = check.attempt.take() {
+        let mut attempt = if let Some(attempt) = check.attempt.take() {
             attempt
         } else {
             let handoff = snap
@@ -339,25 +360,20 @@ impl Desk {
                 return;
             };
             Attempt {
-                request: None,
-                accepted: false,
+                step: Handoff::Retry,
                 id: ev_client::new_input_id(),
+                binding: hub.submit_binding(&key),
                 plan,
             }
         };
-        composer.claim_if_needed(hub, &key);
-        let request = hub.request(
-            &key,
-            Cmd::ImplementPlan {
-                id: attempt.id.clone(),
-                plan: Arc::clone(&attempt.plan),
-            },
-        );
+        if composer.other_controller().is_some() {
+            attempt.step =
+                Handoff::Claim(hub.request_submit(&key, Cmd::Claim, attempt.binding.clone()));
+        } else {
+            attempt.submit(hub, &key);
+        }
         composer.dismiss();
-        check.attempt = Some(Attempt {
-            request: Some(request),
-            ..attempt
-        });
+        check.attempt = Some(attempt);
         self.again = true;
     }
 
@@ -394,7 +410,7 @@ impl Desk {
         if !self
             .plans
             .values()
-            .any(|c| c.attempt.as_ref().is_some_and(|a| a.request.is_some()))
+            .any(|c| c.attempt.as_ref().is_some_and(|a| a.request().is_some()))
         {
             return;
         }
@@ -402,44 +418,50 @@ impl Desk {
         let requests = Arc::clone(&self.requests);
         let mut reread = Vec::new();
         for (key, check) in &mut self.plans {
-            let Some(request) = check.attempt.as_ref().and_then(|a| a.request) else {
+            let Some(attempt) = &mut check.attempt else {
+                continue;
+            };
+            let Some(request) = attempt.request() else {
                 continue;
             };
             let fate = requests.fate(key, request);
-            let say = match fate {
-                Fate::Waiting => continue,
-                Fate::Accepted => {
-                    if let Some(attempt) = check.attempt.as_mut() {
-                        attempt.accepted = true;
-                    }
-                    None
-                }
-                // it may have been accepted: the same request goes again
-                Fate::Failed(error) if error.is_uncertain() => {
-                    Some(format!("Could not confirm the plan was accepted: {error}. Retry implementation sends the same request again."))
-                }
-                Fate::Failed(error) => {
-                    check.attempt = None;
-                    reread.push(key.clone());
-                    Some(format!("Could not implement the plan: {error}"))
-                }
-                Fate::Unknown => Some(
-                    "The result of implementing the plan is unknown. Retry implementation sends the same request again."
-                        .to_owned(),
-                ),
-            };
-            if let Some(attempt) = check.attempt.as_mut() {
-                attempt.request = None;
+            if fate == Fate::Waiting {
+                continue;
             }
             if fate != Fate::Unknown {
                 hub.acknowledge(key, request);
             }
+            let claiming = matches!(attempt.step, Handoff::Claim(_));
+            attempt.step = Handoff::Retry;
+            let say = match fate {
+                Fate::Waiting => continue,
+                Fate::Accepted if claiming => {
+                    attempt.submit(hub, key);
+                    continue;
+                }
+                Fate::Accepted => {
+                    attempt.step = Handoff::Accepted;
+                    continue;
+                }
+                Fate::Failed(error) if claiming =>
+                    format!("Could not take control: {error}. Retry implementation to try again."),
+                Fate::Unknown if claiming =>
+                    "Could not confirm control. Retry implementation to try again.".to_owned(),
+                Fate::Failed(error) if error.is_uncertain() =>
+                    format!("Could not confirm the plan was accepted: {error}. Retry implementation sends the same request again."),
+                Fate::Failed(error) => {
+                    check.attempt = None;
+                    reread.push(key.clone());
+                    format!("Could not implement the plan: {error}")
+                }
+                Fate::Unknown =>
+                    "The result of implementing the plan is unknown. Retry implementation sends the same request again."
+                        .to_owned(),
+            };
             let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == *key) else {
                 continue;
             };
-            if let Some(text) = say {
-                tab.data.composer.say(text);
-            }
+            tab.data.composer.say(say);
         }
         for key in reread {
             self.plan_read(&key);

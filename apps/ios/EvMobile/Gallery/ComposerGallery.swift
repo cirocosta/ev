@@ -21,6 +21,7 @@
         @State private var opening = Launch.Opening.typing
         @State private var draft = ""
         @State private var attachments: [Attachment] = []
+        @State private var uploads = 0
         @State private var answering: Question?
         @State private var live = LiveVoice()
         @State private var keyboardTop: CGFloat?
@@ -45,7 +46,7 @@
                             if let model {
                                 SessionBar(
                                     model: model, live: live, draft: $draft, attachments: $attachments,
-                                    answering: $answering
+                                    answering: $answering, uploads: $uploads
                                 ) {}
                                     .readingWidth()
                             }
@@ -112,9 +113,11 @@
         private static func session(asked: Bool) -> SessionModel {
             let client = EvClient(endpoint: Endpoint(baseURL: server, token: ""))
             let model = SessionModel(client: client, id: "gallery", info: nil) { _ in }
+            model.supportsSessionInputs = true
+            let session = #"{"seq":0,"type":"session","session":{"id":"gallery","incarnation":"fixture"}}"#
             let start = #"{"seq":1,"time":"2026-11-25T10:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#
             let live = #"{"type":"live","live":{"text":"","controller":""}}"#
-            deliver(asked ? [start, Self.asked(seq: 2), live] : [start, live], to: model)
+            deliver(asked ? [session, start, Self.asked(seq: 2), live] : [session, start, live], to: model)
             model.error = ErrorText(
                 summary: "Could not send the message: the machine closed the connection before it answered. "
                     + "Your words are kept in the draft; send them again when the machine is back."

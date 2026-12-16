@@ -1,4 +1,7 @@
 //! Derived audit decoration; session journals remain the source of session state.
+mod page;
+pub(crate) use page::{PageQuery, page};
+
 use crate::notifications::decisions;
 use crate::{App, error::ServerError};
 use axum::body::Bytes;
@@ -10,7 +13,7 @@ use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::hash::Hasher as _;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long one listing answers requests while its generations stand.
@@ -33,6 +36,8 @@ pub(crate) struct Cache {
     /// others would only wait for `kept` there, so they queue here first,
     /// holding no worker that other routes need.
     pub(crate) turn: Arc<tokio::sync::Mutex<()>>,
+    /// Only one page can sort or scan a detached listing at a time.
+    pub(crate) page_turn: Arc<tokio::sync::Mutex<()>>,
     projection: Mutex<()>,
     #[cfg(test)]
     before_scan: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -80,7 +85,32 @@ struct Listed {
     projection: Arc<Projection>,
 }
 
+impl Listed {
+    // the tag is order-independent. reuse offsets and sort keys only when
+    // the encoded rows and the summaries that pin their cache keys still match.
+    fn matches(
+        &self,
+        generation: u64,
+        rows: &[Row],
+        summaries: &[Arc<Value>],
+        body: &[u8],
+    ) -> bool {
+        let cached = &self.projection;
+        cached.generation == generation
+            && cached.rows == rows
+            && cached.summaries.len() == summaries.len()
+            && cached
+                .summaries
+                .iter()
+                .zip(summaries)
+                .all(|(previous, current)| Arc::ptr_eq(previous, current))
+            && self.body.as_ref() == body
+    }
+}
+
 struct Projection {
+    generation: u64,
+    page_order: OnceLock<Option<Vec<page::Span>>>,
     // the ordered summaries used to form these spans also pin the entry cache's address keys.
     summaries: Vec<Arc<Value>>,
     rows: Vec<Row>,
@@ -148,21 +178,7 @@ impl Hint {
         top_level: Option<&str>,
         last: Option<&str>,
     ) -> Option<Self> {
-        let top_level = match top_level {
-            Some("true") => true,
-            None | Some("false") => false,
-            _ => return None,
-        };
-        let mut statuses = 0;
-        if let Some(status) = status {
-            for status in status.split(',') {
-                let bit = status_bit(status);
-                if bit == 0 {
-                    return None;
-                }
-                statuses |= bit;
-            }
-        }
+        let (statuses, top_level) = parse_filters(status, top_level)?;
         let last = match last {
             None => None,
             Some(value) => {
@@ -182,6 +198,30 @@ impl Hint {
             last,
         })
     }
+
+    fn matches(self, row: &Row) -> bool {
+        (!self.top_level || row.top_level)
+            && (self.statuses == 0 || self.statuses & row.status != 0)
+    }
+}
+
+fn parse_filters(status: Option<&str>, top_level: Option<&str>) -> Option<(u8, bool)> {
+    let top_level = match top_level {
+        Some("true") => true,
+        None | Some("false") => false,
+        _ => return None,
+    };
+    let mut statuses = 0;
+    if let Some(status) = status {
+        for status in status.split(',') {
+            let bit = status_bit(status);
+            if bit == 0 {
+                return None;
+            }
+            statuses |= bit;
+        }
+    }
+    Some((statuses, top_level))
 }
 
 fn status_bit(status: &str) -> u8 {
@@ -196,7 +236,7 @@ fn status_bit(status: &str) -> u8 {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Row {
     // zero means this row cannot be represented in the compact index.
     len: u32,
@@ -297,8 +337,7 @@ fn project(
         }
         let start = end + 1;
         end = start + row.len as usize;
-        if hint.top_level && !row.top_level || hint.statuses != 0 && hint.statuses & row.status == 0
-        {
+        if !hint.matches(row) {
             continue;
         }
         let bytes = &body[start..end];
@@ -471,9 +510,17 @@ fn rebuild(
     drop(origins);
     let until = until.min(kept.origins_due.unwrap_or(started));
     body.extend_from_slice(b"]\n");
-    let tag = format!("\"{:x}-{tag:016x}\"", entries.len());
-    let body = Bytes::from(body);
     kept.entries = entries;
+    if let Some(listed) = &mut kept.listed
+        && listed.matches(tag, &rows, &infos, &body)
+    {
+        listed.key = key;
+        listed.until = until;
+        return Ok(());
+    }
+    let generation = tag;
+    let tag = format!("\"{:x}-{tag:016x}\"", kept.entries.len());
+    let body = Bytes::from(body);
     kept.listed = Some(Listed {
         key,
         until,
@@ -481,6 +528,8 @@ fn rebuild(
         tag,
         gzip: crate::gzip::Memo::with_listing_gate(&app.listing.gzip_slot),
         projection: Arc::new(Projection {
+            generation,
+            page_order: OnceLock::new(),
             summaries: infos,
             rows,
             completed: Mutex::default(),
@@ -637,6 +686,7 @@ mod perf;
 
 #[cfg(test)]
 mod tests {
+    mod pages;
     use super::*;
     use crate::api::tests::fixture;
     #[test]

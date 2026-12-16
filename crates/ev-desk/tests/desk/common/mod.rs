@@ -520,7 +520,7 @@ pub fn journal(turns: &[(&str, &str)]) -> String {
 /// Like [`journal`], for a session called `title`.
 pub fn journal_titled(title: &str, turns: &[(&str, &str)]) -> String {
     let head = serde_json::json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-        "id":"0123456789abcdef0123456789abcdef","cwd":"/w","title":title,"settings":{"model":"m","permissions":"ask"}}});
+        "id":"0123456789abcdef0123456789abcdef","cwd":"/w","incarnation":"fixture-life","title":title,"settings":{"model":"m","permissions":"ask"}}});
     format!("{head}\n{}", more_turns(0, turns))
 }
 
@@ -593,7 +593,10 @@ pub type ForkCalls = Arc<
     >,
 >;
 
+type RetireFollow = Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
+
 pub struct Fixture {
+    retire_follow: RetireFollow,
     pub forks: ForkCalls,
     pub events: Vec<ev_protocol::Event>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
@@ -612,7 +615,7 @@ pub struct Fixture {
     /// commands do not: an unrelated command that stays pending.
     pub stall: Arc<std::sync::atomic::AtomicBool>,
     /// Events the server records after the replay: `Bus::append` fills it.
-    pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
+    pub later: Arc<std::sync::Mutex<Vec<ev_live::Signal>>>,
     /// The blobs the session keeps, by reference; a blob not in it yet is
     /// waited for.
     pub blobs: Blobs,
@@ -677,9 +680,40 @@ type DirAnswer =
     tokio::sync::oneshot::Sender<Result<ev_live::DirectoryListing, ev_live::RequestError>>;
 
 impl Fixture {
+    fn bus(&self) -> Bus {
+        Bus {
+            retire_follow: Arc::clone(&self.retire_follow),
+            forks: Arc::clone(&self.forks),
+            hold: Arc::clone(&self.hold),
+            stall: Arc::clone(&self.stall),
+            commands: Arc::clone(&self.commands),
+            entered: Arc::clone(&self.entered),
+            refusals: Arc::clone(&self.refusals),
+            title_receipt: Arc::clone(&self.title_receipt),
+            plan_receipt: Arc::clone(&self.plan_receipt),
+            plan_queue_error: Arc::clone(&self.plan_queue_error),
+            later: Arc::clone(&self.later),
+            blobs: Arc::clone(&self.blobs),
+            facts: Arc::clone(&self.facts),
+            host: Arc::clone(&self.host),
+            dirs: Arc::clone(&self.dirs),
+            dir_polled: Arc::clone(&self.dir_polled),
+            status_paths: Arc::clone(&self.status_paths),
+            files: Arc::clone(&self.files),
+            retired_file_session: Arc::clone(&self.retired_file_session),
+            git: Arc::clone(&self.git),
+            uploaded: Arc::clone(&self.uploaded),
+            upload_entered: Arc::clone(&self.upload_entered),
+            upload_hold: Arc::clone(&self.upload_hold),
+            upload_refusals: Arc::clone(&self.upload_refusals),
+            upload_refusals_named: Arc::clone(&self.upload_refusals_named),
+        }
+    }
+
     /// The journal in `lines` (one event of JSON each).
     pub fn parse(lines: &str) -> Self {
         Self {
+            retire_follow: Arc::default(),
             events: lines
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("an event"))
@@ -713,6 +747,55 @@ impl Fixture {
         }
     }
 }
+
+// These in-memory sources record commands without a transport. Opt in
+// explicitly so that real sources cannot drop a binding by default.
+macro_rules! record_bound_commands {
+    () => {
+        fn request_submit(
+            &self,
+            session: ev_live::SessionKey,
+            command: ev_live::Command,
+            _: ev_live::SubmitBinding,
+        ) -> ev_live::BoxFuture<
+            'static,
+            Result<Option<ev_protocol::command::Accepted>, ev_live::RequestError>,
+        > {
+            if let ev_live::Command::Planning { enabled } = command {
+                return self.request_planning(session, enabled);
+            }
+            let answer = self.request(session, command);
+            Box::pin(async move { answer.await.map(|()| None) })
+        }
+    };
+}
+pub(crate) use record_bound_commands;
+
+// Wrappers keep the same planning receipts and bound requests as Fixture.
+macro_rules! forward_fixture_commands {
+    () => {
+        fn request(
+            &self,
+            session: ev_live::SessionKey,
+            command: ev_live::Command,
+        ) -> ev_live::BoxFuture<'static, Result<(), ev_live::RequestError>> {
+            self.fixture.request(session, command)
+        }
+
+        fn request_submit(
+            &self,
+            session: ev_live::SessionKey,
+            command: ev_live::Command,
+            binding: ev_live::SubmitBinding,
+        ) -> ev_live::BoxFuture<
+            'static,
+            Result<Option<ev_protocol::command::Accepted>, ev_live::RequestError>,
+        > {
+            self.fixture.request_submit(session, command, binding)
+        }
+    };
+}
+pub(crate) use forward_fixture_commands;
 
 impl ev_live::Source for Fixture {
     fn fork(
@@ -760,9 +843,13 @@ impl ev_live::Source for Fixture {
             .clone();
         let controller = self.controller.clone();
         let later = Arc::clone(&self.later);
+        let retire_follow = Arc::clone(&self.retire_follow);
         Box::pin(async move {
+            let (origin, retire) = ev_live::DirectoryRoute::staged();
+            *retire_follow.lock().unwrap() = Some(Box::new(retire));
             let mut signals = vec![
                 ev_live::Signal::Connected,
+                ev_live::Signal::FollowOrigin(Arc::new(origin)),
                 ev_live::Signal::Lineage("fixture".into()),
             ];
             signals.extend(
@@ -784,11 +871,7 @@ impl ev_live::Source for Fixture {
                 }
                 let more: Vec<_> = std::mem::take(&mut *later.lock().expect("later"));
                 if !more.is_empty() {
-                    let signals = more
-                        .into_iter()
-                        .map(|e| ev_live::Signal::Event(Box::new(e)))
-                        .collect();
-                    let _ = out.send(ev_live::Batch::now(signals)).await;
+                    let _ = out.send(ev_live::Batch::now(more)).await;
                 }
             }
         })
@@ -825,6 +908,8 @@ impl ev_live::Source for Fixture {
             }
         })
     }
+
+    record_bound_commands!();
 
     fn request_planning(
         &self,
@@ -866,6 +951,7 @@ impl ev_live::Source for Fixture {
         session: SessionKey,
         image: ev_live::Image,
         progress: Arc<dyn Fn(usize) + Send + Sync>,
+        _: ev_live::SubmitBinding,
     ) -> ev_live::BoxFuture<'static, Result<ev_protocol::Attachment, ev_live::UploadError>> {
         let (uploaded, entered) = (Arc::clone(&self.uploaded), Arc::clone(&self.upload_entered));
         let (hold, refusals) = (
@@ -1160,6 +1246,7 @@ pub fn models() -> ev_live::Models {
 
 /// The handles of a fixture's recorded commands and refusals.
 pub struct Bus {
+    retire_follow: RetireFollow,
     pub forks: ForkCalls,
     pub hold: Arc<std::sync::atomic::AtomicBool>,
     pub stall: Arc<std::sync::atomic::AtomicBool>,
@@ -1169,7 +1256,7 @@ pub struct Bus {
     title_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::TitleEdit>>>,
     plan_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::Accepted>>>,
     plan_queue_error: Arc<std::sync::Mutex<Option<ev_live::RequestError>>>,
-    pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
+    pub later: Arc<std::sync::Mutex<Vec<ev_live::Signal>>>,
     pub blobs: Blobs,
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
@@ -1188,6 +1275,14 @@ pub struct Bus {
 }
 
 impl Bus {
+    pub fn retire_follow(&self) {
+        self.retire_follow
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("a live follow")();
+    }
+
     /// The file requests received so far, in order: `(path, save)`.
     pub fn file_calls(&self) -> Vec<(String, Option<(String, String)>)> {
         let files = self.files.lock().expect("files");
@@ -1361,10 +1456,42 @@ impl Bus {
 
     /// Has the server record `lines` (one event of JSON each) now.
     pub fn append(&self, lines: &str) {
-        let events = lines
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("an event"));
+        let events = lines.lines().map(|line| {
+            ev_live::Signal::Event(Box::new(serde_json::from_str(line).expect("an event")))
+        });
         self.later.lock().expect("later").extend(events);
+    }
+
+    /// Publish a new live route for the same listed session.
+    pub fn replace_follow_owner(&self) {
+        let (origin, retire) = ev_live::DirectoryRoute::staged();
+        let previous = self.retire_follow.lock().unwrap().take();
+        *self.retire_follow.lock().unwrap() = Some(Box::new(move || {
+            if let Some(previous) = &previous {
+                previous();
+            }
+            retire();
+        }));
+        self.later
+            .lock()
+            .expect("later")
+            .push(ev_live::Signal::FollowOrigin(Arc::new(origin)));
+    }
+
+    /// Advance the running four-event `idle` fixture from t1 to t2.
+    pub fn append_replacement_turn(&self) {
+        self.append(concat!(
+            r#"{"seq":5,"time":"2026-10-18T10:00:02Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#, "\n",
+            r#"{"seq":6,"time":"2026-10-18T10:00:03Z","type":"turn.start","turn_start":{"id":"t2"}}"#
+        ));
+    }
+
+    pub fn replace_running_turn(&self, rig: &mut Rig) {
+        self.append_replacement_turn();
+        rig.settle("replacement turn", |desk| {
+            desk.feed()
+                .is_some_and(|f| f.facts().open_turn.as_deref() == Some("t2"))
+        });
     }
 
     /// The commands received so far.
@@ -1458,6 +1585,11 @@ impl Rig {
     /// Like `with_bus`, for a session that `controller` controls.
     pub fn with_control(journal: &str, controller: &str) -> (Rig, Bus) {
         Self::with_children(journal, controller, &[])
+    }
+
+    /// A controlled session whose live owner can accept guarded input.
+    pub fn controlled_session(journal: &str, controller: &str) -> (Rig, Bus) {
+        Self::with_control(&with_incarnation(journal), controller)
     }
 
     /// Like `with_control`, for a source that also serves the journals of
@@ -1587,32 +1719,7 @@ impl Rig {
                 .insert((*id).to_owned(), Fixture::parse(text).events);
         }
         controller.clone_into(&mut fixture.controller);
-        let bus = Bus {
-            forks: Arc::clone(&fixture.forks),
-            hold: Arc::clone(&fixture.hold),
-            stall: Arc::clone(&fixture.stall),
-            commands: Arc::clone(&fixture.commands),
-            entered: Arc::clone(&fixture.entered),
-            refusals: Arc::clone(&fixture.refusals),
-            title_receipt: Arc::clone(&fixture.title_receipt),
-            plan_receipt: Arc::clone(&fixture.plan_receipt),
-            plan_queue_error: Arc::clone(&fixture.plan_queue_error),
-            later: Arc::clone(&fixture.later),
-            blobs: Arc::clone(&fixture.blobs),
-            facts: Arc::clone(&fixture.facts),
-            host: Arc::clone(&fixture.host),
-            dirs: Arc::clone(&fixture.dirs),
-            dir_polled: Arc::clone(&fixture.dir_polled),
-            status_paths: Arc::clone(&fixture.status_paths),
-            files: Arc::clone(&fixture.files),
-            retired_file_session: Arc::clone(&fixture.retired_file_session),
-            git: Arc::clone(&fixture.git),
-            uploaded: Arc::clone(&fixture.uploaded),
-            upload_entered: Arc::clone(&fixture.upload_entered),
-            upload_hold: Arc::clone(&fixture.upload_hold),
-            upload_refusals: Arc::clone(&fixture.upload_refusals),
-            upload_refusals_named: Arc::clone(&fixture.upload_refusals_named),
-        };
+        let bus = fixture.bus();
         let mut setup = Setup::new(Arc::new(fixture));
         setup.restored.sidebar_open = true;
         if let Some(dir) = records {
@@ -1680,5 +1787,38 @@ pub fn text_point(row: &ev_ui::surface::ShownRow<'_>, byte: u32) -> Point {
     Point::new(
         row.rect.x + text.origin.x + caret.x + 0.1,
         row.rect.y + text.origin.y + caret.y + caret.h / 2.0,
+    )
+}
+
+/// A newly-created session reaching live replay on one stable route.
+pub fn started_session(id: &str, incarnation: &str) -> ev_live::Batch {
+    use ev_live::Signal;
+    let event = |body| {
+        Signal::Event(Box::new(
+            serde_json::from_value(body).expect("session event"),
+        ))
+    };
+    let (origin, _) = ev_live::DirectoryRoute::staged();
+    ev_live::Batch::now(vec![
+        Signal::Connected,
+        Signal::FollowOrigin(Arc::new(origin)),
+        Signal::Lineage("fixture".into()),
+        event(serde_json::json!({
+            "seq": 1, "time": "2026-10-18T12:00:00Z", "type": "session",
+            "session": {"id": id, "cwd": "/w", "incarnation": incarnation}
+        })),
+        event(serde_json::json!({
+            "seq": 0, "time": "2026-10-18T12:00:00Z", "type": "live",
+            "live": {"status": {"activity": ""}, "controller": "", "text": ""}
+        })),
+    ])
+}
+
+/// Add an incarnation only to fixtures that exercise guarded owner writes.
+pub fn with_incarnation(journal: &str) -> String {
+    journal.replacen(
+        r#""cwd":"/w""#,
+        r#""cwd":"/w","incarnation":"fixture-life""#,
+        1,
     )
 }

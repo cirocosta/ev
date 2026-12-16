@@ -39,9 +39,9 @@ flowchart LR
 | Tool definitions | Name, description, and parameter schema of each offered tool; see [Session tools](tools.md) and [MCP servers](mcp.md) | When the offered tools change |
 | Conversation | Your messages, the model's replies, tool calls and results, and the context messages ev adds | Every step |
 
-The conversation is sent again in full on every request, so it is the
-part that grows. [Compaction](#the-context-window-and-compaction) keeps
-it inside the model's limit.
+The conversation is sent again on each request, so it is the part that
+grows. [Compaction](#the-context-window-and-compaction) replaces older
+messages in the model's view while preserving the journal.
 
 ## The system prompt
 
@@ -233,8 +233,9 @@ flowchart TD
 ```
 
 The estimate does not ask the provider. It counts one token for every 3
-bytes of instructions, tool definitions, message text, and tool call
-arguments, and 1024 tokens for each attached image. Compaction runs when
+bytes of instructions, tool definitions, message text, tool call
+arguments, and provider replay, plus allowances for messages, calls,
+and images. Compaction runs when
 all of these hold:
 
 - the estimate is at or above the threshold;
@@ -249,21 +250,19 @@ turn fails with the provider's error.
 
 ### Compact on demand
 
-`/compact`, in the viewer and in the terminal client, compacts the
-conversation now, whatever the estimate. It waits for a running turn to
-end. Then it runs a turn that compacts once and asks the model nothing:
-the feed shows the compaction rows below, and the turn ends `done`.
-Messages sent meanwhile wait for the next turn.
+In the terminal client, `/compact` requests compaction regardless of
+the current token estimate. It waits for a running turn to end. Then it
+runs a turn that compacts once without asking for a reply. On success the
+turn ends `done`. Messages sent meanwhile wait for the next turn.
 
-The request is refused at once, and the viewer keeps your draft, when
-the conversation has fewer than 4 messages, when a compaction is
-already queued or running, or when the session uses the `claude` adapter.
+The server refuses the request immediately if there are fewer than four
+messages, if a compaction is already queued or running, or if the session
+uses the `claude` adapter.
 
 Otherwise only the hard limits still apply. Fewer than 4 messages left
 since the last compaction, a newest tool exchange that reaches the
 first message, or a provider failure ends that turn with the status
-`error`, and the viewer shows **Compaction failed** with the reason
-(a missing API key ends as [Turns](ev-view/feed.md#turns) describes).
+`error`. For a missing API key, see [Turns](ev-view/feed.md#turns).
 A failed request does not pause the session, but like any failed turn
 it pauses a running [goal](goals.md). Over HTTP, `/compact` is
 `input.submit` with `compact`; see
@@ -303,22 +302,27 @@ built-in windows and `budget_with_window`, the rule above.
 
 ### What is kept
 
-ev keeps the newest messages as they are and replaces the rest.
+ev keeps the newest messages as they are and replaces the rest in the
+model's view. Compaction does not guarantee that a later request fits the
+provider's limit.
 
 - At least the last 2 messages stay. The boundary moves back until every
   kept tool result has the tool call that produced it.
 - With the Codex service, the provider compacts the older messages and
   returns an encrypted checkpoint. ev stores it and sends it back as the
-  first message; neither you nor ev can read it. The checkpoint belongs
-  to one model: if you change the session's model, ev ignores it and
-  sends the whole recorded conversation again.
-- With any other provider, ev asks the same model for a summary
-  ("Preserve requests, constraints, exact paths, decisions, errors,
-  completed work, and next actions") of the older messages, of which it
-  sends at most 512 KiB. The answer becomes the first message, starting
-  with `Summary of the earlier conversation:`.
+  first message. Neither you nor ev can read it. It is reused only with
+  a compatible adapter, connection, and model. Otherwise ev reconstructs
+  the conversation from its recorded messages.
+- When the adapter does not support native compaction, ev asks the same
+  model for a summary of older messages. The quoted conversation is at
+  most 512 KiB and may be smaller to fit the estimated window. If the prefix is too
+  large, ev prioritizes the initial request, the latest human input in
+  that prefix, and recent context. It marks omitted records and truncated
+  content and keeps tool calls and results together where possible. The
+  result starts with `Summary of the earlier conversation:`. Details can
+  be lost before the summarizing model sees them.
 - The instructions and tool definitions are not part of the
-  conversation, so they are sent in full as before.
+  conversation and are not summarized. Each request rebuilds them.
 - After a compaction ev adds again what the checkpoint may have lost:
   the body of a skill you named in this turn, the Plan mode guidance,
   and a full memory recall.
@@ -349,21 +353,13 @@ other input is waiting, the session pauses: it starts no turn by itself,
 not even for a subagent result, because the next request would be too
 large again.
 
-The viewer shows **Compaction paused** with the reason, the line "Your
-history is preserved. Resume to try again, send a new message, or use
-/compact to retry the compaction alone.", and a **Resume** button. The
-pause survives a server restart. You have three ways out:
+The pause survives a server restart. You can clear it in three ways.
 
-- **Resume** sends the input `Continue from where you stopped.` for the
-  paused turn. Over HTTP this is an `input` command with the `resume`
-  field; see [Session commands](http-api-commands.md).
-- Any new message clears the pause and starts a turn, which tries the
-  compaction again.
-- `/compact` clears the pause and tries the compaction alone, without a
-  message the model must answer. If it fails, the session does not
-  pause again.
-
-The terminal client has no **Resume**; it uses the other two.
+- Send a message. The next turn tries compaction again.
+- In the terminal, use `/compact` to retry compaction alone. If it fails,
+  the session does not pause again.
+- Over HTTP, submit an [input](http-api-commands.md#inputsubmit) with the
+  paused turn's ID in `resume`. The server rejects a stale turn ID.
 
 Two reasons do not go away by waiting: `the conversation is too long to
 compact further` (fewer than 4 messages are left to work with) and `the
@@ -374,7 +370,8 @@ smaller conversation.
 
 ## Token usage and cost
 
-Every model call reports usage, and ev records it in the journal.
+When a provider reports usage, ev records it in the journal. Providers do
+not necessarily report every count.
 
 | Field | Meaning |
 | --- | --- |

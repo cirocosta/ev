@@ -84,6 +84,14 @@ fn switching_sessions_keeps_a_server_upgraded_since_attachment() {
 }
 
 #[test]
+fn an_api_9_peer_without_guarded_inputs_receives_no_session_writes() {
+    pty_script(
+        include_str!("approval_pty.py"),
+        &[&ev_protocol::API.to_string(), "unsupported"],
+    );
+}
+
+#[test]
 fn passive_resume_observes_an_approval_without_claiming_or_answering() {
     pty_script(
         include_str!("approval_pty.py"),
@@ -148,7 +156,7 @@ build = subprocess.check_output([binary, 'version'], env=env, text=True).split()
 sid = '0123456789abcdef0123456789abcdef'
 path = '/v1/sessions/'+sid
 stamp = '2026-11-13T00:00:00Z'
-session = {'id': sid, 'cwd': '/', 'status': 'idle', 'updated': stamp}
+session = {'id': sid, 'cwd': '/', 'status': 'idle', 'updated': stamp, 'incarnation': 'selected'}
 submitted = queue.Queue()
 release = threading.Event()
 start = 'Starting a new pod from the session\'s files'
@@ -181,14 +189,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.frame('message', 5, message={'role':'assistant', 'text':'fixture answer'})
             self.frame('turn.end', 6, turn_end={'id':'t1', 'status':'done'})
         else:
-            body = {'/v1/info':{'api':int(api), 'build':build}, path:session, '/v1/sessions':[session]}[self.path]
+            info = {'api':int(api), 'build':build, 'capabilities':['session-inputs-v3']}
+            body = {'/v1/info':info, path:session, '/v1/sessions':[session]}[self.path]
             self.reply(json.dumps(body).encode())
     def do_POST(self):
         assert self.path == path+'/commands', self.path
         cmd = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         kind = cmd.pop('type')
+        assert cmd.pop('expected_incarnation') == session['incarnation']
         if kind == 'input.submit':
             submitted.put(cmd)
+            self.reply(json.dumps({'seq':2, 'lineage':'journal', 'input':{'id':cmd['id'], 'seq':2}}).encode())
+            return
         else:
             assert kind == 'control.claim', cmd
         self.reply(b'{}')
@@ -986,7 +998,9 @@ def status_freshness():
     request('POST', path+'/commands', {'type':'control.claim'})
     wait(lambda: '[observing]' in text(), 'observer owns the running client')
     assert session(sid)['controller'] == 'observer-qa'
-    # The standby must identify the same journal to resume at this cursor.
+    # Resume the same journal at its cursor. A different lineage resets
+    # history and cannot offer the last known status during replay.
+    info = json.dumps(request('GET', '/v1/info')).encode()
     with contextlib.closing(UnixHTTP('localhost')) as stream:
         stream.request('GET', path+'/events?after=0', headers={'X-Ev-Client':'observer-qa'})
         lineage = stream.getresponse().getheader('X-Ev-Lineage')
@@ -1003,6 +1017,12 @@ def status_freshness():
             pass
         def do_GET(self):
             requests.append((self.command, self.path))
+            if self.command == 'GET' and self.path == '/v1/info':
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(info)))
+                self.end_headers()
+                self.wfile.write(info)
+                return
             if self.command != 'GET' or not self.path.startswith(path+'/events?after='):
                 self.send_error(404)
                 return
@@ -1030,6 +1050,7 @@ def status_freshness():
                 if phase == 'replaying':
                     headers.set()
                     wait(lambda: 'ev: reconnected' in text(mark), 'follow headers')
+                    wait(lambda: ('GET', '/v1/info') in requests, 'reconnect capability check')
                 os.write(master, keys)
                 label = 'last known status ('+phase+'); draft kept'
                 wait(lambda: label in text(mark) and '> /status' in text(mark).partition(label)[2], phase+' kept draft')
@@ -1046,7 +1067,7 @@ def status_freshness():
             wait(lambda: 'Closes this session' in text(mark), 'read help as a live observer')
             os.write(master, b'/quit\r')
             ended(process, 'quit after current status cleared the draft')
-            assert len(requests) == 1 and requests[0][0] == 'GET', requests
+            assert requests[0][0] == 'GET' and requests[1:] == [('GET', '/v1/info')], requests
         finally:
             headers.set()
             live.set()

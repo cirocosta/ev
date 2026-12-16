@@ -17,7 +17,38 @@ class DocumentationChecks(unittest.TestCase):
             self.write(name, "# Guide\n")
 
     def write(self, path, text):
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
         (self.root / path).write_text(text, encoding="utf-8")
+
+    def test_links_in_tables_outside_docs_are_checked_without_line_limits(self):
+        self.write(
+            "perf/example/README.md",
+            "# Evidence\n\n| file |\n| --- |\n| [missing](missing.md) |\n"
+            + "text\n" * 501,
+        )
+        errors = check(self.root)
+        self.assertEqual(len(errors), 1)
+        self.assertIn(
+            "perf/example/README.md:5: missing local target missing.md", errors[0]
+        )
+
+    def test_repository_readmes_and_specifications_are_checked(self):
+        paths = [
+            "apps/ios/README.md",
+            "crates/ev-mermaid/tests/examples/README.md",
+            "specs/sessions/README.md",
+        ]
+        for path in paths:
+            self.write(path, "[missing](missing.md)\n")
+        self.assertCountEqual(
+            check(self.root),
+            [f"{path}:1: missing local target missing.md" for path in paths],
+        )
+
+    def test_scratch_and_generated_directories_are_excluded(self):
+        for directory in [".agi.local", "scratch", "generated", "target", "build"]:
+            self.write(f"perf/{directory}/example.md", "[missing](missing.md)\n")
+        self.assertEqual(check(self.root), [])
 
     def test_local_links_and_duplicate_heading_fragments(self):
         self.write("docs/a b.md", "# A `heading`\n## A heading\n")

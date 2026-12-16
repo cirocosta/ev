@@ -9,7 +9,17 @@ use ev_live::{ForkRequest, Forked, RequestError, SessionKey};
 const JOURNAL: &str = include_str!("../../../ev-protocol/tests/fixtures/idle.jsonl");
 
 fn rig(dir: &std::path::Path) -> (Rig, Bus) {
-    let idle = JOURNAL.lines().take(10).collect::<Vec<_>>().join("\n");
+    let mut events: Vec<serde_json::Value> = JOURNAL
+        .lines()
+        .take(10)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    events[0]["session"]["incarnation"] = "fixture-life".into();
+    let idle = events
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
     let (mut rig, bus) = Rig::with_fork_records(&idle, dir);
     rig.settle("recorded cut", |desk| {
         desk.feed().is_some_and(|f| f.facts().fork_seq().is_some())
@@ -33,6 +43,7 @@ fn confirm(bus: &Bus, index: usize, first_input: Result<(), RequestError>) -> Se
         .unwrap()
         .send(Ok(Forked {
             target: target.clone(),
+            incarnation: Some("fork-life".into()),
             first_input,
         }))
         .unwrap();
@@ -100,6 +111,84 @@ fn exact_fork_labels_the_box_and_sends_an_idle_request_at_the_latest_cut() {
 }
 
 #[test]
+fn fork_rejects_a_source_without_an_observed_incarnation() {
+    let dir = tempfile::tempdir().unwrap();
+    let idle = JOURNAL.lines().take(10).collect::<Vec<_>>().join("\n");
+    let (mut rig, bus) = Rig::with_fork_records(&idle, dir.path());
+    rig.settle("recorded cut", |desk| {
+        desk.feed().is_some_and(|f| f.facts().fork_seq().is_some())
+    });
+    rig.cmd('l', code::L);
+    submit(&mut rig, "/fork keep this draft");
+    let composer = &rig.desk().feed().unwrap().composer;
+    assert!(
+        composer
+            .notice()
+            .unwrap()
+            .contains("source session identity is unavailable")
+    );
+    assert_eq!(composer.field.text(), "/fork keep this draft");
+    assert!(bus.forks.lock().unwrap().is_empty());
+    assert!(ForkIntent::load_all(&Records::new(dir.path()).fork_intents()).is_empty());
+}
+
+#[test]
+fn restored_image_without_owner_cannot_be_sent_to_a_reused_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let attachment = ev_protocol::Attachment {
+        reference: "a".repeat(64),
+        name: "old.png".into(),
+        mime: "image/png".into(),
+        ..Default::default()
+    };
+    rig.desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(&[ev_desk::record::workbench::SavedChip {
+            name: "old.png".into(),
+            attachment: Some(attachment),
+            incarnation: None,
+            path: None,
+        }]);
+    submit(&mut rig, "/fork keep this draft");
+    let composer = &rig.desk().feed().unwrap().composer;
+    assert!(composer.notice().unwrap().contains("no verified owner"));
+    assert_eq!(composer.field.text(), "/fork keep this draft");
+    assert!(bus.forks.lock().unwrap().is_empty());
+}
+
+#[test]
+fn restored_image_without_owner_cannot_enter_an_ordinary_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let attachment = ev_protocol::Attachment {
+        reference: "b".repeat(64),
+        name: "old.png".into(),
+        mime: "image/png".into(),
+        ..Default::default()
+    };
+    rig.desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(&[ev_desk::record::workbench::SavedChip {
+            name: "old.png".into(),
+            attachment: Some(attachment),
+            incarnation: None,
+            path: None,
+        }]);
+    submit(&mut rig, "keep this draft");
+    let composer = &rig.desk().feed().unwrap().composer;
+    assert!(composer.notice().unwrap().contains("no verified owner"));
+    assert_eq!(composer.field.text(), "keep this draft");
+    assert!(bus.sent().is_empty());
+}
+
+#[test]
 fn image_only_fork_checkpoints_creation_and_retries_frozen_input_after_navigation() {
     let dir = tempfile::tempdir().unwrap();
     let (mut rig, bus) = rig(dir.path());
@@ -141,6 +230,8 @@ fn image_only_fork_checkpoints_creation_and_retries_frozen_input_after_navigatio
     let target = confirm(&bus, 0, Ok(()));
     let first = called(&mut rig, &bus, 1);
     assert!(first.created);
+    assert_eq!(first.source_incarnation.as_deref(), Some("fixture-life"));
+    assert_eq!(first.incarnation.as_deref(), Some("fork-life"));
     assert_eq!(first.target, create.target);
     let input = first.input.as_ref().unwrap();
     assert_eq!(input.text, "");
@@ -148,6 +239,8 @@ fn image_only_fork_checkpoints_creation_and_retries_frozen_input_after_navigatio
     assert_eq!(&*input.images[0].bytes, raw.as_slice());
     let saved = ForkIntent::load_all(&records).pop().unwrap().1.unwrap();
     assert!(saved.created);
+    assert_eq!(saved.source_incarnation.as_deref(), Some("fixture-life"));
+    assert_eq!(saved.incarnation.as_deref(), Some("fork-life"));
     assert_eq!(saved.input.as_deref(), Some(input.id.as_str()));
     assert_eq!(rig.desk().active_key(), Some(&right));
     assert!(rig.desk().tabs().find(&target).is_some());
@@ -274,6 +367,9 @@ fn invalid_saved_first_input_never_dispatches_and_preserves_a_confirmed_target()
         let mut intent =
             ForkIntent::new(&source.machine, &source.id, 9, &target, Some(&input), "   ");
         intent.created = created;
+        if created {
+            intent.incarnation = Some("fork-life".into());
+        }
         intent.save(&records).unwrap();
         let target = SessionKey::new(&source.machine, &target);
         let (mut after, bus) = rig(dir.path());
@@ -378,67 +474,220 @@ fn lose_creation(rig: &mut Rig, bus: &Bus) {
 }
 
 #[test]
-fn retry_in_the_same_viewer_clears_the_unchanged_draft() {
+fn lost_creation_requires_review_before_discard_and_keeps_the_draft() {
     let dir = tempfile::tempdir().unwrap();
     let (mut rig, bus) = rig(dir.path());
-    submit(&mut rig, "/fork");
+    submit(&mut rig, "/fork keep this draft");
     let create = called(&mut rig, &bus, 0);
     lose_creation(&mut rig, &bus);
-
-    rig.click_label("Retry saved fork");
-    assert_eq!(called(&mut rig, &bus, 1), create);
-    confirm(&bus, 1, Ok(()));
-    rig.settle("unchanged draft cleared", |desk| {
-        desk.feed().unwrap().composer.field.text().is_empty()
-    });
+    let records = Records::new(dir.path()).fork_intents();
+    let intent = ForkIntent::load_all(&records).pop().unwrap().1.unwrap();
+    assert!(intent.creation_attempted);
+    assert_eq!(intent.target, create.target);
+    rig.click_label("Review unresolved fork");
+    assert!(
+        rig.desk()
+            .feed()
+            .unwrap()
+            .composer
+            .notice()
+            .unwrap()
+            .contains("may have been created")
+    );
+    assert!(intent.path(&records).exists());
+    assert_eq!(bus.forks.lock().unwrap().len(), 1);
+    rig.until_shown("Discard saved fork");
+    rig.click_label("Discard saved fork");
+    rig.settle_frame("saved fork discarded", |_| !intent.path(&records).exists());
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "/fork keep this draft"
+    );
+    assert_eq!(bus.forks.lock().unwrap().len(), 1);
 }
 
 #[test]
-fn restart_retries_the_saved_creation_without_consuming_identical_new_text() {
+fn lost_creation_keeps_frozen_image_bytes_for_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let source = rig.desk().active_key().unwrap().clone();
+    let raw = png(32, 16);
+    let attachment = ev_protocol::Attachment {
+        reference: "c".repeat(64),
+        name: "photo.png".into(),
+        mime: "image/png".into(),
+        size: raw.len() as u64,
+        width: 32,
+        height: 16,
+    };
+    rig.desk()
+        .stage_chips(&[(&attachment.name, State::Ready(attachment.clone()), false)]);
+    bus.set_blob_for(source, &attachment.reference, raw.clone());
+    submit(&mut rig, "/fork");
+    let create = called(&mut rig, &bus, 0);
+    lose_creation(&mut rig, &bus);
+    let records = Records::new(dir.path()).fork_intents();
+    rig.click_label("Review unresolved fork");
+    assert_eq!(
+        std::fs::read(records.join(&create.target).join("0.blob")).unwrap(),
+        raw
+    );
+    assert!(
+        ForkIntent::load_all(&records)[0]
+            .1
+            .as_ref()
+            .unwrap()
+            .creation_attempted
+    );
+    assert_eq!(bus.forks.lock().unwrap().len(), 1);
+    assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 1);
+}
+
+#[test]
+fn unresolved_fork_restores_its_draft_after_restart_only_into_an_empty_composer() {
     let dir = tempfile::tempdir().unwrap();
     let (mut before, bus) = rig(dir.path());
+    let source = before.desk().active_key().unwrap().clone();
+    let raw = png(32, 16);
+    let attachment = ev_protocol::Attachment {
+        reference: "d".repeat(64),
+        name: "photo.png".into(),
+        mime: "image/png".into(),
+        size: raw.len() as u64,
+        width: 32,
+        height: 16,
+    };
+    before
+        .desk()
+        .stage_chips(&[(&attachment.name, State::Ready(attachment.clone()), false)]);
+    bus.set_blob_for(source, &attachment.reference, raw.clone());
     submit(&mut before, "/fork original prompt");
-    let create = called(&mut before, &bus, 0);
+    called(&mut before, &bus, 0);
     lose_creation(&mut before, &bus);
     let records = Records::new(dir.path()).fork_intents();
     let frozen = ForkIntent::load_all(&records).pop().unwrap().1.unwrap();
-    before.cmd('a', code::A);
-    before.type_text("replacement draft");
-    assert_eq!(
-        before.desk().feed().unwrap().composer.field.text(),
-        "replacement draft"
-    );
-    before.cmd('a', code::A);
-    before.type_text("/fork original prompt");
     drop(before);
 
     let (mut after, bus) = rig(dir.path());
+    after.until_shown("Review unresolved fork");
+    // The ordinary workbench record restored the original chip. Clear
+    // that copy so only the saved fork can supply the image again.
+    after.click_label("Remove");
+    after.desk().focus_composer();
+    after.nudge();
+    after.cmd('a', code::A);
+    after.type_text("new unrelated draft");
+    after.click_label("Review unresolved fork");
+    after.until_shown("Restore saved draft");
+    after.click_label("Restore saved draft");
     assert_eq!(
         after.desk().feed().unwrap().composer.field.text(),
-        "/fork original prompt"
+        "new unrelated draft"
     );
-    let retry_label = "Retry saved fork";
-    after.until_shown(retry_label);
-    assert!(bus.forks.lock().unwrap().is_empty());
-    after.click_label(retry_label);
-    assert_eq!(called(&mut after, &bus, 0), create);
-    confirm(&bus, 0, Ok(()));
-    let submit = called(&mut after, &bus, 1);
-    let input = submit.input.unwrap();
-    assert!(submit.created);
-    assert_eq!(input.text, "original prompt");
-    assert_eq!(Some(input.id), frozen.input);
-    assert_eq!(submit.target, create.target);
-    after.until_shown("Creating or finishing fork…");
-    confirm(&bus, 1, Ok(()));
-    after.settle_frame("saved fork settled", |rig| {
-        !frozen.path(&records).exists() && rig.rect_of("Creating or finishing fork…").is_none()
+    assert!(after.desk().feed().unwrap().composer.attach.is_empty());
+    assert!(frozen.path(&records).exists());
+
+    after.desk().focus_composer();
+    after.nudge();
+    after.cmd('a', code::A);
+    after.key(
+        ev_host::Key::Backspace,
+        ev_host::Modifiers::NONE,
+        code::BACKSPACE,
+    );
+    after.click_label("Restore saved draft");
+    after.settle("the restored photo is ready to retry", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let chips = feed.composer.attach.chips();
+            chips.len() == 1 && matches!(chips[0].state, State::Failed(_))
+        })
     });
+    let composer = &after.desk().feed().unwrap().composer;
+    assert_eq!(composer.field.text(), "original prompt");
+    assert_eq!(composer.attach.chips()[0].name, "photo.png");
+    assert!(frozen.path(&records).exists());
+    assert!(bus.forks.lock().unwrap().is_empty());
+    assert!(bus.sent().is_empty());
+    assert!(bus.uploads().is_empty());
+    after.click_label("Discard saved fork");
+    assert!(
+        frozen.path(&records).exists(),
+        "saved photo cannot be deleted while the chip still needs it"
+    );
+    after.click_label("Retry");
+    after.settle("the restored photo uploads only after retry", |desk| {
+        desk.feed()
+            .is_some_and(|feed| matches!(feed.composer.attach.chips()[0].state, State::Ready(_)))
+    });
+    let (_, uploaded) = bus.last_upload().unwrap();
+    let prepared = ev_raster::prepare::prepare(&raw).unwrap();
+    assert_eq!(&*uploaded.bytes, &*prepared.bytes);
+    assert_eq!(
+        after.desk().feed().unwrap().composer.field.text(),
+        "original prompt"
+    );
+    assert!(bus.forks.lock().unwrap().is_empty());
+    assert!(bus.sent().is_empty());
+}
+
+#[test]
+fn unresolved_fork_does_not_restore_into_a_replacement_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut before, _bus) = rig(dir.path());
+    let source = before.desk().active_key().unwrap().clone();
+    let mut intent = ForkIntent::new(
+        &source.machine,
+        &source.id,
+        1,
+        &"c".repeat(32),
+        Some(&"d".repeat(32)),
+        "old prompt",
+    );
+    intent.creation_attempted = true;
+    intent.source_incarnation = Some("another-life".into());
+    let records = Records::new(dir.path()).fork_intents();
+    std::fs::create_dir_all(&records).unwrap();
+    intent.save(&records).unwrap();
+    drop(before);
+    let (mut after, bus) = rig(dir.path());
+    after.until_shown("Review unresolved fork");
+    after.click_label("Review unresolved fork");
+    after.until_shown("Restore saved draft");
+    after.click_label("Restore saved draft");
+    assert!(
+        after
+            .desk()
+            .feed()
+            .unwrap()
+            .composer
+            .field
+            .text()
+            .is_empty()
+    );
+    assert!(intent.path(&records).exists());
+    assert!(bus.forks.lock().unwrap().is_empty());
+    assert!(bus.uploads().is_empty());
+}
+
+#[test]
+fn restart_keeps_unconfirmed_creation_for_review_without_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut before, bus) = rig(dir.path());
+    submit(&mut before, "/fork original prompt");
+    called(&mut before, &bus, 0);
+    lose_creation(&mut before, &bus);
+    let records = Records::new(dir.path()).fork_intents();
+    let frozen = ForkIntent::load_all(&records).pop().unwrap().1.unwrap();
+    drop(before);
+    let (mut after, bus) = rig(dir.path());
+    after.until_shown("Review unresolved fork");
+    after.click_label("Review unresolved fork");
+    assert!(bus.forks.lock().unwrap().is_empty());
+    assert!(frozen.path(&records).exists());
     assert_eq!(
         after.desk().feed().unwrap().composer.field.text(),
         "/fork original prompt"
     );
-    assert_eq!(bus.forks.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -718,7 +967,7 @@ fn a_message_fork_of_a_source_with_a_saved_intent_is_refused_at_once() {
     called(&mut rig, &bus, 0);
     lose_creation(&mut rig, &bus);
     rig.settle("the slot is free", |desk| !desk.fork_busy());
-    assert!(rig.center_of("Retry saved fork").is_some());
+    assert!(rig.center_of("Review unresolved fork").is_some());
     // a message's fork of the same source is refused before it holds the
     // slot or asks where to cut, so Retry stays offered
     rig.cmd('l', code::L);
@@ -728,8 +977,8 @@ fn a_message_fork_of_a_source_with_a_saved_intent_is_refused_at_once() {
     assert!(!rig.desk().fork_busy(), "no slot is held");
     assert_eq!(
         rig.desk().feed().unwrap().composer.notice(),
-        Some("Use Retry saved fork to resume the existing request.")
+        Some("Review or retry the saved fork before starting another.")
     );
-    assert!(rig.center_of("Retry saved fork").is_some());
+    assert!(rig.center_of("Review unresolved fork").is_some());
     assert_eq!(bus.forks.lock().unwrap().len(), 1, "no second create");
 }

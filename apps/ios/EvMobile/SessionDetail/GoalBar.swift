@@ -53,14 +53,14 @@ struct GoalBar: View {
             Menu {
                 switch goal.status {
                 case .working:
-                    Button("Pause Goal", systemImage: "pause") { act(.pauseGoal) }
+                    Button("Pause Goal", systemImage: "pause") { model.requestGoalAction(.pause, for: goal) }
                 case .paused, .blocked:
-                    Button("Resume Goal", systemImage: "play") { act(.resumeGoal) }
+                    Button("Resume Goal", systemImage: "play") { model.requestGoalAction(.resume, for: goal) }
                 case .done, .spent:
                     EmptyView()
                 }
                 Button(goal.status == .done ? "Dismiss" : "Clear Goal", systemImage: "xmark", role: .destructive) {
-                    act(.clearGoal)
+                    model.requestGoalAction(.clear, for: goal)
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -78,10 +78,6 @@ struct GoalBar: View {
         // a soft tap as the work reaches a milestone.
         .sensoryFeedback(.success, trigger: goal.milestones)
         .animation(Motion.toggle(reduceMotion), value: goal.status)
-    }
-
-    private func act(_ command: Command) {
-        Task { await model.goal(command) }
     }
 
     nonisolated static func symbol(_ status: Goal.Status) -> String {

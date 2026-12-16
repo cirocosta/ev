@@ -725,7 +725,7 @@ impl Session {
             let selected = self
                 .config
                 .provider
-                .configured_session_model(&provider, &model);
+                .configured_session_projection(&provider, &model);
             owner = lock(&self.inner);
             selected
                 .filter(|_| settings(&owner.state.session) == (provider.as_str(), model.as_str()))
@@ -746,16 +746,28 @@ impl Session {
         let after = usize::try_from(request.after).unwrap_or(usize::MAX);
         Ok(match request.section {
             Section::Overview | Section::Messages => {
-                let (provider, model, source) = resolved.as_ref().map_or_else(
+                let (provider, model, native_replay, source) = resolved.as_ref().map_or_else(
                     || {
                         let (provider, model) = settings(&owner.state.session);
-                        (provider, model, "saved_settings")
+                        (provider, model, false, "saved_settings")
                     },
-                    |(provider, model)| {
-                        (provider.as_str(), model.as_str(), "provider_configuration")
+                    |(provider, model, native_replay)| {
+                        (
+                            provider.as_str(),
+                            model.as_str(),
+                            *native_replay,
+                            "provider_configuration",
+                        )
                     },
                 );
-                let conversation = owner.state.conversation_records(provider, model);
+                let conversation =
+                    owner
+                        .state
+                        .conversation_records(ev_protocol::authority::ReplayTarget::new(
+                            provider,
+                            model,
+                            native_replay,
+                        ));
                 let projection = json!({"source":source,"provider":provider,"model":model});
                 drop(owner);
                 projected_context(request, after, capture, &prompt, &projection, conversation)

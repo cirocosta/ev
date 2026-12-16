@@ -96,6 +96,7 @@ mod tests {
             status,
             code: code.to_string(),
             text: format!("server says {code}"),
+            reason: None,
         }
     }
 

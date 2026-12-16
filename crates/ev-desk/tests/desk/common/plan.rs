@@ -150,7 +150,7 @@ pub fn nothing_else_was_sent(rig: &mut Rig, bus: &Bus, n: usize) {
         bus.sent()
     );
     assert!(
-        matches!(&bus.sent()[n], ev_live::Command::Submit { text, .. } if text == "marker"),
+        matches!(&bus.sent()[n], ev_live::Command::PlanQueue { text, expected_planning: true, .. } if text == "marker"),
         "{:?}",
         bus.sent()
     );

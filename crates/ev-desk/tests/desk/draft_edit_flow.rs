@@ -213,7 +213,7 @@ fn changing_a_shell_draft_in_the_editor_requires_a_fresh_takeover() {
 
     let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
     let journal = text.lines().take(10).collect::<Vec<_>>().join("\n");
-    let (mut rig, bus) = Rig::with_control(&journal, "terminal-1");
+    let (mut rig, bus) = Rig::controlled_session(&journal, "terminal-1");
     rig.cmd('l', code::L);
     rig.type_text("!printf hi");
     rig.enter(false);
@@ -239,11 +239,9 @@ fn changing_a_shell_draft_in_the_editor_requires_a_fresh_takeover() {
     assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
 
     rig.enter(false);
-    rig.settle("claim and message reached the source", |_| {
-        bus.sent().len() >= 2
-    });
+    rig.settle("message reached the source", |_| !bus.sent().is_empty());
     assert!(matches!(
         bus.sent().as_slice(),
-        [Command::Claim, Command::Submit { text, .. }] if text == " !printf hi"
+        [Command::PlanQueue { expected_planning: false, text, take_control: true, .. }] if text == " !printf hi"
     ));
 }

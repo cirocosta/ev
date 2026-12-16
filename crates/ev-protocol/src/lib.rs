@@ -8,11 +8,60 @@
 /// `GET /v1/info`. Peers with another version refuse to talk.
 pub const API: u32 = 9;
 
+/// Input receipts and lookup, guarded setup, Plan selection, uploads, forks,
+/// targeted interrupts and control transfer on fresh input admission.
+pub const SESSION_INPUTS_CAPABILITY: &str = "session-inputs-v3";
+
+/// Bounded, newest-first session pages.
+pub const SESSION_PAGE_CAPABILITY: &str = "session-page-v1";
+pub const DEFAULT_SESSION_PAGE_SIZE: usize = 50;
+pub const MAX_SESSION_PAGE_SIZE: usize = 100;
+
 /// The server supports conditional reads for saved-file watches.
 pub const CONDITIONAL_FILE_READ_CAPABILITY: &str = "conditional-file-read-v1";
 
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
+
+/// `POST /v1/sessions/{id}/forks`: copy through a recorded message.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkSession {
+    pub id: String,
+    pub seq: u64,
+    #[serde(
+        default,
+        deserialize_with = "present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_incarnation: Option<String>,
+}
+
+/// `POST /v1/sessions`: empty settings take the server's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CreateSession {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub id: String,
+    pub cwd: String,
+    /// Execution environment supplied only to a trusted local server.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
+    /// Allocate a persistent directory instead of using an explicit cwd.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub general: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub permissions: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Parent>,
+}
 
 /// A directly owned delegation that prevents a lifecycle operation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -39,15 +88,15 @@ pub struct ArchiveRequest {
     pub force: bool,
     pub review: Option<serde_json::Value>,
     /// The session entry's turn id, or an empty string for no active turn.
-    #[serde(deserialize_with = "archive_precondition")]
+    #[serde(deserialize_with = "present_string")]
     pub expected_turn: Option<String>,
     /// The nonempty incarnation from the selected session entry.
-    #[serde(deserialize_with = "archive_precondition")]
+    #[serde(deserialize_with = "present_string")]
     pub expected_incarnation: Option<String>,
     pub stop_children: Option<StopChildren>,
 }
 
-fn archive_precondition<'de, D: serde::Deserializer<'de>>(
+fn present_string<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     serde::Deserialize::deserialize(deserializer).map(Some)

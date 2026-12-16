@@ -77,7 +77,7 @@ impl Source for Fixture {
         machine: Arc<str>,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
         let release = self.release.clone();
         Box::pin(async move {
@@ -89,9 +89,12 @@ impl Source for Fixture {
                     "The source volume is not available on this machine.",
                 ))
             } else {
-                Ok(SessionKey {
-                    machine,
-                    id: create.id.into(),
+                Ok(ev_live::CreatedSession {
+                    key: SessionKey {
+                        machine,
+                        id: create.id.into(),
+                    },
+                    incarnation: Some("fixture-incarnation".into()),
                 })
             }
         })

@@ -1672,8 +1672,8 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
         mode: "queue".into(),
         ..Default::default()
     };
-    client.submit(&target, &input).unwrap();
-    client.submit(&target, &input).unwrap();
+    client.submit(&target, &input, None).unwrap();
+    client.submit(&target, &input, None).unwrap();
     provider.join().unwrap(); // both real provider requests included the inherited user message.
     let fork_path = root.join("state/sessions").join(format!("{target}.jsonl"));
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1988,6 +1988,7 @@ fn submit(client: &Client, session: &str, prompt: &str) {
                 mode: "queue".into(),
                 ..ev_protocol::Input::default()
             },
+            None,
         )
         .unwrap();
 }
@@ -2165,10 +2166,10 @@ fn a_read_only_ask_refuses_effects_quietly_and_keeps_its_mode() {
     for path in ["model-ran-this", "model-wrote-this"] {
         assert!(!root.join(path).exists(), "{path}");
     }
-    // the model read why, for each call.
-    for _ in 0..2 {
+    // Shell has read operations. The write-only tool is absent altogether.
+    for reason in ["read-only", "not offered"] {
         let result = read.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(result.contains("read-only"), "{result}");
+        assert!(result.contains(reason), "{result}");
     }
     let id = stderr
         .lines()
@@ -3214,10 +3215,10 @@ fn fixture_server(
     let version = checked(run(root, &["version"])).stdout;
     let build = String::from_utf8(version).unwrap();
     let build = build.trim().strip_prefix("ev ").unwrap();
-    let info = json!({"api": ev_protocol::API, "build": build}).to_string();
+    let info = json!({"api": ev_protocol::API, "build": build, "capabilities":[ev_protocol::SESSION_INPUTS_CAPABILITY]}).to_string();
     let sessions = json!([{
         "id": session, "cwd": "/", "status": "idle", "updated": "2026-11-13T00:00:00Z",
-        "permissions": "full-access",
+        "permissions": "full-access", "incarnation": "selected",
     }])
     .to_string();
     (listener, info, sessions)
@@ -3232,6 +3233,10 @@ fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
         .unwrap()
         .remove(0)
         .to_string();
+    let mut busy: Vec<Value> = serde_json::from_str(&sessions).unwrap();
+    busy[0]["status"] = json!("running");
+    busy[0]["turn"] = json!("other-turn");
+    let busy = serde_json::to_string(&busy).unwrap();
     let (held, commands) = mpsc::channel();
     std::thread::spawn(move || {
         let mut kept = Vec::new();
@@ -3245,7 +3250,7 @@ fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
             } else if request.starts_with(&exact) {
                 &row
             } else if request.starts_with("GET /v1/sessions ") {
-                &sessions
+                if kept.is_empty() { &sessions } else { &busy }
             } else {
                 kept.push(socket);
                 let _ = held.send(());
@@ -3294,13 +3299,45 @@ fn a_signal_before_the_turn_leaves_ask_json_its_object() {
             assert_eq!(stderr, "");
             continue;
         }
-        let error = format!("no turn is running; ev resume {id} continues the session");
+        let error = format!("input was not submitted; ev resume {id} continues the session");
         assert_eq!(
             json_result(&output.stdout),
             json!({"session": id, "status": "signal", "error": error})
         );
         assert_eq!(stderr, format!("ev: {error}\n"));
     }
+}
+
+/// A signal during replay cannot interrupt work that started after selection.
+#[test]
+fn a_signal_during_replay_does_not_interrupt_other_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let id = "0123456789abcdef0123456789abcdef";
+    let commands = holding_server(root, id);
+    let mut ask = command(root)
+        .args(["ask", "--json", "--id", id, "hi"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    commands.recv_timeout(Duration::from_secs(15)).unwrap();
+    rustix::process::kill_process(Pid::from_child(&ask), Signal::INT).unwrap();
+    let status = exit_of_signalled(&mut ask);
+    let output = ask.wait_with_output().unwrap();
+    assert_eq!(status.signal(), Some(Signal::INT.as_raw()));
+    assert!(
+        json_result(&output.stdout)["error"]
+            .as_str()
+            .unwrap()
+            .contains("input was not submitted")
+    );
+    assert!(
+        commands.try_recv().is_err(),
+        "the watcher sent another command"
+    );
 }
 
 /// The object goes out first, so a stderr that takes nothing more does
@@ -3674,9 +3711,7 @@ fn a_remote_ask_outlasts_a_network_cut_past_the_local_bound() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    wait_until("the server to listen", || {
-        TcpStream::connect(address).is_ok()
-    });
+    wait_until("the local server to answer", || server.0.info().is_ok());
     let token = fs::read_to_string(root.join("state/server-token")).unwrap();
     let cut = Arc::new(AtomicBool::new(false));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3990,6 +4025,36 @@ fn finished_journal() -> (String, String) {
 /// The frame a server ends the replay of a session's events with.
 const LIVE: &str = r#"{"time":"2026-11-13T00:00:00Z","type":"live","live":{}}"#;
 
+// Model the owner-side filtering and ranking performed by the page route.
+fn fixture_session_page(target: &str, sessions: &str) -> String {
+    let limit: usize = target
+        .split('?')
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .find_map(|part| part.strip_prefix("limit="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut rows: Vec<Value> = serde_json::from_str(sessions).unwrap();
+    if target.contains("status=idle%2Cquestion") {
+        rows.retain(|row| matches!(row["status"].as_str(), Some("idle" | "question")));
+    }
+    if target.contains("top_level=true") {
+        rows.retain(|row| row.get("parent").is_none_or(Value::is_null));
+    }
+    rows.sort_by(|a, b| {
+        let updated = |row: &Value| {
+            chrono::DateTime::parse_from_rfc3339(row["updated"].as_str().unwrap()).unwrap()
+        };
+        updated(b)
+            .cmp(&updated(a))
+            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+    rows.truncate(limit);
+    json!({"sessions": rows}).to_string()
+}
+
 /// answers the catalog routes until the caller has read this machine the requested times.
 fn serve_catalog(
     listener: std::os::unix::net::UnixListener,
@@ -4008,19 +4073,17 @@ fn serve_catalog(
                     break;
                 }
             }
-            let body = match request
-                .split_whitespace()
-                .nth(1)
-                .unwrap()
-                .split('?')
-                .next()
-                .unwrap()
-            {
+            let target = request.split_whitespace().nth(1).unwrap();
+            let body = match target.split('?').next().unwrap() {
                 "/v1/info" => info.clone(),
                 "/v1/machines" => machines.clone(),
                 "/v1/sessions" => {
                     remaining -= 1;
                     sessions()
+                }
+                "/v1/session-page" => {
+                    remaining -= 1;
+                    fixture_session_page(target, &sessions())
                 }
                 _ => panic!("unexpected request: {request}"),
             };
@@ -4080,6 +4143,162 @@ fn sessions_last_includes_a_newer_row_from_another_machine() {
     }
     local.join().unwrap();
     peer.join().unwrap();
+}
+
+fn serve_short_pages(
+    listener: std::os::unix::net::UnixListener,
+    info: String,
+    machines: String,
+    case: &'static str,
+    target: bool,
+    stop: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<Vec<String>> {
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let mut first_count = 0;
+        let mut requests = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            let socket = match listener.accept() {
+                Ok((socket, _)) => socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                Err(error) => panic!("accept: {error}"),
+            };
+            socket.set_nonblocking(false).unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap().to_owned();
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            let row = |id, updated| json!({"id":id,"cwd":"/","status":"idle","updated":updated});
+            let (status, body) = match path.as_str() {
+                "/v1/info" => ("200 OK", info.clone()),
+                "/v1/machines" => ("200 OK", machines.clone()),
+                "/v1/session-page?limit=2" if target && case == "upgrade" =>
+                    ("404 Not Found", r#"{"code":"missing","error":"a different message"}"#.into()),
+                "/v1/session-page?limit=2" if target => {
+                    first_count += 1;
+                    let id = if case == "changed" && first_count == 1 { "old" } else { "first" };
+                    ("200 OK", json!({"sessions":[row(id,"2026-11-15T00:00:00Z")],"next_cursor":"next"}).to_string())
+                }
+                "/v1/session-page?limit=2&cursor=next" if target && (case == "repeat" || case == "changed" && first_count == 1) =>
+                    ("409 Conflict", r#"{"code":"conflict","reason":"session_page_changed","error":"session listing changed; restart paging"}"#.into()),
+                "/v1/session-page?limit=2&cursor=next" if target && case == "oversized" =>
+                    ("500 Internal Server Error", r#"{"code":"internal","reason":"session_page_row_too_large","error":"session row exceeds page byte limit"}"#.into()),
+                "/v1/session-page?limit=2&cursor=next" if target && case == "other_error" =>
+                    ("500 Internal Server Error", r#"{"code":"internal","error":"other failure"}"#.into()),
+                "/v1/session-page?limit=2&cursor=next" if target =>
+                    ("200 OK", json!({"sessions":[row("second","2026-11-13T00:00:00Z")]}).to_string()),
+                "/v1/session-page?limit=2" =>
+                    ("200 OK", json!({"sessions":[row("local","2026-11-14T00:00:00Z")]}).to_string()),
+                _ => panic!("unexpected request: {path}"),
+            };
+            requests.push(path);
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        requests
+    })
+}
+
+#[test]
+fn sessions_last_follows_short_pages() {
+    use std::os::unix::net::UnixListener;
+    for cross in [false, true] {
+        for case in [
+            "stable",
+            "changed",
+            "oversized",
+            "repeat",
+            "other_error",
+            "upgrade",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let (local, info, _) = fixture_server(root, "unused");
+            let peer_path = root.join("peer.sock");
+            let peer = cross.then(|| UnixListener::bind(&peer_path).unwrap());
+            let machines = if cross {
+                json!([{"name":"ssh:peer","unix":peer_path}]).to_string()
+            } else {
+                "[]".into()
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            let local_worker =
+                serve_short_pages(local, info.clone(), machines, case, !cross, stop.clone());
+            let peer_worker = peer
+                .map(|peer| serve_short_pages(peer, info, "[]".into(), case, true, stop.clone()));
+            let output = run(root, &["sessions", "--last", "2"]);
+            stop.store(true, Ordering::Release);
+            let local_paths = local_worker.join().unwrap();
+            let peer_paths = peer_worker.map(|worker| worker.join().unwrap());
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let exit = output.status.code();
+            let failure = matches!(case, "repeat" | "other_error" | "upgrade");
+            assert_eq!(
+                exit,
+                Some(i32::from(failure && !cross)),
+                "case={case} cross={cross}: {stderr}"
+            );
+            let ids: Vec<_> = stdout
+                .lines()
+                .skip(1)
+                .map(|line| line.split('\t').next().unwrap())
+                .collect();
+            let expected = match (case, cross) {
+                ("repeat" | "other_error" | "upgrade", false) => vec![],
+                ("repeat" | "other_error" | "upgrade", true) => vec!["local"],
+                ("oversized", false) => vec!["first"],
+                (_, true) => vec!["first", "local"],
+                _ => vec!["first", "second"],
+            };
+            assert_eq!(ids, expected, "case={case} cross={cross}");
+            if case == "oversized" {
+                let machine = if cross { "ssh:peer" } else { "local" };
+                assert!(
+                    stderr.contains(&format!("ev: {machine}: incomplete session listing")),
+                    "{stderr}"
+                );
+            } else if failure {
+                if case == "upgrade" {
+                    assert!(stderr.contains("update the ev server"), "{stderr}");
+                    assert!(!cross || stderr.contains("ssh:peer"), "{stderr}");
+                    continue;
+                }
+                let message = if case == "repeat" {
+                    "session listing changed; restart paging"
+                } else {
+                    "other failure"
+                };
+                let prefix = if cross { "ev: ssh:peer: " } else { "ev: " };
+                assert_eq!(stderr, format!("{prefix}{message}\n"));
+            } else {
+                assert!(stderr.is_empty(), "{stderr}");
+            }
+            let paths = peer_paths.as_ref().unwrap_or(&local_paths);
+            assert_eq!(
+                paths
+                    .iter()
+                    .filter(|path| path.as_str() == "/v1/session-page?limit=2")
+                    .count(),
+                if matches!(case, "changed" | "repeat") {
+                    2
+                } else {
+                    1
+                }
+            );
+        }
+    }
 }
 
 #[test]
@@ -4160,11 +4379,15 @@ fn listing_fixture_responses(
             reader.read_line(&mut line).unwrap();
             let target = line.split_whitespace().nth(1).unwrap();
             let body = match target.split('?').next().unwrap() {
-                "/v1/info" => info.as_str(),
-                "/v1/machines" => "[]",
+                "/v1/info" => info.clone(),
+                "/v1/machines" => "[]".into(),
                 "/v1/sessions" => {
                     asked.send(target.to_owned()).unwrap();
-                    sessions.as_str()
+                    sessions.clone()
+                }
+                "/v1/session-page" => {
+                    asked.send(target.to_owned()).unwrap();
+                    fixture_session_page(target, &sessions)
                 }
                 _ => panic!("unexpected request: {line}"),
             };
@@ -4232,7 +4455,7 @@ fn session_listing_applies_advisory_filters_and_unicode_search() {
         (
             None,
             Some("65"),
-            false,
+            true,
             vec![id, "matching-directory", "other-work"],
         ),
     ] {
@@ -4258,9 +4481,12 @@ fn session_listing_applies_advisory_filters_and_unicode_search() {
         assert_eq!(
             requests.try_recv().unwrap(),
             if sends_last {
-                "/v1/sessions?status=idle%2Cquestion&top_level=true&last=1"
+                format!(
+                    "/v1/session-page?limit={}&status=idle%2Cquestion&top_level=true",
+                    last.unwrap()
+                )
             } else {
-                "/v1/sessions?status=idle%2Cquestion&top_level=true"
+                "/v1/sessions?status=idle%2Cquestion&top_level=true".into()
             }
         );
     }
@@ -4677,9 +4903,7 @@ fn show_reads_a_session_on_a_remote() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    wait_until("the server to listen", || {
-        TcpStream::connect(address).is_ok()
-    });
+    wait_until("the local server to answer", || server.0.info().is_ok());
     let token = fs::read_to_string(root.join("state/server-token")).unwrap();
     let url = format!("http://{address}");
     let mut add = command(root)

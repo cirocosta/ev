@@ -153,6 +153,8 @@ impl Source for JournalSource {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    crate::common::record_bound_commands!();
+
     fn request(
         &self,
         session: SessionKey,
@@ -594,6 +596,7 @@ impl Harness {
             text: "both-marker".into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         };
         let ids: Vec<_> = keys
             .iter()
@@ -669,6 +672,7 @@ impl Harness {
             text: "barrier".into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         };
         let id = self.rig.desk().hub().request(&key, command.clone());
         let entered = self.next();

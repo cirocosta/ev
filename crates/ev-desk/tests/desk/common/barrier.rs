@@ -22,6 +22,7 @@ pub fn nothing_was_sent(rig: &mut Rig, bus: &Bus) {
             id: "test-no-send-barrier".into(),
             mode: ev_live::SubmitMode::Queue,
             attachments: Vec::new(),
+            take_control: false,
         },
     );
     rig.settle("the marker reached the source", |_| {

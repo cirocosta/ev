@@ -33,6 +33,7 @@ func aFailureIsTriedAgainOnlyByTheLiveFollower() async throws {
     let receipts = Receipts()
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
+    fixtureLife(model)
     let first = model.beginFollowing()
     model.receive(.connected)
     try failedTurn().forEach(model.receive)

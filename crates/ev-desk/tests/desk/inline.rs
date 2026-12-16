@@ -26,7 +26,11 @@ fn line(seq: u64, kind: &str, payload: &serde_json::Value) -> String {
 fn parent(id: &str, machine: &str) -> (String, String) {
     let child = child_id(id, "call");
     let lines = [
-        line(1, "session", &json!({"id": id, "cwd": "/w"})),
+        line(
+            1,
+            "session",
+            &json!({"id": id, "cwd": "/w", "incarnation": id}),
+        ),
         line(2, "turn.start", &json!({"id": "t1"})),
         line(
             3,

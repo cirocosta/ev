@@ -96,11 +96,10 @@ name. Use a name that is unique per process. The official clients use
 
 ## API version
 
-`GET /v1/info` returns `api`, the version number that the server speaks.
-This build speaks version 9. The number is defined once, in
-[lib.rs](../crates/ev-protocol/src/lib.rs), and the `ev` CLI refuses a
-server whose number differs. Check it before you depend on the
-shapes described here. The response is one JSON object:
+`GET /v1/info` returns one JSON object. The CLI requires its `api` to
+match [API 9](../crates/ev-protocol/src/lib.rs). Upgrade the peer with
+the lower version. Check capabilities separately before using newer
+routes or guards.
 
 | Field | Meaning |
 | --- | --- |
@@ -108,7 +107,7 @@ shapes described here. The response is one JSON object:
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. It contains `"jira-browse-v1"` when [Jira](jira.md) is configured and `"goals-v2"` if the default work adapter supports [goal tools](http-api-commands.md#goal-tools). |
+| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-session-recovery.md). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"jira-browse-v1"` requires configured [Jira](jira.md). `"goals-v2"` requires [goal tools](http-api-commands.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |
@@ -166,7 +165,8 @@ Every error has the same body, and the HTTP status carries the class:
 {"error": "another client controls this session", "code": "not_controller"}
 ```
 
-`error` is text for a person. `code` is stable; branch on it.
+`error` is text for a person. Branch on the stable `code`. Some errors
+also provide a stable `reason` for a more specific conflict.
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
@@ -240,6 +240,7 @@ instead of following the event stream.
 | Field | Meaning |
 | --- | --- |
 | `id`, `cwd` | The session id and its working directory. |
+| `incarnation` | A durable identity assigned at creation. Older journals can lack it. Use it to guard input and archive requests. |
 | `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
 | `provisioning` | Present for a managed workspace. `ready` says whether setup finished. Use the last attempt's `error.code` to classify a failure and `error.message` for detail. `pool_capacity` means no MicroVM slot was free. Retry the same creation request with the same ID once a slot frees up; successful setup clears the error. |
 | `title`, `meta` | The shown title, and the title and description that a person set. `meta.title_revision` and `meta.description_revision` are the `seq` of the record that last set or cleared each one, absent when none did. |
@@ -290,8 +291,9 @@ A session accepts commands from one client at a time, its controller. A
 session with no controller accepts commands from any client. The
 `control.claim` command makes the caller the controller and takes control
 from whoever held it. After that, commands from another `X-Ev-Client` get
-`409` with code `not_controller`. Reading a session, including its event
-stream, needs no control.
+`409` with code `not_controller`. Guarded inputs, interrupts, and decisions
+can request control on acceptance; see [commands](http-api-commands.md).
+Reading a session, including its event stream, needs no control.
 
 ## Conditional archive
 
@@ -315,8 +317,8 @@ sequenceDiagram
     S-->>C: events stream: turn.start ... turn.end
 ```
 
-For ordinary commands, `POST /v1/sessions/{id}/commands` returns
-`{"seq": N}`, the journal high-water mark sampled after handling. It
+For ordinary commands, `POST /v1/sessions/{id}/commands` returns a `seq`,
+the journal high-water mark sampled after handling. It
 can include unrelated records and does not identify a command's record,
 prove a write, or indicate turn completion. Follow `turn.end` for the
 turn's outcome (`done`, `interrupted`, or `error`).
@@ -341,22 +343,10 @@ Two other shapes report slow work:
 
 ### Recover a submitted input
 
-1. Before sending `input.submit`, keep the client-generated input `id` and
-   exact request, including attachment refs. Pin the owner, session ID,
-   and [journal lineage](#event-streams). In v1, the client verifies
-   lineage; the command endpoint does not check it as a precondition.
-2. After an ambiguous response, replay or follow that journal from a
-   verified cursor that covers the submission, or replay from zero.
-   Match the durable `input` by `input.id`. Do not look it up at response
-   `seq` or advance the replay cursor to it. If you retry, send the frozen
-   request to the same owner, session, and lineage. Do not automatically
-   resubmit if the lineage changed or identity is uncertain.
-3. The matching `input` proves admission, not delivery. Follow the linked
-   user message and its turn, or a matching `discard`. Delivery does not
-   prove completion; follow the turn to `turn.end`. A valid, intentionally
-   blank non-compaction input without attachments is a successful no-op:
-   on `200`, do not wait for an input record. Attachment-only messages
-   and explicit compaction are not blank no-ops.
+Keep the exact request, input ID, owner, session ID, incarnation, and any
+known [journal lineage](#event-streams). A receipt or input status proves
+admission. Follow the turn for its outcome. See [input recovery](http-api-session-recovery.md#recover-input)
+for guarded submission, status lookup, and uncertain outcomes.
 
 ## Event streams
 

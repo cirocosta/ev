@@ -64,12 +64,17 @@ fn project(id: &str, name: &str) -> WorkProject {
 impl Source for Server {
     fn follow(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
         _after: u64,
         cancel: tokio_util::sync::CancellationToken,
-        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
+        Box::pin(async move {
+            let _ = out
+                .send(common::started_session(&session.id, "fixture-incarnation"))
+                .await;
+            cancel.cancelled().await;
+        })
     }
 
     fn watch(
@@ -89,6 +94,8 @@ impl Source for Server {
             cancel.cancelled().await;
         })
     }
+
+    common::record_bound_commands!();
 
     fn request(
         &self,
@@ -175,7 +182,7 @@ impl Source for Server {
         &self,
         machine: Arc<str>,
         create: Create,
-    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
             let id = create.id.clone();
@@ -189,9 +196,12 @@ impl Source for Server {
             }
             match ledger.refusals.lock().expect("refusals").pop_front() {
                 Some(why) => Err(RequestError::new(&why)),
-                None => Ok(SessionKey {
-                    machine,
-                    id: id.as_str().into(),
+                None => Ok(ev_live::CreatedSession {
+                    key: SessionKey {
+                        machine,
+                        id: id.as_str().into(),
+                    },
+                    incarnation: Some("fixture-incarnation".into()),
                 }),
             }
         })
@@ -369,7 +379,7 @@ fn at_opens_a_picker_that_filters_moves_and_takes_a_mention_as_a_chip() {
     });
     let sent = ledger.sent.lock().expect("sent").clone();
     assert!(
-        matches!(&sent[0].1, Command::Submit { text, .. } if text == "fix the tests first"),
+        matches!(&sent[0].1, Command::PlanQueue { expected_planning: false, text, .. } if text == "fix the tests first"),
         "a mention is context, not words of the message: {sent:?}"
     );
 }
@@ -500,7 +510,7 @@ fn accepting_with_no_match_sends_nothing_and_a_slash_is_text() {
     });
     let sent = ledger.sent.lock().expect("sent").clone();
     assert!(
-        matches!(&sent[0].1, Command::Submit { text, .. } if text == "/new later"),
+        matches!(&sent[0].1, Command::PlanQueue { expected_planning: false, text, .. } if text == "/new later"),
         "{sent:?}"
     );
 }
@@ -533,7 +543,7 @@ fn a_word_of_the_line_opens_the_picker_for_its_kind_and_a_pick_replaces() {
     });
     let sent = ledger.sent.lock().expect("sent").clone();
     assert!(
-        matches!(&sent[0].1, Command::Submit { text, .. } if text == "plan the release"),
+        matches!(&sent[0].1, Command::PlanQueue { expected_planning: false, text, .. } if text == "plan the release"),
         "{sent:?}"
     );
 }

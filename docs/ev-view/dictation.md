@@ -52,16 +52,16 @@ fixed; it is not in the viewer's shortcut settings.
 ev types with synthetic key events, not the clipboard. Each update is
 compared with what the dictation has typed so far; ev sends one Backspace
 for each character after the first difference and then types the new
-tail. Line breaks
-in a transcript become single spaces, so dictation does not submit a chat
-box or a form.
+tail. Line breaks in a transcript become single spaces, so dictation does
+not submit a chat box or a form.
 
 Text goes only to the app that had focus when you pressed the hotkey. If
 another app takes focus, the dictation stops with `focus moved to another
 app; dictation stopped`, and text that is already typed stays.
 
 Only one dictation runs at a time. A new press is ignored while the
-previous one finishes.
+previous one finishes. The hotkey is also ignored while a voice room owns the
+microphone.
 
 Turning the setting off cancels the current dictation and leaves text
 already typed in place. Turning it on again cannot resume that attempt.
@@ -141,8 +141,8 @@ before it does.
   PCM at 24 kHz. One dictation records at most 5 minutes; at the limit ev
   stops the microphone and finishes the transcript.
 - **Where audio goes.** ev streams it over a WebSocket to
-  `wss://chatgpt.com/backend-api/dictation/stream`, authenticated with
-  your Codex login token and account ID. The request asks for English
+  `wss://chatgpt.com/backend-api/dictation/stream?dictation_surface=work`.
+  It uses your Codex login token and account ID. The request asks for English
   (`"language":"en"`).
 - **Log.** ev appends state changes and errors to
   `~/Library/Logs/ev-dictation.log`. The log records how many characters a

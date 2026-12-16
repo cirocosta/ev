@@ -182,9 +182,7 @@ impl Client {
         after: u64,
         mut handle: impl FnMut(Version) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        let mut body = self
-            .stream(&format!("/v1/memory/watch?after={after}"), None)?
-            .body;
+        let mut body = self.stream(&format!("/v1/memory/watch?after={after}"), None)?;
         let mut line = Vec::new();
         loop {
             line.clear();

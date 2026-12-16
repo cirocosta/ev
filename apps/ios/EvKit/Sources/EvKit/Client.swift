@@ -235,65 +235,6 @@ public final class EvClient: Sendable {
         }
     }
 
-    public func sessions() async throws -> [SessionInfo] {
-        try await send(request("/v1/sessions"), as: [SessionInfo].self)
-    }
-
-    public func session(_ id: String) async throws -> SessionInfo {
-        try await send(request("/v1/sessions/\(id)"), as: SessionInfo.self)
-    }
-
-    /// Where a new session works on its machine.
-    public enum Place: Hashable, Sendable {
-        /// A persistent folder the server allocates for the session.
-        case ownFolder
-        case directory(String)
-    }
-
-    /// Creates a session on this server's machine.
-    public func createSession(
-        id: String = EvID.make(),
-        place: Place,
-        project: String? = nil,
-        permissions: String? = nil,
-        provider: String? = nil,
-        model: String? = nil,
-        effort: String? = nil
-    ) async throws -> SessionInfo {
-        struct Body: Encodable {
-            var projectID: String?
-            var id: String
-            var cwd: String
-            var general: Bool?
-            var permissions: String?
-            var provider: String?
-            var model: String?
-            var effort: String?
-
-            enum CodingKeys: String, CodingKey {
-                case projectID = "project_id"
-                case id, cwd, general, permissions, provider, model, effort
-            }
-        }
-        let nonempty = { (s: String?) in s.flatMap { $0.isEmpty ? nil : $0 } }
-        var body = Body(
-            projectID: nonempty(project), id: id, cwd: "",
-            permissions: nonempty(permissions), provider: nonempty(provider),
-            model: nonempty(model), effort: nonempty(effort)
-        )
-        switch place {
-        case .ownFolder: body.general = true
-        case let .directory(path): body.cwd = path
-        }
-        // the server refuses unknown fields; nil fields stay off the wire.
-        let data = try JSONEncoder().encode(body)
-        let session = try await send(request("/v1/sessions", method: "POST", body: data), as: SessionInfo.self)
-        guard session.id == id else {
-            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another session")
-        }
-        return session
-    }
-
     /// `GET /v1/sessions/{id}/file`: a text file of the session, by its
     /// path in the session's directory.
     public func file(_ session: String, path: String) async throws -> FileContent {
@@ -320,12 +261,60 @@ public final class EvClient: Sendable {
     public struct CommandReceipt: Decodable, Sendable {
         public let seq: UInt64?
         public let lineage: String?
+        public let input: InputReceipt?
+        let hasLineage: Bool
+
+        enum CodingKeys: String, CodingKey { case seq, lineage, input }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            seq = try c.decodeIfPresent(UInt64.self, forKey: .seq)
+            lineage = try c.decodeIfPresent(String.self, forKey: .lineage)
+            hasLineage = c.contains(.lineage)
+            if c.contains(.input) {
+                input = try c.decode(InputReceipt.self, forKey: .input)
+            } else {
+                input = nil
+            }
+        }
     }
 
-    func commandReceipt(_ session: String, _ command: Command) async throws -> CommandReceipt {
+    public struct InputReceipt: Decodable, Sendable {
+        public let id: String
+        public let seq: UInt64
+    }
+
+    public func commandReceipt(_ session: String, _ command: Command) async throws -> CommandReceipt {
         let data = try JSONEncoder().encode(command)
         let r = request("/v1/sessions/\(session)/commands", method: "POST", body: data)
-        return try await send(r, as: CommandReceipt.self)
+        let receipt = try await send(r, as: CommandReceipt.self)
+        let details = command.inputDetails
+        if details?.nonblank == true, receipt.hasLineage,
+           receipt.lineage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+        {
+            throw EvError(status: 502, code: "invalid_result", message: "The server omitted the lineage")
+        }
+        if details?.nonblank == true, let expected = details?.lineage,
+           let lineage = receipt.lineage, lineage != expected
+        {
+            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another lineage")
+        }
+        if let input = receipt.input {
+            guard input.id == details?.id, input.seq > 0,
+                  let seq = receipt.seq, input.seq <= seq,
+                  let lineage = receipt.lineage, !lineage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  details?.lineage.map({ $0 == lineage }) ?? true
+            else {
+                throw EvError(
+                    status: 502,
+                    code: "invalid_result",
+                    message: "The server answered with an invalid input receipt"
+                )
+            }
+        } else if details?.nonblank == true, details?.guarded == true || receipt.hasLineage {
+            throw EvError(status: 502, code: "invalid_result", message: "The server omitted the input receipt")
+        }
+        return receipt
     }
 
     /// Takes control first when another client holds it, then runs the
@@ -333,6 +322,8 @@ public final class EvClient: Sendable {
     /// server's own refusal, a 409 `not_controller`, says nothing was done:
     /// any other answer is passed on, never followed by a second command.
     ///
+    /// Guarded inputs return a refusal to the caller. Only the caller can
+    /// verify that the draft and its session still match the original action.
     /// A stop of a named turn, an approval decision and an answer take
     /// control only with themselves (#1567, #1500): one the server
     /// refuses, as stale, leaves the controller as it was, and one already
@@ -346,21 +337,48 @@ public final class EvClient: Sendable {
         do {
             return try await commandReceipt(session, command)
         } catch let e as EvError where e.status == 409 && e.code == "not_controller" {
+            switch command {
+            case .submitGuarded, .submitPlanGuarded, .revisePlanGuarded, .implementPlanGuarded: throw e
+            default: break
+            }
             if command.takesControl {
                 throw e
             }
             if let guarded = command.takingControl {
                 return try await commandReceipt(session, guarded)
             }
-            try await self.command(session, .claimControl)
+            if let incarnation = command.claimIncarnation {
+                try await self.command(session, .claimControlGuarded(expectedIncarnation: incarnation))
+            } else {
+                try await self.command(session, .claimControl)
+            }
             return try await commandReceipt(session, command)
         }
     }
 
-    /// Uploads an image for `input.submit`.
+    /// Uploads an image without checking the session incarnation.
     public func uploadBlob(_ session: String, data: Data, mime: String, name: String) async throws -> Attachment {
+        try await postBlob("/v1/sessions/\(session)/blobs", data: data, mime: mime, name: name)
+    }
+
+    /// Uploads only to the selected session on a server advertising `session-inputs-v3`.
+    public func uploadBlob(
+        _ session: String, expectedIncarnation: String, data: Data, mime: String, name: String
+    ) async throws -> Attachment {
+        for id in [session, expectedIncarnation] {
+            guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  id != ".", id != "..", !id.contains("/"), !id.contains("\\")
+            else {
+                throw EvError(status: 400, code: "invalid_id", message: "Invalid session ID or incarnation.")
+            }
+        }
+        let path = "/v1/sessions/\(session)/incarnations/\(expectedIncarnation)/blobs"
+        return try await postBlob(path, data: data, mime: mime, name: name)
+    }
+
+    private func postBlob(_ path: String, data: Data, mime: String, name: String) async throws -> Attachment {
         var a = try await send(
-            request("/v1/sessions/\(session)/blobs", method: "POST", body: data, contentType: mime),
+            request(path, method: "POST", body: data, contentType: mime),
             as: Attachment.self
         )
         a.name = name
@@ -381,19 +399,6 @@ public final class EvClient: Sendable {
             throw EvError(status: 502, code: "blob_too_large", message: "The attachment is larger than allowed.")
         }
         return data
-    }
-
-    /// Creates session `id` as a fork of `session`, holding its
-    /// conversation through the message recorded at `seq`. The fork works
-    /// in the origin's directory: the conversation is copied, the files
-    /// are shared. Asking again with the same id and seq returns the fork.
-    public func fork(_ session: String, id: String, at seq: UInt64) async throws -> SessionInfo {
-        struct Body: Encodable { var id: String; var seq: UInt64 }
-        let body = try JSONEncoder().encode(Body(id: id, seq: seq))
-        return try await send(
-            request("/v1/sessions/\(session)/forks", method: "POST", body: body),
-            as: SessionInfo.self
-        )
     }
 
     /// Fetches the closed fence at a UTF-8 offset in a recorded message.

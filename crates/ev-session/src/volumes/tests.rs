@@ -60,6 +60,125 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn project_settings_resolve_empty_provider_model_list() {
+    let fixture = Fixture::new();
+    let store = fixture.manager.config.provider.store();
+    let (mut config, revision) = store.config().unwrap();
+    config
+        .connections
+        .iter_mut()
+        .find(|c| c.id == "claude")
+        .unwrap()
+        .models
+        .clear();
+    store.save(&revision, config).unwrap();
+    let request: Request =
+        serde_json::from_value(json!({"id":new_id(),"inputs":[],"settings":{"provider":"claude"}}))
+            .unwrap();
+    let settings = fixture.manager.project_settings(&request.settings).unwrap();
+    assert_eq!(settings.model, "claude-sonnet-5-5");
+    let invalid: Request = serde_json::from_value(
+        json!({"id":new_id(),"inputs":[],"settings":{"provider":"claude","effort":"minimal"}}),
+    )
+    .unwrap();
+    assert!(fixture.manager.project_settings(&invalid.settings).is_err());
+    let alias: Request = serde_json::from_value(
+        json!({"id":new_id(),"inputs":[],"settings":{"provider":"claude","model":"sonnet"}}),
+    )
+    .unwrap();
+    assert!(fixture.manager.project_settings(&alias.settings).is_err());
+}
+
+#[test]
+fn project_settings_keep_native_provider_model_inheritance() {
+    let fixture = Fixture::new();
+    let store = fixture.manager.config.provider.store();
+    let (mut config, revision) = store.config().unwrap();
+    config.defaults.work.model = "gpt-6.2-sol".into();
+    config
+        .connections
+        .iter_mut()
+        .find(|c| c.id == "codex")
+        .unwrap()
+        .models
+        .clear();
+    store.save(&revision, config).unwrap();
+    let request: Request =
+        serde_json::from_value(json!({"id":new_id(),"inputs":[],"settings":{"provider":"codex"}}))
+            .unwrap();
+    let settings = fixture.manager.project_settings(&request.settings).unwrap();
+    assert_eq!(settings.model, "");
+    // A regular session still snapshots the configured work assignment.
+    assert_eq!(
+        store.session_settings("codex", "", "").unwrap().model,
+        "gpt-6.2-sol"
+    );
+    let explicit: Request = serde_json::from_value(
+        json!({"id":new_id(),"inputs":[],"settings":{"provider":"codex","model":"gpt-6.1-terra"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture
+            .manager
+            .project_settings(&explicit.settings)
+            .unwrap()
+            .model,
+        "gpt-6.1-terra"
+    );
+    let invalid: Request = serde_json::from_value(
+        json!({"id":new_id(),"inputs":[],"settings":{"provider":"codex","effort":"unsupported"}}),
+    )
+    .unwrap();
+    assert!(fixture.manager.project_settings(&invalid.settings).is_err());
+
+    let (mut config, revision) = store.config().unwrap();
+    config
+        .connections
+        .iter_mut()
+        .find(|c| c.id == "codex")
+        .unwrap()
+        .models = vec!["gpt-6.1-terra".into()];
+    store.save(&revision, config).unwrap();
+    let settings = fixture.manager.project_settings(&request.settings).unwrap();
+    assert_eq!(settings.model, "gpt-6.1-terra");
+    let default: Request =
+        serde_json::from_value(json!({"id":new_id(),"inputs":[],"settings":{}})).unwrap();
+    assert_eq!(
+        fixture
+            .manager
+            .project_settings(&default.settings)
+            .unwrap()
+            .model,
+        "gpt-6.2-sol"
+    );
+
+    assert!(fixture.manager.project_settings(&invalid.settings).is_err());
+}
+
+#[test]
+fn project_settings_accept_a_native_chat_fallback_without_a_model_list() {
+    let fixture = Fixture::new();
+    let store = fixture.manager.config.provider.store();
+    let (mut config, revision) = store.config().unwrap();
+    config.connections.push(ev_provider::config::Connection {
+        id: "local-chat".into(),
+        name: "local chat".into(),
+        adapter: "chat".into(),
+        base_url: "https://example.com/v1".into(),
+        ..Default::default()
+    });
+    store.save(&revision, config).unwrap();
+    let request: Request = serde_json::from_value(
+        json!({"id":new_id(),"inputs":[],"settings":{"provider":"local-chat"}}),
+    )
+    .unwrap();
+    let settings = fixture.manager.project_settings(&request.settings).unwrap();
+    assert_eq!(settings.provider, "local-chat");
+    assert_eq!(settings.model, "");
+    assert!(store.session_settings("local-chat", "", "").is_err());
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn fenced_stored_blob_never_opens_writer_or_publishes() {

@@ -15,6 +15,18 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use tokio_util::sync::CancellationToken;
 
+/// The identity fields used to match an ordinary session creation retry.
+pub(crate) enum CreateIdentity<'a> {
+    General {
+        project_id: Option<&'a str>,
+    },
+    Directory {
+        cwd: &'a str,
+        parent: Option<ev_protocol::Parent>,
+        project_id: Option<&'a str>,
+    },
+}
+
 impl Manager {
     pub(crate) fn recover_lifecycle(&self) -> Result<()> {
         for entry in fs::read_dir(&self.config.directory)? {
@@ -89,6 +101,117 @@ impl Manager {
         ))
     }
 
+    /// Match an already committed request after its provider became unavailable.
+    pub fn existing_create(
+        &self,
+        request: &ev_protocol::CreateSession,
+        cwd: &str,
+    ) -> Result<Option<Arc<Session>>> {
+        let session = match self.get(&request.id) {
+            Ok(session) => session,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let project_id = request.project_id.as_deref();
+        let identity = if request.general {
+            CreateIdentity::General { project_id }
+        } else {
+            CreateIdentity::Directory {
+                cwd,
+                parent: request.parent.clone(),
+                project_id,
+            }
+        };
+        self.check_create_identity(&session, &identity)?;
+        {
+            let owner = lock(&session.inner);
+            let header = owner.journal.records(0).next().unwrap_or_default();
+            let original = &header["session"]["settings"];
+            for (field, requested) in [
+                ("provider", &request.provider),
+                ("model", &request.model),
+                ("effort", &request.effort),
+            ] {
+                // old journals may lack a field; an explicit value then cannot
+                // establish that this is the original request.
+                if !requested.is_empty() && original[field].as_str() != Some(requested.as_str()) {
+                    return Err(SessionError::conflict(
+                        "session id belongs to different creation settings",
+                    ));
+                }
+            }
+        }
+        Ok(Some(session))
+    }
+
+    pub(crate) fn check_create_identity(
+        &self,
+        session: &Session,
+        identity: &CreateIdentity<'_>,
+    ) -> Result<()> {
+        let machine = match identity {
+            CreateIdentity::Directory {
+                parent: Some(_), ..
+            } => crate::peers::machine_name(&self.config),
+            _ => String::new(),
+        };
+        let owner = lock(&session.inner);
+        if owner.state.delete.is_some() {
+            return Err(SessionError::closed());
+        }
+        let header = &owner.state.session;
+        match identity {
+            CreateIdentity::General { project_id } => {
+                if header["project_id"].as_str() != *project_id {
+                    return Err(SessionError::conflict(
+                        "session id belongs to a different project association",
+                    ));
+                }
+                if !header["general"].as_bool().unwrap_or(false) || header["fork"].is_object() {
+                    return Err(SessionError::conflict(
+                        "session id belongs to a different creation mode",
+                    ));
+                }
+            }
+            CreateIdentity::Directory {
+                cwd,
+                parent,
+                project_id,
+            } => {
+                let same_parent = match (parent, &owner.state.view.session.parent) {
+                    (None, None) => true,
+                    (Some(request), Some(recorded)) => {
+                        let local =
+                            |name: &str| name.is_empty() || name.eq_ignore_ascii_case(&machine);
+                        request.session == recorded.session
+                            && request.call == recorded.call
+                            && (request.machine.eq_ignore_ascii_case(&recorded.machine)
+                                || (local(&request.machine) && local(&recorded.machine)))
+                    }
+                    _ => false,
+                };
+                let project_matches = if project_id.is_some() {
+                    header["project_id"].as_str() == *project_id
+                } else {
+                    parent.is_some() || !header["project_id"].is_string()
+                };
+                if text(header, "cwd") != *cwd
+                    || !same_parent
+                    || !project_matches
+                    || header["general"].as_bool().unwrap_or(false)
+                    || header["workspace"].is_object()
+                    || header["volume"].is_object()
+                    || header["fork"].is_object()
+                {
+                    return Err(SessionError::conflict(
+                        "session id belongs to a different creation request",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Associate an unmanaged directory at creation without allocating or copying it.
     pub fn create_in_project(
         &self,
@@ -99,23 +222,13 @@ impl Manager {
         project_id: &str,
     ) -> Result<Arc<Session>> {
         validate_id(id)?;
-        // the session a retry or a concurrent request created must be this one.
+        let identity = CreateIdentity::Directory {
+            cwd,
+            parent: None,
+            project_id: Some(project_id),
+        };
         let same = |session: Arc<Session>| {
-            let owner = lock(&session.inner);
-            let header = &owner.state.session;
-            if header["project_id"].as_str() != Some(project_id)
-                || text(header, "cwd") != cwd
-                || header["general"].as_bool().unwrap_or(false)
-                || header["workspace"].is_object()
-                || header["volume"].is_object()
-                || header["parent"].is_object()
-                || header["fork"].is_object()
-            {
-                return Err(SessionError::conflict(
-                    "session id belongs to a different creation request",
-                ));
-            }
-            drop(owner);
+            self.check_create_identity(&session, &identity)?;
             Ok(session)
         };
         let existing = {
@@ -156,17 +269,7 @@ impl Manager {
         validate_id(id)?;
         let _operation = self.operation();
         if let Some(existing) = self.existing_lifecycle(id)? {
-            let info = lock(&existing.inner).state.session.clone();
-            if info["project_id"].as_str() != project_id {
-                return Err(SessionError::conflict(
-                    "session id belongs to a different project association",
-                ));
-            }
-            if !info["general"].as_bool().unwrap_or(false) {
-                return Err(SessionError::conflict(
-                    "session id belongs to a different creation mode",
-                ));
-            }
+            self.check_create_identity(&existing, &CreateIdentity::General { project_id })?;
             return Ok(existing);
         }
         if let Some(id) = project_id
@@ -207,6 +310,22 @@ impl Manager {
     }
 
     pub fn fork(&self, source: &str, target: &str, seq: u64) -> Result<Arc<Session>> {
+        self.fork_checked(source, target, seq, None)
+    }
+
+    /// Require the source incarnation if supplied, including on a target retry.
+    pub fn fork_checked(
+        &self,
+        source: &str,
+        target: &str,
+        seq: u64,
+        expected: Option<&str>,
+    ) -> Result<Arc<Session>> {
+        if expected.is_some_and(|value| value.trim().is_empty()) {
+            return Err(SessionError::invalid(
+                "expected incarnation must be nonempty",
+            ));
+        }
         if !valid_id(source) || !valid_id(target) || source == target || seq == 0 {
             return Err(SessionError::invalid(
                 "invalid fork source, target or sequence",
@@ -217,17 +336,30 @@ impl Manager {
             return Err(SessionError::closed());
         }
         if let Some(existing) = self.existing_lifecycle(target)? {
-            let header = lock(&existing.inner).state.session.clone();
-            if header["fork"] != json!({"session":source,"seq":seq}) {
-                return Err(SessionError::conflict(
-                    "target belongs to a different request",
-                ));
+            {
+                let owner = lock(&existing.inner);
+                let header = &owner.state.session;
+                if header["fork"] != json!({"session":source,"seq":seq}) {
+                    return Err(SessionError::conflict(
+                        "target belongs to a different request",
+                    ));
+                }
+                crate::input::check_expected_incarnation(
+                    header["fork_source_incarnation"].as_str(),
+                    expected,
+                    "session_incarnation_mismatch",
+                )?;
             }
-            self.record_fork_created(source, target, &existing)?;
+            self.record_fork_created(source, target, &existing, false)?;
             return Ok(existing);
         }
         let source_events = self.capture_lifecycle(source)?;
         let header = &source_events.first().ok_or_else(SessionError::not_found)?["session"];
+        crate::input::check_expected_incarnation(
+            header["incarnation"].as_str(),
+            expected,
+            "session_incarnation_mismatch",
+        )?;
         let source_state = validate_history(&source_events)?;
         if source_state.delete.is_some() {
             return Err(SessionError::closed());
@@ -248,40 +380,7 @@ impl Manager {
         } else if let Some(header) = events[0]["session"].as_object_mut() {
             header.remove("project_id");
         }
-        let origin_title = source_state
-            .view
-            .meta
-            .title
-            .as_ref()
-            .map(|title| title.text.as_str())
-            .or_else(|| {
-                source_state
-                    .view
-                    .label
-                    .as_ref()
-                    .map(|label| label.title.as_str())
-            })
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or(&source_state.view.title)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim();
-        let origin_title = if origin_title.is_empty() {
-            "Untitled session"
-        } else {
-            origin_title
-        };
-        let origin_title: String = origin_title.chars().take(200).collect();
-        let origin = ev_protocol::ForkOrigin {
-            session: source.into(),
-            seq,
-            fork_title: format!("Fork of {origin_title}")
-                .chars()
-                .take(200)
-                .collect(),
-            title: origin_title,
-        };
+        let origin = fork_origin(&source_state, source, seq);
         let mut branch = validate_history(&events)?;
         let time = json!(now());
         branch_event(
@@ -304,7 +403,7 @@ impl Manager {
         // publishing removed its stage from the sessions directory.
         self.directory_changed();
         let fork = self.load_locked(target)?;
-        self.record_fork_created(source, target, &fork)?;
+        self.record_fork_created(source, target, &fork, true)?;
         Ok(fork)
     }
 
@@ -339,10 +438,22 @@ impl Manager {
         }
     }
 
-    fn record_fork_created(&self, source: &str, target: &str, fork: &Session) -> Result<()> {
-        let origin = lock(&fork.inner).state.view.fork_origin.clone();
-        let origin =
-            origin.ok_or_else(|| SessionError::conflict("fork target has no recorded origin"))?;
+    fn record_fork_created(
+        &self,
+        source: &str,
+        target: &str,
+        fork: &Session,
+        fresh: bool,
+    ) -> Result<()> {
+        let fork_owner = lock(&fork.inner);
+        let origin = fork_owner
+            .state
+            .view
+            .fork_origin
+            .clone()
+            .ok_or_else(|| SessionError::conflict("fork target has no recorded origin"))?;
+        let incarnation = text(&fork_owner.state.session, "fork_source_incarnation").to_owned();
+        drop(fork_owner);
         let session = match self.existing_lifecycle(source) {
             Ok(session) => session,
             Err(error)
@@ -361,6 +472,11 @@ impl Manager {
             title: origin.fork_title,
         };
         let mut owner = lock(&session.inner);
+        if (incarnation.is_empty() && !fresh)
+            || (!incarnation.is_empty() && text(&owner.state.session, "incarnation") != incarnation)
+        {
+            return Ok(());
+        }
         if owner.broken.is_some() {
             session.repair_storage(&mut owner)?;
         }
@@ -787,6 +903,11 @@ impl Manager {
                 Err(_) if !self.path(id).exists() => return Ok(()),
                 Err(error) => return Err(error),
             };
+            // The earlier lookup saw a tombstone. A later archive with
+            // the same ID is a different session, even if already closed.
+            if state.delete.is_none() || text(&state.session, "id") != id {
+                return Err(SessionError::conflict("session changed while deleting"));
+            }
             let session = Session::new(self, journal, Vec::new());
             lock(&session.inner).state = state;
             session
@@ -804,18 +925,33 @@ impl Manager {
         // closed sessions use a fresh bounded coordination flag: their
         // observer flag was cancelled by close. Do this before the exclusive
         // manager fence, since reconciliation can load the root or a parent.
-        // a deleted session never loads again with the environment it had.
-        lock(&self.environments).remove(id);
         session.preflight_subagent_delete()?;
         drain(&session);
         let operation = self.operation();
-        if lifecycle.is_some()
-            && !self
+        if lifecycle.is_some() {
+            if !self
                 .loaded(id)
                 .is_some_and(|current| Arc::ptr_eq(&current, &session))
-        {
-            return Ok(());
+            {
+                return Ok(());
+            }
+        } else {
+            // a recovered tombstone has no map entry to identify its owner.
+            // another delete may have released its ID before this fence.
+            let file = lock(&session.inner).journal.file;
+            match fs::symlink_metadata(self.path(id)) {
+                Ok(metadata) if (metadata.dev(), metadata.ino()) == file => {}
+                Ok(_) => {
+                    return Err(SessionError::conflict(
+                        "session changed while deleting; refresh before retrying",
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
         }
+        // a deleted session never loads again with the environment it had.
+        lock(&self.environments).remove(id);
         self.check_dependents(id, &description, false)?;
         {
             let mut owner = lock(&session.inner);
@@ -837,6 +973,21 @@ impl Manager {
         session.shutdown()?;
         session.remove_bug_receipts()?;
         let retired = self.retire_session_volume(&description)?;
+        self.remove_deleted_session(&session, id)?;
+        // removing a large volume's data must not hold up other sessions.
+        drop(operation);
+        drop(lifecycle);
+        self.delete_pod(&description);
+        if let Some(retired) = retired {
+            retired.remove().map_err(dirty_as_conflict)?;
+        }
+        Ok(())
+    }
+
+    /// Retire the local files and registry entry under the lifecycle fence.
+    fn remove_deleted_session(&self, session: &Session, id: &str) -> Result<()> {
+        // Uploads check the tombstone under this lock before touching disk.
+        let _blobs = lock(&session.blob_lock);
         let blobs = self.config.directory.join(format!("{id}.blobs"));
         if fs::symlink_metadata(&blobs).is_ok() {
             fs::remove_dir_all(&blobs)?;
@@ -862,13 +1013,6 @@ impl Manager {
         // viewers waiting for a change attach again, and find it gone.
         self.release_parked(id);
         lock(&session.inner).broken = Some(SessionError::closed());
-        // removing a large volume's data must not hold up other sessions.
-        drop(operation);
-        drop(lifecycle);
-        self.delete_pod(&description);
-        if let Some(retired) = retired {
-            retired.remove().map_err(dirty_as_conflict)?;
-        }
         Ok(())
     }
 
@@ -1074,43 +1218,16 @@ impl Manager {
             self.config.provider.codex_home.clone(),
             self.config.provider.environment.clone(),
         );
-        let defaults = provider
-            .defaults()
-            .map_err(|error| SessionError::unavailable(error.to_string()))?;
-        let name = if requested.provider.is_empty() {
-            defaults.provider.clone()
-        } else {
-            requested.provider.clone()
-        };
-        let model = if requested.model.is_empty() {
-            if requested.provider.is_empty() {
-                defaults.model.clone()
-            } else {
-                provider
-                    .connection(&name)
-                    .map_err(|error| SessionError::invalid(error.to_string()))?
-                    .models
-                    .first()
-                    .cloned()
-                    .unwrap_or_default()
-            }
-        } else {
-            requested.model.clone()
-        };
-        Ok(Settings {
-            provider: name,
-            model,
-            effort: if requested.effort.is_empty() {
-                defaults.effort
-            } else {
-                requested.effort.clone()
-            },
-            permissions: if requested.permissions.is_empty() {
-                defaults.permissions
-            } else {
-                requested.permissions.clone()
-            },
-        })
+        let mut settings = provider
+            .volume_session_settings(&requested.provider, &requested.model, &requested.effort)
+            .map_err(|error| match error {
+                ev_provider::Error::Io(_) => SessionError::unavailable(error.to_string()),
+                _ => SessionError::invalid(error.to_string()),
+            })?;
+        if !requested.permissions.is_empty() {
+            settings.permissions.clone_from(&requested.permissions);
+        }
+        Ok(settings)
     }
 }
 
@@ -1491,7 +1608,7 @@ impl Session {
                 // ending the workerless turn. Admission now permits that end.
                 let usage = owner.recovery_usage;
                 self.end_turn(&mut owner, usage, Some("the session closed"), true)?;
-                owner.recovery_usage = Default::default();
+                owner.recovery_usage = ev_protocol::model::Usage::default();
                 owner.opening_refusal = None;
             }
         } else if owner.broken.is_some() {
@@ -1940,6 +2057,47 @@ fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
     Ok(())
 }
 
+fn fork_origin(
+    source_state: &AuthoritativeState,
+    source: &str,
+    seq: u64,
+) -> ev_protocol::ForkOrigin {
+    let origin_title = source_state
+        .view
+        .meta
+        .title
+        .as_ref()
+        .map(|title| title.text.as_str())
+        .or_else(|| {
+            source_state
+                .view
+                .label
+                .as_ref()
+                .map(|label| label.title.as_str())
+        })
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or(&source_state.view.title)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let origin_title = if origin_title.is_empty() {
+        "Untitled session"
+    } else {
+        origin_title
+    };
+    let origin_title: String = origin_title.chars().take(200).collect();
+    ev_protocol::ForkOrigin {
+        session: source.into(),
+        seq,
+        fork_title: format!("Fork of {origin_title}")
+            .chars()
+            .take(200)
+            .collect(),
+        title: origin_title,
+    }
+}
+
 fn rewrite_fork_header(
     event: &mut Value,
     original: &AuthoritativeState,
@@ -1962,6 +2120,13 @@ fn rewrite_fork_header(
         }),
     );
     object.insert("fork".into(), json!({"session":source_id,"seq":seq}));
+    object.remove("fork_source_incarnation");
+    if let Some(incarnation) = original.session["incarnation"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+    {
+        object.insert("fork_source_incarnation".into(), json!(incarnation));
+    }
     for field in ["instructions", "instruction_sources", "skills"] {
         if let Some(value) = original.session.get(field) {
             object.insert(field.into(), value.clone());
@@ -2352,6 +2517,68 @@ mod tests {
     }
 
     #[test]
+    fn legacy_fork_has_no_guard_proof_but_records_fresh_receipt() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let boundary = transcript(&source);
+        let id = text(&source.info(), "id").to_owned();
+        drop(source);
+        lock(&fixture.manager.sessions).remove(&id);
+        let path = fixture.manager.path(&id);
+        let contents = fs::read_to_string(&path).unwrap();
+        let mut lines = contents.lines();
+        let mut header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        header["session"]
+            .as_object_mut()
+            .unwrap()
+            .remove("incarnation");
+        let rewritten = std::iter::once(header.to_string())
+            .chain(lines.map(str::to_owned))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&path, rewritten).unwrap();
+
+        let target = new_id();
+        assert!(
+            fixture
+                .manager
+                .fork_checked(&id, &target, boundary, Some("missing-proof"))
+                .is_err()
+        );
+        let fork = fixture.manager.fork(&id, &target, boundary).unwrap();
+        assert!(
+            fork.events()[0]["session"]
+                .get("fork_source_incarnation")
+                .is_none()
+        );
+        let source = fixture.manager.get(&id).unwrap();
+        assert_eq!(
+            source
+                .events()
+                .iter()
+                .filter(|event| event["type"] == "fork.created")
+                .count(),
+            1
+        );
+        assert!(
+            fixture
+                .manager
+                .fork_checked(&id, &target, boundary, Some("missing-proof"))
+                .is_err()
+        );
+        fixture.manager.fork(&id, &target, boundary).unwrap();
+        assert_eq!(
+            source
+                .events()
+                .iter()
+                .filter(|event| event["type"] == "fork.created")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn fork_keeps_project_association_at_boundary_after_source_moves() {
         let fixture = Fixture::new();
         let source = fixture.session();
@@ -2520,7 +2747,7 @@ mod tests {
     #[test]
     fn fork_retry_repairs_a_published_boundary_or_refuses_a_missing_origin() {
         let fixture = Fixture::new();
-        for provenance in [false, true] {
+        for (provenance, proof) in [(false, true), (true, true), (true, false)] {
             let source = fixture.session();
             let boundary = transcript(&source);
             let id = text(&source.info(), "id").to_owned();
@@ -2533,6 +2760,12 @@ mod tests {
                     "session":id,"seq":boundary,"title":"Original title","fork_title":"Fork of original title"
                 })).unwrap();
             }
+            if !proof {
+                events[0]["session"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("fork_source_incarnation");
+            }
             fixture
                 .manager
                 .publish_branch(&id, &target, &events)
@@ -2540,6 +2773,18 @@ mod tests {
             if !provenance {
                 let error = fixture.manager.fork(&id, &target, boundary).err().unwrap();
                 assert_eq!(error.code, ErrorCode::Conflict);
+                assert_eq!(source.events(), original);
+                continue;
+            }
+            if !proof {
+                let expected = source.info()["incarnation"].as_str().unwrap().to_owned();
+                assert!(
+                    fixture
+                        .manager
+                        .fork_checked(&id, &target, boundary, Some(&expected))
+                        .is_err()
+                );
+                fixture.manager.fork(&id, &target, boundary).unwrap();
                 assert_eq!(source.events(), original);
                 continue;
             }
@@ -3374,6 +3619,123 @@ mod tests {
     }
 
     #[test]
+    fn general_creation_refuses_a_fork_id() {
+        let fixture = Fixture::new();
+        let source = fixture
+            .manager
+            .create_general_in_project(&new_id(), Vec::new(), settings(), None)
+            .unwrap();
+        let boundary = transcript(&source);
+        let target = new_id();
+        fixture
+            .manager
+            .fork(&source.id(), &target, boundary)
+            .unwrap();
+        let error = fixture
+            .manager
+            .create_general_in_project(&target, Vec::new(), settings(), None)
+            .err()
+            .expect("fork must not match general creation");
+        assert_eq!(error.code, ErrorCode::Conflict);
+    }
+
+    #[test]
+    fn unavailable_provider_retry_matches_original_settings() {
+        let fixture = Fixture::new();
+        let mut initial = settings();
+        initial.effort = "medium".into();
+        let session = fixture
+            .manager
+            .create(
+                &new_id(),
+                fixture.root.to_str().unwrap(),
+                Vec::new(),
+                initial,
+                None,
+            )
+            .unwrap();
+        session
+            .configure(
+                "owner",
+                crate::Change {
+                    provider: "other".into(),
+                    model: "new-model".into(),
+                    effort: "high".into(),
+                },
+            )
+            .unwrap();
+        fixture
+            .manager
+            .archive(&session.id(), "owner", true, false)
+            .unwrap();
+        let request = ev_protocol::CreateSession {
+            id: session.id(),
+            cwd: fixture.root.to_string_lossy().into_owned(),
+            provider: "codex".into(),
+            model: "test-model".into(),
+            effort: "medium".into(),
+            ..Default::default()
+        };
+        assert!(
+            fixture
+                .manager
+                .existing_create(&request, &request.cwd)
+                .unwrap()
+                .is_some()
+        );
+        for (field, bad) in [
+            ("provider", "unknown"),
+            ("model", "bad-model"),
+            ("effort", "bad-effort"),
+        ] {
+            let mut changed = request.clone();
+            match field {
+                "provider" => changed.provider = bad.into(),
+                "model" => changed.model = bad.into(),
+                _ => changed.effort = bad.into(),
+            }
+            let error = fixture
+                .manager
+                .existing_create(&changed, &request.cwd)
+                .err()
+                .expect("changed creation settings must conflict");
+            assert_eq!(error.code, ErrorCode::Conflict, "{field}");
+        }
+    }
+
+    #[test]
+    fn unavailable_provider_retry_does_not_guess_missing_legacy_settings() {
+        let fixture = Fixture::new();
+        let id = new_id();
+        fixture
+            .manager
+            .create_raw(
+                json!({"id":id,"cwd":fixture.root,"settings":{"permissions":"ask"}}),
+                Vec::new(),
+            )
+            .unwrap();
+        let mut request = ev_protocol::CreateSession {
+            id,
+            cwd: fixture.root.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        assert!(
+            fixture
+                .manager
+                .existing_create(&request, &request.cwd)
+                .unwrap()
+                .is_some()
+        );
+        request.provider = "codex".into();
+        let error = fixture
+            .manager
+            .existing_create(&request, &request.cwd)
+            .err()
+            .expect("missing legacy settings cannot establish a match");
+        assert_eq!(error.code, ErrorCode::Conflict);
+    }
+
+    #[test]
     fn general_allocation_rejects_symlinks_without_changing_the_target() {
         let fixture = Fixture::new();
         let target = fixture.root.join("outside");
@@ -3640,6 +4002,51 @@ mod tests {
         }
         parent.close("owner").unwrap();
         fixture.manager.delete(&parent_id).unwrap();
+    }
+
+    #[test]
+    fn recovered_delete_checks_its_tombstone_under_the_fence() {
+        for replace in [false, true] {
+            let fixture = Fixture::new();
+            let original = fixture.session();
+            let id = original.id();
+            original.close("owner").unwrap();
+            record(&original, "delete", "delete", json!({}));
+            fixture.manager.shutdown().unwrap();
+            let mut config = (*fixture.manager.config).clone();
+            config.bugs = None;
+            let manager = Manager::open(config.clone()).unwrap();
+            let result = manager.delete_with(&id, |stale| {
+                // Model another delete finishing after this one opened the
+                // tombstone but before it acquired the manager fence.
+                lock(&stale.inner).journal.close().unwrap();
+                manager.delete(&id).unwrap();
+                if replace {
+                    manager
+                        .create(
+                            &id,
+                            fixture.root.to_str().unwrap(),
+                            vec![],
+                            settings(),
+                            None,
+                        )
+                        .unwrap();
+                }
+            });
+            if replace {
+                assert_eq!(result.unwrap_err().code, ErrorCode::Conflict);
+            } else {
+                result.unwrap();
+            }
+            manager.shutdown().unwrap();
+            let reopened = Manager::open(config).unwrap();
+            if replace {
+                assert!(!reopened.get(&id).unwrap().is_closed());
+            } else {
+                assert!(!reopened.path(&id).exists());
+            }
+            reopened.shutdown().unwrap();
+        }
     }
 
     #[test]

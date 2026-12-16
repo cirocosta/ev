@@ -7,25 +7,16 @@ use crate::fake_server;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ev_live::{
-    Attachment, ClientConfig, ClientSource, Command, Config, Hub, Image, Outcome, RequestId,
-    SessionKey, Source, Status, SubmitMode, UploadError, Wakes,
+    Attachment, Command, Config, Hub, Image, Outcome, SessionKey, Source, Status, SubmitMode,
+    UploadError, Wakes,
 };
 use fake_server::{FakeServer, Fault};
 use serde_json::json;
 
-fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !check() {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "timed out: {what}"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
+use super::guarded_fixture::{outcome, rig_with_slot, wait_for};
 
 fn rig() -> (
     FakeServer,
@@ -33,32 +24,7 @@ fn rig() -> (
     SessionKey,
     ev_live::Slot<ev_live::SessionSnap>,
 ) {
-    let server = FakeServer::start("local");
-    server.set_journal(
-        "s1",
-        vec![
-            json!({"seq": 1, "time": "2026-10-18T10:00:00Z", "type": "session",
-                "session": {"id": "s1", "cwd": "/w"}})
-            .to_string(),
-        ],
-    );
-    let mut config = ClientConfig::new("test-client").socket(server.path());
-    config.list_interval = Duration::from_millis(40);
-    config.discover_interval = Duration::from_millis(200);
-    let hub = Hub::new(
-        Arc::new(ClientSource::new(config)) as Arc<dyn Source>,
-        Wakes::new(|| {}),
-        Config {
-            workers: 2,
-            client: "test-client".into(),
-            shutdown_grace: Duration::from_millis(500),
-            ..Config::default()
-        },
-    );
-    let key = SessionKey::new("local", "s1");
-    let slot = hub.open(key.clone());
-    wait_for("the session is live", || slot.load().status == Status::Live);
-    (server, hub, key, slot)
+    rig_with_slot(0)
 }
 
 fn image(name: &str, size: usize) -> Image {
@@ -70,17 +36,6 @@ fn image(name: &str, size: usize) -> Image {
             .collect::<Vec<u8>>()
             .into(),
     }
-}
-
-fn outcome(hub: &Hub, key: &SessionKey, id: RequestId) -> Outcome {
-    let requests = hub.requests();
-    wait_for("an outcome", || {
-        requests
-            .load()
-            .outcome(key, id)
-            .is_some_and(|o| *o != Outcome::Pending)
-    });
-    requests.load().outcome(key, id).cloned().unwrap()
 }
 
 fn uploaded(hub: &Hub, key: &SessionKey, image: Image) -> (Result<Attachment, UploadError>, usize) {
@@ -115,6 +70,7 @@ fn submit(id: &str, text: &str, attachments: Vec<Attachment>) -> Command {
         id: id.into(),
         mode: SubmitMode::Queue,
         attachments,
+        take_control: false,
     }
 }
 
@@ -129,9 +85,9 @@ fn an_image_is_posted_raw_with_its_type_and_comes_back_named() {
     assert_eq!(attachment.reference, "blob150000");
     assert_eq!(attachment.mime, "image/png");
     assert_eq!(sent, 150_000, "progress reached the end");
-    let seen = server.seen_where("POST", "/v1/sessions/s1/blobs");
+    let seen = server.seen_where("POST", "/v1/sessions/s1/incarnations/first/blobs");
     assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].path, "/v1/sessions/s1/blobs");
+    assert_eq!(seen[0].path, "/v1/sessions/s1/incarnations/first/blobs");
     assert_eq!(seen[0].content_type, "image/png");
     assert_eq!(seen[0].client, "test-client");
     assert_eq!(seen[0].raw, &*bytes, "the raw bytes");
@@ -151,13 +107,14 @@ fn attachments_ride_on_the_input_and_the_pending_row_counts_them() {
             id: "input-1".into(),
             mode: SubmitMode::Steer,
             attachments: vec![first.unwrap(), second.unwrap()],
+            take_control: false,
         },
     );
     assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
     assert_eq!(
         server.commands("s1"),
         [
-            json!({"type": "input.submit", "id": "input-1", "text": "", "mode": "steer",
+            json!({"type": "input.submit", "id": "input-1", "expected_incarnation": "first", "text": "", "mode": "steer",
             "attachments": [
                 {"ref": "blob10", "name": "a.png", "mime": "image/png", "size": 10,
                  "width": 8, "height": 6},
@@ -183,7 +140,7 @@ fn an_input_of_text_alone_shows_its_text_and_carries_no_attachments() {
     assert_eq!(&*slot.load().pending[0].text, "", "no images to count");
     assert!(
         server
-            .seen_where("POST", "/v1/sessions/s1/blobs")
+            .seen_where("POST", "/v1/sessions/s1/incarnations/first/blobs")
             .is_empty()
     );
     let id = hub.request(&key, submit("input-0b", "just words", Vec::new()));
@@ -215,8 +172,8 @@ fn chips_upload_in_order_and_one_submit_names_them() {
     assert_eq!(
         order,
         [
-            "/v1/sessions/s1/blobs",
-            "/v1/sessions/s1/blobs",
+            "/v1/sessions/s1/incarnations/first/blobs",
+            "/v1/sessions/s1/incarnations/first/blobs",
             "/v1/sessions/s1/commands"
         ]
     );
@@ -286,7 +243,85 @@ fn a_server_without_the_route_says_to_update_it() {
     );
     // an unknown machine fails with words.
     let (answer, _) = uploaded(&hub, &SessionKey::new("nowhere", "s1"), image("y.png", 3));
-    assert!(answer.unwrap_err().to_string().contains("nowhere"));
+    assert!(matches!(answer, Err(UploadError::Failed { .. })));
+    hub.shutdown();
+}
+
+#[test]
+fn guarded_upload_refuses_a_replacement_and_never_uses_legacy_route() {
+    let (server, hub, key, _slot) = rig();
+    let binding = hub.submit_binding(&key);
+    server.set_journal("s1", vec![json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s1","cwd":"/w","incarnation":"replacement"}}).to_string()]);
+    let (tx, rx) = mpsc::channel();
+    hub.upload_bound(
+        &key,
+        image("old.png", 3),
+        binding,
+        |_| {},
+        move |answer| {
+            tx.send(answer).unwrap();
+        },
+    );
+    assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap().is_err());
+    assert_eq!(
+        server
+            .seen_where("POST", "/v1/sessions/s1/incarnations/first/blobs")
+            .len(),
+        1
+    );
+    assert!(
+        server
+            .seen_where("POST", "/v1/sessions/s1/blobs")
+            .is_empty()
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn completed_upload_is_not_published_after_the_session_is_replaced() {
+    let (server, hub, key, _slot) = rig();
+    let path = "/v1/sessions/s1/incarnations/first/blobs";
+    server.set_route(
+        "POST",
+        path,
+        200,
+        json!({"ref":"blob3", "name":"", "mime":"image/png", "size":3}),
+    );
+    let held = server.hold_next_route(path);
+    let original = hub.submit_binding(&key);
+    let (tx, rx) = mpsc::channel();
+    hub.upload_bound(
+        &key,
+        image("old.png", 3),
+        original.clone(),
+        |_| {},
+        move |answer| {
+            tx.send(answer).unwrap();
+        },
+    );
+    server.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), held.entered)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    server.set_journal("s1", vec![json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s1","cwd":"/w","incarnation":"replacement"}}).to_string()]);
+    hub.close(&key);
+    let slot = hub.open(key.clone());
+    wait_for("replacement snapshot", || {
+        slot.load().status == Status::Live && !original.same_owner(&hub.submit_binding(&key))
+    });
+    held.release.send(()).unwrap();
+    assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_err());
+    hub.shutdown();
+}
+
+#[test]
+fn missing_input_capability_refuses_upload_without_posting() {
+    let (server, hub, key, _slot) = rig();
+    server.set_capabilities(&[]);
+    assert!(uploaded(&hub, &key, image("old.png", 3)).0.is_err());
+    assert!(server.seen_where("POST", "/v1/sessions/s1/").is_empty());
     hub.shutdown();
 }
 
@@ -337,6 +372,7 @@ impl Source for Gated {
         _: SessionKey,
         image: Image,
         _: Arc<dyn Fn(usize) + Send + Sync>,
+        _: ev_live::SubmitBinding,
     ) -> ev_live::BoxFuture<'static, Result<Attachment, UploadError>> {
         let (running, most, open) = (
             Arc::clone(&self.running),
@@ -388,9 +424,12 @@ fn only_a_few_uploads_run_at_once() {
     });
     open.add_permits(total);
     for _ in 0..total {
-        rx.recv_timeout(Duration::from_secs(10))
-            .expect("an answer")
-            .expect("uploaded");
+        // This synthetic source has no session owner, so publication fails closed.
+        assert!(
+            rx.recv_timeout(Duration::from_secs(10))
+                .expect("an answer")
+                .is_err()
+        );
     }
     assert_eq!(most.load(Ordering::SeqCst), ev_live::UPLOADS);
     hub.shutdown();

@@ -17,7 +17,17 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/test
 fn calm_session() -> String {
     // a finished turn: nothing runs, nothing waits
     let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
-    text.lines().take(10).collect::<Vec<_>>().join("\n")
+    let mut events: Vec<serde_json::Value> = text
+        .lines()
+        .take(10)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    events[0]["session"]["incarnation"] = "fixture-life".into();
+    events
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn paste(rig: &mut Rig, bytes: Vec<u8>) {
@@ -98,6 +108,12 @@ fn submits(bus: &Bus) -> Vec<(String, Vec<String>)> {
         .into_iter()
         .filter_map(|c| match c {
             Command::Submit {
+                text, attachments, ..
+            }
+            | Command::Steer {
+                text, attachments, ..
+            }
+            | Command::PlanQueue {
                 text, attachments, ..
             } => Some((text, attachments.into_iter().map(|a| a.reference).collect())),
             _ => None,
@@ -223,6 +239,243 @@ fn a_paste_in_the_same_frame_as_enter_blocks_a_bang_command() {
         Some("Remove the attachments before running a shell command.")
     );
     common::barrier::nothing_was_sent(&mut rig, &bus);
+}
+
+#[test]
+fn restored_reference_needs_the_same_live_incarnation_without_upload() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let key = rig.desk().active_key().unwrap().clone();
+    let binding = rig.desk().hub().submit_binding(&key);
+    let incarnation = binding.incarnation().expect("live fixture").to_owned();
+    let attachment = ev_protocol::Attachment {
+        reference: "a".repeat(64),
+        name: "saved.png".into(),
+        mime: "image/png".into(),
+        ..Default::default()
+    };
+    let saved = ev_desk::record::workbench::SavedChip {
+        name: "saved.png".into(),
+        attachment: Some(attachment.clone()),
+        incarnation: Some(incarnation),
+        path: None,
+    };
+    rig.desk().feed().unwrap().composer.attach.restore(&[saved]);
+    rig.cmd('l', code::L);
+    send(&mut rig, "saved image");
+    rig.settle("saved image sent", |_| !bus.sent().is_empty());
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. } if attachments == &[attachment.clone()])
+    );
+    assert!(bus.uploads().is_empty());
+
+    let (mut replaced, bus) = Rig::with_bus(&calm_session());
+    let saved = ev_desk::record::workbench::SavedChip {
+        name: "old.png".into(),
+        attachment: Some(attachment),
+        incarnation: Some("other-life".into()),
+        path: None,
+    };
+    replaced
+        .desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(&[saved]);
+    replaced.cmd('l', code::L);
+    send(&mut replaced, "keep image");
+    let chips = &replaced.desk().feed().unwrap().composer.attach;
+    assert!(
+        matches!(&chips.chips()[0].state, State::Failed(why) if why.contains("cannot be verified"))
+    );
+    assert!(!chips.chips()[0].can_retry());
+    assert!(bus.uploads().is_empty());
+}
+
+#[test]
+fn restored_image_waits_for_a_matching_owner_without_rechecking_each_frame() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let attachment = ev_protocol::Attachment {
+        reference: "a".repeat(64),
+        name: "saved.png".into(),
+        mime: "image/png".into(),
+        ..Default::default()
+    };
+    let saved = ev_desk::record::workbench::SavedChip {
+        name: "saved.png".into(),
+        attachment: Some(attachment.clone()),
+        incarnation: Some("later-life".into()),
+        path: None,
+    };
+    rig.desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(std::slice::from_ref(&saved));
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    let before = rig.desk().hub().submit_binding_count();
+    for _ in 0..8 {
+        rig.nudge();
+    }
+    bus.append(r#"{"seq":11,"time":"2026-10-18T10:05:00Z","type":"message","message":{"role":"assistant","text":"new row"}}"#);
+    rig.settle("unrelated row published", |desk| {
+        desk.feed().unwrap().slot().load().seq == 11
+    });
+    rig.nudge();
+    assert_eq!(
+        rig.desk().hub().submit_binding_count(),
+        before,
+        "hidden frames and unrelated rows must not recheck the owner"
+    );
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.attach.saved(),
+        vec![saved]
+    );
+    assert!(bus.uploads().is_empty());
+    assert!(bus.sent().is_empty());
+
+    // A new replay for the same session eventually supplies the recorded
+    // incarnation. Its live route can bind the still-ready reference.
+    let journal = calm_session().replace("fixture-life", "later-life");
+    let (origin, _retire) = ev_live::DirectoryRoute::staged();
+    let mut signals = vec![
+        ev_live::Signal::Reset,
+        ev_live::Signal::Connected,
+        ev_live::Signal::FollowOrigin(std::sync::Arc::new(origin)),
+        ev_live::Signal::Lineage("fixture".into()),
+    ];
+    signals.extend(
+        journal
+            .lines()
+            .map(|line| ev_live::Signal::Event(Box::new(serde_json::from_str(line).unwrap()))),
+    );
+    signals.push(ev_live::Signal::Event(Box::new(
+        serde_json::from_value(
+            serde_json::json!({"seq":0,"time":"2026-10-18T12:00:00Z","type":"live",
+            "live":{"status":{"activity":""},"controller":"","text":""}}),
+        )
+        .unwrap(),
+    )));
+    let previous = rig.desk().feed().unwrap().slot().load();
+    bus.later.lock().unwrap().extend(signals);
+    rig.settle("matching owner published", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let snap = feed.slot().load();
+            snap.status == ev_live::Status::Live && !previous.same_source(&snap)
+        })
+    });
+    rig.nudge();
+    assert_eq!(rig.desk().hub().submit_binding_count(), before + 1);
+    rig.desk().set_settings_open(false);
+    rig.nudge();
+    rig.cmd('l', code::L);
+    send(&mut rig, "saved image");
+    rig.settle("saved image sent", |_| !bus.sent().is_empty());
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. }
+        if attachments == &[attachment])
+    );
+    assert!(bus.uploads().is_empty());
+}
+
+#[test]
+fn ready_paste_keeps_its_incarnation_when_saved_after_route_retirement() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(32, 16));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    let before = rig.desk().feed().unwrap().composer.attach.saved();
+    assert!(before[0].incarnation.is_some());
+    assert!(before[0].path.is_none());
+
+    bus.retire_follow();
+    let saved = rig.desk().feed().unwrap().composer.attach.saved();
+    assert_eq!(saved, before);
+
+    let (mut reopened, bus) = Rig::with_bus(&calm_session());
+    reopened
+        .desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(&saved);
+    reopened.cmd('l', code::L);
+    send(&mut reopened, "use saved image");
+    reopened.settle("saved image sent after owner verification", |_| {
+        !bus.sent().is_empty()
+    });
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { attachments, .. }
+        if attachments == &[saved[0].attachment.clone().unwrap()])
+    );
+    assert!(bus.uploads().is_empty());
+}
+
+#[test]
+fn restored_reference_does_not_rebind_after_route_retirement() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let key = rig.desk().active_key().unwrap().clone();
+    let incarnation = rig
+        .desk()
+        .hub()
+        .submit_binding(&key)
+        .incarnation()
+        .unwrap()
+        .to_owned();
+    rig.desk()
+        .feed()
+        .unwrap()
+        .composer
+        .attach
+        .restore(&[ev_desk::record::workbench::SavedChip {
+            name: "saved.png".into(),
+            attachment: Some(ev_protocol::Attachment {
+                reference: "a".repeat(64),
+                name: "saved.png".into(),
+                mime: "image/png".into(),
+                ..Default::default()
+            }),
+            incarnation: Some(incarnation),
+            path: Some("/tmp/saved.png".into()),
+        }]);
+    rig.nudge();
+    let revision = rig.desk().feed().unwrap().composer.attach.saved_revision();
+    bus.retire_follow();
+    rig.cmd('l', code::L);
+    send(&mut rig, "keep image");
+    assert!(bus.sent().is_empty());
+    assert!(matches!(
+        &rig.desk().feed().unwrap().composer.attach.chips()[0].state,
+        State::Failed(_)
+    ));
+    assert!(rig.desk().feed().unwrap().composer.attach.saved_revision() > revision);
+    let saved = rig.desk().feed().unwrap().composer.attach.saved();
+    assert!(saved[0].attachment.is_none());
+    assert_eq!(saved[0].path.as_deref(), Some("/tmp/saved.png"));
+    let mut restored = ev_desk::chrome::attach::Attachments::default();
+    restored.restore(&saved);
+    assert!(matches!(restored.chips()[0].state, State::Checking));
+}
+
+#[test]
+fn retiring_a_route_while_a_paste_is_preparing_prevents_upload() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.cmd('l', code::L);
+    rig.queue_paste(None, Some(png(32, 16)));
+    // Preparation starts after the frame drains the inbox. Retire the
+    // machine before the next frame can process its result.
+    assert!(rig.script.frame(rig.window));
+    assert_eq!(chips(&mut rig)[0].1, State::Preparing);
+    bus.retire_follow();
+    settle_chips(
+        &mut rig,
+        "the paste stayed local",
+        |chips| matches!(&chips[0].1, State::Failed(why) if why.contains("owner changed")),
+    );
+    assert!(rig.desk().feed().unwrap().composer.attach.chips()[0].can_retry());
+    assert_eq!(bus.uploads_entered(), 0);
 }
 
 #[test]
@@ -361,6 +614,31 @@ fn a_failed_upload_says_why_refuses_the_message_and_goes_through_on_retry() {
 }
 
 #[test]
+fn goal_with_an_image_keeps_the_draft_until_the_image_is_removed() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    rig.type_text("/goal review this");
+    rig.enter(false);
+    assert_eq!(text(&mut rig), "review this");
+    assert_eq!(chips(&mut rig).len(), 1);
+    assert_eq!(
+        notice(&mut rig).as_deref(),
+        Some(
+            "Goals cannot include photos. Remove the photos to set a goal, or send them in a message."
+        )
+    );
+    common::barrier::nothing_was_sent(&mut rig, &bus);
+    let id = the_chip(&mut rig);
+    rig.desk().remove_attachment(id);
+    rig.enter(false);
+    rig.settle("the goal is set after removing the image", |_| {
+        bus.sent().len() == 2
+    });
+    assert!(matches!(&bus.sent()[1], Command::Goal(_)));
+}
+
+#[test]
 fn an_image_that_cannot_be_read_fails_with_the_reason_and_retries_from_the_start() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     paste(&mut rig, b"not a picture".to_vec());
@@ -493,14 +771,14 @@ fn a_failed_send_keeps_the_text_and_the_images_and_the_retry_carries_them() {
     assert!(all_ready(&chips(&mut rig)));
     let first = bus.sent().len();
     assert_eq!(first, 1);
-    let Command::Submit { id: failed, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: failed, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     // unchanged, the retry reuses the input id; with another image it is
     // a new message
     rig.enter(false);
     rig.settle("the retry went", |_| bus.sent().len() == 2);
-    let Command::Submit { id: again, .. } = bus.sent().remove(1) else {
+    let Command::PlanQueue { id: again, .. } = bus.sent().remove(1) else {
         panic!("a submit");
     };
     assert_eq!(again, failed);
@@ -522,6 +800,7 @@ fn a_send_whose_outcome_is_unknown_keeps_the_text_and_the_images() {
             &key,
             Command::Interrupt {
                 turn: String::new(),
+                take_control: false,
             },
         );
     }
@@ -569,6 +848,61 @@ fn the_retry_and_remove_buttons_of_a_chip_work_by_click() {
     settle_chips(&mut rig, "the retry is ready", all_ready);
     rig.click_label("Remove");
     assert_eq!(chips(&mut rig).len(), 0);
+}
+
+#[test]
+fn refused_configure_after_claim_preserves_both_drafts_and_attachment() {
+    use std::sync::atomic::Ordering;
+    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    rig.settle("other controller", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "attachment ready", all_ready);
+    rig.cmd('l', code::L);
+    rig.type_text("/effort ");
+    rig.settle("efforts loaded", |desk| {
+        desk.feed().is_some_and(|f| f.composer.models.is_some())
+    });
+    rig.click_label("high");
+    rig.cmd('l', code::L);
+    rig.type_text("first draft");
+    rig.enter(false);
+    assert!(rig.desk().feed().unwrap().composer.confirming());
+    bus.hold(true);
+    rig.enter(false);
+    bus.await_entered(1);
+    bus.hold(false);
+    let started = std::time::Instant::now();
+    while bus.sent().is_empty() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(bus.sent(), [Command::Claim]);
+    bus.hold(true);
+    rig.settle("configure waits", |_| {
+        bus.entered.load(Ordering::SeqCst) >= 2
+    });
+    bus.refuse("settings refused");
+    rig.cmd('l', code::L);
+    rig.cmd('a', code::A);
+    rig.type_text("second draft");
+    assert_eq!(text(&mut rig), "second draft");
+    bus.hold(false);
+    rig.settle("configure refused", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.error().is_some() && !f.composer.sending())
+    });
+    assert!(
+        matches!(&bus.sent()[..], [Command::Claim, Command::Configure { effort, .. }] if effort == "high")
+    );
+    assert_eq!(text(&mut rig), "first draft\nsecond draft");
+    assert_eq!(rig.desk().feed().unwrap().composer.staged.effort, "high");
+    let ready = rig.desk().feed().unwrap().composer.attach.ready().unwrap();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].reference, "blob-1");
+    assert_eq!(submits(&bus), []);
 }
 
 #[test]
@@ -670,7 +1004,17 @@ fn a_pasted_image_past_the_size_cap_fails_with_the_old_words() {
 #[test]
 fn the_answer_form_says_the_images_are_kept() {
     let text = std::fs::read_to_string(format!("{FIXTURES}/question.jsonl")).expect("fixture");
-    let journal = text.lines().take(6).collect::<Vec<_>>().join("\n");
+    let mut events: Vec<serde_json::Value> = text
+        .lines()
+        .take(6)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    events[0]["session"]["incarnation"] = "fixture-life".into();
+    let journal = events
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
     let (mut rig, _bus) = Rig::with_bus(&journal);
     rig.click_label("Message mode");
     paste(&mut rig, png(64, 64));
@@ -693,7 +1037,7 @@ fn a_retry_with_another_image_is_a_new_message_with_its_own_input_id() {
         desk.feed()
             .is_some_and(|f| f.composer.error().is_some() && !f.composer.sending())
     });
-    let Command::Submit { id: failed, .. } = bus.sent().remove(0) else {
+    let Command::PlanQueue { id: failed, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     // the same text, with one more image: not a retry of what failed
@@ -703,7 +1047,7 @@ fn a_retry_with_another_image_is_a_new_message_with_its_own_input_id() {
     });
     rig.enter(false);
     rig.settle("the second send went", |_| bus.sent().len() == 2);
-    let Command::Submit {
+    let Command::PlanQueue {
         id: second,
         attachments,
         ..

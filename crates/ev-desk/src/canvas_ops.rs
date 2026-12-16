@@ -22,7 +22,7 @@ static NEXT_CANVAS: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Exported(Result<Exported, String>),
-    Uploaded(Result<Attachment, UploadError>),
+    Uploaded(Result<Attachment, UploadError>, ev_live::SubmitBinding),
     Local(Result<Arc<ev_raster::prepare::Prepared>, String>),
     Glyphs(crate::canvas::WarmReply),
 }
@@ -68,7 +68,7 @@ impl Desk {
         if self.panes.command() != origin.0 {
             return false;
         }
-        self.open_canvas_in(origin, None)
+        self.open_canvas_in(origin, None, None)
     }
 
     pub(crate) fn canvas_destination(&self, origin: Origin) -> Option<&ev_live::SessionKey> {
@@ -83,54 +83,77 @@ impl Desk {
     }
 
     pub(crate) fn open_photo_canvas(&mut self, origin: Origin, photo: Preview) -> bool {
-        self.install_canvas(origin, Some((photo, None)))
+        self.install_canvas(origin, Some((photo, None)), None)
     }
 
     pub(crate) fn begin_attachment_canvas(&mut self, tab_index: usize, chip: u64) {
         let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
-        let composer = &tab.data.composer;
+        let key = tab.key.clone();
+        let serial = tab.serial;
+        let binding = self.wiring.hub().submit_binding(&key);
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
+            return;
+        };
+        let composer = &mut tab.data.composer;
         if composer.locked_chips().contains(&chip) {
+            return;
+        }
+        if let Err(reason) = composer.attach.verify_ready_image(chip, &binding) {
+            composer.say(reason);
             return;
         }
         let Some((attachment, original)) = composer.attach.ready_image(chip) else {
             return;
         };
-        let Some(origin) = self.resource_origin(Resource::Session(tab.serial)) else {
-            return;
-        };
         let photo = Preview {
-            session: tab.key.clone(),
+            session: key,
             blob: attachment.reference.as_str().into(),
             name: attachment.name.as_str().into(),
             size: attachment.size,
             width: attachment.width,
             height: attachment.height,
         };
-        self.open_canvas_in(origin, Some((photo, Some(original))));
+        let Some(origin) = self.resource_origin(Resource::Session(serial)) else {
+            return;
+        };
+        self.open_canvas_in(origin, Some((photo, Some(original))), Some(binding));
     }
 
     fn open_canvas_in(
         &mut self,
         origin: Origin,
         photo: Option<(Preview, Option<ReadyImage>)>,
+        owner: Option<ev_live::SubmitBinding>,
     ) -> bool {
         if self.expansion.blocked() {
             return false;
         }
-        self.install_canvas(origin, photo)
+        self.install_canvas(origin, photo, owner)
     }
 
     fn install_canvas(
         &mut self,
         origin: Origin,
         photo: Option<(Preview, Option<ReadyImage>)>,
+        owner: Option<ev_live::SubmitBinding>,
     ) -> bool {
         let Some(key) = self.canvas_destination(origin).cloned() else {
             return false;
         };
+        let hub = self.wiring.hub();
+        let owner = owner.unwrap_or_else(|| hub.submit_binding(&key));
+        if photo.is_none()
+            && !owner.incarnation().is_some_and(|incarnation| {
+                owner.matches_live_incarnation(incarnation) && hub.holds_binding(&owner)
+            })
+        {
+            self.notify("Wait for the session to reconnect before opening a drawing.".into());
+            return false;
+        }
         let mut canvas = Canvas::new(origin, key, NEXT_CANVAS.fetch_add(1, Ordering::Relaxed));
+        canvas.owner = Some(owner);
         if let Some((photo, replacing)) = photo {
             canvas.load_photo(photo, replacing, &self.pictures);
         }
@@ -283,7 +306,7 @@ impl Desk {
         let Some(canvas) = &mut self.canvas else {
             return;
         };
-        canvas.sync_photo(&self.pictures);
+        canvas.sync_photo(&self.pictures, self.wiring.hub());
         match canvas.declare(ui, &self.styles, &mut self.float_marks, &*self.cx.shaper) {
             Some(Action::Apply) => self.apply_canvas(),
             Some(Action::RetryImage) => {
@@ -359,17 +382,34 @@ impl Desk {
             );
             return;
         }
+        let key = canvas.key().expect("session drawing").clone();
+        let current = self.wiring.hub().submit_binding(&key);
+        let Some(binding) = canvas
+            .owner
+            .as_ref()
+            .filter(|owner| owner.same_owner(&current))
+            .cloned()
+        else {
+            canvas.save = Save::Failed {
+                why: "The session owner changed; this drawing cannot be uploaded.".into(),
+                retry: None,
+            };
+            self.again = true;
+            return;
+        };
         let image = export.image.clone();
         canvas.save = Save::Uploading(export);
         let ticket = canvas.ticket;
         let inbox = Arc::clone(&self.inbox);
         let waker = self.cx.waker.clone();
-        self.wiring.hub().upload(
-            canvas.key().expect("session drawing"),
+        let sent = binding.clone();
+        self.wiring.hub().upload_bound(
+            &key,
             image,
+            binding,
             |_| {},
             move |result| {
-                inbox.push(Mail::Canvas(ticket, Answer::Uploaded(result)), &waker);
+                inbox.push(Mail::Canvas(ticket, Answer::Uploaded(result, sent)), &waker);
             },
         );
         self.again = true;
@@ -397,6 +437,11 @@ impl Desk {
         if !self.canvas_target_ready() {
             return;
         }
+        let current_owner = self
+            .canvas
+            .as_ref()
+            .and_then(|canvas| canvas.key())
+            .map(|key| self.wiring.hub().submit_binding(key));
         let canvas = self.canvas.as_mut().expect("current drawing");
         match answer {
             Answer::Exported(result) if matches!(canvas.save, Save::Exporting) => match result {
@@ -417,12 +462,24 @@ impl Desk {
                     Err(why) => canvas.save = Save::Failed { why, retry: None },
                 }
             }
-            Answer::Uploaded(result) if matches!(canvas.save, Save::Uploading(_)) => {
+            Answer::Uploaded(result, binding) if matches!(canvas.save, Save::Uploading(_)) => {
                 let Save::Uploading(export) = std::mem::take(&mut canvas.save) else {
                     unreachable!("the canvas is uploading")
                 };
                 match result {
-                    Ok(attachment) => self.finish_canvas_upload(export, attachment),
+                    Ok(attachment)
+                        if current_owner
+                            .as_ref()
+                            .is_some_and(|current| binding.same_owner(current)) =>
+                    {
+                        self.finish_canvas_upload(export, attachment, binding)
+                    }
+                    Ok(_) => {
+                        canvas.save = Save::Failed {
+                            why: "The session owner changed; retry the image.".into(),
+                            retry: Some(export),
+                        }
+                    }
                     Err(error) => {
                         canvas.save = Save::Failed {
                             why: error.to_string(),
@@ -443,6 +500,19 @@ impl Desk {
         if let Destination::Home { owner, original } = &canvas.destination {
             return *owner == self.home_owner && self.home_images.still_local(original);
         }
+        if canvas
+            .owner
+            .as_ref()
+            .is_none_or(|owner| !self.wiring.hub().holds_binding(owner))
+        {
+            let canvas = self.canvas.as_mut().expect("current drawing");
+            canvas.save = Save::Failed {
+                why: "The session owner changed; this drawing cannot be uploaded.".into(),
+                retry: None,
+            };
+            self.again = true;
+            return false;
+        }
         let Some(original) = canvas.replacing() else {
             return true;
         };
@@ -462,7 +532,12 @@ impl Desk {
         false
     }
 
-    fn finish_canvas_upload(&mut self, export: Exported, mut attachment: Attachment) {
+    fn finish_canvas_upload(
+        &mut self,
+        export: Exported,
+        mut attachment: Attachment,
+        binding: ev_live::SubmitBinding,
+    ) {
         let Some(canvas) = &self.canvas else {
             return;
         };
@@ -473,7 +548,7 @@ impl Desk {
         {
             let chips = &mut tab.data.composer.attach;
             if let Some(original) = canvas.replacing() {
-                if let Some(chip) = chips.replace_image(original, attachment) {
+                if let Some(chip) = chips.replace_image(original, attachment, binding) {
                     let key = icon_key(original.id);
                     let pictures = self.pictures.store();
                     chip.icon = export.icon.is_some_and(|icon| {
@@ -486,7 +561,7 @@ impl Desk {
                     }
                 }
             } else {
-                chips.ready_drawing(attachment);
+                chips.ready_drawing(attachment, binding);
             }
         }
         self.close_canvas();

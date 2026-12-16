@@ -30,6 +30,7 @@ struct Scripted {
     most_in_flight: Arc<AtomicUsize>,
     /// Every command, as the source received it.
     commands: Arc<Mutex<Vec<Command>>>,
+    bound: Arc<Mutex<Vec<Command>>>,
     /// Opens `gated` commands: one `notify_one` frees one.
     gate: Arc<tokio::sync::Notify>,
 }
@@ -104,6 +105,42 @@ impl Source for Scripted {
             outcome
         })
     }
+
+    fn request_submit(
+        &self,
+        session: SessionKey,
+        command: Command,
+        _binding: ev_live::SubmitBinding,
+    ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
+        self.bound.lock().push(command.clone());
+        if matches!(&command, Command::Goal(ev_live::GoalCommand::Edit { objective }) if objective == "uncertain")
+        {
+            return Box::pin(async { Err(RequestError::Uncertain("lost goal response".into())) });
+        }
+        let answer = self.request(session, command);
+        Box::pin(async move { answer.await.map(|()| None) })
+    }
+}
+
+#[test]
+fn uncertain_goal_is_reported_without_an_automatic_retry() {
+    let source = Scripted::default();
+    let bound = Arc::clone(&source.bound);
+    let (hub, _, _) = hub(source);
+    let session = key("a");
+    let _slot = hub.open(session.clone());
+    let request = hub.request(
+        &session,
+        Command::Goal(ev_live::GoalCommand::Edit {
+            objective: "uncertain".into(),
+        }),
+    );
+    wait_for(
+        "uncertain goal",
+        || matches!(hub.requests().load().outcome(&session, request), Some(Outcome::Failed(error)) if error.is_uncertain()),
+    );
+    assert_eq!(bound.lock().len(), 1);
+    hub.shutdown();
 }
 
 fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
@@ -141,6 +178,7 @@ fn submit(text: &str) -> Command {
         id: format!("id-{text}"),
         mode: ev_live::SubmitMode::Queue,
         attachments: Vec::new(),
+        take_control: false,
     }
 }
 
@@ -152,6 +190,116 @@ fn started(log: &Mutex<Vec<Seen>>, session: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn inputs_and_all_goal_changes_use_the_bound_source_path() {
+    use ev_live::GoalCommand;
+
+    let source = Scripted::default();
+    let bound = Arc::clone(&source.bound);
+    let (hub, log, _) = hub(source);
+    let session = key("a");
+    let _slot = hub.open(session.clone());
+    let commands = vec![
+        submit("ordinary"),
+        Command::Steer {
+            id: "steer".into(),
+            text: "x".into(),
+            turn: "t".into(),
+            attachments: vec![],
+            take_control: false,
+        },
+        Command::PlanQueue {
+            id: "queue".into(),
+            text: "x".into(),
+            lineage: "l".into(),
+            expected_planning: true,
+            attachments: vec![],
+            take_control: false,
+        },
+        Command::ImplementPlan {
+            id: "plan".into(),
+            plan: Arc::new(ev_protocol::FileContent {
+                path: "plan.md".into(),
+                content: "x".into(),
+                version: "v".into(),
+                git_head: None,
+            }),
+        },
+        Command::Goal(GoalCommand::set("goal")),
+        Command::Goal(GoalCommand::Edit {
+            objective: "changed".into(),
+        }),
+        Command::Goal(GoalCommand::Pause),
+        Command::Goal(GoalCommand::Resume),
+        Command::Goal(GoalCommand::Clear),
+    ];
+    for command in &commands {
+        hub.request(&session, command.clone());
+    }
+    hub.request(&session, Command::Claim);
+    wait_for("bound commands", || {
+        log.lock().len() == (commands.len() + 1) * 2
+    });
+    assert_eq!(*bound.lock(), commands);
+    hub.shutdown();
+}
+
+#[test]
+fn default_bound_request_refuses_instead_of_delegating() {
+    struct Unbound(Scripted);
+    impl Source for Unbound {
+        fn watch(
+            &self,
+            cancel: CancellationToken,
+            out: Sender<DirectoryUpdate>,
+        ) -> BoxFuture<'static, ()> {
+            self.0.watch(cancel, out)
+        }
+
+        fn follow(
+            &self,
+            session: SessionKey,
+            after: u64,
+            cancel: CancellationToken,
+            out: Sender<Batch>,
+        ) -> BoxFuture<'static, ()> {
+            self.0.follow(session, after, cancel, out)
+        }
+        fn request(
+            &self,
+            session: SessionKey,
+            command: Command,
+        ) -> BoxFuture<'static, Result<(), RequestError>> {
+            self.0.request(session, command)
+        }
+    }
+    let source = Scripted::default();
+    let commands = Arc::clone(&source.commands);
+    let hub = Hub::new(
+        Arc::new(Unbound(source)),
+        Wakes::new(|| {}),
+        Config::default(),
+    );
+    let session = key("a");
+    let _slot = hub.open(session.clone());
+    for command in [submit("draft"), Command::Goal(ev_live::GoalCommand::Pause)] {
+        let request = hub.request(&session, command);
+        wait_for("bound refusal", || {
+            hub.requests()
+                .load()
+                .outcome(&session, request)
+                .is_some_and(|outcome| matches!(outcome, Outcome::Failed(_)))
+        });
+    }
+    assert!(commands.lock().is_empty());
+    let claim = hub.request(&session, Command::Claim);
+    wait_for("ordinary command", || {
+        hub.requests().load().outcome(&session, claim) == Some(&Outcome::Accepted)
+    });
+    assert_eq!(*commands.lock(), [Command::Claim]);
+    hub.shutdown();
 }
 
 #[test]
@@ -201,6 +349,7 @@ fn a_submit_reaches_the_source_with_the_mode_it_was_made_with() {
                 id: format!("id-{text}"),
                 mode,
                 attachments: Vec::new(),
+                take_control: false,
             },
         );
     }
@@ -225,7 +374,10 @@ fn a_submit_reaches_the_source_with_the_mode_it_was_made_with() {
 }
 
 fn stop(turn: &str) -> Command {
-    Command::Interrupt { turn: turn.into() }
+    Command::Interrupt {
+        turn: turn.into(),
+        take_control: false,
+    }
 }
 
 #[test]
@@ -627,5 +779,45 @@ fn a_handoff_cut_off_in_flight_is_uncertain_and_one_that_never_left_is_not() {
         panic!("{:?}", seen.outcome(&key("a"), queued));
     };
     assert!(!error.is_uncertain(), "it never left: {error}");
+    hub.shutdown();
+}
+
+#[test]
+fn a_submit_cancelled_in_flight_is_uncertain_but_queued_input_is_not() {
+    let source = Scripted::default();
+    let log = Arc::clone(&source.log);
+    let hub = Hub::new(
+        Arc::new(source),
+        Wakes::new(|| {}),
+        Config {
+            workers: 2,
+            retain_closed: 0,
+            ..Config::default()
+        },
+    );
+    let requests = hub.requests();
+    let _slot = hub.open(key("a"));
+    let sent = hub.request(&key("a"), submit("hang-1"));
+    wait_for("the submit is in flight", || {
+        started(&log, "a") == ["hang-1"]
+    });
+    let queued = hub.request(&key("a"), submit("hang-2"));
+    hub.close(&key("a"));
+    wait_for("both submissions settle", || {
+        let seen = requests.load();
+        [sent, queued].iter().all(|id| {
+            seen.outcome(&key("a"), *id)
+                .is_some_and(|o| *o != Outcome::Pending)
+        })
+    });
+    let seen = requests.load();
+    let Some(Outcome::Failed(in_flight)) = seen.outcome(&key("a"), sent) else {
+        panic!("in-flight outcome")
+    };
+    let Some(Outcome::Failed(never_sent)) = seen.outcome(&key("a"), queued) else {
+        panic!("queued outcome")
+    };
+    assert!(in_flight.is_uncertain());
+    assert!(!never_sent.is_uncertain());
     hub.shutdown();
 }

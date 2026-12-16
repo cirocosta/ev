@@ -446,6 +446,45 @@ fn artifact_viewer_does_not_keep_its_session_alive() {
 }
 
 #[test]
+fn deleting_records_the_tombstone_before_retiring_blob_storage() {
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let id = text(&session.info(), "id").to_owned();
+    session.close("owner").unwrap();
+    let upload = lock(&session.blob_lock);
+    thread::scope(|scope| {
+        let (finished, receive) = std::sync::mpsc::channel();
+        let manager = &manager;
+        let id = &id;
+        scope.spawn(move || {
+            let result = manager.delete(id);
+            finished.send(result).unwrap();
+        });
+        wait(|| lock(&session.inner).state.delete.is_some());
+        assert!(
+            fs::read_to_string(manager.path(id))
+                .unwrap()
+                .lines()
+                .any(|line| serde_json::from_str::<Value>(line)
+                    .is_ok_and(|event| text(&event, "type") == "delete")),
+            "the tombstone must be in the journal before blob retirement"
+        );
+        drop(upload);
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+    });
+    assert!(!manager.path(&id).exists());
+    assert_eq!(
+        session.put_blob(b"unused").unwrap_err().code,
+        ErrorCode::Closed
+    );
+    assert!(!session.blob_directory().exists());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_corrupt_stored_attachment_is_repaired_by_the_next_upload() {
     let (_root, _manager, session) = fixture(&Script::new(Vec::new()));
     // a 1x1 GIF.
@@ -2792,6 +2831,23 @@ fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
     lock(&session.inner).cancel = Some(cancel.clone());
     let subscription = session.subscribe(0).unwrap();
 
+    let guarded = ev_protocol::command::Interrupt {
+        expected_incarnation: Some("stale".into()),
+        expect: Some(ev_protocol::command::ExpectTurn {
+            turn: "B".into(),
+            last_input: None,
+        }),
+        take_control: true,
+        ..Default::default()
+    };
+    let error = session.interrupt_command("phone", &guarded).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.reason, Some("session_incarnation_mismatch"));
+    assert_eq!(session.info()["controller"], "desk");
+    assert_eq!(session.info()["turn"], "B");
+    assert!(!cancel.load(Ordering::Acquire));
+    assert!(subscription.receiver.is_empty());
+
     let error = session
         .interrupt_with_control("phone", "A", true)
         .unwrap_err();
@@ -2824,6 +2880,60 @@ fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
     assert_eq!(session.info()["controller"], "desk");
     assert!(subscription.receiver.is_empty());
 
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn interrupt_guard_refuses_a_newer_delivered_input_in_the_same_turn() {
+    let (root, manager, session) = fixture(&Script::default());
+    session.claim("desk").unwrap();
+    append_event(
+        &session,
+        "input",
+        "input",
+        json!({"id":"first","text":"first","mode":"queue"}),
+    );
+    append_event(&session, "turn.start", "turn_start", json!({"id":"turn"}));
+    append_event(
+        &session,
+        "message",
+        "message",
+        json!({"role":"user","text":"first","input":"first"}),
+    );
+    append_event(
+        &session,
+        "input",
+        "input",
+        json!({"id":"next","text":"next","mode":"queue"}),
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    lock(&session.inner).cancel = Some(cancel.clone());
+    let mut command = ev_protocol::command::Interrupt {
+        expected_incarnation: session.info()["incarnation"].as_str().map(str::to_owned),
+        expect: Some(ev_protocol::command::ExpectTurn {
+            turn: "turn".into(),
+            last_input: Some("first".into()),
+        }),
+        ..Default::default()
+    };
+    // queued input does not change the last delivery.
+    session.interrupt_command("desk", &command).unwrap();
+    assert!(cancel.swap(false, Ordering::AcqRel));
+    append_event(
+        &session,
+        "message",
+        "message",
+        json!({"role":"user","text":"next","input":"next"}),
+    );
+    let error = session.interrupt_command("desk", &command).unwrap_err();
+    assert_eq!(error.reason, Some("interrupt_input_changed"));
+    assert!(!cancel.load(Ordering::Acquire));
+    assert_eq!(session.info()["controller"], "desk");
+    command.expect.as_mut().unwrap().last_input = Some("next".into());
+    session.interrupt_command("desk", &command).unwrap();
+    assert!(cancel.load(Ordering::Acquire));
+    lock(&session.inner).cancel = None;
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

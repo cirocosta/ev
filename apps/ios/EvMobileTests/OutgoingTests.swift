@@ -1,242 +1,10 @@
 @testable import ev
-import EvKit
+@testable import EvKit
 import Foundation
+import Network
 import Observation
 import Synchronization
 import Testing
-
-/// Stands in for the server's command route: records each submission and
-/// holds its receipt until the test releases or fails it.
-@MainActor
-final class Receipts {
-    private(set) var posted: [String] = []
-    private(set) var turns: [String?] = []
-    private(set) var planRevisions: [String?] = []
-    private(set) var texts: [String] = []
-    private(set) var images: [[EvKit.Attachment]] = []
-    private var waiting: [String: CheckedContinuation<Void, Error>] = [:]
-
-    func submit(_ command: Command) async throws {
-        let id: String
-        switch command {
-        case let .submit(sent, text, _, attached, turn), let .submitPlan(sent, text, _, attached, turn, _):
-            id = sent
-            turns.append(turn)
-            planRevisions.append(nil)
-            texts.append(text)
-            images.append(attached)
-        case let .revisePlan(sent, revision, text):
-            id = sent
-            turns.append(nil)
-            planRevisions.append(revision)
-            texts.append(text)
-            images.append([])
-        default:
-            return
-        }
-        posted.append(id)
-        try await withCheckedThrowingContinuation { waiting[id] = $0 }
-    }
-
-    func deliver(_ id: String) {
-        waiting.removeValue(forKey: id)?.resume()
-    }
-
-    func lose(_ id: String) {
-        waiting.removeValue(forKey: id)?.resume(throwing: URLError(.networkConnectionLost))
-    }
-
-    /// The server answers and refuses: nothing was recorded.
-    func reject(_ id: String) {
-        waiting.removeValue(forKey: id)?.resume(throwing: EvError(status: 400, code: "invalid", message: "refused"))
-    }
-
-    func fail(_ id: String, with error: Error) {
-        waiting.removeValue(forKey: id)?.resume(throwing: error)
-    }
-
-    /// Lets the model's send tasks run until `count` submissions arrived.
-    func settle(posts count: Int) async {
-        while posted.count < count {
-            await Task.yield()
-        }
-    }
-}
-
-@MainActor
-func session(_ receipts: Receipts) -> SessionModel {
-    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
-    let model = SessionModel(client: client, id: "s", info: nil, submit: receipts.submit)
-    // a session in use has replayed its log: rows follow each record.
-    model.receive(liveFrame())
-    return model
-}
-
-/// The frame a server sends once the replay of the log is in.
-func liveFrame() -> EvClient.StreamElement {
-    let line = #"{"type":"live","live":{"text":"","controller":""}}"#
-    // swiftlint:disable:next force_try
-    return .event(try! JSONDecoder().decode(Event.self, from: Data(line.utf8)))
-}
-
-func recordedInput(_ id: String, seq: UInt64) throws -> EvClient.StreamElement {
-    let line = #"{"seq":\#(seq),"time":"2026-11-21T20:00:00Z","type":"input","#
-        + #""input":{"id":"\#(id)","text":"same text","mode":"queue"}}"#
-    return try .event(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
-}
-
-private func planningFrame(_ enabled: Bool, seq: UInt64) throws -> EvClient.StreamElement {
-    let line = #"{"seq":\#(seq),"time":"2026-11-21T20:00:00Z","type":"planning","planning":{"enabled":\#(enabled)}}"#
-    return try .event(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
-}
-
-@MainActor
-@Test func planningConfirmationNeedsCurrentFeedAndReceipt() throws {
-    let model = session(Receipts())
-    let receipt = SessionModel.PlanningReceipt(lineage: "one", sequence: 2)
-    model.receive(.named("one"))
-    model.receive(try planningFrame(true, seq: 1))
-    model.receive(liveFrame())
-    #expect(!model.confirmsPlanning(receipt))
-    model.receive(try planningFrame(true, seq: 2))
-    #expect(model.confirmsPlanning(receipt))
-    model.receive(.disconnected)
-    #expect(!model.confirmsPlanning(receipt))
-    model.receive(liveFrame())
-    #expect(model.confirmsPlanning(receipt))
-    model.receive(.reset)
-    model.receive(.named("two"))
-    model.receive(try planningFrame(true, seq: 3))
-    model.receive(liveFrame())
-    #expect(!model.confirmsPlanning(receipt))
-}
-
-@MainActor
-@Test func planningReceiptObservationIgnoresTenThousandCursorAdvances() throws {
-    let model = session(Receipts())
-    model.receive(.named("one"))
-    model.receive(try planningFrame(true, seq: 1))
-    model.receive(liveFrame())
-    model.watchPlanningReceipt(.init(lineage: "one", sequence: 10_002))
-    let changes = Mutex(0)
-    withObservationTracking {
-        #expect(!model.canSendPlanningDraft)
-    } onChange: {
-        changes.withLock { $0 += 1 }
-    }
-    for seq in 2...10_001 {
-        model.receive(try planningFrame(true, seq: UInt64(seq)))
-    }
-    #expect(model.transcript.cursor == 10_001)
-    #expect(!model.canSendPlanningDraft)
-    #expect(changes.withLock { $0 } == 0)
-    model.receive(try planningFrame(true, seq: 10_002))
-    #expect(changes.withLock { $0 } == 1)
-    #expect(model.canSendPlanningDraft)
-    withObservationTracking {
-        #expect(model.canSendPlanningDraft)
-    } onChange: {
-        changes.withLock { $0 += 1 }
-    }
-    for seq in 10_003...20_002 {
-        model.receive(try planningFrame(true, seq: UInt64(seq)))
-    }
-    #expect(model.transcript.cursor == 20_002)
-    #expect(model.canSendPlanningDraft)
-    #expect(changes.withLock { $0 } == 1)
-    model.receive(try planningFrame(false, seq: 20_003))
-    #expect(changes.withLock { $0 } == 2)
-    #expect(!model.canSendPlanningDraft)
-}
-
-@Test func planRecoveryCanReplaceBlankGoalButOrdinaryEditCannot() {
-    #expect(SessionBar.canRestore(planPending: false, planSelected: false, goalSelected: true, restoringPlan: true))
-    #expect(!SessionBar.canRestore(planPending: false, planSelected: false, goalSelected: true, restoringPlan: false))
-    #expect(!SessionBar.canRestore(planPending: true, planSelected: false, goalSelected: true, restoringPlan: true))
-    #expect(!SessionBar.canRestore(planPending: false, planSelected: true, goalSelected: false, restoringPlan: false))
-}
-
-@Test func explicitPlanIntentSurvivesEveryConfirmationOutcome() {
-    let receipt = SessionModel.PlanningReceipt(lineage: "one", sequence: 4)
-    #expect(Composer.planDraft(after: .accepted(receipt), generation: 2) == .receipt(receipt))
-    #expect(Composer.planDraft(after: .notAttempted, generation: 2) == .notAttempted)
-    #expect(Composer.planDraft(after: .refused, generation: 2) == .refused)
-    #expect(Composer.planDraft(after: .unknown, generation: 2) == .unknown(2))
-    #expect(SessionBar.canRestore(planPending: false, planSelected: true, goalSelected: false,
-                                 restoringPlan: true, matchingPlan: true))
-}
-
-@Test func planMenuReceiptCanBeSuperseded() {
-    #expect(Composer.modeWasSuperseded(sameLineage: false, reachedReceipt: false, matchesMode: true))
-    #expect(Composer.modeWasSuperseded(sameLineage: true, reachedReceipt: true, matchesMode: false))
-    #expect(!Composer.modeWasSuperseded(sameLineage: true, reachedReceipt: false, matchesMode: false))
-    #expect(!Composer.modeWasSuperseded(sameLineage: true, reachedReceipt: true, matchesMode: true))
-}
-
-@MainActor
-@Test func unknownPlanWaitsForReplayOnAReplacementJournal() {
-    let model = session(Receipts())
-    model.receive(.named("original"))
-    model.receive(liveFrame())
-    let generation = model.planningFeedGeneration
-    model.reconcilePlanning()
-    #expect(!model.planningFeedReplayed(after: generation))
-    model.receive(.named("replacement"))
-    #expect(!model.planningFeedReplayed(after: generation))
-    model.receive(liveFrame())
-    #expect(model.planningFeedReplayed(after: generation))
-}
-
-@Test func goalChoiceIsDisabledWhilePlanIsPending() {
-    #expect(!Composer.canChooseGoal(planPending: true, settingGoal: false, goalAvailable: true))
-    #expect(Composer.canChooseGoal(planPending: false, settingGoal: false, goalAvailable: true))
-}
-
-@MainActor
-@Test func planningOutgoingRechecksBeforeDispatchAndRetry() async throws {
-    let receipts = Receipts()
-    let model = session(receipts)
-    model.receive(.named("one"))
-    model.receive(try planningFrame(true, seq: 1))
-    model.receive(liveFrame())
-    let proof = SessionModel.PlanningReceipt(lineage: "one", sequence: 1)
-    #expect(model.confirmsPlanning(proof))
-    let id = try #require(model.send("plan this", mode: .queue, planningReceipt: proof))
-    model.receive(try planningFrame(false, seq: 2))
-    for _ in 0..<100 where model.outgoing.first?.failure == nil { await Task.yield() }
-    let blocked = try #require(model.outgoing.first)
-    #expect(blocked.rejected)
-    #expect(receipts.posted.isEmpty)
-    model.retry(blocked)
-    for _ in 0..<100 where model.outgoing.first?.failure == nil { await Task.yield() }
-    #expect(receipts.posted.isEmpty)
-    let restored = try #require(model.takeBack(blocked))
-    #expect(restored.id == id)
-    #expect(restored.text == "plan this")
-    #expect(restored.planningReceipt == proof)
-}
-
-@MainActor
-@Test func planningRetryAfterControlRefusalRechecksFeed() async throws {
-    let receipts = Receipts()
-    let model = session(receipts)
-    model.receive(.named("one"))
-    model.receive(try planningFrame(true, seq: 1))
-    model.receive(liveFrame())
-    let proof = SessionModel.PlanningReceipt(lineage: "one", sequence: 1)
-    let id = try #require(model.send("keep this", mode: .queue, planningReceipt: proof))
-    await receipts.settle(posts: 1)
-    model.receive(try planningFrame(false, seq: 2))
-    receipts.fail(id, with: EvError(status: 409, code: "not_controller", message: "Take control"))
-    for _ in 0..<100 where model.outgoing.first?.failure == nil { await Task.yield() }
-    let refused = try #require(model.outgoing.first)
-    #expect(refused.rejected)
-    model.retry(refused)
-    for _ in 0..<100 where model.outgoing.first?.failure == nil { await Task.yield() }
-    #expect(receipts.posted == [id])
-    #expect(model.outgoing.first?.failure == "Plan is not confirmed. No message sent on this attempt.")
-    #expect(model.outgoing.first?.text == "keep this")
-}
 
 @MainActor
 func userRows(_ model: SessionModel) -> [String] {
@@ -489,6 +257,7 @@ func aRefusedMessageIsTakenBackWithItsImages() async {
     let receipts = Receipts()
     let model = session(receipts)
     let photo = Attachment(ref: "blob-a", name: "a.jpg", mime: "image/jpeg")
+    model.rememberDraftAttachments([photo], incarnation: "fixture")
     model.send("", mode: .queue, attachments: [photo])
     await receipts.settle(posts: 1)
     receipts.reject(receipts.posted[0])
@@ -589,7 +358,7 @@ func aRenderedSteerKeepsItsTurn(afterSuccessor: Bool) async throws {
 /// cannot back a Steer Now control because the wire encoder omits it.
 @MainActor
 @Test
-func aTurnWithoutAnIDOffersOnlyQueue() async throws {
+func aTurnWithoutAnIDRequiresExplicitQueue() async throws {
     let receipts = Receipts()
     let model = session(receipts)
     let line = #"{"seq":1,"type":"turn.start","turn_start":{}}"#
@@ -597,7 +366,9 @@ func aTurnWithoutAnIDOffersOnlyQueue() async throws {
     #expect(!model.state.isRunning)
     #expect(model.send("this turn only", mode: .steer("")) == nil)
     let offered = SessionModel.InputTarget(.steer, runningTurn: model.state.runningTurn)
-    let id = try #require(model.send("next turn", mode: offered))
+    #expect(offered.turn == "")
+    #expect(model.send("this turn only", mode: offered) == nil)
+    let id = try #require(model.send("next turn", mode: .queue))
     await receipts.settle(posts: 1)
     #expect(model.outgoing.first?.mode == .queue)
     #expect(receipts.turns == [nil])
@@ -737,6 +508,7 @@ func aChangeThatCannotBeReadBackKeepsTheEntry() async throws {
     )
     var sent: [Command] = []
     let model = SessionModel(client: client, id: "s", info: entry, submit: { sent.append($0) })
+    fixtureReady(model)
     await model.change(provider: "codex", model: "gpt-6.2-sol")
     #expect(sent.count == 1)
     #expect(model.error == nil)
@@ -755,4 +527,17 @@ func previewsLiveAsLongAsTheirImageCanShow() {
     // the next message leaves: only its images can come back.
     #expect(Composer.kept(all, current: [], restorable: ["c"]) == ["c": 3])
     #expect(Composer.kept(all, current: [], restorable: []).isEmpty)
+}
+
+@MainActor @Test func settingsChangePinsDisplayedIncarnation() async throws {
+    let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
+    var commands: [Command] = []
+    let model = SessionModel(client: client, id: "s", info: nil, submit: { commands.append($0) })
+    model.supportsSessionInputs = true
+    let event = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"shown"}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(event.utf8))))
+    await model.change(model: "new")
+    let command = try #require(commands.first)
+    let body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(command)) as? [String: Any])
+    #expect(body["expected_incarnation"] as? String == "shown")
 }

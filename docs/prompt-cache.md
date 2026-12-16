@@ -6,10 +6,11 @@ that changed.
 
 ## What a call records
 
-A provider reads a cached prompt only as far as a request repeats the
-one before it. Next to its [usage](context.md#token-usage-and-cost),
-the `call` of an assistant `message` event records what the adapter
-knows about that:
+A provider may reuse a matching prefix from an earlier request. A stable
+prefix can help, but does not guarantee a cache hit. Changes to instructions,
+offered tools, conversation history, or compaction can shorten that prefix.
+Next to its [usage](context.md#token-usage-and-cost),
+the `call` of an assistant `message` event records the available cache data.
 
 | Field of `call` | Meaning |
 | --- | --- |

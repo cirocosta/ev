@@ -4,7 +4,7 @@ The composer is the message input under a session's [feed](feed.md) in
 the viewer, ev's macOS desktop app. A session is one unit of agent work
 that the ev server owns. Type a message and press Enter to send it. The
 same field also runs slash commands, takes image attachments, answers the
-model's questions, and collects review comments.
+model's questions, and starts Live Voice.
 
 The smallest example: click the field (its placeholder reads **Send a
 message, or / for commands**), type `explain this repository`, and press Enter. The model
@@ -18,7 +18,7 @@ field. Ctrl-G can be rebound; see [Commands](commands.md).
 
 | Key | Action |
 | --- | --- |
-| Enter | Sends the message. During a turn, it steers the turn. |
+| Enter | Sends the message. During a turn, it steers that turn; a pending Plan switch can change this to queue. |
 | Cmd-Enter | Queues the message for the next turn. |
 | Shift-Enter | Inserts a newline. |
 | Esc | Closes the topmost open panel over the feed, such as the timeline; otherwise stops the running turn. While the field holds a slash command, clears the field. |
@@ -30,25 +30,14 @@ field. Ctrl-G can be rebound; see [Commands](commands.md).
 What Enter does depends on what the field holds, who controls the
 session, and whether a turn runs:
 
-```mermaid
-flowchart TD
-    K["Enter or Cmd-Enter"] --> S{"Field holds a slash command?"}
-    S -->|"yes"| R["Run the highlighted command"]
-    S -->|"no"| C{"Another client has control?"}
-    C -->|"yes"| A["Ask first, then take control"]
-    C -->|"no"| T{"A turn runs?"}
-    A --> T
-    T -->|"no"| N["Start a turn"]
-    T -->|"yes, Enter"| E["Steer the running turn"]
-    T -->|"yes, Cmd-Enter"| Q["Queue for the next turn"]
-```
-
 - No turn runs: Enter and Cmd-Enter both start a turn with your message.
 - A turn runs: Enter steers it. The model receives your message at its
-  next step, and tool calls that have not started are skipped. The empty
-  field reads **Steer the running turn, or / for commands**.
+  next step. The request names that turn; if it has ended, the server
+  refuses the steer rather than sending it to a later turn.
 - A turn runs: Cmd-Enter queues the message. It runs as its own turn
-  after the current one ends.
+  after the current one ends. A pending Plan switch also makes Enter queue;
+  choose **Steer current turn** to address the current turn explicitly.
+  See [Plan mode](planning.md).
 
 Input that has not run yet shows as a row above the field:
 
@@ -65,11 +54,19 @@ The normal composer is one input, without a permanent control row. To
 stop the turn, press Esc or use `/stop`. A model or effort selected through
 `/model` or `/effort` applies from the next message.
 
+For a new session, the viewer checks the created session's identity and
+live history before it uploads photos or automatically sends the first
+draft. If the identity cannot be confirmed or the session changed, the
+draft and photos stay for review. Editing the handed-off draft cancels its
+automatic send. The initial send waits for its photos to finish uploading.
+If an upload fails, retry or remove the photo before sending.
+
 If a send fails, the viewer puts the text and images back in the field
 and shows `Could not send: <error>. Your message is back in the box.`
-Send it again yourself: an unchanged retry reuses the same input ID, so a
-message that reached the server after all is not recorded twice. Two
-failures have their own text: `Another client took control first; your
+If delivery is unknown, check the feed and use the offered retry for the
+original draft and mode. It retains the input ID and owner. Confirm before
+forgetting that retry: the earlier attempt may already have been accepted.
+Two refusals have their own text: `Another client took control first; your
 message is back in the box`, and `This session is closed`. A closed
 session accepts no input.
 
@@ -82,51 +79,22 @@ input shows, for example, **Control retained by a terminal** above the
 field.
 
 Press Enter once and the viewer asks you to confirm; press Enter again to
-take control and send. The same confirmation applies to `/stop`, `/goal`, `/plan`, and starting
-voice. Esc, approvals, and question answers take control on the first
-action.
+take control and send. `/stop`, `/goal`, implementing a plan, and starting
+voice also ask before taking control. Typing `/plan` takes control at once.
+Esc, approvals, and question answers take control on the first action.
 
 ## Slash commands
 
-Type `/` to list the commands as chips above the field. Keep typing to
-filter. Up and Down move the highlight, Tab or Enter runs the
-highlighted chip, and Esc clears the field. While the chips show, the
-line below the input describes the highlighted command. When no command
-matches, Enter explains how to clear the field.
-A command runs only from a chip, and a command never goes to the model
-as a message. Text that matches no chip is different: `/new later` is
-not a command, so Enter sends it as an ordinary message.
-[Commands](commands.md) has the rules.
+Type `/` to show suggestions, then use Up and Down to select one and
+Enter or Tab to take it. Esc clears the field. A command runs only from a
+suggestion; unmatched text can remain a message. See the
+[slash command catalog](commands.md#slash-commands) for available actions.
 
-| Command | Action |
-| --- | --- |
-| `/new` | Starts a session in this directory. |
-| `/model <name>` | Filters models across providers. Each choice names its provider and applies from the next message. |
-| `/effort <level>` | Switches the reasoning effort. |
-| `/stop` | Stops the running turn. |
-| `/draw` | Reports that drawing a canvas is not built yet. It sends no message and generates no image. |
-| `/goal` | With a space after it, turns the box into Goal mode: Enter sets its text as the objective, and the session works toward it until Jev, ev's completion judge, verifies it. See [Goals](../goals.md). |
-| `/plan` | With a space after it, turns the box into [Plan mode](planning.md) at once and keeps the words typed after it. |
-| `/compact` | Compacts earlier messages to free the model's context. See [Context](../context.md#compact-on-demand). |
-| `/voice`, `/voice on`, `/voice mute`, `/voice unmute`, `/voice off` | Starts, mutes, or ends [voice](#voice). `/voice` alone is `/voice on`. |
-| `/fold`, `/unfold` | Folds or unfolds every turn in the feed. |
-| `/timeline`, `/changes`, `/files` | Shows or hides the timeline, opens the Changes tab, or browses the workspace files. See [Panels](panels.md). |
-| `/search` | Searches this session's feed. |
-| `/fork [prompt]` | Composes a [fork](forks.md) from the last message. |
-| `/rename` | Renames the session. |
-| `/archive` | Archives the session at once, without a confirmation, and removes its managed workspace if it has one. See [Panels](panels.md). |
-| `/help` | Lists the commands. |
-
-A goal's objective, `/stop`, `/compact`, and `/voice` send a request to
-the server and keep their text in the field until the server accepts
-it, so a failure leaves the text for another try. `/plan` leaves the
-field at once and keeps the words after it. `/fork` turns its
-text into the fork's prompt. The other commands clear the field at once.
-
-Starting or resuming a goal needs a completion judge on the server. When
-it is missing, the server refuses the objective and says what to
-enable; see [ev decide](../decide.md). Pausing or clearing an existing
-goal in Details works without it.
+`/plan` and `/goal` followed by a space change the box's mode and keep the
+words after them. Plan mode queues while a switch is pending; a goal's
+objective starts or changes the goal. A goal cannot include photos; remove
+them or send them in a message. See [Plan mode](planning.md) and
+[Goals](../goals.md).
 
 ## Modes
 
@@ -138,14 +106,13 @@ your next Enter goes.
 | **Message** | The default: Enter sends to this session. |
 | **Search this chat** | Feed search is open; see [Feed](feed.md). |
 | **Answering question** | You answer a question from the model. |
-| **Adding a comment** | You write a review comment; see [Feed](feed.md). |
 | **Fork** | Fork mode: Enter creates a [fork](forks.md). |
 | **Plan** | [Plan mode](planning.md) is on, or you typed `/plan`. The box says no words; its placeholder asks what to plan. |
 | **Goal** | A goal is working or being checked, or you typed `/goal`. |
 | **Goal paused** | The session's goal is paused. |
 | **Shell mode** | The first character of the session draft is a literal `!`. |
 
-Search, answers, and comments use their own field. Your message draft
+Search and answers use their own field. Your message draft
 stays as it was and returns when you leave them.
 
 ## Run a shell command
@@ -180,8 +147,7 @@ and `high`; a provider that uses the `claude` adapter offers `low`,
 The composer has no permission picker: it changes only the provider,
 model, and effort of a session. The inspector panel shows the session's
 permission mode, for example **Permissions: ask** or **Permissions:
-read-only**. A session keeps the mode it started with, and `/new` starts
-its session in the same mode. In fork mode the
+read-only**. In fork mode the
 pickers are replaced by **Inherited session settings**.
 
 ## Attachments
@@ -194,17 +160,16 @@ and so on.
 
 Each image becomes a chip above the field. The viewer scales an image
 whose longer side exceeds 2048 pixels down to that size, encodes it to
-fit an 8 MiB budget, and uploads it to the session's server. The chip
+fit an 8 MiB budget, and uploads it to the session's server. Images over
+50 million pixels are rejected. The chip
 shows **Preparing**, an upload percentage, the size when ready, or
 **Failed** with retry and remove controls. A message does not send while
 an image is still uploading or has failed. The viewer says which, for
 example `NAME is still uploading` or `NAME did not upload. Retry it or
 remove it.` Wait, retry the image, or remove it.
 
-`/draw` currently reports that drawing a canvas is not built yet. It does
-not create an attachment or generate an image. [Canvas](canvas.md)
-describes the retired viewer's drawing workflow.
-[Documents](documents.md) covers how images are prepared and previewed.
+Use `/draw` to open the drawing canvas and make an attachment. See
+[Canvas](canvas.md) and [Documents](documents.md).
 
 ## Mentions in a new session
 
@@ -236,25 +201,11 @@ checkout in a named subdirectory of the session volume. If preparation
 fails, Desk shows the error and keeps the prompt instead of sending it to an
 empty workspace. A repository copy cannot be combined with `@dir:`.
 
-In Desk, `@dir:` offers recent working directories on the selected machine
-and starts browsing in its home folder. Type an absolute path or a path
-under `~/` to filter the folders there. Start the current segment with `.`
-to see hidden folders. Tab accepts the suggested completion when the
-server listed the whole folder. Right or `/` opens the highlighted folder.
-Left after a trailing slash moves up, and Enter uses the highlighted path:
-the row on screen, even if a listing arrives as you press it. A folder
-spelled exactly as typed comes before one that differs in case. Up and Down
-list the folder they rest on in the background, so opening it is immediate.
-Choose **Use this path** to use exactly what you typed, even while the
-listing is pending or the server does not offer browsing.
-
-Repositories used on the selected machine appear in the picker and as
-suggestions in the Repository field. The suggestions use recent session
-inputs, with frequently used repositories first. Selecting one prefills
-its endpoint and last-used branch for confirmation. It never reuses a
-previous session's pinned commit. SSH and HTTPS endpoints remain separate.
-Previous sessions are not searched here; use the session's fork action or
-an archive's **Start from context** for conversation context.
+For `@dir:`, browse directories on the selected machine or type an
+absolute path or a path under `~/`. **Use this path** accepts the typed
+path even if browsing is unavailable. Repository suggestions draw on
+recent session inputs; choosing one still requires confirmation and does
+not reuse a previous pinned commit. See [Workspace](workspace.md).
 
 Desk shows the machine, project, and directory above the input. Choose a
 segment to change it. For an explicit selection, hover or focus the segment
@@ -267,28 +218,20 @@ Repository field, Tab or Enter accepts its highlighted suggestion before
 the form can add a copy. Esc dismisses those suggestions first, then
 closes setup on the next press. Adding context returns to the prompt.
 
-The viewer refuses combinations that cannot work, and keeps your prompt:
+The viewer refuses incompatible selections, such as combining an
+in-place directory with copied inputs, and keeps your prompt.
 
-- `Only one project can organize a session. Remove the existing project
-  mention first.`
-- `Only one directory can be used. Remove the existing directory mention
-  first.`
-- `Directory sessions work in place and cannot use copied inputs or
-  managed outputs.`
-
-The new-session screen has no slash commands: a first message that
-starts with `/` is sent as text.
+On the new-session screen, `/plan` and `/goal` followed by a space
+select the first message's mode. Other slash text is sent as a message.
 [Workspace](workspace.md) describes the new-session screen, and
 [Sessions](../sessions.md) describes inputs.
 
 ## Questions and approvals
 
 When the model calls its `ask` tool, the session waits for your answer.
-The composer turns into an answer form on its own when that would not
-displace anything: no message text, attachments, pending send, fork
-draft, or review comments, with Plan mode off and no active goal.
-Otherwise the feed row reads **Answer in composer** and the composer
-shows **Question waiting · Resume answering**; click either one.
+The composer can show the answer form while preserving your message draft.
+Choose **Message mode** to return to the draft, then **Question waiting ·
+Resume answering** or the feed row to return to the form.
 
 The form shows one question at a time, with its position, such as
 **Answering question · 1 of 2**.
@@ -309,10 +252,7 @@ on the approval's row in the [feed](feed.md).
 
 ## Review comments
 
-Comments that you add in the feed wait as drafts. While any wait, a chip
-above the field reads, for example, **2 comments · Send review**. Press
-Enter or click the chip to send them as one review; the text in the field
-becomes the review's summary. See [Feed](feed.md) for adding comments.
+The session composer does not submit feed review comments.
 
 ## The draft editor
 
@@ -328,43 +268,24 @@ the session, under the feed. Drag the divider to resize it.
 
 ## Voice
 
-Voice is a spoken conversation with one session: you talk, and the
-replies are spoken back. Start it with `/voice`; it has no default key.
-A bar above the field shows **Connecting**, **Listening**, **Speaking**,
-**Muted**, or **Voice stopped**. `/voice mute`, `/voice unmute`, and
-`/voice off` control it. You can still type and send messages while
-voice is on.
+Open a session and click the microphone in its message box, or enter
+`/voice`. You can also bind **Start or End Voice** in Settings > Shortcuts.
+On the first start in a viewer run, confirm the session and machine. The Mac
+running the viewer supplies the microphone and plays the reply. The selected
+ev server relays audio to Codex and saves the final voice lines in that session.
+If macOS asks for microphone access, allow it to join the conversation.
 
-The local ev server runs the voice conversation, so the microphone is
-the one on the machine that runs that server. If macOS denies access,
-the viewer tells you to allow it in System Settings > Privacy & Security
-> Microphone.
+You can type while listening or speaking. **Mute** closes your microphone
+input and **Unmute** opens it again. **Cut In** stops the current spoken
+reply. **End** leaves the room. The corresponding slash commands are
+`/voice on`, `/voice mute`, `/voice unmute`, and `/voice off`.
+
+Switching tabs, hiding the window, or using another app keeps the call
+in its original session. Open ev's menu bar item to show that session,
+mute, unmute, or end the call. It shares the dictation menu and works when
+dictation is disabled. Starting voice in another session asks you to confirm
+the move and waits for the first room to release. Closing the owning session
+tab ends the call. If the call is interrupted, use **Rejoin** to try again.
 
 Voice is separate from [Dictation](dictation.md), which types what you
 say into any app.
-
-## For contributors
-
-- [composer.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/composer.rs): the presentation:
-  `Mode`, `Control`, the chips, pickers, footer, and send button. It
-  holds no state of its own.
-- [composing.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/composing.rs): the
-  behavior: `SessionView::send`, slash command dispatch in
-  `execute_command`, and the waiting rows.
-- [commands.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/commands.rs): the slash command
-  catalog and its suggestions.
-- [steering.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/steering.rs): control,
-  stopping, and approval decisions.
-- [attaching.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/attaching.rs): image
-  chips and uploads; preparation is in
-  [images.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/images.rs).
-- [asking.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/asking.rs) and
-  [question.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/question.rs): the answer form.
-- [draft_editor.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/draft_editor.rs): the draft
-  editor. [new_session.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/new_session.rs):
-  mentions.
-- [voicing.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/voicing.rs) and
-  [voice.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/voice.rs): voice.
-- [editor.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-ui/src/editor.rs): the text field and
-  its editing keys; the remaining configurable editor shortcut is in
-  [model.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/shortcuts/model.rs).

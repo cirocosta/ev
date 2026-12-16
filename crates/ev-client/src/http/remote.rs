@@ -114,11 +114,7 @@ fn send_with(
         .get("ETag")
         .and_then(|tag| tag.to_str().ok())
         .map(str::to_owned);
-    let lineage = response
-        .headers()
-        .get("x-ev-lineage")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let lineage = super::response_lineage(response.headers())?;
     Ok(Response {
         status,
         etag,

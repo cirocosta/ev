@@ -972,7 +972,7 @@ impl Desk {
     pub(crate) fn handle_mail(
         &mut self,
         ui: &mut Ui,
-        completed_starts: &mut Vec<(u64, Result<SessionKey, ev_live::RequestError>)>,
+        completed_starts: &mut Vec<(u64, Result<ev_live::CreatedSession, ev_live::RequestError>)>,
     ) -> Vec<u64> {
         let mut reloads = Vec::new();
         let mut sync_picker = false;

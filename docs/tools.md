@@ -169,9 +169,11 @@ ev ask --permissions read-only "review the error handling in src/"
 ```
 
 ev refuses each call below before it runs. It records no approval
-request and asks no one, attended or not. The failed result names the
-mode, and the session's prompt states it once, so the model reads and
-reports instead of retrying.
+request and asks no one, attended or not. The session's prompt states
+the mode, so the model reads and reports instead of retrying. Native
+requests do not offer `experiment`, `write_file`, or `edit_file` in this
+mode. Attempts to call them directly or through `codemode` fail as unavailable.
+Other refused calls name the mode in their result.
 
 | Refused | Still works |
 | --- | --- |

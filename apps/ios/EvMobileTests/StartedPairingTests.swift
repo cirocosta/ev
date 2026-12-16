@@ -1,7 +1,14 @@
 @testable import ev
-import EvKit
+@testable import EvKit
 import Foundation
 import Testing
+
+final class WaitingFeedStub: URLProtocol, @unchecked Sendable {
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {}
+    override func stopLoading() {}
+}
 
 /// A session started on A whose page is still open when A is paired
 /// again under another token (#1691): the page is made again with the
@@ -23,15 +30,22 @@ struct StartedPairingTests {
     private func submissions(_ started: Started, on endpoint: Endpoint, wait: Bool) async -> Int {
         let count = Count()
         let once = started.opening(on: endpoint)
+        let firsts = FirstInputs(directory: directory)
+        if !once.input.isEmpty, !once.message.isEmpty {
+            try? await firsts.keep(FirstInput(id: once.input, text: once.message), for: started.ref, pairing: endpoint.pairing)
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WaitingFeedStub.self]
         let model = SessionModel(
-            client: EvClient(endpoint: endpoint), id: started.ref.id, info: nil, first: once.message,
-            firstID: once.input, fresh: once.live, firsts: FirstInputs(directory: directory),
+            client: EvClient(endpoint: endpoint, clientName: "started", configuration: configuration), id: started.ref.id, info: fixtureInfo(id: started.ref.id), first: once.message,
+            firstID: once.input, fresh: once.live, firsts: firsts,
             submit: { command in
-                if case .submit = command {
+                if case .submitGuarded = command {
                     count.submits += 1
                 }
             }
         )
+        model.supportsSessionInputs = true
         let follow = Task { await model.follow() }
         let deadline = ContinuousClock.now + .seconds(wait ? 3 : 1)
         while ContinuousClock.now < deadline, !(wait && count.submits > 0) {

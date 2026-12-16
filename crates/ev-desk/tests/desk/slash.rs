@@ -148,7 +148,9 @@ fn a_command_that_matches_nothing_says_so_and_never_sends() {
     rig.enter(false);
     settle_sent(&mut rig, &bus, 1);
     // the only command is the message: the Enter on /zzz sent nothing
-    assert!(matches!(&bus.sent()[0], Command::Submit { text, .. } if text == "ok"));
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { expected_planning: false, text, .. } if text == "ok")
+    );
     assert_eq!(bus.sent().len(), 1);
 }
 
@@ -159,7 +161,9 @@ fn a_line_that_adds_text_to_a_command_without_choices_is_a_message() {
     assert!(composer(&mut rig).slash_items().is_none());
     rig.enter(false);
     settle_sent(&mut rig, &bus, 1);
-    assert!(matches!(&bus.sent()[0], Command::Submit { text, .. } if text == "/new later"));
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { expected_planning: false, text, .. } if text == "/new later")
+    );
 }
 
 #[test]
@@ -190,7 +194,9 @@ fn tab_shows_a_commands_choices_and_picking_one_stages_it_for_the_next_message()
         &bus.sent()[0],
         Command::Configure { model, .. } if model == "gpt-b"
     ));
-    assert!(matches!(&bus.sent()[1], Command::Submit { text, .. } if text == "go"));
+    assert!(
+        matches!(&bus.sent()[1], Command::PlanQueue { expected_planning: false, text, .. } if text == "go")
+    );
 }
 
 #[test]
@@ -216,6 +222,20 @@ fn effort_lists_the_values_and_marks_the_one_in_use() {
     } else {
         s.detail == format!("Use {} from the next message", s.label)
     }));
+}
+
+#[test]
+fn stop_keeps_its_text_when_the_turn_id_is_missing() {
+    let journal = running().replace(r#""turn_start":{"id":"t1"}"#, r#""turn_start":{"id":""}"#);
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    typed(&mut rig, "/stop");
+    rig.enter(false);
+    assert_eq!(text(&mut rig), "/stop");
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("The running turn is unavailable; nothing was stopped.")
+    );
+    assert!(bus.sent().is_empty());
 }
 
 #[test]
@@ -259,7 +279,13 @@ fn stop_without_a_turn_says_so() {
     rig.type_text("hello");
     rig.enter(false);
     settle_sent(&mut rig, &bus, 1);
-    assert!(matches!(&bus.sent()[0], Command::Submit { .. }));
+    assert!(matches!(
+        &bus.sent()[0],
+        Command::PlanQueue {
+            expected_planning: false,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -296,11 +322,18 @@ fn a_command_for_the_controller_asks_first_when_another_client_has_control() {
         Some("A terminal has control. Press Enter again to take control and stop the turn.")
     );
     assert_eq!(text(&mut rig), "/stop");
+    // Confirmation for a previous turn cannot authorize takeover on its successor.
+    bus.replace_running_turn(&mut rig);
     rig.enter(false);
-    settle_sent(&mut rig, &bus, 2);
-    assert_eq!(bus.sent()[0], Command::Claim, "control first");
-    assert!(matches!(bus.sent()[1], Command::Interrupt { .. }));
-    assert_eq!(bus.sent().len(), 2, "the first Enter sent nothing");
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("A terminal has control. Press Enter again to take control and stop the turn.")
+    );
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Interrupt { turn, take_control: true }] if turn == "t2")
+    );
 }
 
 #[test]
@@ -485,7 +518,13 @@ fn a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip() {
     rig.type_text("x");
     rig.enter(false);
     settle_sent(&mut rig, &bus, 1);
-    assert!(matches!(&bus.sent()[0], Command::Submit { .. }));
+    assert!(matches!(
+        &bus.sent()[0],
+        Command::PlanQueue {
+            expected_planning: false,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -548,8 +587,10 @@ fn a_multiline_model_draft_is_a_message() {
     assert!(composer(&mut rig).slash_items().is_none());
     rig.enter(false);
     settle_sent(&mut rig, &bus, 1);
-    assert!(matches!(&bus.sent()[0], Command::Submit { text, .. }
-        if text == "/model next\nexplain this syntax"));
+    assert!(
+        matches!(&bus.sent()[0], Command::PlanQueue { expected_planning: false, text, .. }
+        if text == "/model next\nexplain this syntax")
+    );
 }
 
 #[test]
@@ -599,7 +640,7 @@ fn duplicate_model_names_keep_the_actual_provider_when_switching() {
         matches!(&bus.sent()[0], Command::Configure { provider, model, .. } if provider == "codex" && model == "shared")
     );
     assert!(
-        matches!(&bus.sent()[1], Command::Submit { text, .. } if text == "use the other provider")
+        matches!(&bus.sent()[1], Command::PlanQueue { expected_planning: false, text, .. } if text == "use the other provider")
     );
 }
 

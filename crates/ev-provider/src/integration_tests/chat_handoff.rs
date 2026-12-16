@@ -101,6 +101,38 @@ fn run(
     (result, progress, fixture.finish())
 }
 #[test]
+fn usage_on_error_frame_is_counted_once_across_a_retry() {
+    let failed = event(json!({"error":{"code":"server_error","message":"retry"},
+        "usage":{"prompt_tokens":17,"completion_tokens":9,
+            "prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":2}}}));
+    let success = event(
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":null}],
+        "usage":{"prompt_tokens":8,"completion_tokens":1,
+            "prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}),
+    ) + &finish();
+    let (result, _, requests) = run(vec![(200, failed), (200, success)], false);
+    let response = result.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        (response.usage.input_tokens, response.usage.output_tokens),
+        (25, 10)
+    );
+    assert_eq!(
+        (
+            response.usage.cached_input_tokens,
+            response.usage.cache_write_tokens
+        ),
+        (4, 2)
+    );
+    assert_eq!(
+        response.stats.cache.unwrap().reported,
+        CacheReported {
+            read: true,
+            write: true
+        }
+    );
+}
+#[test]
 fn a_call_reports_the_cache_counts_of_the_attempt_that_answered() {
     let reported = |response: &Response| response.stats.cache.map(|cache| cache.reported);
     // the first attempt counted cached input and broke off; the second

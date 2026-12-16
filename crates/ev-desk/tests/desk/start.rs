@@ -48,21 +48,19 @@ impl Source for Starter {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        if !self.0.live.load(Ordering::SeqCst) {
-            return Box::pin(async move { cancel.cancelled().await });
-        }
+        let ledger = Arc::clone(&self.0);
         let streams = Arc::clone(&self.0.streams);
         let id = session.id.to_string();
         Box::pin(async move {
-            let live: ev_protocol::Event = serde_json::from_value(serde_json::json!({
-                "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
-                "live": {"status": {"activity": ""}, "controller": "", "text": ""}}))
-            .expect("live");
-            let signals = vec![
-                ev_live::Signal::Connected,
-                ev_live::Signal::Event(Box::new(live)),
-            ];
-            let _ = out.send(ev_live::Batch::now(signals)).await;
+            while !ledger.live.load(Ordering::SeqCst) {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+                }
+            }
+            let _ = out
+                .send(common::started_session(&id, "fixture-incarnation"))
+                .await;
             loop {
                 tokio::select! {
                     () = cancel.cancelled() => return,
@@ -103,6 +101,8 @@ impl Source for Starter {
         })
     }
 
+    common::record_bound_commands!();
+
     fn request(
         &self,
         session: SessionKey,
@@ -110,6 +110,23 @@ impl Source for Starter {
     ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
         self.0.sent.lock().expect("sent").push((session, command));
         Box::pin(async { Ok(()) })
+    }
+
+    fn request_planning(
+        &self,
+        session: SessionKey,
+        enabled: bool,
+    ) -> ev_live::BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>>
+    {
+        let answer = self.request(session, Command::Planning { enabled });
+        Box::pin(async move {
+            answer.await?;
+            Ok(Some(ev_protocol::command::Accepted {
+                seq: 2,
+                lineage: Some("fixture".into()),
+                ..Default::default()
+            }))
+        })
     }
 
     fn request_on_route(
@@ -181,7 +198,7 @@ impl Source for Starter {
         route: ev_live::DirectoryRoute,
         create: VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         if !route.is_current() {
             return Box::pin(async { Err(RequestError::new("Original route retired")) });
         }
@@ -193,7 +210,7 @@ impl Source for Starter {
         machine: Arc<str>,
         create: VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         let id = create.id.as_str().into();
         self.0
             .volumes
@@ -209,7 +226,10 @@ impl Source for Starter {
             }
             match failure {
                 Some(error) => Err(error),
-                None => Ok(SessionKey { machine, id }),
+                None => Ok(ev_live::CreatedSession {
+                    key: SessionKey { machine, id },
+                    incarnation: Some("fixture-incarnation".into()),
+                }),
             }
         })
     }
@@ -218,7 +238,7 @@ impl Source for Starter {
         &self,
         machine: Arc<str>,
         create: Create,
-    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
             while ledger.hold.load(Ordering::SeqCst) {
@@ -232,9 +252,12 @@ impl Source for Starter {
                 .push((machine.to_string(), create));
             match ledger.failures.lock().expect("failures").pop_front() {
                 Some(error) => Err(error),
-                None => Ok(SessionKey {
-                    machine,
-                    id: id.as_str().into(),
+                None => Ok(ev_live::CreatedSession {
+                    key: SessionKey {
+                        machine,
+                        id: id.as_str().into(),
+                    },
+                    incarnation: Some("fixture-incarnation".into()),
                 }),
             }
         })
@@ -284,6 +307,7 @@ fn page(rig: &mut Rig) -> Option<&'static str> {
 #[test]
 fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     // a window with nothing to open starts on Home, and so does Cmd-N
     assert_eq!(page(&mut rig), Some("home"));
     rig.cmd('n', code::N);
@@ -317,7 +341,7 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
     });
     let sent = ledger.sent.lock().expect("sent").clone();
     assert!(
-        matches!(&sent[0], (k, Command::Submit { text, .. }) if *k == key && text == "fix the build"),
+        matches!(&sent[0], (k, Command::PlanQueue { expected_planning: false, text, .. }) if *k == key && text == "fix the build"),
         "{sent:?}"
     );
 }
@@ -328,7 +352,7 @@ const JIRA: &str = "ticket=jira:https://acme.atlassian.net/browse/APP-42";
 
 fn nothing_created(ledger: &Ledger) {
     assert_eq!(created(ledger), [] as [(String, Create); 0]);
-    assert!(ledger.volumes.lock().unwrap().is_empty());
+    assert_eq!(ledger.volumes.lock().unwrap().as_slice(), []);
 }
 
 #[test]
@@ -370,6 +394,7 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
 #[test]
 fn sourced_start_shows_progress_and_keeps_an_editable_unsent_draft() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     ledger.hold.store(true, Ordering::SeqCst);
     rig.type_text("@code=git:https://github.com/acme/app.git#main ");
     rig.click_label("Start");
@@ -385,11 +410,11 @@ fn sourced_start_shows_progress_and_keeps_an_editable_unsent_draft() {
     rig.click_label("First message");
     rig.cmd('e', code::E);
     rig.type_text("review the checkout");
-    assert!(ledger.sent.lock().unwrap().is_empty());
+    assert_eq!(ledger.sent.lock().unwrap().as_slice(), []);
     ledger.hold.store(false, Ordering::SeqCst);
     rig.settle("the edited draft is sent after readiness", |_| {
         ledger.sent.lock().unwrap().iter().any(|(_, command)| {
-            matches!(command, Command::Submit { text, .. } if text.contains("review the checkout"))
+            matches!(command, Command::PlanQueue { expected_planning: false, text, .. } if text.contains("review the checkout"))
         })
     });
     assert!(rig.center_of("Not sent yet").is_none());
@@ -427,7 +452,7 @@ fn a_ready_reply_on_a_retired_route_cannot_send_or_retarget_the_draft() {
     );
     assert!(rig.desk().active_key().is_none());
     assert_eq!(ledger.volumes.lock().unwrap().len(), 1);
-    assert!(sent(&ledger).is_empty());
+    assert_eq!(sent(&ledger), []);
 }
 
 #[test]
@@ -448,6 +473,33 @@ fn completing_a_pending_start_does_not_select_it_over_another_tab() {
     });
     assert_eq!(rig.desk().active_key(), Some(&key));
     assert!(!rig.desk().pending_setup_shown("Preparing workspace"));
+}
+
+#[test]
+fn background_start_keeps_its_handoff_until_presented() {
+    let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review the checkout");
+    rig.enter(false);
+    rig.settle("the create is in progress", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let id = ledger.volumes.lock().unwrap()[0].1.id.clone();
+    let other = SessionKey::new("alpha", "elsewhere");
+    rig.desk().open_session(&other);
+    rig.pump();
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the new session opens in the background", |desk| {
+        desk.tabs().len() == 2
+    });
+    assert_eq!(rig.desk().active_key(), Some(&other));
+    assert_eq!(ledger.sent.lock().unwrap().as_slice(), []);
+    let started = SessionKey::new("alpha", &id);
+    rig.desk().open_session(&started);
+    rig.settle("the presented handoff sends", |_| ledger.sent.lock().unwrap().iter().any(|(key, command)| {
+        key == &started && matches!(command, Command::PlanQueue { text, expected_planning: false, .. } if text.contains("review the checkout"))
+    }));
 }
 
 #[test]
@@ -472,11 +524,11 @@ fn closing_a_pending_start_does_not_send_its_draft() {
         rig.pump();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert!(ledger.sent.lock().unwrap().is_empty());
+    assert_eq!(ledger.sent.lock().unwrap().as_slice(), []);
     rig.click_label("Discard draft");
     assert!(rig.center_of("Preparing workspace").is_none());
     assert!(rig.desk().active_key().is_none());
-    assert!(ledger.sent.lock().unwrap().is_empty());
+    assert_eq!(ledger.sent.lock().unwrap().as_slice(), []);
 }
 
 #[test]
@@ -505,13 +557,22 @@ fn ready_mail_in_the_close_click_frame_does_not_send_the_draft() {
     rig.send(click(PointerKind::Up));
     let waker = rig.script.host().waker();
     let key = SessionKey::new("alpha", &id);
-    rig.desk().inbox().push(Mail::Created(id, Ok(key)), &waker);
+    rig.desk().inbox().push(
+        Mail::Created(
+            id,
+            Ok(ev_live::CreatedSession {
+                key,
+                incarnation: Some("fixture-incarnation".into()),
+            }),
+        ),
+        &waker,
+    );
     rig.pump();
     assert!(rig.center_of("Discard draft").is_some());
     assert!(rig.desk().active_key().is_none());
     rig.click_label("Discard draft");
     assert!(rig.desk().active_key().is_none());
-    assert!(sent(&ledger).is_empty());
+    assert_eq!(sent(&ledger), []);
 }
 
 fn save_off_layout_draft(records: &ev_desk::record::Records, key: &SessionKey) {
@@ -544,9 +605,16 @@ fn an_off_layout_saved_draft_stops_handoff_after_relaunch() {
     let id = ledger.volumes.lock().unwrap()[0].1.id.clone();
     let waker = rig.script.host().waker();
     // Simulate a ready answer whose destination already has local work.
-    rig.desk()
-        .inbox()
-        .push(Mail::Created(id, Ok(key.clone())), &waker);
+    rig.desk().inbox().push(
+        Mail::Created(
+            id,
+            Ok(ev_live::CreatedSession {
+                key: key.clone(),
+                incarnation: Some("fixture-incarnation".into()),
+            }),
+        ),
+        &waker,
+    );
     rig.pump();
     assert!(
         rig.desk()
@@ -554,7 +622,7 @@ fn an_off_layout_saved_draft_stops_handoff_after_relaunch() {
             .is_some_and(|why| why.contains("already has a draft"))
     );
     assert_eq!(gate.started(), 0, "Ready must only consult metadata");
-    assert!(sent(&ledger).is_empty());
+    assert_eq!(sent(&ledger), []);
     rig.desk().open_session(&key);
     rig.settle("the destination read is held", |_| gate.started() == 1);
     let other = SessionKey::new("alpha", "unrelated");
@@ -575,7 +643,7 @@ fn an_off_layout_saved_draft_stops_handoff_after_relaunch() {
         "tab pressure must not evict the unresolved draft"
     );
     rig.desk().open_session(&key);
-    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "");
     // Discovery registered beta, rotating the folder cache's shared absence
     // stamp, but alpha is still unregistered.
     retire_absent();
@@ -593,7 +661,105 @@ fn an_off_layout_saved_draft_stops_handoff_after_relaunch() {
             .unwrap()
             .contains("pending draft")
     );
+    assert_eq!(sent(&ledger), []);
+}
+
+#[test]
+fn direct_handoff_keeps_an_open_or_closed_session_draft() {
+    for close in [false, true] {
+        let (mut rig, ledger) = rig();
+        ledger
+            .failures
+            .lock()
+            .unwrap()
+            .push_back(RequestError::Uncertain("lost create reply".into()));
+        rig.type_text("home draft");
+        rig.enter(false);
+        rig.settle("the create reply is unknown", |desk| {
+            desk.start_failure().is_some()
+        });
+        let id = created(&ledger)[0].1.id.clone();
+        let key = SessionKey::new("alpha", &id);
+        rig.desk().open_session(&key);
+        rig.pump();
+        rig.cmd('l', code::L);
+        rig.type_text("existing session draft");
+        if close {
+            rig.click_label("Close Tab");
+        }
+        rig.cmd('n', code::N);
+        let waker = rig.script.host().waker();
+        rig.desk().inbox().push(
+            Mail::Created(
+                id,
+                Ok(ev_live::CreatedSession {
+                    key: key.clone(),
+                    incarnation: Some("fixture-incarnation".into()),
+                }),
+            ),
+            &waker,
+        );
+        rig.pump();
+        assert!(
+            rig.desk()
+                .start_failure()
+                .is_some_and(|why| why.contains("already has a draft"))
+        );
+        assert_eq!(rig.desk().start_message(), Some("home draft"));
+        assert!(sent(&ledger).is_empty());
+        rig.desk().open_session(&key);
+        assert_eq!(
+            rig.desk().feed().unwrap().composer.field.text(),
+            "existing session draft"
+        );
+    }
+}
+
+#[test]
+fn direct_handoff_checks_off_layout_saved_drafts_before_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = ev_desk::record::Records::new(dir.path());
+    let key = SessionKey::new("alpha", "existing");
+    save_off_layout_draft(&records, &key);
+    let gate = Arc::new(ev_desk::record::DraftReadGate::default());
+    let (mut rig, ledger) = rig_with_records(Some(records.with_draft_read_gate(Arc::clone(&gate))));
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::Uncertain("lost create reply".into()));
+    rig.type_text("home draft");
+    rig.enter(false);
+    rig.settle("the create reply is unknown", |desk| {
+        desk.start_failure().is_some()
+    });
+    let id = created(&ledger)[0].1.id.clone();
+    let waker = rig.script.host().waker();
+    rig.desk().inbox().push(
+        Mail::Created(
+            id,
+            Ok(ev_live::CreatedSession {
+                key: key.clone(),
+                incarnation: Some("fixture-incarnation".into()),
+            }),
+        ),
+        &waker,
+    );
+    rig.pump();
+    assert!(
+        rig.desk()
+            .start_failure()
+            .is_some_and(|why| why.contains("already has a draft"))
+    );
+    assert_eq!(rig.desk().start_message(), Some("home draft"));
+    assert_eq!(gate.started(), 0);
     assert!(sent(&ledger).is_empty());
+    rig.desk().open_session(&key);
+    rig.settle("the saved draft read is waiting", |_| gate.started() == 1);
+    gate.release();
+    rig.settle("the saved draft survives", |desk| {
+        desk.feed().unwrap().composer.field.text() == "saved session draft"
+    });
 }
 
 #[test]
@@ -613,7 +779,7 @@ fn a_replaced_route_rejects_a_held_saved_draft_read() {
     *ledger.route.lock().unwrap() = Some(replacement);
     gate.release();
     deliver_saved_draft_reply(&mut rig);
-    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "");
     rig.click_label("Close Tab");
     rig.desk().open_session(&key);
     rig.settle(
@@ -621,7 +787,7 @@ fn a_replaced_route_rejects_a_held_saved_draft_read() {
         |desk| desk.feed().unwrap().composer.field.text() == "saved session draft",
     );
     assert_eq!(gate.started(), 2);
-    assert!(sent(&ledger).is_empty());
+    assert_eq!(sent(&ledger), []);
 }
 
 #[test]
@@ -654,7 +820,7 @@ fn a_closed_session_draft_stops_the_pending_handoff() {
             .unwrap()
             .contains("pending draft")
     );
-    assert!(sent(&ledger).is_empty());
+    assert_eq!(sent(&ledger), []);
     rig.desk().open_session(&key);
     assert_eq!(
         rig.desk().feed().unwrap().composer.field.text(),
@@ -684,10 +850,10 @@ fn route_replacement_after_handoff_cannot_redirect_a_shell_draft() {
     rig.settle("original write refused", |desk| {
         desk.feed()
             .and_then(|f| f.composer.error())
-            .is_some_and(|why| why.contains("Original write route retired"))
+            .is_some_and(|why| why.contains("original session connection changed"))
     });
     assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "!pwd");
-    assert!(sent(&ledger).is_empty());
+    assert_eq!(sent(&ledger), []);
 }
 
 #[test]
@@ -708,7 +874,7 @@ fn source_only_start_opens_without_waiting_on_or_sending_a_saved_draft() {
         desk.pending_setup_shown("Preparing workspace")
             && !ledger.volumes.lock().unwrap().is_empty()
     });
-    assert!(created(&ledger).is_empty());
+    assert_eq!(created(&ledger), []);
     let id = {
         let volumes = ledger.volumes.lock().unwrap();
         assert_eq!(volumes.len(), 1);
@@ -723,11 +889,20 @@ fn source_only_start_opens_without_waiting_on_or_sending_a_saved_draft() {
     };
     let waker = rig.script.host().waker();
     let inbox = rig.desk().inbox().clone();
-    inbox.push(Mail::Created(id, Ok(key.clone())), &waker);
+    inbox.push(
+        Mail::Created(
+            id,
+            Ok(ev_live::CreatedSession {
+                key: key.clone(),
+                incarnation: Some("fixture-incarnation".into()),
+            }),
+        ),
+        &waker,
+    );
     rig.settle("source-only Ready opens while the read is held", |desk| {
         desk.active_key() == Some(&key) && gate.started() == 1
     });
-    assert!(rig.desk().feed().unwrap().composer.field.text().is_empty());
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "");
     rig.cmd('l', code::L);
     rig.type_text("newer draft");
     gate.release();
@@ -736,7 +911,7 @@ fn source_only_start_opens_without_waiting_on_or_sending_a_saved_draft() {
         rig.desk().feed().unwrap().composer.field.text(),
         "newer draft"
     );
-    assert!(sent(&ledger).is_empty(), "no first message");
+    assert_eq!(sent(&ledger), [], "no first message");
 }
 
 fn deliver_saved_draft_reply(rig: &mut Rig) {
@@ -762,6 +937,7 @@ fn deliver_saved_draft_reply(rig: &mut Rig) {
 #[test]
 fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_message() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     let project = "project-1";
     rig.desk().stage_home(
         &[(project, "Project")],
@@ -812,7 +988,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
             .start_message()
             .is_some_and(|m| m.ends_with("first message"))
     );
-    assert!(ledger.sent.lock().unwrap().is_empty());
+    assert_eq!(ledger.sent.lock().unwrap().as_slice(), []);
     rig.click_label("Retry");
     rig.settle("first message after preparation", |_| {
         !ledger.sent.lock().unwrap().is_empty()
@@ -848,13 +1024,99 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
         .map(|line| ev_protocol::VolumeInput::parse(line).unwrap())
     );
     let sent = ledger.sent.lock().unwrap();
-    assert!(matches!(&sent[..], [(key, Command::Submit { text, .. })]
-        if &*key.machine == "beta" && *key.id == request.id && text.ends_with("first message")));
+    assert!(
+        matches!(&sent[..], [(key, Command::PlanQueue { expected_planning: false, text, .. })]
+        if &*key.machine == "beta" && *key.id == request.id && text.ends_with("first message"))
+    );
+}
+
+#[test]
+fn home_message_waits_for_the_follow_to_go_live() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("first message");
+    rig.enter(false);
+    rig.settle("the new session opens", |desk| desk.active_key().is_some());
+    for _ in 0..5 {
+        rig.pump();
+    }
+    assert_eq!(sent(&ledger), []);
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "first message"
+    );
+    ledger.live.store(true, Ordering::SeqCst);
+    rig.settle("the live follow sends the draft", |_| {
+        !sent(&ledger).is_empty()
+    });
+    assert!(
+        matches!(&sent(&ledger)[..], [Command::PlanQueue { expected_planning: false, text, .. }] if text == "first message")
+    );
+}
+
+#[test]
+fn an_edit_in_the_first_live_frame_cancels_automatic_plan_and_goal() {
+    for command in ["plan", "goal"] {
+        for edit in [false, true] {
+            let (mut rig, ledger) = rig();
+            rig.type_text(&format!("/{command} original"));
+            rig.enter(false);
+            rig.settle("the new session opens", |desk| desk.active_key().is_some());
+            rig.cmd('l', code::L);
+            let slot = rig.desk().feed().unwrap().slot().clone();
+            let before = slot.generation();
+            if edit {
+                rig.queue_paste(Some(" amended"), None);
+            }
+            ledger.live.store(true, Ordering::SeqCst);
+            common::connection_display::Harness::published(&slot, before, |snap| {
+                snap.status == ev_live::Status::Live
+            });
+            rig.pump();
+            if edit {
+                assert_eq!(
+                    rig.desk().feed().unwrap().composer.field.text(),
+                    "original amended"
+                );
+                let key = rig.desk().active_key().unwrap().clone();
+                rig.desk().hub().request(
+                    &key,
+                    Command::Submit {
+                        text: "marker".into(),
+                        id: "start-frame-barrier".into(),
+                        mode: ev_live::SubmitMode::Queue,
+                        attachments: Vec::new(),
+                        take_control: false,
+                    },
+                );
+                rig.settle("the command barrier arrives", |_| {
+                    sent(&ledger).iter().any(|command| {
+                        matches!(command, Command::Submit { id, .. } if id == "start-frame-barrier")
+                    })
+                });
+                assert!(
+                    matches!(sent(&ledger).as_slice(), [Command::Submit { id, .. }] if id == "start-frame-barrier"),
+                    "{command}: {:?}",
+                    sent(&ledger)
+                );
+            } else {
+                rig.settle("the unchanged setup is sent", |_| {
+                    sent(&ledger).iter().any(|sent| {
+                        matches!(
+                            (command, sent),
+                            ("plan", Command::Planning { enabled: true })
+                                | ("goal", Command::Goal(_))
+                        )
+                    })
+                });
+            }
+        }
+    }
 }
 
 #[test]
 fn home_auto_submits_an_indented_bang_as_the_first_message() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     let draft = " !pwd";
     rig.type_text(draft);
     rig.enter(false);
@@ -864,7 +1126,7 @@ fn home_auto_submits_an_indented_bang_as_the_first_message() {
     let key = rig.desk().active_key().cloned().expect("a tab");
     let sent = ledger.sent.lock().expect("sent");
     assert!(
-        matches!(&sent[..], [(k, Command::Submit { text, .. })] if *k == key && text == draft),
+        matches!(&sent[..], [(k, Command::PlanQueue { expected_planning: false, text, .. })] if *k == key && text == draft),
         "{sent:?}"
     );
 }
@@ -890,7 +1152,7 @@ fn check_shell_handoff(sourced: bool) {
             .is_some_and(|f| f.composer.field.text() == draft)
     });
     assert!(rig.center_of("Shell mode").is_some());
-    assert!(ledger.sent.lock().expect("sent").is_empty());
+    assert_eq!(ledger.sent.lock().expect("sent").as_slice(), []);
     assert!(!rig.desk().feed().expect("feed").composer.sending());
 
     rig.cmd('l', code::L);
@@ -978,7 +1240,7 @@ fn the_directory_page_checks_the_path_picks_the_machine_and_starts_there() {
         rig.center_of(ev_desk::start_words::BAD_PATH).is_some(),
         "the old wording"
     );
-    assert!(created(&ledger).is_empty(), "nothing was sent");
+    assert_eq!(created(&ledger), [], "nothing was sent");
     // a corrected path clears the complaint and starts the session
     rig.type_text("x");
     assert!(rig.center_of(ev_desk::start_words::BAD_PATH).is_none());
@@ -1067,6 +1329,7 @@ fn a_new_session_runs_on_the_machine_the_sidebar_filters_to() {
 #[test]
 fn what_was_typed_on_home_survives_closing_the_page() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     rig.click_label("More");
     rig.click_label("New in directory\u{2026}");
     rig.click_label("Start without a project");
@@ -1093,7 +1356,7 @@ fn what_was_typed_on_home_survives_closing_the_page() {
             .lock()
             .expect("sent")
             .iter()
-            .any(|(_, c)| matches!(c, Command::Submit { text, .. } if text == "half a thought"))
+            .any(|(_, c)| matches!(c, Command::PlanQueue { expected_planning: false, text, .. } if text == "half a thought"))
     });
 }
 
@@ -1101,6 +1364,7 @@ fn what_was_typed_on_home_survives_closing_the_page() {
 fn a_home_tab_outlives_its_neighbor_and_becomes_the_session_it_started() {
     use ev_desk::keys::{Action, PaneAction};
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     let first = SessionKey::new("alpha", "first");
     let second = SessionKey::new("alpha", "second");
     rig.desk().open_session(&first);
@@ -1128,7 +1392,7 @@ fn a_home_tab_outlives_its_neighbor_and_becomes_the_session_it_started() {
     assert!(started != first && started != second);
     rig.settle("the message is sent", |_| {
         ledger.sent.lock().unwrap().iter().any(
-            |(_, c)| matches!(c, Command::Submit { text, .. } if text == "keep this first message"),
+            |(_, c)| matches!(c, Command::PlanQueue { expected_planning: false, text, .. } if text == "keep this first message"),
         )
     });
 }
@@ -1247,6 +1511,7 @@ fn home_takes_plan_as_a_mode_and_the_session_plans_the_words_after_it() {
 
 fn check_plan_handoff(sourced: bool) {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     if sourced {
         rig.desk()
             .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
@@ -1259,15 +1524,21 @@ fn check_plan_handoff(sourced: bool) {
     assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
     rig.enter(false);
     rig.settle("the session plans the first message", |_| {
-        sent(&ledger)
-            .iter()
-            .any(|c| matches!(c, Command::Submit { .. }))
+        sent(&ledger).iter().any(|c| {
+            matches!(
+                c,
+                Command::PlanQueue {
+                    expected_planning: true,
+                    ..
+                }
+            )
+        })
     });
     let sent = sent(&ledger);
     assert!(
         matches!(
             &sent[..],
-            [Command::Planning { enabled: true }, Command::Submit { text, .. }]
+            [Command::Planning { enabled: true }, Command::PlanQueue { expected_planning: true, text, .. }]
                 if text == "fix the build"
         ),
         "Plan mode first, then the words, never `/plan`: {sent:?}"
@@ -1282,6 +1553,7 @@ fn home_takes_goal_as_a_mode_and_its_words_become_the_goal() {
 
 fn check_goal_handoff(sourced: bool) {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     if sourced {
         rig.desk()
             .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
@@ -1302,6 +1574,7 @@ fn check_goal_handoff(sourced: bool) {
 #[test]
 fn backspace_in_homes_empty_box_leaves_its_mode() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     rig.type_text("/plan ");
     assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
     assert_eq!(rig.desk().start_message(), Some(""));
@@ -1312,7 +1585,7 @@ fn backspace_in_homes_empty_box_leaves_its_mode() {
     rig.settle("the message is sent", |_| !sent(&ledger).is_empty());
     let sent = sent(&ledger);
     assert!(
-        matches!(&sent[..], [Command::Submit { text, .. }] if text == "plain words"),
+        matches!(&sent[..], [Command::PlanQueue { expected_planning: false, text, .. }] if text == "plain words"),
         "{sent:?}"
     );
 }
@@ -1616,7 +1889,7 @@ fn start_takes_a_last_reference_that_nothing_follows() {
             // Enter in the reference attaches it first, in sight
             rig.enter(false);
             assert_eq!(rig.desk().start_message(), Some("review ev "));
-            assert!(ledger.volumes.lock().unwrap().is_empty());
+            assert_eq!(ledger.volumes.lock().unwrap().as_slice(), []);
             rig.enter(false);
         }
         rig.settle("the inputs were sent", |_| {
@@ -1632,6 +1905,7 @@ fn start_takes_a_last_reference_that_nothing_follows() {
 #[test]
 fn a_source_typed_while_the_session_is_made_stays_words_of_the_message() {
     let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
     rig.type_text("@acme/app ");
     ledger.hold.store(true, Ordering::SeqCst);
     rig.click_label("Start");
@@ -1660,7 +1934,7 @@ fn a_source_typed_while_the_session_is_made_stays_words_of_the_message() {
     assert_eq!(names, ["app"]);
     let sent = ledger.sent.lock().unwrap();
     assert!(
-        matches!(&sent[..], [(_, Command::Submit { text, .. })]
+        matches!(&sent[..], [(_, Command::PlanQueue { expected_planning: false, text, .. })]
             if text == "app compare with @acme/lib please"),
         "{sent:?}"
     );
@@ -1900,7 +2174,7 @@ fn a_mention_and_a_pill_of_one_repository_send_it_once_and_a_folder_clash_sends_
     rig.click_label("Start");
     rig.pump();
     nothing_created(&ledger);
-    assert!(ledger.volumes.lock().unwrap().is_empty());
+    assert_eq!(ledger.volumes.lock().unwrap().as_slice(), []);
     assert!(
         rig.desk().notice().is_some_and(|n| n.contains("./app")),
         "{:?}",

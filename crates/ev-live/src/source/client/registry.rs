@@ -34,13 +34,32 @@ pub(super) struct Known {
     pub(super) missing_since: Option<Instant>,
     registration: u64,
     current: Arc<AtomicBool>,
-    capabilities: Arc<OnceCell<Vec<String>>>,
+    capabilities: Arc<OnceCell<Capabilities>>,
     file_current: Arc<AtomicBool>,
     file_retry: Option<Instant>,
     client: Client,
 }
 
 impl Known {
+    fn routed(&self, beacon: &Beacon) -> Routed {
+        Routed {
+            transport: self.transport.clone(),
+            generation: beacon.generation,
+            moved: beacon.moved.subscribe(),
+            registration: self.registration,
+            current: self.current.clone(),
+            capabilities: Arc::clone(&self.capabilities),
+            file_current: Arc::clone(&self.file_current),
+            file_blocked: self.file_retry.is_some(),
+        }
+    }
+
+    fn reset_capabilities(&mut self) {
+        self.capabilities = Arc::default();
+        self.file_retry = None;
+        self.reset_file();
+    }
+
     fn reset_file(&mut self) {
         self.file_current.store(false, Ordering::Release);
         self.file_current = Arc::new(AtomicBool::new(true));
@@ -69,19 +88,34 @@ pub(super) struct Routed {
     pub(super) moved: watch::Receiver<u64>,
     registration: u64,
     pub(super) current: Arc<AtomicBool>,
-    pub(super) capabilities: Arc<OnceCell<Vec<String>>>,
+    pub(super) capabilities: Arc<OnceCell<Capabilities>>,
     pub(super) file_current: Arc<AtomicBool>,
     pub(super) file_blocked: bool,
 }
 
+/// Keep only the capabilities used by the data plane. The full server
+/// report can also contain a large model catalogue.
+#[derive(Debug)]
+pub(super) struct Capabilities {
+    pub(super) session_inputs: Result<(), ev_client::Error>,
+    pub(super) file_read: bool,
+}
+
 impl Routed {
-    /// Negotiate capabilities once per route, without caching request failures.
-    pub(super) async fn supports(&self, capability: &str) -> Result<bool, ev_client::Error> {
-        let capabilities = self
-            .capabilities
-            .get_or_try_init(|| async { self.transport.info().await.map(|info| info.capabilities) })
-            .await?;
-        Ok(capabilities.iter().any(|name| name == capability))
+    pub(super) async fn capabilities(&self) -> Result<&Capabilities, ev_client::Error> {
+        self.capabilities
+            .get_or_try_init(|| async {
+                let info = self.transport.info().await?;
+                Ok(Capabilities {
+                    session_inputs: info.require_session_inputs(),
+                    file_read: info.api == ev_protocol::API
+                        && info
+                            .capabilities
+                            .iter()
+                            .any(|cap| cap == ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
+                })
+            })
+            .await
     }
 
     /// Resolves when the machine's endpoint generation may have moved;
@@ -186,22 +220,43 @@ impl Registry {
         Arc::ptr_eq(&known.current, &route.current).then(|| known.transport.clone())
     }
 
-    /// The route to `machine`, with a wake for its endpoint changing. The
-    /// transport and the generation are read together.
-    pub(super) fn routed(&self, machine: &str) -> Option<Routed> {
+    /// Pin the follow origin, optional creation route and verification together.
+    pub(super) fn submit_route(
+        &self,
+        machine: &str,
+        origin: &crate::DirectoryRoute,
+        start: Option<&crate::DirectoryRoute>,
+    ) -> Option<Routed> {
         let state = self.state.lock();
         let known = state.machines.get(machine)?;
         let beacon = state.beacons.get(machine)?;
-        Some(Routed {
-            transport: known.transport.clone(),
-            generation: beacon.generation,
-            moved: beacon.moved.subscribe(),
-            registration: known.registration,
-            current: known.current.clone(),
-            capabilities: Arc::clone(&known.capabilities),
-            file_current: Arc::clone(&known.file_current),
-            file_blocked: known.file_retry.is_some(),
-        })
+        if !Arc::ptr_eq(&beacon.origin, &origin.current)
+            || start.is_some_and(|route| !Arc::ptr_eq(&known.current, &route.current))
+        {
+            return None;
+        }
+        Some(known.routed(beacon))
+    }
+
+    /// Recheck a refused capability on the next explicit request. Never
+    /// invalidate the answer of a newer registration or a concurrent retry.
+    pub(super) fn recheck_capabilities(&self, machine: &str, route: &Routed) {
+        let mut state = self.state.lock();
+        if let Some(known) = state.machines.get_mut(machine)
+            && Arc::ptr_eq(&known.capabilities, &route.capabilities)
+        {
+            known.capabilities = Arc::default();
+        }
+    }
+
+    pub(super) fn routed(&self, machine: &str) -> Option<Routed> {
+        let state = self.state.lock();
+        Some(
+            state
+                .machines
+                .get(machine)?
+                .routed(state.beacons.get(machine)?),
+        )
     }
 
     /// A negative watch capability is retried without polling old file bodies.
@@ -213,9 +268,7 @@ impl Registry {
                 .file_retry
                 .is_some_and(|until| Instant::now() >= until)
             {
-                known.file_retry = None;
-                known.capabilities = Arc::default();
-                known.reset_file();
+                known.reset_capabilities();
             }
         }
         self.routed(machine)
@@ -228,6 +281,11 @@ impl Registry {
             && Arc::ptr_eq(&known.capabilities, &route.capabilities)
             && Arc::ptr_eq(&known.file_current, &route.file_current)
         {
+            if known.capabilities.get().is_some_and(|caps| caps.file_read) {
+                // An unmarked reply contradicts a positive check. The server
+                // may have changed at the same address, including input support.
+                known.capabilities = Arc::default();
+            }
             known.file_retry = Some(Instant::now() + FILE_RETRY);
             known.reset_file();
         }
@@ -242,9 +300,7 @@ impl Registry {
             .is_some_and(|beacon| beacon.generation == generation)
             && let Some(known) = state.machines.get_mut(machine)
         {
-            known.capabilities = Arc::default();
-            known.file_retry = None;
-            known.reset_file();
+            known.reset_capabilities();
         }
     }
 
@@ -351,6 +407,12 @@ impl Registry {
             .map(|known| known.client.clone())
     }
 
+    pub(super) fn client_on_route(&self, machine: &str, route: &Routed) -> Option<Client> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        Arc::ptr_eq(&known.current, &route.current).then(|| known.client.clone())
+    }
+
     /// The names of the machines held.
     pub(super) fn names(&self) -> Vec<Arc<str>> {
         self.state.lock().machines.keys().cloned().collect()
@@ -442,9 +504,7 @@ impl Registry {
             match state.machines.get_mut(&name) {
                 Some(known) if known.client.endpoint() == server.client.endpoint() => {
                     if known.missing_since.take().is_some() {
-                        known.capabilities = Arc::default();
-                        known.file_retry = None;
-                        known.reset_file();
+                        known.reset_capabilities();
                         changed = true;
                     }
                 }
@@ -453,9 +513,7 @@ impl Registry {
                     if let Ok(transport) = server.client.transport() {
                         known.current.store(false, Ordering::Release);
                         known.current = Arc::new(AtomicBool::new(true));
-                        known.capabilities = Arc::default();
-                        known.file_retry = None;
-                        known.reset_file();
+                        known.reset_capabilities();
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
@@ -607,7 +665,7 @@ mod tests {
         let first = registry.registered_route("alpha").unwrap();
         registry.found(vec![server("alpha", "http://127.0.0.1:1236")], now);
         assert!(!first.is_current());
-        assert!(Some(first) != registry.registered_route("alpha"));
+        assert_ne!(Some(first), registry.registered_route("alpha"));
     }
 
     #[test]
@@ -661,14 +719,12 @@ mod tests {
         let initial = registry.routed_file("remote").unwrap();
         initial
             .capabilities
-            .set(vec![ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY.into()])
+            .set(super::Capabilities {
+                session_inputs: Ok(()),
+                file_read: true,
+            })
             .unwrap();
-        assert!(
-            initial
-                .supports(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY)
-                .await
-                .unwrap()
-        );
+        assert!(initial.capabilities().await.unwrap().file_read);
         registry.refuse_file_watch("remote", &initial);
         let blocked = registry.routed_file("remote").unwrap();
         assert!(blocked.file_blocked);
@@ -682,14 +738,12 @@ mod tests {
         assert!(!blocked.file_current.load(Ordering::Acquire));
         retried
             .capabilities
-            .set(vec![ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY.into()])
+            .set(super::Capabilities {
+                session_inputs: Ok(()),
+                file_read: true,
+            })
             .unwrap();
-        assert!(
-            retried
-                .supports(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY)
-                .await
-                .unwrap()
-        );
+        assert!(retried.capabilities().await.unwrap().file_read);
     }
 
     #[test]

@@ -8,13 +8,13 @@ struct SessionBar: View {
     @Binding var draft: String
     @Binding var attachments: [Attachment]
     @Binding var answering: Question?
+    /// Images the composer is uploading into the draft.
+    @Binding var uploads: Int
     /// Starts a conversation by voice with this session.
     let startLive: () -> Void
     /// Approvals the server took: the success haptic plays here, since
     /// the card that asked leaves as its answer arrives.
     @State private var approvals = 0
-    /// Images the composer is uploading into the draft.
-    @State private var uploads = 0
     @State private var planDraft: Composer.PlanDraft?
     @State private var goalDraft: UUID?
     @State private var planRequest: UUID?
@@ -27,9 +27,16 @@ struct SessionBar: View {
     @Environment(\.verticalSizeClass) private var heightClass
 
     private func canTakeBack(_ item: SessionModel.Outgoing) -> Bool {
-        Self.canRestore(planPending: planRequest != nil, planSelected: planDraft != nil,
-                        goalSelected: goalDraft != nil, restoringPlan: item.planningReceipt != nil,
-                        matchingPlan: item.planningReceipt.map { planDraft == .receipt($0) } == true)
+        Self.canRestore(
+            planPending: planRequest != nil,
+            planSelected: planDraft != nil,
+            goalSelected: goalDraft != nil,
+            restoringPlan: item.planningReceipt != nil,
+            matchingPlan: item.planningReceipt.map { planDraft == .receipt(
+                $0,
+                enabled: item.expectedPlanning ?? true
+            ) } == true
+        )
             && Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
     }
 
@@ -78,8 +85,10 @@ struct SessionBar: View {
                         guard canTakeBack(item) else { return }
                         if let taken = model.takeBack(item) {
                             goalDraft = nil
-                            planDraft = taken.planningReceipt.map(Composer.PlanDraft.receipt)
+                            planDraft = taken.planningReceipt
+                                .map { .receipt($0, enabled: taken.expectedPlanning ?? true) }
                             draft = taken.text
+                            model.rememberDraftAttachments(taken.attachments, incarnation: taken.expectedIncarnation)
                             attachments = taken.attachments
                         }
                     },

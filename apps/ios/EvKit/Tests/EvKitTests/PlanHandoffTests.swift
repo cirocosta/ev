@@ -99,3 +99,25 @@ private func first() -> PlanHandoff {
     handoff.recorded("x")
     #expect(handoff.phase == .settled)
 }
+
+@Test func aDiscardedHandoffRequiresANewIdentity() {
+    var handoff = first()
+    handoff.answered("x", error: lost)
+    handoff.discarded("x")
+    #expect(handoff.phase == .discarded)
+    #expect(handoff.disposition == .discarded)
+    #expect(!handoff.isPending)
+    handoff.answered("x")
+    handoff.recorded("x")
+    #expect(handoff.phase == .discarded)
+    let fresh = PlanHandoff.attempt(after: handoff, version: "v1", content: "# Plan", id: { "new" })
+    #expect(fresh.id == "new")
+}
+
+@Test func handoffPreservesTerminalDispositionAgainstLateQueue() {
+    var handoff = first()
+    handoff.observed("x", status: .delivered)
+    handoff.recorded("x")
+    #expect(handoff.disposition == .delivered)
+    #expect(handoff.phase == .settled)
+}

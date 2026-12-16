@@ -1,5 +1,5 @@
 @testable import ev
-import EvKit
+@_spi(Fixtures) import EvKit
 import Foundation
 import Testing
 import UIKit
@@ -43,7 +43,7 @@ private final class Handoffs {
 private func planning(_ handoffs: Handoffs) -> SessionModel {
     let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
     let model = SessionModel(client: client, id: "s", info: nil, submit: handoffs.submit)
-    model.receive(liveFrame())
+    fixtureReady(model)
     return model
 }
 
@@ -96,6 +96,8 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
     handoffs.answer(URLError(.timedOut))
     try await first.value
     #expect(model.handoff?.phase == .settled)
+    #expect(model.handoff?.disposition == .queued)
+    #expect(!model.state.isRunning, "queued acceptance does not mean a turn started")
     #expect(handoffs.bodies.count == 1)
 }
 
@@ -171,4 +173,91 @@ private func until(_ model: SessionModel, _ phase: PlanHandoff.Phase) async {
     let at = (code.string as NSString).range(of: "unwrap").location
     #expect(code.attribute(PlanSelectableText.language, at: at, effectiveRange: nil) as? String == "zxx")
     #expect(code.attribute(PlanSelectableText.language, at: 0, effectiveRange: nil) == nil, "prose keeps its language")
+}
+
+@MainActor @Test func guardedPlanRetryStaysWithItsIncarnation() async throws {
+    let handoffs = Handoffs()
+    let model = planning(handoffs)
+    model.supportsSessionInputs = true
+    let start = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"original"}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(start.utf8))))
+    var task = Task { try await model.accept(plan: plan("v1", "plan")) }
+    await handoffs.settle(posts: 1)
+    let body = try #require(JSONSerialization.jsonObject(with: handoffs.bodies[0]) as? [String: Any])
+    #expect(body["expected_incarnation"] as? String == "original")
+    handoffs.answer(URLError(.timedOut))
+    try await task.value
+    model.receive(.reset)
+    let replacement = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"replacement"}}"#
+    try model.receive(.event(JSONDecoder().decode(Event.self, from: Data(replacement.utf8))))
+    task = Task { try await model.accept(plan: plan("v2", "other")) }
+    try await task.value
+    #expect(handoffs.bodies.count == 1)
+    #expect(model.handoff?.phase == .unconfirmed)
+    #expect(model.handoff?.expectedIncarnation == "original")
+}
+
+@MainActor @Test func modernPlanWithoutIncarnationCannotBeDowngraded() async throws {
+    let handoffs = Handoffs()
+    let model = planning(handoffs)
+    model.receive(.reset)
+    model.receive(liveFrame())
+    model.supportsSessionInputs = true
+    try await model.accept(plan: plan("v1", "plan"))
+    #expect(model.handoff == nil)
+    #expect(handoffs.bodies.isEmpty)
+    model.supportsSessionInputs = false
+    try await model.accept(plan: plan("v2", "other"))
+    #expect(model.handoff == nil)
+    #expect(model.error?.summary.localizedCaseInsensitiveContains("upgrade") == true)
+    #expect(handoffs.bodies.isEmpty)
+}
+
+private final class PlanLookupStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var lookups = 0
+    static func reset() { lock.withLock { lookups = 0 } }
+    override static func canInit(with _: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let number = Self.lock.withLock { Self.lookups += 1; return Self.lookups }
+        let input = request.url!.lastPathComponent
+        let body = #"{"id":"\#(input)","seq":2,"lineage":"l","incarnation":"original","status":"queued"}"#
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: number == 1 ? 404 : 200,
+            httpVersion: nil,
+            headerFields: nil
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+@MainActor @Test func lostPlanResponseIsLookedUpBeforeRetry() async throws {
+    PlanLookupStub.reset()
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [PlanLookupStub.self]
+    let client = try EvClient(
+        fixtureEndpoint: Endpoint(baseURL: #require(URL(string: "http://stub.test")), token: ""),
+        configuration: config
+    )
+    let handoffs = Handoffs()
+    let id = String(repeating: "a", count: 32)
+    let info = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","incarnation":"original"}"#.utf8))
+    let model = SessionModel(client: client, id: id, info: info, submit: handoffs.submit)
+    model.supportsSessionInputs = true
+    let task = Task { try await model.accept(plan: plan("v1", "plan")) }
+    await handoffs.settle(posts: 1)
+    handoffs.answer(URLError(.timedOut))
+    try await task.value
+    #expect(model.handoff?.phase == .unconfirmed)
+    try await model.accept(plan: plan("v2", "other"))
+    #expect(model.handoff?.phase == .settled)
+    #expect(model.handoff?.disposition == .queued)
+    #expect(!model.state.isRunning, "queued acceptance does not mean a turn started")
+    #expect(handoffs.bodies.count == 1)
 }

@@ -136,7 +136,7 @@ pub enum Mail {
     Listing(Asked, String, ev_live::FolderRead),
     /// The server's answer to a request to start a session: the request's
     /// id, the session or why not.
-    Created(String, Result<SessionKey, RequestError>),
+    Created(String, Result<ev_live::CreatedSession, RequestError>),
     /// The saved payload read for this tab's one restore request.
     DraftRead(u64, std::io::Result<String>),
     StartProgress(u64, String),

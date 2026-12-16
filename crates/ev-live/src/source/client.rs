@@ -25,8 +25,9 @@
 //!
 //! A machine's endpoint (URL, socket path or token) has a generation
 //! that rises when discovery moves it. An open follow waits on it and,
-//! on a change, drops its stream and goes on at the new endpoint from
-//! the last sequence it delivered. A machine that is forgotten and
+//! on a change, drops its stream and checks the new endpoint against the
+//! retained lineage. A mismatch or legacy endpoint resets the folder; a
+//! matching lineage resumes at the cursor. A machine that is forgotten and
 //! returns at the same endpoint moved nothing.
 //!
 //! Commands: a request is accepted when the server says so; whether it
@@ -215,12 +216,26 @@ impl Source for ClientSource {
         Box::pin(async move { requests::run(inner, session, command, None).await.map(drop) })
     }
 
+    fn request_submit(
+        &self,
+        session: SessionKey,
+        command: Command,
+        binding: crate::SubmitBinding,
+    ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
+        Box::pin(requests::run_submit(
+            Arc::clone(&self.inner),
+            session,
+            command,
+            binding,
+        ))
+    }
+
     fn request_planning(
         &self,
         session: SessionKey,
         enabled: bool,
     ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
-        Box::pin(requests::planning(
+        Box::pin(requests::run_planning(
             Arc::clone(&self.inner),
             session,
             enabled,
@@ -307,7 +322,7 @@ impl Source for ClientSource {
         &self,
         machine: Arc<str>,
         create: ev_client::Create,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<crate::CreatedSession, RequestError>> {
         Box::pin(requests::create_session(
             Arc::clone(&self.inner),
             machine,
@@ -320,7 +335,7 @@ impl Source for ClientSource {
         machine: Arc<str>,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<crate::CreatedSession, RequestError>> {
         Box::pin(requests::create_volume_session(
             Arc::clone(&self.inner),
             machine,
@@ -336,7 +351,7 @@ impl Source for ClientSource {
         route: crate::DirectoryRoute,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> BoxFuture<'static, Result<crate::CreatedSession, RequestError>> {
         Box::pin(requests::create_volume_session(
             Arc::clone(&self.inner),
             machine,
@@ -383,29 +398,14 @@ impl Source for ClientSource {
         session: SessionKey,
         image: Image,
         progress: Arc<dyn Fn(usize) + Send + Sync>,
+        binding: crate::SubmitBinding,
     ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
         Box::pin(requests::upload(
             Arc::clone(&self.inner),
             session,
             image,
             progress,
-            None,
-        ))
-    }
-
-    fn upload_on_route(
-        &self,
-        session: SessionKey,
-        image: Image,
-        progress: Arc<dyn Fn(usize) + Send + Sync>,
-        route: crate::DirectoryRoute,
-    ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
-        Box::pin(requests::upload(
-            Arc::clone(&self.inner),
-            session,
-            image,
-            progress,
-            Some(route),
+            binding,
         ))
     }
 

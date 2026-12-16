@@ -31,10 +31,15 @@ fn wait(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
-fn enter_steers_and_cmd_enter_queues_on_the_wire_during_a_running_turn() {
+fn enter_steers_and_queue_waits_for_a_lineage() {
     let server = FakeServer::start("alpha");
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
     // the journal up to the turn's start: a turn that runs
-    server.set_journal(ID, fixture("idle").into_iter().take(4).collect());
+    let mut journal: Vec<_> = fixture("idle").into_iter().take(4).collect();
+    let mut session: serde_json::Value = serde_json::from_str(&journal[0]).unwrap();
+    session["session"]["incarnation"] = "wire-incarnation".into();
+    journal[0] = session.to_string();
+    server.set_journal(ID, journal);
     let mut config = ClientConfig::new("ev-desk-test").socket(server.path());
     config.list_interval = Duration::from_millis(40);
     config.discover_interval = Duration::from_millis(200);
@@ -66,16 +71,18 @@ fn enter_steers_and_cmd_enter_queues_on_the_wire_during_a_running_turn() {
     });
     rig.type_text("for later");
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
-    wait("the second input arrived", || {
-        server.commands(ID).len() == 2
-    });
-
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "for later"
+    );
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.notice(),
+        Some("Wait for the live session before queueing; your draft is kept.")
+    );
     let bodies = server.commands(ID);
+    assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0]["type"], "input.submit");
     assert_eq!(bodies[0]["text"], "change course");
     assert_eq!(bodies[0]["mode"], "steer", "Enter steers the running turn");
-    assert_eq!(bodies[1]["type"], "input.submit");
-    assert_eq!(bodies[1]["text"], "for later");
-    assert_eq!(bodies[1]["mode"], "queue", "Cmd-Enter queues for after it");
-    assert_ne!(bodies[0]["id"], bodies[1]["id"]);
+    assert_eq!(bodies[0]["turn"], "t1", "steer targets the observed turn");
 }

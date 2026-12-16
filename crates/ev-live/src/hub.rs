@@ -456,6 +456,8 @@ struct Inner {
     notes: UnboundedSender<Note>,
     next_request: AtomicU64,
     next_incarnation: AtomicU64,
+    #[cfg(feature = "probe")]
+    submit_bindings: AtomicU64,
     /// Chunk yields of every folder, see `Hub::chunk_yields`.
     #[cfg(feature = "probe")]
     yields: Arc<AtomicU64>,
@@ -532,6 +534,8 @@ impl Hub {
             notes,
             next_request: AtomicU64::new(0),
             next_incarnation: AtomicU64::new(0),
+            #[cfg(feature = "probe")]
+            submit_bindings: AtomicU64::new(0),
             #[cfg(feature = "probe")]
             yields: Arc::new(AtomicU64::new(0)),
             wakes,
@@ -1116,8 +1120,43 @@ impl Hub {
     /// back in [`Hub::requests`], never as a change of the transcript
     /// (that changes when the server's event arrives). A session that is
     /// not open fails at once, and a full queue refuses the command.
+    /// Inputs and goal changes use the owner observed at this call. Use
+    /// [`Hub::request_submit`] to retain a binding across input retries.
+    /// A takeover must use [`Self::request_submit`] with the owner shown
+    /// when the person confirmed it. Never infer that owner at dispatch.
     pub fn request(&self, session: &SessionKey, command: Command) -> RequestId {
-        request_in(&self.inner, session, command)
+        let binding = (!command.input_takes_control()
+            && (command.is_input() || matches!(command, Command::Goal(_))))
+        .then(|| self.submit_binding(session));
+        request_in(&self.inner, session, command, binding)
+    }
+
+    /// Freezes the session identity currently shown for a new input.
+    pub fn submit_binding(&self, session: &SessionKey) -> crate::SubmitBinding {
+        #[cfg(feature = "probe")]
+        self.inner.submit_bindings.fetch_add(1, Ordering::Relaxed);
+        submit_binding_in(&self.inner, session)
+    }
+
+    /// Number of binding lookups, for frame-work regression tests.
+    #[cfg(feature = "probe")]
+    pub fn submit_binding_count(&self) -> u64 {
+        self.inner.submit_bindings.load(Ordering::Relaxed)
+    }
+
+    /// Check an existing binding without allocating a new one during a frame.
+    pub fn holds_binding(&self, binding: &crate::SubmitBinding) -> bool {
+        holds_binding(&self.inner, binding)
+    }
+
+    /// Sends an input or its setup using the same observed session binding.
+    pub fn request_submit(
+        &self,
+        session: &SessionKey,
+        command: Command,
+        binding: crate::SubmitBinding,
+    ) -> RequestId {
+        request_in(&self.inner, session, command, Some(binding))
     }
 
     /// Loads the blob `reference` of `session` (the hex hash an
@@ -1164,7 +1203,7 @@ impl Hub {
         &self,
         machine: &str,
         create: ev_client::Create,
-        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+        done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
     ) {
         let inner = Arc::clone(&self.inner);
         let machine: Arc<str> = machine.into();
@@ -1190,7 +1229,7 @@ impl Hub {
         route: Option<crate::DirectoryRoute>,
         create: ev_client::VolumeSessionCreate,
         progress: impl Fn(&str) + Send + 'static,
-        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+        done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
     ) {
         self.start_volume(machine, route, create, Box::new(progress), done);
     }
@@ -1200,7 +1239,7 @@ impl Hub {
         scope: &crate::github_pulls::Scope,
         create: ev_client::VolumeSessionCreate,
         progress: impl Fn(&str) + Send + 'static,
-        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+        done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
     ) {
         self.start_volume(
             &scope.machine,
@@ -1217,7 +1256,7 @@ impl Hub {
         route: Option<crate::DirectoryRoute>,
         create: ev_client::VolumeSessionCreate,
         progress: Box<dyn Fn(&str) + Send>,
-        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+        done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
     ) {
         let Ok(permit) = Arc::clone(&self.inner.volume_starts).try_acquire_owned() else {
             self.inner.handle.spawn(async move {
@@ -1854,17 +1893,40 @@ impl Hub {
         progress: impl Fn(usize) + Send + Sync + 'static,
         done: impl FnOnce(Result<Attachment, UploadError>) + Send + 'static,
     ) {
+        let binding = self.submit_binding(session);
+        self.upload_bound(session, image, binding, progress, done);
+    }
+
+    /// Uploads using the same owner binding as the eventual input.
+    pub fn upload_bound(
+        &self,
+        session: &SessionKey,
+        image: Image,
+        binding: crate::SubmitBinding,
+        progress: impl Fn(usize) + Send + Sync + 'static,
+        done: impl FnOnce(Result<Attachment, UploadError>) + Send + 'static,
+    ) {
         let inner = Arc::clone(&self.inner);
         let session = session.clone();
         let progress: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(progress);
-        let route = inner
-            .follows
-            .lock()
-            .by_key
-            .get(&session)
-            .and_then(|e| e.start_route.clone());
         self.inner.handle.spawn(async move {
-            done(upload_in(&inner, session, image, progress, route).await);
+            let name: Arc<str> = image.name.as_str().into();
+            if session != binding.0.session {
+                done(Err(UploadError::Failed {
+                    name,
+                    reason: "The selected session changed.".into(),
+                }));
+                return;
+            }
+            let answer = upload_in(&inner, session, image, progress, binding.clone()).await;
+            if answer.is_ok() && !holds_binding(&inner, &binding) {
+                done(Err(UploadError::Failed {
+                    name,
+                    reason: "The session owner changed; retry the image.".into(),
+                }));
+            } else {
+                done(answer);
+            }
         });
     }
 
@@ -2578,7 +2640,7 @@ impl FileRequests {
     /// from [`Hub::requests`] by the returned id, and acknowledged with
     /// [`Hub::acknowledge`] once acted on.
     pub fn claim(&self, session: &SessionKey) -> RequestId {
-        request_in(&self.inner, session, Command::Claim)
+        request_in(&self.inner, session, Command::Claim, None)
     }
 }
 
@@ -3106,16 +3168,46 @@ async fn directory_task(
     }
 }
 
-fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> RequestId {
+fn request_in(
+    inner: &Arc<Inner>,
+    session: &SessionKey,
+    command: Command,
+    submit: Option<crate::SubmitBinding>,
+) -> RequestId {
     let id = RequestId(inner.next_request.fetch_add(1, Ordering::Relaxed) + 1);
+    let previous = command.is_input().then(|| submit.clone()).flatten();
     let refuse = |counted: bool, why: &str| {
         let _ = inner.notes.send(Note::Failed {
             session: session.clone(),
             id,
-            error: RequestError::new(why),
+            error: previous.as_ref().map_or_else(
+                || RequestError::new(why),
+                |binding| binding.failed(RequestError::new(why)),
+            ),
             counted,
         });
     };
+    if command.input_takes_control()
+        && submit
+            .as_ref()
+            .is_none_or(|binding| binding.incarnation().is_none())
+    {
+        refuse(
+            false,
+            "Taking control requires a bound session incarnation.",
+        );
+        return id;
+    }
+    if submit
+        .as_ref()
+        .is_some_and(|binding| binding.0.session != *session)
+    {
+        refuse(
+            false,
+            "The input belongs to a different session; nothing was sent.",
+        );
+        return id;
+    }
     let mut follows = inner.follows.lock();
     let Some(entry) = follows.by_key.get_mut(session).filter(|e| e.opened > 0) else {
         drop(follows);
@@ -3125,12 +3217,71 @@ fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> Req
     let cancel = entry.cancel.clone();
     let slot = entry.slot.clone();
     let locals = entry.locals.clone();
-    match &command {
+    if let Err(why) = stage_command(&command, &slot, &locals) {
+        drop(follows);
+        refuse(false, why);
+        return id;
+    }
+    let route = entry.start_route.clone();
+    let queue = entry.queue.get_or_insert_with(|| {
+        let (queue, waiting) = mpsc::channel(request::QUEUE);
+        inner.tasks.spawn_on(
+            request::worker(
+                session.clone(),
+                Arc::clone(&inner.source),
+                slot.clone(),
+                waiting,
+                cancel,
+                inner.notes.clone(),
+                locals.clone(),
+            ),
+            &inner.handle,
+        );
+        queue
+    });
+    // counted first, so the publisher never sees an outcome before it.
+    let _ = inner.notes.send(Note::Queued(session.clone(), id));
+    let sent = queue.try_send(Queued {
+        id,
+        command,
+        route,
+        submit,
+    });
+    drop(follows);
+    if let Err(error) = sent {
+        // the follow shows no input that never left.
+        let undone = match &error {
+            mpsc::error::TrySendError::Full(q) | mpsc::error::TrySendError::Closed(q) => {
+                request::undo(&q.command)
+            }
+        };
+        if let Some(local) = undone {
+            let _ = locals.send(local);
+        }
+        refuse(
+            true,
+            match error {
+                mpsc::error::TrySendError::Full(_) => "too many commands are waiting",
+                mpsc::error::TrySendError::Closed(_) => "the session was closed",
+            },
+        );
+    }
+    id
+}
+
+/// Reflect a command locally before it enters the request queue.
+fn stage_command(
+    command: &Command,
+    slot: &Slot<SessionSnap>,
+    locals: &UnboundedSender<Local>,
+) -> Result<(), &'static str> {
+    match command {
         Command::Submit {
             id,
             text,
             mode,
             attachments,
+            ..
         } => {
             // an input of images only shows their count
             let text = if attachments.is_empty() {
@@ -3176,55 +3327,12 @@ fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> Req
             });
         }
         Command::Discard { input } => {
-            if let Err(why) = discardable(&slot.load(), input) {
-                drop(follows);
-                refuse(false, why);
-                return id;
-            }
+            discardable(&slot.load(), input)?;
             let _ = locals.send(Local::Removing(input.clone()));
         }
         _ => {}
     }
-    let route = entry.start_route.clone();
-    let queue = entry.queue.get_or_insert_with(|| {
-        let (queue, waiting) = mpsc::channel(request::QUEUE);
-        inner.tasks.spawn_on(
-            request::worker(
-                session.clone(),
-                Arc::clone(&inner.source),
-                slot.clone(),
-                waiting,
-                cancel,
-                inner.notes.clone(),
-                locals.clone(),
-            ),
-            &inner.handle,
-        );
-        queue
-    });
-    // counted first, so the publisher never sees an outcome before it.
-    let _ = inner.notes.send(Note::Queued(session.clone(), id));
-    let sent = queue.try_send(Queued { id, command, route });
-    drop(follows);
-    if let Err(error) = sent {
-        // the follow shows no input that never left.
-        let undone = match &error {
-            mpsc::error::TrySendError::Full(q) | mpsc::error::TrySendError::Closed(q) => {
-                request::undo(&q.command)
-            }
-        };
-        if let Some(local) = undone {
-            let _ = locals.send(local);
-        }
-        refuse(
-            true,
-            match error {
-                mpsc::error::TrySendError::Full(_) => "too many commands are waiting",
-                mpsc::error::TrySendError::Closed(_) => "the session was closed",
-            },
-        );
-    }
-    id
+    Ok(())
 }
 
 /// What a pending row says of an input: its text, or its images' count
@@ -3251,13 +3359,38 @@ fn fact(answer: MemoryAnswer) -> Result<Arc<Fact>, RequestError> {
     }
 }
 
+fn holds_binding(inner: &Inner, binding: &crate::SubmitBinding) -> bool {
+    let follows = inner.follows.lock();
+    follows.by_key.get(&binding.0.session).is_some_and(|entry| {
+        binding.incarnation().is_some()
+            && binding.0.start_route == entry.start_route
+            && binding.observed(&entry.slot.load())
+    })
+}
+
+fn submit_binding_in(inner: &Inner, session: &SessionKey) -> crate::SubmitBinding {
+    let follows = inner.follows.lock();
+    let entry = follows.by_key.get(session);
+    let snap = entry.map(|entry| entry.slot.load());
+    crate::SubmitBinding(Arc::new(request::SubmitContext {
+        session: session.clone(),
+        incarnation: snap.as_ref().and_then(|snap| snap.incarnation.clone()),
+        live: snap
+            .as_ref()
+            .is_some_and(|snap| snap.status == crate::Status::Live),
+        origin: snap.as_ref().and_then(|snap| snap.follow_origin.clone()),
+        start_route: entry.and_then(|entry| entry.start_route.clone()),
+        may_be_accepted: std::sync::atomic::AtomicBool::new(false),
+    }))
+}
+
 /// One upload, under the bound on how many run.
 async fn upload_in(
     inner: &Arc<Inner>,
     session: SessionKey,
     image: Image,
     progress: Arc<dyn Fn(usize) + Send + Sync>,
-    route: Option<crate::DirectoryRoute>,
+    binding: crate::SubmitBinding,
 ) -> Result<Attachment, UploadError> {
     let name: Arc<str> = image.name.as_str().into();
     let Ok(_permit) = inner.uploads.acquire().await else {
@@ -3266,14 +3399,7 @@ async fn upload_in(
             reason: "the hub is shutting down".into(),
         });
     };
-    if let Some(route) = route {
-        inner
-            .source
-            .upload_on_route(session, image, progress, route)
-            .await
-    } else {
-        inner.source.upload(session, image, progress).await
-    }
+    inner.source.upload(session, image, progress, binding).await
 }
 
 /// The task of a memory watch: connect, deliver, connect again.

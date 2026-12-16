@@ -1,5 +1,14 @@
 //! Retry identity includes images and structured input metadata.
 use super::*;
+use ev_protocol::command::SubmitOptions;
+
+fn plan_guard(lineage: &str, selected: Option<bool>) -> SubmitOptions<'_> {
+    SubmitOptions {
+        plan_lineage: Some(lineage),
+        expected_planning: selected,
+        ..Default::default()
+    }
+}
 
 #[test]
 fn a_review_without_summary_is_recorded_and_delivered_once() {
@@ -149,9 +158,23 @@ fn a_retried_image_input_succeeds_and_changed_metadata_conflicts() {
     let mut sent = input("look at this");
     sent.attachments
         .push(serde_json::from_value(session.put_blob(gif).unwrap()).unwrap());
-    session.submit("client", sent.clone()).unwrap();
+    let first = session
+        .submit_receipt("client", sent.clone(), None)
+        .unwrap()
+        .unwrap();
     done(&session);
-    session.submit("client", sent.clone()).unwrap();
+    fs::remove_file(
+        session
+            .blob_directory()
+            .join(&sent.attachments[0].reference),
+    )
+    .unwrap();
+    assert_eq!(
+        session
+            .submit_receipt("client", sent.clone(), None)
+            .unwrap(),
+        Some(first)
+    );
     assert_eq!(
         session
             .events()
@@ -261,6 +284,176 @@ fn input_events(session: &Session) -> Vec<Value> {
         .collect()
 }
 
+#[test]
+fn input_id_binds_command_kind_across_restart() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    session.planning("client", true).unwrap();
+    let lineage = lock(&session.inner).journal.lineage.clone();
+    let ordinary = input("ordinary request");
+    let plan = input("plan request");
+    let ordinary_receipt = session
+        .submit_receipt("client", ordinary.clone(), None)
+        .unwrap()
+        .unwrap();
+    wait_for_input_turn(&session, &ordinary.id);
+    let plan_receipt = session
+        .submit_receipt("client", plan.clone(), plan_guard(&lineage, None))
+        .unwrap()
+        .unwrap();
+    wait_for_input_turn(&session, &plan.id);
+    let id = session.id();
+
+    let check = |session: &Arc<Session>| {
+        let lineage = lock(&session.inner).journal.lineage.clone();
+        let before = input_events(session).len();
+        assert_eq!(
+            session
+                .submit_receipt("client", ordinary.clone(), None)
+                .unwrap()
+                .unwrap()
+                .seq,
+            ordinary_receipt.seq
+        );
+        assert_eq!(
+            session
+                .submit_receipt("client", plan.clone(), plan_guard(&lineage, None))
+                .unwrap()
+                .unwrap()
+                .seq,
+            plan_receipt.seq
+        );
+        for error in [
+            session
+                .submit_receipt("client", plan.clone(), None)
+                .unwrap_err(),
+            session
+                .submit_receipt("client", ordinary.clone(), plan_guard(&lineage, None))
+                .unwrap_err(),
+            session
+                .submit_receipt(
+                    "client",
+                    Input {
+                        text: "changed".into(),
+                        ..ordinary.clone()
+                    },
+                    None,
+                )
+                .unwrap_err(),
+            session
+                .submit_receipt(
+                    "client",
+                    Input {
+                        mode: "queue".into(),
+                        ..plan.clone()
+                    },
+                    plan_guard(&lineage, None),
+                )
+                .unwrap_err(),
+        ] {
+            assert_eq!(error.code, ErrorCode::Conflict);
+            assert_eq!(error.reason, Some("input_id_conflict"));
+        }
+        let wrong_lineage = session
+            .submit_receipt("client", plan.clone(), plan_guard("other", None))
+            .unwrap_err();
+        assert_eq!(wrong_lineage.code, ErrorCode::Conflict);
+        assert_ne!(wrong_lineage.reason, Some("input_id_conflict"));
+        assert_eq!(input_events(session).len(), before);
+    };
+    check(&session);
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script));
+    config.user_home = root.clone();
+    config.config_directory = root.join("home");
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    check(&session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn staged_plan_input_checks_the_selection_only_on_first_admission() {
+    for selected in [false, true] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        if selected {
+            session.planning("client", true).unwrap();
+        }
+        let lineage = lock(&session.inner).journal.lineage.clone();
+        let mut sent = input("staged draft");
+        sent.mode = "queue".into();
+        let before = session.last_seq();
+        let error = session
+            .submit_receipt(
+                "client",
+                sent.clone(),
+                plan_guard(&lineage, Some(!selected)),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(session.last_seq(), before);
+        let receipt = session
+            .submit_receipt("client", sent.clone(), plan_guard(&lineage, Some(selected)))
+            .unwrap();
+        done(&session);
+        session.planning("client", !selected).unwrap();
+        assert_eq!(
+            session
+                .submit_receipt("client", sent, plan_guard(&lineage, Some(selected)))
+                .unwrap(),
+            receipt
+        );
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn pending_input_id_binds_command_kind() {
+    for plan_only in [false, true] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        session.planning("client", true).unwrap();
+        let lineage = lock(&session.inner).journal.lineage.clone();
+        let sent = input("pending");
+        lock(&session.inner).journal.fail_next_sync();
+        let failed = if plan_only {
+            session.submit_receipt("client", sent.clone(), plan_guard(&lineage, None))
+        } else {
+            session.submit_receipt("client", sent.clone(), None)
+        };
+        assert_eq!(failed.unwrap_err().code, ErrorCode::Unavailable);
+        let mismatch = if plan_only {
+            session.submit_receipt("client", sent.clone(), None)
+        } else {
+            session.submit_receipt("client", sent.clone(), plan_guard(&lineage, None))
+        }
+        .unwrap_err();
+        assert_eq!(mismatch.code, ErrorCode::Conflict);
+        assert_eq!(mismatch.reason, Some("input_id_conflict"));
+        assert!(lock(&session.inner).journal.pending());
+        let repaired = if plan_only {
+            let error = session
+                .submit_receipt("client", sent.clone(), plan_guard(&lineage, None))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict);
+            assert_ne!(error.reason, Some("input_id_conflict"));
+            let current = lock(&session.inner).journal.lineage.clone();
+            session.submit_receipt("client", sent.clone(), plan_guard(&current, None))
+        } else {
+            session.submit_receipt("client", sent.clone(), None)
+        };
+        let receipt = repaired.unwrap().unwrap();
+        assert_eq!(session.event(receipt.seq).unwrap()["input"]["id"], sent.id);
+        assert_eq!(input_events(&session).len(), 1);
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 fn message_of(session: &Session, input: &str) -> Value {
     session
         .events()
@@ -302,6 +495,206 @@ fn a_retry_from_another_origin_is_refused_without_mutation() {
     let error = session.submit(&parent, task).unwrap_err();
     assert_eq!(error.code, crate::ErrorCode::Conflict);
     assert_eq!(session.events(), before);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn compact_retry_uses_durable_identity_before_provider_checks() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let sent = Input {
+        id: new_id(),
+        mode: "queue".into(),
+        compact: true,
+        ..Default::default()
+    };
+    append_event(&session, "input", "input", json!(sent));
+    let seq = lock(&session.inner)
+        .state
+        .view
+        .input_source(&sent.id)
+        .unwrap();
+    lock(&session.inner).state.view.session.settings.provider = "missing-provider".into();
+    let receipt = session
+        .submit_receipt("client", sent, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.seq, seq);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pending_image_retry_repairs_before_reading_missing_blob() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x21\xf9\x04\x01\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+    let mut sent = input("look");
+    sent.attachments
+        .push(serde_json::from_value(session.put_blob(gif).unwrap()).unwrap());
+    lock(&session.inner).journal.fail_next_sync();
+    assert_eq!(
+        session
+            .submit_receipt("client", sent.clone(), None)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(
+        session.input_status(&sent.id).unwrap_err().code,
+        ErrorCode::Unavailable
+    );
+    let error = session
+        .submit_receipt("client", sent.clone(), Some("other"))
+        .unwrap_err();
+    assert_eq!(error.reason, Some("input_incarnation_mismatch"));
+    lock(&session.inner).controller = "other".into();
+    assert_eq!(
+        session
+            .submit_receipt("client", sent.clone(), None)
+            .unwrap_err()
+            .code,
+        ErrorCode::NotController
+    );
+    lock(&session.inner).controller.clear();
+    let mut changed = sent.clone();
+    changed.text = "different".into();
+    assert_eq!(
+        session
+            .submit_receipt("client", changed, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert!(lock(&session.inner).journal.pending());
+    fs::remove_file(
+        session
+            .blob_directory()
+            .join(&sent.attachments[0].reference),
+    )
+    .unwrap();
+    let receipt = session
+        .submit_receipt("client", sent.clone(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.input_status(&sent.id).unwrap().seq, receipt.seq);
+    assert_eq!(session.event(receipt.seq).unwrap()["input"]["id"], sent.id);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pending_compaction_retry_repairs_before_provider_checks() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let sent = Input {
+        id: new_id(),
+        mode: "queue".into(),
+        compact: true,
+        ..Default::default()
+    };
+    {
+        let mut owner = lock(&session.inner);
+        owner.journal.fail_next_sync();
+        assert!(
+            session
+                .append(
+                    &mut owner,
+                    "input",
+                    "input",
+                    json!(sent),
+                    AppendClass::Normal
+                )
+                .is_err()
+        );
+        owner.state.view.session.settings.provider = "missing-provider".into();
+    }
+    let receipt = session
+        .submit_receipt("client", sent.clone(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.input_status(&sent.id).unwrap().seq, receipt.seq);
+    assert_eq!(session.event(receipt.seq).unwrap()["input"]["id"], sent.id);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn takeover_input_refuses_stale_turn_and_never_reclaims_on_replay() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    session.claim("desk").unwrap();
+    append_event(
+        &session,
+        "turn.start",
+        "turn_start",
+        json!({"id":"current"}),
+    );
+    let incarnation = session.info()["incarnation"].as_str().unwrap().to_owned();
+    let options = SubmitOptions {
+        expected_incarnation: Some(&incarnation),
+        take_control: true,
+        ..Default::default()
+    };
+    let mut sent = input("change course");
+    sent.turn = Some("stale".into());
+    let before = session.last_seq();
+    assert_eq!(
+        session
+            .submit_receipt("phone", sent.clone(), options)
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(session.last_seq(), before);
+    assert_eq!(session.info()["controller"], "desk");
+    sent.turn = Some("current".into());
+    let receipt = session
+        .submit_receipt("phone", sent.clone(), options)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.info()["controller"], "phone");
+    session.claim("desk").unwrap();
+    assert_eq!(
+        session.submit_receipt("phone", sent, options).unwrap(),
+        Some(receipt)
+    );
+    assert_eq!(session.info()["controller"], "desk");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn takeover_input_does_not_repair_a_pending_write() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    session.claim("desk").unwrap();
+    let incarnation = session.info()["incarnation"].as_str().unwrap().to_owned();
+    let options = SubmitOptions {
+        expected_incarnation: Some(&incarnation),
+        take_control: true,
+        ..Default::default()
+    };
+    let mut sent = input("pending");
+    sent.mode = "queue".into();
+    lock(&session.inner).journal.fail_next_sync();
+    assert_eq!(
+        session
+            .submit_receipt("phone", sent.clone(), options)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    assert_eq!(session.info()["controller"], "desk");
+    assert!(lock(&session.inner).journal.pending());
+    assert_eq!(
+        session
+            .submit_receipt("phone", sent.clone(), options)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unavailable
+    );
+    assert!(lock(&session.inner).journal.pending());
+    assert_eq!(session.info()["controller"], "desk");
+    let receipt = session.submit_receipt("desk", sent, None).unwrap().unwrap();
+    assert_eq!(session.event(receipt.seq).unwrap()["type"], "input");
+    assert_eq!(session.info()["controller"], "desk");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

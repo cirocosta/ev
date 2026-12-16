@@ -299,6 +299,9 @@ impl Provider for Measured {
     ) -> Result<Response, Error> {
         self.call(|| self.inner.compact(request, cancel, progress))
     }
+    fn supports_native_replay(&self) -> bool {
+        self.inner.supports_native_replay()
+    }
     fn context_budget(&self) -> Option<(usize, usize)> {
         self.inner.context_budget()
     }
@@ -489,6 +492,9 @@ mod tests {
     }
     struct Fake;
     impl Provider for Fake {
+        fn supports_native_replay(&self) -> bool {
+            true
+        }
         fn model(&self) -> &'static str {
             "metrics-test-model"
         }
@@ -510,6 +516,7 @@ mod tests {
     #[test]
     fn wrapper_forwards_and_does_not_count_construction_or_unsupported_compaction() {
         let p = wrap(Box::new(Fake), "metrics-test", "low");
+        assert!(p.supports_native_replay());
         assert_eq!(p.context_budget(), Some((10, 8)));
         assert_eq!(p.replay_size(&Message::default()), 7);
         let cancel = AtomicBool::new(false);

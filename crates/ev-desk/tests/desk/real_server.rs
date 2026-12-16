@@ -1852,13 +1852,27 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
     assert_eq!(inputs(), 0, "no input while the create result is unknown");
     rig.enter(false);
     rig.settle(
-        "the unchanged retry opens the original session and sends one prompt",
+        "the lost result leaves the first draft for review",
         |desk| {
             desk.active_key()
                 .is_some_and(|key| key.id.as_ref() == original.id)
-                && inputs() == 1
+                && desk.feed().is_some_and(|feed| {
+                    feed.composer.field.text() == prompt
+                        && feed
+                            .composer
+                            .notice()
+                            .is_some_and(|text| text.contains("Review the draft"))
+                })
         },
     );
+    assert_eq!(
+        inputs(),
+        0,
+        "the retry alone cannot confirm the original session"
+    );
+    rig.cmd('l', code::L);
+    rig.enter(false);
+    rig.settle("the reviewed draft is sent", |_| inputs() == 1);
     for _ in 0..5 {
         rig.pump();
     }

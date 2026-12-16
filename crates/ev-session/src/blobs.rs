@@ -254,6 +254,30 @@ impl Session {
         ))
     }
     pub fn put_blob(&self, data: &[u8]) -> Result<Value> {
+        self.put_blob_inner(data, None)
+    }
+
+    /// Stores an attachment only for the selected session incarnation.
+    pub fn put_blob_guarded(&self, data: &[u8], expected: &str) -> Result<Value> {
+        if expected.trim().is_empty() {
+            return Err(SessionError::invalid(
+                "expected incarnation must be nonempty",
+            ));
+        }
+        self.put_blob_inner(data, Some(expected))
+    }
+
+    fn put_blob_inner(&self, data: &[u8], expected: Option<&str>) -> Result<Value> {
+        let _upload = lock(&self.blob_lock);
+        {
+            let owner = lock(&self.inner);
+            crate::input::check_incarnation(&owner, expected, "session_incarnation_mismatch")?;
+            crate::check_loaded(&owner)?;
+            // A retained owner must not write after delete releases its ID.
+            if owner.state.delete.is_some() {
+                return Err(SessionError::closed());
+            }
+        }
         if data.len() > MAX_BLOB {
             return Err(SessionError::invalid(
                 "an attachment may have at most 16 MiB",
@@ -263,7 +287,6 @@ impl Session {
         let reference = format!("{:x}", Sha256::digest(data));
         description["ref"] = json!(reference);
         let directory = self.blob_directory();
-        let _upload = lock(&self.blob_lock);
         fs::create_dir_all(&directory)?;
         #[cfg(unix)]
         {
@@ -376,12 +399,6 @@ impl Session {
                 .expect("validated image width");
             attachment.height = u32::try_from(described["height"].as_u64().unwrap_or(0))
                 .expect("validated image height");
-            attachment.name = attachment
-                .name
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(100)
-                .collect();
         }
         Ok(())
     }

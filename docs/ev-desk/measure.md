@@ -185,3 +185,13 @@ measures the dumps:
 Use `--scale` with a comma-separated list to override the [default](design-system.md#layout-and-type).
 The `off:dist` count in `all` covers measured sibling distances, including
 centering and spacers. Review off-scale authored values in context.
+
+## Comparing pane workloads
+
+Compare one-pane scroll, stream, resize and catch-up before and after a
+change. Also measure two visible feeds while one scrolls and the other
+streams, divider dragging with cold rich content, and offscreen sources
+after settling. Record CPU percentiles, allocations, placeholders and
+frame cadence; count attributable wakes separately. Keep the machine,
+profile, display, input and geometry the same for paired runs. Offscreen
+frame times alone do not establish physical input latency.

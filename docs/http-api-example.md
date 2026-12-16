@@ -5,23 +5,28 @@ See [HTTP API](http-api.md) for setup and conventions.
 ## A complete exchange
 
 This creates a session, takes control, sends a prompt, and follows it.
-The session runs in the `ask` permission mode, so it will stop at an
-`approval` record before it runs a command.
+It needs `jq` and a server advertising `session-inputs-v3`. The session
+runs in the `ask` permission mode, so it may stop for approval.
 
 ```sh
 sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
-call() { curl -s --unix-socket "$sock" -H 'X-Ev-Client: my-script' "$@"; }
+call() { curl -fsS --unix-socket "$sock" -H 'X-Ev-Client: my-script' "$@"; }
+call http://localhost/v1/info | jq -e '.api == 9 and (.capabilities | index("session-inputs-v3") != null)' >/dev/null || exit 1
 id="$(openssl rand -hex 16)"
-
-call -d "{\"id\":\"$id\",\"cwd\":\"$PWD\",\"permissions\":\"ask\"}" \
-  http://localhost/v1/sessions
-call -d '{"type":"control.claim"}' \
-  "http://localhost/v1/sessions/$id/commands"
-call -d "{\"type\":\"input.submit\",\"id\":\"$(openssl rand -hex 16)\",
-  \"mode\":\"queue\",\"text\":\"explain this repository\"}" \
-  "http://localhost/v1/sessions/$id/commands"
+input="$(openssl rand -hex 16)"
+create="$(jq -nc --arg id "$id" --arg cwd "$PWD" '{id:$id,cwd:$cwd,permissions:"ask"}')"
+entry="$(call -d "$create" http://localhost/v1/sessions)" || exit 1
+incarnation="$(printf '%s' "$entry" | jq -er '.incarnation | select(type == "string" and length > 0)')" || exit 1
+claim="$(jq -nc --arg life "$incarnation" '{type:"control.claim",expected_incarnation:$life}')"
+request="$(jq -nc --arg id "$input" --arg life "$incarnation" '{type:"input.submit",id:$id,mode:"queue",text:"explain this repository",expected_incarnation:$life}')"
+call -d "$claim" "http://localhost/v1/sessions/$id/commands" || exit 1
+call -d "$request" "http://localhost/v1/sessions/$id/commands" || exit 1
 call -N "http://localhost/v1/sessions/$id/events?after=0"
 ```
+
+A script that must recover a lost submit response should persist `request`,
+`id`, `incarnation`, and the selected owner before sending. See [input
+recovery](http-api-session-recovery.md#recover-input) before retrying.
 
 ### Approve a tool call
 

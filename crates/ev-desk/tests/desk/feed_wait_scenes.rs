@@ -96,6 +96,7 @@ fn only_the_dedicated_approval_world_accepts_claim_and_decide_without_settlement
                 text: "not-sent".into(),
                 mode: ev_live::SubmitMode::Queue,
                 attachments: Vec::new(),
+                take_control: false,
             },
         ));
         assert!(

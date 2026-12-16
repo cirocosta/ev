@@ -4,7 +4,9 @@ use std::sync::Arc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::{Draft, Reconnect, Recovery, Ui};
+use super::{Draft, Reconnect, Recovery, Ui, commands};
+
+pub(super) const LIMIT: usize = 100;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Entry {
@@ -180,6 +182,35 @@ impl Ui<'_> {
             self.search = Some(search);
         } else {
             self.draft.insert(text);
+        }
+    }
+
+    /// Keep a prompt available without replacing the draft currently being edited.
+    pub(super) fn keep_initial_prompt(&mut self, prompt: &str) {
+        let spelling = commands::message_spelling(prompt);
+        if self.draft.is_empty() {
+            self.recover_draft(&spelling);
+        } else if !self
+            .history
+            .iter()
+            .any(|entry| entry.text.as_str() == spelling.as_ref())
+        {
+            if self.history.len() >= LIMIT {
+                self.history.remove(0);
+                self.recalled = self.recalled.saturating_sub(1);
+                self.edits = std::mem::take(&mut self.edits)
+                    .into_iter()
+                    .filter_map(|(row, draft)| row.checked_sub(1).map(|row| (row, draft)))
+                    .collect();
+            }
+            let end = self.history.len();
+            if self.recalled == end {
+                self.recalled += 1;
+            }
+            if let Some(draft) = self.edits.remove(&end) {
+                self.edits.insert(end + 1, draft);
+            }
+            self.history.push(Entry::plain(spelling.into_owned()));
         }
     }
 

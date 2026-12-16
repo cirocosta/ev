@@ -679,6 +679,7 @@ mod tests {
             status: 409,
             code: code.into(),
             text: text.into(),
+            reason: None,
         }
     }
 

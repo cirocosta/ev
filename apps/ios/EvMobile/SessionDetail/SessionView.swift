@@ -5,6 +5,7 @@ struct SessionView: View {
     @State private var model: SessionModel
     @State private var draft = ""
     @State private var attachments: [Attachment] = []
+    @State private var uploads = 0
     @State private var answering: Question?
     /// An answer on its way to another session.
     @State private var forwarded: Forwarded?
@@ -12,7 +13,7 @@ struct SessionView: View {
     @State private var reading: Reading?
     @Environment(\.openSession) private var openSession
     @Environment(\.openGitHub) private var openGitHub
-    @Environment(SessionsModel.self) private var sessions: SessionsModel?
+    private let sessions: SessionsModel
     @State private var forked = 0
     @State private var forks = Forks()
     @State private var atBottom = true
@@ -33,6 +34,8 @@ struct SessionView: View {
     @State private var justSent = false
     /// The height of the feed that shows between the bars.
     @State private var visible: CGFloat = 0
+    @State private var copyingRecovered = false
+    @State private var seededCapability = false
     /// A conversation by voice with this session, when one is on.
     @State private var live = LiveVoice()
     /// The session was started to talk to: its room starts as the page
@@ -44,17 +47,29 @@ struct SessionView: View {
     /// `live` is a session made a moment ago by asking for live voice: it
     /// has no first message, and its room starts with the page.
     init(
-        client: EvClient, id: String, initial: SessionInfo?, first: String? = nil, firstID: String? = nil,
-        firstAttachments: [Attachment] = [], planning: Bool = false, live: Bool = false, recovers: Bool = false
+        sessions: SessionsModel, client: EvClient, id: String, initial: SessionInfo?, first: String? = nil,
+        firstID: String? = nil,
+        firstAttachments: [Attachment] = [], planning: Bool = false, live: Bool = false, recovers: Bool = false,
+        firstIncarnation: String? = nil, firstPlanningReceipt: SessionModel.PlanningReceipt? = nil
     ) {
+        self.sessions = sessions
         let model = SessionModel(
             client: client, id: id, info: initial, first: first, firstID: firstID,
-            firstAttachments: firstAttachments, planning: planning, fresh: live, recovers: recovers
+            firstAttachments: firstAttachments, planning: planning, fresh: live, recovers: recovers,
+            firstIncarnation: firstIncarnation, firstPlanningReceipt: firstPlanningReceipt,
+            pairingAvailable: { [weak sessions] in
+                sessions?.client(for: client.endpoint.baseURL) === client
+            }
         )
         _model = State(initialValue: model)
         _entersLive = State(initialValue: live)
         // a session started by saying what to do opens on that message.
         _anchor = State(initialValue: model.sent?.id)
+    }
+
+    private var supportsSessionInputs: Bool? {
+        sessions.machines.first { $0.client === model.client }?.info?
+            .supportsSessionInputs
     }
 
     var body: some View {
@@ -85,12 +100,40 @@ struct SessionView: View {
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: Space.tight) {
                 if let input = model.recovered {
-                    RecoveredFirst(input: input, source: (model.client, model.id)) { model.sendRecovered() } discard: {
+                    let needsCopy = model.needsNewDraft(input)
+                    RecoveredFirst(
+                        input: input, discarded: model.recoveredDiscarded, needsIdentity: needsCopy,
+                        canEdit: Composer
+                            .canTakeBack(draft: draft, attached: attachments.count, pending: uploads) &&
+                            !copyingRecovered,
+                        source: (
+                            model.client,
+                            model.id
+                        )
+                    ) {
+                        if model.recoveredDiscarded || needsCopy {
+                            let generation = model.inputLifeGeneration
+                            copyingRecovered = true
+                            Task {
+                                defer { copyingRecovered = false }
+                                guard generation == model.inputLifeGeneration,
+                                      let copy = await model.copyRecoveredToDraft(input),
+                                      generation == model.inputLifeGeneration,
+                                      Composer.canTakeBack(draft: draft, attached: attachments.count, pending: uploads)
+                                else { return }
+                                draft = copy.0
+                                attachments = copy.1
+                            }
+                        } else {
+                            model.sendRecovered()
+                        }
+                    } discard: {
                         Task { await model.discardRecovered() }
                     }
                 }
                 SessionBar(
                     model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
+                    uploads: $uploads,
                     startLive: startLive
                 )
             }
@@ -122,15 +165,24 @@ struct SessionView: View {
         .modifier(GoalDetailsSheet(model: model))
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }
-        .environment(\.forkFrom) { seq in
+        .environment(\.forkFrom) { [generation = model.inputLifeGeneration] seq in
+            guard generation == model.inputLifeGeneration else {
+                model.error = ErrorText(summary: "The session changed. Choose the message again.")
+                return
+            }
+            let life: String
+            do { life = try model.setupIncarnation() } catch {
+                model.error = ErrorText(error)
+                return
+            }
             Task {
                 // the fork opens over this session, as a page of its own.
                 // one id for each place: a second try makes no second fork.
-                guard let id = forks.begin(at: seq) else { return }
-                let fork = await model.fork(at: seq, as: id)
+                guard let id = forks.begin(at: seq, life: life) else { return }
+                let fork = await model.fork(at: seq, as: id, expectedIncarnation: life)
                 // not over another page: this one may have been left
                 // while the answer was on its way.
-                if forks.end(at: seq, made: fork != nil), let fork {
+                if forks.end(at: seq, life: life, made: fork != nil), let fork {
                     forked += 1
                     openSession?(SessionRef(server: model.client.endpoint.baseURL, id: fork.id))
                 }
@@ -141,7 +193,17 @@ struct SessionView: View {
         .environment(\.readWhole) { reading = $0 }
         .environment(\.sessionServer, model.client.endpoint.baseURL)
         .background { Announcer(model: model) }
-        .task(id: model.planningReconnect) { await model.follow() }
+        .task(id: model.planningReconnect) {
+            if !seededCapability {
+                seededCapability = true
+                if let supportsSessionInputs { model.setSessionInputs(supportsSessionInputs) }
+            }
+            await model.resolveSessionInputs()
+            await model.follow()
+        }
+        .onChange(of: supportsSessionInputs) { _, supported in
+            model.setSessionInputs(supported)
+        }
         // for the title's menu, which is built before it is opened.
         .task { await model.loadCatalog() }
         .onAppear {
@@ -182,7 +244,7 @@ struct SessionView: View {
     /// The item page a link opens on this session's own server; nil for
     /// any other link.
     private func gitHubRoute(for url: URL) -> GitHubRoute? {
-        guard let owner = sessions?.machines.first(where: { $0.client.endpoint == model.client.endpoint })
+        guard let owner = sessions.machines.first(where: { $0.client === model.client })
         else { return nil }
         return GitHubRoute.item(for: url, on: owner.id)
     }
@@ -233,7 +295,9 @@ struct SessionView: View {
             withAnimation(glides ? .smooth(duration: 0.35) : nil) { anchorAt = (target, y) }
         }
     }
+}
 
+extension SessionView {
     private var feed: some View {
         // the held message, on its way or as its row in the journal.
         let pending = target

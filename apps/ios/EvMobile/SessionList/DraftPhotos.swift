@@ -15,7 +15,7 @@ final class DraftPhotos {
     private(set) var sharesWaiting = 0
     /// Slots held while shared files are read.
     private var shareRoom = 0
-    @ObservationIgnored private var adopting = false
+    private(set) var adopting = false
     @ObservationIgnored private let shares: ShareIntake
 
     init(shares: ShareIntake = ShareIntake()) {
@@ -28,8 +28,11 @@ final class DraftPhotos {
     }
 
     var isEmpty: Bool {
-        items.isEmpty && preparing == 0
+        items.isEmpty && !isPreparing
     }
+
+    /// Includes shared photos whose slots are held while they are claimed.
+    var isPreparing: Bool { preparing > 0 || shareRoom > 0 }
 
     /// Prepares picked or taken photos, holding their places first so
     /// quick picks never pass the limit between them.

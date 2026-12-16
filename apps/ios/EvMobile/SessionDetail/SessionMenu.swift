@@ -69,9 +69,10 @@ struct SessionMenu: View {
             .disabled(archiving)
             // the turn shown when the menu was drawn: a later stream update
             // must not retarget the stop.
-            if let stop = model.state.stopCommand {
+            if model.state.isRunning {
+                let stop = model.state.stopCommand
                 Button("Stop Turn", systemImage: "stop.circle", role: .destructive) {
-                    Task { await model.run(stop) }
+                    Task { await model.stop(stop, sessions: sessions) }
                 }
             }
             // one menu for the session: a second one beside it, under the
@@ -235,9 +236,11 @@ struct ArchiveQuestions: ViewModifier {
                 Button("Stop Turn and Archive", action: stopTurn)
                 Button("Cancel", role: .cancel, action: cancel)
             } message: {
-                Text(movedOn
-                    ? "Another turn started since you looked. Archiving stops it."
-                    : "A turn is under way. Archiving stops it.")
+                Text(
+                    movedOn
+                        ? "Another turn started since you looked. Archiving stops it."
+                        : "A turn is under way. Archiving stops it."
+                )
             }
             .confirmationDialog(
                 "Stop subagents and archive?", isPresented: Binding { blocked != nil } set: {

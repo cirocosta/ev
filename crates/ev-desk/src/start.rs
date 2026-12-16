@@ -5,10 +5,10 @@
 //! the reader sends the first message from Home, or chooses "Start
 //! without a project" or "Start in directory". It is one request under
 //! one id: a retry after a failure asks again under the same id, so a
-//! lost answer cannot start two sessions, and a corrected directory is a
+//! lost answer is retried with the same id, and a corrected directory is a
 //! new start with a new id. While the request runs the page takes the
-//! first message; on success the session opens in a tab and the message
-//! goes out as its first input. Nothing here deletes what a server made.
+//! first message. After an uncertain creation, the opened draft needs review
+//! before it is sent. Nothing here deletes what a server made.
 //!
 //! Home says where the session will run (machine, project, directory),
 //! from its `@` mentions and, for what no mention names, the sidebar's
@@ -38,7 +38,8 @@ use crate::wiring::Mail;
 
 /// What Home says when the answer to a start was lost: the session may
 /// exist, and Retry asks again under the same id.
-pub const LOST: &str = "The answer was lost and the session may have started; Retry asks again without starting a second";
+pub const LOST: &str =
+    "The answer was lost and the session may have started; Retry uses the same session ID";
 
 /// What the directory page says of a path it will not send.
 pub const BAD_PATH: &str = "Enter an absolute path, or one under ~, on the selected machine.";
@@ -79,6 +80,11 @@ pub(crate) struct Prep {
     uncertain: bool,
 }
 
+/// An unknown earlier creation may have been replaced before a retry.
+fn confirmed_incarnation(incarnation: Option<String>, prep: Option<&Prep>) -> Option<String> {
+    incarnation.filter(|_| !prep.is_some_and(|prep| prep.uncertain))
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum StartRequest {
     Plain(Create),
@@ -100,7 +106,7 @@ pub(crate) struct PendingStart {
     pub(crate) owner: u64,
     steps: Vec<String>,
     confirm_discard: bool,
-    deferred_answer: Option<Result<SessionKey, RequestError>>,
+    deferred_answer: Option<Result<ev_live::CreatedSession, RequestError>>,
     route: Option<ev_live::DirectoryRoute>,
     feed: SurfaceView<FeedList, FeedPrepare>,
     rows: usize,
@@ -113,10 +119,7 @@ impl PendingStart {
     }
 
     pub(crate) fn has_local_work(&self) -> bool {
-        !self.images.is_empty()
-            || (!self.draft.message.text().trim().is_empty()
-                && !self.draft.refs.only_pills(&self.draft.message))
-            || self.draft.aim.is_some()
+        self.draft.has_local_work(!self.images.is_empty())
     }
 
     fn refresh_feed(&mut self) {
@@ -316,6 +319,12 @@ struct LineKey {
 }
 
 impl Start {
+    fn has_local_work(&self, images: bool) -> bool {
+        images
+            || (!self.message.text().trim().is_empty() && !self.refs.only_pills(&self.message))
+            || self.aim.is_some()
+    }
+
     /// Holds nothing a reader would miss: Home, not the directory page,
     /// with no words, sources, directory or repository, pinned pull
     /// request or request on its way. The machine and project come from
@@ -965,6 +974,11 @@ impl Desk {
         let Some(start) = &self.start else {
             return;
         };
+        if start.aim == Some(crate::chrome::composer::Aim::Goal) && !self.home_images.is_empty() {
+            self.home_image_notice = Some(crate::chrome::composer::GOAL_ATTACHMENTS.into());
+            self.again = true;
+            return;
+        }
         let inputs = match home_inputs(start) {
             Ok(inputs) => inputs,
             Err(error) => {
@@ -1832,10 +1846,36 @@ impl Desk {
         }
     }
 
+    fn handoff_error(
+        &self,
+        key: &SessionKey,
+        has_draft: bool,
+        route: Option<&ev_live::DirectoryRoute>,
+    ) -> Option<&'static str> {
+        if self
+            .restored
+            .start_route(key)
+            .is_some_and(|old| Some(old) != route)
+        {
+            return Some(
+                "This session key belongs to another machine connection. The draft was not sent.",
+            );
+        }
+        let existing = self
+            .tabs
+            .find(key)
+            .and_then(|at| self.tabs.get(at))
+            .map_or_else(
+                || self.restored.has_saved_work(key),
+                |tab| tab.data.composer.draft_unavailable || tab.data.composer.has_local_work(),
+            );
+        (has_draft && existing).then_some("The session already has a draft. Finish or clear that draft before retrying this handoff.")
+    }
+
     pub(crate) fn pending_created(
         &mut self,
         serial: u64,
-        answer: Result<SessionKey, RequestError>,
+        answer: Result<ev_live::CreatedSession, RequestError>,
     ) {
         let Some(pending) = self.pending_starts.get_mut(&serial) else {
             return;
@@ -1861,24 +1901,12 @@ impl Desk {
             }
         });
         match answer {
-            Ok(key) => {
+            Ok(created) => {
+                let key = created.key;
+                let incarnation =
+                    confirmed_incarnation(created.incarnation, pending.draft.prep.as_ref());
                 let has_draft = pending.has_local_work();
-                let existing_draft = self
-                    .tabs
-                    .find(&key)
-                    .and_then(|at| self.tabs.get(at))
-                    .map_or_else(
-                        || self.restored.has_saved_work(&key),
-                        |tab| {
-                            tab.data.composer.draft_unavailable
-                                || tab.data.composer.has_local_work()
-                        },
-                    );
-                let conflicting_route = self
-                    .restored
-                    .start_route(&key)
-                    .is_some_and(|old| Some(old) != route.as_ref());
-                if conflicting_route || (has_draft && existing_draft) {
+                if let Some(error) = self.handoff_error(&key, has_draft, route.as_ref()) {
                     let prep = self
                         .pending_starts
                         .get_mut(&serial)
@@ -1888,11 +1916,7 @@ impl Desk {
                         .as_mut()
                         .unwrap();
                     prep.uncertain = true;
-                    prep.failed = Some(if conflicting_route {
-                        "Workspace is ready, but this session key belongs to another machine connection. The draft was not sent."
-                    } else {
-                        "Workspace is ready. The session already has a draft. Finish or clear that draft before retrying this handoff."
-                    }.into());
+                    prep.failed = Some(error.into());
                     self.pending_starts.get_mut(&serial).unwrap().refresh_feed();
                     self.again = true;
                     return;
@@ -1904,7 +1928,7 @@ impl Desk {
                 }
                 self.open_started(&key, Some(crate::panes::Resource::Page(serial)));
                 if has_draft {
-                    self.finish_first_draft(&key, pending.draft, pending.images);
+                    self.finish_first_draft(&key, &pending.draft, pending.images, incarnation);
                 } else {
                     self.remember_sources(&pending.draft);
                 }
@@ -1932,6 +1956,36 @@ impl Desk {
         self.again = true;
     }
 
+    fn confirm_pending_discard(&mut self, ui: &mut Ui, serial: u64) {
+        use crate::chrome::composer::{conversation_column, conversation_frame};
+        let mut discard = false;
+        let mut keep = false;
+        ui.container(Id::new("discard-pending"), &conversation_frame(), |ui| {
+            ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
+                ui.label(
+                    Id::new("question"),
+                    "Discard the unsent draft? This does not cancel workspace setup.",
+                    &self.styles.small,
+                    false,
+                );
+                discard =
+                    start::button(ui, &self.styles, Id::new("discard"), "Discard draft", false);
+                keep = start::button(ui, &self.styles, Id::new("keep"), "Keep draft", true);
+            });
+        });
+        if discard {
+            self.discard_pending_start(serial);
+        } else if keep {
+            let pending = self.pending_starts.get_mut(&serial).expect("pending start");
+            pending.confirm_discard = false;
+            pending.draft.focus = true;
+            if let Some(answer) = pending.deferred_answer.take() {
+                self.pending_created(serial, answer);
+            }
+            self.again = true;
+        }
+    }
+
     pub(crate) fn declare_pending_start(&mut self, ui: &mut Ui, serial: u64) {
         use crate::chrome::composer::{
             conversation_column, conversation_field, conversation_frame,
@@ -1939,33 +1993,9 @@ impl Desk {
         let Some(pending) = self.pending_starts.get_mut(&serial) else {
             return;
         };
+        pending.feed.declare(ui);
         if pending.confirm_discard {
-            pending.feed.declare(ui);
-            let mut discard = false;
-            let mut keep = false;
-            ui.container(Id::new("discard-pending"), &conversation_frame(), |ui| {
-                ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
-                    ui.label(
-                        Id::new("question"),
-                        "Discard the unsent draft? This does not cancel workspace setup.",
-                        &self.styles.small,
-                        false,
-                    );
-                    discard =
-                        start::button(ui, &self.styles, Id::new("discard"), "Discard draft", false);
-                    keep = start::button(ui, &self.styles, Id::new("keep"), "Keep draft", true);
-                });
-            });
-            if discard {
-                self.discard_pending_start(serial);
-            } else if keep {
-                pending.confirm_discard = false;
-                pending.draft.focus = true;
-                if let Some(answer) = pending.deferred_answer.take() {
-                    self.pending_created(serial, answer);
-                }
-                self.again = true;
-            }
+            self.confirm_pending_discard(ui, serial);
             return;
         }
         let prep = pending.draft.prep.as_ref().expect("create request");
@@ -1975,7 +2005,6 @@ impl Desk {
         let mut preparations = Vec::new();
         let field_id = Id::new("message-field");
         let field = conversation_field(ui);
-        pending.feed.declare(ui);
         ui.container(Id::new("composer"), &conversation_frame(), |ui| {
             ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
                 ui.label(
@@ -2138,17 +2167,34 @@ impl Desk {
 
     /// The server's answer to a direct start. One for a page the reader
     /// left is dropped: the session it made shows in the sidebar.
-    pub(crate) fn created(&mut self, id: &str, answer: Result<SessionKey, RequestError>) {
-        let Some(start) = &mut self.start else {
+    pub(crate) fn created(
+        &mut self,
+        id: &str,
+        answer: Result<ev_live::CreatedSession, RequestError>,
+    ) {
+        let Some(start) = &self.start else {
             return;
         };
-        let Some(prep) = start.prep.as_mut().filter(|p| p.id == id) else {
+        let Some(prep) = start.prep.as_ref().filter(|p| p.id == id) else {
             return;
         };
         match answer {
-            Ok(key) => {
+            Ok(created) => {
+                let key = created.key;
+                let home = start.kind == Kind::Home;
+                let has_draft = start.has_local_work(home && !self.home_images.is_empty());
+                let route = start.pull.as_ref().map(|(scope, _)| &scope.route);
+                if let Some(error) = self.handoff_error(&key, has_draft, route) {
+                    let start = self.start.as_mut().expect("matching start");
+                    let prep = start.prep.as_mut().expect("matching request");
+                    prep.uncertain = true;
+                    prep.failed = Some(error.into());
+                    start.retry = true;
+                    self.again = true;
+                    return;
+                }
+                let incarnation = confirmed_incarnation(created.incarnation, Some(prep));
                 let started = self.start.take().expect("matching start");
-                let home = started.kind == Kind::Home;
                 let page = self
                     .pages
                     .close(crate::pages::Page::Home)
@@ -2165,9 +2211,15 @@ impl Desk {
                 } else {
                     crate::chrome::attach::Attachments::default()
                 };
-                self.finish_first_draft(&key, started, images);
+                if has_draft {
+                    self.finish_first_draft(&key, &started, images, incarnation);
+                } else if home {
+                    self.remember_sources(&started);
+                }
             }
             Err(error) => {
+                let start = self.start.as_mut().expect("matching start");
+                let prep = start.prep.as_mut().expect("matching request");
                 // Even a refusal of a retry need not account for an earlier send.
                 prep.uncertain |= error.is_uncertain();
                 prep.failed = Some(if prep.uncertain {
@@ -2184,11 +2236,12 @@ impl Desk {
     fn finish_first_draft(
         &mut self,
         key: &SessionKey,
-        started: Start,
-        mut images: crate::chrome::attach::Attachments,
+        started: &Start,
+        images: crate::chrome::attach::Attachments,
+        incarnation: Option<String>,
     ) {
         if started.kind == Kind::Home {
-            self.remember_sources(&started);
+            self.remember_sources(started);
         }
         let draft = started.message.text();
         let text = if started.refs.only_pills(&started.message) {
@@ -2199,32 +2252,56 @@ impl Desk {
         } else {
             draft.trim()
         };
-        let aim = started.aim;
-        let uploads = images.start_uploads();
         if let Some(at) = self.tabs.find(key)
             && let Some(tab) = self.tabs.get_mut(at)
         {
-            use crate::chrome::composer::Aim;
-            use crate::slash::Command;
-            match aim {
-                // Plan mode is asked for first, on the session's
-                // ordered queue, so the words are planned
-                Some(Aim::Plan) => {
-                    tab.data.composer.start_draft(&text, images);
-                    tab.data.composer.set_aim(Some(Aim::Plan));
-                    self.run_slash_at(at, Command::Plan, None);
-                }
-                // the words are the goal, not a message
-                Some(Aim::Goal) => {
-                    tab.data.composer.start_draft("", images);
-                    tab.data.composer.set_box(&format!("/goal {text}"));
-                    self.run_slash_at(at, Command::Goal, Some(text));
-                }
-                None => tab.data.composer.start_draft(&text, images),
-            }
+            tab.data
+                .composer
+                .start_draft(text, images, incarnation, started.aim);
         }
-        for work in uploads {
-            self.attach_start(key, work);
+        self.again = true;
+    }
+
+    /// Begins the handed-off setup only for the session the create reply named.
+    pub(crate) fn start_setup_at(&mut self, at: usize) {
+        let Some(tab) = self.tabs.get_mut(at) else {
+            return;
+        };
+        use crate::chrome::composer::Aim;
+        let key = &tab.key;
+        let snap = Arc::clone(tab.data.facts());
+        let hub = self.wiring.hub();
+        let composer = &mut tab.data.composer;
+        let Some((aim, binding)) = composer.start_setup(&snap, hub, key) else {
+            return;
+        };
+        match aim {
+            Some(Aim::Plan) => {
+                composer.set_aim(Some(Aim::Plan));
+                let request = hub.request_submit(
+                    key,
+                    ev_live::Command::Planning { enabled: true },
+                    binding.clone(),
+                );
+                composer.planning_request(request, true);
+            }
+            Some(Aim::Goal) => {
+                let text = composer.field.text().to_owned();
+                composer.cancel_initial();
+                composer.set_box(&format!("/goal {text}"));
+                composer.dismiss();
+                let request = hub.request_submit(
+                    key,
+                    ev_live::Command::Goal(ev_live::GoalCommand::set(&text)),
+                    binding.clone(),
+                );
+                composer.aim_request(request, "change the goal", Aim::Goal);
+            }
+            None => {}
+        }
+        let key = key.clone();
+        for work in composer.attach.start_uploads(&binding) {
+            self.attach_start_bound(&key, work, binding.clone());
         }
         self.again = true;
     }

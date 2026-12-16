@@ -41,6 +41,9 @@ pub struct AuthoritativeState {
     delivered_attachment_mimes: HashMap<String, String>,
     reasoning_updates: Vec<(usize, model::ReasoningEffort)>,
     compacted_reasoning_updates: usize,
+    // Effective wire identity and the settings of its originating turn.
+    // A failed compaction can change turn_settings without changing this.
+    reasoning_pin: Option<(ReasoningPin, crate::Settings)>,
     /// Successful MCP selections in completion order, including nested calls.
     /// These are restoration evidence, never additional model messages.
     pub mcp_selections: Vec<McpSelection>,
@@ -84,11 +87,9 @@ pub struct AuthoritativeState {
     turn_settings: crate::Settings,
     pending_fork: Option<crate::ForkOrigin>,
     latest_turn_notice: Option<(usize, String)>,
-    /// Indices of the latest record with user input and the latest with
-    /// planning guidance, the deliveries per skill path, and every
-    /// record carrying memory facts or forgotten ids. These indices
-    /// follow `message_records` as the authority retains them.
-    last_input: Option<usize>,
+    /// Delivery indices into `message_records`. A compaction can end before
+    /// the most recent input, so keep the positions of earlier inputs too.
+    input_records: Vec<usize>,
     last_planning: Option<usize>,
     skill_records: BTreeMap<Arc<str>, Vec<usize>>,
     memory_records: Vec<usize>,
@@ -118,6 +119,37 @@ pub struct AuthoritativeState {
     diagram_attempts: u64,
     diagram_index: usize,
     diagram_request_seq: u64,
+}
+
+#[derive(Deserialize)]
+struct ReasoningUpdate {
+    effort: model::ReasoningEffort,
+    // Older journals record only the milestone, without a wire baseline.
+    pin: Option<ReasoningPin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ReasoningPin {
+    connection: String,
+    model: String,
+    base: model::ReasoningEffort,
+}
+
+/// The active adapter's ability to consume an opaque native checkpoint.
+#[derive(Clone, Copy)]
+pub enum ReplayTarget<'a> {
+    Text,
+    Native { provider: &'a str, model: &'a str },
+}
+
+impl<'a> ReplayTarget<'a> {
+    pub fn new(provider: &'a str, model: &'a str, native: bool) -> Self {
+        if native {
+            Self::Native { provider, model }
+        } else {
+            Self::Text
+        }
+    }
 }
 
 /// A retained message payload. A journal owner applies events it keeps with
@@ -573,11 +605,9 @@ impl AuthoritativeState {
         let decoded;
         let message = if let Some(message) = raw.get("message") {
             message
-        } else if let Some(line) = line {
-            decoded = line_value(line);
-            &decoded["message"]
         } else {
-            return None;
+            decoded = line_value(line?);
+            &decoded["message"]
         };
         if !text(message, "from").is_empty() {
             return None;
@@ -675,14 +705,15 @@ impl AuthoritativeState {
 
     /// Projects provider-compatible compaction while retaining the original log.
     pub fn conversation(&self, provider: &str, model: &str) -> Vec<Arc<model::Message>> {
-        self.conversation_records(provider, model).decode()
+        self.conversation_records(ReplayTarget::Native { provider, model })
+            .decode()
     }
 
     /// [`Self::conversation`] before its records decode. Copying a record
     /// kept as a journal line copies no bytes, so an owner can decode them
     /// after releasing its lock.
-    pub fn conversation_records(&self, provider: &str, model: &str) -> Conversation {
-        let (start, replay) = self.compaction(provider, model);
+    pub fn conversation_records(&self, target: ReplayTarget<'_>) -> Conversation {
+        let (start, replay) = self.compaction(target);
         let skip = if start > 0 || replay.is_some() {
             self.compacted_reasoning_updates
         } else {
@@ -714,11 +745,25 @@ impl AuthoritativeState {
         Conversation { prefix, records }
     }
 
+    /// The request's original effort and the last in-history selection.
+    /// Resume only when the effective provider and model still match.
+    pub fn reasoning_pin_for(
+        &self,
+        connection: &str,
+        model: &str,
+    ) -> Option<(model::ReasoningEffort, model::ReasoningEffort)> {
+        let (pin, _) = self.reasoning_pin.as_ref()?;
+        let (_, last) = self.reasoning_updates.last()?;
+        (pin.connection == connection && pin.model == model).then_some((pin.base, *last))
+    }
+
     /// The delivered input in the open turn. A turn woken only by a child
     /// uses its last opening record, which carries the delegated result.
     pub fn reasoning_boundary(&self) -> Option<usize> {
         self.turn.as_ref()?;
-        self.last_input
+        self.input_records
+            .last()
+            .copied()
             .filter(|&index| index >= self.turn_messages)
             .or_else(|| {
                 (self.message_records.len() > self.turn_messages)
@@ -741,7 +786,21 @@ impl AuthoritativeState {
 
     /// The latest retained record with user input.
     pub fn last_input(&self) -> Option<&MessageRecord> {
-        self.last_input.map(|index| &self.message_records[index])
+        self.input_records
+            .last()
+            .map(|&index| &self.message_records[index])
+    }
+
+    /// The last delivered input in this part of the original journal.
+    /// Other user-role messages can be harness context or memory updates.
+    pub fn last_input_in(&self, range: std::ops::Range<usize>) -> Option<usize> {
+        let end = self
+            .input_records
+            .partition_point(|&index| index < range.end);
+        self.input_records[..end]
+            .last()
+            .copied()
+            .filter(|&i| i >= range.start)
     }
 
     /// The latest retained record with planning guidance, when it is at
@@ -809,8 +868,8 @@ impl AuthoritativeState {
 
     /// The first retained message `conversation` sends: the compaction
     /// boundary, or 0 when its checkpoint belongs to another model.
-    pub fn conversation_start(&self, provider: &str, model: &str) -> usize {
-        self.compaction(provider, model).0
+    pub fn conversation_start(&self, target: ReplayTarget<'_>) -> usize {
+        self.compaction(target).0
     }
 
     /// Fact versions represented by the selected native checkpoint's prefix,
@@ -830,8 +889,10 @@ impl AuthoritativeState {
             return;
         }
         let end = usize::try_from(number(compact, "start")).expect("validated compaction boundary");
-        let (mut start, replayed) =
-            self.compaction(text(replay, "provider"), text(replay, "model"));
+        let (mut start, replayed) = self.compaction(ReplayTarget::Native {
+            provider: text(replay, "provider"),
+            model: text(replay, "model"),
+        });
         let mut seen = if start <= end && replayed.is_some() {
             previous
         } else {
@@ -869,9 +930,14 @@ impl AuthoritativeState {
         text(replay, "provider") == provider && text(replay, "model") == model
     }
 
-    fn compaction(&self, provider: &str, model: &str) -> (usize, Option<&Value>) {
+    fn compaction(&self, target: ReplayTarget<'_>) -> (usize, Option<&Value>) {
         let replay = self.checkpoint();
-        if replay.is_some_and(|replay| !Self::checkpoint_matches(replay, provider, model)) {
+        if replay.is_some_and(|replay| match target {
+            ReplayTarget::Text => true,
+            ReplayTarget::Native { provider, model } => {
+                !Self::checkpoint_matches(replay, provider, model)
+            }
+        }) {
             return (0, None);
         }
         let start =
@@ -1031,7 +1097,7 @@ impl AuthoritativeState {
                 {
                     return Err("reasoning effort already recorded for this input".into());
                 }
-                reasoning_effort(raw).map(drop)
+                reasoning_update(raw).map(drop)
             }
             "compact" => self.check_compact(payload(raw, "compact")?),
             "compact.attempt" => self.check_compact_attempt(payload(raw, "compact_attempt")?),
@@ -1560,32 +1626,21 @@ impl AuthoritativeState {
                 w["recipe_key"] = raw["workspace_base"]["recipe_key"].clone();
                 w["error"] = Value::Null;
             }
-            "workspace_ready" => {
-                let w = self.workspace.as_mut().expect("validated managed intent");
-                w["ready"] = json!(true);
-                w["error"] = Value::Null;
-                self.creation_ownership = raw["workspace_ready"].get("creation_ownership").cloned();
-                for field in ["instructions", "instruction_sources", "skills"] {
-                    self.session[field] = raw["workspace_ready"][field].clone();
-                }
-                if let Some(ready) = &e.workspace_ready {
-                    self.view
-                        .session
-                        .instructions
-                        .clone_from(&ready.instructions);
-                    self.view
-                        .session
-                        .instruction_sources
-                        .clone_from(&ready.instruction_sources);
-                    self.view.session.skills.clone_from(&ready.skills);
-                }
-            }
+            "workspace_ready" => self.retain_workspace_ready(raw, e),
             "workspace_error" => {
                 self.workspace.as_mut().expect("validated managed intent")["error"] =
                     raw["workspace_error"].clone();
             }
             "fork.origin" => self.pending_fork = e.fork_origin.as_deref().cloned(),
             "turn.start" => {
+                let settings = &self.view.session.settings;
+                if !self.view.queue().first().is_some_and(|input| input.compact)
+                    && self.reasoning_pin.as_ref().is_some_and(|(_, original)| {
+                        original.provider != settings.provider || original.model != settings.model
+                    })
+                {
+                    self.reasoning_pin = None;
+                }
                 self.start_turn();
                 self.human_shell_turn =
                     e.turn_start.as_ref().is_some_and(|start| start.human_shell);
@@ -1596,12 +1651,17 @@ impl AuthoritativeState {
             }
             "file.edit" => self.retain_file_edit(raw),
             "codemode.call" | "codemode.result" => self.retain_codemode(raw, line, e),
-            "reasoning.effort" => self.reasoning_updates.push((
-                self.reasoning_boundary()
-                    .expect("validated reasoning boundary"),
-                reasoning_effort(raw).expect("validated reasoning effort"),
-            )),
+            "reasoning.effort" => {
+                let update = reasoning_update(raw).expect("validated reasoning effort");
+                self.reasoning_updates.push((
+                    self.reasoning_boundary()
+                        .expect("validated reasoning boundary"),
+                    update.effort,
+                ));
+                self.reasoning_pin = update.pin.map(|pin| (pin, self.turn_settings.clone()));
+            }
             "compact" => {
+                self.reasoning_pin = None;
                 self.retain_checkpoint_memory(&raw["compact"]);
                 self.compact = raw["compact"].clone();
                 self.compacted_reasoning_updates = self.reasoning_updates.len();
@@ -1633,6 +1693,27 @@ impl AuthoritativeState {
             }
             "bug.report" => self.retain_bug(&raw["bug_report"], e.time),
             _ => {}
+        }
+    }
+
+    fn retain_workspace_ready(&mut self, raw: &Value, e: &Event) {
+        let w = self.workspace.as_mut().expect("validated managed intent");
+        w["ready"] = json!(true);
+        w["error"] = Value::Null;
+        self.creation_ownership = raw["workspace_ready"].get("creation_ownership").cloned();
+        for field in ["instructions", "instruction_sources", "skills"] {
+            self.session[field] = raw["workspace_ready"][field].clone();
+        }
+        if let Some(ready) = &e.workspace_ready {
+            self.view
+                .session
+                .instructions
+                .clone_from(&ready.instructions);
+            self.view
+                .session
+                .instruction_sources
+                .clone_from(&ready.instruction_sources);
+            self.view.session.skills.clone_from(&ready.skills);
         }
     }
 
@@ -1960,7 +2041,7 @@ impl AuthoritativeState {
     fn index_message(&mut self, m: &Value, message: &MessageFields<'_>) {
         let index = self.message_records.len();
         if !message.input.is_empty() {
-            self.last_input = Some(index);
+            self.input_records.push(index);
         }
         if message.planning {
             self.last_planning = Some(index);
@@ -2107,8 +2188,8 @@ const EVENT_ONLY: &[&str] = &[
     "meta",
 ];
 
-fn reasoning_effort(raw: &Value) -> Result<model::ReasoningEffort> {
-    model::ReasoningEffort::deserialize(&raw["reasoning_effort"]["effort"])
+fn reasoning_update(raw: &Value) -> Result<ReasoningUpdate> {
+    ReasoningUpdate::deserialize(&raw["reasoning_effort"])
         .map_err(|error| format!("invalid reasoning effort: {error}"))
 }
 

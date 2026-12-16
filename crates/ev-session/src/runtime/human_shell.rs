@@ -34,6 +34,11 @@ impl Session {
             ));
         }
         let mut owner = lock(&self.inner);
+        crate::input::check_incarnation(
+            &owner,
+            shell.expected_incarnation.as_deref(),
+            "session_incarnation_mismatch",
+        )?;
         self.action(&owner, client)?;
         if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;

@@ -101,8 +101,9 @@ A build from a checkout with uncommitted changes leaves a running server
 in place. If the API version differs, the command fails and tells you
 to run `ev stop`.
 
-To watch during an upgrade, use `ev resume --observe ID`. It connects to
-the running server and leaves its build in place.
+To watch during an upgrade, use `ev resume --observe ID`. It connects to the
+running server and leaves its build in place. Guarded sends require an updated
+server. See [input recovery](http-api-session-recovery.md#recover-input).
 
 A terminal client that is attached when the server stops prints
 `ev: disconnected: ...` and reconnects when a server answers again.
@@ -305,11 +306,16 @@ is also sent as part of the text.
 | `/new` | Starts another session in the same directory with the same settings and switches to it. |
 | `/resume [ID \| [--all] [--search TEXT]]` | Lists up to eight recent open, top-level sessions. An ID or unique prefix switches to an open session. `--search TEXT` matches titles and directories on this server, including child and closed sessions. Use `--all` alone for the full list or before `--search` for every match. |
 | `/provider [NAME [MODEL]]`, `/model [ID]`, `/effort [LEVEL]` | Shows the setting, or changes it from the next turn; see [Providers](providers.md). |
-| `/fork [PROMPT]` | Creates a copy of the session up to its last recorded message and switches to it. |
+| `/fork [PROMPT]` | Copies the session through its last recorded message. The prompt waits for the new session to replay and uses its Plan setting. |
 | `/plan [on\|off\|show\|implement]` | Toggles Plan mode, shows the saved plan, or starts implementing a presented plan. Observers can read the plan. |
 | `/goal [OBJECTIVE\|pause\|resume\|clear]` | Shows the goal and its token usage, or starts, pauses, resumes, or clears it. Observers can read the summary. See [Goals](goals.md) for editing an objective or setting a token cap. |
 | `/compact` | Compacts earlier messages to free the model's context; see [Context](context.md#compact-on-demand). |
 | `/voice [status\|mute\|unmute\|off]` | Without an argument, starts voice input for the session. The arguments show its status, mute or unmute it, or stop it. |
+
+If a fork request loses its reply, retry the same command or use
+`/resume ID` to inspect the target. Resuming keeps the prompt for review
+in the draft or history. `/fork --forget` drops the local retry without
+deleting any session on the server.
 
 If a withdrawal arrives while you are editing another draft, the terminal
 keeps your text and caret. It prints a command with the exact input ID
@@ -425,11 +431,12 @@ For a run that must not change anything, pass `--permissions read-only`
 instead. The session refuses those calls itself, so nothing is reported
 on standard error, and the model knows the mode from the start.
 
-Ctrl-C or SIGTERM interrupts the turn, and `ev ask` then ends as that
-signal ends a process. A second signal ends it without waiting for the
-server. The session stays open; `ev ask --id` continues it, and
-`ev resume ID` opens it in the terminal client. [Sessions](sessions.md)
-explains both.
+Ctrl-C or SIGTERM asks the server to stop work on this input, then ends
+`ev ask` with that signal. If another input has reached the model, the
+client leaves its work alone. A second signal exits immediately. If ev
+cannot confirm cancellation, check the session before submitting again.
+`ev ask --id` continues the session and `ev resume ID` opens it in the
+terminal client. [Sessions](sessions.md) explains both.
 
 If the local server stops during the turn, `ev ask` retries for up to 30
 seconds and then fails; the message names the `ev resume` command that

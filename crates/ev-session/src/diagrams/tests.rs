@@ -1,6 +1,6 @@
 use super::*;
 use crate::journal::AppendClass;
-use crate::{Config, Input, Manager, new_id};
+use crate::{Config, Input, Manager, Settings, new_id};
 use ev_protocol::model::{Message, ToolCall};
 use ev_provider::{Error, Progress, Provider, Request, Response};
 use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
@@ -136,7 +136,7 @@ impl Fixture {
     fn repair(&self, provider: &dyn Provider, markdown: &str) -> Result<Usage> {
         self.session.repair_diagrams(
             provider,
-            &self.settings,
+            ev_protocol::authority::ReplayTarget::Text,
             None,
             self.seq,
             markdown,
@@ -259,7 +259,7 @@ fn valid_visual_and_cancelled_work_make_no_provider_calls() {
         .session
         .repair_diagrams(
             &script,
-            &fixture.settings,
+            ev_protocol::authority::ReplayTarget::Text,
             None,
             fixture.seq,
             INVALID,
@@ -310,7 +310,7 @@ fn stopped_batch_does_not_restart_on_a_new_answer_in_the_same_turn() {
         .session
         .repair_diagrams(
             &Script::messages(vec![]),
-            &fixture.settings,
+            ev_protocol::authority::ReplayTarget::Text,
             None,
             seq,
             next,
@@ -352,7 +352,7 @@ fn steering_cancels_a_blocked_repair_without_cancelling_the_main_turn() {
         let worker = scope.spawn(|| {
             fixture.session.repair_diagrams(
                 &Blocking(entered),
-                &fixture.settings,
+                ev_protocol::authority::ReplayTarget::Text,
                 None,
                 fixture.seq,
                 INVALID,

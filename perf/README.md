@@ -117,6 +117,11 @@ the same B and C updates also run with the worker idle and its result taken.
 The park, reply staging, and waits between drains are outside the samples.
 These are stage timings, not native frame time or input-to-present latency.
 
+## Session catalogue burst
+
+The [catalogue burst record](catalogue-burst-1873.md) describes a
+reproducible contention experiment and why its prototype was not adopted.
+
 ## Foundation Models research
 
 The [activity-summary probe](foundation-models/README.md) compares local
@@ -155,3 +160,16 @@ load. Each row is one frame or unit of work on the main thread.
 
 The old harness draws without the GPU for these cases, so they compare
 with ev-desk cases that use the `null` renderer.
+
+## Historical Desk measurements
+
+The [M4 Pro measurements from the viewer migration](https://github.com/cirocosta/ev/blob/9ab1ed7c20831bc1cbb93e2fe41c16319ae360c1/docs/ev-desk/transition.md#performance-what-is-known)
+include the full workloads, load ranges, allocation counts and reproduction
+steps. On that machine, moving row construction off the frame reduced frames
+over 8 ms when opening a 300,000-event session. The directory update case
+still exceeded its 50 us budget at 80–100 us p95. Neither result establishes
+current frame pacing or physical display latency.
+
+Use [the checked-in baseline](desk-baseline.json) and `make view-perf` for
+current comparisons. For native timing and layout, see
+[Measuring ev-desk](../docs/ev-desk/measure.md).

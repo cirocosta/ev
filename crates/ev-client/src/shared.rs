@@ -20,7 +20,8 @@ use tokio::sync::Semaphore;
 use crate::raw_follow::network_error;
 use crate::{
     Client, Endpoint, Error, HEAD_TIMEOUT, Info, LABEL_TIMEOUT, Label, Listed, Machine, SESSIONS,
-    Server, SessionInfo, commands, decide, discovery, encode, escape, interrupt, refusal,
+    Server, SessionInfo, SubmitError, commands, decide, discovery, encode, escape,
+    guarded_interrupt, guarded_upload_path, interrupt, refusal,
 };
 
 /// The most a listing may hold; the blocking client's 16 MiB would refuse
@@ -57,7 +58,6 @@ impl std::fmt::Debug for Transport {
     }
 }
 
-/// What a request got back.
 /// What a request that got no answer in time says. Not the follow's
 /// words: a reader of a save's failure must not be told about a stream.
 fn request_timeout() -> Error {
@@ -67,6 +67,7 @@ fn request_timeout() -> Error {
     ))
 }
 
+/// What a request got back.
 pub(crate) struct Reply {
     pub(crate) status: u16,
     etag: Option<String>,
@@ -291,7 +292,7 @@ impl Transport {
         command: &Command,
     ) -> Result<command::Accepted, Error> {
         let answer = self.post_answer(session, encode(command)?.into()).await?;
-        crate::decode(&commands(session), &answer)
+        crate::inputs::accepted(&answer, command, false)
     }
 
     /// Sets a session's title or description, once, as
@@ -315,8 +316,31 @@ impl Transport {
         bytes: Arc<[u8]>,
         progress: impl Fn(usize) + Send + Sync + 'static,
     ) -> Result<ev_protocol::Attachment, Error> {
-        const CHUNK: usize = 64 << 10;
         let path = format!("/v1/sessions/{session}/blobs");
+        self.upload_path(&path, mime, bytes, progress).await
+    }
+
+    /// Uploads only to the selected session incarnation; older servers reject this route.
+    pub async fn upload_guarded(
+        &self,
+        session: &str,
+        incarnation: &str,
+        mime: &str,
+        bytes: Arc<[u8]>,
+        progress: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Result<ev_protocol::Attachment, Error> {
+        let path = guarded_upload_path(session, incarnation)?;
+        self.upload_path(&path, mime, bytes, progress).await
+    }
+
+    async fn upload_path(
+        &self,
+        path: &str,
+        mime: &str,
+        bytes: Arc<[u8]>,
+        progress: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Result<ev_protocol::Attachment, Error> {
+        const CHUNK: usize = 64 << 10;
         // shared with the caller, not copied.
         let bytes = Bytes::from_owner(bytes);
         let length = bytes.len();
@@ -333,7 +357,7 @@ impl Transport {
             },
         )));
         let request = self
-            .request(reqwest::Method::POST, &path)
+            .request(reqwest::Method::POST, path)
             .header(reqwest::header::CONTENT_TYPE, mime)
             .header(reqwest::header::CONTENT_LENGTH, length)
             .body(body);
@@ -342,7 +366,7 @@ impl Transport {
         if reply.status != 200 {
             return Err(refusal(reply.status, &reply.body));
         }
-        crate::decode(&path, &reply.body)
+        crate::decode(path, &reply.body)
     }
 
     /// Regenerates the AI title and summary without changing personal
@@ -407,8 +431,11 @@ impl Transport {
 
     /// One session's listing entry, as [`Client::session`] reads it.
     pub async fn session(&self, id: &str) -> Result<SessionInfo, Error> {
-        self.get_json(&format!("{SESSIONS}/{}", crate::escape(id)))
-            .await
+        let info = self
+            .get_json(&format!("{SESSIONS}/{}", crate::escape(id)))
+            .await?;
+        crate::check_session_id(id, &info)?;
+        Ok(info)
     }
 
     /// Ends and archives a session, once, as [`Client::close`] does: a
@@ -465,36 +492,49 @@ impl Transport {
         }
     }
 
-    /// Sends input once, so a lost reply remains visible to the caller.
-    pub async fn submit_once(&self, session: &str, input: &Input) -> Result<(), Error> {
-        self.post(session, encode(&Command::Input(input.into()))?.into())
-            .await
-    }
-
-    /// Sends input. The server accepts an input id once, so a request that
-    /// failed in transit is sent again with the same id, up to three
-    /// times, as [`Client::submit`] does.
-    pub async fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        let body = Bytes::from(encode(&Command::Input(input.into()))?);
-        let mut tries = 0u32;
+    /// Sends a frozen input and preserves uncertainty across attempts. An
+    /// unfenced input or takeover is not resent after an ambiguous failure.
+    pub async fn submit<'a>(
+        &self,
+        session: &str,
+        input: &Input,
+        options: impl Into<crate::SubmitOptions<'a>>,
+    ) -> Result<command::Accepted, SubmitError> {
+        let options = options.into();
+        let command = crate::inputs::submit(input, options)?;
+        let body = Bytes::from(encode(&command).map_err(SubmitError::rejected)?);
+        let mut retry = crate::inputs::Retry::new(options.is_guarded() && !options.take_control);
         loop {
-            match self.post(session, body.clone()).await {
-                Err(Error::Io(_)) if tries < 2 => tries += 1,
-                Err(Error::Refused { status, .. })
-                    if tries < 2 && crate::follow::transient(status) =>
-                {
-                    tries += 1;
-                    tokio::time::sleep(Duration::from_millis(200) * tries).await;
+            match self
+                .post_answer(session, body.clone())
+                .await
+                .and_then(|answer| crate::inputs::accepted(&answer, &command, true))
+            {
+                Ok(answer) => return Ok(answer),
+                Err(error) => {
+                    if let Some(delay) = retry.failure(error)? {
+                        tokio::time::sleep(delay).await;
+                    }
                 }
-                result => return result,
             }
         }
+    }
+
+    /// Reads the journal-derived status of an input on its owner.
+    pub async fn input_status(
+        &self,
+        session: &str,
+        input: &str,
+    ) -> Result<command::InputStatus, Error> {
+        let path = crate::inputs::path(session, input)?;
+        let response = self.get_json(&path).await?;
+        crate::inputs::status(response, input)
     }
 
     /// Takes control of a session; claiming again is harmless, so a cut
     /// request is sent again as [`Client::claim`] does.
     pub async fn claim(&self, session: &str) -> Result<(), Error> {
-        let body = encode(&Command::Claim(command::Empty {}))?.into();
+        let body = encode(&Command::Claim(command::Claim::default()))?.into();
         self.retry_command_io(session, body).await
     }
 
@@ -576,6 +616,7 @@ impl Transport {
         change: &ev_protocol::Change,
     ) -> Result<(), Error> {
         let configure = command::Configure {
+            expected_incarnation: None,
             provider: change.provider.clone(),
             model: change.model.clone(),
             effort: change.effort.clone(),
@@ -834,7 +875,7 @@ impl Transport {
 
     /// Starts a session, or answers the one with the same id, as
     /// [`Client::create`] does: the same checks of the request and of a
-    /// General session's answer, without blocking a thread.
+    /// session's answer, without blocking a thread.
     pub async fn create(&self, request: &crate::Create) -> Result<SessionInfo, Error> {
         crate::check_create(request)?;
         let info: SessionInfo = self
@@ -847,6 +888,18 @@ impl Transport {
     /// Stops a turn (empty `turn`: whichever runs), once.
     pub async fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
         self.post(session, encode(&interrupt(turn))?.into()).await
+    }
+
+    /// Stops the named turn only in the selected session incarnation.
+    pub async fn interrupt_guarded(
+        &self,
+        session: &str,
+        turn: &str,
+        incarnation: &str,
+        take_control: bool,
+    ) -> Result<(), Error> {
+        let request = guarded_interrupt(turn, incarnation, take_control, None)?;
+        self.post(session, encode(&request)?.into()).await
     }
 
     /// The local server and the machines it knows, as [`crate::discover`]

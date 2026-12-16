@@ -656,6 +656,7 @@ fn a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown() 
             &session(),
             Command::Interrupt {
                 turn: String::new(),
+                take_control: false,
             },
         );
     }
@@ -790,6 +791,7 @@ fn a_goal_action_whose_outcome_was_dropped_says_so_and_works_again() {
             &session(),
             Command::Interrupt {
                 turn: String::new(),
+                take_control: false,
             },
         );
     }

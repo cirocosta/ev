@@ -10,6 +10,29 @@ from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
 LINE_LIMIT = 500
+ENTRY_POINTS = ("README.md", "CONTRIBUTING.md")
+IGNORED_DIRS = {"target", "build", "dist", "node_modules", "scratch", "generated"}
+
+
+def documents(root: Path) -> Iterator[Path]:
+    for name in ENTRY_POINTS:
+        yield root / name
+    for directory in ("docs", "perf", "specs"):
+        for path in sorted((root / directory).rglob("*.md")):
+            if not any(
+                part.startswith(".") or part in IGNORED_DIRS
+                for part in path.parent.relative_to(root).parts
+            ):
+                yield path
+    # Other Markdown in crates includes model prompts and test fixtures.
+    for pattern in (
+        "AGENTS.md",
+        "apps/*/README.md",
+        "crates/*/README.md",
+        "crates/*/tests/examples/README.md",
+        ".claude/skills/*/SKILL.md",
+    ):
+        yield from sorted(root.glob(pattern))
 
 
 def anchors(tokens: list[Token]) -> set[str]:
@@ -75,7 +98,7 @@ def link_error(
 
 def check(root: Path) -> list[str]:
     root = root.resolve()
-    parser = MarkdownIt("commonmark")
+    parser = MarkdownIt("commonmark").enable("table")
     cached_anchors: dict[Path, set[str]] = {}
 
     def anchors_of(target: Path) -> set[str]:
@@ -84,19 +107,18 @@ def check(root: Path) -> list[str]:
             cached_anchors[target] = anchors(parser.parse(text))
         return cached_anchors[target]
 
-    documents = sorted((root / "docs").rglob("*.md"))
-    documents.extend(root / name for name in ["README.md", "CONTRIBUTING.md"])
     errors = []
     if not (root / "docs" / "README.md").is_file():
         errors.append("docs/README.md:1: missing documentation index")
-    for document in documents:
+    for document in documents(root):
         name = document.relative_to(root)
         if not document.is_file():
             errors.append(f"{name}:1: missing document")
             continue
         text = document.read_text(encoding="utf-8")
         count = len(text.splitlines())
-        if count > LINE_LIMIT:
+        limited = name.parts[0] == "docs" or name.as_posix() in ENTRY_POINTS
+        if limited and count > LINE_LIMIT:
             errors.append(
                 f"{name}:{LINE_LIMIT + 1}: {count} lines; limit is {LINE_LIMIT}"
             )

@@ -8,6 +8,55 @@ const LIVE: &str = r#"{"time":"2026-10-18T10:00:00Z","type":"live"}"#;
 const CLOSE: &str = r#"{"seq":4,"time":"2026-10-18T10:00:00Z","type":"close"}"#;
 const BAD: &str = r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":7}"#;
 
+fn named(body: &str, lineage: &str) -> String {
+    ok(body).replacen(
+        "Content-Type:",
+        &format!("X-Ev-Lineage: {lineage}\r\nContent-Type:"),
+        1,
+    )
+}
+
+#[tokio::test]
+async fn replaced_lineage_resets_before_connected_or_replay() {
+    let first = format!("{SESSION}\n{INPUT}\n");
+    let replacement = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
+    let (transport, mut seen, server) = serve(vec![
+        named(&first, "old"),
+        named(&replacement, "new"),
+        named(&replacement, "new"),
+    ])
+    .await;
+    let (batches, result) = run(&transport, 0).await;
+    result.unwrap();
+    assert_eq!(
+        shown(&batches),
+        [
+            "Connected",
+            "Lineage(\"old\")",
+            "1:session",
+            "2:input",
+            "Lost",
+            "Reset",
+            "Connected",
+            "Lineage(\"new\")",
+            "1:session",
+            "2:input",
+            "3:message",
+            "4:close"
+        ]
+    );
+    for after in [0, 2, 0] {
+        assert!(
+            seen.recv()
+                .await
+                .unwrap()
+                .head
+                .starts_with(&format!("GET /v1/sessions/s1/events?after={after} "))
+        );
+    }
+    server.await.unwrap();
+}
+
 async fn run(transport: &Transport, after: u64) -> (Vec<Vec<Signal>>, Result<(), Error>) {
     let mut batches = Vec::new();
     let result = transport
@@ -145,5 +194,135 @@ async fn the_live_frame_after_a_replays_close_is_delivered_before_the_end() {
             "0:live"
         ]
     );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn complete_corrupt_records_end_batch_follow() {
+    for body in [
+        "not json\n",
+        "{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n",
+    ] {
+        let (transport, _seen, server) = serve(vec![ok(body)]).await;
+        let mut lost = false;
+        let result = transport
+            .follow_batches("s1", 0, CancellationToken::new(), |batch| {
+                if batch.iter().any(|signal| matches!(signal, Signal::Lost(_))) {
+                    lost = true;
+                    std::future::ready(ControlFlow::Break(()))
+                } else {
+                    std::future::ready(ControlFlow::Continue(()))
+                }
+            })
+            .await;
+        server.await.unwrap();
+        assert!(
+            matches!(result, Err(Error::Decode(_))),
+            "{body:?}: {result:?}"
+        );
+        assert!(!lost);
+    }
+}
+
+#[tokio::test]
+async fn retained_cursor_checks_lineage_after_terminal_error() {
+    let old = format!("{SESSION}\nnot json\n");
+    let replacement = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
+    let (transport, mut seen, server) = serve(vec![
+        named(&old, "old"),
+        named(&replacement, "new"),
+        named(&replacement, "new"),
+    ])
+    .await;
+    let mut cursor = FollowCursor::new(0);
+    let mut batches = Vec::new();
+    let first = transport
+        .follow_batches_resuming("s1", &mut cursor, CancellationToken::new(), |batch| {
+            batches.push(batch);
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await;
+    assert!(matches!(first, Err(Error::Decode(_))));
+    transport
+        .follow_batches_resuming("s1", &mut cursor, CancellationToken::new(), |batch| {
+            batches.push(batch);
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&batches),
+        [
+            "Connected",
+            "Lineage(\"old\")",
+            "1:session",
+            "Reset",
+            "Connected",
+            "Lineage(\"new\")",
+            "1:session",
+            "2:input",
+            "3:message",
+            "4:close"
+        ]
+    );
+    for after in [0, 1, 0] {
+        assert!(
+            seen.recv()
+                .await
+                .unwrap()
+                .head
+                .contains(&format!("after={after} "))
+        );
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_delivery_does_not_advance_retained_cursor() {
+    let first = format!("{SESSION}\n");
+    let rest = format!("{SESSION}\n{INPUT}\n{MESSAGE}\n{CLOSE}\n");
+    let (transport, mut seen, server) =
+        serve(vec![named(&first, "same"), named(&rest, "same")]).await;
+    let mut cursor = FollowCursor::new(0);
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    transport
+        .follow_batches_resuming("s1", &mut cursor, cancel, |batch| {
+            let pending = batch
+                .iter()
+                .any(|signal| matches!(signal, Signal::Event(_)));
+            let token = token.clone();
+            async move {
+                if pending {
+                    token.cancel();
+                    std::future::pending::<()>().await;
+                }
+                ControlFlow::Continue(())
+            }
+        })
+        .await
+        .unwrap();
+    let mut batches = Vec::new();
+    transport
+        .follow_batches_resuming("s1", &mut cursor, CancellationToken::new(), |batch| {
+            batches.push(batch);
+            std::future::ready(ControlFlow::Continue(()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&batches),
+        [
+            "Connected",
+            "Lineage(\"same\")",
+            "1:session",
+            "2:input",
+            "3:message",
+            "4:close"
+        ]
+    );
+    for _ in 0..2 {
+        assert!(seen.recv().await.unwrap().head.contains("after=0 "));
+    }
     server.await.unwrap();
 }

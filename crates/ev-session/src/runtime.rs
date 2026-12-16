@@ -3,12 +3,14 @@ use crate::timing::{self, Regime};
 mod codemode;
 mod hosted;
 mod human_shell;
+mod summary;
 
 use crate::context::RequestMessages;
 use crate::{
     Arc, AtomicBool, Duration, Inner, Input, OpenThinking, Ordering, PathBuf, Result, Session,
     SessionError, Settings, Value, frame, json, lock, new_id, text,
 };
+use ev_protocol::authority::ReplayTarget;
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
 use ev_provider::{Progress, Provider, ReasoningEffort, Request};
 use std::{
@@ -62,8 +64,24 @@ enum Offer<'a> {
 const CLAUDE_COMPACTS: &str =
     "Claude manages its own context, so this session cannot compact on request";
 
-// stream inactivity is bounded by the provider; this also bounds heartbeats and summaries.
-const COMPACTION_DEADLINE: Duration = Duration::from_mins(30);
+/// Keep the fallback budget tied to the same provider as the native attempt.
+#[derive(Clone, Copy)]
+struct Compaction<'a> {
+    provider: &'a dyn Provider,
+    window: usize,
+    // Bound the whole operation, including retries and the fallback request.
+    deadline: Duration,
+}
+
+impl<'a> Compaction<'a> {
+    fn new(provider: &'a dyn Provider, window: usize) -> Self {
+        Self {
+            provider,
+            window,
+            deadline: Duration::from_mins(30),
+        }
+    }
+}
 
 /// How long buffered reasoning text waits before a later delta journals
 /// it. Clients read thinking only from the journal, and each record is a
@@ -520,14 +538,12 @@ impl Session {
     ) -> Request {
         self.request_for(settings, Offer::Tools(tools), None)
     }
-    /// The request of a call that offers no tool, and the number of
-    /// message records it was built from.
+    /// The request of a call that offers no tool, and the number of message records it used.
     pub(crate) fn request_without_tools(
         self: &Arc<Self>,
-        provider: &str,
-        model: &str,
+        target: ReplayTarget<'_>,
     ) -> (Request, usize) {
-        let (request, records, _) = self.request_snapshot(provider, model, Offer::Nothing, None);
+        let (request, records, _) = self.request_snapshot(target, Offer::Nothing, None);
         (request, records.end)
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
@@ -547,13 +563,23 @@ impl Session {
         offer: Offer<'_>,
         decoded: Option<&mut RequestMessages>,
     ) -> Request {
-        self.request_snapshot(&settings.provider, &settings.model, offer, decoded)
-            .0
+        let target = ReplayTarget::new(
+            &settings.provider,
+            &settings.model,
+            !matches!(offer, Offer::Hosted),
+        );
+        self.request_snapshot(target, offer, decoded).0
     }
     /// The specs a provider call offers; their order is part of the cached prefix.
     pub(crate) fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
         let mut specs = tools.fixed_specs();
-        specs.push(ev_tools::codemode::spec(self.config.prompt_lab.as_deref()));
+        let read_only = crate::prompts::read_only(session);
+        let allowed =
+            |name: &str| !read_only || !matches!(name, "experiment" | "write_file" | "edit_file");
+        specs.push(ev_tools::codemode::spec_with_tools(
+            self.config.prompt_lab.as_deref(),
+            allowed,
+        ));
         let pod = session["pod"].is_object();
         if !session["parent"].is_object() {
             specs.push(question_spec());
@@ -573,27 +599,26 @@ impl Session {
             specs.push(memory_spec());
         }
         tools.add_specs(&mut specs);
+        if read_only {
+            specs.retain(|tool| allowed(&tool.name));
+        }
         specs
     }
     fn request_snapshot(
         self: &Arc<Self>,
-        provider: &str,
-        model: &str,
+        target: ReplayTarget<'_>,
         offer: Offer<'_>,
         decoded: Option<&mut RequestMessages>,
     ) -> (Request, Range<usize>, u64) {
         let (session, conversation, records, repeated, notice, has_goal, working_goal, through) = {
             let owner = lock(&self.inner);
-            let start = owner.state.conversation_start(provider, model);
+            let start = owner.state.conversation_start(target);
             (
                 owner.state.session.clone(),
-                owner.state.conversation_records(provider, model),
+                owner.state.conversation_records(target),
                 start..owner.state.message_records.len(),
                 owner.state.repeated_skills(start),
-                owner
-                    .state
-                    .compacted_turn_notice(provider, model)
-                    .map(str::to_owned),
+                owner.state.compacted_turn_notice(target).map(str::to_owned),
                 owner
                     .state
                     .view
@@ -672,30 +697,26 @@ impl Session {
             return Ok(None);
         }
         let Some(effort) = selected else {
-            owner.reasoning_pin = None;
             return Ok(None);
         };
         if owner.state.reasoning_boundary().is_none() {
             return Ok(None);
         }
-        let previous = owner.reasoning_pin_for(connection, model);
-        let base = previous.map_or(effort, |pin| pin.base);
-        if previous.is_some_and(|pin| pin.last == effort) {
+        let previous = owner.state.reasoning_pin_for(connection, model);
+        let base = previous.map_or(effort, |(base, _)| base);
+        if previous.is_some_and(|(_, last)| last == effort) {
             return Ok(Some(base));
         }
         self.append(
             &mut owner,
             "reasoning.effort",
             "reasoning_effort",
-            json!({"effort":effort}),
+            json!({
+                "effort":effort,
+                "pin":{"connection":connection,"model":model,"base":base}
+            }),
             AppendClass::Normal,
         )?;
-        owner.reasoning_pin = Some(crate::ReasoningPin {
-            connection: connection.into(),
-            model: model.into(),
-            base,
-            last: effort,
-        });
         Ok(Some(base))
     }
     #[expect(
@@ -764,26 +785,27 @@ impl Session {
         let tools = self.toolset();
         tools.begin_turn();
         let _resources = ToolTurn(tools.clone());
+        let (window, requested_threshold) = provider.context_budget().unwrap_or_else(|| {
+            let factory = &self.config.provider;
+            let adapter = factory
+                .store()
+                .connection(connection)
+                .map_or_else(|_| connection.to_owned(), |stored| stored.adapter);
+            ev_provider::catalog::budget(&factory.home, connection, &adapter, provider.model())
+        });
+        let compaction = Compaction::new(provider.as_ref(), window);
+        let target = ReplayTarget::new(
+            connection,
+            provider.model(),
+            provider.supports_native_replay(),
+        );
         if compact {
-            return self.compact_on_request(provider.as_ref(), connection, &tools, cancel);
+            return self.compact_on_request(compaction, connection, target, &tools, cancel);
         }
         let mut reasoning_base = match self.pin_reasoning(connection, provider.as_ref(), cancel) {
             Ok(base) => base,
             Err(error) => return (Usage::default(), Some(error.to_string())),
         };
-        let factory = &self.config.provider;
-        let adapter = factory
-            .store()
-            .connection(connection)
-            .map_or_else(|_| settings.provider.clone(), |c| c.adapter);
-        let (window, requested_threshold) = provider.context_budget().unwrap_or_else(|| {
-            ev_provider::catalog::budget(
-                &factory.home,
-                &settings.provider,
-                &adapter,
-                provider.model(),
-            )
-        });
         let threshold = if requested_threshold > 0 {
             requested_threshold
         } else {
@@ -801,7 +823,6 @@ impl Session {
         let mut wrap_up = false;
         // each call sends the whole conversation; decode a record once.
         let mut decoded = RequestMessages::default();
-        let effective_model = provider.model();
         let tool_preambles = provider.supports_commentary_phase();
         loop {
             if cancel.load(Ordering::Acquire) {
@@ -814,15 +835,11 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             let query = self.recall_query();
-            if let Err(error) = self.recall(&settings.provider, effective_model, &query, false) {
+            if let Err(error) = self.recall(target, &query, false) {
                 return (usage, Some(error.to_string()));
             }
-            let (mut request, mut records, mut through) = self.request_snapshot(
-                &settings.provider,
-                effective_model,
-                Offer::Tools(&tools),
-                Some(&mut decoded),
-            );
+            let (mut request, mut records, mut through) =
+                self.request_snapshot(target, Offer::Tools(&tools), Some(&mut decoded));
             request.reasoning_base = reasoning_base;
             if !wrap_up
                 && threshold > 0
@@ -830,27 +847,19 @@ impl Session {
                 && request.messages.len() > 4
                 && compaction_frees(provider.as_ref(), &request, threshold)
             {
-                if let Err(error) = self.compact(
-                    provider.as_ref(),
-                    &request,
-                    records.clone(),
-                    &mut usage,
-                    cancel,
-                ) {
+                if let Err(error) =
+                    self.compact(compaction, &request, records.clone(), &mut usage, cancel)
+                {
                     return (usage, Some(format!("compaction failed: {error}")));
                 }
                 if let Err(error) = self.prepare_context(cancel) {
                     return (usage, Some(error.to_string()));
                 }
-                if let Err(error) = self.recall(&settings.provider, effective_model, &query, true) {
+                if let Err(error) = self.recall(target, &query, true) {
                     return (usage, Some(error.to_string()));
                 }
-                (request, records, through) = self.request_snapshot(
-                    &settings.provider,
-                    effective_model,
-                    Offer::Tools(&tools),
-                    Some(&mut decoded),
-                );
+                (request, records, through) =
+                    self.request_snapshot(target, Offer::Tools(&tools), Some(&mut decoded));
                 reasoning_base = None;
             }
             if !wrap_up {
@@ -907,13 +916,7 @@ impl Session {
                         && !wrap_up =>
                 {
                     request.instructions.truncate(instructions_len);
-                    match self.compact(
-                        provider.as_ref(),
-                        &request,
-                        records.clone(),
-                        &mut usage,
-                        cancel,
-                    ) {
+                    match self.compact(compaction, &request, records.clone(), &mut usage, cancel) {
                         Ok(()) => {
                             reasoning_base = None;
                             failed_compaction = true;
@@ -1026,7 +1029,7 @@ impl Session {
             }
             match self.repair_diagrams(
                 provider.as_ref(),
-                settings,
+                target,
                 request.reasoning_base,
                 message_seq,
                 &message.text,
@@ -1133,23 +1136,24 @@ impl Session {
     /// model request. The hard refusals of `compact_inner` still apply.
     fn compact_on_request(
         self: &Arc<Self>,
-        provider: &dyn Provider,
+        compaction: Compaction<'_>,
         connection: &str,
+        target: ReplayTarget<'_>,
         tools: &Arc<ev_tools::ToolSet>,
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
         let mut usage = Usage::default();
+        let provider = compaction.provider;
         let model = provider.model();
         if cancel.load(Ordering::Acquire) {
             return (usage, None);
         }
         // retain pending corrections in the raw suffix for the next completion.
-        if let Err(error) = self.recall_corrections(connection, model) {
+        if let Err(error) = self.recall_corrections(target) {
             return (usage, Some(error.to_string()));
         }
         // re-deliver context for the next turn after compaction.
-        let (mut request, records, _) =
-            self.request_snapshot(connection, model, Offer::Tools(tools), None);
+        let (mut request, records, _) = self.request_snapshot(target, Offer::Tools(tools), None);
         if request.messages.len() < 4 {
             return (
                 usage,
@@ -1160,10 +1164,11 @@ impl Session {
         // or adding a reasoning update to the truncated prefix.
         request.reasoning_base = provider.history_effort().map(|selected| {
             lock(&self.inner)
+                .state
                 .reasoning_pin_for(connection, model)
-                .map_or(selected, |pin| pin.base)
+                .map_or(selected, |(base, _)| base)
         });
-        let result = self.compact(provider, &request, records, &mut usage, cancel);
+        let result = self.compact(compaction, &request, records, &mut usage, cancel);
         // the reader asked for this one; a failure is the turn's error, not
         // a pause that waits for new input.
         lock(&self.inner).compaction_failed = false;
@@ -1176,7 +1181,7 @@ impl Session {
         if let Err(error) = self.prepare_context(cancel) {
             return (usage, Some(error.to_string()));
         }
-        if let Err(error) = self.recall(connection, model, &self.recall_query(), true) {
+        if let Err(error) = self.recall(target, &self.recall_query(), true) {
             return (usage, Some(error.to_string()));
         }
         (usage, None)
@@ -1224,33 +1229,19 @@ impl Session {
             .insert("tools".into(), tools);
         self.append(&mut owner, "prompt", "prompt", prompt, AppendClass::Normal)
     }
+
     fn compact(
         &self,
-        provider: &dyn Provider,
+        compaction: Compaction<'_>,
         request: &Request,
         records: Range<usize>,
         usage: &mut Usage,
         cancel: &AtomicBool,
     ) -> Result<()> {
         let _regime = timing::enter(Regime::Model);
-        self.compact_with_deadline(
-            provider,
-            request,
-            records,
-            usage,
-            cancel,
-            COMPACTION_DEADLINE,
-        )
-    }
-    fn compact_with_deadline(
-        &self,
-        provider: &dyn Provider,
-        request: &Request,
-        records: Range<usize>,
-        usage: &mut Usage,
-        cancel: &AtomicBool,
-        deadline: Duration,
-    ) -> Result<()> {
+        let Compaction {
+            provider, deadline, ..
+        } = compaction;
         let started = crate::now();
         let timeout_ms = deadline.as_millis();
         let (turn, attempt) = {
@@ -1301,7 +1292,7 @@ impl Session {
                 }
             });
             let result = self.compact_inner(
-                provider,
+                compaction,
                 request,
                 records,
                 &mut spent,
@@ -1331,7 +1322,9 @@ impl Session {
     }
     fn compact_inner(
         &self,
-        provider: &dyn Provider,
+        Compaction {
+            provider, window, ..
+        }: Compaction<'_>,
         request: &Request,
         records: Range<usize>,
         usage: &mut Usage,
@@ -1385,9 +1378,12 @@ impl Session {
                 if cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire) {
                     return Err(SessionError::conflict("compaction cancelled"));
                 }
-                let quoted: Vec<&Message> = prefix.messages.iter().map(|m| &**m).collect();
-                let transcript = serde_json::to_string(&quoted)?;
-                let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Arc::new(Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()})],..Request::default()};
+                let checkpoints = request.messages.len() - records.len();
+                let latest_input = lock(&self.inner)
+                    .state
+                    .last_input_in(records.start..start)
+                    .map(|index| index - records.start);
+                let summary = summary::request(&prefix, checkpoints, latest_input, window)?;
                 let mut response =
                     provider
                         .complete(&summary, cancel, &mut shown)
@@ -1422,7 +1418,6 @@ impl Session {
             json!({"start":start,"summary":response.message.text,"replay":response.message.replay}),
             AppendClass::Normal,
         )?;
-        owner.reasoning_pin = None;
         Ok(response.stats)
     }
     fn calls(
@@ -2909,7 +2904,7 @@ mod compaction_tests {
         let mut usage = Usage::default();
         let error = session
             .compact(
-                &Unavailable,
+                Compaction::new(&Unavailable, 128_000),
                 &request,
                 0..request.messages.len(),
                 &mut usage,
@@ -3036,7 +3031,7 @@ mod compaction_tests {
             let mut usage = Usage::default();
             let error = session
                 .compact(
-                    &Unavailable,
+                    Compaction::new(&Unavailable, 128_000),
                     request,
                     0..request.messages.len(),
                     &mut usage,
@@ -3059,7 +3054,7 @@ mod compaction_tests {
                 for (output, activity) in [(false, "Retrying"), (true, "compacting")] {
                     session
                         .compact(
-                            &RetriesThenFails { native, output },
+                            Compaction::new(&RetriesThenFails { native, output }, 128_000),
                             request,
                             0..request.messages.len(),
                             &mut Usage::default(),
@@ -3106,7 +3101,7 @@ mod compaction_tests {
                 let before = lock(&session.inner).state.messages();
                 let error = session
                     .compact(
-                        &NativeFailure(transport),
+                        Compaction::new(&NativeFailure(transport), 128_000),
                         request,
                         0..request.messages.len(),
                         &mut Usage::default(),
@@ -3174,7 +3169,7 @@ mod compaction_tests {
             let boundary = lock(&session.inner).state.message_records.len();
             session
                 .compact(
-                    &SaveDuringCompact(session.clone()),
+                    Compaction::new(&SaveDuringCompact(session.clone()), 128_000),
                     request,
                     0..boundary,
                     &mut Usage::default(),
@@ -3183,7 +3178,13 @@ mod compaction_tests {
                 .unwrap();
             let owner = lock(&session.inner);
             assert_eq!(owner.state.compact["start"], 4);
-            let messages = owner.state.conversation_records("codex", "m").decode();
+            let messages = owner
+                .state
+                .conversation_records(ReplayTarget::Native {
+                    provider: "codex",
+                    model: "m",
+                })
+                .decode();
             assert!(messages.iter().any(|message| message.text == "message4"));
             assert!(messages.iter().any(|message| message.text == "message5"));
             assert!(messages.last().unwrap().text.contains("native file editor"));
@@ -3203,6 +3204,8 @@ mod compaction_tests {
         ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
             // a transient error may retry; the overall deadline still bounds it.
             assert!(!request.single_attempt);
+            // The window captured for this turn is smaller than the catalogue default.
+            assert_eq!(request.max_output_tokens, Some(1550));
             Ok(ev_provider::Response {
                 message: Message {
                     role: "assistant".into(),
@@ -3218,7 +3221,7 @@ mod compaction_tests {
         with_compaction_session(|session, request| {
             session
                 .compact(
-                    &SummaryOnly,
+                    Compaction::new(&SummaryOnly, 6200),
                     request,
                     0..request.messages.len(),
                     &mut Usage::default(),
@@ -3283,7 +3286,7 @@ mod compaction_tests {
             for _ in 0..2 {
                 session
                     .compact(
-                        &Billed,
+                        Compaction::new(&Billed, 128_000),
                         request,
                         0..request.messages.len(),
                         &mut usage,
@@ -3346,7 +3349,7 @@ mod compaction_tests {
             let proxy = AtomicBool::new(false);
             let error = session
                 .compact_inner(
-                    &CancelBeforeCheckpoint(&original),
+                    Compaction::new(&CancelBeforeCheckpoint(&original), 128_000),
                     request,
                     0..request.messages.len(),
                     &mut Usage::default(),
@@ -3401,13 +3404,15 @@ mod compaction_tests {
         for cancelled in [false, true] {
             with_compaction_session(|session, request| {
                 let error = session
-                    .compact_with_deadline(
-                        &WaitForCancel,
+                    .compact(
+                        Compaction {
+                            deadline: Duration::from_millis(10),
+                            ..Compaction::new(&WaitForCancel, 128_000)
+                        },
                         request,
                         0..request.messages.len(),
                         &mut Usage::default(),
                         &AtomicBool::new(cancelled),
-                        Duration::from_millis(10),
                     )
                     .unwrap_err();
                 assert!(

@@ -11,6 +11,7 @@ mod children;
 mod discovery;
 pub use discovery::{Server, default_socket, discover, discover_fresh, machine_client};
 mod ids;
+mod inputs;
 pub use ids::{new_client_id, new_input_id};
 
 mod file;
@@ -23,8 +24,11 @@ mod notify;
 mod peers;
 mod prepared;
 mod volumes;
+pub use ev_protocol::CreateSession as Create;
 pub use ev_protocol::machine::Disk;
-pub use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
+pub use ev_protocol::{
+    ComputePool, SESSION_INPUTS_CAPABILITY, SESSION_PAGE_CAPABILITY, VolumeInfo, VolumeInput,
+};
 pub use volumes::{PodRequest, VolumeSessionCreate};
 pub mod pairing;
 pub mod provider_metrics;
@@ -36,16 +40,20 @@ mod limits;
 mod raw_follow;
 #[cfg(test)]
 mod scripted;
+mod sessions;
 mod shared;
-pub use batch_follow::decode_chunk;
+pub use batch_follow::{FollowCursor, decode_chunk};
 pub use bodies::{
-    Activity, Archive, ArchiveReview, Checkout, Close, Counts, Create, Ended, Git, Host, Info,
+    Activity, Archive, ArchiveReview, Checkout, Close, Counts, Ended, Git, Host, Info,
     LABEL_BLOCKED, Label, Machine, MachineReport, Models, PendingApproval, PlanProgress, Project,
     Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING,
     SessionActivity, SessionInfo, SessionShells, Shell, Span,
 };
+pub use ev_protocol::command::SubmitOptions;
+pub use inputs::SubmitError;
 pub use limits::raise_open_files;
 pub use raw_follow::ConnectionStatus;
+pub use sessions::{SessionListing, SessionPage, SessionPageRequest};
 pub use shared::Transport;
 pub mod remotes;
 mod ssh;
@@ -59,9 +67,7 @@ mod websocket;
 pub use ssh::{SSHAlias, SSHAliases, SSHOperation, SSHRequest};
 
 use std::fmt;
-#[cfg(test)]
-use std::io::BufRead;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -94,11 +100,12 @@ const SILENCE: Duration = Duration::from_secs(45);
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
-    /// The server refused the request with `{"error","code"}`.
+    /// The server refused the request with an error, code and optional reason.
     Refused {
         status: u16,
         code: String,
         text: String,
+        reason: Option<String>,
     },
     Decode(String),
     /// The request could not be made, such as for a server URL this
@@ -135,10 +142,42 @@ impl Error {
             _ => false,
         }
     }
+
+    /// Whether a failed write may have reached its owner and taken effect.
+    /// A proxy can supply a code on a transient or server-error response.
+    pub fn write_may_have_succeeded(&self) -> bool {
+        match self {
+            Self::Io(_) | Self::Decode(_) => true,
+            Self::Refused { status, code, .. } => {
+                follow::transient(*status) || *status >= 500 || code.is_empty()
+            }
+            Self::Invalid(_) => false,
+        }
+    }
+
+    /// The refusal code only when a write is known not to have taken effect.
+    pub fn write_refusal_code(&self) -> Option<&str> {
+        match self {
+            Self::Refused {
+                status: 400..=499,
+                code,
+                ..
+            } if !self.write_may_have_succeeded() => Some(code),
+            _ => None,
+        }
+    }
+
     /// The machine-readable code of a refusal, such as `not_found`.
     pub fn code(&self) -> Option<&str> {
         match self {
             Error::Refused { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+    /// The optional machine-readable reason for a refusal.
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Error::Refused { reason, .. } => reason.as_deref(),
             _ => None,
         }
     }
@@ -148,6 +187,7 @@ impl Error {
 struct ErrorBody {
     error: String,
     code: String,
+    reason: Option<serde_json::Value>,
 }
 
 /// A connection to one server on behalf of one client id.
@@ -255,20 +295,43 @@ impl Client {
     /// Takes control of a session from whoever has it. Claiming again is
     /// harmless, so a cut request is sent again.
     pub fn claim(&self, session: &str) -> Result<(), Error> {
-        let claim = Command::Claim(command::Empty {});
+        let claim = Command::Claim(command::Claim::default());
         self.post_again(&commands(session), &encode(&claim)?)
     }
 
-    /// Sends input once, so a lost reply remains visible to the caller.
-    pub fn submit_once(&self, session: &str, input: &Input) -> Result<(), Error> {
-        self.post(&commands(session), &Command::Input(input.into()))
+    /// Sends a frozen input and preserves uncertainty across attempts. An
+    /// unfenced input or takeover is not resent after an ambiguous failure.
+    pub fn submit<'a>(
+        &self,
+        session: &str,
+        input: &Input,
+        options: impl Into<SubmitOptions<'a>>,
+    ) -> Result<command::Accepted, SubmitError> {
+        let options = options.into();
+        let command = inputs::submit(input, options)?;
+        let body = encode(&command).map_err(SubmitError::rejected)?;
+        let path = commands(session);
+        let mut retry = inputs::Retry::new(options.is_guarded() && !options.take_control);
+        loop {
+            match self
+                .post_bytes(&path, &body)
+                .and_then(|body| inputs::accepted(&body, &command, true))
+            {
+                Ok(answer) => return Ok(answer),
+                Err(error) => {
+                    if let Some(delay) = retry.failure(error)? {
+                        std::thread::sleep(delay);
+                    }
+                }
+            }
+        }
     }
 
-    /// Sends input. The server accepts an input id once, so a request
-    /// that failed in transit is sent again with the same id.
-    pub fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        let input = Command::Input(input.into());
-        self.post_again(&commands(session), &encode(&input)?)
+    /// Reads the journal-derived status of an input on its owner.
+    pub fn input_status(&self, session: &str, input: &str) -> Result<command::InputStatus, Error> {
+        let path = inputs::path(session, input)?;
+        let response = self.get_json(&path)?;
+        inputs::status(response, input)
     }
 
     /// Sends `command` to `session` with the default deadline, once, and
@@ -276,7 +339,7 @@ impl Client {
     /// such as a `goal.*` one, goes through this.
     pub fn command(&self, session: &str, command: &Command) -> Result<command::Accepted, Error> {
         let path = commands(session);
-        decode(&path, &self.exchange("POST", &path, command)?)
+        inputs::accepted(&self.exchange("POST", &path, command)?, command, false)
     }
 
     /// Sends `command` like [`Self::command`], for a caller that needs
@@ -347,6 +410,7 @@ impl Client {
     /// Switches the model or the effort from the next turn on.
     pub fn configure(&self, session: &str, change: &Change) -> Result<(), Error> {
         let configure = command::Configure {
+            expected_incarnation: None,
             provider: change.provider.clone(),
             model: change.model.clone(),
             effort: change.effort.clone(),
@@ -445,15 +509,40 @@ impl Client {
 
     /// Copies history through an exact persisted message without claiming control.
     pub fn fork(&self, source: &str, id: &str, seq: u64) -> Result<SessionInfo, Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            id: &'a str,
-            seq: u64,
+        self.fork_with(source, id, seq, None)
+    }
+
+    /// Copies history only from the selected source incarnation.
+    pub fn fork_guarded(
+        &self,
+        source: &str,
+        id: &str,
+        seq: u64,
+        expected: &str,
+    ) -> Result<SessionInfo, Error> {
+        if expected.trim().is_empty() {
+            return Err(Error::Invalid("empty expected incarnation".into()));
         }
-        self.send(
+        self.fork_with(source, id, seq, Some(expected))
+    }
+
+    fn fork_with(
+        &self,
+        source: &str,
+        id: &str,
+        seq: u64,
+        expected: Option<&str>,
+    ) -> Result<SessionInfo, Error> {
+        let info = self.send(
             &format!("/v1/sessions/{}/forks", escape(source)),
-            &Body { id, seq },
-        )
+            &ev_protocol::ForkSession {
+                id: id.into(),
+                seq,
+                expected_incarnation: expected.map(str::to_owned),
+            },
+        )?;
+        check_session_id(id, &info)?;
+        Ok(info)
     }
 
     /// Permanently removes archived history.
@@ -494,6 +583,30 @@ impl Client {
         self.accepted(session, &interrupt(turn))
     }
 
+    /// Stops the named turn only in the selected session incarnation.
+    pub fn interrupt_guarded(
+        &self,
+        session: &str,
+        turn: &str,
+        incarnation: &str,
+        take_control: bool,
+    ) -> Result<(), Error> {
+        let request = guarded_interrupt(turn, incarnation, take_control, None)?;
+        self.accepted(session, &request)
+    }
+
+    /// Stops a turn only while the named input remains the latest delivered input.
+    pub fn interrupt_input(
+        &self,
+        session: &str,
+        turn: &str,
+        incarnation: &str,
+        input: &str,
+    ) -> Result<(), Error> {
+        let request = guarded_interrupt(turn, incarnation, false, Some(input))?;
+        self.accepted(session, &request)
+    }
+
     /// Answers an approval, if it still waits.
     pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
         self.accepted(session, &decide(decision))
@@ -501,7 +614,10 @@ impl Client {
 
     /// Changes planning mode without sending input or creating the document.
     pub fn set_planning(&self, session: &str, enabled: bool) -> Result<(), Error> {
-        let planning = command::Planning { enabled };
+        let planning = command::Planning {
+            enabled,
+            expected_incarnation: None,
+        };
         self.accepted(session, &Command::Planning(planning))
     }
 
@@ -526,14 +642,41 @@ impl Client {
         bytes: &[u8],
         progress: &mut dyn FnMut(usize),
     ) -> Result<ev_protocol::Attachment, Error> {
+        self.upload_path(
+            &format!("/v1/sessions/{session}/blobs"),
+            mime,
+            bytes,
+            progress,
+        )
+    }
+
+    /// Uploads only to the selected session incarnation; older servers reject this route.
+    pub fn upload_guarded(
+        &self,
+        session: &str,
+        incarnation: &str,
+        mime: &str,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<ev_protocol::Attachment, Error> {
+        let path = guarded_upload_path(session, incarnation)?;
+        self.upload_path(&path, mime, bytes, progress)
+    }
+
+    fn upload_path(
+        &self,
+        path: &str,
+        mime: &str,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<ev_protocol::Attachment, Error> {
         let body = http::Body {
             content_type: mime,
             source: http::Source::Bytes(bytes),
             progress,
         };
-        let path = format!("/v1/sessions/{session}/blobs");
-        let response = http::upload(&self.endpoint, &path, &self.id, body, HEAD_TIMEOUT)?;
-        decode(&path, &answer(response, &path)?)
+        let response = http::upload(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
+        decode(path, &answer(response, path)?)
     }
 
     /// The bytes of an image a session keeps.
@@ -579,32 +722,6 @@ impl Client {
         self.list_with_recent_hint(status, top_level, None)
     }
 
-    /// Suggests an owner-side limit after status and parent filters. Callers still
-    /// rank and filter the result, and must omit the limit for client-only filters.
-    pub fn list_with_recent_hint(
-        &self,
-        status: &str,
-        top_level: bool,
-        last: Option<usize>,
-    ) -> Result<Vec<SessionInfo>, Error> {
-        let last = last.filter(|n| (1..=ev_protocol::MAX_SESSION_LIST_LAST).contains(n));
-        let mut path = match (status.is_empty(), top_level) {
-            (true, false) => {
-                return match last {
-                    Some(n) => self.list_at(&format!("{SESSIONS}?last={n}")),
-                    None => self.list(),
-                };
-            }
-            (true, true) => format!("{SESSIONS}?top_level=true"),
-            (false, _) => format!("{SESSIONS}?status={}&top_level={top_level}", escape(status)),
-        };
-        if let Some(n) = last {
-            use std::fmt::Write as _;
-            let _ = write!(path, "&last={n}");
-        }
-        self.list_at(&path)
-    }
-
     fn list_at(&self, path: &str) -> Result<Vec<SessionInfo>, Error> {
         // go encodes an empty list as null.
         let list: Option<Vec<SessionInfo>> = self.get_json(path)?;
@@ -613,7 +730,9 @@ impl Client {
 
     /// One session as the listing shows it, without listing the others.
     pub fn session(&self, id: &str) -> Result<SessionInfo, Error> {
-        self.get_json(&format!("{SESSIONS}/{}", escape(id)))
+        let info = self.get_json(&format!("{SESSIONS}/{}", escape(id)))?;
+        check_session_id(id, &info)?;
+        Ok(info)
     }
 
     /// Lists the sessions like `list`, keeping the answer in `last`, and
@@ -751,7 +870,19 @@ impl Client {
 
     /// Opens a stream of NDJSON lines, which may stay quiet for up to
     /// `SILENCE` between lines, and which `stop` may end.
-    pub(crate) fn stream(&self, path: &str, stop: Option<&Stop>) -> Result<http::Response, Error> {
+    pub(crate) fn stream(
+        &self,
+        path: &str,
+        stop: Option<&Stop>,
+    ) -> Result<Box<dyn BufRead + Send>, Error> {
+        Ok(self.stream_response(path, stop)?.body)
+    }
+
+    pub(crate) fn stream_response(
+        &self,
+        path: &str,
+        stop: Option<&Stop>,
+    ) -> Result<http::Response, Error> {
         let waits = (HEAD_TIMEOUT, SILENCE);
         let response = match stop {
             Some(stop) => http::get_until(&self.endpoint, path, &self.id, waits, stop)?,
@@ -792,6 +923,7 @@ fn interrupt(turn: &str) -> Command {
     // no turn to name interrupts whichever runs.
     let expect = (!turn.is_empty()).then(|| command::ExpectTurn {
         turn: turn.to_owned(),
+        last_input: None,
     });
     Command::Interrupt(command::Interrupt {
         expect,
@@ -799,12 +931,36 @@ fn interrupt(turn: &str) -> Command {
     })
 }
 
-/// The body of a response of status 200, else the refusal it carries.
-/// Refuses a creation request the server would refuse.
-fn check_create(request: &Create) -> Result<(), Error> {
-    if request.general && !request.cwd.is_empty() {
+fn guarded_interrupt(
+    turn: &str,
+    incarnation: &str,
+    take_control: bool,
+    last_input: Option<&str>,
+) -> Result<Command, Error> {
+    if last_input.is_some_and(|id| id.trim().is_empty()) {
+        return Err(Error::Invalid("input must be nonempty".into()));
+    }
+    if turn.trim().is_empty() || incarnation.trim().is_empty() {
         return Err(Error::Invalid(
-            "a General session cannot specify a directory".into(),
+            "turn and incarnation must be nonempty".into(),
+        ));
+    }
+    Ok(Command::Interrupt(command::Interrupt {
+        expect: Some(command::ExpectTurn {
+            turn: turn.into(),
+            last_input: last_input.map(str::to_owned),
+        }),
+        expected_incarnation: Some(incarnation.into()),
+        take_control,
+        ..Default::default()
+    }))
+}
+
+/// Check creation intent before dispatch.
+fn check_create(request: &Create) -> Result<(), Error> {
+    if request.general && (!request.cwd.is_empty() || request.parent.is_some()) {
+        return Err(Error::Invalid(
+            "a General session cannot specify a directory or parent".into(),
         ));
     }
     Ok(())
@@ -812,15 +968,21 @@ fn check_create(request: &Create) -> Result<(), Error> {
 
 /// Checks a creation answer against its request.
 fn check_created(request: &Create, info: &SessionInfo) -> Result<(), Error> {
+    check_session_id(&request.id, info)?;
     // the server validates immutable creation intent; the summary may report
     // a later organizational move when retrying that exact creation request.
-    if request.general
-        && (!info.general
-            || info.id != request.id
-            || !std::path::Path::new(&info.cwd).is_absolute())
-    {
+    if request.general && (!info.general || !std::path::Path::new(&info.cwd).is_absolute()) {
         return Err(Error::Decode(
             "General session result does not match the request; retry with the same ID".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_session_id(id: &str, info: &SessionInfo) -> Result<(), Error> {
+    if info.id != id {
+        return Err(Error::Decode(
+            "session result ID does not match the request".into(),
         ));
     }
     Ok(())
@@ -986,6 +1148,20 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
     serde_json::to_vec(value).map_err(|err| Error::Decode(err.to_string()))
 }
 
+fn guarded_upload_path(session: &str, incarnation: &str) -> Result<String, Error> {
+    if [session, incarnation]
+        .iter()
+        .any(|id| id.trim().is_empty() || matches!(*id, "." | ".."))
+    {
+        return Err(Error::Invalid("invalid session id or incarnation".into()));
+    }
+    Ok(format!(
+        "/v1/sessions/{}/incarnations/{}/blobs",
+        escape(session),
+        escape(incarnation)
+    ))
+}
+
 /// Percent-encodes a path segment or a query value, such as a file path
 /// or a project key, leaving only unreserved characters as they are.
 fn escape(value: &str) -> String {
@@ -1007,11 +1183,13 @@ fn refusal(status: u16, body: &[u8]) -> Error {
             status,
             code: e.code,
             text: e.error,
+            reason: e.reason.and_then(|value| value.as_str().map(str::to_owned)),
         },
         Err(_) => Error::Refused {
             status,
             code: String::new(),
             text: String::from_utf8_lossy(body).trim().to_string(),
+            reason: None,
         },
     }
 }

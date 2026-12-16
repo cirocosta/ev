@@ -82,6 +82,39 @@ pub struct Restore {
     pub(crate) start_route: Option<ev_live::DirectoryRoute>,
 }
 
+/// Ignore streamed rows and counters. Only changes that affect what a
+/// keystroke does should invalidate input between frames.
+fn same_owner(a: &SessionSnap, b: &SessionSnap) -> bool {
+    a.same_source(b) && a.controller == b.controller
+}
+
+fn same_turn(a: &SessionSnap, b: &SessionSnap) -> bool {
+    a.open_turn == b.open_turn
+        && a.running == b.running
+        && a.human_shell_running == b.human_shell_running
+}
+
+fn same_shell_state(a: &SessionSnap, b: &SessionSnap) -> bool {
+    a.closed == b.closed
+        && a.running == b.running
+        && a.pending.is_empty() == b.pending.is_empty()
+        && a.facts.permissions == b.facts.permissions
+}
+
+fn same_plan(a: &SessionSnap, b: &SessionSnap) -> bool {
+    a.facts.planning_pending == b.facts.planning_pending
+        && a.facts.planning.as_ref().is_some_and(|plan| plan.enabled)
+            == b.facts.planning.as_ref().is_some_and(|plan| plan.enabled)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PresentedAction {
+    Turn,
+    Send,
+    Queue,
+    Shell,
+}
+
 /// One session open in a tab.
 // independent switches of the view, not a state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -99,6 +132,7 @@ pub struct FeedTab {
     live_seen: bool,
     view: SurfaceView<FeedList, FeedPrepare>,
     pub(crate) presented_node: Option<Id>,
+    presented: Option<Arc<SessionSnap>>,
     changes: Vec<Change>,
     live: Vec<ev_live::Change>,
     /// A recorded anchor whose row has not arrived yet.
@@ -281,6 +315,7 @@ impl FeedTab {
             live_seen,
             view,
             presented_node: None,
+            presented: None,
             changes: Vec::with_capacity(16),
             live: Vec::with_capacity(16),
             restore: restore
@@ -380,6 +415,12 @@ impl FeedTab {
         &self.slot
     }
 
+    pub(crate) fn reconcile_restored(&mut self, hub: &Hub) {
+        self.composer
+            .attach
+            .reconcile_restored(hub, &self.key, &self.slot);
+    }
+
     /// The snapshot shown.
     pub fn snapshot(&self) -> &Arc<SessionSnap> {
         &self.snap
@@ -392,6 +433,32 @@ impl FeedTab {
     /// snapshot whose rows the feed surface presents.
     pub fn facts(&self) -> &Arc<SessionSnap> {
         self.facts.as_ref().unwrap_or(&self.snap)
+    }
+
+    /// Dispatch may run before new rows paint, or while the feed is catching
+    /// up. A fresh binding keeps delivery uncertainty local to this action.
+    pub(crate) fn presented_binding(
+        &self,
+        hub: &Hub,
+        action: PresentedAction,
+    ) -> Option<ev_live::SubmitBinding> {
+        let shown = self.presented.as_ref()?;
+        let binding = hub.submit_binding(&self.key);
+        let agrees = |snap: &SessionSnap| {
+            same_owner(shown, snap)
+                && match action {
+                    PresentedAction::Turn => same_turn(shown, snap),
+                    PresentedAction::Send => same_turn(shown, snap) && same_plan(shown, snap),
+                    PresentedAction::Queue => {
+                        self.composer.queue_target(shown) == self.composer.queue_target(snap)
+                    }
+                    PresentedAction::Shell => {
+                        same_plan(shown, snap) && same_shell_state(shown, snap)
+                    }
+                }
+        };
+        (binding.observed(shown) && agrees(self.facts()) && agrees(&self.slot.load()))
+            .then_some(binding)
     }
 
     /// The generation of the snapshot shown.
@@ -680,6 +747,19 @@ impl FeedTab {
     /// view, and the end of `Tail` (see the module's note). Returns
     /// whether the first changed, which the pill "Jump to latest" shows.
     pub fn after_paint(&mut self, view: ev_draw::geom::Rect, scale: ev_draw::geom::Scale) -> bool {
+        if let Some(old) = &self.presented {
+            if !same_owner(old, &self.snap) || !same_plan(old, &self.snap) {
+                self.composer.clear_presented_confirmation();
+            } else {
+                if !same_turn(old, &self.snap) {
+                    self.composer.clear_turn_confirmation();
+                }
+                if !same_shell_state(old, &self.snap) {
+                    self.composer.clear_shell_confirmation();
+                }
+            }
+        }
+        self.presented = Some(Arc::clone(&self.snap));
         let below = self
             .view
             .layout()

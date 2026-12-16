@@ -6,12 +6,8 @@
 //! reported as [`RequestError::NotController`] and nothing else happens:
 //! the command is not sent again and control is not claimed, because
 //! taking a session from another client needs the user's confirmation.
-//! Only a `Claim` command takes control (the control claim is the one
-//! command the server does not check), and the user's confirmed second
-//! step is a `Claim` followed by the command again. Only a submit is sent
-//! again after a transport error, by the client, because its input id
-//! makes a second delivery harmless; a decision, an answer or an
-//! interrupt that is lost in transit is reported, not repeated.
+//! A confirmed bound interrupt or input can take control atomically with
+//! the operation. An uncertain outcome is reported to the caller.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,58 +50,118 @@ pub(super) async fn run(
     route: Option<crate::DirectoryRoute>,
 ) -> Result<Option<command::TitleEdit>, RequestError> {
     let transport = session_transport(&inner, &session.machine, route.as_ref()).await?;
-    let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
-    let result = send(&transport, &session.id, command).await;
+    let result = send(&transport, &session.id, command, None).await;
     // the command may have changed the session's summary.
     inner.wake_listings();
-    result.map_err(|error| {
-        if error.code() == Some("not_controller") {
-            // the refusal does not name the client; the hub does.
-            RequestError::NotController {
-                controller: "".into(),
-            }
-        } else {
-            failure(&error, switch, unavailable)
-        }
-    })
+    result
 }
 
-pub(super) async fn planning(
+/// Use a single capability probe per route and verify that discovery did
+/// not replace the endpoint while the probe was in flight. A refusal can
+/// be retried after an in-place server upgrade.
+async fn input_route(
+    inner: &Inner,
+    session: &SessionKey,
+    binding: Option<&crate::SubmitBinding>,
+) -> Result<super::registry::Routed, RequestError> {
+    let machine = &session.machine;
+    let route = if let Some(binding) = binding {
+        let context = &binding.0;
+        if context.session != *session {
+            return Err(RequestError::new("The selected session changed."));
+        }
+        let origin = context.origin.as_deref().ok_or_else(|| {
+            RequestError::new("The original session connection is unavailable; nothing was sent.")
+        })?;
+        inner
+            .registry
+            .submit_route(machine, origin, context.start_route.as_ref())
+    } else {
+        // A persisted fork outbox can outlive its in-memory registration.
+        inner.registry.routed(machine)
+    }
+    .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
+    let support = route
+        .capabilities()
+        .await
+        .map_err(|error| RequestError::new(&client_error_text(&error)))?;
+    if let Err(error) = &support.session_inputs {
+        inner.registry.recheck_capabilities(machine, &route);
+        return Err(RequestError::new(&client_error_text(error)));
+    }
+    if !inner.registry.holds_capabilities(machine, &route) {
+        return Err(RequestError::new(crate::source::START_ROUTE_LOST));
+    }
+    Ok(route)
+}
+
+/// Sends a guarded operation to the owner that supplied its snapshot.
+pub(super) async fn run_submit(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    command: Command,
+    binding: crate::SubmitBinding,
+) -> Result<Option<command::Accepted>, RequestError> {
+    let expected = binding
+        .incarnation()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            RequestError::new(
+                "The session incarnation is unavailable. Start a new session to send input.",
+            )
+        })?;
+    if !matches!(
+        command,
+        Command::Submit { .. }
+            | Command::Steer { .. }
+            | Command::PlanQueue { .. }
+            | Command::ImplementPlan { .. }
+            | Command::Shell { .. }
+            | Command::Claim
+            | Command::Configure { .. }
+            | Command::Planning { .. }
+            | Command::Goal(_)
+            | Command::Interrupt { .. }
+    ) {
+        return Err(RequestError::new(
+            "This command does not support a session binding.",
+        ));
+    }
+    let transport = input_route(&inner, &session, Some(&binding))
+        .await?
+        .transport;
+    let result = if let Command::Planning { enabled } = command {
+        planning(&transport, &session.id, enabled, Some(expected))
+            .await
+            .map(Some)
+            .map_err(|error| command_failure(&error, true, true))
+    } else {
+        send(&transport, &session.id, command, Some(expected))
+            .await
+            .map(|_| None)
+    };
+    inner.wake_listings();
+    result
+}
+
+pub(super) async fn run_planning(
     inner: Arc<Inner>,
     session: SessionKey,
     enabled: bool,
 ) -> Result<Option<command::Accepted>, RequestError> {
     let transport = transport_of(&inner, &session.machine).await?;
-    let result = transport
-        .command(&session.id, &Wire::Planning(command::Planning { enabled }))
-        .await;
+    let result = planning(&transport, &session.id, enabled, None).await;
     inner.wake_listings();
-    result.map(Some).map_err(|error| {
-        if error.code() == Some("not_controller") {
-            RequestError::NotController {
-                controller: "".into(),
-            }
-        } else {
-            failure(&error, true, true)
-        }
-    })
+    result
+        .map(Some)
+        .map_err(|error| command_failure(&error, true, true))
 }
 
-/// The typed failure of `error`. For a mode switch, a plan handoff or a
-/// create, everything that can arise after the request left is uncertain, never
-/// a refusal: the connection, a 200 whose body could not be read, and
-/// the answers a proxy gives during a cut, which carry no code of the
-/// server's. `unavailable` is the server's own word for "I cannot tell
-/// whether I recorded it" for the plan handoff, which asks to retry the
-/// exact input; the old viewer kept the attempt for any code but
-/// `conflict`, `invalid` and `not_controller`.
+/// A failed write that may have reached its owner is not a refusal.
 fn failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
     let text = client_error_text(error);
-    let after_send = match error {
-        Error::Io(_) | Error::Decode(_) => true,
-        Error::Refused { code, .. } => code.is_empty() || (unavailable && code == "unavailable"),
-        Error::Invalid(_) => false,
-    };
+    let after_send =
+        error.write_may_have_succeeded() || (unavailable && error.code() == Some("unavailable"));
     if switch && after_send {
         RequestError::Uncertain(format!("{text}; it may have been accepted").as_str().into())
     } else {
@@ -137,23 +193,31 @@ async fn send(
     transport: &Transport,
     session: &str,
     command: Command,
-) -> Result<Option<command::TitleEdit>, Error> {
+    expected: Option<&str>,
+) -> Result<Option<command::TitleEdit>, RequestError> {
     let guarded_title = command.guarded_title();
+    let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
+    let failed = |error| command_failure(&error, switch, unavailable);
     match command {
         Command::Submit {
             text,
             id,
             mode,
             attachments,
+            take_control,
         } => {
-            let input = Input {
-                id,
-                text,
-                mode: mode.name().into(),
-                attachments,
-                ..Input::default()
-            };
-            transport.submit_once(session, &input).await
+            return submit(
+                transport,
+                session,
+                text_input(id, text, mode.name(), attachments),
+                ev_client::SubmitOptions {
+                    expected_incarnation: expected,
+                    take_control,
+                    ..Default::default()
+                },
+                failed,
+            )
+            .await;
         }
         Command::PlanQueue {
             id,
@@ -161,44 +225,53 @@ async fn send(
             lineage,
             expected_planning,
             attachments,
+            take_control,
         } => {
-            let input = Input {
-                id,
-                text,
-                mode: ev_protocol::QUEUE.into(),
-                attachments,
-                ..Input::default()
-            };
-            transport
-                .command(
-                    session,
-                    &Wire::PlanInput(command::PlanInputCommand {
-                        lineage,
-                        expected_planning: Some(expected_planning),
-                        input: (&input).into(),
-                    }),
-                )
-                .await
-                .map(drop)
+            return submit(
+                transport,
+                session,
+                text_input(id, text, ev_protocol::QUEUE, attachments),
+                ev_client::SubmitOptions {
+                    expected_incarnation: expected,
+                    plan_lineage: Some(&lineage),
+                    expected_planning: Some(expected_planning),
+                    take_control,
+                },
+                failed,
+            )
+            .await;
         }
         Command::Steer {
             id,
             text,
             turn,
             attachments,
+            take_control,
         } => {
-            let input = Input {
-                id,
-                text,
-                turn: Some(turn.into()),
-                attachments,
-                mode: ev_protocol::STEER.into(),
-                ..Input::default()
-            };
-            transport.submit_once(session, &input).await
+            let mut input = text_input(id, text, ev_protocol::STEER, attachments);
+            input.turn = Some(turn.into());
+            return submit(
+                transport,
+                session,
+                input,
+                ev_client::SubmitOptions {
+                    expected_incarnation: expected,
+                    take_control,
+                    ..Default::default()
+                },
+                failed,
+            )
+            .await;
         }
         Command::Shell { id, command } => transport
-            .command(session, &Wire::Shell(command::ShellCommand { id, command }))
+            .command(
+                session,
+                &Wire::Shell(command::ShellCommand {
+                    id,
+                    command,
+                    expected_incarnation: expected.map(str::to_owned),
+                }),
+            )
             .await
             .map(drop),
         Command::Decide {
@@ -229,16 +302,21 @@ async fn send(
             provider,
             model,
             effort,
-        } => {
-            let change = ev_protocol::Change {
-                provider,
-                model,
-                effort,
-            };
-            transport.configure(session, &change).await
+        } => configure(transport, session, provider, model, effort, expected).await,
+        Command::Interrupt { turn, take_control } => {
+            if let Some(expected) = expected {
+                transport
+                    .interrupt_guarded(session, &turn, expected, take_control)
+                    .await
+            } else if !take_control {
+                transport.interrupt(session, &turn).await
+            } else {
+                return Err(RequestError::new(
+                    "Taking control requires a bound interrupt.",
+                ));
+            }
         }
-        Command::Interrupt { turn } => transport.interrupt(session, &turn).await,
-        Command::Claim => transport.claim(session).await,
+        Command::Claim => claim(transport, session, expected).await,
         Command::SetMeta {
             title,
             description,
@@ -250,50 +328,185 @@ async fn send(
                 expect: expect_title.map(Into::into),
                 ..command::Meta::default()
             };
-            return set_meta(transport, session, meta, guarded_title).await;
+            return set_meta(transport, session, meta, guarded_title)
+                .await
+                .map_err(failed);
         }
         Command::Goal(goal) => transport
-            .command(session, &goal_command(goal))
+            .command(session, &goal_command(goal, expected))
             .await
             .map(drop),
-        Command::Planning { enabled } => transport
-            .command(session, &Wire::Planning(command::Planning { enabled }))
+        Command::Planning { enabled } => planning(transport, session, enabled, expected)
             .await
             .map(drop),
         Command::ImplementPlan { id, plan } => {
-            let input = Input {
-                id,
-                text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
-                mode: ev_protocol::STEER.into(),
-                implementation: Some(ev_protocol::PlanImplementation {
-                    goal: true,
-                    version: plan.version.clone(),
-                    content: plan.content.clone(),
-                }),
-                ..Input::default()
-            };
-            transport.submit(session, &input).await
+            return submit(
+                transport,
+                session,
+                plan_input(id, &plan),
+                expected.into(),
+                failed,
+            )
+            .await;
         }
     }
     .map(|()| None)
+    .map_err(failed)
+}
+
+fn text_input(
+    id: String,
+    text: String,
+    mode: &str,
+    attachments: Vec<ev_protocol::Attachment>,
+) -> Input {
+    Input {
+        id,
+        text,
+        mode: mode.into(),
+        attachments,
+        ..Input::default()
+    }
+}
+
+/// Sends one input with its original identity, retaining uncertain outcomes.
+async fn submit(
+    transport: &Transport,
+    session: &str,
+    input: Input,
+    options: ev_client::SubmitOptions<'_>,
+    failed: impl FnOnce(Error) -> RequestError,
+) -> Result<Option<command::TitleEdit>, RequestError> {
+    if options.take_control
+        && options
+            .expected_incarnation
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(RequestError::new(
+            "Taking control requires a bound session incarnation.",
+        ));
+    }
+    transport
+        .submit(session, &input, options)
+        .await
+        .map(|_| None)
+        .map_err(|attempt| {
+            if attempt.uncertain {
+                RequestError::Uncertain(
+                    format!(
+                        "{}; it may have been accepted",
+                        client_error_text(&attempt.error)
+                    )
+                    .into(),
+                )
+            } else {
+                failed(attempt.error)
+            }
+        })
+}
+
+/// Sends a control claim guarded by the observed incarnation when available.
+async fn claim(transport: &Transport, session: &str, expected: Option<&str>) -> Result<(), Error> {
+    if let Some(expected) = expected {
+        transport
+            .command(
+                session,
+                &Wire::Claim(command::Claim {
+                    expected_incarnation: Some(expected.into()),
+                }),
+            )
+            .await
+            .map(drop)
+    } else {
+        transport.claim(session).await
+    }
+}
+
+fn plan_input(id: String, plan: &ev_protocol::FileContent) -> Input {
+    Input {
+        id,
+        text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+        mode: ev_protocol::STEER.into(),
+        implementation: Some(ev_protocol::PlanImplementation {
+            goal: true,
+            version: plan.version.clone(),
+            content: plan.content.clone(),
+        }),
+        ..Input::default()
+    }
+}
+
+fn command_failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
+    if error.code() == Some("not_controller") && !error.write_may_have_succeeded() {
+        // the refusal does not name the client; the hub does.
+        RequestError::NotController {
+            controller: "".into(),
+        }
+    } else {
+        failure(error, switch, unavailable)
+    }
+}
+
+async fn configure(
+    transport: &Transport,
+    session: &str,
+    provider: String,
+    model: String,
+    effort: String,
+    expected: Option<&str>,
+) -> Result<(), Error> {
+    transport
+        .command(
+            session,
+            &Wire::Configure(command::Configure {
+                provider,
+                model,
+                effort,
+                expected_incarnation: expected.map(str::to_owned),
+            }),
+        )
+        .await
+        .map(drop)
+}
+
+async fn planning(
+    transport: &Transport,
+    session: &str,
+    enabled: bool,
+    expected: Option<&str>,
+) -> Result<command::Accepted, Error> {
+    transport
+        .command(
+            session,
+            &Wire::Planning(command::Planning {
+                enabled,
+                expected_incarnation: expected.map(str::to_owned),
+            }),
+        )
+        .await
 }
 
 /// The wire form of a goal change.
-fn goal_command(goal: GoalCommand) -> Wire {
+fn goal_command(goal: GoalCommand, expected: Option<&str>) -> Wire {
+    let guard = command::SessionGuard {
+        expected_incarnation: expected.map(str::to_owned),
+    };
     match goal {
         GoalCommand::Set { id, objective } => Wire::GoalSet(command::GoalSet {
             id,
             objective,
+            expected_incarnation: guard.expected_incarnation,
             token_budget: None,
             expect: None,
         }),
         GoalCommand::Edit { objective } => Wire::GoalEdit(command::GoalEdit {
             objective,
+            expected_incarnation: guard.expected_incarnation,
             ..Default::default()
         }),
-        GoalCommand::Pause => Wire::GoalPause(command::Empty {}),
-        GoalCommand::Resume => Wire::GoalResume(command::Empty {}),
-        GoalCommand::Clear => Wire::GoalClear(command::Empty {}),
+        GoalCommand::Pause => Wire::GoalPause(guard),
+        GoalCommand::Resume => Wire::GoalResume(guard),
+        GoalCommand::Clear => Wire::GoalClear(guard),
     }
 }
 
@@ -445,20 +658,11 @@ pub(super) async fn providers(
     })
 }
 
-/// What a failed provider call says. The rule is a file save's
-/// (`file.rs` `save_error`): what can fail after the request left may
-/// hide a change that was made: the connection, a body that decodes to
-/// nothing (the server answered 200), and a refusal that carries no code
-/// of the server's (a proxy during a cut). A read changes nothing.
+/// A provider write may have completed even when its answer was lost.
 fn provider_error(error: &Error, write: bool) -> ProviderError {
-    let uncertain = write
-        && match error {
-            Error::Io(_) | Error::Decode(_) => true,
-            Error::Refused { code, .. } => code.is_empty(),
-            Error::Invalid(_) => false,
-        };
+    let uncertain = write && error.write_may_have_succeeded();
     ProviderError {
-        conflict: error.code() == Some("conflict"),
+        conflict: !uncertain && error.code() == Some("conflict"),
         uncertain,
         code: error.code().unwrap_or_default().into(),
         message: client_error_text(error).as_ref().into(),
@@ -471,7 +675,7 @@ pub(super) async fn create_session(
     inner: Arc<Inner>,
     machine: Arc<str>,
     create: ev_client::Create,
-) -> Result<SessionKey, RequestError> {
+) -> Result<crate::CreatedSession, RequestError> {
     let transport = transport_of(&inner, &machine).await?;
     // a create is safe to ask again under its id, so what can follow the
     // server's act (a lost answer, an unreadable 200, a proxy's word) is
@@ -483,9 +687,12 @@ pub(super) async fn create_session(
     // the new session shows in the directory without waiting for the
     // next listing.
     inner.wake_listings();
-    Ok(SessionKey {
-        machine,
-        id: info.id.as_str().into(),
+    Ok(crate::CreatedSession {
+        key: SessionKey {
+            machine,
+            id: info.id.as_str().into(),
+        },
+        incarnation: info.incarnation,
     })
 }
 
@@ -495,7 +702,7 @@ pub(super) async fn create_volume_session(
     create: ev_client::VolumeSessionCreate,
     route: Option<crate::DirectoryRoute>,
     progress: Box<dyn Fn(&str) + Send>,
-) -> Result<SessionKey, RequestError> {
+) -> Result<crate::CreatedSession, RequestError> {
     let moved = || {
         RequestError::new(
             "The machine connection changed; the original route is no longer available.",
@@ -518,7 +725,7 @@ pub(super) async fn create_volume_session(
             }
             client
         } else {
-            client.expect("unbound start has a client")
+            client.ok_or_else(moved)?
         };
         client
             .create_volume_session(&create, |step| {
@@ -527,7 +734,7 @@ pub(super) async fn create_volume_session(
                 }
                 std::ops::ControlFlow::Continue(())
             })
-            .map_err(|error| failure(&error, true, true))
+            .map_err(|error| volume_failure(&error))
     })
     .await;
     // a missing result can still leave a ready session on the server.
@@ -542,17 +749,29 @@ pub(super) async fn create_volume_session(
             "the session may be ready on the original route, which is no longer available".into(),
         ));
     }
-    Ok(SessionKey {
-        machine,
-        id: info.id.into(),
+    Ok(crate::CreatedSession {
+        key: SessionKey {
+            machine,
+            id: info.id.into(),
+        },
+        incarnation: info.incarnation,
     })
+}
+
+fn volume_failure(error: &Error) -> RequestError {
+    // this code is reserved for failure before the volume journal.
+    if matches!(error, Error::Refused { status: 503, code, .. } if code == "source_unavailable") {
+        RequestError::new(&client_error_text(error))
+    } else {
+        failure(error, true, true)
+    }
 }
 
 /// Fork creation and input are independent mutations; neither is replayed here.
 pub(super) async fn fork(
     inner: Arc<Inner>,
     source: SessionKey,
-    request: ForkRequest,
+    mut request: ForkRequest,
 ) -> Result<Forked, RequestError> {
     let valid_id = ev_protocol::peer::valid_session;
     if !valid_id(&source.id)
@@ -564,63 +783,115 @@ pub(super) async fn fork(
     }
     let target = SessionKey::new(&source.machine, &request.target);
     let created = request.created;
+    let source_incarnation = if created {
+        None
+    } else {
+        Some(
+            request
+                .source_incarnation
+                .take()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    RequestError::new(
+                        "The source session incarnation is unavailable; no fork was created.",
+                    )
+                })?,
+        )
+    };
     if let Some(input) = &request.input
         && let Err(error) = input.validate()
     {
         return if created {
             Ok(Forked {
                 target,
+                incarnation: request.incarnation.clone(),
                 first_input: Err(error),
             })
         } else {
             Err(error)
         };
     }
-    let work = async {
-        // The blocking client supplies the exact-cut fork and one-shot input APIs.
-        let client = client_of(&inner, &source.machine).await?;
-        tokio::task::spawn_blocking(move || {
-            if !created {
-                let answer = client.fork(&source.id, &request.target, request.seq);
-                // A lost response can hide a new target, so also refresh on error.
-                inner.wake_listings();
-                let info = answer.map_err(|error| failure(&error, true, true))?;
-                if info.id != request.target {
-                    return Err(RequestError::Uncertain(
-                        "the server did not confirm the requested fork id".into(),
-                    ));
-                }
-            }
-            Ok(match request.input {
-                Some(input) => fork_input(&client, &request.target, input),
-                None => Ok(()),
-            })
-        })
-        .await
-        .map_err(|_| RequestError::Uncertain("the fork worker did not return a result".into()))?
-    };
-    let first_input = match work.await {
-        Ok(first_input) => first_input,
-        Err(error) if created => Err(error),
+    let prior_incarnation = request.incarnation.clone();
+    let work = fork_work(&inner, source, request, source_incarnation);
+    let (incarnation, first_input) = match work.await {
+        Ok(result) => result,
+        Err(error) if created => (prior_incarnation, Err(error)),
         Err(error) => return Err(error),
     };
     Ok(Forked {
         target,
+        incarnation,
         first_input,
     })
+}
+
+async fn fork_work(
+    inner: &Arc<Inner>,
+    source: SessionKey,
+    request: ForkRequest,
+    source_incarnation: Option<String>,
+) -> Result<(Option<String>, Result<(), RequestError>), RequestError> {
+    if inner.registry.routed(&source.machine).is_none() {
+        inner.discover_for_request().await;
+    }
+    let binding = request
+        .source_binding
+        .as_ref()
+        .filter(|_| source_incarnation.is_some());
+    if binding.is_some_and(|b| b.incarnation() != source_incarnation.as_deref()) {
+        return Err(RequestError::new("The selected source session changed."));
+    }
+    let route = input_route(inner, &source, binding).await?;
+    let client = inner
+        .registry
+        .client_on_route(&source.machine, &route)
+        .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?;
+    let owner = Arc::clone(inner);
+    tokio::task::spawn_blocking(move || {
+        let incarnation = if let Some(source_incarnation) = source_incarnation {
+            let answer = client.fork_guarded(
+                &source.id,
+                &request.target,
+                request.seq,
+                &source_incarnation,
+            );
+            owner.wake_listings();
+            let info = answer.map_err(|error| failure(&error, true, true))?;
+            if info.id != request.target {
+                return Err(RequestError::Uncertain(
+                    "the server did not confirm the requested fork id".into(),
+                ));
+            }
+            info.incarnation
+        } else {
+            request.incarnation.clone()
+        };
+        let first_input = match request.input {
+            Some(input) => match incarnation.as_deref().filter(|s| !s.trim().is_empty()) {
+                Some(expected) => fork_input(&client, &request.target, expected, input),
+                None => Err(RequestError::new(
+                    "The fork incarnation is unavailable; its first input was not sent.",
+                )),
+            },
+            None => Ok(()),
+        };
+        Ok((incarnation, first_input))
+    })
+    .await
+    .map_err(|_| RequestError::Uncertain("the fork worker did not return a result".into()))?
 }
 
 fn fork_input(
     client: &ev_client::Client,
     target: &str,
+    incarnation: &str,
     input: ForkInput,
 ) -> Result<(), RequestError> {
-    const TIMEOUT: Duration = Duration::from_secs(15);
     let mut attachments = Vec::with_capacity(input.images.len());
     for image in input.images {
         let frozen = image.attachment;
         let mut uploaded = client
-            .upload(target, &frozen.mime, &image.bytes, &mut |_| {})
+            .upload_guarded(target, incarnation, &frozen.mime, &image.bytes, &mut |_| {})
             .map_err(|error| {
                 RequestError::new(&format!(
                     "could not upload {} to the fork: {}",
@@ -647,20 +918,21 @@ fn fork_input(
         ..Input::default()
     };
     client
-        .submit_with_timeout(target, &input, TIMEOUT)
+        .submit(target, &input, Some(incarnation))
+        .map(|_| ())
         .map_err(|error| {
-            if error.code() == Some("not_controller") {
+            if error.uncertain {
+                RequestError::Uncertain(error.to_string().into())
+            } else if error.error.code() == Some("not_controller") {
                 RequestError::NotController {
                     controller: "".into(),
                 }
             } else {
-                failure(&error, true, true)
+                failure(&error.error, true, true)
             }
         })
 }
 
-/// Regenerates the label of `session`, and clears the custom title that
-/// the caller asked to replace once the label is new.
 /// Reads one nonblocking question card and the target its operations
 /// must name.
 pub(super) async fn question(
@@ -675,6 +947,8 @@ pub(super) async fn question(
         .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
+/// Regenerates the label of `session`, and clears the custom title that
+/// the caller asked to replace once the label is new.
 pub(super) async fn refresh_label(
     inner: Arc<Inner>,
     session: SessionKey,
@@ -1152,9 +1426,10 @@ pub(super) async fn check_file(
         return Err(crate::FileReadError::UpdateRequired);
     }
     let supported = route
-        .supports(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY)
+        .capabilities()
         .await
-        .map_err(|error| crate::file::read_error(&error))?;
+        .map_err(|error| crate::file::read_error(&error))?
+        .file_read;
     if !inner
         .registry
         .holds_file_capabilities(&session.machine, &route)
@@ -1280,38 +1555,51 @@ pub(super) async fn save_file(
     }
 }
 
-/// Uploads an image to the session's server. The attachment is named as
-/// the image is, which the server does not do.
+/// Uploads to the owner that supplied the selected snapshot.
 pub(super) async fn upload(
     inner: Arc<Inner>,
     session: SessionKey,
     image: Image,
     progress: Arc<dyn Fn(usize) + Send + Sync>,
-    route: Option<crate::DirectoryRoute>,
+    binding: crate::SubmitBinding,
 ) -> Result<ev_protocol::Attachment, UploadError> {
     let name: Arc<str> = image.name.as_str().into();
     let failed = |reason: &str| UploadError::Failed {
         name: Arc::clone(&name),
         reason: reason.into(),
     };
-    let transport = session_transport(&inner, &session.machine, route.as_ref())
+    let expected = binding
+        .incarnation()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| failed("The session incarnation is unavailable."))?;
+    let route = input_route(&inner, &session, Some(&binding))
         .await
         .map_err(|error| failed(&error.to_string()))?;
-    let uploaded = transport
-        .upload(&session.id, &image.mime, image.bytes, move |sent| {
-            progress(sent);
-        })
-        .await;
-    match uploaded {
-        Ok(mut attachment) => {
-            attachment.name = image.name;
-            Ok(attachment)
-        }
-        Err(Error::Refused {
-            status: 404, code, ..
-        }) if code.is_empty() => Err(UploadError::Unsupported { name }),
-        Err(error) => Err(failed(&client_error_text(&error))),
+    let mut attachment = route
+        .transport
+        .upload_guarded(
+            &session.id,
+            expected,
+            &image.mime,
+            image.bytes,
+            move |sent| progress(sent),
+        )
+        .await
+        .map_err(|error| match error {
+            Error::Refused {
+                status: 404,
+                ref code,
+                ..
+            } if code.is_empty() => UploadError::Unsupported {
+                name: Arc::clone(&name),
+            },
+            _ => failed(&client_error_text(&error)),
+        })?;
+    if !inner.registry.holds_capabilities(&session.machine, &route) {
+        return Err(failed(crate::source::START_ROUTE_LOST));
     }
+    attachment.name = image.name;
+    Ok(attachment)
 }
 
 /// Pins the selected transport and its opaque route generation together.
@@ -1452,15 +1740,16 @@ mod provider_tests {
 
     fn refused(code: &str) -> Error {
         Error::Refused {
-            status: 502,
+            status: 409,
             code: code.into(),
-            text: "bad gateway".into(),
+            text: "refused".into(),
+            reason: None,
         }
     }
 
     /// A card operation lost after it left may have been admitted: the
     /// caller must send the same operation again, so it is never shown
-    /// as a refusal it could give up on. A refusal with a code is one.
+    /// as a refusal it could give up on. A conflict is a refusal.
     #[test]
     fn a_lost_question_operation_is_uncertain_and_a_refusal_is_not() {
         use ev_protocol::async_question::{Action, Request, Target};
@@ -1492,21 +1781,42 @@ mod provider_tests {
             status: 503,
             code: String::from(code),
             text: "source read failed".into(),
+            reason: None,
         };
-        for code in ["source_unavailable", "invalid", "conflict", "busy"] {
-            assert!(
-                !failure(&refusal(code), true, true).is_uncertain(),
-                "{code}"
-            );
+        assert!(!volume_failure(&refusal("source_unavailable")).is_uncertain());
+        for code in ["unavailable", "", "conflict", "not_controller"] {
+            assert!(volume_failure(&refusal(code)).is_uncertain(), "{code}");
         }
         for error in [
-            refusal("unavailable"),
-            refusal(""),
             Error::Io(std::io::Error::other("reset")),
             Error::Decode("missing result".into()),
         ] {
-            assert!(failure(&error, true, true).is_uncertain(), "{error}");
+            assert!(volume_failure(&error).is_uncertain(), "{error}");
         }
+    }
+
+    #[test]
+    fn coded_server_and_gateway_errors_keep_mutations_uncertain() {
+        for status in [408, 429, 500, 502, 503, 504] {
+            for code in ["conflict", "not_controller", "internal"] {
+                let error = Error::Refused {
+                    status,
+                    code: code.into(),
+                    text: "upstream failure".into(),
+                    reason: None,
+                };
+                assert!(failure(&error, true, false).is_uncertain());
+                assert!(command_failure(&error, true, true).is_uncertain());
+                let provider = provider_error(&error, true);
+                assert!(provider.uncertain && !provider.conflict);
+                assert!(!provider_error(&error, false).uncertain);
+            }
+        }
+        let refused = refused("not_controller");
+        assert!(matches!(
+            command_failure(&refused, true, true),
+            RequestError::NotController { .. }
+        ));
     }
 
     #[test]

@@ -8,51 +8,52 @@ use ev_protocol::{Event, TURN_DONE, Usage};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-/// Verifies a complete observed prefix before suppressing its replay.
+/// A restart changes stream lineage even when the durable session survives.
+/// Rebuild the fold from zero, but never emit output or answer a request
+/// twice. Hash only records since submission so long histories stay cheap.
 #[derive(Default)]
-pub struct History {
-    incarnation: Option<String>,
+pub struct History<'a> {
+    submitted: Option<(&'a str, u64)>,
     digest: Sha256,
     replay: Option<(u64, [u8; 32])>,
 }
 
-impl History {
-    pub fn submitted(&mut self, incarnation: Option<&str>) {
-        self.incarnation = incarnation.filter(|id| !id.is_empty()).map(str::to_owned);
+impl<'a> History<'a> {
+    pub fn submitted(&mut self, incarnation: &'a str, after: u64) {
+        self.submitted = Some((incarnation, after));
     }
 
     pub fn restart(&mut self, through: u64) -> bool {
-        if self.incarnation.is_none() || self.replay.is_some() || through == 0 {
+        if self.submitted.is_none() || self.replay.is_some() || through == 0 {
             return false;
         }
         self.replay = Some((through, self.digest.finalize_reset().into()));
         true
     }
 
+    /// True while rebuilding the prefix already handled by this process.
     pub fn replaying(
         &mut self,
         event: &Event,
         state: &ev_protocol::State,
         input: &str,
     ) -> Result<bool, &'static str> {
-        if event.kind == ev_protocol::TYPE_LIVE
-            && self.incarnation.is_some()
-            && (self.replay.is_some() || !state.seen(input))
-        {
+        let Some((incarnation, after)) = self.submitted else {
+            return Ok(false);
+        };
+        if event.kind == ev_protocol::TYPE_LIVE && (self.replay.is_some() || !state.seen(input)) {
             return Err("the recovered journal is missing accepted input or earlier records");
         }
         if !event.persisted() {
             return Ok(self.replay.is_some());
         }
-        if self
-            .incarnation
-            .as_deref()
-            .is_some_and(|id| state.session.incarnation.as_deref() != Some(id))
-        {
+        if state.session.incarnation.as_deref() != Some(incarnation) {
             return Err("the session incarnation changed");
         }
-        serde_json::to_writer(&mut self.digest, event)
-            .map_err(|_| "cannot verify the turn history")?;
+        if event.seq > after {
+            serde_json::to_writer(&mut self.digest, event)
+                .map_err(|_| "cannot verify the turn history")?;
+        }
         let Some((through, expected)) = self.replay else {
             return Ok(false);
         };
@@ -180,7 +181,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn replay_requires_the_same_complete_prefix_and_incarnation() {
+    fn replay_requires_the_same_submitted_span_and_incarnation() {
         let records = [
             r#"{"seq":1,"time":"2026-10-31T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/","incarnation":"original"}}"#,
             r#"{"seq":2,"time":"2026-10-31T00:00:01Z","type":"input","input":{"id":"mine","mode":"queue","text":"Fix issue"}}"#,
@@ -189,7 +190,7 @@ mod tests {
         ];
         let live: Event =
             serde_json::from_str(r#"{"type":"live","time":"2026-10-31T00:00:00Z"}"#).unwrap();
-        for variant in ["same", "changed", "header", "replacement", "short"] {
+        for variant in ["same", "changed", "replacement", "short"] {
             let mut history = History::default();
             let mut state = ev_protocol::State::default();
             for (index, raw) in records.iter().enumerate() {
@@ -197,7 +198,7 @@ mod tests {
                 state.apply(&event).unwrap();
                 assert!(!history.replaying(&event, &state, "mine").unwrap());
                 if index == 0 {
-                    history.submitted(Some("original"));
+                    history.submitted("original", state.last_seq);
                 }
             }
             assert!(history.restart(state.last_seq));
@@ -209,7 +210,6 @@ mod tests {
                 }
                 let raw = match (variant, index) {
                     ("changed", 3) => raw.replace("Fix issue", "changed"),
-                    ("header", 0) => raw.replace("\"cwd\":\"/\"", "\"cwd\":\"/changed\""),
                     ("replacement", 0) => raw.replace("original", "replacement"),
                     _ => raw.to_string(),
                 };
@@ -229,9 +229,8 @@ mod tests {
             }
             assert_eq!(rejected, variant != "same", "{variant}");
         }
-        let mut legacy = History::default();
-        legacy.submitted(None);
-        assert!(!legacy.restart(1));
+        let mut unsubmitted = History::default();
+        assert!(!unsubmitted.restart(1));
     }
 
     fn event(kind: &str, field: &str, body: &Value) -> Event {

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::command::InputState;
 use crate::event::{
     Approval, Compact, Event, Input, Plan, QUEUE, Question, ROLE_TOOL, STEER, Session, TYPE_ANSWER,
     TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE,
@@ -97,7 +98,8 @@ pub struct State {
     diagram_pending: Option<Arc<crate::DiagramRepair>>,
     planning_calls: Vec<String>,
     queue: Vec<Input>,
-    seen: HashMap<String, u64>,
+    seen: HashMap<String, (u64, InputState)>,
+    last_delivered_seq: Option<u64>,
     observation_sources: Vec<(u64, crate::Time)>,
     observation_seen: HashMap<String, crate::Observation>,
 }
@@ -365,7 +367,21 @@ impl State {
 
     /// The persisted event that first accepted this input id.
     pub fn input_source(&self, id: &str) -> Option<u64> {
-        self.seen.get(id).copied()
+        self.seen.get(id).map(|(seq, _)| *seq)
+    }
+
+    /// The accepting sequence and current resolution of a recorded input.
+    pub fn input_status(&self, id: &str) -> Option<(u64, InputState)> {
+        self.seen.get(id).cloned()
+    }
+
+    /// Whether this input is the latest delivery, without reading its text.
+    pub fn is_last_delivered_input(&self, id: &str) -> bool {
+        matches!(
+            self.seen.get(id),
+            Some((_, InputState::Delivered { resolved_seq, .. }))
+                if Some(*resolved_seq) == self.last_delivered_seq
+        )
     }
 
     /// The newest recorded source event, excluding generated updates and metadata.
@@ -714,7 +730,8 @@ impl State {
         if self.title.is_empty() && input.from != crate::INPUT_FROM_HUMAN_SHELL {
             self.title = title(&input.text);
         }
-        self.seen.insert(input.id.clone(), seq);
+        self.seen
+            .insert(input.id.clone(), (seq, InputState::Queued));
         self.compaction_paused = None;
         self.queue.push(input.into_owned());
         Ok(())
@@ -722,9 +739,19 @@ impl State {
 
     fn apply_discard(&mut self, e: &Event) -> Result<(), String> {
         self.check_discard_event(e)?;
-        let input = &e.discard.as_ref().expect("validated discard").input;
-        self.finish_async_attempt(input, crate::async_question::Status::Closed);
-        self.dequeue(input);
+        let discard = e.discard.as_ref().expect("validated discard");
+        self.finish_async_attempt(&discard.input, crate::async_question::Status::Closed);
+        self.dequeue(&discard.input, |input| {
+            if discard.consumed(input) {
+                InputState::Consumed {
+                    resolved_seq: e.seq,
+                }
+            } else {
+                InputState::Discarded {
+                    resolved_seq: e.seq,
+                }
+            }
+        });
         Ok(())
     }
 
@@ -795,7 +822,11 @@ impl State {
         self.track_async_calls(message);
         if !message.input.is_empty() {
             self.finish_async_attempt(&message.input, crate::async_question::Status::Journaled);
-            self.dequeue(&message.input);
+            let turn = self.turn.clone();
+            self.dequeue(&message.input, |_| InputState::Delivered {
+                resolved_seq: e.seq,
+                turn,
+            });
         }
         if message.role == ROLE_TOOL
             && !message.failed
@@ -949,12 +980,24 @@ impl State {
         Ok(())
     }
 
-    fn dequeue(&mut self, id: &str) -> bool {
-        let Some(index) = self.queue.iter().position(|i| i.id == id) else {
-            return false;
-        };
-        self.queue.remove(index);
-        true
+    fn dequeue(&mut self, id: &str, resolve: impl FnOnce(&Input) -> InputState) {
+        let index = self
+            .queue
+            .iter()
+            .position(|i| i.id == id)
+            .expect("validated queued input");
+        let input = self.queue.remove(index);
+        let (_, state) = self.seen.get_mut(id).expect("queued input was recorded");
+        *state = resolve(&input);
+        // Shell runs and compaction consume the user's next request without
+        // delivering a model message. A discarded draft does not supersede one.
+        match state {
+            InputState::Delivered { resolved_seq, .. } => {
+                self.last_delivered_seq = Some(*resolved_seq)
+            }
+            InputState::Consumed { .. } => self.last_delivered_seq = None,
+            InputState::Queued | InputState::Discarded { .. } => {}
+        }
     }
 }
 

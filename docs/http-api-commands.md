@@ -1,38 +1,18 @@
 # Session commands
 
-A command is how a client changes a session: send input, stop a turn,
-answer an approval, switch the model. Every command goes to one route,
-`POST /v1/sessions/{id}/commands`, as a JSON object whose `type` names
-the command. Read [HTTP API](http-api.md) first for how to reach the
-server and for the error format.
+Send a JSON object with a `type` field to `POST /v1/sessions/{id}/commands`.
+See [HTTP API](http-api.md) for connection and error details and
+[an example](http-api-example.md) for a complete session.
 
-In this example, `id` holds the id of an existing session:
+A successful response such as `{"seq": 1}` usually reports the journal
+high-water mark after handling. It may include unrelated records. Use
+[input receipts](http-api-session-recovery.md#recover-input) for admission
+and `turn.end` for completion.
 
-```sh
-sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
-curl --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
-  -d '{"type":"control.claim"}' \
-  "http://localhost/v1/sessions/$id/commands"
-```
-
-Example response, from the server's recorded contract test:
-
-```json
-{"seq": 1}
-```
-
-For ordinary commands, `seq` is the journal high-water mark sampled
-after handling. It can include unrelated records and does not identify
-a record written by the command, prove that it wrote anything, or say
-that its work finished.
-
-- `meta.change` returns the sequence of its metadata record, including
-  on replay with the same recorded `request_id` and matching change.
-  A guarded title edit can also return its `title_edit` receipt.
-- `project.move` returns `project` and the high-water mark sampled while
-  the manager holds the lock of the session it operates on. An exact
-  replay does not append an association and can return a later `seq`
-  than the original association record.
+- `meta.change` returns its metadata record's sequence, including on a
+  matching `request_id` replay. A guarded edit can include `title_edit`.
+- `project.move` returns `project` and the high-water mark sampled under
+  the session lock. Replay can return a later sequence without appending.
 
 ## Rules that every command shares
 
@@ -41,10 +21,9 @@ with `no such session` before the body is decoded. It then decodes the
 body strictly: an unknown `type` or an unknown field answers `400` with
 `invalid command: ...`.
 
-Commands other than `control.claim` and `voice.record` run these checks.
-A guarded `turn.interrupt` with `take_control: true` checks the named turn
-instead of requiring existing control. [Opt-in decisions](#take-control-with-a-decision)
-may also bypass the controller check:
+These checks apply to commands other than `control.claim` and `voice.record`.
+Guarded input, `turn.interrupt`, and [decisions](#take-control-with-a-decision)
+can request `take_control: true` to transfer control on acceptance.
 
 | Check | Failure |
 | --- | --- |
@@ -52,12 +31,9 @@ may also bypass the controller check:
 | No other client controls the session | `409` `not_controller`: `another client controls this session` |
 | A session with a server-managed workspace has finished preparing it | `503` `unavailable`: `the managed workspace is not ready` |
 
-A session without a controller accepts commands from any client. The
-client is the `X-Ev-Client` header of the request. An [atomic decision](#take-control-with-a-decision)
-can bypass the controller check without a separate claim.
-
-Three design rules make commands safe to send again after a lost
-response:
+The `X-Ev-Client` header identifies the caller. A session without a
+controller accepts commands from any client. After a lost response,
+check which retry rule applies.
 
 - A command that creates something carries an `id` that the client
   chooses: 32 lowercase hexadecimal characters. The same id with the same
@@ -76,10 +52,10 @@ The request body may be at most 2 MiB.
 | --- | --- | --- |
 | `control.claim` | Take control of the session | Yes |
 | `input.submit` | Send a message to the model, or compact the conversation | Yes, with the same `id` and content |
-| `input.submit_plan` | Submit input guarded by Plan mode and owner lineage | Yes, with the same lineage, `input.id`, and payload; see the [worked example](http-api-plan.md) |
-| `shell.run` | Run a shell command as session input without a model turn | Retry with the same `id` and `command`; a recorded but unstarted command can return `409` |
+| `input.submit_plan` | Submit ordinary input guarded by owner lineage and Plan selection | Yes, with the same lineage, `input.id`, and payload; see the [worked example](http-api-plan.md) |
+| `shell.run` | Run a shell command as session input without a model turn | Retry with the same `id`, `command`, and optional `expected_incarnation`. A recorded but unstarted command can return `409` |
 | `input.discard` | Withdraw a queued input | Yes |
-| `turn.interrupt` | Cancel the running turn | Yes; use `expect` to avoid cancelling a newer turn |
+| `turn.interrupt` | Cancel the running turn | Retry with the same `expect.turn` and `expected_incarnation` |
 | `approval.decide` | Approve or deny a waiting tool call | Yes, with the same decision |
 | `question.answer` | Answer or withdraw a waiting question | Yes, with the same answers |
 | `settings.change` | Switch provider, model, or effort | Same resulting settings; appends a record each time |
@@ -95,7 +71,7 @@ The request body may be at most 2 MiB.
 
 ### `control.claim`
 
-No fields. Makes the calling client the controller, replacing any other.
+Makes the calling client the controller, replacing any other. Optional `expected_incarnation` also guards `settings.change`, `planning.set`, and all goal commands. See [input recovery](http-api-session-recovery.md#recover-input).
 Every follower of the event stream receives a `control` frame that names
 the new controller.
 
@@ -110,26 +86,43 @@ been copied back can be claimed so that a client can close it again.
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `id` | Yes | Client-chosen input id, 32 lowercase hex characters. |
+| `expected_incarnation` | No | Nonempty incarnation from the session entry. A mismatch returns `409` with reason `input_incarnation_mismatch`. See [input recovery](http-api-session-recovery.md#recover-input). |
+| `take_control` | No | Boolean. Request control on fresh admission. Defaults to `false`. |
 | `text` | Yes, unless there are attachments | The message. At most 1 MiB. |
 | `mode` | Yes | `steer` or `queue`. See below. |
-| `attachments` | No | Up to 8 PNG, JPEG, or GIF images. Each names an uploaded blob by `ref`; upload it first with `POST /v1/sessions/{id}/blobs`. The server fills in the other fields except `name`. |
+| `attachments` | No | Up to 8 PNG, JPEG, or GIF images. Each names an uploaded blob by `ref`; upload it first using the [guarded blob route](http-api-routes.md#session-files). The server fills in the other fields except `name`. |
 | `resume` | No | The id of a turn paused for compaction. Answers `409` unless that turn is still the paused one. |
 | `review` | No | Structured comments on parts of the session. The server writes the input's `text` from them. |
-| `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional field. The plan may be at most 256 KiB. |
-| `plan_revision` | No | The saved proposal a Plan comment addresses. Requires nonblank queued text and no other optional field. |
+| `implementation` | No | A saved plan to implement, from Plan mode. Requires `mode` `steer`, the text `Implement the saved plan.`, and no other optional input field except `expected_incarnation`. The plan may be at most 256 KiB. |
+| `plan_revision` | No | The saved proposal a Plan comment addresses. Requires nonblank queued text and no other optional input field except `expected_incarnation`. |
 | `voice` | No | Marks input that a voice conversation delegated. |
-| `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional field. |
+| `compact` | No | `true` asks for one compaction of the conversation instead of a message. Requires `mode` `queue`, no `text`, and no other optional input field except `expected_incarnation`. |
 | `turn` | No | The id of the running turn this input steers. Requires `mode` `steer`, and no `compact`, `resume`, or `implementation`. Answers `409` unless that turn is running. See below. |
 
-For a new message with text or attachments, the server appends an
-`input` record and starts a turn if none runs (unless the input requires
-an existing turn).
+For a new message with text or attachments, the server appends an `input`
+record and starts a turn if none runs (unless input requires an existing turn).
 During a running turn, a `steer` input reaches the model at its next
-step, and tool calls of that step that have not started are skipped. A
-`queue` input waits in the queue until the turn ends.
+step, and tool calls of that step that have not started are skipped. A `queue`
+input waits until the turn ends. For an explicit steer, use `input.submit`
+with the running `turn` and incarnation guard; it has no planning-selection guard.
 
-An input with blank text and no attachments is accepted and ignored: the
-response is `200` and no record is written; a `compact` input is
+With `take_control: true`, send a nonempty `expected_incarnation` and an
+ordinary input with nonblank text or an attachment. It must be a `queue`
+without `turn`, or a `steer` naming the running `turn`. The server rejects
+special inputs such as compaction, resume, review, voice, plan revision,
+and implementation. A remote parent cannot request input takeover.
+For `input.submit_plan`, put `take_control` and `expected_incarnation` inside
+`input`; the lineage and Plan selection guards still apply. See
+[guarded input recovery](http-api-session-recovery.md#recover-input).
+
+Under the owner lock, the server checks the guards, appends the fresh input,
+then transfers control. Refusals, pending storage repairs and replays leave
+control unchanged. The server never repairs storage during takeover or
+journals the flag. A receipt proves admission only. Settings, explicit
+claims and shell commands remain separate operations.
+
+Without `take_control`, an input with blank text and no attachments is
+accepted and ignored: the response is `200` and no record is written; a `compact` input is
 recorded. A `mode` other than `steer` or `queue` answers `400` with
 `input mode must be steer or queue`.
 
@@ -137,7 +130,7 @@ Repeat: the same `id` with identical content answers `200` and adds
 nothing. The same `id` with other content answers `409` with
 `this input id was already submitted with other content; use a new id`.
 
-See [how to recover a submitted input](http-api.md#recover-a-submitted-input).
+Responses can include an input receipt and journal lineage. See [input recovery](http-api-session-recovery.md#recover-input).
 
 A new input with `plan_revision` answers `409` if Plan mode is off, the
 session is busy or saving, or the presented revision or saved text has changed. An
@@ -185,29 +178,29 @@ change. An id that the session never saw answers `400` with
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `expect.turn` | With `stop_children` or `take_control: true` | The id of the turn that the client saw running; with `stop_children`, `""` confirms an idle parent. |
+| `expect.turn` | With `expected_incarnation`, `stop_children` or `take_control: true` | The turn ID the client saw running. With `stop_children`, `""` confirms an idle parent. |
+| `expected_incarnation` | With `expect.last_input` | Require the observed session incarnation. Omit with `stop_children`, which has its own guard. |
+| `expect.last_input` | No | The most recently delivered input ID. Requires `expect.turn` and `expected_incarnation`. Incompatible with `take_control: true` or `stop_children`. |
 | `take_control` | No | When `true`, take control only if the named turn is still running and the interrupt is accepted. Defaults to `false`. |
 | `stop_children` | No | The confirmed parent incarnation and directly owned child ids, as for [conditional archive](http-api.md#conditional-archive). |
 
-Without `stop_children`, requests cancellation of the running turn. It appends nothing itself:
-the turn records its `turn.end` with status `interrupted` afterward.
-Without `expect`, it cancels whichever turn runs, or answers `200` and does
-nothing if the session is idle. With `expect`, a missing or different turn
-answers `409` with
-`the turn changed; reload before interrupting`, so a late interrupt
-cannot cancel a newer turn. An empty `expect.turn` answers `400` without
-`stop_children`.
+Without `expect`, the server interrupts whichever turn runs or answers `200`
+if idle. An empty `expect.turn` is valid only with `stop_children`.
+Missing required fields and incompatible guards return `400`.
 
-`take_control: true` requires a nonempty `expect.turn` and cannot be
-combined with `stop_children`; either violation answers `400`.
-If the named turn has ended or been replaced, the server answers `409`
-without changing the controller, publishing a `control` frame, or
-cancelling the replacement turn. A fresh request takes control and requests
-cancellation under the same session lock. If cancellation has already been
-requested and the named turn is still settling, the server answers `200`
-without changing the controller or publishing a `control` frame. If the
-named turn is still recorded but can no longer be interrupted, the server
-answers `409`, also without a control transfer.
+With `session-inputs-v3`, send the incarnation and turn ID. The server
+checks both under the session lock. A replaced session returns `409` with
+reason `session_incarnation_mismatch`. A missing or different turn returns
+`409`. Neither failure changes control or cancels the replacement.
+
+`ev ask` also sets `expect.last_input` to cover child-result turns. A newer
+delivery, shell run or manual compaction returns `409 interrupt_input_changed`.
+A queued input alone does not change the last delivery.
+
+With `take_control: true`, control changes only on the first cancellation
+request. A repeat during cancellation answers `200` without another control
+frame. If the named turn can no longer be interrupted, the server answers
+`409` without a takeover. The turn records its own `turn.end` afterward.
 
 With `stop_children`, the server also interrupts the confirmed delegated
 tasks and waits for their terminal outcomes. It fences new parent turns
@@ -286,7 +279,7 @@ journaled, and starts unclaimed after restart.
 
 Omit the field on older servers. Without the capability there is no atomic
 takeover; do not automatically claim control to retry a refused decision.
-Standalone `control.claim` is unchanged.
+Standalone `control.claim` can also guard the session incarnation.
 
 ## Settings and metadata
 
@@ -388,9 +381,9 @@ The working model verifies the goal. `GET /v1/info` lists `"goals-v2"`
 in `capabilities` for a default work adapter that carries ev goal tools.
 Provider rows advertise `"goals-v2"` for each adapter that supports them.
 Claude Code owns its tools; `goal.set` and `goal.resume` answer `409` for
-that adapter. Decisions credentials do not affect goals.
+that adapter. All goal commands accept optional `expected_incarnation`.
 
-| `type` | Fields | Preconditions |
+| `type` | Other fields | Preconditions |
 | --- | --- | --- |
 | `goal.set` | `id` (required, 32 lowercase hex), `objective` (required, 1 to 16384 bytes), `token_budget` and `expect` (optional) | Plan mode is off. |
 | `goal.edit` | `objective`, `token_budget`, `expect` (all optional) | The session has a goal. |

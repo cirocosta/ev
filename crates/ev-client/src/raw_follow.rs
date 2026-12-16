@@ -1,5 +1,5 @@
 //! Lossless, cancellable journal following for backend consumers.
-use crate::follow::{Backoff, FIRST_DELAY, MAX_DELAY, refused};
+use crate::follow::{Backoff, FIRST_DELAY, Lineage, MAX_DELAY, refused, response_lineage};
 use crate::{Client, Endpoint, Error, Signal};
 use ev_protocol::{Event, Jitter, TYPE_CLOSE, TYPE_PING};
 use serde_json::Value;
@@ -91,7 +91,9 @@ fn signal_frame(line: &[u8]) -> Result<(Signal, Head), Error> {
 }
 impl Client {
     /// Follow complete raw events, reconnecting from the last accepted sequence.
-    /// A rejected cursor is fatal: authoritative consumers cannot reset history.
+    /// A rejected cursor or changed lineage is fatal: authoritative consumers
+    /// cannot reset history. The first cursor is unpinned, and two streams
+    /// without lineage retain legacy cursor behavior.
     /// Cancellation drops pending reads and callback admission before returning.
     pub async fn follow_raw<F, Fut>(
         &self,
@@ -156,6 +158,7 @@ impl Client {
         }
         let (http, origin, token) = transport(self.endpoint())?;
         let mut reconnecting = after > 0;
+        let mut lineage = Lineage::default();
         loop {
             let connection = follow_once(
                 &http,
@@ -164,6 +167,7 @@ impl Client {
                 self.id(),
                 session,
                 &mut after,
+                &mut lineage,
                 reconnecting,
                 &cancel,
                 &mut decode,
@@ -228,6 +232,7 @@ async fn follow_once<T, D, F, Fut, S>(
     identity: &str,
     session: &str,
     after: &mut u64,
+    lineage: &mut Lineage,
     reconnecting: bool,
     cancel: &CancellationToken,
     decode: &mut D,
@@ -255,6 +260,9 @@ where
         .map_err(network_error)?;
     if response.status() != reqwest::StatusCode::OK {
         return Err(refusal(response).await?);
+    }
+    if !lineage.accept(*after, response_lineage(response.headers())?) {
+        return Err(Error::Invalid("event stream lineage changed".into()));
     }
     status(ConnectionStatus::Connected);
     let mut line = Vec::new();
@@ -338,6 +346,10 @@ pub(crate) async fn refusal(mut response: reqwest::Response) -> Result<Error, Er
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Ok(Error::Refused {
         status,
+        reason: body
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         code: body
             .get("code")
             .and_then(Value::as_str)
@@ -401,6 +413,76 @@ mod tests {
             rx,
             task,
         )
+    }
+    #[tokio::test]
+    async fn changed_lineage_stops_authoritative_follow_before_replay() {
+        let named = |body: &str, lineage: &str| {
+            let reply = String::from_utf8(response(body)).unwrap();
+            reply
+                .replacen(
+                    "Content-Type:",
+                    &format!("X-Ev-Lineage: {lineage}\r\nContent-Type:"),
+                    1,
+                )
+                .into_bytes()
+        };
+        let (client, mut requests, server) = scripted(vec![
+            named("{\"seq\":1,\"type\":\"session\"}\n", "old"),
+            named("{\"seq\":2,\"type\":\"close\"}\n", "new"),
+        ])
+        .await;
+        let mut events = Vec::new();
+        let mut statuses = Vec::new();
+        let error = client
+            .follow_frames(
+                "s",
+                0,
+                CancellationToken::new(),
+                raw_frame,
+                |event| {
+                    events.push(event);
+                    std::future::ready(Ok(ControlFlow::Continue(())))
+                },
+                |status| statuses.push(status),
+                pace(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("lineage changed"));
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            statuses.as_slice(),
+            [ConnectionStatus::Connected, ConnectionStatus::Lost(_)]
+        ));
+        assert!(requests.recv().await.unwrap().contains("after=0"));
+        assert!(requests.recv().await.unwrap().contains("after=1"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn remote_stream_refusal_preserves_reason() {
+        let body = r#"{"code":"conflict","error":"turn changed","reason":"steer_turn_mismatch"}"#;
+        let reply = format!(
+            "HTTP/1.1 409 Conflict\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (client, _requests, server) = scripted(vec![reply.into_bytes()]).await;
+        let error = client
+            .follow_frames(
+                "s",
+                0,
+                CancellationToken::new(),
+                raw_frame,
+                |_| std::future::ready(Ok(ControlFlow::Continue(()))),
+                |_| {},
+                pace(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason(), Some("steer_turn_mismatch"));
+        assert_eq!(error.code(), Some("conflict"));
+        assert_eq!(error.to_string(), "turn changed (409)");
+        server.await.unwrap();
     }
     #[tokio::test]
     async fn reconnect_resumes_after_last_admitted_event_without_partial_or_duplicate_replay() {

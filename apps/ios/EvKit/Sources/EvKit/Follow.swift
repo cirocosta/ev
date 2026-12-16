@@ -55,8 +55,12 @@ public extension EvClient {
                     // instead of following a feed with a hole in it.
                     await send(.failed(e))
                     break
+                } catch let e as EvError where e.code == "sequence" && position.badSequence >= 3 {
+                    await send(.failed(e))
+                    break
                 } catch let e as EvError where e.code == "cursor" {
                     (position.cursor, position.held, position.lineage) = (0, 0, nil)
+                    position.badSequence = 0
                     // the log that starts now is this follower's to
                     // keep, unless another started it over first: then
                     // the view starts over, and the log is that one's.
@@ -162,6 +166,8 @@ public extension EvClient {
         /// the records between, only its replay reaching them does.
         var held: UInt64 = 0
         var undecodable = 0
+        /// Consecutive attempts that could not continue the journal.
+        var badSequence = 0
         var generation: UInt64 = 0
         /// The life of the journal the records held are of, as a server
         /// named it (#1562); nil when none did.
@@ -183,6 +189,27 @@ public extension EvClient {
             guard named == lineage else {
                 throw EvError(status: 0, code: "cursor", message: "the session log is another life of it")
             }
+        }
+
+        /// Admit the next record or ignore a prefix repeated at replay start.
+        mutating func accept(_ event: Event, replayBoundary: inout Bool) throws -> Bool {
+            if case .live = event.payload {
+                guard cursor >= held else {
+                    throw EvError(status: 0, code: "cursor", message: "the session log is shorter than the view's")
+                }
+                replayBoundary = false
+            }
+            guard event.seq > 0 else { return true }
+            if replayBoundary, event.seq <= cursor { return false }
+            let (next, overflow) = cursor.addingReportingOverflow(1)
+            guard !overflow, event.seq == next else {
+                badSequence += 1
+                throw EvError(status: 0, code: "sequence", message: "the server sent events out of sequence")
+            }
+            replayBoundary = false
+            cursor = event.seq
+            badSequence = 0
+            return true
         }
     }
 
@@ -228,6 +255,7 @@ public extension EvClient {
         let generation = position.generation
         let lineage = position.lineage
         let decoder = JSONDecoder()
+        var replayBoundary = true
         defer { log?.keep(key, unkept, in: generation, lineage: lineage) }
         for try await encoded in bytes.ndjsonRecords {
             // an unreadable line may be a record: stop here rather than let
@@ -237,18 +265,10 @@ public extension EvClient {
                 throw EvError(status: 0, code: "undecodable", message: "the server sent an event this app cannot read")
             }
             position.undecodable = 0
-            if case .live = event.payload, position.cursor < position.held {
-                // the replay ended before records the view holds: the
-                // journal started over since. the view starts over too,
-                // as from a cursor past the end, and so does the kept log.
-                throw EvError(status: 0, code: "cursor", message: "the session log is shorter than the view's")
-            }
-            if event.seq > 0 {
-                position.cursor = max(position.cursor, event.seq)
-                if log != nil {
-                    unkept.append((event.seq, encoded))
-                    unkeptBytes += encoded.count
-                }
+            guard try position.accept(event, replayBoundary: &replayBoundary) else { continue }
+            if event.seq > 0, log != nil {
+                unkept.append((event.seq, encoded))
+                unkeptBytes += encoded.count
             }
             if let log, !unkept.isEmpty, event.seq == 0 || unkeptBytes > 256 << 10 {
                 log.keep(key, unkept, in: generation, lineage: lineage)

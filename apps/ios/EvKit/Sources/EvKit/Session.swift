@@ -325,6 +325,11 @@ public struct ServerInfo: Decodable, Sendable {
     /// What the server speaks beyond the API version.
     public var capabilities: [String]
 
+    /// Whether guarded session writes are supported by this API version.
+    public var supportsSessionInputs: Bool {
+        api == evAPIVersion && capabilities.contains("session-inputs-v3")
+    }
+
     public struct Defaults: Decodable, Sendable {
         public var provider: String
         public var model: String

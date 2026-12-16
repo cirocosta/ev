@@ -433,11 +433,11 @@ impl<'a> Stream<'a> {
             return Ok(true);
         }
         let value = sse::event(data)?;
-        if !value["error"].is_null() {
-            return Err(crate::fault(0, &value, None));
-        }
         if let Some(usage) = value.get("usage").filter(|v| !v.is_null()) {
             self.record_usage(usage)?;
+        }
+        if !value["error"].is_null() {
+            return Err(crate::fault(0, &value, None));
         }
         let choices = value["choices"]
             .as_array()
@@ -524,8 +524,8 @@ impl<'a> Stream<'a> {
         Ok(false)
     }
     fn record_usage(&mut self, usage: &Value) -> Result<(), Error> {
-        let input = count(usage, "prompt_tokens")?.unwrap_or_default();
-        let output = count(usage, "completion_tokens")?.unwrap_or_default();
+        let input = count(usage, "prompt_tokens")?.unwrap_or(self.usage.input_tokens);
+        let output = count(usage, "completion_tokens")?.unwrap_or(self.usage.output_tokens);
         // OpenRouter reports cache use in the details; LiteLLM also
         // passes Anthropic's own counts.
         let (mut cached, read) = cache_count(usage, "cached_tokens", "cache_read_input_tokens")?;
@@ -539,9 +539,9 @@ impl<'a> Stream<'a> {
         if !write && self.reported.write {
             written = self.usage.cache_write_tokens;
         }
-        let reasoning =
-            count(&usage["completion_tokens_details"], "reasoning_tokens")?.unwrap_or_default();
-        let cost = usage["cost"].as_f64().unwrap_or_default();
+        let reasoning = count(&usage["completion_tokens_details"], "reasoning_tokens")?
+            .unwrap_or(self.usage.reasoning_tokens);
+        let cost = usage["cost"].as_f64().unwrap_or(self.usage.cost_usd);
         if !cost.is_finite() || cost < 0.0 {
             return Err(Error::Protocol(
                 "chat provider reported an invalid cost".into(),
@@ -807,6 +807,40 @@ mod tests {
             progress,
             vec![Progress::Thinking, Progress::Reasoning("hidden".into())]
         );
+    }
+    #[test]
+    fn split_usage_updates_keep_missing_fields_and_replace_explicit_zero() {
+        let mut progress = |_| {};
+        let mut state = Stream::new("fixture", "m", &mut progress, Instant::now());
+        let first = json!({"prompt_tokens":100,"completion_tokens":5,
+            "prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":4},
+            "completion_tokens_details":{"reasoning_tokens":3},"cost":0.25});
+        state.record_usage(&first).unwrap();
+        state.record_usage(&first).unwrap();
+        state.record_usage(&json!({"completion_tokens":6})).unwrap();
+        assert_eq!(
+            (state.usage.input_tokens, state.usage.output_tokens),
+            (100, 6)
+        );
+        assert_eq!(
+            (
+                state.usage.cached_input_tokens,
+                state.usage.cache_write_tokens
+            ),
+            (80, 4)
+        );
+        assert_eq!(
+            (state.usage.reasoning_tokens, state.usage.cost_usd),
+            (3, 0.25)
+        );
+        assert_eq!((state.reported.read, state.reported.write), (true, true));
+        state
+            .record_usage(&json!({"prompt_tokens":0,"completion_tokens":0,
+            "prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},
+            "completion_tokens_details":{"reasoning_tokens":0},"cost":0}))
+            .unwrap();
+        assert_eq!(state.usage, Usage::default());
+        assert_eq!((state.reported.read, state.reported.write), (true, true));
     }
     #[test]
     fn a_usage_says_whether_it_counted_the_cache() {

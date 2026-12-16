@@ -8,6 +8,51 @@ fn read_only() -> Settings {
     }
 }
 
+#[test]
+fn read_only_tool_prefix_survives_a_restart() {
+    let script = Script::default();
+    let (root, manager, session) = fixture_as(Arc::new(script.clone()), read_only());
+    session.submit("client", input("review")).unwrap();
+    done(&session);
+    let first = script.requests().remove(0);
+    let id = session.id();
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script));
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    let after = session.request(&read_only(), &session.toolset());
+    assert_eq!(first.instructions, after.instructions);
+    assert_eq!(first.tools, after.tools);
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn writable_sessions_still_offer_mutations() {
+    for permissions in ["full-access", "ask"] {
+        let settings = Settings {
+            permissions: permissions.into(),
+            ..settings_for_test()
+        };
+        let fixture = Fixture::with(&Script::default(), settings.clone());
+        let request = fixture
+            .session
+            .request(&settings, &fixture.session.toolset());
+        for name in ["experiment", "write_file", "edit_file"] {
+            assert!(
+                request.tools.iter().any(|tool| tool.name == name),
+                "{permissions}: {name}"
+            );
+        }
+        fixture.end();
+    }
+}
+
 /// An extension whose tools each have an effect and count the calls that
 /// reach them. Two also claim a place among the reads that run together,
 /// which must not take them past the gate.
@@ -134,6 +179,14 @@ impl Fixture {
             "{id}: {result}"
         );
     }
+    fn unoffered(&self, id: &str) {
+        let result = self.result(id);
+        assert_eq!(result["failed"], true, "{id}: {result}");
+        assert!(
+            text(&result, "text").contains("not offered"),
+            "{id}: {result}"
+        );
+    }
     /// No call asked a person: the mode decides alone.
     fn asked_no_one(&self) {
         for event in self.session.events() {
@@ -196,7 +249,10 @@ fn the_tool_gate_refuses_effects_unasked_and_keeps_reads() {
     let fixture = Fixture::new(&script);
     fs::write(fixture.root.join("kept"), "before\n").unwrap();
     fixture.turn();
-    for id in ["write", "edit", "run", "stop", "try", "act"] {
+    for id in ["write", "edit", "try"] {
+        fixture.unoffered(id);
+    }
+    for id in ["run", "stop", "act"] {
         fixture.refused(id);
     }
     fixture.asked_no_one();
@@ -287,7 +343,15 @@ fn a_program_reads_but_its_calls_with_effects_are_refused_unasked() {
     let reads = fixture.result("reads");
     assert_eq!(reads["failed"], false, "{reads}");
     assert!(text(&reads, "text").contains("before"), "{reads}");
-    for id in ["writes", "tries", "runs", "acts"] {
+    for id in ["writes", "tries"] {
+        let result = fixture.result(id);
+        assert_eq!(result["failed"], true, "{result}");
+        assert!(
+            text(&result, "text").contains("unknown or unavailable tool"),
+            "{result}"
+        );
+    }
+    for id in ["runs", "acts"] {
         fixture.refused(id);
     }
     fixture.asked_no_one();
@@ -301,7 +365,7 @@ fn a_program_reads_but_its_calls_with_effects_are_refused_unasked() {
                 && text(&e["codemode_result"], "text").contains("read-only")
         })
         .count();
-    assert_eq!(refused, 4);
+    assert_eq!(refused, 2);
     for path in ["written", "shell-ran"] {
         assert!(!fixture.root.join(path).exists(), "{path}");
     }
@@ -507,7 +571,7 @@ fn a_selected_mcp_tool_is_refused_unasked() {
 /// or `None` for a tool that only reads or writes the session's own journal.
 /// A new tool belongs here: with a sample, read-only must refuse it.
 fn effects(attachment_ref: &str) -> Vec<(&'static str, Option<Value>)> {
-    let write = r#"(call "write_file" (object "path" "written" "content" "x"))"#;
+    let write = r#"(call "shell" (object "command" "touch shell-ran"))"#;
     vec![
         (
             "shell",
@@ -595,6 +659,11 @@ fn every_offered_tool_with_an_effect_is_refused() {
         );
     }
     for (name, _, _) in &samples {
+        if ["experiment", "write_file", "edit_file"].contains(name) {
+            assert!(!offered.iter().any(|tool| tool.name == *name));
+            fixture.unoffered(name);
+            continue;
+        }
         assert!(
             offered.iter().any(|tool| tool.name == *name),
             "{name} has a sample but this session does not offer it"
@@ -680,15 +749,8 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
             None,
         )
         .unwrap();
-    lock(&session.inner).reasoning_pin = Some(crate::ReasoningPin {
-        connection: "codex".into(),
-        model: "gpt-6.2-sol".into(),
-        base: ev_provider::ReasoningEffort::Medium,
-        last: ev_provider::ReasoningEffort::High,
-    });
     session.submit("client", input("review")).unwrap();
     done(&session);
-    assert!(lock(&session.inner).reasoning_pin.is_none());
     let events = session.events();
     assert!(
         !events
@@ -839,7 +901,7 @@ fn a_fork_of_a_read_only_session_is_read_only() {
         .unwrap()["message"]
         .clone();
     assert_eq!(refused["failed"], true, "{refused}");
-    assert!(text(&refused, "text").contains("read-only"), "{refused}");
+    assert!(text(&refused, "text").contains("not offered"), "{refused}");
     assert!(!fixture.root.join("written").exists());
     fixture.end();
 }

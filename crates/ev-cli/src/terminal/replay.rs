@@ -67,6 +67,10 @@ impl DisplayHistory {
     pub fn live(&mut self) {
         self.displayed = None;
     }
+
+    pub fn complete(&self) -> bool {
+        !self.invalid && self.seq > 0
+    }
 }
 
 const MAX_BYTES: usize = 256 << 10;

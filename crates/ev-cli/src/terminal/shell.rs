@@ -128,6 +128,10 @@ impl Ui<'_> {
                 "ev: /shell requires a nonempty command of at most 64 KiB without NUL; draft kept",
             );
         }
+        let guard = match self.input_guard(None) {
+            Ok(guard) => guard,
+            Err(error) => return self.print(&format!("ev: {error}; draft kept")),
+        };
         let request = if let Some(attempt) = &self.shell {
             if attempt.ticket.is_some() {
                 return self.print("ev: shell request pending; draft kept");
@@ -145,6 +149,7 @@ impl Ui<'_> {
             ShellCommand {
                 id: ev_client::new_input_id(),
                 command: text.to_owned(),
+                expected_incarnation: Some(guard),
             }
         };
         let ticket = Arc::new(());
@@ -232,17 +237,17 @@ impl Ui<'_> {
             self.retire_shell(true);
             return Ok(());
         };
-        if matches!(error, Error::Client(ev_client::Error::Refused { text, .. }) if text == ev_protocol::HUMAN_SHELL_UNSTARTED)
+        if matches!(error, Error::Client(e @ ev_client::Error::Refused { text, .. }) if !e.write_may_have_succeeded() && text == ev_protocol::HUMAN_SHELL_UNSTARTED)
             || !attempt.uncertain && super::definitive_refusal(error)
         {
             self.retire_shell(false);
-            if matches!(error, Error::Client(e) if e.code() == Some("not_controller")) {
+            if error.write_refusal_code() == Some("not_controller") {
                 self.observe_controller("");
             }
             return self.print(&format!("ev: shell request refused: {error}; draft kept"));
         }
         attempt.uncertain = true;
-        if matches!(error, Error::Client(e) if e.code() == Some("not_controller")) {
+        if error.write_refusal_code() == Some("not_controller") {
             self.observe_controller("");
         }
         self.painted_prompt.shell_changed();

@@ -422,7 +422,7 @@ impl Journal {
                     out.push(Signal::Event(Box::new(event)));
                 }
             }
-            Command::Interrupt { turn } => {
+            Command::Interrupt { turn, .. } => {
                 let open = !matches!(self.step, Step::Session | Step::Input | Step::TurnStart);
                 if !open {
                     return Err("no turn is running".into());
@@ -758,6 +758,7 @@ impl Journal {
                 let mut event = self.templates.session.clone();
                 if let Some(session) = event.session.as_mut() {
                     session.id.clone_from(&self.id);
+                    session.incarnation = Some(self.id.clone());
                     session.cwd.clone_from(&self.cwd);
                 }
                 (event, Step::Input)
@@ -1149,7 +1150,8 @@ mod tests {
             journal
                 .handle(
                     Command::Interrupt {
-                        turn: String::new()
+                        turn: String::new(),
+                        take_control: false
                     },
                     "me",
                     &mut out
@@ -1161,6 +1163,7 @@ mod tests {
             .handle(
                 Command::Interrupt {
                     turn: String::new(),
+                    take_control: false,
                 },
                 "me",
                 &mut out,
@@ -1193,6 +1196,7 @@ mod tests {
                     id: "in-7".into(),
                     mode: SubmitMode::Queue,
                     attachments: Vec::new(),
+                    take_control: false,
                 },
                 "me",
                 &mut out,

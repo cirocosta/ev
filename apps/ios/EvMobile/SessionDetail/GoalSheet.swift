@@ -40,9 +40,11 @@ struct GoalSheet: View {
                         }
                     }
                     if now.status == .spent {
-                        Text("If the token budget is still spent, raise or remove it through the EV API before resuming.")
-                            .font(.callout)
-                            .foregroundStyle(Theme.inkDim)
+                        Text(
+                            "If the token budget is still spent, raise or remove it through the EV API before resuming."
+                        )
+                        .font(.callout)
+                        .foregroundStyle(Theme.inkDim)
                     }
                     part("Objective") {
                         MarkdownText(source: now.objective)
@@ -51,7 +53,7 @@ struct GoalSheet: View {
                     // giving the goal up ends it, so it sits apart from the
                     // action below, at the end of what there is to read.
                     if now.status != .done, now.status != .spent {
-                        Button("Clear Goal", role: .destructive) { act(.clearGoal) }
+                        Button("Clear Goal", role: .destructive) { act(.clear) }
                             .font(.callout)
                             .padding(.vertical, 14)
                             .contentShape(.rect)
@@ -181,10 +183,10 @@ struct GoalSheet: View {
                     // quiet: the goal is going well, and pausing is there
                     // to be found, not to be urged. resuming is the next
                     // step when it stopped, and takes the accent.
-                    Button { act(.pauseGoal) } label: { wide("Pause Goal") }
+                    Button { act(.pause) } label: { wide("Pause Goal") }
                         .buttonStyle(.glass)
                 case .paused, .blocked, .spent:
-                    Button { act(.resumeGoal) } label: {
+                    Button { act(.resume) } label: {
                         wide("Resume Goal").foregroundStyle(Theme.onAccent)
                     }
                     .buttonStyle(.glassProminent)
@@ -192,7 +194,7 @@ struct GoalSheet: View {
                     EmptyView()
                 }
                 if now.status == .spent || now.status == .done {
-                    Button { act(.clearGoal) } label: { wide("Dismiss Goal") }
+                    Button { act(.clear) } label: { wide("Dismiss Goal") }
                         .buttonStyle(.glass)
                 }
             }
@@ -209,8 +211,8 @@ struct GoalSheet: View {
             .padding(.vertical, Space.tight)
     }
 
-    private func act(_ command: Command) {
-        Task { await model.goal(command) }
+    private func act(_ action: Command.GoalAction) {
+        model.requestGoalAction(action, for: now)
         dismiss()
     }
 

@@ -60,6 +60,8 @@ import Testing
     let held = HeldCommands()
     let client = try EvClient(endpoint: Endpoint(baseURL: #require(URL(string: "http://127.0.0.1:9")), token: ""))
     let model = SessionModel(client: client, id: "s", info: nil, submit: held.submit)
+    fixtureLife(model)
+    model.receive(liveFrame())
     let first = Task { await model.takeControl() }
     while held.sent.isEmpty {
         await Task.yield()
@@ -75,10 +77,12 @@ import Testing
 @MainActor
 private final class HeldCommands {
     private(set) var sent: [String] = []
+    private(set) var bodies: [String] = []
     private var waiting: CheckedContinuation<Void, Never>?
 
     func submit(_ command: Command) async throws {
         let body = (try? JSONEncoder().encode(command)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        bodies.append(body)
         sent.append(body.contains("control.claim") ? "control.claim" : body)
         await withCheckedContinuation { waiting = $0 }
     }
@@ -87,4 +91,19 @@ private final class HeldCommands {
         waiting?.resume()
         waiting = nil
     }
+}
+
+@MainActor @Test func explicitControlPinsDisplayedIncarnation() async throws {
+    let held = HeldCommands()
+    let client = EvClient(endpoint: Endpoint(baseURL: URL(string: "http://127.0.0.1:9")!, token: ""))
+    let model = SessionModel(client: client, id: "s", info: nil, submit: held.submit)
+    model.supportsSessionInputs = true
+    let event = #"{"seq":1,"type":"session","session":{"id":"s","incarnation":"shown"}}"#
+    model.receive(.event(try JSONDecoder().decode(Event.self, from: Data(event.utf8))))
+    let task = Task { await model.takeControl() }
+    for _ in 0 ..< 1000 where held.sent.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(held.sent.count == 1)
+    #expect(held.bodies.first?.contains(#""expected_incarnation":"shown""#) == true)
+    held.release()
+    #expect(await task.value == nil)
 }

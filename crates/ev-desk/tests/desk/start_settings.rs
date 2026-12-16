@@ -38,12 +38,17 @@ struct Server(Arc<Ledger>);
 impl Source for Server {
     fn follow(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
         _after: u64,
         cancel: tokio_util::sync::CancellationToken,
-        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
+        Box::pin(async move {
+            let _ = out
+                .send(common::started_session(&session.id, "fixture-incarnation"))
+                .await;
+            cancel.cancelled().await;
+        })
     }
 
     fn watch(
@@ -61,6 +66,8 @@ impl Source for Server {
             cancel.cancelled().await;
         })
     }
+
+    common::record_bound_commands!();
 
     fn request(
         &self,
@@ -140,7 +147,7 @@ impl Source for Server {
         &self,
         machine: Arc<str>,
         create: Create,
-    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
             while ledger.hold.load(Ordering::SeqCst) {
@@ -154,9 +161,12 @@ impl Source for Server {
                 .push((machine.to_string(), create));
             match ledger.answers.lock().expect("answers").pop_front() {
                 Some(error) => Err(error),
-                None => Ok(SessionKey {
-                    machine,
-                    id: id.as_str().into(),
+                None => Ok(ev_live::CreatedSession {
+                    key: SessionKey {
+                        machine,
+                        id: id.as_str().into(),
+                    },
+                    incarnation: Some("fixture-incarnation".into()),
                 }),
             }
         })
@@ -192,7 +202,11 @@ fn first_message(rig: &mut Rig, ledger: &Ledger) -> String {
     });
     let sent = ledger.sent.lock().expect("sent").clone();
     match &sent[0].1 {
-        Command::Submit { text, .. } => text.clone(),
+        Command::PlanQueue {
+            text,
+            expected_planning: false,
+            ..
+        } => text.clone(),
         other => panic!("not a message: {other:?}"),
     }
 }

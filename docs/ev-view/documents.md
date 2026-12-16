@@ -8,18 +8,16 @@ workspace, show a Markdown file as a rendered preview, and edit and save
 it.
 
 To try it, open a session, press `cmd-p`, and pick a Markdown file. The
-file opens in the Vim editor. Press `cmd-shift-v` to open or focus a
-separate read-only preview tab. Drag it into a pane beside the session tab
-to watch saved changes while you keep chatting. Put it beside the editor
-instead to see unsaved edits render while you type. Press `cmd-shift-v` in
-the preview to return to its editor, or choose **Open Preview** from the
-command palette in either tab. See [Commands](commands.md) for the
-default shortcuts.
+file opens in the Vim editor. Select **Edit**, **Split**, or **Preview** in
+the file header. Split shows the editor and its rendered draft together,
+side by side when there is room and stacked in a narrow window. Their scroll
+positions are independent, and Find follows the focused surface.
 
-Closing the editor leaves the preview open in its pane. If you close a
-modified editor, **Save** writes the draft, **Discard draft** drops it,
-and **Cancel** keeps both tabs and the draft. You don't need to keep the
-editor open to see saved changes.
+Press `cmd-shift-v` to open or focus a separate read-only companion preview.
+Move it beside the session or editor to keep it visible. Press the shortcut
+in the companion to return to its editor. A companion can remain open and
+follow saved changes after the editor closes. Closing a modified editor asks
+whether to save, discard the draft, or cancel.
 
 Files are read and written by the ev server that owns the session, in that
 session's workspace. The viewer never opens a path on your Mac.
@@ -33,9 +31,14 @@ session's workspace. The viewer never opens a path on your Mac.
 | Tables | A table sized to the column, with links in cells |
 | Fenced code | A code block; known languages are highlighted in the file preview |
 | A closed `mermaid` fence | A diagram |
-| A closed `svg` fence | A picture |
+| An `svg` fence of at most 40 lines | A picture; longer fences stay code |
 | YAML front matter at the top of a file | A metadata block (file preview only) |
-| `![alt](source)` | The image in the file preview; its alt text in a feed message |
+| `![alt](source)` | A supported workspace image in the file preview; its alt text in a feed message |
+
+Front matter in a file preview shows one row per top-level `key: value`.
+Indented values and list items are joined on that row, which is cut to fit
+the column. If the top-level lines are not fields, the preview shows a
+bounded YAML source excerpt instead. Use Edit for the full text.
 
 In a file preview, Mermaid diagrams and SVG pictures can use the pane's
 full width minus a small gutter. Prose and the fence's source stay in the
@@ -58,9 +61,7 @@ double click fits it again, and Esc or a click on the dimmed area around
 the drawing closes it. A picture sits on a panel with its
 `svg` label and a **Source** switch, and shows at most 600 points tall.
 
-While an answer streams, a `mermaid` or `svg` fence stays a code block
-until its closing fence arrives. A Mermaid fence that does not parse shows
-its source with the reason. [Diagrams](../diagrams.md) describes the
+A Mermaid fence that does not parse shows its source with the reason. [Diagrams](../diagrams.md) describes the
 rendering crates and which Mermaid and SVG features they accept.
 
 ## Links
@@ -80,21 +81,18 @@ mail, and `#heading` links respond to a click.
 
 ## The file preview
 
-The read-only preview is available for `.md` and `.markdown` files.
-Following a Markdown link opens its companion tab. The visible tab checks the
-session server for saved changes, whether an agent tool, a script, or
-another editor wrote them. It follows the latest version at that path,
-not every intermediate write. After a file of at least 1 MiB stays unchanged,
-the preview checks it about once per second to reduce server work; after a
-change it checks more often again. An older server must be updated to follow
-saved changes; the preview keeps the last rendering until then. A pod's files
-are visible only after they sync back to the server.
+The read-only preview is available for `.md` and `.markdown` files. A
+Markdown link in an answer opens a file tab in Preview; files opened from
+the picker or file tree start in Edit. In-tab Preview and Split can render the editor's text, including unsaved
+edits.
 
-The preview shows unsaved typing in ev until the file changes on disk.
-Then it shows the saved file and leaves the editor draft untouched. If
-reading fails, the preview keeps the last rendering and says it isn't
-current. Closing either tab leaves the other open. Preview tabs do not
-restore after restarting the viewer.
+A visible companion checks the session server for saved changes, whether an
+agent tool, a script, or another editor wrote them. It follows the latest
+version at that path, not every intermediate write. The companion can show
+unsaved editor text; when the file changes on disk, it shows the saved file
+and keeps the editor draft. If a read fails, it keeps the last rendering.
+Hidden companions stop checking. A pod's files are visible only after they
+sync back to the server.
 
 The preview refuses a document it cannot draw cheaply and shows `Preview
 unavailable: <reason>. Use Edit.`
@@ -140,45 +138,18 @@ file previews, including remote files, rather than conversation diagrams.
 
 ### Image sources
 
-An image in a previewed document comes from one of two places.
+A workspace image source resolves against the document's folder. For
+`docs/help/readme.md`, `../images/a.png` reads `docs/images/a.png`.
+Percent-encoding is decoded once; a query or fragment is ignored. The read
+goes to the server and session that supplied the document. The resolved path
+must stay inside the workspace, and the server refuses symlinks beneath it.
 
-```mermaid
-flowchart TD
-    I["Image source"] --> Q{"Has a scheme?"}
-    Q -->|"http or https"| W["Viewer downloads it from the public internet"]
-    Q -->|"other scheme"| X["Refused"]
-    Q -->|"no"| R["Resolved against the document's folder"]
-    R --> S["Session's server reads it from the workspace"]
-```
-
-A relative source is resolved against the folder of the document. For
-`docs/help/readme.md`, the source `../images/a.png` reads
-`docs/images/a.png`. Percent-encoding is decoded once, and a query or
-fragment is ignored. The request goes to the same server and session that
-supplied the document, or to the same skill when the document belongs to a
-skill.
-
-| Source | Result |
-| --- | --- |
-| Starts with `/` | `Image paths must be document-relative` |
-| Climbs above the workspace root with `..` | `Image escapes the document root` |
-| Contains a backslash, a colon in a path, a control character, or starts with `//` | `Invalid image path` |
-| `file:`, `data:`, or another scheme; a URL with a user name or password | `Only HTTP(S) and document-relative images are supported` |
-
-The viewer downloads an `http` or `https` image itself, from your Mac,
-as soon as the preview draws: opening a preview of a document you do not
-trust tells the image's host your address. It
-resolves the host first and refuses any address that is not public
-(loopback, private, link-local, and similar ranges), so a document cannot
-make the viewer fetch from your local network. It follows at most 5
-redirects, checks each one the same way, uses no proxy, and gives up after
-15 seconds.
-
-| Image limit | Value |
-| --- | --- |
-| One image, downloaded or read | 8 MiB |
-| Decoded images kept per document | 32 MiB |
-| Server-side formats | PNG, JPEG, GIF, WebP |
+The preview supports PNG, JPEG, GIF, and WebP workspace images. HTTP(S)
+URLs, absolute paths, paths that escape the workspace, and other unsupported
+sources remain as alt text; the viewer does not download web images. A failed
+workspace read shows the alt text, a reason, and **Retry**. Each read is
+limited to 8 MiB; the picture store retains up to 32 MiB of workspace image
+encodings, with separate budgets for decoded pixels and textures.
 
 ## The file editor
 
@@ -196,9 +167,10 @@ marked beside the line numbers.
 | The workspace file list | `cmd-e` (**Toggle Files**) or `/files` |
 | An answer | Click a file link |
 
-One file is open per session. With unsaved edits, opening another file is
-refused: `Save or explicitly discard the open draft before opening another
-file`.
+Each file opens in its own tab. Reopening the same file shows its existing
+tab; you can open another file while a draft is unsaved. A path containing
+`..` can open a separate tab from an equivalent-looking path because the
+server resolves symlinks before applying `..`.
 
 ### Edit
 
@@ -247,7 +219,7 @@ stays in the editor, and the notice names what to do:
 | Situation | Controls offered |
 | --- | --- |
 | The file changed on disk, or the outcome is unknown | **Copy draft**, **Reload from disk** |
-| Another client controls the session | **Take control to save** |
+| Another client controls the session | **Take control to save**; after control is granted, Desk retries the same save |
 | Closing with unsaved edits | **Save**, **Discard draft**, **Cancel** |
 
 The editor opens UTF-8 text files of at most 2.5 MiB on updated servers.
@@ -258,25 +230,14 @@ The editor does not show changed-line marks when either version exceeds 2 MiB.
 
 ## For contributors
 
-- [markdown.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/markdown.rs): the parser
-  from Markdown to `Block` values, link classification, and block
-  rendering. Tables, images, HTML tables, and front matter are in its
-  submodules.
-- [diagram.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/diagram.rs) and
-  [svg.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/svg.rs): Mermaid layout and
-  SVG rasterization on workers, with their caches.
-- [file_preview.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/file_preview.rs):
-  the preview entity and its limits.
-- [resources.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/file_preview/resources.rs)
-  and [web.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/file_preview/web.rs):
-  image source resolution and the public-only downloader.
-- [images.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/images.rs): decoding and
-  scaling of attached and previewed images.
-- [file_editor.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-editor/src/file_editor.rs): the
-  editor entity and its key bindings;
-  [commands.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-editor/src/file_editor/buffer/commands.rs)
-  holds the Vim grammar.
-- [files.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/files.rs): opening, loading,
-  saving, and closing a file for a session, and every notice quoted above.
-- [files.rs](../../crates/ev-session/src/files.rs): the server side of
+- [Markdown rows](../../crates/ev-live/src/row/markdown.rs) and
+  [document derivation](../../crates/ev-live/src/row/document.rs) parse
+  Markdown and enforce preview limits.
+- [Markdown preview](../../crates/ev-desk/src/md_preview.rs) and
+  [image sources](../../crates/ev-desk/src/md_preview/images.rs) prepare
+  and display previews and workspace images.
+- [File tabs](../../crates/ev-desk/src/file_tabs.rs) host the editor and
+  preview. [ev-edit](../../crates/ev-edit/src/) implements the editor and
+  its Vim commands.
+- [Server file operations](../../crates/ev-session/src/files.rs) handle
   file reads and versioned saves.

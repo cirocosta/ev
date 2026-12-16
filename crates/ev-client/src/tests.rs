@@ -583,6 +583,50 @@ fn create_leaves_out_empty_settings() {
 }
 
 #[test]
+fn create_contract_accepts_legacy_and_parent_and_rejects_unknown_fields() {
+    let legacy: Create = serde_json::from_str(r#"{"id":"a"}"#).unwrap();
+    assert_eq!(legacy.cwd, "");
+    assert!(legacy.parent.is_none());
+    let with_parent: Create = serde_json::from_str(
+        r#"{"id":"a","env":["A=B"],"permissions":"read-only","parent":{"session":"s","call":"c"}}"#,
+    )
+    .unwrap();
+    assert_eq!(with_parent.parent.as_ref().unwrap().session, "s");
+    let encoded = serde_json::to_value(&with_parent).unwrap();
+    assert_eq!(encoded["parent"]["call"], "c");
+    assert_eq!(encoded["env"][0], "A=B");
+    assert_eq!(encoded["permissions"], "read-only");
+    assert!(serde_json::from_str::<Create>(r#"{"unknown":true}"#).is_err());
+}
+
+#[test]
+fn session_counters_default_for_old_servers_and_decode_current_values() {
+    let legacy: SessionInfo = serde_json::from_str(
+        r#"{"id":"a","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            legacy.incarnation,
+            legacy.queued,
+            legacy.last_seq,
+            legacy.watchers
+        ),
+        (None, 0, 0, 0)
+    );
+    let current: SessionInfo = serde_json::from_str(r#"{"id":"a","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z","incarnation":"i","queued":2,"last_seq":3,"watchers":4}"#).unwrap();
+    assert_eq!(
+        (
+            current.incarnation.as_deref(),
+            current.queued,
+            current.last_seq,
+            current.watchers
+        ),
+        (Some("i"), 2, 3, 4)
+    );
+}
+
+#[test]
 fn a_person_s_title_wins_over_the_label() {
     let listed = |meta: &str| -> SessionInfo {
         serde_json::from_str(&format!(
@@ -655,6 +699,20 @@ fn decodes_archive_with_missing_fields() {
 fn decodes_refusals() {
     let err = refusal(409, br#"{"error":"attach again","code":"cursor"}"#);
     assert_eq!(err.code(), Some("cursor"));
+    assert_eq!(err.reason(), None);
+    for (field, expected) in [
+        (r#", "reason":"future_reason""#, Some("future_reason")),
+        (r#", "reason":7"#, None),
+        (r#", "reason":null"#, None),
+        (r#", "reason":{}"#, None),
+    ] {
+        let body = format!(r#"{{"error":"attach again","code":"cursor"{field}}}"#);
+        let err = refusal(409, body.as_bytes());
+        assert_eq!(err.reason(), expected);
+        assert_eq!(err.code(), Some("cursor"));
+        assert_eq!(err.to_string(), "attach again (409)");
+    }
+    assert_eq!(Error::Invalid("bad".into()).reason(), None);
     assert_eq!(
         refusal(502, b"bad gateway\n").to_string(),
         "bad gateway (502)"
@@ -905,6 +963,33 @@ fn request() -> Create {
 }
 
 #[test]
+fn mismatched_session_ids_are_rejected() {
+    let reply = r#"{"id":"wrong","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
+    let (client, task) = server(vec![reply.into(); 5]);
+    let request = Create {
+        id: "target".into(),
+        cwd: "/w".into(),
+        ..Create::default()
+    };
+    assert!(matches!(client.create(&request), Err(Error::Decode(_))));
+    assert!(matches!(client.session("target"), Err(Error::Decode(_))));
+    assert!(matches!(
+        client.fork("source", "target", 1),
+        Err(Error::Decode(_))
+    ));
+    let transport = client.transport().unwrap();
+    assert!(matches!(
+        block_on(transport.create(&request)),
+        Err(Error::Decode(_))
+    ));
+    assert!(matches!(
+        block_on(transport.session("target")),
+        Err(Error::Decode(_))
+    ));
+    assert_eq!(task.join().unwrap().len(), 5);
+}
+
+#[test]
 fn general_creation_keeps_its_id_settings_and_empty_cwd() {
     let reply = serde_json::json!({
         "id": "a".repeat(32), "general": true, "cwd": "/server/general/a",
@@ -968,6 +1053,35 @@ fn fork_posts_exact_boundary_without_claiming_control() {
         requests[0].1,
         serde_json::json!({"id": "target", "seq": 9_007_199_254_740_993_u64})
     );
+}
+
+#[test]
+fn guarded_fork_posts_source_incarnation_once() {
+    let reply = r#"{"id":"target","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
+    let (client, task) = server(vec![reply.into()]);
+    assert_eq!(
+        client
+            .fork_guarded("source/1", "target", 42, "source-inc")
+            .unwrap()
+            .id,
+        "target"
+    );
+    let requests = task.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .0
+            .starts_with("POST /v1/sessions/source%2F1/forks ")
+    );
+    assert_eq!(
+        requests[0].1,
+        serde_json::json!({"id":"target", "seq":42, "expected_incarnation":"source-inc"})
+    );
+    let offline = Client::new(Endpoint::Socket("/nonexistent".into()), "test");
+    assert!(matches!(
+        offline.fork_guarded("source", "target", 42, " "),
+        Err(Error::Invalid(_))
+    ));
 }
 
 #[test]
@@ -1104,7 +1218,9 @@ fn session_changes_are_commands() {
         })
         .unwrap();
     client.voice_action(&crate::VoiceAction::Mute).unwrap();
-    client.submit(s, &ev_protocol::Input::default()).unwrap();
+    client
+        .submit(s, &ev_protocol::Input::default(), None)
+        .unwrap();
     client.discard(s, "i").unwrap();
     client.set_planning(s, true).unwrap();
     let requests = task.join().unwrap();
@@ -1167,7 +1283,8 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
         }),
         ..Default::default()
     };
-    let expected = input.clone();
+    let mut expected = ev_protocol::command::InputCommand::from(&input);
+    expected.expected_incarnation = Some("inc".into());
     let server = std::thread::spawn(move || {
         let mut bodies = Vec::new();
         for attempt in 0..2 {
@@ -1192,7 +1309,7 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
             reader.read_exact(&mut body).unwrap();
             assert_eq!(
                 serde_json::from_slice::<ev_protocol::command::Command>(&body).unwrap(),
-                ev_protocol::command::Command::Input((&expected).into())
+                ev_protocol::command::Command::Input(expected.clone())
             );
             bodies.push(body);
             if attempt == 1 {
@@ -1202,7 +1319,7 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
         }
         assert_eq!(bodies[0], bodies[1]);
     });
-    assert!(client.submit("s", &input).is_err());
+    assert!(client.submit("s", &input, Some("inc")).is_err());
     server.join().unwrap();
 }
 
@@ -1279,10 +1396,9 @@ fn submit_and_claim_retry_a_proxy_status_with_the_same_input() {
     );
     let input = Input {
         id: "stable".into(),
-        text: "hi".into(),
         ..Default::default()
     };
-    client.submit("s", &input).unwrap();
+    client.submit("s", &input, Some("inc")).unwrap();
     client.claim("s").unwrap();
     let seen = server.join().unwrap();
     assert_eq!(seen.len(), 4);
@@ -1292,19 +1408,17 @@ fn submit_and_claim_retry_a_proxy_status_with_the_same_input() {
 }
 
 #[test]
-fn submit_gives_up_on_a_proxy_status_after_its_attempts() {
+fn unfenced_submit_stops_after_one_proxy_failure() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let client = Client::new(
         Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
         "cli",
     );
-    let server = answer_in_turn(listener, vec![Some("504 Gateway Timeout"); 3]);
-    let error = client.submit("s", &Input::default()).unwrap_err();
-    assert!(
-        matches!(error, Error::Refused { status: 504, .. }),
-        "{error}"
-    );
-    assert_eq!(server.join().unwrap().len(), 3);
+    let server = answer_in_turn(listener, vec![Some("504 Gateway Timeout")]);
+    let error = client.submit("s", &Input::default(), None).unwrap_err();
+    assert!(error.uncertain);
+    assert!(matches!(error.error, Error::Refused { status: 504, .. }));
+    assert_eq!(server.join().unwrap().len(), 1);
 }
 
 /// Runs an async transport call to its end on a runtime of its own.
@@ -1343,11 +1457,10 @@ fn async_command_retries_send_identical_bodies() {
     );
     let input = Input {
         id: "stable".into(),
-        text: "hi".into(),
         ..Default::default()
     };
     block_on(async {
-        transport.submit("s", &input).await.unwrap();
+        transport.submit("s", &input, Some("inc")).await.unwrap();
         transport.claim("s").await.unwrap();
         assert!(matches!(
             transport.discard("s", &input.id).await,
@@ -1363,7 +1476,9 @@ fn async_command_retries_send_identical_bodies() {
         ));
     });
     let seen = server.join().unwrap();
-    let submit = encode(&Command::Input((&input).into())).unwrap();
+    let mut wire_input = command::InputCommand::from(&input);
+    wire_input.expected_incarnation = Some("inc".into());
+    let submit = encode(&Command::Input(wire_input)).unwrap();
     let claim = br#"{"type":"control.claim"}"#;
     let discard = br#"{"type":"input.discard","input":"stable"}"#;
     let expected: [&[u8]; 10] = [
@@ -1396,6 +1511,7 @@ fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
         ..command::Meta::default()
     };
     let goal = Command::GoalEdit(command::GoalEdit {
+        expected_incarnation: None,
         objective: "ship it".into(),
         token_budget: Some(3000),
         expect: Some(command::ExpectGoal::Matching {
@@ -1484,6 +1600,21 @@ fn once(status: u16, body: String) -> (Client, std::thread::JoinHandle<()>) {
     (client, task)
 }
 #[test]
+fn session_refusals_preserve_reason_in_blocking_and_async_calls() {
+    let body = r#"{"code":"conflict","error":"turn changed","reason":"steer_turn_mismatch"}"#;
+    let (client, task) = once(409, body.into());
+    let meta = command::Meta::default();
+    let blocking = client.set_meta("s", &meta).unwrap_err();
+    let asynchronous = block_on(client.transport().unwrap().set_meta("s", &meta)).unwrap_err();
+    task.join().unwrap();
+    for error in [blocking, asynchronous] {
+        assert_eq!(error.reason(), Some("steer_turn_mismatch"));
+        assert_eq!(error.code(), Some("conflict"));
+        assert_eq!(error.to_string(), "turn changed (409)");
+    }
+}
+
+#[test]
 fn the_async_session_calls_fail_with_the_blocking_calls_errors() {
     let refuse = |code: &str, text: &str| format!(r#"{{"code":"{code}","error":"{text}"}}"#);
     let (client, task) = once(409, refuse("not_controller", "another client controls it"));
@@ -1545,7 +1676,7 @@ fn the_async_file_calls_ask_for_what_the_blocking_ones_ask_for() {
 /// A server that answers `replies` in turn and keeps what it received:
 /// the request line, the headers (lowercase names), and the raw body.
 #[allow(clippy::type_complexity)]
-fn raw_server(
+pub(super) fn raw_server(
     replies: Vec<(u16, String)>,
 ) -> (
     Client,
@@ -1632,6 +1763,72 @@ fn the_async_upload_posts_what_the_blocking_upload_posts() {
     assert_eq!(async_answer.reference, "abc123");
     assert_eq!(blocking_progress, 200_000);
     assert_eq!(progress.load(std::sync::atomic::Ordering::SeqCst), 200_000);
+}
+
+#[test]
+fn guarded_uploads_use_the_distinct_route_and_never_fall_back() {
+    let reply = r#"{"ref":"abc123","name":"","mime":"image/png","size":1,"width":1,"height":1}"#;
+    let (client, task) = raw_server(vec![(200, reply.into())]);
+    client
+        .upload_guarded("s1", "life", "image/png", b"x", &mut |_| {})
+        .unwrap();
+    let blocking = task.join().unwrap();
+    let (client, task) = raw_server(vec![(200, reply.into())]);
+    let transport = client.transport().unwrap();
+    block_on(transport.upload_guarded(
+        "s1",
+        "life",
+        "image/png",
+        std::sync::Arc::from(&b"x"[..]),
+        |_| {},
+    ))
+    .unwrap();
+    let asynchronous = task.join().unwrap();
+    assert_eq!(
+        blocking[0].0,
+        "POST /v1/sessions/s1/incarnations/life/blobs HTTP/1.1"
+    );
+    assert_eq!(asynchronous[0].0, blocking[0].0);
+    assert_eq!(asynchronous[0].2, blocking[0].2);
+    for (session, incarnation) in [
+        ("s1", ""),
+        ("s1", " "),
+        ("s1", "."),
+        ("s1", ".."),
+        (".", "life"),
+        ("..", "life"),
+    ] {
+        assert!(matches!(
+            client.upload_guarded(session, incarnation, "image/png", b"x", &mut |_| {}),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            block_on(transport.upload_guarded(
+                session,
+                incarnation,
+                "image/png",
+                std::sync::Arc::from(&b"x"[..]),
+                |_| {}
+            )),
+            Err(Error::Invalid(_))
+        ));
+    }
+    for asynchronous in [false, true] {
+        let (client, task) = raw_server(vec![(404, "not found".into())]);
+        let result = if asynchronous {
+            block_on(client.transport().unwrap().upload_guarded(
+                "s1",
+                "life",
+                "image/png",
+                std::sync::Arc::from(&b"x"[..]),
+                |_| {},
+            ))
+        } else {
+            client.upload_guarded("s1", "life", "image/png", b"x", &mut |_| {})
+        };
+        assert!(matches!(result, Err(Error::Refused { status: 404, .. })));
+        assert_eq!(task.join().unwrap().len(), 1);
+    }
 }
 
 #[test]
@@ -2051,19 +2248,460 @@ fn split_lines_bounds_a_line_whole_or_in_pieces() {
 }
 
 #[test]
-fn blocking_submit_once_does_not_hide_a_lost_reply_with_a_retry() {
+fn input_receipts_require_consistent_identity_and_guarded_acceptance() {
+    let command = Command::Input(command::InputCommand {
+        id: "input".into(),
+        text: "hello".into(),
+        expected_incarnation: Some("inc".into()),
+        ..Default::default()
+    });
+    let good = br#"{"seq":8,"input":{"id":"input","seq":3},"lineage":"journal"}"#;
+    assert!(crate::inputs::accepted(good, &command, false).is_ok());
+    let blank = Command::Input(command::InputCommand {
+        expected_incarnation: Some("inc".into()),
+        ..Default::default()
+    });
+    assert!(crate::inputs::accepted(b"{}", &blank, false).is_ok());
+    let structured = Command::Input(command::InputCommand {
+        compact: true,
+        expected_incarnation: Some("inc".into()),
+        ..Default::default()
+    });
+    assert!(crate::inputs::accepted(b"{}", &structured, false).is_err());
+    for bad in [
+        &b"{}"[..],
+        br#"{"seq":8,"input":{"id":"other","seq":3},"lineage":"journal"}"#,
+        br#"{"seq":8,"input":{"id":"input","seq":0},"lineage":"journal"}"#,
+        br#"{"seq":8,"input":{"id":"input","seq":3},"lineage":""}"#,
+    ] {
+        assert!(
+            crate::inputs::accepted(bad, &command, false).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn input_status_rejects_inconsistent_records() {
+    let input = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let good = format!(
+        r#"{{"id":"{input}","seq":5,"lineage":"j","incarnation":"i","status":"delivered","resolved_seq":6,"turn":null}}"#
+    );
+    assert!(crate::inputs::status(serde_json::from_str(&good).unwrap(), input).is_ok());
+    for bad in [
+        good.replace("\"seq\":5", "\"seq\":0"),
+        good.replace("\"resolved_seq\":6", "\"resolved_seq\":5"),
+        good.replace("\"lineage\":\"j\"", "\"lineage\":\"\""),
+        good.replace("\"incarnation\":\"i\"", "\"incarnation\":\"\""),
+    ] {
+        assert!(
+            crate::inputs::status(serde_json::from_str(&bad).unwrap(), input).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn input_status_checks_wire_paths_and_status_in_both_transports() {
+    let session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let input = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let response = r#"{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":3,"lineage":"j","incarnation":null,"status":"queued"}"#;
+    let (client, server) = server(vec![response.into(), response.into()]);
+    assert_eq!(client.input_status(session, input).unwrap().seq, 3);
+    assert_eq!(
+        block_on(client.transport().unwrap().input_status(session, input))
+            .unwrap()
+            .seq,
+        3
+    );
+    assert!(client.input_status("../bad", input).is_err());
+    let seen = server.join().unwrap();
+    assert!(
+        seen.iter()
+            .all(|(head, _)| head
+                .starts_with(&format!("GET /v1/sessions/{session}/inputs/{input} ")))
+    );
+}
+
+#[test]
+fn guarded_input_retries_frozen_body_and_rejects_malformed_success() {
+    let input = Input {
+        id: "input".into(),
+        text: "hello".into(),
+        ..Default::default()
+    };
+    let good = r#"{"seq":9,"input":{"id":"input","seq":3},"lineage":"j"}"#;
+    let (client, server) = raw_server(vec![
+        (502, String::new()),
+        (200, good.into()),
+        (502, String::new()),
+        (200, good.into()),
+        (200, "{}".into()),
+        (200, "{}".into()),
+    ]);
+    assert_eq!(
+        client
+            .submit("s", &input, Some("inc"))
+            .unwrap()
+            .input
+            .unwrap()
+            .seq,
+        3
+    );
+    let transport = client.transport().unwrap();
+    assert_eq!(
+        block_on(transport.submit("s", &input, Some("inc")))
+            .unwrap()
+            .input
+            .unwrap()
+            .seq,
+        3
+    );
+    assert!(
+        client
+            .submit("s", &input, Some("inc"))
+            .unwrap_err()
+            .uncertain
+    );
+    assert!(
+        block_on(transport.submit("s", &input, Some("inc")))
+            .unwrap_err()
+            .uncertain
+    );
+    let seen = server.join().unwrap();
+    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+    let body: serde_json::Value = serde_json::from_slice(&seen[0].2).unwrap();
+    assert_eq!(body["expected_incarnation"], "inc");
+}
+
+#[test]
+fn expected_planning_requires_a_lineage_and_queued_input() {
+    let mut input = Input {
+        id: "input".into(),
+        text: "draft".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    for expected in [Some(true), Some(false), None] {
+        let options = SubmitOptions {
+            expected_incarnation: Some("inc"),
+            plan_lineage: Some("journal"),
+            expected_planning: expected,
+            take_control: false,
+        };
+        let command = crate::inputs::submit(&input, options).unwrap();
+        let wire = serde_json::to_value(command).unwrap();
+        assert_eq!(wire["type"], "input.submit_plan");
+        assert_eq!(wire["lineage"], "journal");
+        assert_eq!(wire["input"]["expected_incarnation"], "inc");
+        assert_eq!(
+            wire.get("expected_planning")
+                .and_then(serde_json::Value::as_bool),
+            expected
+        );
+    }
+    for lineage in [None, Some(""), Some("   ")] {
+        let options = SubmitOptions {
+            plan_lineage: lineage,
+            expected_planning: Some(false),
+            ..Default::default()
+        };
+        assert!(
+            !crate::inputs::submit(&input, options)
+                .unwrap_err()
+                .uncertain
+        );
+    }
+    let options = SubmitOptions {
+        plan_lineage: Some("journal"),
+        expected_planning: Some(true),
+        ..Default::default()
+    };
+    for mode in ["steer", ""] {
+        input.mode = mode.into();
+        assert!(
+            !crate::inputs::submit(&input, options)
+                .unwrap_err()
+                .uncertain
+        );
+    }
+    let legacy: SubmitOptions<'_> = Some("inc").into();
+    assert_eq!(legacy.expected_planning, None);
+}
+
+#[test]
+fn plan_submit_freezes_both_fences_and_requires_a_receipt() {
+    let input = Input {
+        id: "input".into(),
+        text: "draft".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    let options = SubmitOptions {
+        expected_incarnation: Some("inc"),
+        plan_lineage: Some("journal"),
+        expected_planning: Some(true),
+        take_control: false,
+    };
+    let receipt = r#"{"seq":3,"input":{"id":"input","seq":3},"lineage":"journal"}"#;
+    let (client, server) = raw_server(vec![
+        (502, String::new()),
+        (200, receipt.into()),
+        (200, "{}".into()),
+    ]);
+    client.submit("s", &input, options).unwrap();
+    let transport = client.transport().unwrap();
+    let failure = block_on(transport.submit("s", &input, options)).unwrap_err();
+    assert!(failure.uncertain);
+    let seen = server.join().unwrap();
+    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+    let body: serde_json::Value = serde_json::from_slice(&seen[0].2).unwrap();
+    assert_eq!(body["type"], "input.submit_plan");
+    assert_eq!(body["lineage"], "journal");
+    assert_eq!(body["expected_planning"], true);
+    assert_eq!(body["input"]["expected_incarnation"], "inc");
+    let invalid = SubmitOptions {
+        plan_lineage: Some(""),
+        ..options
+    };
+    assert!(!client.submit("s", &input, invalid).unwrap_err().uncertain);
+}
+
+#[test]
+fn takeover_is_encoded_and_not_retried_after_an_ambiguous_failure() {
+    let input = Input {
+        id: "input".into(),
+        text: "draft".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    let options = SubmitOptions {
+        expected_incarnation: Some("inc"),
+        take_control: true,
+        ..Default::default()
+    };
+    // One failure per transport: an automatic replay would consume the
+    // next response or leave the second call without one.
+    let (client, server) = raw_server(vec![(502, String::new()), (502, String::new())]);
+    assert!(client.submit("s", &input, options).unwrap_err().uncertain);
+    assert!(
+        block_on(client.transport().unwrap().submit("s", &input, options))
+            .unwrap_err()
+            .uncertain
+    );
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 2);
+    for (_, _, body) in seen {
+        let wire: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(wire["type"], "input.submit");
+        assert_eq!(wire["expected_incarnation"], "inc");
+        assert_eq!(wire["take_control"], true);
+    }
+}
+
+#[test]
+fn plan_lineage_alone_permits_safe_retry_on_both_transports() {
+    let input = Input {
+        id: "input".into(),
+        text: "draft".into(),
+        ..Default::default()
+    };
+    let options = SubmitOptions {
+        expected_incarnation: None,
+        plan_lineage: Some("journal"),
+        expected_planning: None,
+        take_control: false,
+    };
+    let receipt = r#"{"seq":1,"input":{"id":"input","seq":1},"lineage":"journal"}"#;
+    let (client, server) = raw_server(vec![
+        (502, String::new()),
+        (200, receipt.into()),
+        (502, String::new()),
+        (200, receipt.into()),
+    ]);
+    client.submit("s", &input, options).unwrap();
+    block_on(client.transport().unwrap().submit("s", &input, options)).unwrap();
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+}
+
+#[test]
+fn command_validates_receipts_for_input_and_plan_input_on_both_transports() {
+    let wrong = r#"{"seq":9,"input":{"id":"other","seq":3},"lineage":"journal"}"#;
+    let wrong_lineage = r#"{"seq":9,"input":{"id":"input","seq":3},"lineage":"other"}"#;
+    let (client, server) = server(vec![
+        wrong.into(),
+        wrong.into(),
+        wrong_lineage.into(),
+        wrong_lineage.into(),
+    ]);
+    let input = command::InputCommand {
+        id: "input".into(),
+        text: "work".into(),
+        ..Default::default()
+    };
+    let direct = Command::Input(input.clone());
+    let plan = Command::PlanInput(command::PlanInputCommand {
+        input,
+        lineage: "journal".into(),
+        expected_planning: None,
+    });
+    let transport = client.transport().unwrap();
+    assert!(matches!(
+        client.command("s", &direct),
+        Err(Error::Decode(_))
+    ));
+    assert!(matches!(
+        block_on(transport.command("s", &direct)),
+        Err(Error::Decode(_))
+    ));
+    assert!(matches!(client.command("s", &plan), Err(Error::Decode(_))));
+    assert!(matches!(
+        block_on(transport.command("s", &plan)),
+        Err(Error::Decode(_))
+    ));
+    assert_eq!(server.join().unwrap().len(), 4);
+}
+
+#[test]
+fn strict_input_rejects_partial_modern_receipts_but_accepts_legacy() {
+    let input = command::InputCommand {
+        id: "input".into(),
+        text: "work".into(),
+        ..Default::default()
+    };
+    let ordinary = Command::Input(input.clone());
+    let plan = Command::PlanInput(command::PlanInputCommand {
+        input,
+        lineage: "journal".into(),
+        expected_planning: None,
+    });
+    assert!(crate::inputs::accepted(br#"{"seq":4}"#, &ordinary, false).is_ok());
+    assert!(crate::inputs::accepted(br#"{"seq":4}"#, &plan, false).is_err());
+    for command in [&ordinary, &plan] {
+        assert!(
+            crate::inputs::accepted(br#"{"seq":4,"lineage":"journal"}"#, command, false).is_err()
+        );
+        assert!(
+            crate::inputs::accepted(br#"{"seq":4,"lineage":"other"}"#, command, false).is_err()
+        );
+    }
+}
+
+#[test]
+fn strict_input_transports_keep_proxy_timeout_uncertain_after_conflict() {
+    let timeout = r#"{"code":"timeout","error":"proxy timeout"}"#;
+    let conflict = r#"{"code":"conflict","error":"rejected"}"#;
+    let (client, server) = raw_server(vec![
+        (408, timeout.into()),
+        (409, conflict.into()),
+        (408, timeout.into()),
+        (409, conflict.into()),
+    ]);
+    let input = Input {
+        id: "input".into(),
+        text: "work".into(),
+        ..Default::default()
+    };
+    assert!(
+        client
+            .submit("s", &input, Some("inc"))
+            .unwrap_err()
+            .uncertain
+    );
+    assert!(
+        block_on(client.transport().unwrap().submit("s", &input, Some("inc")))
+            .unwrap_err()
+            .uncertain
+    );
+    let seen = server.join().unwrap();
+    assert!(seen.iter().all(|(_, _, body)| body == &seen[0].2));
+}
+
+#[test]
+fn unfenced_submit_stops_on_proxy_timeout() {
+    let timeout = r#"{"code":"timeout","error":"proxy timeout"}"#;
+    let (client, server) = raw_server(vec![(408, timeout.into()), (408, timeout.into())]);
+    let input = Input {
+        id: "input".into(),
+        text: "work".into(),
+        ..Default::default()
+    };
+    assert!(client.submit("s", &input, None).unwrap_err().uncertain);
+    assert!(
+        block_on(client.transport().unwrap().submit("s", &input, None))
+            .unwrap_err()
+            .uncertain
+    );
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[test]
+fn unfenced_submit_stops_after_a_lost_response_on_both_transports() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let client = Client::new(
         Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
         "cli",
     );
-    let server = answer_in_turn(listener, vec![None, Some("409 Conflict")]);
+    let server = answer_in_turn(listener, vec![None, None]);
     let input = Input {
         id: "stable".into(),
-        text: "draft".into(),
+        text: "work".into(),
         ..Default::default()
     };
-    assert!(matches!(client.submit_once("s", &input), Err(Error::Io(_))));
+    assert!(client.submit("s", &input, None).unwrap_err().uncertain);
+    assert!(
+        block_on(client.transport().unwrap().submit("s", &input, None))
+            .unwrap_err()
+            .uncertain
+    );
     let seen = server.join().unwrap();
-    assert_eq!(seen.len(), 1);
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].1, seen[1].1);
+}
+
+#[test]
+fn guarded_interrupt_validates_and_sends_the_same_body_on_both_transports() {
+    let (client, server) = raw_server(vec![(200, "{}".into()); 5]);
+    let transport = client.transport().unwrap();
+    for (turn, incarnation) in [("", "inc"), ("  ", "inc"), ("turn", ""), ("turn", "  ")] {
+        assert!(matches!(
+            client.interrupt_guarded("s", turn, incarnation, false),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            block_on(transport.interrupt_guarded("s", turn, incarnation, false)),
+            Err(Error::Invalid(_))
+        ));
+    }
+    for take_control in [false, true] {
+        client
+            .interrupt_guarded("s", "turn", "inc", take_control)
+            .unwrap();
+        block_on(transport.interrupt_guarded("s", "turn", "inc", take_control)).unwrap();
+    }
+    assert!(matches!(
+        client.interrupt_input("s", "turn", "inc", "  "),
+        Err(Error::Invalid(_))
+    ));
+    client.interrupt_input("s", "turn", "inc", "input").unwrap();
+    let requests = server.join().unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests[4].2).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"type":"turn.interrupt", "expect":{"turn":"turn", "last_input":"input"}, "expected_incarnation":"inc"})
+    );
+    for (index, take_control) in [false, true].into_iter().enumerate() {
+        let blocking = &requests[index * 2];
+        let asynchronous = &requests[index * 2 + 1];
+        assert_eq!(blocking.0, "POST /v1/sessions/s/commands HTTP/1.1");
+        assert_eq!(blocking.2, asynchronous.2);
+        let body: serde_json::Value = serde_json::from_slice(&blocking.2).unwrap();
+        let mut expected = serde_json::json!({"type":"turn.interrupt", "expect":{"turn":"turn"}, "expected_incarnation":"inc"});
+        if take_control {
+            expected["take_control"] = true.into();
+        }
+        assert_eq!(body, expected);
+    }
 }

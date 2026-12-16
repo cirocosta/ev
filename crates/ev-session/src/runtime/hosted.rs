@@ -79,11 +79,10 @@ impl Session {
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
         let (cwd, environment) = {
-            let mut owner = lock(&self.inner);
+            let owner = lock(&self.inner);
             if cancel.load(Ordering::Acquire) {
                 return (Usage::default(), None);
             }
-            owner.reasoning_pin = None;
             (
                 PathBuf::from(text(&owner.state.session, "cwd")),
                 owner.environment.clone(),
@@ -111,7 +110,9 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             let query = self.recall_query();
-            if let Err(error) = self.recall(&settings.provider, &settings.model, &query, false) {
+            if let Err(error) =
+                self.recall(ev_protocol::authority::ReplayTarget::Text, &query, false)
+            {
                 return (usage, Some(error.to_string()));
             }
             let request = self.request_for(settings, super::Offer::Hosted, None);
