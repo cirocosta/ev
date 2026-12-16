@@ -115,7 +115,8 @@ fn commentary_extends_the_existing_work_group_in_live_and_replay() {
         let mut feed = Feed::new();
         feed.call("a", "read_file", json!({"path":"a"}));
         feed.call("b", "read_file", json!({"path":"b"}));
-        let original = rows(&feed.snap())[2].id;
+        let mut previous = feed.snap();
+        let original = rows(&previous)[2].id;
         let events = [
             event(
                 feed.seq + 1,
@@ -141,7 +142,16 @@ fn commentary_extends_the_existing_work_group_in_live_and_replay() {
         if incremental {
             for event in events {
                 feed.folder.apply(vec![event]);
-                let _ = feed.snap();
+                let next = feed.snap();
+                // attaching the pending note to a tool must not replace or reorder rows.
+                assert!(
+                    next.rows
+                        .iter()
+                        .take(previous.rows.len())
+                        .map(|row| row.id)
+                        .eq(previous.rows.iter().map(|row| row.id))
+                );
+                previous = next;
             }
         } else {
             feed.folder.apply(Vec::from(events));
