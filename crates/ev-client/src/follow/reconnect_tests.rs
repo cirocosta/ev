@@ -316,67 +316,44 @@ fn complete_corrupt_records_end_both_followers() {
 }
 
 #[test]
-fn a_cut_record_reconnects_from_the_last_complete_sequence() {
-    let (client, requests) = crate::tests::server(vec![
-        "{\"seq\":1,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n{\"seq\":2,".into(),
-        "{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"close\"}\n".into(),
-    ]);
-    let mut seqs = Vec::new();
-    let mut reconnects = 0;
-    client
-        .follow_paced(
-            "s",
-            0,
-            |signal| {
-                if let Signal::Event(event) = signal {
-                    seqs.push(event.seq);
-                }
-                ControlFlow::Continue(())
-            },
-            (
-                Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(1)),
-                |_| {
-                    reconnects += 1;
-                    reconnects > 1
+fn cut_records_reconnect_from_the_last_complete_sequence() {
+    let first = r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"message"}"#;
+    let second = r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"message"}"#;
+    let close =
+        |seq| format!("{{\"seq\":{seq},\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"close\"}}\n");
+    // A JSON object without a newline is still part of the cut record.
+    for (suffix, replay, expected) in [
+        (r#"{"seq":2,"#, close(2), &[1, 2][..]),
+        (second, format!("{second}\n{}", close(3)), &[1, 2, 3]),
+    ] {
+        let (client, requests) = crate::tests::server(vec![format!("{first}\n{suffix}"), replay]);
+        let mut seqs = Vec::new();
+        let mut reconnects = 0;
+        client
+            .follow_paced(
+                "s",
+                0,
+                |signal| {
+                    if let Signal::Event(event) = signal {
+                        seqs.push(event.seq);
+                    }
+                    ControlFlow::Continue(())
                 },
-            ),
-            None,
-        )
-        .unwrap();
-    assert_eq!(seqs, [1, 2]);
-    assert_eq!(reconnects, 1);
-    assert!(requests.join().unwrap()[1].0.contains("after=1 "));
-}
-
-#[test]
-fn a_complete_json_object_without_newline_is_replayed_after_cut() {
-    let (client, requests) = crate::tests::server(vec![
-        "{\"seq\":1,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}".into(),
-        "{\"seq\":2,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"message\"}\n{\"seq\":3,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"close\"}\n".into(),
-    ]);
-    let mut seqs = Vec::new();
-    let mut reconnects = 0;
-    client
-        .follow_paced(
-            "s",
-            0,
-            |signal| {
-                if let Signal::Event(event) = signal {
-                    seqs.push(event.seq);
-                }
-                ControlFlow::Continue(())
-            },
-            (
-                Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(1)),
-                |_| {
-                    reconnects += 1;
-                    reconnects > 1
-                },
-            ),
-            None,
-        )
-        .unwrap();
-    assert_eq!(seqs, [1, 2, 3]);
-    assert_eq!(reconnects, 1);
-    assert!(requests.join().unwrap()[1].0.contains("after=1 "));
+                (
+                    Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(1)),
+                    |_| {
+                        reconnects += 1;
+                        reconnects > 1
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        assert_eq!(seqs, expected, "cut at {suffix:?}");
+        assert_eq!(reconnects, 1, "cut at {suffix:?}");
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 2, "cut at {suffix:?}");
+        assert!(requests[0].0.contains("after=0 "), "cut at {suffix:?}");
+        assert!(requests[1].0.contains("after=1 "), "cut at {suffix:?}");
+    }
 }

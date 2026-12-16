@@ -2,6 +2,10 @@ use serde_json::{Value, json};
 
 use super::*;
 
+// Only tests of the outage deadline should depend on a short timeout.
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
+const OUTAGE_TIMEOUT: Duration = Duration::from_millis(300);
+
 fn input(id: &str, text: &str) -> Input {
     Input {
         id: id.into(),
@@ -212,7 +216,7 @@ fn a_later_refusal_does_not_clear_an_uncertain_submit() {
         &input,
         "inc",
         None,
-        Some(Duration::from_secs(10)),
+        Some(SCRIPT_TIMEOUT),
         "resume",
     )
     .unwrap_err()
@@ -242,7 +246,7 @@ fn guarded_submit_resolves_lost_acceptance_only_on_original_incarnation() {
             &input,
             "original",
             None,
-            Some(Duration::from_secs(10)),
+            Some(SCRIPT_TIMEOUT),
             "resume",
         );
         server.join().unwrap();
@@ -334,7 +338,7 @@ fn status_lookup_failure_never_clears_uncertainty() {
         &input,
         "original",
         None,
-        Some(Duration::from_secs(10)),
+        Some(SCRIPT_TIMEOUT),
         "resume",
     )
     .unwrap_err()
@@ -379,7 +383,7 @@ fn guarded_acceptance_after_failed_lookup_resolves_uncertainty() {
         &input,
         "original",
         None,
-        Some(Duration::from_secs(10)),
+        Some(SCRIPT_TIMEOUT),
         "resume",
     )
     .unwrap();
@@ -490,7 +494,7 @@ fn changed_incarnation_in_replay_does_not_send_input() {
             expected: "original",
         },
         "resume",
-        Some(Duration::from_millis(300)),
+        Some(SCRIPT_TIMEOUT),
         |_| Ok(()),
     );
     let error = result.unwrap_err().to_string();
@@ -514,15 +518,14 @@ fn accepted() -> String {
 }
 
 /// The status and the message a followed turn fails with.
-fn follow(client: &Client) -> (String, String) {
-    match follow_plan(client, false).unwrap_err() {
+fn follow(client: &Client, bound: Duration) -> (String, String) {
+    match follow_plan(client, false, bound).unwrap_err() {
         Error::Turn(status, message) => (status, message),
         error => panic!("no status: {error}"),
     }
 }
 
-fn follow_plan(client: &Client, plan: bool) -> Result<()> {
-    let bound = Some(Duration::from_millis(300));
+fn follow_plan(client: &Client, plan: bool, bound: Duration) -> Result<()> {
     let input = queued_input("mine", "Fix issue");
     follow_turn(
         client,
@@ -534,7 +537,7 @@ fn follow_plan(client: &Client, plan: bool) -> Result<()> {
             expected: "original",
         },
         "ev resume abc",
-        bound,
+        Some(bound),
         |_| Ok(()),
     )
 }
@@ -562,7 +565,9 @@ fn a_reconnect_during_replay_must_confirm_input_support_before_sending() {
         reply("200 OK", live),
         reply("200 OK", r#"{"api":9}"#),
     ]);
-    let error = follow_plan(&client, true).unwrap_err().to_string();
+    let error = follow_plan(&client, true, SCRIPT_TIMEOUT)
+        .unwrap_err()
+        .to_string();
     server.join().unwrap();
     assert_eq!(
         requests.try_iter().collect::<Vec<_>>(),
@@ -588,7 +593,9 @@ fn a_replayed_answer_with_the_same_input_id_is_not_ours() {
 {"seq":6,"time":"2026-10-31T00:00:05Z","type":"turn.end","turn_end":{"id":"turn","status":"done"}}"#;
     let history = format!("{header}\n{other}\n{live}");
     let (client, server) = scripted(vec![reply("200 OK", "{}"), reply("200 OK", &history)]);
-    let error = follow_plan(&client, false).unwrap_err().to_string();
+    let error = follow_plan(&client, false, SCRIPT_TIMEOUT)
+        .unwrap_err()
+        .to_string();
     server.join().unwrap();
     assert!(error.contains("already recorded"), "{error}");
     assert!(error.contains("not sent"), "{error}");
@@ -602,7 +609,7 @@ fn unreadable_history_before_live_does_not_send_the_prompt() {
     );
     let (client, requests, server) =
         recorded(vec![reply("200 OK", "{}"), reply("200 OK", &history)]);
-    let (status, error) = follow(&client);
+    let (status, error) = follow(&client, SCRIPT_TIMEOUT);
     server.join().unwrap();
     assert_eq!(status, "unreadable");
     assert!(error.contains("event 1"), "{error}");
@@ -621,7 +628,7 @@ fn unreadable_history_after_submit_reports_uncertain_outcome() {
         reply("200 OK", &history),
         accepted(),
     ]);
-    let (status, error) = follow(&client);
+    let (status, error) = follow(&client, SCRIPT_TIMEOUT);
     server.join().unwrap();
     assert_eq!(status, "unreadable");
     assert!(error.contains("event 2"), "{error}");
@@ -726,7 +733,7 @@ fn reset_after_submit_reports_uncertain_outcome() {
         // The replacement journal reaches live without the accepted input.
         reply("200 OK", &replay(false)),
     ]);
-    let (status, error) = follow(&client);
+    let (status, error) = follow(&client, SCRIPT_TIMEOUT);
     server.join().unwrap();
     assert_eq!(status, "reset");
     assert!(error.contains("outcome is unknown"), "{error}");
@@ -741,7 +748,7 @@ fn lost_after_submit_reports_uncertain_outcome() {
         reply("200 OK", &replay(false)),
         accepted(),
     ]);
-    let (status, error) = follow(&client);
+    let (status, error) = follow(&client, OUTAGE_TIMEOUT);
     server.join().unwrap();
     assert_eq!(status, "lost");
     assert!(error.contains("outcome is unknown"), "{error}");
@@ -755,7 +762,7 @@ fn lost_after_submit_reports_uncertain_outcome() {
 fn a_plan_ask_that_finds_the_session_busy_changes_nothing() {
     let (client, requests, server) =
         recorded(vec![reply("200 OK", "{}"), reply("200 OK", &replay(true))]);
-    match follow_plan(&client, true).unwrap_err() {
+    match follow_plan(&client, true, SCRIPT_TIMEOUT).unwrap_err() {
         Error::Turn(status, _) => assert_eq!(status, "busy"),
         error => panic!("no status: {error}"),
     }
@@ -780,7 +787,9 @@ fn a_refused_plan_mode_sends_no_input() {
             r#"{"code":"conflict","error":"Pause or clear the goal before changing Plan mode"}"#,
         ),
     ]);
-    let error = follow_plan(&client, true).unwrap_err().to_string();
+    let error = follow_plan(&client, true, SCRIPT_TIMEOUT)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("cannot enter Plan mode"), "{error}");
     assert!(error.contains("Pause or clear the goal"), "{error}");
     assert!(error.contains("not sent"), "{error}");
@@ -907,7 +916,7 @@ fn a_reset_history_ends_the_turn_instead_of_replaying_it() {
             r#"{"code":"cursor","error":"the log is shorter"}"#,
         ),
     ]);
-    let (status, error) = follow(&client);
+    let (status, error) = follow(&client, SCRIPT_TIMEOUT);
     assert_eq!(status, "reset");
     assert!(error.contains("history was reset"), "{error}");
     assert!(error.contains("ev resume abc"), "{error}");
@@ -917,7 +926,7 @@ fn a_reset_history_ends_the_turn_instead_of_replaying_it() {
 fn a_server_that_stays_gone_ends_the_turn_within_the_bound() {
     // answers the claim, ends the stream, and then the port refuses.
     let (client, server) = scripted(vec![reply("200 OK", "{}"), reply("200 OK", "")]);
-    let (status, error) = follow(&client);
+    let (status, error) = follow(&client, OUTAGE_TIMEOUT);
     server.join().unwrap();
     assert_eq!(status, "lost");
     assert!(error.contains("ev resume abc"), "{error}");
