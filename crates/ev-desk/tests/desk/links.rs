@@ -7,6 +7,7 @@ use crate::common;
 
 use common::Rig;
 use ev_desk::feed::hit::Hit;
+use ev_desk::views::Body;
 use ev_live::RowBody;
 use ev_live::row::model::LinkTarget;
 use ev_ui::Click;
@@ -212,7 +213,6 @@ fn only_web_and_mail_links_reach_the_system_and_a_bare_path_is_a_file() {
     );
     // the bare path is the file action, with its line
     assert_eq!(notices.last().cloned().flatten(), None);
-    use ev_desk::views::Body;
     let desk = rig.desk();
     let views = desk.views();
     let source = desk

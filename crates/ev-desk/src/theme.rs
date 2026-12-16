@@ -9,6 +9,7 @@
 
 use ev_draw::color::{Paint, Palette, PaletteIndex, Rgba};
 use ev_draw::text::{FontId, Shaper, TextStyle};
+use ev_edit::palette::slot as edit;
 use ev_ui::{Theme, slot};
 
 /// Palette slots the window adds to the toolkit's ten.
@@ -202,14 +203,14 @@ const COLORS: &[(u8, u32, u32)] = &[
     (slot::BACKGROUND, 0x1819_1cff, 0xfafb_fcff),
     (slot::SURFACE, 0x2021_25ff, 0xeff1_f5ff),
     (slot::RAISED, 0x2526_2bff, 0xffff_ffff),
-    (slot::TEXT, 0xeeeef1ff, 0x24262dff),
-    (slot::TEXT_DIM, 0xb0b2_bbff, 0x535762ff),
+    (slot::TEXT, 0xeeee_f1ff, 0x2426_2dff),
+    (slot::TEXT_DIM, 0xb0b2_bbff, 0x5357_62ff),
     (slot::ACCENT, 0xdca5_5cff, 0x975f_17ff),
     (slot::BORDER, 0x3435_3bff, 0xdde0_e6ff),
     (slot::HOVER, 0xeeee_f112, 0x2426_2d0f),
     (slot::PRESS, 0xeeee_f129, 0x2426_2d26),
     (slot::FOCUS, 0x8ab4_f8ff, 0x3567_adff),
-    (slots::FAINT, 0x8d90_9bff, 0x737984ff),
+    (slots::FAINT, 0x8d90_9bff, 0x7379_84ff),
     (slots::FILL_1, 0xeeee_f112, 0x2426_2d0f),
     (slots::BUBBLE, 0xeeee_f11c, 0x2426_2d1a),
     (slots::ACTIVE_TAB, 0x3a3c_45ff, 0xd2db_eaff),
@@ -217,7 +218,7 @@ const COLORS: &[(u8, u32, u32)] = &[
     (slots::WAITING, 0xdca5_5cff, 0x975f_17ff),
     (slots::FAILED, 0xee8f_86ff, 0xb843_3aff),
     // states, selection and accents
-    (slots::IDLE, 0x8d90_9bff, 0x737984ff),
+    (slots::IDLE, 0x8d90_9bff, 0x7379_84ff),
     (slots::FILL_2, 0xeeee_f11c, 0x2426_2d1a),
     (slots::LINK, 0x8ab4_f8ff, 0x3567_adff),
     (slots::ON_ACCENT, 0x1b1a_19ff, 0xffff_ffff),
@@ -277,7 +278,6 @@ pub fn palette(dark: bool) -> Palette {
     );
     solid_states(&mut palette);
     // embed the editor on the same ground without changing its standalone theme.
-    use ev_edit::palette::slot as edit;
     ev_edit::palette::set_palette(&mut palette, dark);
     for (target, source) in [
         (edit::BODY, role::BG),

@@ -11,6 +11,7 @@
 #[path = "desk/common/mod.rs"]
 mod common;
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -52,6 +53,10 @@ fn idle(rig: &mut Rig, n: u32) -> (f64, f64) {
         frames += rig.nudge().max(1);
     }
     let micros = started.elapsed().as_secs_f64() * 1e6;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "per-frame averages are reported as f64"
+    )]
     let allocs = (thread_counts().0 - before) as f64;
     (allocs / f64::from(frames), micros / f64::from(frames))
 }
@@ -75,9 +80,11 @@ fn paste(pills: usize) -> (u64, f64, u32) {
 }
 
 fn draft(pills: usize) -> String {
-    (0..pills)
-        .map(|i| format!("look at @gh:owner{i}/repo{i} and then "))
-        .collect()
+    let mut draft = String::new();
+    for i in 0..pills {
+        let _ = write!(draft, "look at @gh:owner{i}/repo{i} and then ");
+    }
+    draft
 }
 
 #[test]

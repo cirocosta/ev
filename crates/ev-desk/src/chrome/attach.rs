@@ -643,22 +643,21 @@ impl Attachments {
             .find(|chip| chip.ticket == ticket)
             .and_then(|chip| chip.owner.clone());
         let mut reply = self.prepared(ticket, answer);
-        if let Some(Work::Upload { ticket, name, .. }) = &reply.work {
-            if original
+        if let Some(Work::Upload { ticket, name, .. }) = &reply.work
+            && original
                 .as_ref()
                 .is_none_or(|binding| !binding.same_owner(current))
-            {
-                let failed = self.uploaded(
-                    *ticket,
-                    Err(UploadError::Failed {
-                        name: name.as_str().into(),
-                        reason: "The session owner changed; retry the image.".into(),
-                    }),
-                );
-                reply.work = None;
-                reply.say = failed.say;
-                return (reply, None);
-            }
+        {
+            let failed = self.uploaded(
+                *ticket,
+                Err(UploadError::Failed {
+                    name: name.as_str().into(),
+                    reason: "The session owner changed; retry the image.".into(),
+                }),
+            );
+            reply.work = None;
+            reply.say = failed.say;
+            return (reply, None);
         }
         (reply, original)
     }
@@ -896,14 +895,7 @@ impl Chip {
         let State::Ready(attachment) = &self.state else {
             return None;
         };
-        if self
-            .owner
-            .as_ref()
-            .and_then(SubmitBinding::incarnation)
-            .is_none()
-        {
-            return None;
-        }
+        self.owner.as_ref().and_then(SubmitBinding::incarnation)?;
         self.editable_image().then_some(attachment)
     }
 

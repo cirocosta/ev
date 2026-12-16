@@ -472,7 +472,7 @@ impl Desk {
                             .as_ref()
                             .is_some_and(|current| binding.same_owner(current)) =>
                     {
-                        self.finish_canvas_upload(export, attachment, binding)
+                        self.finish_canvas_upload(export, attachment, binding);
                     }
                     Ok(_) => {
                         canvas.save = Save::Failed {

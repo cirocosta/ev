@@ -462,6 +462,19 @@ impl Icons {
     }
 }
 
+/// Clips the icons a view declared, from `from` up to `end` (the marks
+/// declared so far), to its `area`. Called right after the view, so the
+/// marks of a pane declared later keep their own clips.
+pub(crate) fn clip_view_marks(
+    clips: &mut Vec<(usize, usize, ev_ui::Id)>,
+    end: usize,
+    marks: Option<(usize, ev_ui::Id)>,
+) {
+    if let Some((from, area)) = marks {
+        clips.push((from, end, area));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,18 +496,5 @@ mod tests {
         for (at, (icon, _)) in SOURCES.iter().enumerate() {
             assert_eq!(index(*icon), at);
         }
-    }
-}
-
-/// Clips the icons a view declared, from `from` up to `end` (the marks
-/// declared so far), to its `area`. Called right after the view, so the
-/// marks of a pane declared later keep their own clips.
-pub(crate) fn clip_view_marks(
-    clips: &mut Vec<(usize, usize, ev_ui::Id)>,
-    end: usize,
-    marks: Option<(usize, ev_ui::Id)>,
-) {
-    if let Some((from, area)) = marks {
-        clips.push((from, end, area));
     }
 }

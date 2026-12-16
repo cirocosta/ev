@@ -120,7 +120,7 @@ pub fn menu(
 
 fn row(ui: &mut Ui, styles: &Styles, at: u64, item: &Item, on: bool) -> bool {
     let line = popup::Item {
-        aside: &item.key,
+        aside: popup::Aside::Text(&item.key),
         enabled: item.enabled,
         cursor: on,
         ..popup::Item::new(item.label)

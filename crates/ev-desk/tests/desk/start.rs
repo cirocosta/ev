@@ -13,6 +13,7 @@ use ev_client::VolumeSessionCreate;
 use ev_desk::app::Setup;
 use ev_desk::chrome::composer::Aim;
 use ev_desk::mention::Mention;
+use ev_desk::record::workbench::RecentKind;
 use ev_desk::wiring::Mail;
 use ev_host::{
     Button, Event, Host, Key, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit, code,
@@ -706,7 +707,7 @@ fn direct_handoff_keeps_an_open_or_closed_session_draft() {
                 .is_some_and(|why| why.contains("already has a draft"))
         );
         assert_eq!(rig.desk().start_message(), Some("home draft"));
-        assert!(sent(&ledger).is_empty());
+        assert_eq!(sent(&ledger).len(), 0);
         rig.desk().open_session(&key);
         assert_eq!(
             rig.desk().feed().unwrap().composer.field.text(),
@@ -753,7 +754,7 @@ fn direct_handoff_checks_off_layout_saved_drafts_before_reading() {
     );
     assert_eq!(rig.desk().start_message(), Some("home draft"));
     assert_eq!(gate.started(), 0);
-    assert!(sent(&ledger).is_empty());
+    assert_eq!(sent(&ledger).len(), 0);
     rig.desk().open_session(&key);
     rig.settle("the saved draft read is waiting", |_| gate.started() == 1);
     gate.release();
@@ -1722,16 +1723,17 @@ fn sent_input(ledger: &Ledger, n: usize) -> (String, String, String, String) {
     )
 }
 
+fn branch_123(repository: &str) -> (String, String, String, String) {
+    (
+        repository.to_owned(),
+        "123".to_owned(),
+        "app".to_owned(),
+        String::new(),
+    )
+}
+
 #[test]
 fn a_numeric_branch_comes_back_from_recents_as_that_branch() {
-    let branch_123 = |repository: &str| {
-        (
-            repository.to_owned(),
-            "123".to_owned(),
-            "app".to_owned(),
-            String::new(),
-        )
-    };
     let (mut rig, ledger) = rig();
     rig.type_text("look at @git:https://github.com/acme/app.git#123 ");
     rig.click_label("Start");
@@ -1756,12 +1758,14 @@ fn a_numeric_branch_comes_back_from_recents_as_that_branch() {
         sent_input(&ledger, 1),
         branch_123("https://github.com/acme/app.git")
     );
+}
 
+#[test]
+fn an_old_numeric_branch_recent_stays_distinct_from_a_pull_request() {
     // a recent saved before the fix, with a real pull request beside it
     let ledger = Arc::new(Ledger::default());
     let mut setup = Setup::new(Arc::new(Starter(Arc::clone(&ledger))));
     setup.restored.sidebar_open = true;
-    use ev_desk::record::workbench::RecentKind;
     let recent = |token: &str, label: &str, kind: RecentKind, url: &str, used| {
         ev_desk::record::workbench::RecentSource {
             token: token.into(),
@@ -2058,8 +2062,8 @@ fn an_arrow_up_into_a_pill_does_not_open_its_editor() {
     let (x, y, _, _) = rig
         .rect_of("Send a message. Type @ to add context")
         .expect("the message field");
-    let opened = (0..120).any(|step| {
-        rig.click(x + 2.0 * step as f32, y + 12.0);
+    let opened = (0_u16..120).any(|step| {
+        rig.click(x + 2.0 * f32::from(step), y + 12.0);
         rig.pump();
         rig.rect_of("Done").is_some()
     });

@@ -324,7 +324,10 @@ fn a_thought_is_closed_by_default_and_says_how_it_went() {
         .iter()
         .map(|&(_, id)| painted(&mut rig, id))
         .collect();
-    let lines: Vec<_> = painted_thoughts.iter().map(|row| row.line()).collect();
+    let lines: Vec<_> = painted_thoughts
+        .iter()
+        .map(super::common::screen::Shown::line)
+        .collect();
     assert_eq!(
         lines,
         [

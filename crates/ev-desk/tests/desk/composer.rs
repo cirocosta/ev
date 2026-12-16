@@ -538,7 +538,7 @@ fn enter_keeps_the_draft_if_the_running_turn_has_no_id() {
         rig.desk().feed().unwrap().composer.notice(),
         Some("The running turn is unavailable; your draft is kept.")
     );
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent().len(), 0);
 }
 
 #[test]
@@ -553,7 +553,7 @@ fn escape_does_not_stop_without_a_turn_id() {
         rig.desk().feed().unwrap().composer.notice(),
         Some("The running turn is unavailable; nothing was stopped.")
     );
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent().len(), 0);
 }
 
 #[test]

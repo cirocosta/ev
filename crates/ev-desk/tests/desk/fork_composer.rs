@@ -129,7 +129,10 @@ fn fork_rejects_a_source_without_an_observed_incarnation() {
     );
     assert_eq!(composer.field.text(), "/fork keep this draft");
     assert!(bus.forks.lock().unwrap().is_empty());
-    assert!(ForkIntent::load_all(&Records::new(dir.path()).fork_intents()).is_empty());
+    assert_eq!(
+        ForkIntent::load_all(&Records::new(dir.path()).fork_intents()).len(),
+        0
+    );
 }
 
 #[test]
@@ -185,7 +188,7 @@ fn restored_image_without_owner_cannot_enter_an_ordinary_input() {
     let composer = &rig.desk().feed().unwrap().composer;
     assert!(composer.notice().unwrap().contains("no verified owner"));
     assert_eq!(composer.field.text(), "keep this draft");
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent().len(), 0);
 }
 
 #[test]
@@ -607,8 +610,8 @@ fn unresolved_fork_restores_its_draft_after_restart_only_into_an_empty_composer(
     assert_eq!(composer.attach.chips()[0].name, "photo.png");
     assert!(frozen.path(&records).exists());
     assert!(bus.forks.lock().unwrap().is_empty());
-    assert!(bus.sent().is_empty());
-    assert!(bus.uploads().is_empty());
+    assert_eq!(bus.sent().len(), 0);
+    assert_eq!(bus.uploads().len(), 0);
     after.click_label("Discard saved fork");
     assert!(
         frozen.path(&records).exists(),
@@ -627,7 +630,7 @@ fn unresolved_fork_restores_its_draft_after_restart_only_into_an_empty_composer(
         "original prompt"
     );
     assert!(bus.forks.lock().unwrap().is_empty());
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent().len(), 0);
 }
 
 #[test]
@@ -654,19 +657,10 @@ fn unresolved_fork_does_not_restore_into_a_replacement_session() {
     after.click_label("Review unresolved fork");
     after.until_shown("Restore saved draft");
     after.click_label("Restore saved draft");
-    assert!(
-        after
-            .desk()
-            .feed()
-            .unwrap()
-            .composer
-            .field
-            .text()
-            .is_empty()
-    );
+    assert_eq!(after.desk().feed().unwrap().composer.field.text(), "");
     assert!(intent.path(&records).exists());
     assert!(bus.forks.lock().unwrap().is_empty());
-    assert!(bus.uploads().is_empty());
+    assert_eq!(bus.uploads().len(), 0);
 }
 
 #[test]

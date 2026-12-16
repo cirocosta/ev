@@ -66,7 +66,7 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &TabMenu) -> Out {
             let mut item = Item::new("Copy Absolute Path");
             if matches!(state.copy_path, CopyPath::Unavailable) {
                 item.enabled = false;
-                item.aside = "No absolute root";
+                item.aside = popup::Aside::Text("No absolute root");
             }
             let enabled = item.enabled;
             if popup::item(ui, styles, &popup, id, item) {
