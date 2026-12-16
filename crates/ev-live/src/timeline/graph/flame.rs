@@ -374,7 +374,7 @@ mod tests {
         let end = flame.root().unwrap().end;
         let mut visible = Vec::new();
         flame.visible(1, 0..end, end.div_ceil(48), |_, bar| {
-            visible.push(bar.weight())
+            visible.push(bar.weight());
         });
         assert_eq!(visible, [30_000]);
         assert_eq!(flame.coverage(1, 0..end), (10_001, 40_000));

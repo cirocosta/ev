@@ -160,27 +160,8 @@ pub fn verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
         "mcp_search" => ("search tools", "Searching tools", "Searched tools"),
         "mcp_select_tool" => ("select", "Selecting", "Selected"),
         "mcp__atlassian__editJiraIssue" => ("update", "Updating", "Updated"),
-        "subagent" => match (argument(call, "action"), argument(call, "task").is_empty()) {
-            ("models", _) => (
-                "list agent models",
-                "Listing agent models",
-                "Listed agent models",
-            ),
-            ("stop", _) => (
-                "request stop for agent",
-                "Requesting stop for agent",
-                "Requested stop for agent",
-            ),
-            (_, true) => ("wait for", "Waiting for", "Waited for"),
-            _ => ("schedule agent", "Scheduling agent", "Scheduled agent"),
-        },
-        "memory" => match argument(call, "action") {
-            "add" => ("remember", "Remembering", "Remembered"),
-            "update" => ("update memory", "Updating memory", "Updated memory"),
-            "forget" => ("remove memory", "Removing memory", "Removed memory"),
-            "search" => ("search memory", "Searching memory", "Searched memory"),
-            _ => ("use memory", "Using memory", "Used memory"),
-        },
+        "subagent" => subagent(call),
+        "memory" => memory(argument(call, "action")),
         "browser" => browser(
             argument(call, "action"),
             !argument(call, "selector").is_empty(),
@@ -243,6 +224,33 @@ fn shell_verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str>
         }
     }
     phrase(result, words)
+}
+
+fn subagent(call: &ToolCall) -> Words {
+    match (argument(call, "action"), argument(call, "task").is_empty()) {
+        ("models", _) => (
+            "list agent models",
+            "Listing agent models",
+            "Listed agent models",
+        ),
+        ("stop", _) => (
+            "request stop for agent",
+            "Requesting stop for agent",
+            "Requested stop for agent",
+        ),
+        (_, true) => ("wait for", "Waiting for", "Waited for"),
+        _ => ("schedule agent", "Scheduling agent", "Scheduled agent"),
+    }
+}
+
+fn memory(action: &str) -> Words {
+    match action {
+        "add" => ("remember", "Remembering", "Remembered"),
+        "update" => ("update memory", "Updating memory", "Updated memory"),
+        "forget" => ("remove memory", "Removing memory", "Removed memory"),
+        "search" => ("search memory", "Searching memory", "Searched memory"),
+        _ => ("use memory", "Using memory", "Used memory"),
+    }
 }
 
 fn browser(action: &str, element: bool) -> Words {

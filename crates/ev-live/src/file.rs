@@ -149,23 +149,7 @@ pub(crate) async fn follow_file(
                 let changed_version = changed.is_some();
                 if let Some(new) = changed {
                     let new = Arc::new(new);
-                    let same = if let Some(baseline) = baseline.as_ref() {
-                        let matches = Arc::clone(&baseline.matches);
-                        let candidate = Arc::clone(&new);
-                        let previous = file.clone();
-                        // comparing a large document must not occupy a UI or async worker.
-                        tokio::task::spawn_blocking(move || {
-                            if let Some(previous) = previous {
-                                candidate.content == previous.content
-                            } else {
-                                matches(&candidate.content)
-                            }
-                        })
-                        .await
-                        .unwrap_or(false)
-                    } else {
-                        false
-                    };
+                    let same = matches_baseline(&new, file.as_ref(), baseline.as_ref()).await;
                     if current
                         .as_ref()
                         .is_some_and(|route| !route.load(Ordering::Acquire))
@@ -214,6 +198,29 @@ pub(crate) async fn follow_file(
             () = tokio::time::sleep(cadence.delay) => {},
         }
     }
+}
+
+async fn matches_baseline(
+    candidate: &Arc<FileContent>,
+    previous: Option<&Arc<FileContent>>,
+    baseline: Option<&FileBaseline>,
+) -> bool {
+    let Some(baseline) = baseline else {
+        return false;
+    };
+    let matches = Arc::clone(&baseline.matches);
+    let candidate = Arc::clone(candidate);
+    let previous = previous.cloned();
+    // comparing a large document must not occupy a UI or async worker.
+    tokio::task::spawn_blocking(move || {
+        if let Some(previous) = previous {
+            candidate.content == previous.content
+        } else {
+            matches(&candidate.content)
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 const INTERVAL: Duration = Duration::from_millis(250);

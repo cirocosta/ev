@@ -182,7 +182,7 @@ impl Agg {
                 }
             }
             Member::Thought => self.thoughts += 1,
-            _ => return,
+            Member::None => return,
         }
         self.failed += u32::from(c.failed);
         self.live += u32::from(c.live);
@@ -223,7 +223,7 @@ impl Agg {
                 }
             }
             Member::Thought => self.thoughts -= 1,
-            _ => return,
+            Member::None => return,
         }
         self.failed -= u32::from(c.failed);
         self.live -= u32::from(c.live);

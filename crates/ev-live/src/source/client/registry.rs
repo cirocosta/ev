@@ -729,7 +729,7 @@ mod tests {
         let blocked = registry.routed_file("remote").unwrap();
         assert!(blocked.file_blocked);
         assert!(!initial.file_current.load(Ordering::Acquire));
-        tokio::time::advance(FILE_RETRY - Duration::from_millis(1)).await;
+        tokio::time::advance(FILE_RETRY.checked_sub(Duration::from_millis(1)).unwrap()).await;
         assert!(registry.routed_file("remote").unwrap().file_blocked);
         tokio::time::advance(Duration::from_millis(1)).await;
         let retried = registry.routed_file("remote").unwrap();
