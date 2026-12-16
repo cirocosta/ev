@@ -3045,6 +3045,7 @@ fn goal_action_rejects_a_key_read_before_replacement_and_keeps_history_target() 
     let app = test_app();
     let (sender, _updates) = mpsc::sync_channel(64);
     let mut ui = test_ui_with_sender(&app, "", sender);
+    replay_header(&mut ui, "fixture");
     ui.live = true;
     let goal_event = |seq, id| {
         serde_json::from_value(serde_json::json!({
@@ -3053,10 +3054,10 @@ fn goal_action_rejects_a_key_read_before_replacement_and_keeps_history_target() 
         }))
         .unwrap()
     };
-    ui.apply_event(goal_event(1, "a")).unwrap();
+    ui.event(goal_event(2, "a")).unwrap();
     ui.draft.set("/goal pause");
     let before = ui.paint_prompt();
-    ui.apply_event(goal_event(2, "b")).unwrap();
+    ui.event(goal_event(3, "b")).unwrap();
     ui.key_read(KeyCode::Enter.into(), before).unwrap();
     assert_eq!(&*ui.draft, "/goal pause");
     assert!(ui.history.is_empty());
@@ -3070,7 +3071,7 @@ fn goal_action_rejects_a_key_read_before_replacement_and_keeps_history_target() 
         ev_protocol::command::ExpectGoal::from(ui.current_goal().unwrap())
     );
     // A recovered or recalled action cannot silently follow another goal.
-    ui.apply_event(goal_event(3, "c")).unwrap();
+    ui.event(goal_event(4, "c")).unwrap();
     ui.recover_draft(&entry.text);
     ui.draft.goal_target = entry.goal_target;
     ui.send_line("/goal pause".into(), "queue").unwrap();
