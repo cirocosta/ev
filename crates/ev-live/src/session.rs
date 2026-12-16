@@ -1285,13 +1285,18 @@ impl Folder {
             rows,
             status: self.status.clone(),
             follow_origin: self.follow_origin.clone(),
-            incarnation: state.session.incarnation.as_deref().map(Arc::from),
+            incarnation: state.session.incarnation.as_deref().map(|incarnation| {
+                shared_str(incarnation, prev.and_then(|p| p.incarnation.as_ref()))
+            }),
             lineage: self.lineage.clone(),
             closed: self.closed,
             seq: self.seq,
             fork_seq: self.fork_seq,
             running,
-            open_turn: state.turn.as_deref().map(Arc::from),
+            open_turn: state
+                .turn
+                .as_deref()
+                .map(|turn| shared_str(turn, prev.and_then(|p| p.open_turn.as_ref()))),
             human_shell_running: running
                 && self
                     .transcript
