@@ -242,6 +242,9 @@ mod tests {
     use serde_json::{Value, json};
     use std::sync::atomic::AtomicBool;
 
+    // Each context tracks saves globally, even for other test directories.
+    static HUMAN_SAVES: Mutex<()> = Mutex::new(());
+
     fn call(name: &str, arguments: Value) -> ToolCall {
         ToolCall {
             id: "test".into(),
@@ -280,6 +283,7 @@ mod tests {
 
     #[test]
     fn read_keeps_captured_target_when_alias_is_replaced() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         let alias = root.path().join("alias");
@@ -364,6 +368,7 @@ mod tests {
 
     #[test]
     fn human_save_invalidates_all_live_sessions_and_canonical_aliases() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
@@ -425,6 +430,7 @@ mod tests {
 
     #[test]
     fn human_save_invalidates_case_aliases_on_case_insensitive_filesystems() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let parent = root.path().join("MixedParent");
         std::fs::create_dir(&parent).unwrap();
@@ -463,6 +469,7 @@ mod tests {
 
     #[test]
     fn deferred_read_refreshes_at_execution_not_preparation_and_overflow_does_not_refresh() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
@@ -531,6 +538,7 @@ mod tests {
 
     #[test]
     fn a_programs_read_of_an_escape_heavy_file_clears_the_guard() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
@@ -553,6 +561,7 @@ mod tests {
 
     #[test]
     fn a_read_that_cut_a_line_lets_an_edit_but_not_a_write_replace_it() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
@@ -591,6 +600,7 @@ mod tests {
 
     #[test]
     fn a_write_needs_one_read_of_every_line_while_an_edit_needs_any() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
@@ -640,6 +650,7 @@ mod tests {
 
     #[test]
     fn a_refused_write_says_what_a_read_can_show() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
@@ -663,6 +674,7 @@ mod tests {
 
     #[test]
     fn any_read_of_an_empty_file_shows_all_of_it() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
@@ -679,6 +691,7 @@ mod tests {
 
     #[test]
     fn a_write_creates_a_missing_file_however_stale_its_path() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
@@ -709,6 +722,7 @@ mod tests {
 
     #[test]
     fn human_save_after_read_keeps_the_context_stale() {
+        let _serial = lock(&HUMAN_SAVES);
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         std::fs::write(&path, "before").unwrap();
