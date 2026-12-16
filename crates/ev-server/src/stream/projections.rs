@@ -110,7 +110,7 @@ impl Projections {
     }
 
     /// Forgets every kept projection, as a restart does.
-    #[cfg(feature = "perf")]
+    #[cfg(all(test, feature = "perf"))]
     pub(crate) fn clear(&self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Entries::default();
     }
