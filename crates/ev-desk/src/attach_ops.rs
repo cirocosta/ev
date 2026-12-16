@@ -625,16 +625,15 @@ impl Desk {
     /// An answer came back for a chip of `asked.key`'s composer.
     pub(crate) fn attached(&mut self, asked: &Asked, step: Step) {
         self.attach_consumed += 1;
-        let Some(at) = self.tabs.iter().position(|tab| tab.key == asked.key) else {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == asked.key) else {
             return;
         };
-        let owner = self.wiring.hub().submit_binding(&asked.key);
-        let tab = self.tabs.iter_mut().nth(at).expect("a tab at its position");
+        let owner = || self.wiring.hub().submit_binding(&asked.key);
         let chips = &mut tab.data.composer.attach;
         let mut preparation_binding = None;
         let reply = match step {
             Step::Prepared(answer) => {
-                let (reply, binding) = chips.prepared_for_owner(asked.ticket, answer, &owner);
+                let (reply, binding) = chips.prepared_for_owner(asked.ticket, answer, &owner());
                 preparation_binding = binding;
                 reply
             }
@@ -646,7 +645,7 @@ impl Desk {
             }
             Step::Uploaded(answer) => {
                 let answer = match answer {
-                    Ok(attachment) if !chips.upload_owner_matches(asked.ticket, &owner) => {
+                    Ok(attachment) if !chips.upload_owner_matches(asked.ticket, &owner()) => {
                         Err(ev_live::UploadError::Failed {
                             name: attachment.name.into(),
                             reason: "The session owner changed; retry the image.".into(),
