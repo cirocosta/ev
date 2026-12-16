@@ -165,6 +165,29 @@ public struct Goal: Equatable, Sendable {
     }
 }
 
+/// The goal shown when a person selected an action.
+public struct GoalExpectation: Encodable, Equatable, Sendable {
+    private let kind: String
+    private let id: String?
+    private let objective: String?
+    private let finished: Bool?
+
+    public init(_ goal: Goal?) {
+        kind = goal == nil ? "absent" : "matching"
+        id = goal?.id
+        objective = goal?.objective
+        finished = goal?.status == .done ? true : nil
+    }
+
+    var isAbsent: Bool { id == nil }
+
+    var hasTarget: Bool {
+        guard let id, let objective else { return false }
+        return !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !objective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
 /// `planning`: Plan mode changed.
 public struct Planning: Decodable, Sendable {
     public var enabled: Bool

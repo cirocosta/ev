@@ -290,7 +290,7 @@ fn stop_without_a_turn_says_so() {
 
 #[test]
 fn goal_mode_sets_the_objective_with_the_text_kept_until_the_server_has_it() {
-    let (mut rig, bus) = Rig::with_bus(&calm());
+    let (mut rig, bus) = Rig::with_bus(&common::with_incarnation(&calm()));
     typed(&mut rig, "/goal ship it");
     assert_eq!(text(&mut rig), "ship it");
     assert!(labels(&mut rig).is_empty(), "no chips in Goal mode");
@@ -302,10 +302,56 @@ fn goal_mode_sets_the_objective_with_the_text_kept_until_the_server_has_it() {
     rig.settle("accepted", |desk| {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
     });
-    let Command::Goal(GoalCommand::Set { objective, .. }) = bus.sent()[0].clone() else {
+    let Command::Goal(GoalCommand::Set {
+        objective,
+        expect,
+        take_control,
+        ..
+    }) = bus.sent()[0].clone()
+    else {
         panic!("a goal set, got {:?}", bus.sent());
     };
     assert_eq!(objective, "ship it");
+    assert_eq!(expect, ev_protocol::command::ExpectGoal::Absent {});
+    assert!(!take_control);
+}
+
+#[test]
+fn goal_start_targets_the_displayed_goal() {
+    let journal = format!(
+        "{}\n{}",
+        calm(),
+        r#"{"seq":11,"time":"2026-10-18T10:00:33Z","type":"goal","goal":{"id":"g1","action":"set","objective":"old work"}}"#
+    );
+    let (mut rig, bus) = Rig::with_bus(&common::with_incarnation(&journal));
+    typed(&mut rig, "/goal new work");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(&bus.sent()[0], Command::Goal(GoalCommand::Set { objective, expect: ev_protocol::command::ExpectGoal::Matching { id, objective: old, finished: false }, .. }) if objective == "new work" && id == "g1" && old == "old work")
+    );
+}
+
+#[test]
+fn goal_start_confirms_takeover_in_the_guarded_request() {
+    let (mut rig, bus) = Rig::controlled_session(&calm(), "terminal-1");
+    rig.settle("the control frame", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    typed(&mut rig, "/goal ship it");
+    rig.enter(false);
+    assert_eq!(text(&mut rig), "ship it");
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("A terminal has control. Press Enter again to take control and change the goal.")
+    );
+    assert_eq!(bus.sent(), []);
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Goal(GoalCommand::Set { objective, expect: ev_protocol::command::ExpectGoal::Absent {}, take_control: true, .. })] if objective == "ship it")
+    );
 }
 
 #[test]

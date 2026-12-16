@@ -3,6 +3,7 @@ use crate::{
     Arc, Inner, Result, Session, SessionError, Value, json, lock, new_id, text, validate_id,
 };
 use ev_protocol::Goal;
+use ev_protocol::command::{ExpectGoal, GoalGuard};
 use ev_protocol::model::{ToolCall, ToolSpec, Usage};
 use ev_tools::ToolResult;
 use serde::Deserialize;
@@ -17,44 +18,58 @@ impl Session {
             || !self.uses_claude(text(&owner.state.session["settings"], "provider"))
     }
 
-    pub fn goal(self: &Arc<Self>, client: &str, change: Value) -> Result<()> {
-        self.goal_guarded(client, change, None)
+    pub fn goal(self: &Arc<Self>, client: &str, mut change: Value) -> Result<()> {
+        let expect = change
+            .as_object_mut()
+            .and_then(|fields| fields.remove("expect"))
+            .map(serde_json::from_value)
+            .transpose()?;
+        self.goal_guarded(
+            client,
+            change,
+            GoalGuard {
+                expect,
+                ..Default::default()
+            },
+        )
     }
 
+    /// Apply a goal change with request conditions supplied only in `guard`.
+    /// Control transfers only after a fresh admission.
     pub fn goal_guarded(
         self: &Arc<Self>,
         client: &str,
         mut change: Value,
-        expected_incarnation: Option<&str>,
+        guard: GoalGuard,
     ) -> Result<()> {
         let action = text(&change, "action").to_owned();
         validate_change(&mut change, &action)?;
-        let expect = change
-            .as_object_mut()
-            .and_then(|fields| fields.remove("expect"))
-            .map(serde_json::from_value::<ev_protocol::command::ExpectGoal>)
-            .transpose()?;
+        if guard.take_control {
+            validate_goal_takeover(&action, &guard)?;
+        }
         let input = prompt_input(&mut change, &action)?;
         let mut owner = lock(&self.inner);
         crate::input::check_incarnation(
             &owner,
-            expected_incarnation,
+            guard.expected_incarnation.as_deref(),
             "session_incarnation_mismatch",
         )?;
-        self.action(&owner, client)?;
-        if repeats(&owner, &action, &change)?
-            || input.as_deref().is_some_and(|id| owner.state.view.seen(id))
-        {
+        let transfer = self.admit_with_control(&owner, client, guard.take_control)?;
+        // a set ID identifies a receipt even after another goal replaces it.
+        // the other actions only repeat when they still name the same goal.
+        let repeated = repeats(&owner, &action, &change)?;
+        if repeated && action == "set" {
             return Ok(());
         }
-        if let Some(expect) = expect
-            && (!expect.matches(owner.state.view.goal.as_ref())
-                || (action != "set"
-                    && matches!(expect, ev_protocol::command::ExpectGoal::Absent {})))
+        if let Some(expect) = guard.expect
+            && !matches_goal(&action, &expect, owner.state.view.goal.as_ref())
         {
             return Err(SessionError::conflict(
                 "the goal changed; check /goal before submitting again",
             ));
+        }
+        if repeated || input.as_deref().is_some_and(|id| owner.state.view.seen(id)) {
+            return Ok(());
         }
         self.check_goal_start(&owner, &action)?;
         if action != "set" {
@@ -103,6 +118,9 @@ impl Session {
         };
         if let Some((prompt, from)) = prompt {
             self.queue_goal(&mut owner, prompt, &input.unwrap_or_else(new_id), from)?;
+        }
+        if transfer {
+            self.claim_locked(&mut owner, client);
         }
         drop(owner);
         self.start_turn();
@@ -699,7 +717,47 @@ pub(crate) fn notification_state(
     })
 }
 
+fn validate_goal_takeover(action: &str, guard: &GoalGuard) -> Result<()> {
+    let valid_target = match &guard.expect {
+        Some(ExpectGoal::Absent {}) => action == "set",
+        Some(ExpectGoal::Matching { id, objective, .. }) => {
+            crate::valid_id(id) && !objective.trim().is_empty()
+        }
+        None => false,
+    };
+    if !valid_target
+        || guard
+            .expected_incarnation
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+    {
+        return Err(SessionError::invalid(
+            "taking control requires a session incarnation and a valid goal expectation",
+        ));
+    }
+    Ok(())
+}
+
+fn matches_goal(action: &str, expect: &ExpectGoal, goal: Option<&Goal>) -> bool {
+    match (expect, goal) {
+        (ExpectGoal::Absent {}, _) => action == "set" && expect.matches(goal),
+        // a clear retry can still name the same goal after its status cleared.
+        (ExpectGoal::Matching { id, objective, .. }, Some(goal))
+            if action == "clear" && goal.status == ev_protocol::GOAL_CLEARED =>
+        {
+            goal.id == *id && goal.objective == *objective
+        }
+        _ => expect.matches(goal),
+    }
+}
+
 fn validate_change(change: &mut Value, action: &str) -> Result<()> {
+    if ["expect", "expected_incarnation", "take_control"]
+        .iter()
+        .any(|field| change.get(*field).is_some())
+    {
+        return Err(SessionError::invalid("pass goal conditions in the guard"));
+    }
     if !["set", "edit", "pause", "resume", "clear"].contains(&action) {
         return Err(SessionError::invalid(
             "goal action must be set, edit, pause, resume, or clear",
@@ -849,6 +907,15 @@ mod tests {
             )
             .unwrap();
         let before = session.last_seq();
+        // the typed entry point must never silently discard a guard in the payload.
+        let error = session
+            .goal_guarded(
+                "terminal",
+                json!({"action":"clear","expect":expected}),
+                GoalGuard::default(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, crate::ErrorCode::Invalid);
         assert!(
             matches!(session.goal("terminal", json!({"action":"edit","token_budget":0,"expect":{"kind":"absent"}})), Err(error) if error.code == crate::ErrorCode::Conflict)
         );

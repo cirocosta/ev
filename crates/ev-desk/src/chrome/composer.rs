@@ -1441,8 +1441,19 @@ impl Composer {
         }
     }
 
+    pub(crate) fn clear_goal_confirmation(&mut self) {
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|(command, _)| *command == Slashed::Goal)
+        {
+            self.armed = None;
+        }
+    }
+
     pub(crate) fn clear_presented_confirmation(&mut self) {
         self.clear_stop_confirmation();
+        self.clear_goal_confirmation();
         self.confirm = None;
         self.shell_confirm = None;
     }

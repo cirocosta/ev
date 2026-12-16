@@ -31,6 +31,7 @@ previews = []
 goal_writes = []
 shown_goal = {"id": "b" * 32, "objective": "Check the build"}
 replacement_goal = {"id": "c" * 32, "objective": "Deliver the release"}
+goal_owner = {"goal": replacement_goal, "controller": "other-client"}
 history = threading.Event()
 received = threading.Event()
 receipt = threading.Event()
@@ -79,7 +80,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.event("session", 1, session=dict(session, id=current))
             if scenario == "preview":
                 self.event("planning", 2, planning={"enabled": True})
+                self.event("goal", 3, goal={"action": "set", **shown_goal})
             self.event("live", live={"controller": self.headers["X-Ev-Client"]})
+            stop.wait(15)
+        elif scenario == "goal-observer" and self.path.startswith(path + "/events?"):
+            self.reply()
+            self.event("session", 1, session=session)
+            self.event("goal", 2, goal={"action": "set", **shown_goal})
+            self.event("live", live={"controller": goal_owner["controller"]})
+            # Another client already replaced A with B, but this feed is behind.
+            if advance.wait(15):
+                self.event("goal", 3, goal={"action": "set", **replacement_goal})
             stop.wait(15)
         elif scenario in ("goal-draft", "goal-start") and self.path.startswith(path + "/events?"):
             self.reply()
@@ -186,7 +197,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             assert cmd["expected_incarnation"] == session["incarnation"], cmd
             self.reply({})
             return
+        if scenario == "goal-observer" and cmd["type"] == "goal.clear":
+            goal_writes.append(cmd)
+            if cmd.get("expect") != {"kind": "matching", **goal_owner["goal"]}:
+                self.reply({"code": "conflict", "error": "the goal changed"}, 409)
+            else:
+                goal_owner["goal"] = None
+                goal_owner["controller"] = self.headers["X-Ev-Client"]
+                self.reply({})
+                receipt.set()
+            return
         if scenario == "preview" and cmd["type"] == "goal.pause":
+            assert cmd["expect"] == {"kind": "matching", **shown_goal}, cmd
             received.set()
             self.reply({})
             return
@@ -313,6 +335,39 @@ def exercise(proc):
                 break
         assert b"Stale session preview" not in seen + wait("Current session preview")
         assert len(previews) == 3, previews
+        os.write(master, b"/quit\r")
+        assert proc.wait(timeout=5) == 0
+        return
+    if scenario == "goal-observer":
+        wait("[observing")
+        assert commands == ["control.claim"], commands  # attachment before the other client took control
+        os.write(master, b"/goal clear\r")
+        wait("press Enter again to take control and change the goal")
+        wait("> /goal clear")
+        assert commands == ["control.claim"] and not goal_writes, (commands, goal_writes)
+        os.write(master, b"\r")
+        wait("the goal changed")
+        wait("> /goal clear")
+        assert commands == ["control.claim", "goal.clear"], commands
+        assert goal_writes == [{"type": "goal.clear", "expected_incarnation": "selected",
+                                "expect": {"kind": "matching", **shown_goal}, "take_control": True}], goal_writes
+        assert goal_owner == {"goal": replacement_goal, "controller": "other-client"}, goal_owner
+        advance.set()
+        wait("goal started")
+        os.write(master, b"\x03/goal clear\r")
+        wait("press Enter again to take control and change the goal")
+        wait("> /goal clear")
+        assert len(goal_writes) == 1, goal_writes
+        os.write(master, b"\r")
+        end = time.monotonic() + 5
+        while len(goal_writes) < 2 and time.monotonic() < end:
+            time.sleep(.01)
+        assert len(goal_writes) == 2, goal_writes
+        assert goal_writes[1] == {"type": "goal.clear", "expected_incarnation": "selected",
+                                  "expect": {"kind": "matching", **replacement_goal}, "take_control": True}, goal_writes
+        assert commands == ["control.claim", "goal.clear", "goal.clear"], commands
+        assert receipt.wait(5) and goal_owner["goal"] is None, goal_owner
+        assert goal_owner["controller"] != "other-client", goal_owner
         os.write(master, b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return
@@ -496,7 +551,7 @@ def exercise(proc):
     assert decisions == [("a", True)] * (2 if scenario == "refused" else 1), decisions
 
 
-if scenario in ("navigation", "unsupported", "preview", "goal-draft", "goal-start"):
+if scenario in ("navigation", "unsupported", "preview", "goal-draft", "goal-start", "goal-observer"):
     session["status"] = "idle"
 if scenario == "observe":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)

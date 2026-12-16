@@ -172,6 +172,7 @@ impl Ui<'_> {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
+        self.goal_confirmation = None;
         if let Some(picker) = &mut self.file_picker {
             picker.paste(text);
         } else if let Some(mut search) = self.search.take() {
@@ -217,6 +218,7 @@ impl Ui<'_> {
     /// A server acknowledgement or failure can change a recalled draft while
     /// it is a search result. Refresh the preview without taking keyboard focus.
     pub(super) fn recover_draft(&mut self, text: &str) {
+        self.goal_confirmation = None;
         self.cancel_file_picker();
         if &*self.draft != text {
             self.painted_prompt.draft_changed();

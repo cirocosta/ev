@@ -345,8 +345,9 @@ ev: another client controls this session; Enter on a draft takes control and kee
 ```
 
 Type a message and press Enter to take control back. Press Enter again to
-send the message. Read-only commands such as `/status` keep the current
-controller.
+send the message. For a [goal change](goals.md#lifecycle), the first
+Enter asks for confirmation. Control moves only when the server accepts
+the change. Read-only commands such as `/status` keep the current controller.
 
 ### Reading replies
 

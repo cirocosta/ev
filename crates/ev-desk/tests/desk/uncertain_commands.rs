@@ -51,7 +51,7 @@ fn a_stop_cut_off_is_not_told_as_a_refusal() {
 
 #[test]
 fn a_goal_cut_off_keeps_its_text_and_says_it_may_have_been_applied() {
-    let (mut rig, bus) = Rig::with_bus(&head(10));
+    let (mut rig, bus) = Rig::with_bus(&common::with_incarnation(&head(10)));
     bus.fail(cut());
     rig.cmd('l', ev_host::code::L);
     rig.type_text("/goal ship it");

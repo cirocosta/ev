@@ -19,12 +19,19 @@ permissions. There is no goal-specific turn or time limit.
 A session has at most one goal. In the terminal, starting a new goal
 while another is unfinished puts a `/goal replace` command in the
 composer. Press Enter to confirm or Ctrl-C to keep the current goal.
-The terminal pins a start, edit, replacement or budget change to the
-goal you saw. It also records when you saw no goal. If another goal
-takes its place, the server refuses the change and the terminal keeps
-your draft. Recalling it from history preserves its original target.
-Older servers refuse these guarded commands. Update the server before
-retrying.
+
+The terminal, Desk and iOS tie each change to the goal you saw. This
+includes pause, resume and clear. Starting a goal can also require that
+there is still no goal. If another client replaces the goal or changes
+its objective, the server refuses the stale action and leaves control
+with the current client. The terminal keeps your draft. Recalling it
+from history preserves its original target.
+
+If another client took control after you attached, the terminal asks
+you to press Enter again to confirm a goal change. Control moves only
+when the server accepts a new change. If the goal changed, cancel the
+draft with Ctrl-C, check `/goal`, then enter a new command. Older servers
+can reject guarded commands. Update the server before retrying.
 
 | Status | Meaning |
 | --- | --- |

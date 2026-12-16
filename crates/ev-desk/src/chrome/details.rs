@@ -57,6 +57,14 @@ pub enum GoalAct {
     Clear,
 }
 
+/// The goal and session owner presented with its controls.
+#[derive(Clone)]
+pub(crate) struct GoalWitness {
+    pub(crate) goal: Arc<ev_protocol::Goal>,
+    pub(crate) running: bool,
+    pub(crate) binding: ev_live::SubmitBinding,
+}
+
 /// The editor in the panel.
 pub struct Edit {
     pub field: Field,
@@ -70,6 +78,7 @@ pub struct Edit {
     pub error: Option<String>,
     /// No witness until a title from the live follow has been offered.
     pub(crate) title_base: Option<ExpectTitle>,
+    pub(crate) goal_base: Option<GoalWitness>,
     /// The latest title receipt may be ahead of the follow.
     pub(crate) title_through: u64,
     /// The exact edition offered by the presented conflict action.
@@ -93,6 +102,7 @@ impl Edit {
             text: self.state.text().trim().to_owned(),
             generation: self.generation,
             expect_title: self.title_base.clone(),
+            goal_base: self.goal_base.clone(),
         }
     }
 
@@ -107,6 +117,7 @@ pub struct FieldSave {
     /// Zero for a reset, which has no open editor.
     pub generation: u64,
     pub expect_title: Option<ExpectTitle>,
+    pub(crate) goal_base: Option<GoalWitness>,
 }
 
 /// What the reader did in the tab.
@@ -122,7 +133,7 @@ pub struct Out {
     /// The composer to resume after canceling a focused rename.
     pub(crate) rename_return: Option<Origin>,
     /// A change of the goal.
-    pub goal: Option<GoalAct>,
+    pub(crate) goal: Option<Result<(GoalAct, GoalWitness), &'static str>>,
     /// "Inspect loaded context and prompt" was chosen.
     pub instructions: bool,
     /// The AI title and summary should be made again.
@@ -164,6 +175,7 @@ impl Editor {
             saving: false,
             error: None,
             title_base: None,
+            goal_base: None,
             title_through: 0,
             offered_title: None,
             focus: true,
@@ -214,6 +226,8 @@ pub struct Details {
     texts: Texts,
     sections: super::sections::State,
     shown_title: ShownTitle,
+    pub(crate) shown_goal: Option<(u64, GoalWitness)>,
+    pub(crate) pending_goal: Option<(u64, Option<GoalWitness>)>,
     /// The directory listing's `cwd` of the session, and the listing it
     /// was read from: the snapshot of the session does not carry it.
     listed: (u64, Arc<str>),
@@ -727,12 +741,13 @@ pub struct Context<'a> {
 }
 
 /// Declares the tab for `snap`.
-pub fn show(
+pub(crate) fn show(
     ui: &mut Ui,
     styles: &Styles,
     marks: &mut Vec<Mark>,
     details: &mut Details,
     snap: &SessionSnap,
+    shown_goal: Option<&GoalWitness>,
     cx: &Context,
 ) -> Out {
     let look = Look::new(styles);
@@ -780,6 +795,7 @@ pub fn show(
                 &mut details.sections,
                 (&mut details.edit, &mut details.memory),
                 snap,
+                shown_goal,
                 (cwd.0, cwd.1, &cx.key.machine),
                 &mut out,
             );
@@ -1022,6 +1038,7 @@ pub(super) fn origin(
                 text: String::new(),
                 generation: 0,
                 expect_title: None,
+                goal_base: None,
             });
         }
     });

@@ -37,30 +37,83 @@ struct GoalDetailsTests {
     }
 }
 
+private func goalEvent(_ id: String, objective: String, seq: Int) throws -> EvClient.StreamElement {
+    let line = #"{"seq":\#(seq),"type":"goal","goal":{"id":"\#(id)","action":"set","objective":"\#(objective)"}}"#
+    return try .event(JSONDecoder().decode(Event.self, from: Data(line.utf8)))
+}
+
 @MainActor @Test func goalCommandsStayWithTheDisplayedSession() async throws {
     let url = try #require(URL(string: "http://goal.test"))
     let client = EvClient(endpoint: Endpoint(baseURL: url, token: ""))
     var posted: [Command] = []
     let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: { posted.append($0) })
-    let goal = Command.setGoal(id: "g", objective: "ship it")
+    let absent = GoalExpectation(nil)
     model.supportsSessionInputs = false
-    #expect(await model.goal(goal) == false)
+    #expect(await !model.setGoal(id: "g", objective: "ship it", expectedIncarnation: "shown", expect: absent))
     #expect(model.error?.summary == SessionModel.upgradeMessage)
 
-    fixtureLife(model, incarnation: "shown")
-    let stale = Command.setGoal(id: "g", objective: "ship it", expectedIncarnation: "fixture")
-    #expect(await model.goal(stale) == false)
-    #expect(await model.goal(.goalActionGuarded(.clear, expectedIncarnation: "fixture")) == false)
+    fixtureReady(model, incarnation: "shown")
+    #expect(await !model.setGoal(id: "g", objective: "ship it", expectedIncarnation: "fixture", expect: absent))
     #expect(posted.isEmpty)
-    #expect(await model.goal(goal))
-    guard case let .setGoal(id, objective, incarnation) = try #require(posted.first) else {
+    #expect(await model.setGoal(id: "g", objective: "ship it", expectedIncarnation: "shown", expect: absent))
+    guard case let .setGoal(id, objective, incarnation, expectation, takeControl) = try #require(posted.first) else {
         Issue.record("expected goal.set")
         return
     }
-    #expect(id == "g" && objective == "ship it" && incarnation == "shown")
-    #expect(await model.goal(.resumeGoal))
-    guard case .goalActionGuarded(.resume, "shown") = try #require(posted.last) else {
-        Issue.record("the goal must resume only in its displayed session")
+    #expect(id == "g" && objective == "ship it" && incarnation == "shown" && expectation == absent && !takeControl)
+
+    try model.receive(goalEvent("g", objective: "ship it", seq: 1))
+    let shown = try #require(model.state.goal)
+    let expect = GoalExpectation(shown)
+    #expect(await model.goalAction(.resume, expectedIncarnation: "shown", expect: expect))
+    guard case let .goalActionGuarded(action, life, expectation, takeControl) = try #require(posted.last) else {
+        Issue.record("expected a guarded goal action")
         return
     }
+    #expect(action == .resume && life == "shown" && expectation == expect && !takeControl)
+}
+
+@MainActor @Test func goalActionRefusesReplacementBeforeTaskRuns() async throws {
+    let url = try #require(URL(string: "http://goal.test"))
+    let client = EvClient(endpoint: Endpoint(baseURL: url, token: ""))
+    var posted: [Command] = []
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: { posted.append($0) })
+    fixtureReady(model, incarnation: "shown")
+    try model.receive(goalEvent("a", objective: "first", seq: 1))
+    let shown = try #require(model.state.goal)
+    model.requestGoalAction(.clear, for: shown, incarnation: "shown")
+    try model.receive(goalEvent("b", objective: "second", seq: 2))
+    for _ in 0 ..< 100 where model.error == nil { await Task.yield() }
+    #expect(posted.isEmpty)
+    #expect(model.error != nil)
+}
+
+@MainActor @Test func goalActionRefusesReplacedSession() async throws {
+    let url = try #require(URL(string: "http://goal.test"))
+    let client = EvClient(endpoint: Endpoint(baseURL: url, token: ""))
+    var posted: [Command] = []
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: { posted.append($0) })
+    fixtureReady(model, incarnation: "shown")
+    try model.receive(goalEvent("g", objective: "same", seq: 1))
+    let shown = try #require(model.state.goal)
+    model.requestGoalAction(.clear, for: shown, incarnation: "shown")
+    model.receive(.reset)
+    fixtureReady(model, incarnation: "new-life")
+    try model.receive(goalEvent("g", objective: "same", seq: 1))
+    for _ in 0 ..< 100 where model.error == nil { await Task.yield() }
+    #expect(posted.isEmpty)
+    #expect(model.error != nil)
+}
+
+@MainActor @Test func goalSetKeepsTheDisplayedEmptyState() async throws {
+    let url = try #require(URL(string: "http://goal.test"))
+    let client = EvClient(endpoint: Endpoint(baseURL: url, token: ""))
+    var posted: [Command] = []
+    let model = SessionModel(client: client, id: "s", info: fixtureInfo(), submit: { posted.append($0) })
+    fixtureReady(model, incarnation: "shown")
+    let expect = GoalExpectation(model.state.goal)
+    try model.receive(goalEvent("other", objective: "new", seq: 1))
+    #expect(await !model.setGoal(id: "mine", objective: "my draft", expectedIncarnation: "shown", expect: expect))
+    #expect(posted.isEmpty)
+    #expect(model.error != nil)
 }

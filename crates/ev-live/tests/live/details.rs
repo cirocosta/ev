@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ev_live::{Command, GoalCommand, Hub, Outcome, Refreshed, RequestError, SessionKey};
-use ev_protocol::command::ExpectTitle;
+use ev_protocol::command::{ExpectGoal, ExpectTitle};
 use fake_server::Fault;
 use serde_json::{Value, json};
 
@@ -116,20 +116,31 @@ fn unavailable_can_hide_a_guarded_title_save() {
 #[test]
 fn every_goal_change_is_its_own_command() {
     let (server, hub, key) = rig();
-    let set = GoalCommand::set("ship it");
+    let set = GoalCommand::set("ship it", ExpectGoal::Absent {}, true);
     let GoalCommand::Set { id: goal_id, .. } = set.clone() else {
         panic!("a new goal");
     };
     assert_ne!(goal_id, "");
     let id = hub.request_submit(&key, Command::Goal(set), hub.submit_binding(&key));
     assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+    let before = ExpectGoal::Matching {
+        id: goal_id.clone(),
+        objective: "ship it".into(),
+        finished: false,
+    };
+    let after = ExpectGoal::Matching {
+        id: goal_id.clone(),
+        objective: "ship it now".into(),
+        finished: false,
+    };
     let changes = [
         GoalCommand::Edit {
             objective: "ship it now".into(),
+            expect: before,
         },
-        GoalCommand::Pause,
-        GoalCommand::Resume,
-        GoalCommand::Clear,
+        GoalCommand::Pause(after.clone()),
+        GoalCommand::Resume(after.clone()),
+        GoalCommand::Clear(after),
     ];
     for change in changes {
         let id = hub.request(&key, Command::Goal(change));
@@ -138,17 +149,18 @@ fn every_goal_change_is_its_own_command() {
     assert_eq!(
         server.commands("s1"),
         [
-            json!({"type": "goal.set", "id": goal_id, "objective": "ship it", "expected_incarnation": "first"}),
-            json!({"type": "goal.edit", "objective": "ship it now", "expected_incarnation": "first"}),
-            json!({"type": "goal.pause", "expected_incarnation": "first"}),
-            json!({"type": "goal.resume", "expected_incarnation": "first"}),
-            json!({"type": "goal.clear", "expected_incarnation": "first"}),
+            json!({"type": "goal.set", "id": goal_id, "objective": "ship it", "expected_incarnation": "first", "expect": {"kind":"absent"}, "take_control": true}),
+            json!({"type": "goal.edit", "objective": "ship it now", "expected_incarnation": "first", "expect": {"kind":"matching", "id":goal_id, "objective":"ship it"}}),
+            json!({"type": "goal.pause", "expected_incarnation": "first", "expect": {"kind":"matching", "id":goal_id, "objective":"ship it now"}}),
+            json!({"type": "goal.resume", "expected_incarnation": "first", "expect": {"kind":"matching", "id":goal_id, "objective":"ship it now"}}),
+            json!({"type": "goal.clear", "expected_incarnation": "first", "expect": {"kind":"matching", "id":goal_id, "objective":"ship it now"}}),
         ]
     );
     // two new goals do not share an id.
-    let (GoalCommand::Set { id: a, .. }, GoalCommand::Set { id: b, .. }) =
-        (GoalCommand::set("x"), GoalCommand::set("x"))
-    else {
+    let (GoalCommand::Set { id: a, .. }, GoalCommand::Set { id: b, .. }) = (
+        GoalCommand::set("x", ExpectGoal::Absent {}, false),
+        GoalCommand::set("x", ExpectGoal::Absent {}, false),
+    ) else {
         panic!("new goals");
     };
     assert_ne!(a, b);
@@ -159,7 +171,10 @@ fn every_goal_change_is_its_own_command() {
 fn another_clients_control_refuses_a_goal_change_and_nothing_is_claimed() {
     let (server, hub, key) = rig();
     server.fault([Fault::Refuse(409, "not_controller")]);
-    let id = hub.request(&key, Command::Goal(GoalCommand::Pause));
+    let id = hub.request(
+        &key,
+        Command::Goal(GoalCommand::Pause(ExpectGoal::Absent {})),
+    );
     let Outcome::Failed(error) = outcome(&hub, &key, id) else {
         panic!("refused");
     };

@@ -6,6 +6,7 @@ import SwiftUI
 /// has the work itself.
 struct GoalBar: View {
     let goal: Goal
+    let incarnation: String
     let model: SessionModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openGoal) private var openGoal
@@ -53,14 +54,22 @@ struct GoalBar: View {
             Menu {
                 switch goal.status {
                 case .working:
-                    Button("Pause Goal", systemImage: "pause") { model.requestGoalAction(.pause, for: goal) }
+                    Button("Pause Goal", systemImage: "pause") { model.requestGoalAction(
+                        .pause,
+                        for: goal,
+                        incarnation: incarnation
+                    ) }
                 case .paused, .blocked:
-                    Button("Resume Goal", systemImage: "play") { model.requestGoalAction(.resume, for: goal) }
+                    Button("Resume Goal", systemImage: "play") { model.requestGoalAction(
+                        .resume,
+                        for: goal,
+                        incarnation: incarnation
+                    ) }
                 case .done, .spent:
                     EmptyView()
                 }
                 Button(goal.status == .done ? "Dismiss" : "Clear Goal", systemImage: "xmark", role: .destructive) {
-                    model.requestGoalAction(.clear, for: goal)
+                    model.requestGoalAction(.clear, for: goal, incarnation: incarnation)
                 }
             } label: {
                 Image(systemName: "ellipsis")

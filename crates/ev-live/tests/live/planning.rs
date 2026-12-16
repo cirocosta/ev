@@ -216,7 +216,9 @@ fn a_cut_after_a_goal_change_or_a_stop_is_uncertain_too() {
     // the server acted
     let (server, hub, key) = rig();
     for command in [
-        Command::Goal(ev_live::GoalCommand::Pause),
+        Command::Goal(ev_live::GoalCommand::Pause(
+            ev_protocol::command::ExpectGoal::Absent {},
+        )),
         Command::Interrupt {
             turn: String::new(),
             take_control: false,
@@ -231,7 +233,12 @@ fn a_cut_after_a_goal_change_or_a_stop_is_uncertain_too() {
     }
     // a refusal with the server's code stays a refusal
     server.fault([Fault::Refuse(409, "conflict")]);
-    let id = hub.request(&key, Command::Goal(ev_live::GoalCommand::Resume));
+    let id = hub.request(
+        &key,
+        Command::Goal(ev_live::GoalCommand::Resume(
+            ev_protocol::command::ExpectGoal::Absent {},
+        )),
+    );
     let Outcome::Failed(error) = outcome(&hub, &key, id) else {
         panic!("failed");
     };

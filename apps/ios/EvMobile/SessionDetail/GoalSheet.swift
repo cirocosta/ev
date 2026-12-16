@@ -20,7 +20,9 @@ struct GoalSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        let shown = now
+        let incarnation = model.state.incarnation
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.passage) {
                     standing
@@ -53,7 +55,7 @@ struct GoalSheet: View {
                     // giving the goal up ends it, so it sits apart from the
                     // action below, at the end of what there is to read.
                     if now.status != .done, now.status != .spent {
-                        Button("Clear Goal", role: .destructive) { act(.clear) }
+                        Button("Clear Goal", role: .destructive) { act(.clear, shown: shown, incarnation: incarnation) }
                             .font(.callout)
                             .padding(.vertical, 14)
                             .contentShape(.rect)
@@ -71,7 +73,7 @@ struct GoalSheet: View {
                     Button(role: .close) { dismiss() }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+            .safeAreaInset(edge: .bottom, spacing: 0) { actions(shown: shown, incarnation: incarnation) }
         }
         .tint(Theme.goalMode)
         .presentationDetents([.medium, .large])
@@ -172,29 +174,29 @@ struct GoalSheet: View {
 
     /// The one thing to do next, full width under the thumb, as on the
     /// question's sheet. What scrolls under it fades out, not cut mid-line.
-    private var actions: some View {
+    private func actions(shown: Goal, incarnation: String) -> some View {
         VStack(spacing: 0) {
             LinearGradient(colors: [Theme.background.opacity(0), Theme.background], startPoint: .top, endPoint: .bottom)
                 .frame(height: Space.passage)
                 .allowsHitTesting(false)
             VStack(spacing: Space.close) {
-                switch now.status {
+                switch shown.status {
                 case .working:
                     // quiet: the goal is going well, and pausing is there
                     // to be found, not to be urged. resuming is the next
                     // step when it stopped, and takes the accent.
-                    Button { act(.pause) } label: { wide("Pause Goal") }
+                    Button { act(.pause, shown: shown, incarnation: incarnation) } label: { wide("Pause Goal") }
                         .buttonStyle(.glass)
                 case .paused, .blocked, .spent:
-                    Button { act(.resume) } label: {
+                    Button { act(.resume, shown: shown, incarnation: incarnation) } label: {
                         wide("Resume Goal").foregroundStyle(Theme.onAccent)
                     }
                     .buttonStyle(.glassProminent)
                 case .done:
                     EmptyView()
                 }
-                if now.status == .spent || now.status == .done {
-                    Button { act(.clear) } label: { wide("Dismiss Goal") }
+                if shown.status == .spent || shown.status == .done {
+                    Button { act(.clear, shown: shown, incarnation: incarnation) } label: { wide("Dismiss Goal") }
                         .buttonStyle(.glass)
                 }
             }
@@ -211,8 +213,8 @@ struct GoalSheet: View {
             .padding(.vertical, Space.tight)
     }
 
-    private func act(_ action: Command.GoalAction) {
-        model.requestGoalAction(action, for: now)
+    private func act(_ action: Command.GoalAction, shown: Goal, incarnation: String) {
+        model.requestGoalAction(action, for: shown, incarnation: incarnation)
         dismiss()
     }
 

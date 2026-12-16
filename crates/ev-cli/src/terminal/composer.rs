@@ -108,6 +108,7 @@ pub(super) struct PaintedPrompt {
     interrupt_turn: Option<String>,
     send_since: u64,
     queue_since: u64,
+    goal_since: u64,
     shell_since: u64,
     picker_since: u64,
     typing_since: u64,
@@ -146,6 +147,10 @@ impl PaintedPrompt {
 
     pub(super) fn queue_changed(&mut self) {
         self.queue_since = self.token.load(Ordering::Relaxed) + 1;
+    }
+
+    pub(super) fn goal_changed(&mut self) {
+        self.goal_since = self.token.load(Ordering::Relaxed) + 1;
     }
 
     fn matches(&self, session: u64, controller: &str, prompt: &Prompt) -> bool {
@@ -491,6 +496,7 @@ impl Ui<'_> {
             && self.painted_prompt.send_since <= published
             && self.painted_prompt.shell_since <= published
             && self.painted_prompt.queue_since <= published
+            && self.painted_prompt.goal_since <= published
         {
             return;
         }
@@ -568,6 +574,10 @@ impl Ui<'_> {
             let stale_shell = message_prompt
                 && (!self.draft.shell_painted || token < painted.shell_since)
                 && super::shell::command(&self.draft).is_some();
+            let stale_goal = token < painted.goal_since
+                && self.draft.starts_with('/')
+                && self.draft.split_whitespace().next() == Some("/goal")
+                && self.draft.split_whitespace().nth(1).is_some();
             let stale_queue_edit =
                 token < painted.queue_since && self.draft.split_whitespace().eq(["/queue", "edit"]);
             if key.code == KeyCode::Esc {
@@ -578,6 +588,7 @@ impl Ui<'_> {
                 || stale_shell
                 || token < painted.send_since
                 || stale_queue_edit
+                || stale_goal
             {
                 return Ok(());
             }
@@ -641,6 +652,9 @@ impl Ui<'_> {
     }
 
     pub(super) fn key(&mut self, key: KeyEvent) -> Result<()> {
+        if !matches!(key.code, KeyCode::Enter | KeyCode::Tab) || !key.modifiers.is_empty() {
+            self.goal_confirmation = None;
+        }
         if self.file_key(key) || self.search_key(key) {
             return Ok(());
         }
@@ -767,6 +781,7 @@ impl Ui<'_> {
     /// Moves to history line `target`, keeping what this line holds for a
     /// return to it. The line past the newest is the draft before any recall.
     pub(super) fn recall(&mut self, target: usize) {
+        self.goal_confirmation = None;
         self.edits
             .insert(self.recalled, std::mem::take(&mut self.draft));
         self.recalled = target;

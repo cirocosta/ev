@@ -258,6 +258,7 @@ struct Ui<'a> {
     session: SessionInfo,
     args: Args,
     draft: Draft,
+    goal_confirmation: Option<history::Entry>,
     last_cut: String,
     history: Vec<history::Entry>,
     search: Option<history::Search>,
@@ -514,6 +515,7 @@ impl<'a> Ui<'a> {
             session,
             args,
             draft: Draft::default(),
+            goal_confirmation: None,
             last_cut: String::new(),
             recalled: history.len(),
             history,
@@ -1233,6 +1235,7 @@ impl<'a> Ui<'a> {
     }
 
     fn switch(&mut self, session: SessionInfo) -> Result<()> {
+        self.goal_confirmation = None;
         let fork = self
             .fork_attempt
             .take_if(|attempt| attempt.target == session.id);
@@ -1374,6 +1377,29 @@ impl<'a> Ui<'a> {
         }
     }
 
+    fn fold_record(&mut self, event: &Event) -> Result<()> {
+        // accepting a plan as a goal can also replace the current goal.
+        let changes_goal = event.kind == ev_protocol::TYPE_GOAL
+            || event.kind == ev_protocol::TYPE_INPUT
+                && event
+                    .input
+                    .as_ref()
+                    .and_then(|input| input.implementation.as_ref())
+                    .is_some_and(|plan| plan.goal);
+        let target = |ui: &Self| {
+            ui.current_goal()
+                .map_or(ev_protocol::command::ExpectGoal::Absent {}, Into::into)
+        };
+        let previous_goal = changes_goal.then(|| target(self));
+        self.state
+            .apply(event)
+            .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
+        if previous_goal.is_some_and(|shown| shown != target(self)) {
+            self.painted_prompt.goal_changed();
+        }
+        Ok(())
+    }
+
     fn apply_history(&mut self, event: &Event) -> Result<()> {
         // the fold forgets a discarded input, and the feed never showed it.
         let discard = event
@@ -1392,9 +1418,7 @@ impl<'a> Ui<'a> {
             })
             .map(|input| (input.text.clone(), input.compact));
         if event.persisted() {
-            self.state
-                .apply(event)
-                .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
+            self.fold_record(event)?;
             self.shell_event(event);
             self.recorded_output.record(event);
         }
@@ -1490,6 +1514,7 @@ impl<'a> Ui<'a> {
             self.shell_control(client == self.client.id());
         }
         if client != self.controller {
+            self.goal_confirmation = None;
             self.cancel_file_picker();
         }
         if client != self.client.id() {

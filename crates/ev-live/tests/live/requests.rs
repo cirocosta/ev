@@ -113,7 +113,7 @@ impl Source for Scripted {
         _binding: ev_live::SubmitBinding,
     ) -> BoxFuture<'static, Result<Option<ev_protocol::command::Accepted>, RequestError>> {
         self.bound.lock().push(command.clone());
-        if matches!(&command, Command::Goal(ev_live::GoalCommand::Edit { objective }) if objective == "uncertain")
+        if matches!(&command, Command::Goal(ev_live::GoalCommand::Edit { objective, .. }) if objective == "uncertain")
         {
             return Box::pin(async { Err(RequestError::Uncertain("lost goal response".into())) });
         }
@@ -133,6 +133,7 @@ fn uncertain_goal_is_reported_without_an_automatic_retry() {
         &session,
         Command::Goal(ev_live::GoalCommand::Edit {
             objective: "uncertain".into(),
+            expect: ev_protocol::command::ExpectGoal::Absent {},
         }),
     );
     wait_for(
@@ -227,13 +228,24 @@ fn inputs_and_all_goal_changes_use_the_bound_source_path() {
                 git_head: None,
             }),
         },
-        Command::Goal(GoalCommand::set("goal")),
+        Command::Goal(GoalCommand::set(
+            "goal",
+            ev_protocol::command::ExpectGoal::Absent {},
+            false,
+        )),
         Command::Goal(GoalCommand::Edit {
             objective: "changed".into(),
+            expect: ev_protocol::command::ExpectGoal::Absent {},
         }),
-        Command::Goal(GoalCommand::Pause),
-        Command::Goal(GoalCommand::Resume),
-        Command::Goal(GoalCommand::Clear),
+        Command::Goal(GoalCommand::Pause(
+            ev_protocol::command::ExpectGoal::Absent {},
+        )),
+        Command::Goal(GoalCommand::Resume(
+            ev_protocol::command::ExpectGoal::Absent {},
+        )),
+        Command::Goal(GoalCommand::Clear(
+            ev_protocol::command::ExpectGoal::Absent {},
+        )),
     ];
     for command in &commands {
         hub.request(&session, command.clone());
@@ -284,7 +296,12 @@ fn default_bound_request_refuses_instead_of_delegating() {
     );
     let session = key("a");
     let _slot = hub.open(session.clone());
-    for command in [submit("draft"), Command::Goal(ev_live::GoalCommand::Pause)] {
+    for command in [
+        submit("draft"),
+        Command::Goal(ev_live::GoalCommand::Pause(
+            ev_protocol::command::ExpectGoal::Absent {},
+        )),
+    ] {
         let request = hub.request(&session, command);
         wait_for("bound refusal", || {
             hub.requests()

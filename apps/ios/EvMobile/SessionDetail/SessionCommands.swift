@@ -111,42 +111,39 @@ extension SessionModel {
 
     /// The details sheet stays open over a reconnect. Keep the tap tied
     /// to the displayed session and goal while the task waits to run.
-    func requestGoalAction(_ action: Command.GoalAction, for shown: Goal) {
-        do {
-            let incarnation = try setupIncarnation()
-            let command = Command.goalActionGuarded(action, expectedIncarnation: incarnation)
-            Task {
-                guard caughtUp, state.goal?.id == shown.id else {
-                    error = "Check the current goal before trying again."
-                    return
-                }
-                await goal(command)
-            }
-        } catch {
-            self.error = ErrorText(error)
+    func requestGoalAction(_ action: Command.GoalAction, for shown: Goal, incarnation: String) {
+        let expect = GoalExpectation(shown)
+        Task {
+            await goalAction(action, expectedIncarnation: incarnation, expect: expect)
         }
     }
 
-    /// Sets, pauses, resumes or clears the goal; the server's refusal,
-    /// such as a machine with no way to check a goal, shows as the error.
+    /// Sets the goal in the displayed session.
     @discardableResult
-    func goal(_ command: Command) async -> Bool {
+    func setGoal(id: String, objective: String, expectedIncarnation: String, expect: GoalExpectation) async -> Bool {
+        await performGoal(expectedIncarnation: expectedIncarnation, expect: expect) {
+            .setGoal(id: id, objective: objective, expectedIncarnation: $0, expect: expect)
+        }
+    }
+
+    /// Acts on the goal and session shown at the tap.
+    @discardableResult
+    func goalAction(_ action: Command.GoalAction, expectedIncarnation: String, expect: GoalExpectation) async -> Bool {
+        await performGoal(expectedIncarnation: expectedIncarnation, expect: expect) {
+            .goalActionGuarded(action, expectedIncarnation: $0, expect: expect)
+        }
+    }
+
+    private func performGoal(
+        expectedIncarnation: String, expect: GoalExpectation, command: (String) -> Command
+    ) async -> Bool {
         do {
-            switch command {
-            case let .setGoal(id, objective, expected):
-                try await submitSetup(expectedIncarnation: expected) {
-                    .setGoal(id: id, objective: objective, expectedIncarnation: $0)
-                }
-            case let .goalActionGuarded(_, expected):
-                try await submitSetup(expectedIncarnation: expected) { _ in command }
-            case .pauseGoal:
-                try await submitSetup { .goalActionGuarded(.pause, expectedIncarnation: $0) }
-            case .resumeGoal:
-                try await submitSetup { .goalActionGuarded(.resume, expectedIncarnation: $0) }
-            case .clearGoal:
-                try await submitSetup { .goalActionGuarded(.clear, expectedIncarnation: $0) }
-            default: return false
+            let incarnation = try setupIncarnation()
+            guard incarnation == expectedIncarnation, caughtUp, GoalExpectation(state.goal) == expect else {
+                error = "Check the current goal before trying again."
+                return false
             }
+            try await submitSetup(expectedIncarnation: expectedIncarnation, command)
             return true
         } catch {
             self.error = ErrorText(error)

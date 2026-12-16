@@ -386,7 +386,7 @@ fn backspace_in_the_empty_box_leaves_plan_mode_but_a_held_one_does_not() {
 
 #[test]
 fn goal_mode_sets_the_text_as_the_objective_and_backspace_leaves_it() {
-    let (mut rig, bus) = Rig::with_bus(&calm());
+    let (mut rig, bus) = Rig::with_bus(&common::with_incarnation(&calm()));
     rig.cmd('l', ev_host::code::L);
     rig.type_text("/goal ");
     assert_eq!(composer(&mut rig).aim(), Some(Aim::Goal));
@@ -396,10 +396,14 @@ fn goal_mode_sets_the_text_as_the_objective_and_backspace_leaves_it() {
     assert_eq!(composer(&mut rig).field.text(), "ship it");
     rig.enter(false);
     rig.settle("set", |_| !bus.sent().is_empty());
-    let Command::Goal(GoalCommand::Set { objective, .. }) = bus.sent()[0].clone() else {
+    let Command::Goal(GoalCommand::Set {
+        objective, expect, ..
+    }) = bus.sent()[0].clone()
+    else {
         panic!("a goal, not a message: {:?}", bus.sent());
     };
     assert_eq!(objective, "ship it");
+    assert_eq!(expect, ev_protocol::command::ExpectGoal::Absent {});
     rig.settle("accepted", |desk| {
         desk.feed()
             .is_some_and(|f| f.composer.field.is_empty() && f.composer.aim().is_none())

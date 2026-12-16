@@ -327,7 +327,8 @@ public final class EvClient: Sendable {
     /// A stop of a named turn, an approval decision and an answer take
     /// control only with themselves (#1567, #1500): one the server
     /// refuses, as stale, leaves the controller as it was, and one already
-    /// sent that way is never followed by a claim.
+    /// sent that way is never followed by a claim. A goal with an
+    /// expectation also takes control only with the guarded action.
     @discardableResult
     public func commandClaiming(_ session: String, _ command: Command) async throws -> UInt64 {
         try await commandReceiptClaiming(session, command).seq ?? 0
@@ -347,6 +348,7 @@ public final class EvClient: Sendable {
             if let guarded = command.takingControl {
                 return try await commandReceipt(session, guarded)
             }
+            if command.hasGoalExpectation { throw e }
             if let incarnation = command.claimIncarnation {
                 try await self.command(session, .claimControlGuarded(expectedIncarnation: incarnation))
             } else {

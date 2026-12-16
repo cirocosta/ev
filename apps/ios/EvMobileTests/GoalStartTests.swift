@@ -93,4 +93,13 @@ private func checkGoalCommand(
     #expect(command["id"] as? String == "s")
     #expect(command["objective"] as? String == "check the fix")
     #expect(command["expected_incarnation"] as? String == "created")
+    #expect(command["expect"] as? [String: String] == ["kind": "absent"])
+
+    try await attempt.beginMode(on: client, in: model, session: session, server: server)
+    let repeated = try #require(GoalStartStub.sent(client).last)
+    #expect(GoalStartStub.sent(client).count == 2)
+    #expect(try JSONDecoder().decode(JSONValue.self, from: repeated) == JSONDecoder().decode(
+        JSONValue.self,
+        from: body
+    ))
 }

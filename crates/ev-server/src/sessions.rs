@@ -2,7 +2,7 @@
 //! workspace and skill files.
 use std::sync::Arc;
 
-use ev_protocol::command::{Accepted, Command, Configure, InputCommand, InputReceipt};
+use ev_protocol::command::{Accepted, Command, Configure, GoalGuard, InputCommand, InputReceipt};
 use ev_protocol::{ArchiveRequest, Change, CreateSession, ForkSession, MetaChange};
 use ev_session::{Session, SessionError, SkillRoot};
 use serde_json::{Value, json};
@@ -257,28 +257,30 @@ pub(crate) fn command(call: &Call) -> Reply {
             }));
         }
         Command::GoalSet(mut goal) => {
-            let expected = goal.expected_incarnation.take();
-            session.goal_guarded(client, goal_change("set", &goal)?, expected.as_deref())?;
+            let guard = GoalGuard {
+                expected_incarnation: goal.expected_incarnation.take(),
+                expect: goal.expect.take(),
+                take_control: std::mem::take(&mut goal.take_control),
+            };
+            session.goal_guarded(client, goal_change("set", &goal)?, guard)?;
         }
         Command::GoalEdit(mut goal) => {
-            let expected = goal.expected_incarnation.take();
-            session.goal_guarded(client, goal_change("edit", &goal)?, expected.as_deref())?;
+            let guard = GoalGuard {
+                expected_incarnation: goal.expected_incarnation.take(),
+                expect: goal.expect.take(),
+                take_control: std::mem::take(&mut goal.take_control),
+            };
+            session.goal_guarded(client, goal_change("edit", &goal)?, guard)?;
         }
-        Command::GoalPause(guard) => session.goal_guarded(
-            client,
-            json!({"action":"pause"}),
-            guard.expected_incarnation.as_deref(),
-        )?,
-        Command::GoalResume(guard) => session.goal_guarded(
-            client,
-            json!({"action":"resume"}),
-            guard.expected_incarnation.as_deref(),
-        )?,
-        Command::GoalClear(guard) => session.goal_guarded(
-            client,
-            json!({"action":"clear"}),
-            guard.expected_incarnation.as_deref(),
-        )?,
+        Command::GoalPause(guard) => {
+            session.goal_guarded(client, json!({"action":"pause"}), guard)?;
+        }
+        Command::GoalResume(guard) => {
+            session.goal_guarded(client, json!({"action":"resume"}), guard)?;
+        }
+        Command::GoalClear(guard) => {
+            session.goal_guarded(client, json!({"action":"clear"}), guard)?;
+        }
         Command::Project(project) => {
             // the manager decides under the lock of the session it loads,
             // which an unload in between can make another than `session`.
