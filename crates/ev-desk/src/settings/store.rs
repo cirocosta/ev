@@ -138,10 +138,10 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
         }
     });
     let form = Form {
-        sounds_off,
-        dictation_on,
         ssh_workers,
         ssh_invalid,
+        sounds_off,
+        dictation_on,
     };
     Ok(Snapshot { path, bytes, form })
 }

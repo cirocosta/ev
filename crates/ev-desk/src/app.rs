@@ -15,6 +15,7 @@
 //! screen wakes nothing, and a directory change while the sidebar is
 //! hidden wakes the UI only when the totals or a machine's state moved.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,6 +47,10 @@ use crate::wiring::{Inbox, Mail, Wiring};
 
 /// The clock ages are measured by, in milliseconds since the epoch.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+type QuitSave = (
+    u64,
+    std::sync::mpsc::Receiver<(u64, Result<(), crate::record::FlushError>)>,
+);
 
 /// The least time between two marks of the session on screen as seen.
 const SEEN_EVERY_MS: i64 = 2_000;
@@ -391,10 +396,7 @@ pub struct Desk {
     native_quit: Option<u64>,
     pub(crate) local_quit: bool,
     quit_serial: u64,
-    quit_save: Option<(
-        u64,
-        std::sync::mpsc::Receiver<(u64, Result<(), crate::record::FlushError>)>,
-    )>,
+    quit_save: Option<QuitSave>,
     quit_deadline: Option<Time>,
     /// A second launch or a reopen asked to bring the window forward and
     /// the host has not been reached yet (see `Desk::reach_host`).
@@ -819,8 +821,8 @@ impl Desk {
             dictation,
             gallery: gallery.map(|section| Box::new(crate::chrome::gallery::Gallery::new(section))),
             start: None,
-            pending_starts: Default::default(),
-            draft_reads: Default::default(),
+            pending_starts: BTreeMap::default(),
+            draft_reads: BTreeMap::default(),
             archives: None,
             machine_page: None,
             project_page: None,
@@ -1953,6 +1955,17 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 }
 
 impl Desk {
+    fn focus_changed(&mut self, cx: &mut EventCx, active: bool) {
+        // a window the reader left holds nothing still: its sidebar takes
+        // the directory as it is, and a revealed key is hidden again.
+        self.window_active = active;
+        if !active {
+            self.settings.providers.reveal = false;
+            self.settings.shortcuts.recording = None;
+        }
+        cx.request_frame();
+    }
+
     pub(crate) fn begin_quit(&mut self, host: &mut dyn ev_host::Host, native: Option<u64>) {
         if native.is_some() {
             self.native_quit = native;
@@ -2398,18 +2411,7 @@ impl App for Desk {
                     self.switch_to = Some(dark);
                 }
             }
-            Event::Focus(active) => {
-                // a window the reader left holds nothing still: its
-                // sidebar takes the directory as it is
-                self.window_active = *active;
-                // a revealed key is hidden again when the reader looks away
-                self.settings.providers.reveal &= *active;
-                cx.request_frame();
-                // the keys of a recording belong to an active window
-                if !active && self.settings.shortcuts.recording.take().is_some() {
-                    cx.request_frame();
-                }
-            }
+            Event::Focus(active) => self.focus_changed(cx, *active),
             Event::Key(key) => {
                 let focus = Focus {
                     composer: false,

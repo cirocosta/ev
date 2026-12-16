@@ -384,10 +384,14 @@ impl Draft {
         focus: &mut bool,
         slot: Slot<'_>,
     ) -> Step {
-        let owner = self.keyboard_owner(ui, focus, slot.frame);
+        let Slot {
+            pane_height,
+            frame,
+            marks,
+        } = slot;
+        let owner = self.keyboard_owner(ui, focus, frame);
         let room =
-            (slot.pane_height - crate::chrome::metrics::TOP - crate::chrome::metrics::BOTTOM)
-                .max(0.0);
+            (pane_height - crate::chrome::metrics::TOP - crate::chrome::metrics::BOTTOM).max(0.0);
         let mut cancel = false;
         let mut save_close = false;
         let mut ended = false;
@@ -440,7 +444,7 @@ impl Draft {
                         return;
                     }
                     save_close |= save_and_close_pressed(ui, owner);
-                    ended = self.host.show_dressed(ui, styles, slot.marks) == Step::Close;
+                    ended = self.host.show_dressed(ui, styles, marks) == Step::Close;
                     // after the editor took this frame's keys and text: a
                     // save asked before them would send the text as it was
                     if save_close {

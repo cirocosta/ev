@@ -516,7 +516,7 @@ pub struct SessionState {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub compact: bool,
     /// The bulk choice under which these folds were saved, zero for legacy.
-    #[serde(skip_serializing_if = "super::layout::is_zero")]
+    #[serde(skip_serializing_if = "is_default")]
     pub group_fold_epoch: u64,
     /// Old folds to discard only if replay identifies them as activity groups.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -609,7 +609,7 @@ pub struct OpenFile {
     /// The path as the tab keeps it.
     pub path: String,
     /// The line the cursor was on, from 1; 0 when it was never moved.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub line: u32,
     /// Whether the file was on screen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -619,10 +619,8 @@ pub struct OpenFile {
     pub extra: BTreeMap<String, Value>,
 }
 
-// serde's `skip_serializing_if` hands the field by reference
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_zero(n: &u32) -> bool {
-    *n == 0
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    value == &T::default()
 }
 
 /// Reads the entries that are this shape and leaves the rest, so that a

@@ -268,6 +268,13 @@ struct SavedFolds {
 }
 
 impl SavedFolds {
+    fn apply(&self, state: &mut SessionState) {
+        state.folds.expanded = self.folds.expanded.iter().copied().collect();
+        state.folds.collapsed = self.folds.collapsed.iter().copied().collect();
+        (state.compact, state.group_fold_epoch) = self.compact.stamp();
+        state.pending_group_reset = self.pending_group_reset.iter().copied().collect();
+    }
+
     fn snapshot(tab: &crate::feed::FeedTab, compact: Compact) -> Self {
         Self {
             compact,
@@ -989,11 +996,7 @@ fn write_now(
         #[cfg(test)]
         let started = probe.as_ref().map(|_| std::time::Instant::now());
         for (key, saved) in folds {
-            let state = file.content.state.sessions.entry(&key);
-            state.folds.expanded = saved.folds.expanded.iter().copied().collect();
-            state.folds.collapsed = saved.folds.collapsed.iter().copied().collect();
-            (state.compact, state.group_fold_epoch) = saved.compact.stamp();
-            state.pending_group_reset = saved.pending_group_reset.iter().copied().collect();
+            saved.apply(file.content.state.sessions.entry(&key));
         }
         #[cfg(test)]
         if let Some((submitted, measured)) = probe {
@@ -1521,6 +1524,94 @@ fn restored(records: &Records, layout: &Layout, file: &WorkbenchFile) -> Restore
 mod tests {
     use super::*;
 
+    const PAYLOAD_PATH: &str = "EV_TEST_PAYLOAD_WINDOW_PATH";
+    const PAYLOAD_STAGE: &str = "EV_TEST_PAYLOAD_WINDOW_STAGE";
+    const PRIOR_DRAFT: &str = "prior draft café";
+    const NEW_DRAFT: &str = "new draft 雪";
+    const SMALL_DRAFT: &str = "unrelated draft";
+    const RECOVERY_DRAFT: &str = "moved-aside draft";
+
+    struct Process(std::process::Child);
+    impl Process {
+        fn finish(&mut self) -> std::process::ExitStatus {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(status) = self.0.try_wait().unwrap() {
+                    return status;
+                }
+                assert!(std::time::Instant::now() < until, "child did not exit");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+    impl Drop for Process {
+        fn drop(&mut self) {
+            if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    #[track_caller]
+    fn published(records: &Records) -> Box<WorkbenchFile> {
+        let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
+            panic!("expected a published workbench");
+        };
+        file
+    }
+
+    fn assert_payload_aside(records: &Records, expected: bool) {
+        let path = records
+            .workbench_directory()
+            .join("workbench.json.unusable");
+        if expected {
+            let file: WorkbenchFile =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let name = record_key(&key(3)).name();
+            assert_eq!(
+                draft_payload::load(records, &file.content.drafts[&name]).unwrap(),
+                RECOVERY_DRAFT
+            );
+        } else {
+            assert!(!path.exists());
+        }
+    }
+
+    fn payload_child(path: std::ffi::OsString) {
+        use std::io::{Read, Write};
+
+        let records = Records::new(path).isolated();
+        let (persist, restored) = Persist::open(records.clone()).unwrap();
+        let (session, small) = (key(1), key(2));
+        match std::env::var(PAYLOAD_STAGE).unwrap().as_str() {
+            "write" => {
+                lock(&persist.shared.drafts).before_publish = Some(Box::new(|| {
+                    // single-threaded libtest may leave the test name on this line.
+                    println!("\nPAYLOAD VISIBLE");
+                    std::io::stdout().flush().unwrap();
+                    let mut request = [0];
+                    std::io::stdin().read_exact(&mut request).unwrap();
+                    assert_eq!(&request, b"?");
+                    println!("CHECKPOINT OBSERVED");
+                    std::io::stdout().flush().unwrap();
+                    std::io::stdin().read_exact(&mut request).unwrap();
+                    assert_eq!(&request, b"!");
+                }));
+                persist.draft(&session, NEW_DRAFT);
+                persist.flush().unwrap();
+            }
+            "publish" => assert_eq!(restored.session(&session).draft, NEW_DRAFT),
+            "restart" => assert_eq!(restored.session(&session).draft, PRIOR_DRAFT),
+            stage => panic!("unexpected stage: {stage}"),
+        }
+        assert_eq!(restored.session(&small).draft, SMALL_DRAFT);
+        assert_payload_aside(
+            &records,
+            std::env::var_os("EV_TEST_PAYLOAD_WINDOW_ASIDE").is_some(),
+        );
+    }
+
     #[test]
     fn only_a_known_draft_replaces_an_unresolved_payload() {
         let key = key(1);
@@ -2035,7 +2126,7 @@ mod tests {
             .path();
         let mtime = payload.metadata().unwrap().modified().unwrap();
         let (new, restored) = Persist::open(isolated.clone()).unwrap();
-        assert!(restored.session(&key).draft.is_empty());
+        assert_eq!(restored.session(&key).draft, "");
         for (writer, records) in [(&old, &legacy), (&new, &isolated)] {
             writer.tabs([&key].into_iter(), Some(0));
             for draft in ["first edit", "second edit", ""] {
@@ -2223,89 +2314,12 @@ mod tests {
 
     #[test]
     fn recorder_payload_before_manifest() {
-        use std::io::{BufRead, Read, Write};
-        use std::process::{Child, Command, ExitStatus, Stdio};
+        use std::io::{BufRead, Write};
+        use std::process::{Command, Stdio};
 
-        struct Process(Child);
-        impl Process {
-            fn finish(&mut self) -> ExitStatus {
-                let until = std::time::Instant::now() + Duration::from_secs(10);
-                loop {
-                    if let Some(status) = self.0.try_wait().unwrap() {
-                        return status;
-                    }
-                    assert!(std::time::Instant::now() < until, "child did not exit");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-        }
-        impl Drop for Process {
-            fn drop(&mut self) {
-                if !matches!(self.0.try_wait(), Ok(Some(_))) {
-                    let _ = self.0.kill();
-                    let _ = self.0.wait();
-                }
-            }
-        }
-
-        const PATH: &str = "EV_TEST_PAYLOAD_WINDOW_PATH";
-        const STAGE: &str = "EV_TEST_PAYLOAD_WINDOW_STAGE";
-        const A: &str = "prior draft café";
-        const B: &str = "new draft 雪";
-        const SMALL: &str = "unrelated draft";
-        const RECOVERY: &str = "moved-aside draft";
         let (session, small, recovery) = (key(1), key(2), key(3));
-        let published = |records: &Records| {
-            let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
-                panic!("expected current manifest");
-            };
-            file
-        };
-        let assert_aside = |records: &Records, expected: bool| {
-            let path = records
-                .workbench_directory()
-                .join("workbench.json.unusable");
-            if expected {
-                let file: WorkbenchFile =
-                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-                let name = record_key(&recovery).name();
-                assert_eq!(
-                    draft_payload::load(records, &file.content.drafts[&name]).unwrap(),
-                    RECOVERY
-                );
-            } else {
-                assert!(!path.exists());
-            }
-        };
-        if let Some(path) = std::env::var_os(PATH) {
-            let records = Records::new(path).isolated();
-            let (persist, restored) = Persist::open(records.clone()).unwrap();
-            match std::env::var(STAGE).unwrap().as_str() {
-                "write" => {
-                    lock(&persist.shared.drafts).before_publish = Some(Box::new(|| {
-                        // single-threaded libtest may leave the test name on this line.
-                        println!("\nPAYLOAD VISIBLE");
-                        std::io::stdout().flush().unwrap();
-                        let mut request = [0];
-                        std::io::stdin().read_exact(&mut request).unwrap();
-                        assert_eq!(&request, b"?");
-                        println!("CHECKPOINT OBSERVED");
-                        std::io::stdout().flush().unwrap();
-                        std::io::stdin().read_exact(&mut request).unwrap();
-                        assert_eq!(&request, b"!");
-                    }));
-                    persist.draft(&session, B);
-                    persist.flush().unwrap();
-                }
-                "publish" => assert_eq!(restored.session(&session).draft, B),
-                "restart" => assert_eq!(restored.session(&session).draft, A),
-                stage => panic!("unexpected stage: {stage}"),
-            }
-            assert_eq!(restored.session(&small).draft, SMALL);
-            assert_aside(
-                &records,
-                std::env::var_os("EV_TEST_PAYLOAD_WINDOW_ASIDE").is_some(),
-            );
+        if let Some(path) = std::env::var_os(PAYLOAD_PATH) {
+            payload_child(path);
             return;
         }
 
@@ -2315,7 +2329,7 @@ mod tests {
                 let records = Records::new(dir.path()).isolated();
                 if aside {
                     let (persist, _) = Persist::open(records.clone()).unwrap();
-                    persist.draft(&recovery, RECOVERY);
+                    persist.draft(&recovery, RECOVERY_DRAFT);
                     persist.flush().unwrap();
                     drop(persist);
                     let mut file = published(&records);
@@ -2324,8 +2338,8 @@ mod tests {
                 }
                 let (persist, _) = Persist::open(records.clone()).unwrap();
                 persist.tabs([&session, &small].into_iter(), Some(0));
-                persist.draft(&session, A);
-                persist.draft(&small, SMALL);
+                persist.draft(&session, PRIOR_DRAFT);
+                persist.draft(&small, SMALL_DRAFT);
                 persist.flush().unwrap();
                 drop(persist);
                 let mut command = Command::new(std::env::current_exe().unwrap());
@@ -2335,14 +2349,14 @@ mod tests {
                         "persist::tests::recorder_payload_before_manifest",
                         "--nocapture",
                     ])
-                    .env(PATH, dir.path())
+                    .env(PAYLOAD_PATH, dir.path())
                     .env_remove("EV_TEST_PAYLOAD_WINDOW_ASIDE");
                 if aside {
                     command.env("EV_TEST_PAYLOAD_WINDOW_ASIDE", "1");
                 }
                 let mut child = Process(
                     command
-                        .env(STAGE, "write")
+                        .env(PAYLOAD_STAGE, "write")
                         .stdin(Stdio::piped())
                         .stdout(Stdio::piped())
                         .spawn()
@@ -2371,15 +2385,16 @@ mod tests {
                 let name = record_key(&session).name();
                 assert_eq!(
                     draft_payload::load(&records, &file.content.drafts[&name]).unwrap(),
-                    A
+                    PRIOR_DRAFT
                 );
                 let payloads = records.workbench_directory().join("draft-payloads");
                 assert!(
                     std::fs::read_dir(payloads)
                         .unwrap()
-                        .any(|entry| std::fs::read(entry.unwrap().path()).unwrap() == B.as_bytes())
+                        .any(|entry| std::fs::read(entry.unwrap().path()).unwrap()
+                            == NEW_DRAFT.as_bytes())
                 );
-                assert_aside(&records, aside);
+                assert_payload_aside(&records, aside);
                 if kill {
                     child.0.kill().unwrap();
                     assert!(!child.finish().success());
@@ -2389,7 +2404,7 @@ mod tests {
                 }
                 let mut reopen = Process(
                     command
-                        .env(STAGE, if kill { "restart" } else { "publish" })
+                        .env(PAYLOAD_STAGE, if kill { "restart" } else { "publish" })
                         .stdin(Stdio::null())
                         .stdout(Stdio::inherit())
                         .spawn()
@@ -2465,9 +2480,7 @@ mod tests {
                 transaction.push(pass);
                 sync.push(synced);
                 let start = Instant::now();
-                let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
-                    panic!("expected durable manifest");
-                };
+                let file = published(&records);
                 let name = record_key(&session).name();
                 let reference = &file.content.drafts[&name];
                 assert!(matches!(reference, Draft::Payload(_)));
@@ -2509,9 +2522,7 @@ mod tests {
             persist.draft(&key(3), "recovery draft");
             persist.flush().unwrap();
             drop(persist);
-            let Loaded::Ready(mut file) = WorkbenchFile::load(&records.workbench()) else {
-                panic!("expected published manifest");
-            };
+            let mut file = published(&records);
             recovery.clone_from(&file.content.drafts);
             file.version += 1;
             std::fs::write(records.workbench(), file.encode().unwrap()).unwrap();
@@ -2523,9 +2534,7 @@ mod tests {
         persist.draft(&other, other_text);
 
         let read_manifest = || {
-            let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
-                panic!("expected published workbench");
-            };
+            let file = published(&records);
             file.content.drafts
         };
         let measure = |stage: &str| {
@@ -2623,9 +2632,7 @@ mod tests {
         persist.flush().expect("publish original draft");
         drop(persist);
 
-        let Loaded::Ready(mut file) = WorkbenchFile::load(&records.workbench()) else {
-            panic!("expected published workbench");
-        };
+        let mut file = published(&records);
         assert!(matches!(file.content.drafts[&name], Draft::Payload(_)));
         file.version += 1;
         let unsupported = file.encode().expect("encode unsupported workbench");
@@ -2767,9 +2774,7 @@ mod tests {
         save(&mut state, "visible", |directory| {
             let records = Records::new(directory.parent().unwrap());
             let name = "alpha/s1";
-            let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
-                panic!("manifest rename must be visible before sync");
-            };
+            let file = published(&records);
             assert_eq!(
                 draft_payload::load(&records, &file.content.drafts[name]).unwrap(),
                 "visible"
@@ -2783,9 +2788,7 @@ mod tests {
             atomic::sync_directory,
         )
         .expect_err("new draft refused");
-        let Loaded::Ready(file) = WorkbenchFile::load(&records.workbench()) else {
-            panic!("manifest")
-        };
+        let file = published(&records);
         assert_eq!(
             draft_payload::load(&records, &file.content.drafts[name]).unwrap(),
             "visible"
@@ -2846,9 +2849,7 @@ mod tests {
         persist.tabs([key(1), key(2), key(3)].iter(), Some(0));
         persist.flush().expect("seed tabs");
         drop(persist);
-        let Loaded::Ready(mut file) = WorkbenchFile::load(&records.workbench()) else {
-            panic!("seed workbench");
-        };
+        let mut file = published(&records);
         file.content
             .drafts
             .insert("alpha/s1".into(), Draft::Inline("inline draft".into()));
