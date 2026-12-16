@@ -99,18 +99,17 @@ leave the center when the server reports them read. Esc closes the center.
 
 Start with `/archive` or **Archive** in the session's menu.
 
-**Archiving starts at once, without confirmation. It stops active work,
-closes the session and its unarchived subagent sessions, and can remove
-their clean managed workspaces. Their history stays.** A directory you
+**Archiving stops active work, closes the session and its unarchived
+subagent sessions, and can remove their clean managed workspaces. Their
+history stays.** If another client has control, the first attempt asks
+for confirmation. Click again to take control and archive. A directory you
 chose and a session volume are left alone; see [Sessions](../sessions.md).
 
 If uncommitted files or unpushed commits prevent cleanup, the workspace
 stays and Archives reports that cleanup is incomplete. Inspect and keep
 that work before choosing **Retry archive cleanup** in the session menu
 or **Finish archive cleanup** in Archives. The archive review page and
-its workspace discard flow are not available in this viewer. If another
-client has control, the first attempt asks for confirmation; click again
-to take control and archive.
+its workspace discard flow are not available in this viewer.
 
 ## Archives
 

@@ -233,7 +233,7 @@ the box. A click on a suggestion takes it too.
 | `/effort LEVEL` | Switch the reasoning effort. |
 | `/stop` | Stop the running turn. Without one, the viewer reports `No turn is running`. |
 | `/draw` | Open the drawing canvas to make an attachment. |
-| `/goal` | Followed by a space, or picked from its chip, turn the box into Goal mode: Enter sets its text as the objective, and the session works toward it until Jev verifies it. Backspace in the empty box leaves Goal mode. Pause, resume, edit, and clear a goal in Details. |
+| `/goal` | Type a space after `/goal` or pick its chip. Press Enter to set the objective. The working model checks completion. Backspace in the empty box leaves Goal mode. Pause, resume, edit, and clear a goal in Details. |
 | `/plan` | Followed by a space, or picked from its chip, turn the box into Plan mode at once; the words after it stay as your next message. Backspace in the empty box leaves Plan mode; the Plan line implements a ready plan. See [Planning](planning.md). |
 | `/compact` | Not built yet. |
 | `/voice`, `/voice on`, `/voice off`, `/voice mute`, `/voice unmute` | Talk to this session. `/voice` alone is `/voice on`. See [Composer](composer.md). |
@@ -260,9 +260,9 @@ sends it as an ordinary message.
 control. Typing `/plan` takes control at once. A refused archive can be
 requested again to take control.
 
-Starting or resuming a goal needs a server that supports goals. Otherwise
-the server refuses the objective and says why. See
-[Decide](../decide.md) for Jev.
+Starting or resuming a goal needs a server and provider that support goal
+tools. Otherwise the server refuses the objective and says why. See
+[Goals](../goals.md).
 
 ## Source
 
