@@ -20,6 +20,7 @@ use serde_json::json;
 use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
+use std::sync::LazyLock;
 
 pub use ev_protocol::{CODEMODE_FORBIDDEN as FORBIDDEN, CODEMODE_TOOL as TOOL};
 
@@ -358,24 +359,22 @@ pub fn spec(lab: Option<&Path>) -> ToolSpec {
 
 /// Match built-in examples to the session's tools. Lab overrides are verbatim.
 pub fn spec_with_tools(lab: Option<&Path>, offers: impl Fn(&str) -> bool) -> ToolSpec {
-    let description = match prompt_text(lab, "codemode-tool.md", DESCRIPTION) {
-        Cow::Owned(custom) => custom,
-        Cow::Borrowed(builtin) => {
-            let mut text = String::with_capacity(builtin.len());
-            append_guarded(&mut text, builtin, offers);
-            text
-        }
-    };
+    static DIRECT_ONLY: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "\nDirect-only tools (not callable inside code mode): `{}`; call them directly instead. Code mode cannot call itself.",
+            FORBIDDEN.join("`, `")
+        )
+    });
+    let source = prompt_text(lab, "codemode-tool.md", DESCRIPTION);
+    let mut description = String::with_capacity(source.len() + DIRECT_ONLY.len());
+    match source {
+        Cow::Owned(custom) => description.push_str(&custom),
+        Cow::Borrowed(builtin) => append_guarded(&mut description, builtin, offers),
+    }
+    description.push_str(&DIRECT_ONLY);
     ToolSpec {
         name: TOOL.into(),
-        description: format!(
-            "{description}\nDirect-only tools (not callable inside code mode): {}; call them directly instead. Code mode cannot call itself.",
-            FORBIDDEN
-                .iter()
-                .map(|name| format!("`{name}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        description,
         parameters: json!({
             "type":"object",
             "required":["source"],
