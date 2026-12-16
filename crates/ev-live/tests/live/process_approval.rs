@@ -4,20 +4,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_live::row::ProcessStatus;
+use ev_live::row::{ProcessStatus, RowId, ToolState};
 use ev_live::{Folder, RowBody, SessionSnap, Signal};
 use serde_json::{Value, json};
 
 struct Journal {
     folder: Folder,
-    seq: u64,
+    events: Vec<Signal>,
 }
 
 impl Journal {
     fn new() -> Self {
         let mut journal = Self {
             folder: Folder::new(Arc::from("s")),
-            seq: 0,
+            events: Vec::new(),
         };
         journal.push("session", json!({"id": "s", "cwd": "/work"}));
         journal.push("turn.start", json!({"id": "t1"}));
@@ -34,48 +34,79 @@ impl Journal {
     }
 
     fn push(&mut self, kind: &str, payload: Value) {
-        self.seq += 1;
-        let mut event = json!({"seq": self.seq, "time": format!("2026-11-01T12:00:{:02}Z", self.seq % 60), "type": kind});
+        let seq = self.events.len() + 1;
+        let mut event =
+            json!({"seq": seq, "time": format!("2026-11-01T12:00:{:02}Z", seq % 60), "type": kind});
         event[kind.replace('.', "_")] = payload;
-        self.folder.apply(vec![Signal::Event(Box::new(
-            serde_json::from_value(event).expect("event"),
-        ))]);
+        let event = Signal::Event(Box::new(serde_json::from_value(event).expect("event")));
+        self.events.push(event.clone());
+        self.folder.apply([event]);
     }
 
     fn snap(&mut self) -> SessionSnap {
-        self.folder.snapshot(Duration::ZERO)
+        let live = self.folder.snapshot(Duration::ZERO);
+        let mut replay = Folder::new(Arc::from("s"));
+        replay.apply(self.events.clone());
+        let cold = replay.snapshot(Duration::ZERO);
+        assert_eq!(process(&live), process(&cold));
+        assert_eq!(live.open_turn, cold.open_turn);
+        assert_eq!(live.approval, cold.approval);
+        live
     }
 }
 
-fn process_of_the_call(snap: &SessionSnap) -> Option<ProcessStatus> {
-    snap.rows.iter().find_map(|row| match &*row.body {
-        RowBody::Tool(line) => line.process,
-        _ => None,
-    })
+fn process(snap: &SessionSnap) -> (RowId, ProcessStatus, ToolState) {
+    snap.rows
+        .iter()
+        .find_map(|row| match &*row.body {
+            RowBody::Tool(line) => line.process.map(|status| (row.id, status, line.state)),
+            _ => None,
+        })
+        .expect("shell process row")
 }
 
-#[test]
-fn a_call_waiting_for_approval_says_so_until_it_is_decided() {
+fn waiting_for_approval() -> (Journal, RowId) {
     let mut journal = Journal::new();
-    // the call is shown before its approval arrives, as it streams
-    assert_eq!(
-        process_of_the_call(&journal.snap()),
-        Some(ProcessStatus::Awaiting)
-    );
+    let (id, status, _) = process(&journal.snap());
+    assert_eq!(status, ProcessStatus::Awaiting);
     journal.push(
         "approval",
         json!({"id": "a1", "call_id": "c1", "tool": "shell", "effect": "run make"}),
     );
     let snap = journal.snap();
-    let status = process_of_the_call(&snap);
-    assert_eq!(status, Some(ProcessStatus::AwaitingApproval));
-    assert_eq!(status.unwrap().label(), "Waiting for your approval");
+    assert!(snap.approval.is_some());
+    assert_eq!(snap.open_turn.as_deref(), Some("t1"));
+    let waiting = process(&snap);
+    assert_eq!(
+        waiting,
+        (id, ProcessStatus::AwaitingApproval, ToolState::Running)
+    );
+    assert_eq!(waiting.1.label(), "Waiting for your approval");
+    (journal, id)
+}
 
+#[test]
+fn a_call_waiting_for_approval_says_so_until_it_is_decided() {
+    let (mut journal, id) = waiting_for_approval();
     journal.push("decision", json!({"approval": "a1", "approved": true}));
     let snap = journal.snap();
+    assert!(snap.approval.is_none());
+    assert_eq!(snap.open_turn.as_deref(), Some("t1"));
     assert_eq!(
-        process_of_the_call(&snap),
-        Some(ProcessStatus::Awaiting),
-        "once decided, the server's word stands"
+        process(&snap),
+        (id, ProcessStatus::Awaiting, ToolState::Running)
+    );
+}
+
+#[test]
+fn an_interrupted_turn_retains_its_undecided_approval_on_replay() {
+    let (mut journal, id) = waiting_for_approval();
+    journal.push("turn.end", json!({"id":"t1", "status":"interrupted"}));
+    let snap = journal.snap();
+    assert!(snap.approval.is_none());
+    assert!(snap.open_turn.is_none());
+    assert_eq!(
+        process(&snap),
+        (id, ProcessStatus::AwaitingApproval, ToolState::Running)
     );
 }
