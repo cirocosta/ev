@@ -1,7 +1,19 @@
 @testable import ev
 import EvKit
 import Foundation
+import Synchronization
 import Testing
+
+private final class PhotoReads: Sendable {
+    private let paths = Mutex<[URL]>([])
+
+    func read(_ url: URL) throws -> Data {
+        paths.withLock { $0.append(url) }
+        return try Data(contentsOf: url)
+    }
+
+    var files: [URL] { paths.withLock { $0 } }
+}
 
 /// An inbox with one share of two photos, and a start of the first,
 /// handed off: its first message is kept by `FirstInputs`.
@@ -168,42 +180,25 @@ struct PendingStartTests {
     /// no New Session page takes them back while it is held, and a file
     /// the cleanup could neither remove nor record stays taken.
     @Test func aRecoveredHandoffClaimsItsSharedFilesFirst() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "share-\(UUID().uuidString)")
-        let inbox = ShareInbox(root: root)
-        let source = root.deletingLastPathComponent().appending(path: "src-\(UUID().uuidString)")
-        try Data("picture".utf8).write(to: source)
-        var share = try inbox.stage()
-        try share.add(fileAt: source)
-        try share.publish()
-        let file = try #require(inbox.waiting().first)
-
-        var attempt = sent(photos: 1)
-        attempt.photos[0].source = file
-        let starts = PendingStarts(directory: directory)
-        try await starts.save(#require(PendingStart(attempt, inbox: inbox)))
-        let firsts = FirstInputs(directory: firstsDirectory, starts: starts)
-        let ref = SessionRef(server: server, id: attempt.id)
-        _ = await firsts.start(FirstInput(id: attempt.firstInput, text: "look"), pairing: pairing.pairing, for: ref)
+        let s = try await handedOff()
+        let removing = Mutex(false)
+        let resume = DispatchSemaphore(value: 0)
+        let starts = PendingStarts(directory: directory, inbox: s.inbox, removeRecord: { url in
+            removing.withLock { $0 = true }
+            _ = resume.wait(timeout: .now() + 5)
+            try FileManager.default.removeItem(at: url)
+        })
         let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
-
-        let (released, release) = AsyncStream<Void>.makeStream()
         let offered = Task {
-            await starts.offered(in: model, firsts: firsts, inbox: inbox) { files in
-                for await _ in released {
-                    break
-                }
-                return files // neither removed nor recorded
-            }
+            await starts.offered(in: model, firsts: s.firsts) { $0 } // neither removed nor recorded
         }
-        for _ in 0 ..< 200 where !ShareIntake.isClaimed(file) {
-            await Task.yield()
-        }
-        #expect(ShareIntake.isClaimed(file), "not claimed while its cleanup is held")
-        #expect(await ShareIntake(inbox: inbox).available().isEmpty)
-        release.yield()
+        defer { resume.signal() }
+        try #require(await waitForDelivery { removing.withLock { $0 } })
+        let otherPage = ShareIntake(inbox: s.inbox)
+        #expect(await otherPage.claim(room: 2) == [s.other], "the handed-off photo belongs to recovery")
+        resume.signal()
         #expect(await offered.value == nil)
-        #expect(ShareIntake.isClaimed(file), "a file neither removed nor recorded was given back")
-        #expect(await ShareIntake(inbox: inbox).available().isEmpty)
+        #expect(ShareIntake.isClaimed(s.photo), "a file neither removed nor recorded was given back")
     }
 
     private func handedOff() async throws -> HandedOff {
@@ -300,7 +295,8 @@ struct PendingStartTests {
         try await s.starts.save(#require(PendingStart(attempt, inbox: s.inbox)))
         try Data().write(to: s.root.appending(path: ".acknowledged.d"))
         let before = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        #expect(before.count == 1)
+        #expect(before.contains { $0.pathExtension == "json" })
+        #expect(before.contains { $0.pathExtension == "photos" })
 
         let clock = ContinuousClock()
         let ref = SessionRef(server: server, id: attempt.id)
@@ -340,7 +336,11 @@ struct PendingStartTests {
         let firsts = FirstInputs(directory: firstsDirectory, starts: starts)
         #expect(await firsts.pending(ref, pairing: pairing.pairing) != nil, "the first input went before the start")
         let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
-        #expect(await starts.offered(in: model, firsts: firsts, inbox: s.inbox) { $0 } == nil, "offered as a new start")
+        let offer = await starts.offered(in: model, firsts: firsts, inbox: s.inbox) { files in
+            Issue.record("Shared files must survive a failed retirement")
+            return files
+        }
+        #expect(offer == nil, "offered as a new start")
         #expect(await !ShareIntake(inbox: s.inbox).available().contains(s.photo), "a page can claim the photo again")
     }
 
@@ -355,7 +355,7 @@ struct PendingStartTests {
         let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
         let ref = SessionRef(server: server, id: original.id)
         try await starts.save(#require(PendingStart(original)))
-        #expect(await starts.offered(in: model, firsts: firsts)?.0.session == original.id, "not handed off yet")
+        #expect(await starts.offered(in: model, firsts: firsts)?.start.session == original.id, "not handed off yet")
 
         // the handoff: kept under the attempt's own input id.
         let written = await firsts.start(
@@ -385,5 +385,95 @@ struct PendingStartTests {
         #expect(pending.sources == ["0001-share/00", nil])
         let restored = try #require(pending.attempt(pairing: pairing, inbox: inbox))
         #expect(restored.photos.map(\.source) == [shared, nil])
+    }
+}
+
+extension PendingStartTests {
+    @Test func coldDiscoveryReadsOnlyTheOldestEligiblePayload() async throws {
+        let writer = PendingStarts(directory: directory, inbox: nil)
+        var stale = sent(photos: 1)
+        stale.pairing = Endpoint(baseURL: server, token: "old", pairing: "old")
+        let handed = sent(photos: 1)
+        let chosen = sent(photos: 2)
+        let newer = sent(photos: 1)
+        for (at, attempt) in [stale, handed, chosen, newer].enumerated() {
+            try await writer.save(#require(PendingStart(attempt, now: Date(timeIntervalSince1970: Double(at + 1)))))
+        }
+        let firsts = FirstInputs(directory: firstsDirectory)
+        let first = FirstInput(
+            id: handed.firstInput, text: "look", photos: handed.photos.map(\.staged), requiresPlanning: true
+        )
+        #expect(await firsts
+            .start(first, pairing: pairing.pairing, for: SessionRef(server: server, id: handed.id)) != nil)
+        let reads = PhotoReads()
+        let cold = PendingStarts(directory: directory, inbox: nil, readPhoto: reads.read)
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+        let result = try #require(await cold.offered(in: model, firsts: firsts))
+        #expect(result.start.session == chosen.id)
+        #expect(result.start.photos == chosen.photos.map(\.staged))
+        let ref = SessionRef(server: server, id: chosen.id)
+        let key = StagedPhotoFiles(directory: directory).manifest(ref).deletingPathExtension().lastPathComponent
+        #expect(reads.files.count == chosen.photos.count)
+        #expect(reads.files.allSatisfy { $0.pathComponents.contains(key + ".photos") })
+        #expect(await cold.isCurrent(result))
+        try await writer.save(#require(PendingStart(chosen)))
+        #expect(await !cold.isCurrent(result), "a new record replaced the offer during thumbnail preparation")
+    }
+
+    @Test func coldDiscoveryDoesNotReadIneligiblePayloads() async throws {
+        let writer = PendingStarts(directory: directory, inbox: nil)
+        var stale = sent(photos: 1)
+        stale.pairing = Endpoint(baseURL: server, token: "old", pairing: "old")
+        let handed = sent(photos: 1)
+        try await writer.save(#require(PendingStart(stale, now: Date(timeIntervalSince1970: 1))))
+        try await writer.save(#require(PendingStart(handed, now: Date(timeIntervalSince1970: 2))))
+        let firsts = FirstInputs(directory: firstsDirectory)
+        let first = FirstInput(
+            id: handed.firstInput, text: "look", photos: handed.photos.map(\.staged), requiresPlanning: true
+        )
+        #expect(await firsts
+            .start(first, pairing: pairing.pairing, for: SessionRef(server: server, id: handed.id)) != nil)
+        let reads = PhotoReads()
+        let cold = PendingStarts(directory: directory, inbox: nil, readPhoto: reads.read)
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+        #expect(await cold.offered(in: model, firsts: firsts) == nil)
+        #expect(reads.files.isEmpty)
+    }
+
+    @Test func pairingChangedDuringPhotoReadCancelsTheOffer() async throws {
+        let reading = Mutex(false)
+        let resume = DispatchSemaphore(value: 0)
+        let starts = PendingStarts(directory: directory, inbox: nil, readPhoto: { url in
+            reading.withLock { $0 = true }
+            _ = resume.wait(timeout: .now() + 5)
+            return try Data(contentsOf: url)
+        })
+        try await starts.save(#require(PendingStart(sent(photos: 1))))
+        let firsts = FirstInputs(directory: firstsDirectory)
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+        let offer = Task { await starts.offered(in: model, firsts: firsts) }
+        defer { resume.signal() }
+        try #require(await waitForDelivery { reading.withLock { $0 } })
+        model.reconcile([EvClient(endpoint: Endpoint(baseURL: server, token: "other", pairing: "new"))])
+        resume.signal()
+        #expect(await offer.value == nil)
+    }
+
+    @Test func legacyInlineRecordStillRecoversAndNewManifestFailsClosedForOldReaders() async throws {
+        let pending = try #require(PendingStart(sent(photos: 1)))
+        let writer = PendingStarts(directory: directory, inbox: nil)
+        try await writer.save(pending)
+        let manifest = try #require(FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil
+        ).first { $0.pathExtension == "json" })
+        let newData = try Data(contentsOf: manifest)
+        #expect((try? JSONDecoder().decode(PendingStart.self, from: newData)) == nil)
+        try JSONEncoder().encode(pending).write(to: manifest, options: .atomic)
+        let reads = PhotoReads()
+        let cold = PendingStarts(directory: directory, inbox: nil, readPhoto: reads.read)
+        let model = SessionsModel(clients: [EvClient(endpoint: pairing)])
+        let found = try #require(await cold.offered(in: model, firsts: FirstInputs(directory: firstsDirectory)))
+        #expect(found.start == pending)
+        #expect(reads.files.isEmpty, "legacy photos are inline, not external reads")
     }
 }

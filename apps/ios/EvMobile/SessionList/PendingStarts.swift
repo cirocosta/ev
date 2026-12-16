@@ -22,7 +22,7 @@ struct PendingStart: Codable, Equatable {
     let firstInput: String
     let text: String
     let mode: String?
-    let photos: [StagedPhoto]
+    var photos: [StagedPhoto]
     /// Each photo's shared file in the inbox (`ShareInbox.name(of:)`),
     /// so a start kept after a relaunch can still acknowledge it.
     let sources: [String?]
@@ -101,7 +101,7 @@ enum ResumePayload {
     }
 }
 
-/// One small file per pending start, written before the request goes.
+/// Publish photo bytes before the small record that makes a start recoverable.
 actor PendingStarts {
     static let shared = PendingStarts(directory: URL.applicationSupportDirectory.appending(path: "pending-starts"))
 
@@ -112,41 +112,98 @@ actor PendingStarts {
         static let hold = ProcessInfo.processInfo.environment["EV_START_HOLD"]
     #endif
 
-    private let directory: URL
+    private let files: StagedPhotoFiles
+    private var swept = false
+    private var directory: URL { files.directory }
     private let removeRecord: @Sendable (URL) throws -> Void
     /// Where the starts' shared photos are.
     nonisolated let inbox: ShareInbox?
 
     init(
         directory: URL, inbox: ShareInbox? = ShareInbox(),
-        removeRecord: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
+        removeRecord: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
+        readPhoto: @escaping @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) }
     ) {
-        self.directory = directory
+        files = StagedPhotoFiles(directory: directory, readPhoto: readPhoto)
         self.inbox = inbox
         self.removeRecord = removeRecord
     }
 
-    /// On disk when it returns.
-    func save(_ start: PendingStart) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        // A receipt belongs to the previous record at this key. Do not hide a new start behind it.
-        guard try readIfPresent(file(start.server, start.session, Self.receipt)) == nil else {
-            throw CocoaError(.fileWriteFileExists)
-        }
-        try JSONEncoder().encode(start).write(to: file(start.server, start.session), options: .atomic)
+    /// The envelope prevents an older app from opening a start without its photos.
+    private struct Manifest: Codable {
+        let payload: PendingStart
+        let photoSet: StagedPhotoFiles.PhotoSet
     }
 
-    /// Every start still pending, oldest first; one retired, whose
-    /// record could not be deleted, is not.
-    func all() -> [PendingStart] {
+    func save(_ start: PendingStart) throws {
+        let ref = SessionRef(server: start.server, id: start.session)
+        try StagedPhotoFiles.mutation.withLock {
+            // A receipt belongs to the previous record at this key.
+            guard try readIfPresent(receipt(start.server, start.session)) == nil else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            try files.publish(start.photos, at: ref) { set in
+                var metadata = start
+                metadata.photos = []
+                let record = Manifest(payload: metadata, photoSet: set)
+                try JSONEncoder().encode(record).write(to: files.manifest(ref), options: .atomic)
+            }
+        }
+    }
+
+    private func candidates() -> [Head] {
+        if !swept {
+            swept = true
+            files.sweepOrphans { data in
+                guard let record = try? JSONDecoder().decode(Manifest.self, from: data),
+                      record.payload.photos.isEmpty, !record.photoSet.photos.isEmpty else { return nil }
+                return (SessionRef(server: record.payload.server, id: record.payload.session), record.photoSet.id)
+            }
+        }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
         let retired = Set(names.filter { $0.hasSuffix(Self.receipt) }.map { $0.dropLast(Self.receipt.count) })
-        return names.compactMap { name in
+        return names.compactMap { name -> Head? in
             guard name.hasSuffix(Self.record), !retired.contains(name.dropLast(Self.record.count)),
-                  let data = try? Data(contentsOf: directory.appending(path: name)) else { return nil }
-            return try? JSONDecoder().decode(PendingStart.self, from: data)
+                  let data = try? Data(contentsOf: directory.appending(path: name)),
+                  let head = try? Head.read(data),
+                  files.manifest(head.ref).lastPathComponent == name else { return nil }
+            return head
+        }.sorted { ($0.at, $0.session) < ($1.at, $1.session) }
+    }
+
+    private func load(_ head: Head) -> PendingStart? {
+        guard let data = try? Data(contentsOf: files.manifest(head.ref)),
+              Head.digest(data) == head.fingerprint, isUnretired(head.server, head.session) else { return nil }
+        let decoder = JSONDecoder()
+        guard let record = try? decoder.decode(Manifest.self, from: data) else {
+            // Older versions saved photos inline. Decode them only if this start was selected.
+            return try? decoder.decode(PendingStart.self, from: data)
         }
-        .sorted { $0.at < $1.at }
+        var start = record.payload
+        guard start.photos.isEmpty, !record.photoSet.photos.isEmpty,
+              let photos = files.load(record.photoSet, at: head.ref) else { return nil }
+        start.photos = photos
+        return start
+    }
+
+    func all() -> [PendingStart] {
+        candidates().compactMap(load)
+    }
+
+    private func isUnretired(_ server: URL, _ session: String) -> Bool {
+        do { return try readIfPresent(receipt(server, session)) == nil } catch { return false }
+    }
+
+    struct Offer {
+        let start: PendingStart
+        let endpoint: Endpoint
+        fileprivate let fingerprint: String
+    }
+
+    func isCurrent(_ offer: Offer) -> Bool {
+        let start = offer.start
+        return isUnretired(start.server, start.session)
+            && (try? head(start.server, start.session))?.fingerprint == offer.fingerprint
     }
 
     /// The first message `input` of the session reached the server, or
@@ -191,10 +248,16 @@ actor PendingStarts {
         } catch { return nil }
     }
 
+    private func retireHandoff(_ candidate: Head) -> Bool {
+        guard let current = try? head(candidate.server, candidate.session),
+              current.fingerprint == candidate.fingerprint else { return false }
+        return retire(current) != nil
+    }
+
     private func retire(_ head: Head) -> [URL]? {
         let retired: Retired
         do {
-            if let data = try readIfPresent(file(head.server, head.session, Self.receipt)) {
+            if let data = try readIfPresent(receipt(head.server, head.session)) {
                 let existing = try JSONDecoder().decode(Retired.self, from: data)
                 guard existing.server == head.server, existing.session == head.session,
                       existing.firstInput == head.firstInput,
@@ -215,8 +278,12 @@ actor PendingStarts {
     /// Remove only a record already verified by this actor, and check that it went.
     private func removeVerified(_ server: URL, _ session: String) -> Bool {
         do {
-            try removeRecord(file(server, session))
-            return try recordIsAbsent(server, session)
+            return try StagedPhotoFiles.mutation.withLock {
+                try removeRecord(file(server, session))
+                guard try recordIsAbsent(server, session) else { return false }
+                files.cleanup(SessionRef(server: server, id: session))
+                return true
+            }
         } catch { return false }
     }
 
@@ -232,7 +299,7 @@ actor PendingStarts {
             unmarked = retired.sources
         }
         if unmarked.isEmpty, recordGone {
-            try? FileManager.default.removeItem(at: file(retired.server, retired.session, Self.receipt))
+            try? FileManager.default.removeItem(at: receipt(retired.server, retired.session))
         } else if unmarked.count < retired.sources.count {
             var left = retired
             left.sources = unmarked
@@ -254,7 +321,7 @@ actor PendingStarts {
     /// files, for a caller that also claims and unlinks them.
     func retry(_ retired: Retired) -> [URL] {
         do {
-            guard let data = try readIfPresent(file(retired.server, retired.session, Self.receipt)),
+            guard let data = try readIfPresent(receipt(retired.server, retired.session)),
                   try JSONDecoder().decode(Retired.self, from: data) == retired else { return [] }
             let gone = try removeSurvivingRecord(retired)
             return finish(retired, recordGone: gone)
@@ -278,9 +345,24 @@ actor PendingStarts {
         let firstInput: String
         let pairing: String?
         let sources: [String?]
+        let at: Date
         var fingerprint = ""
+        var ref: SessionRef { SessionRef(server: server, id: session) }
 
-        enum CodingKeys: String, CodingKey { case server, session, firstInput, pairing, sources }
+        enum CodingKeys: String, CodingKey { case server, session, firstInput, pairing, sources, at }
+
+        static func read(_ data: Data) throws -> Self {
+            struct Envelope: Decodable { let payload: Head }
+            let decoder = JSONDecoder()
+            var head = try (try? decoder.decode(Envelope.self, from: data))?.payload
+                ?? decoder.decode(Head.self, from: data)
+            head.fingerprint = digest(data)
+            return head
+        }
+
+        static func digest(_ data: Data) -> String {
+            SHA256.hash(data: data).withUnsafeBytes(Hex.encode)
+        }
     }
 
     private func readIfPresent(_ url: URL) throws -> Data? {
@@ -293,8 +375,7 @@ actor PendingStarts {
 
     private func head(_ server: URL, _ session: String) throws -> Head? {
         guard let data = try readIfPresent(file(server, session)) else { return nil }
-        var head = try JSONDecoder().decode(Head.self, from: data)
-        head.fingerprint = SHA256.hash(data: data).withUnsafeBytes(Hex.encode)
+        let head = try Head.read(data)
         guard head.server == server, head.session == session else {
             throw CocoaError(.fileReadCorruptFile)
         }
@@ -319,7 +400,7 @@ actor PendingStarts {
     private func write(_ retired: Retired) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(retired).write(
-            to: file(retired.server, retired.session, Self.receipt),
+            to: receipt(retired.server, retired.session),
             options: .atomic
         )
     }
@@ -327,15 +408,18 @@ actor PendingStarts {
     /// The start's message is kept elsewhere now, or it never reached
     /// the server, or the person put it back in the draft.
     func remove(server: URL, session: String) {
-        try? FileManager.default.removeItem(at: file(server, session))
+        _ = removeVerified(server, session)
     }
 
     private static let record = ".json"
     private static let receipt = ".retired"
 
-    private func file(_ server: URL, _ session: String, _ suffix: String = PendingStarts.record) -> URL {
-        let digest = SHA256.hash(data: Data("\(server.absoluteString)\n\(session)".utf8))
-        return directory.appending(path: digest.withUnsafeBytes(Hex.encode) + suffix)
+    private func file(_ server: URL, _ session: String) -> URL {
+        files.manifest(SessionRef(server: server, id: session))
+    }
+
+    private func receipt(_ server: URL, _ session: String) -> URL {
+        file(server, session).deletingPathExtension().appendingPathExtension("retired")
     }
 }
 
@@ -346,41 +430,39 @@ extension PendingStarts {
     /// yet. One whose first message `FirstInputs` already keeps was
     /// handed off before the app ended: its record and shared files go,
     /// and the session's own recovery offers that message, once.
-    /// The shared files go as a page's acknowledgement does (#1893):
-    /// claimed before anything is awaited, so no page takes them back,
-    /// and one neither removed nor recorded stays taken.
+    /// A matching handoff retires before unlinking. Shared files are
+    /// claimed until removed or recorded (#1893).
     func offered(
         in model: SessionsModel, firsts: FirstInputs = .shared, inbox: ShareInbox? = nil,
         cleanup: ShareIntake.Cleanup? = nil
-    ) async -> (PendingStart, EvClient)? {
+    ) async -> Offer? {
         let inbox = inbox ?? self.inbox
-        func claim(_ names: [String]) -> Task<Void, Never>? {
-            inbox.map { inbox in
-                ShareIntake.retire(
-                    names.map(inbox.file(named:)),
-                    cleanup: cleanup ?? { files in await Task.detached { inbox.acknowledge(files) }.value }
-                )
+        // Reserve the shares on the main actor before waiting for disk. A failed
+        // receipt keeps the files claimed here and leaves the inbox intact.
+        func clean(_ names: [String], after commit: @escaping @Sendable () async -> Bool) async {
+            guard let inbox, !names.isEmpty else {
+                _ = await commit()
+                return
             }
+            await ShareIntake.retire(names.map(inbox.file(named:))) { files in
+                guard await commit() else { return files }
+                if let cleanup { return await cleanup(files) }
+                return await Task.detached { inbox.acknowledge(files) }.value
+            }.value
         }
-        // a retired start is never offered for its input: its photos are
-        // claimed in this process and marked again.
         for retired in await retired() {
-            let claimed = claim(retired.sources)
-            await retry(retired)
-            await claimed?.value
+            await clean(retired.sources) { await !self.retry(retired).isEmpty }
         }
-        for start in await all() {
-            guard let client = model.client(for: start.server), client.endpoint.pairing == start.pairing else {
-                continue
+        for head in await candidates() {
+            guard let client = model.client(for: head.server), let pairing = head.pairing,
+                  client.endpoint.pairing == pairing else { continue }
+            let handedOff = await firsts.keeps(head.firstInput, at: head.ref, pairing: pairing)
+            guard model.client(for: head.server)?.endpoint == client.endpoint else { continue }
+            if handedOff {
+                await clean(head.sources.compactMap(\.self)) { await self.retireHandoff(head) }
+            } else if let start = await load(head), model.client(for: head.server)?.endpoint == client.endpoint {
+                return Offer(start: start, endpoint: client.endpoint, fingerprint: head.fingerprint)
             }
-            let ref = SessionRef(server: start.server, id: start.session)
-            guard let kept = await firsts.pending(ref, pairing: start.pairing), kept.input.id == start.firstInput
-            else { return (start, client) }
-            // claimed in this process at once, retired on disk, then
-            // unlinked.
-            let claimed = claim(start.sources.compactMap(\.self))
-            await retire(server: start.server, session: start.session)
-            await claimed?.value
         }
         return nil
     }

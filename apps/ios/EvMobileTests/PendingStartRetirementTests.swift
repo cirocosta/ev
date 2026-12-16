@@ -42,7 +42,7 @@ struct PendingStartRetirementTests {
         let starts = PendingStarts(directory: directory, inbox: nil)
         try await starts.save(pending)
         let record = try #require(FileManager.default
-            .contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+            .contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first { $0.pathExtension == "json" })
         try Data("invalid".utf8).write(to: record)
         #expect(await !starts.settle(server: server, session: pending.session, input: pending.firstInput))
         #expect(await starts.retire(server: server, session: pending.session) == nil)
@@ -66,9 +66,10 @@ struct PendingStartRetirementTests {
             includingPropertiesForKeys: nil
         )
         .first { $0.pathExtension == "json" })
-        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any])
-        json["firstInput"] = "new-input"
-        try JSONSerialization.data(withJSONObject: json).write(to: record)
+        let endpoint = Endpoint(baseURL: server, token: "token", pairing: "pair")
+        var newer = try #require(pending.attempt(pairing: endpoint))
+        newer.firstInput = "new-input"
+        try JSONEncoder().encode(#require(PendingStart(newer))).write(to: record)
         _ = await PendingStarts(directory: directory, inbox: nil).retry(receipt)
         #expect(FileManager.default.fileExists(atPath: record.path()))
         #expect(await starts.retired().isEmpty)
@@ -90,7 +91,9 @@ struct PendingStartRetirementTests {
         _ = await cold.retry(receipt)
         #expect(try Data(contentsOf: record) == Data("invalid".utf8))
         var json = try #require(JSONSerialization.jsonObject(with: original) as? [String: Any])
-        json["session"] = "different-session"
+        var payload = try #require(json["payload"] as? [String: Any])
+        payload["session"] = "different-session"
+        json["payload"] = payload
         try JSONSerialization.data(withJSONObject: json).write(to: record)
         _ = await cold.retry(receipt)
         #expect(FileManager.default.fileExists(atPath: record.path()))
@@ -127,7 +130,9 @@ struct PendingStartRetirementTests {
             at: directory, includingPropertiesForKeys: nil
         ).first { $0.pathExtension == "json" })
         var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any])
-        json["text"] = "changed"
+        var payload = try #require(json["payload"] as? [String: Any])
+        payload["text"] = "changed"
+        json["payload"] = payload
         try JSONSerialization.data(withJSONObject: json).write(to: record)
         let cold = PendingStarts(directory: directory, inbox: nil)
         _ = await cold.retry(receipt)

@@ -182,6 +182,7 @@ struct FirstInputStorageTests {
         #expect(files.read(ref) != nil)
         #expect(await store.isCurrent(ticket, at: ref))
         #expect(await !store.isIntact(ticket, at: ref))
+        #expect(await !store.keeps(original.id, at: ref, pairing: ""), "keep the pending start's intact copy")
         #expect(await store.pending(ref) == nil)
         let retry = await store.start(
             original, pairing: "", for: ref

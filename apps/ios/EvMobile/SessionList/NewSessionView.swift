@@ -552,12 +552,15 @@ private extension NewSessionView {
     /// back as this page's attempt, with its place, machine and settings:
     /// its card shows what it saved, and Start waits for a choice.
     func findPendingStart() async {
-        guard sessionStart.attempt == nil, sessionStart.created == nil else { return }
-        guard let (start, client) = await PendingStarts.shared.offered(in: model) else { return }
+        guard sessionStart.attempt == nil, sessionStart.created == nil,
+              let offer = await PendingStarts.shared.offered(in: model) else { return }
+        let start = offer.start
         let inbox = ShareInbox()
         let previews = await Task.detached { start.photos.map { Composer.thumbnail($0.bytes) } }.value
-        guard sessionStart.attempt == nil, !starting,
-              let restored = start.attempt(pairing: client.endpoint, previews: previews, inbox: inbox)
+        guard await PendingStarts.shared.isCurrent(offer),
+              model.client(for: start.server)?.endpoint == offer.endpoint,
+              sessionStart.attempt == nil, sessionStart.created == nil, !starting,
+              let restored = start.attempt(pairing: offer.endpoint, previews: previews, inbox: inbox)
         else { return }
         // its shared files are its own: no adoption takes them again.
         photos.hold(restored.photos)

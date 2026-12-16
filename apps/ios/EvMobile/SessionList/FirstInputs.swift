@@ -236,6 +236,13 @@ actor FirstInputs {
         return kept
     }
 
+    /// An explicit draft replacement keeps the same ID. The first input wins
+    /// even if its contents changed, provided its own photos are still intact.
+    func keeps(_ id: String, at ref: SessionRef, pairing: String) -> Bool {
+        guard let record = files.read(ref), record.pairing == pairing, record.input.id == id else { return false }
+        return record.photoSet == nil || files.isIntact(record, at: ref)
+    }
+
     private var files: FirstInputFiles {
         let files = FirstInputFiles(directory: directory)
         if !swept {
