@@ -652,6 +652,9 @@ impl Ui<'_> {
     }
 
     pub(super) fn key(&mut self, key: KeyEvent) -> Result<()> {
+        if !matches!(key.code, KeyCode::Enter | KeyCode::Tab) || !key.modifiers.is_empty() {
+            self.goal_confirmation = None;
+        }
         if self.file_key(key) || self.search_key(key) {
             return Ok(());
         }
@@ -778,6 +781,7 @@ impl Ui<'_> {
     /// Moves to history line `target`, keeping what this line holds for a
     /// return to it. The line past the newest is the draft before any recall.
     pub(super) fn recall(&mut self, target: usize) {
+        self.goal_confirmation = None;
         self.edits
             .insert(self.recalled, std::mem::take(&mut self.draft));
         self.recalled = target;

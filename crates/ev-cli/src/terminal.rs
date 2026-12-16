@@ -258,6 +258,7 @@ struct Ui<'a> {
     session: SessionInfo,
     args: Args,
     draft: Draft,
+    goal_confirmation: Option<history::Entry>,
     last_cut: String,
     history: Vec<history::Entry>,
     search: Option<history::Search>,
@@ -514,6 +515,7 @@ impl<'a> Ui<'a> {
             session,
             args,
             draft: Draft::default(),
+            goal_confirmation: None,
             last_cut: String::new(),
             recalled: history.len(),
             history,
@@ -1233,6 +1235,7 @@ impl<'a> Ui<'a> {
     }
 
     fn switch(&mut self, session: SessionInfo) -> Result<()> {
+        self.goal_confirmation = None;
         let fork = self
             .fork_attempt
             .take_if(|attempt| attempt.target == session.id);
@@ -1511,6 +1514,7 @@ impl<'a> Ui<'a> {
             self.shell_control(client == self.client.id());
         }
         if client != self.controller {
+            self.goal_confirmation = None;
             self.cancel_file_picker();
         }
         if client != self.client.id() {

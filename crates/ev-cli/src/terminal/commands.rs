@@ -784,6 +784,12 @@ impl Ui<'_> {
             }
             return self.refuse_passive_action();
         }
+        if observing && words.first() == Some(&"/goal") {
+            if mode != "steer" {
+                return self.print("ev: press Enter to review the goal change; draft kept");
+            }
+            return self.change_goal(&text);
+        }
         // these claim only where they go, which leaves the driver in control here.
         let leaves = observing && matches!(words.as_slice(), ["/new"] | ["/resume", ..]);
         if words.first() == Some(&"/fork") && !replying || reads && !held || leaves {
@@ -1186,6 +1192,10 @@ impl Ui<'_> {
 
     fn change_goal(&mut self, text: &str) -> Result<()> {
         let arguments = text["/goal".len()..].trim();
+        if self.goal_target_changed() {
+            self.goal_confirmation = None;
+            return self.print("ev: the goal changed while you were editing; draft kept. Check /goal before retrying.");
+        }
         let goal = self.current_goal();
         if arguments == "edit" {
             if let Some(goal) = goal {
@@ -1215,11 +1225,6 @@ impl Ui<'_> {
         if replace && !sets_goal {
             return self.print("ev: /goal replace needs a new objective; use /goal replace -- OBJECTIVE for literal text");
         }
-        let edits_objective =
-            matches!(&command, Command::GoalEdit(edit) if !edit.objective.is_empty());
-        if self.goal_target_changed() {
-            return self.print("ev: the goal changed while you were editing; draft kept. Check /goal before retrying.");
-        }
         if sets_goal
             && !replace
             && let Some(goal) = goal
@@ -1234,31 +1239,37 @@ impl Ui<'_> {
                 "ev: replace the unfinished goal? Enter confirms · Ctrl-C cancels",
             );
         }
-        let goal_target = {
-            if let Some(target) = &self.draft.goal_target {
-                Some(Arc::clone(target))
-            } else if let Some(goal) = goal {
-                Some(self.goal_target(goal.into()))
-            } else if sets_goal && !replace || matches!(command, Command::GoalClear(_)) {
-                Some(self.goal_target(ExpectGoal::Absent {}))
-            } else {
+        let target = match (&self.draft.goal_target, goal) {
+            (Some(target), _) => Arc::clone(target),
+            (_, Some(goal)) => self.goal_target(goal.into()),
+            _ if sets_goal && !replace || matches!(command, Command::GoalClear(_)) => {
+                self.goal_target(ExpectGoal::Absent {})
+            }
+            _ => {
                 return self
                     .print("ev: no goal to change; draft kept. Use /goal OBJECTIVE to start one.");
             }
         };
         let entry = Entry {
             text: text.to_owned(),
-            goal_target,
+            goal_target: Some(target),
         };
         if matches!(command, Command::GoalClear(_)) && goal.is_none() {
             self.print("ev: no goal to clear")?;
         } else if let Command::GoalEdit(edit) = &command
-            && edits_objective
+            && !edit.objective.is_empty()
             && goal.is_some_and(|g| g.objective == edit.objective)
         {
             self.print("ev: goal unchanged")?;
         } else {
-            if let Err(error) = self.guard_goal_command(&mut command, &entry) {
+            let take_control = !self.controls();
+            if take_control && self.goal_confirmation.take().as_ref() != Some(&entry) {
+                self.draft.goal_target.clone_from(&entry.goal_target);
+                self.goal_confirmation = Some(entry);
+                self.painted_prompt.draft_changed();
+                return self.print("ev: press Enter again to take control and change the goal");
+            }
+            if let Err(error) = self.guard_goal_command(&mut command, &entry, take_control) {
                 return self.print(&format!("ev: {error}. Goal not changed; draft kept"));
             }
             let fence = self.setup_fence();
@@ -1282,7 +1293,12 @@ impl Ui<'_> {
         Ok(())
     }
 
-    fn guard_goal_command(&self, command: &mut Command, entry: &Entry) -> Result<()> {
+    fn guard_goal_command(
+        &self,
+        command: &mut Command,
+        entry: &Entry,
+        take_control: bool,
+    ) -> Result<()> {
         let expect = entry
             .goal_target
             .as_ref()
@@ -1292,14 +1308,17 @@ impl Ui<'_> {
             Command::GoalSet(set) => {
                 set.expect = expect;
                 set.expected_incarnation = incarnation;
+                set.take_control = take_control;
             }
             Command::GoalEdit(edit) => {
                 edit.expect = expect;
                 edit.expected_incarnation = incarnation;
+                edit.take_control = take_control;
             }
             Command::GoalPause(guard) | Command::GoalResume(guard) | Command::GoalClear(guard) => {
                 guard.expected_incarnation = incarnation;
                 guard.expect = expect;
+                guard.take_control = take_control;
             }
             _ => {}
         }

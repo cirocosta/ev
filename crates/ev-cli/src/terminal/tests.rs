@@ -3080,6 +3080,107 @@ fn goal_action_rejects_a_key_read_before_replacement_and_keeps_history_target() 
 }
 
 #[test]
+fn observer_goal_confirmation_binds_the_write_and_rearms_after_refusal() {
+    let app = test_app();
+    for (text, kind, present) in [
+        ("/goal new", "goal.set", false),
+        ("/goal replace new", "goal.set", true),
+        ("/goal edit new", "goal.edit", true),
+        ("/goal budget 100", "goal.edit", true),
+        ("/goal pause", "goal.pause", true),
+        ("/goal resume", "goal.resume", true),
+        ("/goal clear", "goal.clear", true),
+    ] {
+        let (_dir, listener, client) = socket_client();
+        let (sender, received) = mpsc::sync_channel(16);
+        let mut ui = Ui::new(
+            &app,
+            client,
+            test_session(),
+            Args::default(),
+            String::new(),
+            sender,
+        );
+        ui.live = true;
+        ui.controller = "other".into();
+        if present {
+            ui.state.goal = Some(ev_protocol::Goal {
+                id: "a".into(),
+                objective: "old".into(),
+                status: ev_protocol::GOAL_WORKING.into(),
+                ..Default::default()
+            });
+        }
+        ui.draft.set(text);
+        ui.send_line(text.into(), "steer").unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert!(ui.goal_confirmation.is_some());
+        assert!(ui.history.is_empty());
+        ui.send_line(text.into(), "steer").unwrap();
+        let (mut request, body) = request_json(&listener, "POST /v1/sessions/abc/commands");
+        assert_eq!(body["type"], kind);
+        assert_eq!(body["expected_incarnation"], "fixture");
+        assert_eq!(body["take_control"], true);
+        assert_eq!(
+            body["expect"],
+            if present {
+                serde_json::json!({"kind":"matching", "id":"a", "objective":"old"})
+            } else {
+                serde_json::json!({"kind":"absent"})
+            }
+        );
+        respond(
+            &mut request,
+            "409 Conflict",
+            r#"{"code":"conflict","error":"goal changed"}"#,
+        );
+        drop(request);
+        ui.receive(received.recv_timeout(Duration::from_secs(5)).unwrap())
+            .unwrap();
+        assert_eq!(&*ui.draft, text);
+        assert!(ui.goal_confirmation.is_none());
+        ui.send_line(text.into(), "steer").unwrap();
+        assert!(
+            ui.goal_confirmation.is_some(),
+            "refusal must require a new confirmation"
+        );
+    }
+}
+
+#[test]
+fn observer_goal_confirmation_is_cancelled_by_edit_or_control_change() {
+    use crossterm::event::KeyCode;
+    let app = test_app();
+    let (sender, _updates) = mpsc::sync_channel(64);
+    let mut ui = test_ui_with_sender(&app, "", sender);
+    ui.live = true;
+    ui.controller = "other".into();
+    ui.state.goal = Some(ev_protocol::Goal {
+        id: "a".into(),
+        objective: "old".into(),
+        status: ev_protocol::GOAL_WORKING.into(),
+        ..Default::default()
+    });
+    ui.draft.set("/goal clear");
+    let before = ui.paint_prompt();
+    ui.key_read(KeyCode::Enter.into(), before).unwrap();
+    ui.key_read(KeyCode::Enter.into(), before).unwrap();
+    assert!(ui.goal_confirmation.is_some());
+    assert!(ui.history.is_empty());
+    ui.key(KeyCode::Char('x').into()).unwrap();
+    ui.key(KeyCode::Backspace.into()).unwrap();
+    assert!(ui.goal_confirmation.is_none());
+    ui.send_line("/goal clear".into(), "steer").unwrap();
+    assert!(ui.goal_confirmation.is_some());
+    ui.observe_controller("another");
+    assert!(ui.goal_confirmation.is_none());
+    ui.state.goal.as_mut().unwrap().id = "b".into();
+    ui.send_line("/goal clear".into(), "steer").unwrap();
+    assert!(ui.goal_confirmation.is_none());
+    assert_eq!(&*ui.draft, "/goal clear");
+}
+
+#[test]
 fn goal_changes_send_the_selected_incarnation() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("goal.sock");
