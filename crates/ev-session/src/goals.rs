@@ -57,10 +57,16 @@ impl Session {
         let transfer = self.admit_with_control(&owner, client, guard.take_control)?;
         // a set ID identifies a receipt even after another goal replaces it.
         // the other actions only repeat when they still name the same goal.
-        let repeated = repeats(&owner, &action, &change)?;
-        if repeated && action == "set" {
+        if action == "set"
+            && let Some(input_id) = set_receipt(&owner, &change)?
+        {
+            if owner.state.queue().iter().any(|input| input.id == input_id) {
+                drop(owner);
+                self.start_turn();
+            }
             return Ok(());
         }
+        let repeated = repeats(&owner, &action);
         if let Some(expect) = guard.expect
             && !matches_goal(&action, &expect, owner.state.view.goal.as_ref())
         {
@@ -86,14 +92,41 @@ impl Session {
             );
         }
         if let Some(object) = change.as_object_mut() {
-            for field in ["verdict", "reason", "origin", "notification", "limit"] {
+            for field in [
+                "verdict",
+                "reason",
+                "origin",
+                "notification",
+                "limit",
+                "initial_input",
+            ] {
                 object.remove(field);
             }
         }
         if action == "pause" {
             change["reason"] = json!("You paused it");
         }
-        if matches!(action.as_str(), "set" | "edit" | "pause" | "clear") {
+        if action == "set" {
+            let input_id = new_id();
+            let input = json!({"id":input_id,"text":text(&change, "objective"),"mode":"queue"});
+            change["initial_input"] = json!(input_id);
+            let mut records: Vec<_> = owner
+                .state
+                .queue()
+                .iter()
+                .filter(|input| input.from == ev_protocol::INPUT_FROM_GOAL)
+                .map(|input| ("discard", "discard", goal_discard(&input.id)))
+                .collect();
+            records.extend([("goal", "goal", change), ("input", "input", input)]);
+            self.append_group_with_policy(&mut owner, records, AppendClass::Normal, false)?;
+            if transfer {
+                self.claim_locked(&mut owner, client);
+            }
+            drop(owner);
+            self.start_turn();
+            return Ok(());
+        }
+        if matches!(action.as_str(), "edit" | "pause" | "clear") {
             self.discard_goal_prompts(&mut owner)?;
         }
         self.append(
@@ -104,8 +137,6 @@ impl Session {
             AppendClass::Normal,
         )?;
         let prompt = match action.as_str() {
-            // a set queues the person's objective as it was typed.
-            "set" => Some((text(&change, "objective").to_owned(), "")),
             "resume" if owner.state.turn.is_none() && owner.state.queue().is_empty() => Some((
                 continuation(owner.state.view.goal.as_ref().expect("goal applied")),
                 ev_protocol::INPUT_FROM_GOAL,
@@ -273,7 +304,7 @@ impl Session {
                 owner,
                 "discard",
                 "discard",
-                json!({"input":input.id,"reason":"the goal changed before this continuation ran"}),
+                goal_discard(&input.id),
                 AppendClass::Normal,
             )?;
         }
@@ -799,40 +830,60 @@ fn prompt_input(change: &mut Value, action: &str) -> Result<Option<String>> {
     }
     Ok(input)
 }
-/// Whether `change` repeats what the session already did, as a retry after
-/// a lost response does; it then succeeds without a second effect.
-fn repeats(owner: &Inner, action: &str, change: &Value) -> Result<bool> {
+fn goal_discard(id: &str) -> Value {
+    json!({"input":id,"reason":"the goal changed before this continuation ran"})
+}
+
+/// A Goal record by itself does not prove the first input was admitted.
+fn set_receipt(owner: &Inner, change: &Value) -> Result<Option<String>> {
+    let id = text(change, "id");
+    let original = owner.journal.mentioning(id).find(|event| {
+        text(event, "type") == "goal"
+            && text(&event["goal"], "id") == id
+            && text(&event["goal"], "action") == "set"
+    });
+    let Some(original) = original else {
+        return Ok(None);
+    };
+    let kept = Goal::set(&Deserialize::deserialize(&original["goal"])?, 0);
+    let requested = Goal::set(&Deserialize::deserialize(change)?, 0);
+    if kept.objective != requested.objective || kept.token_budget != requested.token_budget {
+        return Err(SessionError::conflict(
+            "this goal id was already used; set a new goal with a new id",
+        ));
+    }
+    let input_id = text(&original["goal"], "initial_input");
+    let input = original["seq"]
+        .as_u64()
+        .and_then(|seq| usize::try_from(seq).ok())
+        .and_then(|index| owner.journal.lines().get(index))
+        .map(|line| crate::journal::decode(line));
+    if crate::valid_id(input_id)
+        && input.is_some_and(|event| {
+            text(&event, "type") == "input"
+                && text(&event["input"], "id") == input_id
+                && text(&event["input"], "mode") == "queue"
+                && text(&event["input"], "text") == kept.objective
+        })
+    {
+        return Ok(Some(input_id.to_owned()));
+    }
+    Err(SessionError::conflict(
+        "the goal was recorded but its first input cannot be verified; check /goal before continuing",
+    ))
+}
+
+/// Goal edits don't repeat; a stalled resume still needs to queue work.
+fn repeats(owner: &Inner, action: &str) -> bool {
     let goal = owner.state.view.goal.as_ref();
     match action {
-        "set" => {
-            let id = text(change, "id");
-            let original = owner.journal.mentioning(id).find(|e| {
-                text(e, "type") == "goal"
-                    && text(&e["goal"], "id") == id
-                    && text(&e["goal"], "action") == "set"
-            });
-            if let Some(original) = original {
-                // compare the command, since edits and audits change the live goal.
-                let original = Goal::set(&Deserialize::deserialize(&original["goal"])?, 0);
-                let requested = Goal::set(&Deserialize::deserialize(change)?, 0);
-                if original.objective == requested.objective
-                    && original.token_budget == requested.token_budget
-                {
-                    return Ok(true);
-                }
-                return Err(SessionError::conflict(
-                    "this goal id was already used; set a new goal with a new id",
-                ));
-            }
-            Ok(false)
+        "resume" => {
+            goal.is_some_and(|goal| goal.status == "working")
+                && (owner.state.turn.is_some() || !owner.state.queue().is_empty())
         }
-        // a goal that is already being worked on needs no second prompt;
-        // one that stalled with nothing running still resumes.
-        "resume" => Ok(goal.is_some_and(|goal| goal.status == "working")
-            && (owner.state.turn.is_some() || !owner.state.queue().is_empty())),
-        "pause" => Ok(goal.is_some_and(|goal| goal.status == "paused")),
-        "clear" => Ok(goal.is_none_or(|goal| goal.status == "cleared")),
-        _ => Ok(false),
+        "pause" => goal.is_some_and(|goal| goal.status == "paused"),
+        "clear" => goal.is_none_or(|goal| goal.status == "cleared"),
+        _ => false,
     }
 }
 
@@ -936,13 +987,31 @@ mod tests {
             let original = owner.state.view.goal.as_ref().unwrap();
             let expected =
                 json!({"kind":"matching","id":original.id,"objective":original.objective});
+            let input = new_id();
             session
-                .append(
+                .append_group_with_policy(
                     &mut owner,
-                    "goal",
-                    "goal",
-                    json!({"action":"set","id":replacement,"objective":"new objective"}),
+                    vec![
+                        (
+                            "goal",
+                            "goal",
+                            json!({"action":"set","id":replacement,
+                            "objective":"new objective","initial_input":input}),
+                        ),
+                        (
+                            "input",
+                            "input",
+                            json!({"id":input,
+                            "text":"new objective","mode":"queue"}),
+                        ),
+                        (
+                            "discard",
+                            "discard",
+                            json!({"input":input,"reason":"fixture"}),
+                        ),
+                    ],
                     AppendClass::Normal,
+                    false,
                 )
                 .unwrap();
             session
@@ -1043,6 +1112,112 @@ mod tests {
             Err(error) if error.code == crate::ErrorCode::Conflict
         ));
         assert_eq!(session.last_seq(), before);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn next_set_record(owner: &Inner, mut change: Value, input_id: &str) -> Arc<Value> {
+        change["initial_input"] = json!(input_id);
+        Session::next_event(owner, "goal", "goal", change)
+    }
+
+    #[test]
+    fn set_refuses_without_writing_when_only_its_goal_record_fits() {
+        let (root, manager, session, _, id) = paused_fixture();
+        session.claim("peer").unwrap();
+        let change = json!({"action":"set","id":id,"objective":"new objective"});
+        {
+            let mut owner = lock(&session.inner);
+            let line = crate::journal::encode(&next_set_record(&owner, change.clone(), &new_id()))
+                .unwrap();
+            owner.journal.limit = Some(owner.journal.size + line.len() as u64 + 16);
+        }
+        let before = session.info();
+        // Evaluate both calls before any assertions, including in the old code.
+        let first = session.goal("peer", change.clone());
+        let retry = session.goal("peer", change);
+        assert!(first.is_err(), "the first input does not fit");
+        assert!(retry.is_err(), "the incomplete set must not report success");
+        let after = session.info();
+        for field in ["last_seq", "goal", "queued", "controller"] {
+            assert_eq!(before[field], after[field], "{field}");
+        }
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cold_set_prefix_never_acknowledges_the_missing_initial_input() {
+        let (root, manager, session, _, id) = paused_fixture();
+        let session_id = session.info()["id"].as_str().unwrap().to_owned();
+        let path = manager.path(&session_id);
+        let change = json!({"action":"set","id":id,"objective":"new objective"});
+        let record = crate::journal::encode(&next_set_record(
+            &lock(&session.inner),
+            change.clone(),
+            &new_id(),
+        ))
+        .unwrap();
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        std::io::Write::write_all(
+            &mut std::fs::OpenOptions::new().append(true).open(path).unwrap(),
+            &record,
+        )
+        .unwrap();
+        let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
+        let session = manager.get(&session_id).unwrap();
+        let before = session.info();
+        assert_eq!(before["goal"]["status"], "paused");
+        assert_eq!(before["queued"], 0);
+        assert_eq!(
+            session.goal("desk", change).unwrap_err().code,
+            crate::ErrorCode::Conflict
+        );
+        assert_eq!(session.info()["last_seq"], before["last_seq"]);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repaired_set_receipt_wakes_once_without_taking_control_back() {
+        let (root, manager, session, _, id) = paused_fixture();
+        let change = json!({"action":"set","id":id,"objective":"new objective"});
+        session.claim("desk").unwrap();
+        lock(&session.inner).journal.fail_next_sync();
+        assert!(session.goal("desk", change.clone()).is_err());
+        session.claim("peer").unwrap();
+        let guard = {
+            let mut owner = lock(&session.inner);
+            session.repair_storage(&mut owner).unwrap();
+            assert_eq!(owner.state.queue().len(), 1);
+            assert!(owner.state.turn.is_none());
+            let goal = owner.state.view.goal.as_ref().unwrap();
+            GoalGuard {
+                expected_incarnation: owner.state.view.session.incarnation.clone(),
+                expect: Some(
+                    serde_json::from_value(
+                        json!({"kind":"matching","id":goal.id,"objective":goal.objective}),
+                    )
+                    .unwrap(),
+                ),
+                take_control: true,
+            }
+        };
+        for _ in 0..2 {
+            session
+                .goal_guarded("desk", change.clone(), guard.clone())
+                .unwrap();
+        }
+        assert_eq!(session.info()["controller"], "peer");
+        assert_eq!(session.info()["queued"], 0);
+        let inputs = session
+            .events()
+            .iter()
+            .filter(|event| event["type"] == "input" && event["input"]["text"] == "new objective")
+            .count();
+        assert_eq!(inputs, 1);
         manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
