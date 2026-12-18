@@ -3,7 +3,9 @@
 //! address; the server follows it without the credential, and asks again
 //! once when the address has expired. Neither the address nor the text is
 //! logged or journaled.
-use super::{Service, Transport, checks::job_summary, read_bounded, text};
+use super::{
+    BoundedReadError, Service, Transport, checks::job_summary, read_bounded_classified, text,
+};
 use crate::Result;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -106,9 +108,12 @@ impl Service {
             {
                 return Err("too_large");
             }
-            return read_bounded(response, MAX_LOG)
+            return read_bounded_classified(response, MAX_LOG)
                 .await
-                .map_err(|_| "too_large");
+                .map_err(|error| match error {
+                    BoundedReadError::Transport(_) => "error",
+                    BoundedReadError::TooLarge => "too_large",
+                });
         }
         Err("unavailable")
     }

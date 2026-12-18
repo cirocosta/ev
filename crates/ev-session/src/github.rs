@@ -1237,18 +1237,41 @@ pub(crate) fn transport_error(error: Transport) -> SessionError {
     }
 }
 
+enum BoundedReadError {
+    Transport(reqwest::Error),
+    TooLarge,
+}
+
+impl BoundedReadError {
+    fn message(self) -> String {
+        match self {
+            Self::Transport(error) => error.without_url().to_string(),
+            Self::TooLarge => "GitHub's answer exceeds its size limit".into(),
+        }
+    }
+}
+
 async fn read_bounded(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     limit: usize,
 ) -> std::result::Result<Vec<u8>, String> {
+    read_bounded_classified(response, limit)
+        .await
+        .map_err(BoundedReadError::message)
+}
+
+async fn read_bounded_classified(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> std::result::Result<Vec<u8>, BoundedReadError> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| error.without_url().to_string())?
+        .map_err(BoundedReadError::Transport)?
     {
         if bytes.len() + chunk.len() > limit {
-            return Err("GitHub's answer exceeds its size limit".into());
+            return Err(BoundedReadError::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }

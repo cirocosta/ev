@@ -31,6 +31,7 @@ pub(crate) enum Reply {
     Json(u16, Value),
     Paged(Value, Option<u32>),
     Redirect(String),
+    Raw(String),
     Text(u16, String),
     Headers(u16, String, Value),
     HeldHeaders(u16, String, Value),
@@ -195,6 +196,10 @@ fn serve(
     };
     let mut stream = stream;
     let (status, headers, body) = match reply {
+        Reply::Raw(raw) => {
+            let _ = stream.write_all(raw.as_bytes());
+            return;
+        }
         Reply::Drop => return,
         Reply::Hold => {
             let mut open = gate.0.lock().unwrap();
@@ -901,6 +906,22 @@ fn an_expired_download_address_is_asked_for_again() {
     let log = run(service.job_log(OWNER, REPO, 501, None, None)).unwrap();
     assert_eq!(log["state"], "readable", "{log}");
     assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/501/logs"), 2);
+}
+
+#[test]
+fn a_truncated_job_log_is_a_retryable_error() {
+    let fixture = Fixture::start(|world, request, url| {
+        if request.path == "/download/501" {
+            return Reply::Raw(
+                "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\nshort".into(),
+            );
+        }
+        github(world, request, url)
+    });
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let log = run(service.job_log(OWNER, REPO, 501, None, None)).unwrap();
+    assert_eq!(log["state"], "error", "{log}");
 }
 
 #[test]
