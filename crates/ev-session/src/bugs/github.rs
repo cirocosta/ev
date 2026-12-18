@@ -2,7 +2,7 @@ use super::{Candidate, PublicReport, check_cancel, validate_url};
 use crate::{Result, SessionError, clip};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     io::Write,
     path::PathBuf,
     sync::atomic::AtomicBool,
@@ -81,53 +81,69 @@ impl GitHub {
         if !crate::valid_id(id) {
             return Err(SessionError::invalid("invalid bug report identity"));
         }
+        // Repository.issues excludes pull requests and includes both open
+        // and closed issues. Walk oldest first so new issues append at the end.
+        const QUERY: &str = "query($after: String) {
+            repository(owner: \"cirocosta\", name: \"ev\") {
+                issues(first: 50, after: $after, states: [OPEN, CLOSED], orderBy: {field: CREATED_AT, direction: ASC}) {
+                    nodes { body url }
+                    pageInfo { hasNextPage endCursor }
+                }
+            }
+        }";
         let marker = format!("<!-- ev-report:{id} -->");
-        for page in 1..=40 {
-            let page = format!("page={page}");
-            let value = self.api(
-                &[
-                    "--method",
-                    "GET",
-                    "repos/cirocosta/ev/issues",
-                    "-f",
-                    "state=all",
-                    "-f",
-                    "per_page=50",
-                    "-f",
-                    &page,
-                ],
-                None,
+        let mut after: Option<String> = None;
+        let mut seen = HashSet::new();
+        let until = Instant::now() + Duration::from_secs(90);
+        loop {
+            let input = json!({"query": QUERY, "variables": {"after": after}});
+            let value = self.api_until(
+                &["--method", "POST", "graphql"],
+                Some(&input),
                 cancel,
+                until,
             )?;
-            let issues = value
-                .as_array()
-                .ok_or_else(|| SessionError::invalid("GitHub returned unreadable issues"))?;
-            if issues.len() > 50 {
-                return Err(SessionError::invalid(
-                    "GitHub issue page exceeded its bound",
+            check_cancel(cancel)?;
+            if value
+                .get("errors")
+                .is_some_and(|errors| !errors.as_array().is_some_and(Vec::is_empty))
+            {
+                return Err(SessionError::unavailable(
+                    "GitHub issue listing was incomplete",
                 ));
             }
+            let connection = &value["data"]["repository"]["issues"];
+            let issues = connection["nodes"]
+                .as_array()
+                .filter(|issues| issues.len() <= 50)
+                .ok_or_else(|| SessionError::invalid("GitHub returned an invalid issue page"))?;
+            let page = &connection["pageInfo"];
+            let more = page["hasNextPage"].as_bool().ok_or_else(|| {
+                SessionError::invalid("GitHub issue page is missing pagination metadata")
+            })?;
+            let mut found = None;
             for issue in issues {
-                if !issue.is_object() {
-                    return Err(SessionError::invalid("GitHub returned a malformed issue"));
-                }
-                if issue.get("pull_request").is_none()
-                    && issue["body"]
-                        .as_str()
-                        .is_some_and(|body| body.contains(&marker))
-                {
-                    let url = issue["html_url"].as_str().unwrap_or_default();
-                    validate_url(url)?;
-                    return Ok(Some(url.into()));
+                let body = issue["body"]
+                    .as_str()
+                    .ok_or_else(|| SessionError::invalid("GitHub issue body is missing"))?;
+                let url = issue["url"]
+                    .as_str()
+                    .ok_or_else(|| SessionError::invalid("GitHub issue URL is missing"))?;
+                validate_url(url)?;
+                if body.contains(&marker) {
+                    found = Some(url.to_owned());
                 }
             }
-            if issues.len() < 50 {
-                return Ok(None);
+            if found.is_some() || !more {
+                return Ok(found);
             }
+            let next = page["endCursor"]
+                .as_str()
+                .filter(|cursor| !issues.is_empty() && !cursor.is_empty() && cursor.len() <= 1024)
+                .filter(|cursor| seen.insert((*cursor).to_owned()))
+                .ok_or_else(|| SessionError::invalid("GitHub issue pagination did not advance"))?;
+            after = Some(next.to_owned());
         }
-        Err(SessionError::unavailable(
-            "GitHub issue listing exceeded its reconciliation limit",
-        ))
     }
     pub fn publish(&self, report: &PublicReport, cancel: &AtomicBool) -> Result<String> {
         if !crate::valid_id(&report.id)
@@ -153,7 +169,25 @@ impl GitHub {
         Ok(url.into())
     }
     fn api(&self, args: &[&str], input: Option<&Value>, cancel: &AtomicBool) -> Result<Value> {
+        self.api_until(
+            args,
+            input,
+            cancel,
+            Instant::now() + Duration::from_secs(20),
+        )
+    }
+    fn api_until(
+        &self,
+        args: &[&str],
+        input: Option<&Value>,
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<Value> {
         check_cancel(cancel)?;
+        let until = deadline.min(Instant::now() + Duration::from_secs(20));
+        if Instant::now() >= until {
+            return Err(SessionError::unavailable("GitHub request timed out"));
+        }
         ev_store::fs::private_dir(&self.directory).map_err(crate::error::dirty_as_invalid)?;
         let temporary = input.map(|_| {
             self.directory
@@ -191,7 +225,6 @@ impl GitHub {
                 .join(" ")
         );
         let manager = ev_tools::shell::Manager::new(self.environment.clone());
-        let until = Instant::now() + Duration::from_secs(20);
         let mut observation = manager
             .run(&command, &self.directory, Duration::ZERO, cancel)
             .map_err(|_| request_error())?;
@@ -217,6 +250,10 @@ impl GitHub {
             observation = manager
                 .poll(&observation.id, Duration::from_millis(10), cancel)
                 .map_err(|_| request_error())?;
+        }
+        check_cancel(cancel)?;
+        if Instant::now() >= until {
+            return Err(SessionError::unavailable("GitHub request timed out"));
         }
         serde_json::from_str(&output)
             .map_err(|_| SessionError::invalid("GitHub returned unreadable JSON"))

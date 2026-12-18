@@ -745,3 +745,84 @@ fn restart_loads_only_sessions_with_pending_reports() {
     }
     std::fs::remove_dir_all(&fixture.root).unwrap();
 }
+
+#[test]
+fn report_marker_listing_walks_issues_and_rejects_partial_pages() {
+    let root = std::env::temp_dir().join(format!("ev-gh-listing-{}", new_id()));
+    std::fs::create_dir(&root).unwrap();
+    let id = "a".repeat(32);
+    let page = |body: &str, has_next, cursor| {
+        json!({"data":{"repository":{"issues":{"nodes":[{
+            "body":body,"url":"https://github.com/cirocosta/ev/issues/42"
+        }],"pageInfo":{"hasNextPage":has_next,"endCursor":cursor}}}}})
+    };
+    std::fs::write(
+        root.join("first"),
+        page("other", true, "second").to_string(),
+    )
+    .unwrap();
+    let old_rest: Vec<_> = (0..50)
+        .map(|_| json!({"pull_request":{},"body":"PR"}))
+        .collect();
+    std::fs::write(root.join("old-rest"), json!(old_rest).to_string()).unwrap();
+    let second = root.join("second");
+    let command = github::fixture_command(
+        &root,
+        r#"#!/bin/sh
+if [ "$1 $2 $3 $4 $5 $6" = 'api --hostname github.com --method GET repos/cirocosta/ev/issues' ]; then
+    cat ../old-rest
+    exit 0
+fi
+[ "$1 $2 $3 $4 $5 $6 $7" = 'api --hostname github.com --method POST graphql --input' ] || exit 11
+grep -Fq 'issues(first: 50, after: $after,' "$8" || exit 12
+grep -Fq 'pullRequests' "$8" && exit 13
+case "$(cat "$8")" in
+    *'"after":null'*) cat ../first ;;
+    *'"after":"second"'*)
+        [ "$(cat ../second)" != "exit 15" ] || exit 15
+        cat ../second ;;
+    *) exit 14 ;;
+esac
+"#,
+    );
+    let github =
+        GitHub::new(root.join("private"), std::env::vars().collect()).with_command(command);
+    let cancel = AtomicBool::new(false);
+    std::fs::write(
+        &second,
+        page(&format!("<!-- ev-report:{id} -->"), false, "last").to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        github.find(&id, &cancel).unwrap().as_deref(),
+        Some("https://github.com/cirocosta/ev/issues/42")
+    );
+
+    std::fs::write(&second, page("other", false, "last").to_string()).unwrap();
+    assert_eq!(github.find(&id, &cancel).unwrap(), None);
+
+    let mut partial = page("other", false, "last");
+    partial["errors"] = json!([{"message":"partial response"}]);
+    for invalid in [
+        partial,
+        json!({"data":{"repository":null}}),
+        page("other", true, "second"),
+    ] {
+        std::fs::write(&second, invalid.to_string()).unwrap();
+        assert!(github.find(&id, &cancel).is_err());
+    }
+    std::fs::write(&second, "exit 15").unwrap();
+    assert!(github.find(&id, &cancel).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ready_report_with_existing_marker_reconciles_without_another_post() {
+    let backend = Backend::new();
+    *lock(&backend.found) = Some("https://github.com/cirocosta/ev/issues/42".into());
+    let fixture = Fixture::new(backend.clone(), 10);
+    let id = fixture.queue();
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(text(&fixture.report(&id), "phase"), "submitted");
+    assert!(lock(&backend.publications).is_empty());
+}
