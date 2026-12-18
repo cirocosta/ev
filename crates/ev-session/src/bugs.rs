@@ -142,7 +142,13 @@ impl BugService {
                     .bug_reports
                     .iter()
                     .filter(|report| !finished(report))
-                    .map(|report| text(report, "id").to_owned())
+                    .map(|report| {
+                        let attempts = report["attempts"].as_u64().unwrap_or_default();
+                        let last = text(report, "last_attempt")
+                            .parse::<ev_protocol::Time>()
+                            .ok();
+                        (text(report, "id").to_owned(), attempts, last)
+                    })
                     .collect::<Vec<_>>(),
             )
         };
@@ -153,9 +159,9 @@ impl BugService {
                 "bug reporting service is stopped",
             ));
         }
-        queue
-            .attempts
-            .retain(|(owner, report), _| owner != &source || pending.contains(report));
+        queue.attempts.retain(|(owner, report), _| {
+            owner != &source || pending.iter().any(|(id, _, _)| id == report)
+        });
         if pending.is_empty() {
             queue.known.remove(&source);
             return Ok(());
@@ -168,7 +174,24 @@ impl BugService {
         {
             queue.starts.pop_front();
         }
-        for report in pending {
+        let wall = chrono::Utc::now();
+        for (report, attempts, last) in pending {
+            let exhausted = attempts >= ev_protocol::authority::MAX_BUG_REPORT_ATTEMPTS;
+            let backoff =
+                self.shared
+                    .options
+                    .retry
+                    .saturating_mul(if attempts >= 2 { 2 } else { 1 });
+            if !exhausted
+                && last.is_some_and(|last| {
+                    wall.signed_duration_since(last)
+                        .to_std()
+                        .unwrap_or_default()
+                        < backoff
+                })
+            {
+                continue;
+            }
             let key = (source.clone(), report.clone());
             if queue.scheduled.contains(&key)
                 || queue
@@ -179,13 +202,15 @@ impl BugService {
                 continue;
             }
             if queue.scheduled.len() >= self.shared.options.capacity
-                || queue.starts.len() >= self.shared.options.hourly_budget
+                || (!exhausted && queue.starts.len() >= self.shared.options.hourly_budget)
             {
                 continue;
             }
             queue.scheduled.insert(key.clone());
             queue.attempts.insert(key, now);
-            queue.starts.push_back(now);
+            if !exhausted {
+                queue.starts.push_back(now);
+            }
             queue.jobs.push_back(Job {
                 session: Arc::downgrade(session),
                 source: source.clone(),
@@ -299,20 +324,20 @@ fn worker_loop(shared: &Arc<Shared>) {
         let watchdog = Deadline::new(job.cancel.clone(), shared.options.timeout);
         let session = job.session.upgrade();
         if let Some(session) = &session {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                session.process_bug(&job.report, shared.backend.as_ref(), &job.cancel)
-            }));
-            if !job.cancel.load(Ordering::Acquire) {
+            if matches!(session.begin_bug_attempt(&job.report), Ok(true)) {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    session.process_bug(&job.report, shared.backend.as_ref(), &job.cancel)
+                }));
+                // A watchdog expiry consumes the durable attempt too. Shutdown
+                // may prevent this append; the next owner settles exhaustion.
                 match outcome {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
                         let _ = session.bug_error(&job.report, &error.to_string());
                     }
                     Err(_) => {
-                        let _ = session.bug_error(
-                            &job.report,
-                            "bug investigation failed internally; retry later",
-                        );
+                        let _ =
+                            session.bug_error(&job.report, "bug investigation failed internally");
                     }
                 }
             }
@@ -583,10 +608,99 @@ impl Session {
             AppendClass::Normal,
         )
     }
+    fn begin_bug_attempt(&self, id: &str) -> Result<bool> {
+        let mut owner = lock(&self.inner);
+        let Some(report) = owner
+            .state
+            .bug_reports
+            .iter()
+            .find(|report| text(report, "id") == id)
+        else {
+            return Ok(false);
+        };
+        if finished(report) {
+            return Ok(false);
+        }
+        if report["attempts"].as_u64().unwrap_or_default()
+            >= ev_protocol::authority::MAX_BUG_REPORT_ATTEMPTS
+        {
+            let error = text(report, "error");
+            let error = if error.is_empty() {
+                "last attempt did not record an outcome"
+            } else {
+                error
+            };
+            let change = terminal_bug_error(report, id, error);
+            self.append(
+                &mut owner,
+                "bug.report",
+                "bug_report",
+                change,
+                AppendClass::Finalization,
+            )?;
+            return Ok(false);
+        }
+        let change = json!({"action":"attempt","id":id});
+        let event = Self::next_event(&owner, "bug.report", "bug_report", change.clone());
+        if let Err(error) = owner.journal.encode_checked(&event, AppendClass::Normal) {
+            if error.code != ErrorCode::Conflict {
+                return Err(error);
+            }
+            let terminal = terminal_bug_error(report, id, &error.to_string());
+            self.append(
+                &mut owner,
+                "bug.report",
+                "bug_report",
+                terminal,
+                AppendClass::Finalization,
+            )?;
+            return Ok(false);
+        }
+        self.append(
+            &mut owner,
+            "bug.report",
+            "bug_report",
+            change,
+            AppendClass::Normal,
+        )?;
+        Ok(true)
+    }
+
     fn bug_error(&self, id: &str, error: &str) -> Result<()> {
         let error = ev_tools::cap_at(&ev_tools::bug::sanitize(error), 500);
-        self.change_bug(json!({"action":"error","id":id,"error":error}))
+        let error = if error.trim().is_empty() {
+            "bug report attempt failed"
+        } else {
+            &error
+        };
+        let mut owner = lock(&self.inner);
+        let Some(report) = owner
+            .state
+            .bug_reports
+            .iter()
+            .find(|report| text(report, "id") == id)
+        else {
+            return Ok(());
+        };
+        if finished(report) {
+            return Ok(());
+        }
+        let (change, class) = if report["attempts"].as_u64().unwrap_or_default()
+            >= ev_protocol::authority::MAX_BUG_REPORT_ATTEMPTS
+        {
+            (
+                terminal_bug_error(report, id, error),
+                AppendClass::Finalization,
+            )
+        } else {
+            (
+                json!({"action":"error","id":id,"error":error}),
+                AppendClass::Normal,
+            )
+        };
+        self.append(&mut owner, "bug.report", "bug_report", change, class)
     }
+
     fn investigate_bug(
         &self,
         id: &str,
@@ -641,7 +755,7 @@ impl Session {
     }
     fn process_bug(&self, id: &str, backend: &dyn BugBackend, cancel: &AtomicBool) -> Result<()> {
         let (mut report, events) = self.bug_snapshot(id)?;
-        if matches!(text(&report, "phase"), "dismissed" | "submitted") {
+        if finished(&report) {
             return Ok(());
         }
         if text(&report, "phase") == "queued" {
@@ -704,7 +818,7 @@ fn validate_candidates(candidates: &[Candidate]) -> Result<()> {
 fn status(report: &Value) -> Value {
     let phase = text(report, "phase");
     let error = text(report, "error");
-    json!({"report_id":report["id"],"status":if error.is_empty()||phase=="publishing"{phase}else{"failed"},"investigation":report["id"],"issue_url":report["url"].as_str().unwrap_or_default(),"error":error})
+    json!({"report_id":report["id"],"status":phase,"investigation":report["id"],"issue_url":report["url"].as_str().unwrap_or_default(),"error":error})
 }
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
@@ -732,7 +846,16 @@ fn validate_url(url: &str) -> Result<()> {
 }
 /// Whether a report needs no more work.
 pub(crate) fn finished(report: &Value) -> bool {
-    matches!(text(report, "phase"), "submitted" | "dismissed")
+    ev_protocol::authority::bug_report_finished(report)
+}
+
+fn terminal_bug_error(report: &Value, id: &str, error: &str) -> Value {
+    let action = if text(report, "phase") == "publishing" {
+        "publication_unknown"
+    } else {
+        "failed"
+    };
+    json!({"action":action,"id":id,"error":error})
 }
 /// How many of the session's reports still need work.
 pub(crate) fn pending(state: &AuthoritativeState) -> usize {

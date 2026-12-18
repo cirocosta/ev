@@ -2791,8 +2791,25 @@ impl AuthoritativeState {
                     return Err("submission needs a publishing report and an ev issue URL".into());
                 }
             }
+            "attempt" => {
+                if bug_report_finished(r) || number(r, "attempts") >= MAX_BUG_REPORT_ATTEMPTS {
+                    return Err("only a report with attempts remaining can start work".into());
+                }
+            }
+            action @ ("failed" | "publication_unknown") => {
+                let phase = text(r, "phase");
+                if bug_report_finished(r)
+                    || (phase == "publishing") != (action == "publication_unknown")
+                    || text(c, "error").trim().is_empty()
+                    || text(c, "error").len() > 500
+                {
+                    return Err(
+                        "terminal report failure must preserve publication uncertainty".into(),
+                    );
+                }
+            }
             "error" => {
-                if matches!(text(r, "phase"), "submitted" | "dismissed")
+                if bug_report_finished(r)
                     || text(c, "error").trim().is_empty()
                     || text(c, "error").len() > 500
                 {
@@ -2834,11 +2851,7 @@ impl AuthoritativeState {
         if self.bug_reports.len() >= 32 {
             return Err("this session reached its 32 bug-report limit".into());
         }
-        if self
-            .bug_reports
-            .iter()
-            .any(|r| !matches!(text(r, "phase"), "submitted" | "dismissed"))
-        {
+        if self.bug_reports.iter().any(|r| !bug_report_finished(r)) {
             return Err(
                 "this session already has a pending bug report; check its status first".into(),
             );
@@ -2856,12 +2869,33 @@ impl AuthoritativeState {
             .iter_mut()
             .find(|r| text(r, "id") == text(c, "id"))
             .expect("validated report");
-        if text(c, "action") == "error" {
-            r["error"] = c["error"].clone();
-            return;
+        match text(c, "action") {
+            "attempt" => {
+                r["attempts"] = json!(number(r, "attempts") + 1);
+                r["last_attempt"] = json!(at);
+                return;
+            }
+            "error" => {
+                r["error"] = c["error"].clone();
+                return;
+            }
+            "failed" | "publication_unknown" => {
+                r["phase"] = c["action"].clone();
+                r["error"] = c["error"].clone();
+                return;
+            }
+            _ => {}
         }
         r["phase"] = c["action"].clone();
         r["error"] = json!("");
+        if text(c, "action") == "publishing" && present(r, "attempts") {
+            // The POST may still lose its reply. Preserve a separate,
+            // read-only reconciliation budget even on a last-try POST.
+            r["attempts"] = json!(0);
+            r.as_object_mut()
+                .expect("retained report")
+                .remove("last_attempt");
+        }
         if present(c, "finding") {
             r["finding"] = c["finding"].clone();
         }
@@ -2933,6 +2967,16 @@ fn check_finding(f: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// Maximum work reservations per report before publication or during reconciliation.
+pub const MAX_BUG_REPORT_ATTEMPTS: u64 = 3;
+
+pub fn bug_report_finished(report: &Value) -> bool {
+    matches!(
+        text(report, "phase"),
+        "submitted" | "dismissed" | "failed" | "publication_unknown"
+    )
+}
+
 /// Stable identity shared by bug admission and the authoritative fold.
 pub fn bug_report_id(session: &str, request: &Value) -> String {
     // ids from the Go implementation hash a struct marshalled in declaration
