@@ -578,7 +578,6 @@ impl Attachments {
         reply
     }
 
-    #[cfg(feature = "probe")]
     pub(crate) fn bind_staged(&mut self, id: u64, owner: SubmitBinding) {
         self.chip_mut(id).bind(owner);
     }
