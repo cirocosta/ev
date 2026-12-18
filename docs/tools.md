@@ -105,6 +105,14 @@ repository through the `gh` command on the server. In `ask` mode you
 approve the report first. In `full-access` mode you are not asked. In
 `read-only` mode a new report is refused.
 
+Use `action: "status"` with the returned report ID to check progress.
+A report can reserve up to three attempts before publication. If the
+result of publishing cannot be confirmed, up to three further attempts
+look for the original issue without creating another one. `failed` and
+`publication_unknown` stop automatic work; the latter does not mean no
+issue was created. Repeating the same report returns its existing
+receipt, including either terminal result.
+
 ## Permission checks and approvals
 
 Before a call runs, ev asks the tool what the call would change. A call

@@ -14,6 +14,9 @@ struct Backend {
     block: AtomicBool,
     entered: AtomicBool,
     candidates_visible: AtomicBool,
+    candidates_failed: AtomicBool,
+    candidate_requests: AtomicUsize,
+    marker_hidden: AtomicBool,
 }
 impl Backend {
     fn new() -> Arc<Self> {
@@ -26,12 +29,19 @@ impl Backend {
             block: AtomicBool::new(false),
             entered: AtomicBool::new(false),
             candidates_visible: AtomicBool::new(true),
+            candidates_failed: AtomicBool::new(false),
+            candidate_requests: AtomicUsize::new(0),
+            marker_hidden: AtomicBool::new(false),
         })
     }
 }
 impl BugBackend for Backend {
     fn candidates(&self, _: &str, cancel: &AtomicBool) -> Result<Vec<Candidate>> {
         check_cancel(cancel)?;
+        self.candidate_requests.fetch_add(1, Ordering::AcqRel);
+        if self.candidates_failed.load(Ordering::Acquire) {
+            return Err(SessionError::unavailable("injected permanent failure"));
+        }
         if !self.candidates_visible.load(Ordering::Acquire) {
             return Ok(vec![]);
         }
@@ -65,7 +75,11 @@ impl BugBackend for Backend {
     }
     fn find(&self, _: &str, cancel: &AtomicBool) -> Result<Option<String>> {
         check_cancel(cancel)?;
-        Ok(lock(&self.found).clone())
+        Ok(if self.marker_hidden.load(Ordering::Acquire) {
+            None
+        } else {
+            lock(&self.found).clone()
+        })
     }
     fn publish(&self, report: &PublicReport, cancel: &AtomicBool) -> Result<String> {
         check_cancel(cancel)?;
@@ -266,6 +280,166 @@ fn uncertain_publication_reconciles_without_another_mutation() {
     assert_eq!(text(&fixture.report(&id), "phase"), "submitted");
     assert_eq!(lock(&backend.publications).len(), 1);
 }
+#[test]
+fn permanent_bug_failure_stops_retrying_across_restart() {
+    let backend = Backend::new();
+    backend.candidates_failed.store(true, Ordering::Release);
+    let fixture = Fixture::new(backend.clone(), 10);
+    let id = fixture.queue();
+    for _ in 0..5 {
+        assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+        fixture.manager.resume_bug_reports().unwrap();
+    }
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(backend.candidate_requests.load(Ordering::Acquire), 3);
+    let report = fixture.report(&id);
+    assert_eq!(report["attempts"], 3);
+    assert_eq!(report["phase"], "failed");
+    assert_eq!(fixture.session.info()["pending_bug_reports"], 0);
+    let source = text(&fixture.session.info(), "id").to_owned();
+    let mut config = (*fixture.manager.config).clone();
+    fixture.manager.shutdown().unwrap();
+    let service = BugService::with_options(
+        backend.clone(),
+        BugOptions {
+            retry: Duration::ZERO,
+            ..Default::default()
+        },
+    );
+    config.bugs = Some(service.clone());
+    let manager = Manager::open(config).unwrap();
+    manager.resume_bug_reports().unwrap();
+    assert!(manager.loaded(&source).is_none());
+    let restored = manager.get(&source).unwrap();
+    manager.resume_bug_reports().unwrap();
+    assert!(service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(restored.info()["pending_bug_reports"], 0);
+    assert_eq!(backend.candidate_requests.load(Ordering::Acquire), 3);
+    manager.shutdown().unwrap();
+}
+
+#[test]
+fn restart_settles_an_exhausted_attempt_without_starting_backend_work() {
+    let backend = Backend::new();
+    let fixture = Fixture::new(backend.clone(), 0);
+    let id = fixture.queue();
+    let source = text(&fixture.session.info(), "id").to_owned();
+    // The worker reserved each attempt, but no outcome made the journal.
+    for _ in 0..3 {
+        assert!(fixture.session.begin_bug_attempt(&id).unwrap());
+    }
+    let mut config = (*fixture.manager.config).clone();
+    fixture.manager.shutdown().unwrap();
+    let service = BugService::with_options(
+        backend.clone(),
+        BugOptions {
+            hourly_budget: 0,
+            ..Default::default()
+        },
+    );
+    config.bugs = Some(service.clone());
+    let manager = Manager::open(config).unwrap();
+    manager.resume_bug_reports().unwrap();
+    assert!(service.wait_idle(Duration::from_secs(3)));
+    let restored = manager.get(&source).unwrap();
+    assert_eq!(restored.info()["pending_bug_reports"], 0);
+    assert_eq!(restored.bug_snapshot(&id).unwrap().0["phase"], "failed");
+    assert_eq!(backend.candidate_requests.load(Ordering::Acquire), 0);
+    assert!(lock(&backend.publications).is_empty());
+    manager.shutdown().unwrap();
+}
+
+#[test]
+fn full_normal_journal_can_finish_a_report_without_starting_work() {
+    for attempts in [0, 3] {
+        let backend = Backend::new();
+        let fixture = Fixture::new(backend.clone(), 0);
+        let id = fixture.queue();
+        for _ in 0..attempts {
+            assert!(fixture.session.begin_bug_attempt(&id).unwrap());
+        }
+        // Simulate the logical size at the normal byte cap without writing
+        // 64 MiB in this test. Finalization still uses the real headroom.
+        lock(&fixture.session.inner).journal.size = crate::journal::MAX_LOG_BYTES;
+        assert!(!fixture.session.begin_bug_attempt(&id).unwrap());
+        assert_eq!(fixture.report(&id)["phase"], "failed");
+        assert_eq!(fixture.session.info()["pending_bug_reports"], 0);
+        assert_eq!(backend.candidate_requests.load(Ordering::Acquire), 0);
+        assert!(lock(&backend.publications).is_empty());
+    }
+}
+
+#[test]
+fn failed_id_remains_a_receipt_while_a_distinct_report_can_queue() {
+    let backend = Backend::new();
+    backend.candidates_failed.store(true, Ordering::Release);
+    let fixture = Fixture::new(backend.clone(), 10);
+    let id = fixture.queue();
+    for _ in 0..3 {
+        assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+        fixture.service.resume(&fixture.session).unwrap();
+    }
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(fixture.report(&id)["phase"], "failed");
+
+    backend.candidates_failed.store(false, Ordering::Release);
+    assert_eq!(fixture.queue(), id);
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(backend.candidate_requests.load(Ordering::Acquire), 3);
+    let distinct = fixture.queue_request("different report");
+    assert_ne!(distinct, id);
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(fixture.report(&distinct)["phase"], "submitted");
+    assert_eq!(lock(&backend.publications).len(), 1);
+}
+
+#[test]
+fn last_prepublication_attempt_can_reconcile_its_lost_reply() {
+    let backend = Backend::new();
+    backend.candidates_failed.store(true, Ordering::Release);
+    backend.uncertain.store(true, Ordering::Release);
+    let fixture = Fixture::new(backend.clone(), 10);
+    let id = fixture.queue();
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    let current = status(&fixture.report(&id));
+    assert_eq!(current["status"], "queued");
+    assert_eq!(current["error"], "injected permanent failure");
+    fixture.service.resume(&fixture.session).unwrap();
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(backend.candidate_requests.load(Ordering::Acquire), 2);
+
+    backend.candidates_failed.store(false, Ordering::Release);
+    fixture.service.resume(&fixture.session).unwrap();
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(fixture.report(&id)["phase"], "publishing");
+    assert_eq!(lock(&backend.publications).len(), 1);
+
+    fixture.service.resume(&fixture.session).unwrap();
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    assert_eq!(fixture.report(&id)["phase"], "submitted");
+    assert_eq!(lock(&backend.publications).len(), 1);
+}
+
+#[test]
+fn exhausted_publication_stays_unknown_without_another_mutation() {
+    let backend = Backend::new();
+    backend.uncertain.store(true, Ordering::Release);
+    backend.marker_hidden.store(true, Ordering::Release);
+    let fixture = Fixture::new(backend.clone(), 10);
+    let id = fixture.queue();
+    for _ in 0..5 {
+        assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+        fixture.service.resume(&fixture.session).unwrap();
+    }
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    let report = fixture.report(&id);
+    assert_eq!(report["phase"], "publication_unknown");
+    assert_eq!(report["attempts"], 3);
+    assert_eq!(status(&report)["status"], "publication_unknown");
+    assert_eq!(fixture.session.info()["pending_bug_reports"], 0);
+    assert_eq!(lock(&backend.publications).len(), 1);
+}
+
 #[test]
 fn dismissals_and_fetched_duplicates_do_not_create_issues() {
     for disposition in ["dismiss", "duplicate"] {
