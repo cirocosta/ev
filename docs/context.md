@@ -101,10 +101,10 @@ the model reads them:
    `$EV_HOME/AGENTS.md` when `EV_HOME` is set. Use it for rules that
    apply to every project.
 2. `AGENTS.md` in each directory above the working directory, outermost
-   first. The walk stops before your home directory, so `~/AGENTS.md` is
-   never read. A working directory outside your home directory walks up
-   to the file system root.
-3. `AGENTS.md` in the working directory.
+   first. The directory walk stops before the server's home, or at the
+   file system root if the working directory is outside it. This limit
+   does not affect the separate configuration file above.
+3. `AGENTS.md` in the working directory, unless it is the server's home.
 
 With the working directory `~/src/myproject/api`, the order is
 `~/.ev/AGENTS.md`, `~/src/AGENTS.md`, `~/src/myproject/AGENTS.md`,

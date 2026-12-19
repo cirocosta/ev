@@ -1,17 +1,19 @@
 # Stop the displayed turn
 
 The button represents one turn. Its label can still be on screen after the
-server finishes that turn. Capture a nonempty ID when rendering the command
-and retain it across dispatch, a control claim and retry. The server checks
-that ID under the session lock before signaling the worker.
+server finishes that turn. iOS constructs Stop only if the rendered
+turn ID and session incarnation are both nonempty. Keep those values
+across dispatch and retry. The server checks them under the session
+lock before signaling the worker.
 
 [Composer](../../apps/ios/EvMobile/SessionDetail/Composer.swift) and
 [SessionMenu](../../apps/ios/EvMobile/SessionDetail/SessionMenu.swift) use
 the rendered [State](../../apps/ios/EvMobile/SessionDetail/SessionState.swift).
 [Command](../../apps/ios/EvKit/Sources/EvKit/Command.swift) omits the
-precondition for a nil or empty ID. That wire operation can cancel whatever
-is running when [Session::interrupt](../../crates/ev-session/src/lib.rs)
-receives it.
+turn precondition for a nil or empty ID. That generic wire operation
+can cancel whatever is running when
+[Session::interrupt](../../crates/ev-session/src/lib.rs) receives it; the
+iOS Stop button does not construct it.
 
 The model separates journal changes, stream observation, rendering, the
 tap, task dispatch and server admission. It covers two distinct turns of

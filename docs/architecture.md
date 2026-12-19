@@ -123,9 +123,9 @@ may answer from its own cache for up to a minute (`MAX_AGE` in
 
 ### Event types
 
-These are the `type` values a journal can hold. The payload field has the
-same name with `.` replaced by `_`, except `archive.review`, whose field
-is `review`.
+These are the main journal event types. The payload field usually has
+the same name with `.` replaced by `_`. For `archive.review`, the
+field is `review`; for `question.async`, it is `async_question`.
 
 | Type | Meaning |
 | --- | --- |
@@ -147,6 +147,7 @@ is `review`.
 | `thinking` | Readable reasoning from the provider, kept out of the conversation: `delta` records with the text of one or more provider deltas, then an `end` record for the segment |
 | `approval`, `decision` | A tool call waits for permission; the answer |
 | `question`, `answer` | An `ask` call waits for the reader; the answer |
+| `question.async` | A nonblocking question was posted, changed by a reader operation, or interrupted before its queued reply ran |
 | `compact.attempt`, `compact` | A compaction started or finished; the summary that replaces older messages |
 | `codemode.call`, `codemode.result` | A tool call that a code-mode program made, and its result; neither enters the model conversation |
 | `shell.lifecycle` | A shell process started, was asked to stop, or exited, as the server measured it |
@@ -401,7 +402,8 @@ process is doing it any more. After a restart, recovery appends:
 | A tool call with no result | A failed tool `message`: `the turn was interrupted before a result was recorded; the outcome is unknown, check the state` |
 | A pending approval or question | A `decision` that declines, or an `answer` with a reason |
 | An open turn | `turn.end` with status `interrupted` and the error `the server restarted during this turn` |
-| Queued input that no turn took | `discard` with `the server restarted before this input ran` |
+| Ordinary queued input that no turn took | `discard` with `the server restarted before this input ran`. A human shell command has its own unstarted reason. |
+| A queued nonblocking reply that no turn took | `question.async` with kind `interrupted`; the saved attempt can be resumed explicitly |
 | A goal with status `working` | `goal` with action `pause` and `The server restarted; inspect the current state before resuming` |
 
 The server does not resume the model call or rerun a tool. A tool may
@@ -411,11 +413,12 @@ recorded result says so, and the next turn starts from that evidence.
 A failed write while the server runs takes a similar path. The session
 keeps the exact bytes of the uncertain write, refuses further appends
 with `session journal needs recovery before another write`, and cancels
-the turn. The next command that changes the session calls
-`repair_storage`, which truncates the file to its last known length,
-writes the same bytes again, and then ends the turn. One case differs:
-when the uncertain write was the opening of a turn, that turn never ran,
-so the repair runs it.
+the turn. The next mutation normally calls `repair_storage`: truncate
+to the last known length, write the same bytes again, and end the turn.
+If the uncertain write opened a turn that never ran, repair runs it.
+If the first uncertain record is a nonblocking question operation,
+only an exact retry of that operation can settle its receipt; other
+mutations cannot repair it.
 
 ## Where work runs
 

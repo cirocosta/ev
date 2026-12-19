@@ -100,10 +100,10 @@ tools on the server, so it cannot work in a pod; choose another provider
 for this session". See [Providers](providers.md).
 
 **`report_bug` can publish.** It queues an investigation of the session's
-recorded evidence that may open an issue in the public `cirocosta/ev`
-repository through the `gh` command on the server. In `ask` mode you
-approve the report first. In `full-access` mode you are not asked. In
-`read-only` mode a new report is refused.
+recorded evidence that may open an issue in `cirocosta/ev` using the
+server's `gh` credentials. People with repository access can read the
+issue. Approve it first in `ask` mode; `full-access` does not prompt,
+and `read-only` refuses new reports.
 
 Use `action: "status"` with the returned report ID to check progress.
 A report can reserve up to three attempts before publication. If the

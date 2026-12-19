@@ -14,7 +14,7 @@ SIGN_IDENTITY ?=
 CARGO_TARGET_DIR ?= target
 # cargo config must not move the outputs that recipes and scripts read from here.
 export CARGO_TARGET_DIR
-# the viewer runs on macOS only; Linux is the server.
+# install the macOS app by default; the Linux preview is opt-in.
 ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= local-app-install
 endif

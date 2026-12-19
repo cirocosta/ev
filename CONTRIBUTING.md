@@ -155,6 +155,10 @@ guides or navigation. This optional check needs uv and Python
 and heading links. It does not fetch link targets. The first run may download
 the parser dependency.
 
+For Desk changes, also run `cargo build --locked --release -p ev-desk`
+on macOS. Tests and profiling enable additional features, so they do not
+replace a default-feature release build.
+
 Run `make server-perf-compare BASE=<rev>` after changing a server hot path.
 It builds `<rev>` and the working tree, runs the server bench binaries of
 both with the same flags as `make server-perf`, and flags slower rows and
