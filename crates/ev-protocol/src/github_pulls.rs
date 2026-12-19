@@ -34,6 +34,8 @@ pub struct PullConversation {
     pub reviews: Vec<Comment>,
     pub threads: Vec<Thread>,
     pub complete: bool,
+    pub head_sha: Option<String>,
+    pub base_sha: Option<String>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -73,6 +75,31 @@ pub struct Thread {
     pub resolved: Option<bool>,
     pub html_url: Option<String>,
     pub comments: Vec<Comment>,
+}
+
+/// One page pinned by the owner before and after the GitHub read.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct PullFiles {
+    pub repository: String,
+    pub number: u64,
+    pub page: u32,
+    pub next: Option<u32>,
+    pub head_sha: String,
+    pub base_sha: String,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    pub items: Vec<PullFile>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct PullFile {
+    pub path: String,
+    pub previous_path: Option<String>,
+    pub status: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub patch: Option<String>,
+    pub patch_state: String,
 }
 
 #[cfg(test)]

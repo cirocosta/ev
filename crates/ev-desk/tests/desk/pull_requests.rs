@@ -380,6 +380,99 @@ fn a_narrow_pull_tab_keeps_refresh_and_session_action_on_one_row() {
     assert_eq!(pull_serials(&mut rig).len(), 1);
 }
 
+#[test]
+fn pull_summary_disclosure_and_native_changes_keep_one_tab() {
+    let server = FakeServer::start("alpha");
+    let path = repo(&server, "paint");
+    let files = format!("{path}/42/files");
+    server.set_route(
+        "GET",
+        &files,
+        200,
+        json!({
+            "repository": "example/paint", "number": 42, "page": 1,
+            "head_sha": "1".repeat(40), "base_sha": "2".repeat(40),
+            "additions": 1, "deletions": 1, "items": [
+                {"path": "src/diff.rs", "status": "modified", "additions": 1, "deletions": 1,
+                 "patch_state": "available", "patch": "@@ -1 +1 @@\n-old line\n+new line"},
+                {"path": "draw.png", "status": "modified", "additions": 0, "deletions": 0,
+                 "patch_state": "unavailable", "patch": null}
+            ]
+        }),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix paint");
+    click_row(&mut rig, "#42 Fix paint");
+    wait_label(&mut rig, "Discussion on paint");
+    let tab = shown(&mut rig);
+    assert!(server.seen_where("GET", &files).is_empty());
+    rig.click_label("Hide description");
+    wait_label(&mut rig, "Show description");
+    assert!(rig.center_of("Discussion on paint").is_none());
+    let mut held = server.hold_next_route(&files);
+    click_row(&mut rig, "Changes");
+    rig.settle("file page requested", |_| held.entered.try_recv().is_ok());
+    click_row(&mut rig, "Summary");
+    wait_label(&mut rig, "Show description");
+    click_row(&mut rig, "Changes");
+    held.release.send(()).unwrap();
+    wait_label(&mut rig, "+new line");
+    assert_eq!(
+        server.seen_where("GET", &files)[0].path,
+        format!("{files}?page=1")
+    );
+    click_row(&mut rig, "draw.png");
+    wait_label(
+        &mut rig,
+        "Patch unavailable here. Open Files on GitHub for the full change.",
+    );
+    rig.click_label("Summary");
+    wait_label(&mut rig, "Show description");
+    rig.click_label("Show description");
+    wait_label(&mut rig, "Discussion on paint");
+    assert_eq!(shown(&mut rig), tab);
+    assert_eq!(server.seen_where("GET", &files).len(), 1);
+}
+
+#[test]
+fn a_changed_pull_revision_does_not_display_the_new_patch_under_an_old_summary() {
+    let server = FakeServer::start("alpha");
+    let path = repo(&server, "paint");
+    let detail = format!("{path}/42");
+    let files = format!("{detail}/files");
+    let mut summary = conversation("paint", 42, "Fix paint", "Original summary", &[]);
+    summary["head_sha"] = json!("1".repeat(40));
+    summary["base_sha"] = json!("2".repeat(40));
+    server.set_route("GET", &detail, 200, summary.clone());
+    server.set_route(
+        "GET",
+        &files,
+        200,
+        json!({
+            "repository": "example/paint", "number": 42, "page": 1,
+            "head_sha": "3".repeat(40), "base_sha": "2".repeat(40), "items": [
+                {"path":"src/diff.rs", "status":"modified", "additions":1, "deletions":0,
+                 "patch_state":"available", "patch":"@@ -1,0 +1 @@\n+new revision"}
+            ]
+        }),
+    );
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix paint");
+    click_row(&mut rig, "#42 Fix paint");
+    wait_label(&mut rig, "Original summary");
+    click_row(&mut rig, "Changes");
+    wait_label(
+        &mut rig,
+        "The pull request changed. Refresh to read the latest revision.",
+    );
+    assert!(rig.center_of("+new revision").is_none());
+    summary["head_sha"] = json!("3".repeat(40));
+    server.set_route("GET", &detail, 200, summary);
+    click_row(&mut rig, "Reload changes");
+    wait_label(&mut rig, "+new revision");
+    assert_eq!(server.seen_where("GET", &files).len(), 2);
+}
+
 /// A fixture with every shape the reader groups: written comments with and
 /// without a time, a review batch GitHub wraps around inline comments, a
 /// substantive review event, and a file thread with a reply.
