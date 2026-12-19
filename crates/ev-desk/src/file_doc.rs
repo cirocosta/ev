@@ -92,8 +92,15 @@ impl Adapter for FileAdapter {
 
     fn load(&mut self, port: Port) {
         let files = self.files.clone();
-        let done = move |answer| {
+        let transcript = self.is_transcript();
+        let done = move |answer: ev_live::OpenFile| {
             let answer = match answer {
+                // A journal snapshot has no editable Git baseline. Discard
+                // deferred work and any inline HEAD text from older peers.
+                Ok((mut file, _)) if transcript => {
+                    file.git_head = None;
+                    Answer::Loaded(Ok(into_loaded(file)))
+                }
                 Ok((file, Some(head))) => Answer::Working(
                     into_loaded(file),
                     Box::new(move |port, cancel| {
