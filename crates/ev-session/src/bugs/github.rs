@@ -94,7 +94,8 @@ impl GitHub {
         let marker = format!("<!-- ev-report:{id} -->");
         let mut after: Option<String> = None;
         let mut seen = HashSet::new();
-        let mut first = 50;
+        const PAGE_SIZE: usize = 50;
+        let mut first = PAGE_SIZE;
         let until = Instant::now() + Duration::from_secs(90);
         loop {
             let input = json!({"query": QUERY, "variables": {"after": after, "first": first}});
@@ -152,6 +153,8 @@ impl GitHub {
                 .filter(|cursor| seen.insert((*cursor).to_owned()))
                 .ok_or_else(|| SessionError::invalid("GitHub issue pagination did not advance"))?;
             after = Some(next.to_owned());
+            // An exceptional page should not shrink the rest of the scan.
+            first = (first * 2).min(PAGE_SIZE);
         }
     }
     pub fn publish(&self, report: &PublicReport, cancel: &AtomicBool) -> Result<String> {
@@ -433,8 +436,8 @@ mod tests {
             cat ../oversized
         fi
     elif grep -Fq '"after":"third"' "$8"; then
-        grep -Fq '"first":25' "$8" || exit 12
-        echo third-small >> ../calls
+        grep -Fq '"first":50' "$8" || exit 12
+        echo third-normal >> ../calls
         cat ../third
     else
         exit 13
@@ -450,7 +453,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(root.join("calls")).unwrap(),
-            "initial\nsecond-overflow\nsecond-small\nthird-small\n"
+            "initial\nsecond-overflow\nsecond-small\nthird-normal\n"
         );
 
         std::fs::write(root.join("always-big"), "").unwrap();
@@ -458,7 +461,7 @@ mod tests {
         assert!(github.find(&id, &cancel).is_err());
         let calls = std::fs::read_to_string(root.join("calls")).unwrap();
         assert_eq!(calls.matches("second-overflow\n").count(), 6);
-        assert!(!calls.contains("third-small"));
+        assert!(!calls.contains("third-normal"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
