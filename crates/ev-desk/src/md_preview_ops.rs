@@ -382,7 +382,10 @@ impl Desk {
     }
 
     pub(crate) fn open_preview_tab(&mut self, source: u64) {
-        if !self.toggle_json_preview(source) && !self.open_html_preview(source) {
+        if !self.toggle_json_preview(source)
+            && !self.toggle_table_preview(source)
+            && !self.open_html_preview(source)
+        {
             self.open_preview_tab_at(source, None);
         }
     }
@@ -848,7 +851,16 @@ impl Desk {
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
-        if !is_markdown(&tab.identity.path) || tab.next_mode.unwrap_or(tab.mode) == mode {
+        if tab.next_mode.unwrap_or(tab.mode) == mode {
+            return;
+        }
+        if !is_markdown(&tab.identity.path) {
+            if mode == FileMode::Edit
+                && crate::table_preview::Format::of(&tab.identity.path).is_some()
+            {
+                tab.next_mode = (mode != tab.mode).then_some(mode);
+                self.again = true;
+            }
             return;
         }
         if !tab.mode.shows_preview() && mode.shows_preview() && *tab.host.phase() == Phase::Ready {

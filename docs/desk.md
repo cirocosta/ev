@@ -240,6 +240,12 @@ Use **Cmd-Shift-V** or **Open Preview** in the palette to preview a draft.
 Open a workspace picture in **Files** or click an inline image to zoom.
 See [File previews](desk-previews.md) for supported formats and limits.
 
+For `.csv` and `.tsv`, **Open Preview** toggles a read-only grid in the same tab,
+including unsaved edits. Column letters and row numbers identify cells; use
+**Earlier columns** and **Later columns** for wide tables. Cells show literal
+text (not formulas); long values and oversized tables are clipped. Run **Open
+Preview** again for the full text in the editor.
+
 The editor opens in Vim NORMAL mode. Use `i` to type, Esc to return, `/`
 then `n`/`N` to search, `v`/`V`/Ctrl-V for visual selection, and
 `u`/Ctrl-R for undo/redo. Cmd-S, `:w`, or NORMAL Enter saves.
