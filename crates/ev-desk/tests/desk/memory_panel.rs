@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::Rig;
 use ev_draw::geom::Rect;
-use ev_host::{Event, Key, Modifiers, Pointer, PointerKind, code};
+use ev_host::{Event, Key, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit, code};
 use ev_live::{MemoryRequest, Proposal, RequestError};
 use ev_protocol::{LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION};
 
@@ -65,7 +65,6 @@ fn hover(rig: &mut Rig, text: &str) {
 
 /// Scrolls the view until the node labelled `label` is in the window.
 fn scroll_to(rig: &mut Rig, label: &str) {
-    use ev_host::{Scroll, ScrollUnit};
     for _ in 0..40 {
         let rect = node(rig, label).unwrap_or_else(|| panic!("no {label:?}"));
         if rect.y + rect.h < Rig::window_size().1 - 8.0 {
@@ -125,7 +124,19 @@ fn wrapped_fact_stays_clear_of_its_hover_actions() {
         "{} is the generated fixture name. Use it in tests.",
         "W".repeat(120)
     );
-    let (mut rig, _server) = memory_rig::details(store(&[("m1", LEVEL_SESSION, &text)]));
+    for width in [640.0, Rig::window_size().0] {
+        check_wrapped_fact(width, &text);
+    }
+}
+
+fn check_wrapped_fact(width: f32, text: &str) {
+    let (mut rig, _server) = memory_rig::details(store(&[
+        ("m1", LEVEL_SESSION, text),
+        ("m2", LEVEL_SESSION, HELD),
+        ("m3", LEVEL_SESSION, "Keep the fixtures small."),
+        ("m4", LEVEL_SESSION, "Use synthetic data."),
+    ]));
+    rig.resize(width, 700.0);
     let text_rect = |rig: &Rig| {
         let geometry = rig.script.handler().geometry();
         (0..geometry.len())
@@ -134,27 +145,67 @@ fn wrapped_fact_stays_clear_of_its_hover_actions() {
             .expect("fact text label")
             .rect()
     };
-    let row = node(&rig, &text).expect("fact row");
+    let position = rig.center_of(text).expect("fact row");
+    let pane = {
+        let viewport = rig
+            .script
+            .handler()
+            .geometry()
+            .wheel_target(position)
+            .expect("Details scroll viewport at the fact row");
+        viewport.rect().intersect(viewport.clip())
+    };
+    let before_scroll = node(&rig, text).expect("fact row");
+    // start with the pointer outside the row so the resting frame has no actions
+    let scroll_at = (position.x, pane.y + 12.0);
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, scroll_at)));
+    rig.pump();
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -24.0), ScrollUnit::Pixels).with_position(scroll_at),
+    ));
+    rig.pump();
+    let row = node(&rig, text).expect("scrolled fact row");
+    assert!(row.y < before_scroll.y, "{width}: Details scrolled");
+    let neighbor = node(&rig, HELD).expect("neighboring short fact");
     let rest = text_rect(&rig);
     assert!(rest.h > 22.0, "the fact wraps: {rest:?}");
     let actions = ["Edit", "Move to", "Forget"];
     assert!(actions.iter().all(|label| !labelled(&rig, label)));
 
-    hover(&mut rig, &text);
+    hover(&mut rig, text);
+    assert_eq!(node(&rig, text), Some(row), "{width}: hover moved the row");
+    assert_eq!(text_rect(&rig), rest, "{width}: hover reflowed the text");
     assert_eq!(
-        node(&rig, &text),
-        Some(row),
-        "hover must not resize the row"
+        node(&rig, HELD),
+        Some(neighbor),
+        "{width}: hover moved the neighboring fact"
     );
-    assert_eq!(text_rect(&rig), rest, "hover must not reflow the text");
     for label in actions {
-        let button = node(&rig, label).unwrap_or_else(|| panic!("no {label:?} button"));
-        let overlap = rest.intersect(button);
+        let geometry = rig.script.handler().geometry();
+        let action = geometry
+            .iter()
+            .find(|n| n.label() == label && n.role() == ev_ui::Role::Button)
+            .unwrap_or_else(|| panic!("{width}: no {label:?} button"));
+        let button = action.rect();
+        let visible = pane.intersect(action.clip());
         assert!(
-            overlap.w <= 0.0 || overlap.h <= 0.0,
-            "fact text {rest:?} overlaps the {label} button {button:?}"
+            !button.is_empty() && button.intersect(visible) == button,
+            "{width}: {label} button {button:?} is outside visible Details {visible:?}"
+        );
+        assert!(
+            rest.intersect(button).is_empty(),
+            "{width}: fact text {rest:?} overlaps the {label} button {button:?}"
         );
     }
+    click(&mut rig, "Move to");
+    assert!(
+        labelled(&rig, "Move to project"),
+        "{width}: move menu opened"
+    );
+    assert!(
+        labelled(&rig, "Move to machine"),
+        "{width}: move menu opened"
+    );
 }
 
 #[test]
