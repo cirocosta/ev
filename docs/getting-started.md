@@ -103,7 +103,7 @@ to run `ev stop`.
 
 To watch during an upgrade, use `ev resume --observe ID`. It connects to the
 running server and leaves its build in place. Guarded sends require an updated
-server. See [input recovery](http-api-session-recovery.md#recover-input).
+server. See [input recovery](http-api-routes.md#recover-input).
 
 A terminal client that is attached when the server stops prints
 `ev: disconnected: ...` and reconnects when a server answers again.

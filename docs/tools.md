@@ -341,7 +341,7 @@ the journal records what the model expected before it saw the output. Its
 | --- | --- |
 | `plan` | A title, an optional goal, and 1 to 30 steps, each at most 500 characters. A step is `pending`, `in_progress`, or `done`, and at most one is `in_progress`. Each call replaces the whole plan. |
 | `ask` | 1 to 4 questions, each with 2 to 5 suggested options. You can always type your own answer. The turn waits for it. `ev ask` leaves the question blank and prints `ev: left a question blank: no one attends this session to answer it`. |
-| `ask_async` | 1 to 4 questions, each with no options or 2 to 5 suggestions. At most 32 KiB per question bundle and 8 outstanding cards. The receipt means posted, not answered. See [Nonblocking session questions](http-api-questions.md). |
+| `ask_async` | 1 to 4 questions, each with no options or 2 to 5 suggestions. At most 32 KiB per question bundle and 8 outstanding cards. The receipt means posted, not answered. See [Nonblocking session questions](http-api-routes.md#nonblocking-session-questions). |
 | `view_artifact` | A PNG, JPEG, or GIF of at most 16 MiB, recognized by content. Supply exactly one workspace `path` or own-session attachment `ref` (a lowercase SHA-256 hash). A ref cannot read another session's attachments. Paths must stay inside the working directory after symbolic links are followed. The model receives a re-encoded PNG, optionally cropped and downsampled. |
 
 The `plan` tool is a progress checklist. It is not the plan document of
@@ -493,8 +493,7 @@ the permission check still applies to every action that changes a page.
 
 - [Sessions](sessions.md): starting sessions and choosing `--permissions`
 - [Subagents](subagents.md): child sessions and the session tools
-- Source: [schemas.rs](../crates/ev-tools/src/schemas.rs),
-  [integrations.rs](../crates/ev-tools/src/integrations.rs),
+- Source: [schemas.rs](../crates/ev-tools/src/schemas.rs), [integrations.rs](../crates/ev-tools/src/integrations.rs),
   [shell.rs](../crates/ev-tools/src/shell.rs),
   [skills.rs](../crates/ev-tools/src/skills.rs),
   [runtime.rs](../crates/ev-session/src/runtime.rs),

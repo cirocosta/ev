@@ -140,7 +140,7 @@ line of the first input. `PERMISSIONS` is `-` if the server omits it.
 
 | Flag | Effect |
 | --- | --- |
-| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, this requires a server with `session-page-v1`. See [session paging](http-api-session-recovery.md#page-sessions). |
+| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, this requires a server with `session-page-v1`. See [session paging](http-api-routes.md#page-sessions). |
 | `--search TEXT` | Keeps sessions whose displayed title or working directory contains the phrase, using Unicode case folding. For example, `STRASSE` also matches `Straße`. |
 | `--plain` | Prints the full tab-separated rows even on a terminal. |
 | `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
@@ -181,9 +181,9 @@ stateDiagram-v2
 ## Resume a session
 
 `ev resume` replays history, follows live events, and takes control by default. It needs a terminal.
-Guarded sends require API 9, the [guarded input capability](http-api-session-recovery.md), and a nonempty session incarnation.
+Guarded sends require API 9, the [guarded input capability](http-api-routes.md#session-pages-and-input-recovery), and a nonempty session incarnation.
 Upgrade an older server or one without the capability; upgrade the client for a newer API. For a journal
-without an incarnation, use `ev resume --observe` or start a new session to send; see [input recovery](http-api-session-recovery.md#recover-input).
+without an incarnation, use `ev resume --observe` or start a new session to send; see [input recovery](http-api-routes.md#recover-input).
 
 ```sh
 ev resume                 # the same as ev resume last
@@ -490,7 +490,7 @@ machine that held the session.
   terminal client.
 - [Volumes](volumes.md): inspect, export, and remove volumes.
 - [Subagents](subagents.md): sessions that a session starts.
-- [Session commands](http-api-commands.md): the same operations over the
+- [Session commands](http-api-routes.md#session-commands): the same operations over the
   HTTP API.
 - Source: [app.rs](../crates/ev-cli/src/app.rs) implements the commands,
   [show.rs](../crates/ev-cli/src/show.rs) implements `ev show`,

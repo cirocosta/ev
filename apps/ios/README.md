@@ -238,7 +238,7 @@ measurement back into layout should note it with `HangWatch.note`.
 
 ## Questions that don't block
 
-When a session asks with `ask_async` ([nonblocking questions](../../docs/http-api-questions.md)),
+When a session asks with `ask_async` ([nonblocking questions](../../docs/http-api-routes.md#nonblocking-session-questions)),
 the question is a card in the feed, and the turn keeps working. Reply
 answers it from a sheet; Later folds it to a line and answers nothing.
 A count beside the title shows how many cards wait and brings the first

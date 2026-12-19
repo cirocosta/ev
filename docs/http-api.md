@@ -1,161 +1,317 @@
 # HTTP API
 
-The ev server owns sessions and exposes them over HTTP/1.1 under `/v1`.
-The `ev` CLI, desktop viewer, and scripts use the same API.
-
-The smallest request needs `curl` and a running server (any `ev` command starts one):
-
-```sh
-sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
-curl --unix-socket "$sock" http://localhost/v1/info
-```
-
-[HTTP API routes](http-api-routes.md) lists the routes, including [Jira](http-api-routes.md#jira).
-[Session commands](http-api-commands.md) describes the commands that drive a session.
+Use this guide to connect a client, send its first prompt, and recover when a
+connection drops. The [wire reference](http-api-routes.md) lists routes, command
+payloads, response fields, and limits. The CLI and desktop viewer use this same
+HTTP/1.1 API under `/v1`.
 
 ## Reach the server
 
-A server listens on up to three listeners. They serve the same routes but
-admit callers differently.
+Start the server with `ev serve`. Choose the listener for your client:
 
-| Listener | Enabled by | Who is admitted |
+| Listener | How to reach it | Who can use it |
 | --- | --- | --- |
-| Unix socket `$EV_STATE/ev.sock` | Always | Any process that can open the socket. The server creates it with mode `0600` in a state directory with mode `0700`. |
-| TCP | `ev serve --listen ADDR` | A caller that sends the bearer token. |
-| Tailnet (a Tailscale network) | On by default; `ev serve --tailscale=false` or `"tailscale": false` in `$EV_HOME/settings.json` turns it off | A device that Tailscale reports as owned by the same user as the server's machine. When the server also has a TCP listener, the bearer token is admitted here too. |
+| Unix socket | `$EV_STATE/ev.sock`; `EV_STATE` defaults to `~/.local/state/ev` | Any process that can open the socket (mode `0600`, state directory `0700`). |
+| TCP | Explicit `ev serve --listen IP:PORT` | Send `Authorization: Bearer TOKEN` on each request. |
+| Tailnet | The server's Tailscale address, first free port 7448–7457; discover with `ev machines` | A Tailscale device owned by the machine's owner. The TCP bearer also works here when a TCP listener is configured. |
 
-`EV_STATE` defaults to `~/.local/state/ev` and `EV_HOME` to `~/.ev`.
-
-**The Unix socket is the trusted listener.** Routes marked "local" in the
-route reference answer only on it. A caller on the TCP or tailnet listener
-gets `403` with `perform this operation on the executing machine`. A
-network caller also cannot set a new session's environment: the session
-receives the server's.
-
-**The API gives full use of the server's account.** A session runs
-commands and edits files as the user who runs the server. Treat the token
-like a login for that account.
+The Unix socket is trusted. Local-only routes return `403` on network
+listeners, and network callers cannot choose a new session's environment.
+Sessions run commands and edit files as the server user. Treat the bearer
+as a login to that account. The TCP listener speaks plain HTTP; use a
+tunnel or TLS proxy outside a trusted network. See [Remote work](remote.md).
 
 ### Socket path length
 
-A Unix socket path has a short, platform-defined maximum length, and the
-limit on macOS is lower than on Linux. When `$EV_STATE/ev.sock` is too
-long, the server fails to start with:
-
-```text
-<path>: too long for a Unix socket; set EV_STATE to a shorter directory
-```
-
-Set `EV_STATE` to a short directory, such as one directly under `/tmp`,
-for both the server and its clients.
+Both server and client must use the same `EV_STATE`. If startup reports that
+the Unix socket path is too long, select a shorter **private** state directory.
+The platform limit is lower on macOS than on Linux.
 
 ### TCP and the token
 
-`ev serve --listen 127.0.0.1:7000` adds a TCP listener. `ADDR` must be an
-IP address and a port. The server reads the token from
-`$EV_STATE/server-token`. If the file does not exist, the server creates
-it with mode `0600` and 64 random hexadecimal characters. Send the token
-on every request:
+The server reads `$EV_STATE/server-token` and creates it with mode `0600`
+and 64 random hexadecimal characters if missing. For a loopback listener:
 
 ```sh
-token="$(cat "${EV_STATE:-$HOME/.local/state/ev}/server-token")"
-curl -H "Authorization: Bearer $token" http://127.0.0.1:7000/v1/info
+state="${EV_STATE:-$HOME/.local/state/ev}"
+token="$(cat "$state/server-token")"
+curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:7000/v1/info
 ```
-
-The server speaks plain HTTP. Put it behind a tunnel or a TLS proxy before
-you expose it beyond a trusted network; see [Remote work](remote.md).
 
 ### Tailnet
 
-With the tailnet listener on, the server binds its machine's Tailscale
-address on the first free port from 7448 to 7457. It asks the local
-Tailscale daemon who each caller is and caches an admitted address for 60
-seconds. A caller that is not the owner's device gets `401` with
-`caller is not a device of this server's owner`. `ev machines` lists the
-servers that a local server finds this way.
+Tailnet listening is on by default. Disable it with
+`ev serve --tailscale=false` or `"tailscale": false` in
+`$EV_HOME/settings.json` (`EV_HOME` defaults to `~/.ev`). The server
+asks the local Tailscale daemon to identify callers and caches an admitted
+address for 60 seconds.
 
 ### Requests the server refuses before routing
 
-On the TCP and tailnet listeners, a request with a nonempty `Origin`
-header or any `Sec-Fetch-Site` header gets `403` with
-`browser requests are refused`, so web pages cannot call the API. A
-request without a valid token or owner device gets `401` with code
-`unauthorized`.
+On network listeners, missing or invalid credentials return `401`
+(`unauthorized`). A nonempty `Origin` or any `Sec-Fetch-Site` returns
+`403`. Use an authenticated native client or script, not a browser page.
 
 ## Identify your client
 
-Every route except `GET /v1/info` and `POST /v1/shutdown` requires an
-`X-Ev-Client` header: a nonempty name of at most 256 visible ASCII
-characters. Without it the server answers `400` with
-`missing client header`.
-
-The name is not a credential. It tells clients apart: sessions record it
-on what the client does, and session control (below) is held by a client
-name. Use a name that is unique per process. The official clients use
-`<program>-<pid in hex>-<time in hex>`.
+Except for `GET /v1/info` and `POST /v1/shutdown`, send `X-Ev-Client`:
+a nonempty value of at most 256 visible ASCII characters. Use one distinct
+name per process and keep it stable for the life of that client. It
+identifies who performed an action and who owns session control. It is
+not a credential. A missing header returns `400`.
 
 ## API version
 
-`GET /v1/info` returns one JSON object. The CLI requires its `api` to
-match [API 9](../crates/ev-protocol/src/lib.rs). Upgrade the peer with
-the lower version. Check capabilities separately before using newer
-routes or guards.
+Check `GET /v1/info` before using a server. Match the protocol version
+(currently `9`), then check capabilities separately. The example below
+requires `session-inputs-v3` for guarded submission. For remote work,
+retain both fields from `owner_domain` to recognize the same owner on
+reconnect. See the [info response](http-api-routes.md#server-info).
+
+## A complete exchange
+
+Save this as a script and run it from the directory you want the **local**
+server to use. It needs `curl`, `jq`, `openssl`, and a configured model
+provider. It creates an idle, read-only session, opens its stream, waits for
+the initial `live` frame, and then sends a prompt. It prints NDJSON to
+stdout and the submit acknowledgement to stderr. Watch for an assistant
+`message` and the matching `turn.end`, then stop the follower with Ctrl-C.
+
+```sh
+#!/bin/sh
+set -eu
+sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
+client="http-example-$(openssl rand -hex 16)"
+base=http://localhost/v1
+call() {
+  curl -fsS --unix-socket "$sock" -H "X-Ev-Client: $client" "$@"
+}
+post() {
+  call -H 'Content-Type: application/json' --data "$1" "$2"
+}
+
+info="$(call "$base/info")"
+printf '%s\n' "$info" |
+  jq -e '.api == 9 and (.capabilities | index("session-inputs-v3") != null)' >/dev/null
+
+id="$(openssl rand -hex 16)"
+input="$(openssl rand -hex 16)"
+create="$(jq -nc --arg id "$id" --arg cwd "$PWD" \
+  '{id:$id,cwd:$cwd,permissions:"read-only"}')"
+entry="$(post "$create" "$base/sessions")"
+incarnation="$(printf '%s\n' "$entry" |
+  jq -er '.incarnation | select(type == "string" and length > 0)')"
+
+session="$base/sessions/$id"
+claim="$(jq -nc --arg life "$incarnation" \
+  '{type:"control.claim",expected_incarnation:$life}')"
+post "$claim" "$session/commands" >/dev/null
+
+request="$(jq -nc --arg id "$input" --arg life "$incarnation" \
+  '{type:"input.submit",id:$id,mode:"queue",expected_incarnation:$life,
+    text:"In one sentence, explain what an API is. Do not call any tools."}')"
+
+call -N "$session/events?after=0" | (
+  sent=false
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    if [ "$sent" = false ] &&
+        printf '%s\n' "$line" | jq -e '.type == "live"' >/dev/null; then
+      sent=true
+      post "$request" "$session/commands" >&2
+      printf '\n' >&2
+    fi
+  done
+  [ "$sent" = true ]
+)
+```
+
+Use a fresh session ID to create a different session. If a creation reply
+is lost, repeating the same ID and directory can recover the original
+entry. That replay does not compare all settings. Read the returned entry
+instead of assuming a replay applied new settings.
+
+### Approve a tool call
+
+With `ask` permissions, a tool can pause the turn for an `approval`.
+Inspect the `tool` and `effect` and the arguments on the assistant tool
+call named by `call_id`. The controlling client sends `approval.decide`
+using the observed `approval.id`. Approval lets the tool act as the server
+user. Refusal gives the model a failed tool result; it does not approve the
+next request. Some calls also require a decision in `full-access`. The
+read-only example does not grant approvals. See the
+[command reference](http-api-routes.md#session-commands).
+
+## The session entry
+
+Session creation, a single entry read, and each row of a list return the
+same summary derived from the journal. Poll it for the current state if
+you do not need replay. Treat `incarnation` as the identity of this
+creation, not a property you can infer from a session ID. Retain the entry's
+current turn or proposal when presenting actions on those objects.
 
 | Field | Meaning |
 | --- | --- |
-| `api` | The API version, a number. |
-| `build` | The server's build string. |
-| `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
-| `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-session-recovery.md). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"jira-browse-v1"` requires configured [Jira](jira.md). `"goals-v2"` requires [goal tools](http-api-commands.md#goal-tools). |
-| `sessions_directory` | The directory that holds the session logs. |
-| `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
-| `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |
-| `host` | A report of the machine: `os`, `arch`, `cpus`, `dir`, `checkouts`, `sessions` (counts of loaded sessions), `shells`, and load, memory, and disk figures. |
+| `id`, `cwd` | The session id and its working directory. |
+| `incarnation` | A durable identity assigned at creation. Older journals can lack it. Use it to guard input and archive requests. |
+| `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
+| `provisioning` | Present for a managed workspace. `ready` says whether setup finished. Use the last attempt's `error.code` to classify a failure and `error.message` for detail. `pool_capacity` means no MicroVM slot was free. Retry the same creation request with the same ID once a slot frees up; successful setup clears the error. |
+| `title`, `meta` | The shown title, and the title and description that a person set. `meta.title_revision` and `meta.description_revision` are the `seq` of the record that last set or cleared each one, absent when none did. |
+| `provider`, `model`, `effort` | The settings that the next turn uses. |
+| `permissions` | The permission mode, fixed when the session started: `full-access`, `ask`, or `read-only`. Servers before this field leave it out. |
+| `controller` | The client name that holds control; empty when none does. |
+| `last_seq` | The `seq` of the last record in the log. |
+| `turn` | The id of the running turn; empty when none runs. |
+| `queued` | The number of inputs that wait in the queue. |
+| `activity` | What the running turn does now, for display. |
+| `created`, `updated` | RFC 3339 times. |
+| `ended` | Present after a turn ended: `turn`, `status`, `time`, `error`, and `usage` of the last one. |
+| `companion_usage` | Present once a session label recorded its model call: what those calls used, which no turn's `usage` includes. It holds `calls`, their summed `usage`, and `models`, a list with `model`, `calls`, and `usage` for each model. A `usage` leaves out `cost_usd` when the provider reported no cost. See [Companion usage](context.md#companion-usage). |
+| `approval`, `question` | Present while one waits: the payload of the waiting record, including its `id`. |
+| `proposal` | Present while a plan presented in Plan mode waits for review and no turn runs: `version`, the revision of the saved plan. |
+| `project_id`, `project_revision` | The work project of the session and the revision that `project.move` expects. |
+| `watchers`, `shells` | The number of open event streams and of running shells. |
+
+Other fields appear only when relevant, including `goal`, `plan`, `parent`, `fork`, `archive`, and `repo`. The [server fixture](../crates/ev-server/tests/fixtures/http-v9.json) checks creation and invalid inputs.
+
+## Session control
+
+Reads, including the event stream, need no control. Writes go through the
+controller. If no one controls the session, any admitted client can send
+commands. `control.claim` can replace another client; do not claim
+silently to bypass `not_controller`. Guarded mutations can request
+takeover as part of a single accepted mutation where the command supports it.
+Use the `incarnation` you observed; do not adopt a new one behind the
+person's back.
+
+## Accepted is not completed
+
+The command's `200` means the request was handled, not that a model replied.
+An ordinary command's `seq` is the sampled journal high-water mark, not a
+receipt for a specific append; it can include unrelated records. Follow the
+durable `input` with the ID you supplied, then the user `message` that
+delivers that input and `turn.end` for the corresponding turn. That final
+record reports `done`, `interrupted`, or `error`. The assistant `message`,
+not the HTTP acknowledgement, contains the response.
+
+Other endpoints may return `202` with an operation to poll, or `200` followed
+by an NDJSON progress stream whose final frame reports success or failure.
+Do not treat a started operation or a streaming header as completion.
+
+### Guard a Plan-mode draft
+
+Use the same session and client. In an **idle** session, send `planning.set`
+with `enabled: true` and the entry's `expected_incarnation`. Read the
+actual `lineage` from the receipt. Send `input.submit_plan` using that
+lineage, `expected_planning: true`, and a nested queued input carrying a
+fresh ID, the draft text, and `expected_incarnation`. For a guarded Go
+draft, use `expected_planning: false` with the current journal's lineage.
+
+The guard checks the selected mode, including a pending change, not a
+unique activation of that mode. If the operator switches modes, a stale
+draft can fail rather than act in the wrong mode. A steer is a separate
+operation with a guard on the visible running turn; do not switch a queued
+draft into a steer to make a retry pass. See the
+[the guarded Plan input contract](http-api-routes.md#inputsubmit_plan) for the nested
+request shape.
+
+### Recover a submitted input
+
+Persist the exact request and input ID before sending, along with the
+selected owner, session ID, incarnation, and known lineage. After a lost
+reply, check the original owner's input lookup with the same ID. An
+admission receipt or matching input state is evidence that the input
+entered the session, not that the model acted on it. Do not automatically
+re-send to a different owner or incarnation.
+
+If retry is appropriate, repeat the **same** request, not one with new IDs,
+a newly observed lineage, or weakened guards. An exact Plan retry can
+recover the old admission even after the selected mode changes; a lineage
+change still makes the request unsafe to repeat. If the selected owner
+cannot prove the result, retain the draft and surface uncertainty.
+See [input recovery](http-api-routes.md#recover-input).
+
+## Event streams
+
+`GET /v1/sessions/{id}/events?after=N` returns `application/x-ndjson`:
+one JSON object per line. The server replays records after `N`, sends an
+initial `live` frame, then follows new work. Durable records have `seq`;
+transient `live`, `text`, `status`, `control`, `child.activity` and `ping`
+frames do not. Persist the last **applied** durable sequence, not the last
+line received. Transient output does not replace the final `message`.
+
+Use `view=compact` consistently for display when you do not need all
+public record fields. Both views omit private reasoning and checkpoint
+replay. Neither is a substitute for a lossless owner journal export.
+
+Before applying replay on a reconnect, compare the response's
+`X-Ev-Lineage` with your saved lineage. It identifies this journal history
+and can change on repair, replacement, or restart. If it differs, is
+missing, or the server returns `409` with `cursor`, discard the incomplete
+replay and start from `after=0`. Do not edit the journal while the server
+is running. Use backoff with jitter to spread reconnects; the official
+client considers 45 seconds of silence a lost connection.
+
+A `ping` with `reason: "slow"` announces that the server dropped a slow
+subscription. The response can then replay from the last sent durable
+record and issue a new `live` frame if lineage is unchanged. Otherwise it
+closes. Replace transient state on `live`; do not advance a cursor from
+`ping`, even if it carries a `missed` count.
+
+The full stream preserves record bytes except for required redaction. Compact also removes `message.replay` and keeps only `path` in `message.facts.edit`. Both keep the same ordering, sequences, and transient frames. A `live` snapshot gives `lineage`, `controller`, `status.activity`, and partial `text`; later `text` frames give `turn`, `offset`, and `delta`. A `control` frame names the controller in `client`.
+
+The server removes a follower when its 1,024-frame queue fills. The first ping comes after 7.5–15 seconds of jitter, then every 15 seconds. The official client uses 45 seconds of silence to detect a lost connection and retries with jitter, starting at 200–400 ms and capping at 2.5–5 seconds.
+
+### Records of a turn
+
+A record or frame carries its payload under a key named after its
+`type`, with `.` replaced by `_`: a `turn.start` record has a
+`turn_start` object. A field that holds its default value (an empty
+string, `false`, an empty list) may be absent. Skip a `type` that you do
+not know, but still advance your cursor past it.
+
+These are the records a client handles to follow a turn, in the order
+they usually appear:
+
+| `type` | Payload fields | Meaning |
+| --- | --- | --- |
+| `input` | `id`, `text`, `mode`, optional `attachments` | An accepted input. Ordinary submissions keep the client's ID; the server chooses it for owner-generated inputs such as a Goal's initial input. |
+| `turn.start` | `id`, optional `notice` | A turn began. `id` names the turn. `notice` is exact harness boundary text delivered before the input after a fork or settings change. |
+| `message`, `role` `user` | `text`, `input` | The turn delivered the input with that id to the model. |
+| `reasoning` | `turn`, `duration_ms`, optional `text` | Both views normally include one per successful Codex turn request that returns reasoning. The server may omit it to make room for the response. `turn` names the `turn.start` id. `duration_ms` is wall time from request start to the successful attempt's first output item, including any retries, not model compute time. `text` is the provider summary, if available. |
+| `message`, `role` `assistant` | `text`, `tool_calls`, optional `phase` | Model output. Each tool call has `id`, `name`, and `arguments` (a JSON object). See [tool-run labels](tools.md#tool-run-labels). |
+| `approval` | `id`, `call_id`, `tool`, `effect` | The tool call `call_id` waits for a decision. `effect` describes what it would do. Answer with `approval.decide`. |
+| `decision` | `approval`, `approved`, optional `reason` | The decision on that approval. |
+| `question` | `id`, `call_id`, `questions` | The model asks the person. Each question has `question`, `hint`, `options` (each with `title`, `description`, `recommended`), and `multiple`. Answer with `question.answer`. |
+| `answer` | `question`, `answers`, optional `reason` | The answer; without `answers`, the question was withdrawn. |
+| `message`, `role` `tool` | `tool_call_id`, `text`, `failed`, `interrupted`, `skipped` | The result of one tool call. A denied call has `failed` true. |
+| `turn.end` | `id`, `status`, `error`, `usage`, optional `reason` and `connection` | The turn ended. `status` is `done`, `interrupted`, or `error`; `error` holds the reason for the last. `usage` counts `input_tokens` and `output_tokens`, among others. |
+
+A `turn.end` with `status` `error` may name a repair in `reason`:
+
+- `compaction`: the summary of earlier messages failed and the session
+  waits. Send an input with `resume`; see
+  [`input.submit`](http-api-routes.md#inputsubmit).
+- `credentials`: the turn's provider connection has no API key, so
+  nothing was sent. `connection` holds the ID of that connection, and
+  `error` says how to save a key; see
+  [Where credentials come from](providers.md#where-credentials-come-from).
+  The session is idle: after the repair, send the input again.
+
+Treat an empty `reason`, or one that you do not know, as no repair.
+`connection` is present only with `credentials`.
+
+See the [recorded approval exchange](../crates/ev-protocol/tests/fixtures/approval.jsonl) and the [Rust event types](../crates/ev-protocol/src/event.rs) for complete payloads. Other stream endpoints are in the [reference](http-api-routes.md#other-ndjson-streams).
 
 ## Conventions
 
-**Bodies.** Requests and responses are JSON unless a route says otherwise
-(images, blobs, tar archives, a WebSocket). A request body must be a JSON
-object. Request types refuse unknown fields with `400`, so a misspelled
-field is an error, not a silent default. A successful request with
-nothing to return answers `{}`.
+**Bodies and paths.** A JSON request body is an object; unknown fields give `400`. Success with no result returns `{}`. Paths are percent-decoded into nonempty UTF-8; a trailing slash matches the same route. Session, input, goal, and notification action IDs are 32 lowercase hexadecimal characters.
 
-**Ids.** Sessions, inputs, goals, and notification action keys take ids
-that the client chooses: exactly 32 lowercase hexadecimal characters, for
-example from `openssl rand -hex 16`. Because the client chooses the id, a
-request repeated after a lost response does not create a second thing.
-`POST /v1/sessions` with an existing id returns that session when the
-request names the same directory, and `409` when it does not. It does
-not compare the model or the permission mode, with one exception: a
-request for `read-only` whose id names a session in another mode answers
-`409`. See the route reference.
+**Limits and compression.** The default body limit is 2 MiB (`413`); the body deadline is 30 seconds (`408`) and the head deadline is 10 seconds. With `Accept-Encoding: gzip`, network listeners compress `200` JSON or NDJSON responses of at least 1,400 bytes. The Unix socket never compresses.
 
-**Path parameters** are percent-decoded and must be nonempty UTF-8. A
-trailing slash names the same route.
+**Conditional reads.** A strong session entry or list `ETag` gives an empty `304` on matching `If-None-Match`. Reapply filters and rank by update time descending, then raw ID ascending. A list owner may ignore `last=1..64`; omit it for extra client-side filters. For a [voice room snapshot](voice-room-protocol.md#room-state-and-ephemeral-text), `?since=<revision>` for the same room can return `200 {"unchanged":true}`; keep the snapshot. An invalid, missing, or changed revision returns a full snapshot.
 
-**Body limits.** A JSON body may be at most 2 MiB unless the route
-reference gives another limit. A larger body gets `413`. The body must
-arrive within 30 seconds or the server answers `408`. Request headers
-must arrive within 10 seconds.
-
-**Compression.** Network listeners gzip `200` JSON or NDJSON responses of at
-least 1400 bytes with `Accept-Encoding: gzip`. The Unix socket never compresses.
-
-**Caching.** Session lists and individual entries return a strong `ETag`. A matching `If-None-Match` returns an empty `304`.
-The list is one unpaginated array. With `last=1` through `64`, an owner may send only its newest matches after status and parent filtering, in listing order.
-Owners may return the full array. Reapply filters and rank by update instant descending, then raw ID ascending. Omit `last` for additional client-side filters.
-
-**Voice room status.** A full
-[room snapshot](voice-room-protocol.md#room-state-and-ephemeral-text) includes a
-room-local integer `revision` covering control state and the transcript window.
-On GET status, send it as `?since=<revision>` for the same room. A match returns
-`200 {"unchanged":true}`: keep the snapshot and count this as a successful poll.
-An absent, invalid, or different revision returns the full snapshot.
-
-**Pagination.** The peer routes page with `after` and `limit` query
-parameters. `limit` defaults to 10 and may be at most 20. Each response
-carries `next_after`: pass it as the next `after`.
+**Pagination.** Peer routes return `next_after` for `?after=`, with a default limit of 10 and maximum of 20. The [session page route](http-api-routes.md#page-sessions) uses different opaque cursors.
 
 ### Errors
 
@@ -187,9 +343,14 @@ also provide a stable `reason` for a more specific conflict.
 | 500 | `saved_uncertain` | A file was replaced but the server could not confirm it. Reload before you retry. |
 | 503 | `unavailable` | Something the request needs is not ready or not reachable. |
 
-The official client retries a request that is safe to repeat after a
-transport error or a `408`, `429`, `502`, `503`, or `504`, on the
-assumption that a proxy produced those during a cut.
+A transport failure or `503` does not prove a write never ran. The official client retries safely repeatable requests after transport errors or `408`, `429`, `502`, `503`, or `504`. See [Recover a submitted input](#recover-a-submitted-input) before retrying a write.
+
+## Conditional archive
+
+Send the entry's `expected_incarnation` and the turn you actually confirmed
+as `expected_turn` (`""` for idle). Both checks apply even with `force`.
+Include the same guards when retrying cleanup. See
+[Archiving a session](http-api-routes.md#archiving-a-session).
 
 ## Warm GitHub pull requests
 See also [catalog and durable label writes](github.md#selecting-labels).
@@ -230,260 +391,8 @@ On transient failures the server may serve last-good rows for at most 30 minutes
 from the last successful check. See [GitHub configuration](github.md) for the
 rate ceiling and opt-out.
 
-## The session entry
-
-`POST /v1/sessions`, `GET /v1/sessions/{id}`, and each element of
-`GET /v1/sessions` return the same object, the session entry. It is a
-summary that the server derives from the session's log. You can poll it
-instead of following the event stream.
-
-| Field | Meaning |
-| --- | --- |
-| `id`, `cwd` | The session id and its working directory. |
-| `incarnation` | A durable identity assigned at creation. Older journals can lack it. Use it to guard input and archive requests. |
-| `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
-| `provisioning` | Present for a managed workspace. `ready` says whether setup finished. Use the last attempt's `error.code` to classify a failure and `error.message` for detail. `pool_capacity` means no MicroVM slot was free. Retry the same creation request with the same ID once a slot frees up; successful setup clears the error. |
-| `title`, `meta` | The shown title, and the title and description that a person set. `meta.title_revision` and `meta.description_revision` are the `seq` of the record that last set or cleared each one, absent when none did. |
-| `provider`, `model`, `effort` | The settings that the next turn uses. |
-| `permissions` | The permission mode, fixed when the session started: `full-access`, `ask`, or `read-only`. Servers before this field leave it out. |
-| `controller` | The client name that holds control; empty when none does. |
-| `last_seq` | The `seq` of the last record in the log. |
-| `turn` | The id of the running turn; empty when none runs. |
-| `queued` | The number of inputs that wait in the queue. |
-| `activity` | What the running turn does now, for display. |
-| `created`, `updated` | RFC 3339 times. |
-| `ended` | Present after a turn ended: `turn`, `status`, `time`, `error`, and `usage` of the last one. |
-| `companion_usage` | Present once a session label recorded its model call: what those calls used, which no turn's `usage` includes. It holds `calls`, their summed `usage`, and `models`, a list with `model`, `calls`, and `usage` for each model. A `usage` leaves out `cost_usd` when the provider reported no cost. See [Companion usage](context.md#companion-usage). |
-| `approval`, `question` | Present while one waits: the payload of the waiting record, including its `id`. |
-| `proposal` | Present while a plan presented in Plan mode waits for review and no turn runs: `version`, the revision of the saved plan. |
-| `project_id`, `project_revision` | The work project of the session and the revision that `project.move` expects. |
-| `watchers`, `shells` | The number of open event streams and of running shells. |
-
-Other fields appear when they apply, such as `goal`, `plan`, `parent`,
-`fork`, `archive`, and `repo`. Ignore fields that you do not know.
-
-The server's [contract fixture](../crates/ev-server/tests/fixtures/http-v9.json)
-checks these fields for `POST /v1/sessions` with
-`{"id": "22222222222222222222222222222222", "cwd": "/tmp"}`:
-
-```json
-{
-  "id": "22222222222222222222222222222222",
-  "cwd": "/tmp",
-  "title": "",
-  "status": "idle",
-  "model": "gpt-6.1-terra",
-  "effort": "low",
-  "permissions": "full-access"
-}
-```
-
-The same fixture records that a field the request type does not define
-answers `400` with code `invalid`, and so does an `id` that is not 32
-lowercase hexadecimal characters, with
-`session and input ids need 32 lowercase hex characters`. The test
-compares status and `code` only, so take error text from the code, not
-from the fixture.
-
-## Session control
-
-A session accepts commands from one client at a time, its controller. A
-session with no controller accepts commands from any client. The
-`control.claim` command makes the caller the controller and takes control
-from whoever held it. After that, commands from another `X-Ev-Client` get
-`409` with code `not_controller`. Guarded inputs, interrupts, and decisions
-can request control on acceptance; see [commands](http-api-commands.md).
-Reading a session, including its event stream, needs no control.
-
-## Conditional archive
-
-- Send the confirmed turn ID in `expected_turn`, or `""` for idle. The server checks it under the closing lock even with `force`.
-- Send the selected entry's nonempty `incarnation` as `expected_incarnation`, on each archive PUT, including a retry after a cleanup error. The server checks it before stopping children, canceling work or draining a closed session.
-
-Both fields reject `null`. An omitted field skips its check. See [archive refusals and retry rules](http-api-routes.md#archiving-a-session).
-
-## Accepted is not completed
-
-A command returns as soon as the server records it. The work that it
-starts runs afterward.
-
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant S as Server
-    C->>S: POST commands (input.submit)
-    S-->>C: 200 {"seq": N}
-    Note over S: the turn runs
-    S-->>C: events stream: turn.start ... turn.end
-```
-
-For ordinary commands, `POST /v1/sessions/{id}/commands` returns a `seq`,
-the journal high-water mark sampled after handling. It
-can include unrelated records and does not identify a command's record,
-prove a write, or indicate turn completion. Follow `turn.end` for the
-turn's outcome (`done`, `interrupted`, or `error`).
-
-`meta.change` returns its metadata record's sequence and can include a
-guarded `title_edit` receipt. Replay requires the same recorded
-`request_id` and matching change. `project.move` returns
-its `project` acknowledgement and the high-water mark sampled under the
-manager's session lock, not necessarily the original association record's
-sequence on replay. See [command responses](http-api-commands.md).
-
-Two other shapes report slow work:
-
-- `POST /v1/ssh/operations` answers `202` with an operation that you poll
-  with `GET /v1/ssh/operations/{id}`.
-- `POST /v1/volume-sessions` and `POST /v1/volumes/pull` answer `200` at
-  once and stream NDJSON frames: `progress` (with `message`), `ping`, and
-  one final `result` (with `result`) or `error` (with `message`, `code`,
-  and the `status` an ordinary response would have had). The HTTP status
-  cannot report a failure because it was sent before the work began.
-  Disconnecting cancels the work.
-
-### Recover a submitted input
-
-Keep the exact request, input ID, owner, session ID, incarnation, and any
-known [journal lineage](#event-streams). A receipt or input status proves
-admission. Follow the turn for its outcome. See [input recovery](http-api-session-recovery.md#recover-input)
-for guarded submission, status lookup, and uncertain outcomes.
-
-## Event streams
-
-A session is its log, which the server calls the journal: an append-only
-list of records, each with a sequence number `seq` that starts at 1.
-`GET /v1/sessions/{id}/events?after=N` replays the records after `seq`
-`N`, then stays open and sends new ones. The response is
-`application/x-ndjson`: one JSON object per line.
-
-```sh
-curl -N --unix-socket "$sock" -H 'X-Ev-Client: my-script' \
-  "http://localhost/v1/sessions/$id/events?after=0"
-```
-
-Both views omit private reasoning and checkpoint replay from live and replayed
-records. The default view preserves record bytes unless redaction is needed.
-Use the journal for lossless replay. For display, add `view=compact` on each
-connect: it also omits `message.replay` and keeps only `path` in
-`message.facts.edit`. Other facts, sequence numbers, ordering, transient
-frames, and the journal are unchanged.
-
-Each line has a `type` and a `time`. Two kinds of line arrive:
-
-| Kind | Has `seq` | Types | Use |
-| --- | --- | --- | --- |
-| Record | Yes | `session` (always `seq` 1), `input`, `turn.start`, `reasoning`, `message`, `approval`, `decision`, `question`, `answer`, `turn.end`, `settings`, `meta`, `close`, and others | Durable. Advance your cursor to its `seq`. |
-| Frame | No | `live`, `text`, `status`, `control`, `child.activity`, `ping` | Transient state. Never stored, never replayed. |
-
-After replay, the `live` object gives `lineage`, `controller`,
-`status.activity`, and `text` (partial model output). Later `text` frames
-carry `turn`, `offset`, and `delta`; the finished text is a `message`
-record. A `control` frame names the new controller in `client`. The first
-`ping` comes after a random 7.5 to 15 seconds, then every 15 seconds.
-The official client treats 45 seconds of silence as a lost connection.
-
-If a stream's 1024-frame queue fills, the server removes the subscriber.
-It sends a `ping` with `reason: "slow"` and `missed` (the number of rejected
-transient frames). Clients may treat this and unknown reasons as keep-alives.
-If lineage matches, the server reattaches in the same response, replays
-from the last record it sent, and sends a fresh `live` with the current
-partial text. If it differs, the stream closes before sending new replay.
-
-`live.lineage` is an opaque string. Appends and unload/reload keep it; repair, replacement, and
-server restart change it. Do not edit journals while the server is running.
-The events response also names the first replay's lineage in its
-`X-Ev-Lineage` header, before any record, so a client can decide whether
-the replay continues what it holds before reading it.
-
-A lineage-aware client can resume across responses on a capable server:
-reconnect with the last retained `seq` as `after`, and apply the replay
-only if the header's lineage matches. Without the header, as from a
-server that only names `live.lineage`, replay from zero, or stage the
-replay until `live` only within a fixed byte and event budget. On a mismatch, missing
-lineage, or `409` with code `cursor`, discard both histories and replay
-from `after=0`. On a server without the capability, a client that needs
-this guarantee must always replay from zero after disconnect. Existing
-clients that ignore lineage can still mix histories across responses;
-closing an internal reattach only protects that one response.
-
-Wait before you reconnect, and do not wait a fixed time: when a server
-restarts, every follower loses its stream in the same instant, and
-followers with equal waits all return in the same instant. The official
-clients draw each wait at random: 200 to 400 ms before the first
-reconnect, then twice that range after each failed attempt, up to 2.5 to
-5 seconds. The waits start again once a stream has opened; in the async
-client, once such a stream has ended without an error. The first
-connection waits for nothing.
-
-### Records of a turn
-
-A record or frame carries its payload under a key named after its
-`type`, with `.` replaced by `_`: a `turn.start` record has a
-`turn_start` object. A field that holds its default value (an empty
-string, `false`, an empty list) may be absent. Skip a `type` that you do
-not know, but still advance your cursor past it.
-
-These are the records a client handles to follow a turn, in the order
-they usually appear:
-
-| `type` | Payload fields | Meaning |
-| --- | --- | --- |
-| `input` | `id`, `text`, `mode`, optional `attachments` | An input the server accepted. `id` is the one the client chose. |
-| `turn.start` | `id`, optional `notice` | A turn began. `id` names the turn. `notice` is exact harness boundary text delivered before the input after a fork or settings change. |
-| `message`, `role` `user` | `text`, `input` | The turn delivered the input with that id to the model. |
-| `reasoning` | `turn`, `duration_ms`, optional `text` | Both views normally include one per successful Codex turn request that returns reasoning. The server may omit it to make room for the response. `turn` names the `turn.start` id. `duration_ms` is wall time from request start to the successful attempt's first output item, including any retries, not model compute time. `text` is the provider summary, if available. |
-| `message`, `role` `assistant` | `text`, `tool_calls`, optional `phase` | Model output. Each tool call has `id`, `name`, and `arguments` (a JSON object). See [tool-run labels](tools.md#tool-run-labels). |
-| `approval` | `id`, `call_id`, `tool`, `effect` | The tool call `call_id` waits for a decision. `effect` describes what it would do. Answer with `approval.decide`. |
-| `decision` | `approval`, `approved`, optional `reason` | The decision on that approval. |
-| `question` | `id`, `call_id`, `questions` | The model asks the person. Each question has `question`, `hint`, `options` (each with `title`, `description`, `recommended`), and `multiple`. Answer with `question.answer`. |
-| `answer` | `question`, `answers`, optional `reason` | The answer; without `answers`, the question was withdrawn. |
-| `message`, `role` `tool` | `tool_call_id`, `text`, `failed`, `interrupted`, `skipped` | The result of one tool call. A denied call has `failed` true. |
-| `turn.end` | `id`, `status`, `error`, `usage`, optional `reason` and `connection` | The turn ended. `status` is `done`, `interrupted`, or `error`; `error` holds the reason for the last. `usage` counts `input_tokens` and `output_tokens`, among others. |
-
-A `turn.end` with `status` `error` may name a repair in `reason`:
-
-- `compaction`: the summary of earlier messages failed and the session
-  waits. Send an input with `resume`; see
-  [`input.submit`](http-api-commands.md#inputsubmit).
-- `credentials`: the turn's provider connection has no API key, so
-  nothing was sent. `connection` holds the ID of that connection, and
-  `error` says how to save a key; see
-  [Where credentials come from](providers.md#where-credentials-come-from).
-  The session is idle: after the repair, send the input again.
-
-Treat an empty `reason`, or one that you do not know, as no repair.
-`connection` is present only with `credentials`.
-
-Example: records 5 to 8 and 10 of a recorded session log that the
-protocol tests replay
-([approval.jsonl](../crates/ev-protocol/tests/fixtures/approval.jsonl)),
-with long text shortened to `...`:
-
-```json
-{"seq":5,"time":"2026-10-18T17:54:45.17252+02:00","type":"message","message":{"role":"assistant","tool_calls":[{"id":"call_c49a4cf2b6254af385dc90c205db296e","name":"subagent","arguments":{"machine":"xps","task":"..."}}]}}
-{"seq":6,"time":"2026-10-18T17:54:48.116031+02:00","type":"approval","approval":{"id":"0d752670d4fbf76a0d2eb0b41ba4e394","call_id":"call_c49a4cf2b6254af385dc90c205db296e","tool":"subagent","effect":"subagent on xps c3a1ab72: write /tmp/ev-relay-ok.txt"}}
-{"seq":7,"time":"2026-10-18T17:54:48.131098+02:00","type":"decision","decision":{"approval":"0d752670d4fbf76a0d2eb0b41ba4e394","approved":true}}
-{"seq":8,"time":"2026-10-18T17:54:50.871903+02:00","type":"message","message":{"role":"tool","text":"...","tool_call_id":"call_c49a4cf2b6254af385dc90c205db296e"}}
-{"seq":10,"time":"2026-10-18T17:54:52.711866+02:00","type":"turn.end","turn_end":{"id":"4a0b953e352a640d494dd9fca58a620a","status":"done","usage":{"input_tokens":2093,"output_tokens":51}}}
-```
-
-Every record and frame type, with all fields, is defined in
-[event.rs](../crates/ev-protocol/src/event.rs).
-
-See [other NDJSON streams](http-api-routes.md#other-ndjson-streams).
-
-## A complete exchange
-
-The [HTTP API example](http-api-example.md) shows how to create a session,
-send a prompt, follow its events, and approve a tool call.
-
 ## Related
 
-- [HTTP API routes](http-api-routes.md)
-- [Session commands](http-api-commands.md)
+- [HTTP API wire reference](http-api-routes.md)
 - [Remote work](remote.md)
 - [Architecture](architecture.md)
-- Source: [routes.rs](../crates/ev-server/src/routes.rs),
-  [auth.rs](../crates/ev-server/src/auth.rs),
-  [error.rs](../crates/ev-server/src/error.rs),
-  [stream.rs](../crates/ev-server/src/stream.rs)

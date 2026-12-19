@@ -266,7 +266,7 @@ first message, or a provider failure ends that turn with the status
 A failed request does not pause the session, but like any failed turn
 it pauses a running [goal](goals.md). Over HTTP, `/compact` is
 `input.submit` with `compact`; see
-[Session commands](http-api-commands.md#inputsubmit).
+[Session commands](http-api-routes.md#inputsubmit).
 
 ### The threshold
 
@@ -358,7 +358,7 @@ The pause survives a server restart. You can clear it in three ways.
 - Send a message. The next turn tries compaction again.
 - In the terminal, use `/compact` to retry compaction alone. If it fails,
   the session does not pause again.
-- Over HTTP, submit an [input](http-api-commands.md#inputsubmit) with the
+- Over HTTP, submit an [input](http-api-routes.md#inputsubmit) with the
   paused turn's ID in `resume`. The server rejects a stale turn ID.
 
 Two reasons do not go away by waiting: `the conversation is too long to
