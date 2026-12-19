@@ -787,12 +787,12 @@ impl Session {
         }
         let finding: Finding = serde_json::from_value(report["finding"].clone())?;
         if finding.disposition == "duplicate" {
-            if text(&report, "phase") == "ready" {
-                self.change_bug(json!({"action":"publishing","id":id}))?;
-            }
             return self.submit_bug(
                 id,
-                &format!("https://github.com/cirocosta/ev/issues/{}", finding.duplicate),
+                &format!(
+                    "https://github.com/cirocosta/ev/issues/{}",
+                    finding.duplicate
+                ),
             );
         }
         if text(&report, "phase") == "publishing" {
@@ -804,8 +804,7 @@ impl Session {
             return self.submit_bug(id, &url);
         }
         if let Some(url) = backend.find(id, cancel)? {
-            validate_url(&url)?;
-            self.change_bug(json!({"action":"publishing","id":id}))?;
+            // An existing issue needs a receipt, not a new mutation intent.
             return self.submit_bug(id, &url);
         }
         let source = text(&lock(&self.inner).state.session, "id").to_owned();

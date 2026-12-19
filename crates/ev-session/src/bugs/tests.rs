@@ -950,9 +950,12 @@ fn restart_loads_only_sessions_with_pending_reports() {
 
 #[test]
 fn confirmed_report_receipt_fits_after_normal_journal_fills() {
-    for lost_reply in [false, true] {
+    for (existing, lost_reply) in [(true, false), (false, false), (false, true)] {
         let backend = Backend::new();
         backend.uncertain.store(lost_reply, Ordering::Release);
+        if existing {
+            *lock(&backend.found) = Some("https://github.com/cirocosta/ev/issues/42".into());
+        }
         let fixture = Fixture::new(backend.clone(), 0);
         let id = fixture.queue();
         *lock(&backend.cap_on_confirm) = Some(Arc::downgrade(&fixture.session));
@@ -973,7 +976,7 @@ fn confirmed_report_receipt_fits_after_normal_journal_fills() {
         let report = fixture.report(&id);
         assert_eq!(report["phase"], "submitted", "{report}");
         assert_eq!(report["url"], "https://github.com/cirocosta/ev/issues/42");
-        assert_eq!(lock(&backend.publications).len(), 1);
+        assert_eq!(lock(&backend.publications).len(), usize::from(!existing));
     }
 }
 
