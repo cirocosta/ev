@@ -46,6 +46,7 @@ impl Known {
             transport: self.transport.clone(),
             generation: beacon.generation,
             moved: beacon.moved.subscribe(),
+            origin: Arc::clone(&beacon.origin),
             registration: self.registration,
             current: self.current.clone(),
             capabilities: Arc::clone(&self.capabilities),
@@ -86,6 +87,7 @@ pub(super) struct Routed {
     pub(super) generation: u64,
     /// A hint only: look at [`Registry::moved_since`] after each wake.
     pub(super) moved: watch::Receiver<u64>,
+    pub(super) origin: Arc<AtomicBool>,
     registration: u64,
     pub(super) current: Arc<AtomicBool>,
     pub(super) capabilities: Arc<OnceCell<Capabilities>>,

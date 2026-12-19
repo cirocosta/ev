@@ -1521,9 +1521,9 @@ pub(super) async fn document_image(
             .ok_or_else(route_changed)?
     };
     let mut updates = inner.registry.subscribe();
+    // feed snapshots pin the follow's endpoint, not the directory registration.
     if expected.as_ref().is_some_and(|expected| {
-        !expected.is_current()
-            || *expected != crate::DirectoryRoute::new(Arc::clone(&route.current), updates.clone())
+        !expected.is_current() || !Arc::ptr_eq(&expected.current, &route.origin)
     }) {
         return Err(route_changed());
     }
