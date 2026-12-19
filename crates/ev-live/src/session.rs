@@ -135,6 +135,8 @@ pub struct PendingInput {
     /// input of images only their count.
     pub text: Arc<str>,
     pub mode: SubmitMode,
+    /// The journal recorded this input as a Live Voice delegation.
+    pub from_voice: bool,
     /// This client sent it: the hub saw its `Command::Submit`.
     pub mine: bool,
     /// The server recorded it (it is in the session's queue). A row that
@@ -1078,6 +1080,7 @@ impl Folder {
                 id: input.id.as_str().into(),
                 text: label(input).into(),
                 mode: mode_of(&input.mode),
+                from_voice: input.voice.is_some(),
                 mine: self.own.iter().any(|own| *own.id == *input.id),
                 recorded: true,
                 removing: self.removing.iter().any(|id| **id == *input.id),
@@ -1090,6 +1093,7 @@ impl Folder {
                     id: Arc::clone(&own.id),
                     text: Arc::clone(&own.text),
                     mode: own.mode,
+                    from_voice: false,
                     mine: true,
                     recorded: false,
                     removing: false,
