@@ -438,6 +438,8 @@ pub struct Desk {
     pub(crate) canvas_owned: bool,
     /// A bounded handoff for whole previews removed from file tabs.
     pub(crate) md_retirement: crate::md_preview::Retirement,
+    /// A single in-flight table snapshot for this window.
+    pub(crate) table_job: Option<crate::table_preview::Ticket>,
     /// The card of the shell reference under the pointer, as last made.
     pub(crate) ref_card: Option<crate::ref_card::RefCard>,
     pub(crate) ref_card_owner: Option<u64>,
@@ -897,6 +899,7 @@ impl Desk {
             canvas: None,
             canvas_owned: false,
             md_retirement: crate::md_preview::Retirement::default(),
+            table_job: None,
             ref_card: None,
             ref_card_owner: None,
             #[cfg(feature = "probe")]

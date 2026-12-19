@@ -1,0 +1,355 @@
+//! Spreadsheet-style, read-only view of the current editor revision.
+
+mod model;
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use ev_draw::color::Paint;
+use ev_edit::doc::Document;
+use ev_host::Waker;
+use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+
+use crate::chrome::controls::{self, Button, Kind};
+use crate::chrome::page_shell::typed;
+use crate::md_preview::adopt::FileRevision;
+use crate::theme::{Styles, Type, role};
+
+pub(crate) use model::Format;
+use model::{MAX_BYTES, Table};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ticket {
+    pub(crate) revision: FileRevision,
+    pub(crate) epoch: u64,
+}
+
+pub struct Answer {
+    pub(crate) ticket: Ticket,
+    table: Table,
+}
+
+impl Ticket {
+    /// The caller owns the single outstanding slot; the ticket is returned
+    /// even if preparation fails so the slot cannot remain pinned.
+    pub(crate) fn dispatch(
+        self,
+        hub: &ev_live::Hub,
+        (inbox, wake): (&Arc<crate::wiring::Inbox>, &Waker),
+        doc: &Document,
+        format: Format,
+    ) {
+        let suffix = doc.final_eol();
+        let source =
+            (doc.buffer().len() + suffix.len() <= MAX_BYTES).then(|| doc.buffer().snapshot());
+        let (inbox, wake) = (Arc::clone(inbox), wake.clone());
+        hub.compute(
+            move || {
+                std::panic::catch_unwind(|| {
+                    if let Some(source) = source {
+                        let mut text = source.slice(0..source.len());
+                        if !suffix.is_empty() {
+                            text.to_mut().push_str(suffix);
+                        }
+                        Table::parse(&text, format)
+                    } else {
+                        Table::unavailable("Preview is limited to 2.5 MiB.")
+                    }
+                })
+                .unwrap_or_else(|_| Table::unavailable("Could not prepare table preview."))
+            },
+            move |table| {
+                inbox.push(
+                    crate::wiring::Mail::TablePreview(Box::new(Answer {
+                        ticket: self,
+                        table,
+                    })),
+                    &wake,
+                );
+            },
+        );
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct View {
+    answer: Option<Answer>,
+    left: usize,
+    reset_scroll: bool,
+}
+
+impl View {
+    pub(crate) fn current(&self, ticket: Ticket) -> bool {
+        self.answer
+            .as_ref()
+            .is_some_and(|answer| answer.ticket == ticket)
+    }
+
+    pub(crate) fn adopt(&mut self, answer: Answer) {
+        self.answer = Some(answer);
+        self.left = 0;
+        self.reset_scroll = true;
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        width: f32,
+        format: Format,
+        ticket: Ticket,
+    ) {
+        let table = self
+            .answer
+            .as_ref()
+            .filter(|answer| answer.ticket == ticket)
+            .map(|answer| &answer.table);
+        let columns = table.map_or(0, |table| table.columns);
+        let (cell_width, fit) = columns_that_fit(width, columns);
+        self.left = self.left.min(columns.saturating_sub(fit));
+        let right = self.left + fit;
+        toolbar(ui, styles, format, columns, &mut self.left, fit);
+        let Some(table) = table else {
+            notice(ui, styles, "Preparing table preview…");
+            return;
+        };
+        if let Some(message) = table.notice {
+            notice(ui, styles, message);
+        }
+        if table.rows() == 0 {
+            if table.notice.is_none() {
+                notice(ui, styles, "No rows to preview.");
+            }
+            return;
+        }
+        // Clicks update the column page for the next frame. Both the body
+        // and the headers declare from this frame's same page.
+        let left = right - fit;
+        let columns = left..right;
+        header(ui, styles, cell_width, columns.clone());
+        let scroll = Id::new("sheet-scroll");
+        if std::mem::take(&mut self.reset_scroll) {
+            ui.set_scroll_offset(scroll, 0.0);
+        }
+        let viewport = ui.rect(scroll).map_or(ui.input().size.h, |rect| rect.h);
+        let rows = viewport_rows(ui.scroll_offset_of(scroll), viewport, table.rows());
+        ui.scroll(scroll, &Style::column().grow(), |ui| {
+            skip_rows(ui, rows.start);
+            for index in rows.clone() {
+                row(ui, styles, table, index, cell_width, columns.clone());
+            }
+            skip_rows(ui, table.rows() - rows.end);
+        });
+    }
+}
+
+const NUMBER_WIDTH: f32 = 52.0;
+const CELL_WIDTH: f32 = 136.0;
+const ROW_HEIGHT: f32 = 24.0;
+const OVERSCAN: usize = 3;
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn columns_that_fit(width: f32, columns: usize) -> (f32, usize) {
+    let available = (width - NUMBER_WIDTH).max(1.0);
+    let cell_width = available.min(CELL_WIDTH);
+    let capacity = (available / cell_width) as usize;
+    (cell_width, capacity.min(columns))
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn viewport_rows(offset: f32, height: f32, rows: usize) -> Range<usize> {
+    let start = (offset / ROW_HEIGHT) as usize;
+    let end = ((offset + height) / ROW_HEIGHT).ceil() as usize;
+    start.saturating_sub(OVERSCAN).min(rows)..end.saturating_add(OVERSCAN).min(rows)
+}
+
+#[allow(clippy::cast_precision_loss)] // preview has at most 10,000 rows
+fn skip_rows(ui: &mut Ui, count: usize) {
+    if count > 0 {
+        ui.spacer(Sizing::Fixed(0.0), Sizing::Fixed(count as f32 * ROW_HEIGHT));
+    }
+}
+
+fn toolbar(
+    ui: &mut Ui,
+    styles: &Styles,
+    format: Format,
+    columns: usize,
+    left: &mut usize,
+    fit: usize,
+) {
+    let style = Style::row()
+        .padding(Edges::xy(8.0, 4.0))
+        .gap(8.0)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("sheet-title"), &style, |ui| {
+        ui.label(
+            Id::new("sheet-format"),
+            format.label(),
+            &typed(styles, Type::UI, role::TEXT),
+            false,
+        );
+        if fit < columns {
+            let button = |ui: &mut Ui, id, label, enabled| {
+                controls::button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new(id),
+                    Button {
+                        enabled,
+                        truncate: true,
+                        ..Button::new(Kind::Secondary, label)
+                    },
+                )
+            };
+            let previous = button(ui, "sheet-prev", "Earlier columns", *left != 0);
+            let next = button(ui, "sheet-next", "Later columns", *left + fit < columns);
+            let next_left = if previous {
+                left.saturating_sub(fit)
+            } else if next {
+                (*left + fit).min(columns - fit)
+            } else {
+                *left
+            };
+            if *left != next_left {
+                *left = next_left;
+                ui.request_frame();
+            }
+        }
+    });
+}
+
+fn notice(ui: &mut Ui, styles: &Styles, message: &str) {
+    ui.label_truncated(
+        Id::new("sheet-notice"),
+        message,
+        &typed(styles, Type::UI, role::TEXT_2),
+    );
+}
+
+fn header(ui: &mut Ui, styles: &Styles, width: f32, columns: Range<usize>) {
+    let style = Style::row().clip().fill(Paint::indexed(role::BG_SIDE));
+    ui.container(Id::new("sheet-columns"), &style, |ui| {
+        cell(ui, styles, Id::new("sheet-corner"), "", NUMBER_WIDTH, true);
+        for column in columns {
+            let (letters, start) = column_letters(column);
+            cell(
+                ui,
+                styles,
+                Id::new("sheet-column").with(column as u64),
+                std::str::from_utf8(&letters[start..]).expect("ASCII column name"),
+                width,
+                true,
+            );
+        }
+    });
+}
+
+fn column_letters(mut column: usize) -> ([u8; 3], usize) {
+    let mut letters = [0; 3];
+    let mut start = letters.len();
+    loop {
+        start -= 1;
+        letters[start] = b'A' + u8::try_from(column % 26).expect("ASCII letter");
+        if column < 26 {
+            return (letters, start);
+        }
+        column = column / 26 - 1;
+    }
+}
+
+fn row(
+    ui: &mut Ui,
+    styles: &Styles,
+    table: &Table,
+    index: usize,
+    width: f32,
+    columns: Range<usize>,
+) {
+    ui.container(
+        Id::new("sheet-row").with(index as u64),
+        &Style::row().clip(),
+        |ui| {
+            // The row number lives on the stack; the label copies it into EV UI.
+            let mut number = [0; 5];
+            let start = row_number(index + 1, &mut number);
+            cell(
+                ui,
+                styles,
+                Id::new("sheet-row-number"),
+                std::str::from_utf8(&number[start..]).expect("ASCII row number"),
+                NUMBER_WIDTH,
+                true,
+            );
+            for column in columns {
+                cell(
+                    ui,
+                    styles,
+                    Id::new("sheet-cell").with(column as u64),
+                    table.get(index, column),
+                    width,
+                    false,
+                );
+            }
+        },
+    );
+}
+
+fn row_number(mut value: usize, digits: &mut [u8; 5]) -> usize {
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + u8::try_from(value % 10).expect("ASCII digit");
+        value /= 10;
+        if value == 0 {
+            return start;
+        }
+    }
+}
+
+fn cell(ui: &mut Ui, styles: &Styles, id: Id, text: &str, width: f32, heading: bool) {
+    let style = Style::row()
+        .size(Sizing::Fixed(width), Sizing::Fixed(ROW_HEIGHT))
+        .padding(Edges::xy(7.0, 0.0))
+        .align(Align::Start, Align::Center)
+        .border(0.5, Paint::indexed(role::LINE))
+        .clip();
+    let ink = if heading { role::TEXT_2 } else { role::TEXT };
+    let style = if heading {
+        style.fill(Paint::indexed(role::BG_SIDE))
+    } else {
+        style
+    };
+    ui.container(id, &style, |ui| {
+        if !text.is_empty() {
+            ui.label_truncated(Id::new("sheet-text"), text, &typed(styles, Type::MONO, ink));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_builds_only_the_viewport_and_three_extra_rows_per_edge() {
+        assert_eq!(viewport_rows(0.0, 240.0, 10_000), 0..13);
+        assert_eq!(viewport_rows(4_800.0, 240.0, 10_000), 197..213);
+        assert_eq!(viewport_rows(239_760.0, 240.0, 10_000), 9_987..10_000);
+        assert_eq!(columns_that_fit(604.0, 200), (136.0, 4));
+        assert_eq!(columns_that_fit(93.0, 200), (41.0, 1));
+        assert_eq!(columns_that_fit(800.0, 2), (136.0, 2));
+    }
+
+    #[test]
+    fn headers_name_columns_across_z_and_big_row_numbers() {
+        for (index, expected) in [(0, "A"), (25, "Z"), (26, "AA"), (255, "IV")] {
+            let (name, start) = column_letters(index);
+            assert_eq!(&name[start..], expected.as_bytes());
+        }
+        let mut digits = [0; 5];
+        let start = row_number(10_000, &mut digits);
+        assert_eq!(&digits[start..], b"10000");
+    }
+}

@@ -219,6 +219,7 @@ mod start_settings;
 mod strip_overflow;
 mod strip_resize;
 mod table_cut;
+mod table_preview;
 mod tabs;
 mod tabs_mixed;
 mod tabs_title;

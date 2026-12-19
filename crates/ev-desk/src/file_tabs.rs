@@ -37,6 +37,7 @@ use crate::md_preview_disk::DiskPreview;
 use crate::md_preview_ops::{PreviewOpen, Source};
 use crate::panes::Resource;
 use crate::record::workbench::{FileReference, OpenFile};
+use crate::table_preview::{self, Format as TableFormat};
 use crate::theme::role;
 use crate::views::{Body, View, Views};
 use crate::wiring::Mail;
@@ -101,7 +102,7 @@ impl From<&FileTab> for FileReference {
     }
 }
 
-/// Which surfaces a Markdown file tab shows.
+/// Which surfaces a file tab shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileMode {
     Edit,
@@ -155,11 +156,20 @@ pub struct FileTab {
     /// Made the first frame the preview shows and retained across modes
     /// that still show it.
     pub preview: Option<Box<crate::md_preview::MdPreview>>,
+    table_preview: Option<Box<table_preview::View>>,
+    table_epoch: u64,
     /// The line of the file (from 0) the next preview shows at its top.
     pub(crate) preview_line: u32,
 }
 
 impl FileTab {
+    fn table_ticket(&self) -> table_preview::Ticket {
+        table_preview::Ticket {
+            revision: FileRevision::of(self.serial, self.host.editor()),
+            epoch: self.table_epoch,
+        }
+    }
+
     /// The admitted route, independent of the view's visual owner.
     pub fn session(&self) -> &SessionKey {
         self.host.adapter().session()
@@ -427,6 +437,7 @@ impl Desk {
         self.claim_resource(Resource::View(serial));
         let tab = self.views.file_mut(serial).expect("admitted file");
         tab.host.adapter_mut().rebind(&route.session);
+        tab.table_epoch += 1;
         if let Some(preview) = tab.preview.take() {
             self.md_retirement.retire(self.wiring.hub(), preview);
         }
@@ -501,6 +512,8 @@ impl Desk {
             next_mode: None,
             preview_root: None,
             preview: None,
+            table_preview: None,
+            table_epoch: 0,
             preview_line: line.saturating_sub(1),
         };
         tab.describe();
@@ -713,6 +726,72 @@ impl Desk {
         }
     }
 
+    pub(crate) fn toggle_table_preview(&mut self, serial: u64) -> bool {
+        let Some(tab) = self.views.file_mut(serial) else {
+            return false;
+        };
+        if TableFormat::of(&tab.identity.path).is_none() {
+            return false;
+        }
+        if *tab.host.phase() == Phase::Ready {
+            let mode = match tab.next_mode.unwrap_or(tab.mode) {
+                FileMode::Preview => FileMode::Edit,
+                _ => FileMode::Preview,
+            };
+            tab.next_mode = (mode != tab.mode).then_some(mode);
+            self.again = true;
+        }
+        true
+    }
+
+    pub(crate) fn table_preview_answer(&mut self, answer: table_preview::Answer) {
+        debug_assert!(self.table_job == Some(answer.ticket));
+        self.table_job = None;
+        let Some(tab) = self.views.file_mut(answer.ticket.revision.editor) else {
+            return;
+        };
+        if tab.mode == FileMode::Preview
+            && *tab.host.phase() == Phase::Ready
+            && tab.table_ticket() == answer.ticket
+            && let Some(view) = &mut tab.table_preview
+        {
+            view.adopt(answer);
+            self.again = true;
+        }
+    }
+
+    fn sync_table_preview(&mut self, serial: u64, format: TableFormat, visible: bool) {
+        let Some(tab) = self.views.file_mut(serial) else {
+            return;
+        };
+        if tab.mode != FileMode::Preview {
+            tab.table_preview = None;
+            return;
+        }
+        if !visible || *tab.host.phase() != Phase::Ready {
+            return;
+        }
+        if tab.table_preview.is_none() {
+            tab.table_epoch += 1;
+            tab.table_preview = Some(Box::default());
+        }
+        let ticket = tab.table_ticket();
+        if self.table_job.is_none()
+            && tab
+                .table_preview
+                .as_ref()
+                .is_some_and(|view| !view.current(ticket))
+        {
+            self.table_job = Some(ticket);
+            ticket.dispatch(
+                self.wiring.hub(),
+                (&self.inbox, &self.cx.waker),
+                tab.host.editor().document(),
+                format,
+            );
+        }
+    }
+
     /// Declares the file's editor, preview, or both.
     #[allow(clippy::too_many_lines)] // one declaration of the page, top to bottom
     pub(crate) fn file_page(
@@ -731,7 +810,15 @@ impl Desk {
         #[cfg(feature = "probe")]
         let companion = self.preview_companion(serial).is_some();
         self.apply_file_mode(serial);
-        self.sync_file_preview(serial);
+        let table_format = self
+            .views
+            .file(serial)
+            .and_then(|tab| TableFormat::of(&tab.identity.path));
+        if let Some(format) = table_format {
+            self.sync_table_preview(serial, format, ui.presentation_visible());
+        } else {
+            self.sync_file_preview(serial);
+        }
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
@@ -748,6 +835,7 @@ impl Desk {
         let mut retry = false;
         #[cfg(feature = "probe")]
         let mut picked = None;
+        let table_ticket = table_format.map(|_| tab.table_ticket());
         let mut preview_out = crate::md_preview_ops::PageOut::default();
         let styles = self.styles;
         let (marks, float) = (&mut self.marks, &mut self.float_marks);
@@ -761,6 +849,12 @@ impl Desk {
                     picked = crate::md_preview_ops::head(ui, &styles, tab.mode);
                 }
                 if *tab.host.phase() == Phase::Ready {
+                    if let (Some(format), Some(ticket), Some(view)) =
+                        (table_format, table_ticket, &mut tab.table_preview)
+                    {
+                        view.show(ui, &styles, width, format, ticket);
+                        return;
+                    }
                     let beside = tab.mode == FileMode::Split && width >= SIDE_BY_SIDE;
                     let body = if beside {
                         Style::row()
@@ -918,7 +1012,7 @@ impl Desk {
             tab.host.editor_mut().paint(cx);
         }
         let mode = tab.mode;
-        if mode.shows_preview() {
+        if mode.shows_preview() && tab.table_preview.is_none() {
             self.paint_file_preview(cx, serial, mode == FileMode::Split);
         }
         true

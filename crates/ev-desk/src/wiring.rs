@@ -191,6 +191,7 @@ pub enum Mail {
     /// The document a file tab's preview asked for: the tab's serial and
     /// the answer, with the preview and the revision it is for.
     MdPreview(u64, Box<crate::md_preview::Answer>),
+    TablePreview(Box<crate::table_preview::Answer>),
     MdPreviewImage(u64, crate::md_preview::RasterAnswer),
     /// A weak hint that a Timeline glyph owner's current answer is available.
     TimelineLabels(crate::timeline::labels::Hint),

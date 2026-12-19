@@ -123,6 +123,7 @@ pub mod archives_rows {
 }
 pub mod staged;
 pub mod staged_feed;
+mod table_preview;
 pub mod tabs;
 pub mod term_lines;
 pub mod text;
