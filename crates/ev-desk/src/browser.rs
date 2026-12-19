@@ -1,5 +1,6 @@
 //! A browser tab belongs to the viewing Mac and its opening session.
 pub(crate) mod native;
+mod static_html;
 
 use ev_ui::{Align, Edges, Id, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
@@ -19,6 +20,7 @@ enum Load {
 pub struct BrowserTab {
     address: TextFieldState,
     viewport: Option<Id>,
+    source_file: Option<u64>,
     focus_address: bool,
     command: Option<ev_host::BrowserCommand>,
     history: (bool, bool),
@@ -45,6 +47,7 @@ impl BrowserTab {
         Self {
             address,
             viewport: None,
+            source_file: None,
             focus_address: true,
             title: "Browser".into(),
             command: Some(ev_host::BrowserCommand::Open {
@@ -54,6 +57,26 @@ impl BrowserTab {
             editing_address: false,
             address_hint: "",
             status: "Opening page…",
+            load: Load::Loading,
+        }
+    }
+
+    pub(crate) fn source_file(&self) -> Option<u64> {
+        self.source_file
+    }
+
+    fn static_snapshot(source_file: u64, title: String) -> Self {
+        Self {
+            address: TextFieldState::bounded(4096),
+            viewport: None,
+            source_file: Some(source_file),
+            focus_address: false,
+            title,
+            command: None,
+            history: (false, false),
+            editing_address: false,
+            address_hint: "",
+            status: "Preparing HTML snapshot…",
             load: Load::Loading,
         }
     }
@@ -204,9 +227,27 @@ impl Desk {
             .padding(Edges::xy(space::S8, space::S4))
             .gap(space::S8)
             .align(Align::Start, Align::Center);
+        let mut back = false;
         ui.container(Id::new("navigation"), &row, |ui| {
-            tab.history_buttons(ui, &mut self.marks);
-            tab.address_bar(ui, &self.styles);
+            if tab.source_file.is_some() {
+                back = controls::text_button(
+                    ui,
+                    Id::new("source"),
+                    "Back to source",
+                    &self.styles.ui,
+                    Edges::xy(space::S8, space::S4),
+                    true,
+                );
+                ui.label(
+                    Id::new("snapshot"),
+                    "Static HTML snapshot",
+                    &self.styles.label,
+                    false,
+                );
+            } else {
+                tab.history_buttons(ui, &mut self.marks);
+                tab.address_bar(ui, &self.styles);
+            }
         });
         if !tab.address_hint.is_empty() {
             status_line(ui, &self.styles, Id::new("address-hint"), tab.address_hint);
@@ -219,6 +260,9 @@ impl Desk {
             &Style::column().grow(),
             !covered && tab.load == Load::Ready,
         );
+        if back {
+            self.close_view(serial);
+        }
     }
 }
 

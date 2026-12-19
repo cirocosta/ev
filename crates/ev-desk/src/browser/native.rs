@@ -28,6 +28,7 @@ fn show_private_notice(tab: &mut BrowserTab, notice: BrowserNotice) -> bool {
 #[derive(Default)]
 pub(crate) struct NativeBrowsers {
     pub(crate) open: Vec<BrowserId>,
+    pub(super) html_pending: Option<u64>,
     placements: Vec<BrowserPlacement>,
 }
 
@@ -69,7 +70,10 @@ impl BrowserTab {
         let Some(command) = self.command.take() else {
             return;
         };
-        let opening = matches!(command, BrowserCommand::Open { .. });
+        let opening = matches!(
+            command,
+            BrowserCommand::Open { .. } | BrowserCommand::OpenStaticHtml { .. }
+        );
         let result = cx.browser_command(id, command);
         if opening {
             self.load = if result.is_ok() {
@@ -193,6 +197,9 @@ impl Desk {
         let Body::Browser(tab) = &mut view.body else {
             return false;
         };
+        if tab.source_file().is_some() {
+            return false;
+        }
         tab.focus_address = true;
         cx.handled();
         cx.request_frame();
@@ -286,6 +293,9 @@ impl Desk {
             }
             BrowserEventKind::Focused | BrowserEventKind::FocusReturned(_) => tab.status,
             BrowserEventKind::Navigation(ref nav) => {
+                if tab.source_file().is_some() {
+                    return;
+                }
                 tab.history = (nav.can_go_back, nav.can_go_forward);
                 let title = if nav.title.trim().is_empty() {
                     "Browser"
@@ -314,7 +324,9 @@ impl Desk {
                 }
             }
             BrowserEventKind::Shortcut(key) => {
-                tab.shortcut(cx, event.id, key);
+                if tab.source_file().is_none() {
+                    tab.shortcut(cx, event.id, key);
+                }
                 tab.status
             }
         };

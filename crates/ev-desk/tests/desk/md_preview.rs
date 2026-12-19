@@ -1899,3 +1899,33 @@ fn height_only_resize_keeps_a_scrolled_reader_during_preview_and_split_edits() {
         }
     }
 }
+
+#[test]
+fn html_preview_shortcut_leaves_the_dirty_editor_intact() {
+    let (mut rig, _) = with_file("report.HTML", "<h1>Report</h1>\n");
+    let source = rig.desk().views().shown.unwrap();
+    let tabs = rig.desk().views().len();
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.type_text("<!-- unsaved -->");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    let tab = rig.desk().views().shown_file().unwrap();
+    assert!(tab.dirty());
+    let draft = tab.host.editor().document().text();
+    rig.key(Key::char('v'), Modifiers::META | Modifiers::SHIFT, code::V);
+    if ev_host::native_browser_available() {
+        assert_eq!(rig.desk().views().len(), tabs + 1);
+        assert_ne!(rig.desk().views().shown, Some(source));
+        assert!(rig.center_of("Back to source").is_some());
+        rig.click_label("Back to source");
+    } else {
+        assert_eq!(
+            rig.desk().notice(),
+            Some("HTML preview needs the macOS browser.")
+        );
+    }
+    let tab = rig.desk().views().shown_file().expect("source editor");
+    assert_eq!(tab.serial, source);
+    assert_eq!(tab.host.editor().document().text(), draft);
+    assert!(tab.dirty());
+    assert_eq!(rig.desk().views().len(), tabs);
+}

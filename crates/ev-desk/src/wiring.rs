@@ -201,6 +201,7 @@ pub enum Mail {
     MdPreview(u64, Box<crate::md_preview::Answer>),
     JsonPreviewReady,
     MdPreviewImage(u64, crate::md_preview::RasterAnswer),
+    HtmlPreview(u64, String),
     /// A weak hint that a Timeline glyph owner's current answer is available.
     TimelineLabels(crate::timeline::labels::Hint),
 }

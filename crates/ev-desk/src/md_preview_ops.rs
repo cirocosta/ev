@@ -382,7 +382,7 @@ impl Desk {
     }
 
     pub(crate) fn open_preview_tab(&mut self, source: u64) {
-        if !self.toggle_json_preview(source) {
+        if !self.toggle_json_preview(source) && !self.open_html_preview(source) {
             self.open_preview_tab_at(source, None);
         }
     }
@@ -669,6 +669,8 @@ impl Desk {
         if let Some(Resource::View(serial)) = self.command_resource() {
             if self.views.companion(serial).is_some() {
                 self.return_to_preview_editor(serial);
+            } else if self.html_preview_source(serial).is_some() {
+                self.close_view(serial);
             } else {
                 self.open_preview_tab(serial);
             }

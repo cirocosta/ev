@@ -174,11 +174,12 @@ impl Desk {
     /// Closes a Files, Details or Prompt view. When it was on screen, its
     /// owner's conversation is.
     pub fn close_view(&mut self, serial: u64) {
+        let source = self.html_preview_source(serial);
+        let focused = self.command_resource() == Some(crate::panes::Resource::View(serial));
         match self.views.get(serial).map(|view| &view.body) {
             Some(Body::File(_)) => return self.close_file(serial),
             Some(Body::Preview(_)) => {
                 let source = self.preview_source(serial);
-                let focused = self.command_resource() == Some(crate::panes::Resource::View(serial));
                 self.remove_preview_tab(serial);
                 if focused && let Some(source) = source {
                     self.show_file(source);
@@ -195,6 +196,9 @@ impl Desk {
             .and_then(|view| (!matches!(view.body, Body::Review(_))).then(|| view.owner.clone()));
         self.views.remove(serial);
         self.forget_view(serial, owner.as_ref());
+        if focused && let Some(source) = source {
+            self.show_file(source);
+        }
         self.terminals_changed();
         self.again = true;
     }
@@ -539,7 +543,7 @@ impl Desk {
         let existing = self
             .views
             .of(owner)
-            .find(|view| matches!(&view.body, Body::Browser(_)))
+            .find(|view| matches!(&view.body, Body::Browser(tab) if tab.source_file().is_none()))
             .map(|view| view.serial);
         let serial = if let Some(serial) = existing {
             serial
