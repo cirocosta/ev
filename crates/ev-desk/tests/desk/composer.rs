@@ -2211,11 +2211,19 @@ fn uncertain_input_mode_changes_never_create_a_new_request() {
             1,
             "a different send mode must not replace an uncertain input"
         );
-        rig.click_label(if first_queue {
+        let retry = if first_queue {
             "Retry queue"
         } else {
             "Retry steer"
-        });
+        };
+        // The refusal notice can move Retry on the pointer's first frame.
+        let at = rig.center_of(retry).expect("retry button");
+        rig.send(Event::Pointer(ev_host::Pointer::new(
+            ev_host::PointerKind::Moved,
+            (at.x, at.y),
+        )));
+        rig.pump();
+        rig.click_label(retry);
         rig.pump();
         settle_sent(&mut rig, &bus, 2);
         assert_eq!(bus.sent()[1], first);
