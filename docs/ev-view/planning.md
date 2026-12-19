@@ -218,7 +218,7 @@ line above the composer to open or recheck that draft when the line is
 available. The line is hidden after Plan mode ends while a goal remains.
 
 To set, raise or remove a token cap, send `goal.edit` with `token_budget`
-through the [session API](../http-api-commands.md#goals).
+through the [session API](../http-api-routes.md#goals).
 
 A goal does not need Plan mode. Typing `/goal` and a space turns the composer into
 Goal mode; Enter sets its text as the objective and starts the goal

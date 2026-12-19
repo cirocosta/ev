@@ -1,7 +1,7 @@
 import Foundation
 
 // nonblocking questions (#1890), mirroring
-// crates/ev-protocol/src/async_question.rs and docs/http-api-questions.md.
+// crates/ev-protocol/src/async_question.rs and docs/http-api-routes.md#nonblocking-session-questions.
 // the model posts a card with `ask_async` and keeps working; a person
 // replies later, from the card, under an operation id of their own.
 

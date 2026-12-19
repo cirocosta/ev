@@ -119,7 +119,7 @@ The desktop Goal section shows the state, reason, token budget, and full
 objective. A fork does not copy the goal. [Plan mode](ev-view/planning.md)
 can start a goal with the accepted plan as its objective.
 
-The [HTTP API](http-api-commands.md#goals) lists the command fields, exact
+The [HTTP API](http-api-routes.md#goals) lists the command fields, exact
 journal and listing JSON, and model tool arguments. Provider capabilities
 advertise `goals-v2` when ev can supply the tools. Claude Code owns its
 tool list, so goal commands cannot start or resume work on that adapter.

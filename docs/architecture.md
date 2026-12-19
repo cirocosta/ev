@@ -223,7 +223,7 @@ keeps counts from sessions that have since gone away.
 
 `METRICS` in [timing.rs](../crates/ev-protocol/src/timing.rs) declares
 every metric the route reports; serializing an undeclared key fails the
-build, and a test holds the [table](http-api-timing.md)
+build, and a test holds the [table](http-api-routes.md#timing-metrics)
 to the declarations.
 
 ## The life of a turn
@@ -472,7 +472,7 @@ voluntary context switches per event.
 | --- | --- | --- |
 | Add a core tool | [schemas.rs](../crates/ev-tools/src/schemas.rs) for its schema, [lib.rs](../crates/ev-tools/src/lib.rs) for `effect`, `read_policy`, and execution | [tools.rs](../crates/ev-live/src/row/tools.rs) for the viewer's verb; [Tools](tools.md) |
 | Add an optional tool (browser, desktop, MCP) | `ToolExtension` in [lib.rs](../crates/ev-tools/src/lib.rs) and [integrations.rs](../crates/ev-tools/src/integrations.rs) | `toolset` in [runtime.rs](../crates/ev-session/src/runtime.rs), which assembles a session's tools |
-| Add a session command | `Command` in [command.rs](../crates/ev-protocol/src/command.rs) | `command` in [sessions.rs](../crates/ev-server/src/sessions.rs), a `Session` method in [lib.rs](../crates/ev-session/src/lib.rs), and [HTTP API commands](http-api-commands.md) |
+| Add a session command | `Command` in [command.rs](../crates/ev-protocol/src/command.rs) | `command` in [sessions.rs](../crates/ev-server/src/sessions.rs), a `Session` method in [lib.rs](../crates/ev-session/src/lib.rs), and [HTTP API commands](http-api-routes.md#session-commands) |
 | Add an event type | The type name and payload field in [event.rs](../crates/ev-protocol/src/event.rs) | `apply_with` in [state.rs](../crates/ev-protocol/src/state.rs), `validate` in [authority.rs](../crates/ev-protocol/src/authority.rs), and `fold` in [transcript.rs](../crates/ev-protocol/src/transcript.rs) |
 | Add an HTTP route | The table in [routes.rs](../crates/ev-server/src/routes.rs): each row gives the method, the path, who may call it, the body limit, and the handler | A method in [ev-client](../crates/ev-client/src/lib.rs), a test in [tests.rs](../crates/ev-server/src/api/tests.rs), and [HTTP API routes](http-api-routes.md) |
 | Change the CLI | `USAGE` in [main.rs](../crates/ev-cli/src/main.rs) and the dispatch in [app.rs](../crates/ev-cli/src/app.rs) | [args.rs](../crates/ev-cli/src/args.rs) for flags; [Sessions](sessions.md) |
