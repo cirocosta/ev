@@ -1,4 +1,4 @@
-//! The Settings page's frame (`docs/ev-view/panels.md`, "Settings"): four
+//! The Settings page's frame (`docs/desk.md`, "Settings"): four
 //! tabs, opened by the key, the menu and `ev view settings`; closing puts
 //! the reader back where they were; the settings file is read off the UI
 //! thread, a missing one is the defaults, a malformed one is an error that

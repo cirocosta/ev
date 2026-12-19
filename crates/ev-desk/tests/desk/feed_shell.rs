@@ -1,6 +1,6 @@
 //! Shell calls as the window paints them: the structural preview of a
 //! script on the call's line, and a process the viewer never polls
-//! (`docs/ev-view/feed.md`, "Shell output").
+//! (`docs/desk.md`, "Shell output").
 
 use crate::common;
 

@@ -1,4 +1,4 @@
-//! The Plan line above the message box (`docs/ev-view/planning.md`,
+//! The Plan line above the message box (`docs/desk.md`,
 //! "Draft and review"): a state label, then the draft's path (a link to
 //! the file) or a note about it, the "Plan changed" note, the button
 //! that implements a ready plan, and the refresh icon "Recheck plan".

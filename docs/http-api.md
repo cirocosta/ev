@@ -166,7 +166,7 @@ current turn or proposal when presenting actions on those objects.
 | `activity` | What the running turn does now, for display. |
 | `created`, `updated` | RFC 3339 times. |
 | `ended` | Present after a turn ended: `turn`, `status`, `time`, `error`, and `usage` of the last one. |
-| `companion_usage` | Present once a session label recorded its model call: what those calls used, which no turn's `usage` includes. It holds `calls`, their summed `usage`, and `models`, a list with `model`, `calls`, and `usage` for each model. A `usage` leaves out `cost_usd` when the provider reported no cost. See [Companion usage](context.md#companion-usage). |
+| `companion_usage` | Present once a session label recorded its model call: what those calls used, which no turn's `usage` includes. It holds `calls`, their summed `usage`, and `models`, a list with `model`, `calls`, and `usage` for each model. A `usage` leaves out `cost_usd` when the provider reported no cost. See [session context source](../crates/ev-session/src/lib.rs). |
 | `approval`, `question` | Present while one waits: the payload of the waiting record, including its `id`. |
 | `proposal` | Present while a plan presented in Plan mode waits for review and no turn runs: `version`, the revision of the saved plan. |
 | `project_id`, `project_revision` | The work project of the session and the revision that `project.move` expects. |
@@ -279,7 +279,7 @@ they usually appear:
 | `turn.start` | `id`, optional `notice` | A turn began. `id` names the turn. `notice` is exact harness boundary text delivered before the input after a fork or settings change. |
 | `message`, `role` `user` | `text`, `input` | The turn delivered the input with that id to the model. |
 | `reasoning` | `turn`, `duration_ms`, optional `text` | Both views normally include one per successful Codex turn request that returns reasoning. The server may omit it to make room for the response. `turn` names the `turn.start` id. `duration_ms` is wall time from request start to the successful attempt's first output item, including any retries, not model compute time. `text` is the provider summary, if available. |
-| `message`, `role` `assistant` | `text`, `tool_calls`, optional `phase` | Model output. Each tool call has `id`, `name`, and `arguments` (a JSON object). See [tool-run labels](tools.md#tool-run-labels). |
+| `message`, `role` `assistant` | `text`, `tool_calls`, optional `phase` | Model output. Each tool call has `id`, `name`, and `arguments` (a JSON object). See [tools](tools.md). |
 | `approval` | `id`, `call_id`, `tool`, `effect` | The tool call `call_id` waits for a decision. `effect` describes what it would do. Answer with `approval.decide`. |
 | `decision` | `approval`, `approved`, optional `reason` | The decision on that approval. |
 | `question` | `id`, `call_id`, `questions` | The model asks the person. Each question has `question`, `hint`, `options` (each with `title`, `description`, `recommended`), and `multiple`. Answer with `question.answer`. |
@@ -295,7 +295,7 @@ A `turn.end` with `status` `error` may name a repair in `reason`:
 - `credentials`: the turn's provider connection has no API key, so
   nothing was sent. `connection` holds the ID of that connection, and
   `error` says how to save a key; see
-  [Where credentials come from](providers.md#where-credentials-come-from).
+  [provider routes](http-api-routes.md#providers-and-models).
   The session is idle: after the repair, send the input again.
 
 Treat an empty `reason`, or one that you do not know, as no repair.
@@ -309,7 +309,7 @@ See the [recorded approval exchange](../crates/ev-protocol/tests/fixtures/approv
 
 **Limits and compression.** The default body limit is 2 MiB (`413`); the body deadline is 30 seconds (`408`) and the head deadline is 10 seconds. With `Accept-Encoding: gzip`, network listeners compress `200` JSON or NDJSON responses of at least 1,400 bytes. The Unix socket never compresses.
 
-**Conditional reads.** A strong session entry or list `ETag` gives an empty `304` on matching `If-None-Match`. Reapply filters and rank by update time descending, then raw ID ascending. A list owner may ignore `last=1..64`; omit it for extra client-side filters. For a [voice room snapshot](voice-room-protocol.md#room-state-and-ephemeral-text), `?since=<revision>` for the same room can return `200 {"unchanged":true}`; keep the snapshot. An invalid, missing, or changed revision returns a full snapshot.
+**Conditional reads.** A strong session entry or list `ETag` gives an empty `304` on matching `If-None-Match`. Reapply filters and rank by update time descending, then raw ID ascending. A list owner may ignore `last=1..64`; omit it for extra client-side filters. For a [voice room snapshot](http-api-routes.md#session-voice-rooms), `?since=<revision>` for the same room can return `200 {"unchanged":true}`; keep the snapshot. An invalid, missing, or changed revision returns a full snapshot.
 
 **Pagination.** Peer routes return `next_after` for `?after=`, with a default limit of 10 and maximum of 20. The [session page route](http-api-routes.md#page-sessions) uses different opaque cursors.
 
@@ -353,7 +353,7 @@ Include the same guards when retrying cleanup. See
 [Archiving a session](http-api-routes.md#archiving-a-session).
 
 ## Warm GitHub pull requests
-See also [catalog and durable label writes](github.md#selecting-labels).
+See also the [GitHub routes](http-api-routes.md#github).
 
 On the selected EV server, add `warm=1` to
 `GET /v1/github/repos/{owner}/{name}/pulls` with `state=open` (the default).
@@ -388,8 +388,42 @@ scoped to the local GitHub config and resolved credential. The server checks
 the local allowlist before each serve. Upstream revocation is only discovered
 on revalidation; a known access denial evicts the snapshot and returns an error.
 On transient failures the server may serve last-good rows for at most 30 minutes
-from the last successful check. See [GitHub configuration](github.md) for the
+from the last successful check. See the [warm-list implementation](../crates/ev-session/src/github/warm.rs) for the
 rate ceiling and opt-out.
+
+## Live Voice rooms
+
+Live Voice v1 is a preview. Use the session's **same verified EV server and origin**, not the default machine. Explain that the microphone sends audio to EV, which relays it to Codex using the server's own realtime login. The device owns capture and playback. Do not substitute Dictate, another machine, or local ASR/TTS. An enabled coding role does not imply realtime is configured; check the [room route](http-api-routes.md#session-voice-rooms).
+
+Use normal EV authentication and a stable `X-Ev-Client` attachment. Use HTTPS/WSS on ordinary routed connections, reject redirects (including upgrades), and do not relax the platform's transport trust policy. The caller supplies a random lowercase UUIDv4 attempt for each explicit Start. Treat the attempt as a secret: do not log or persist it. Scope capture and playback to verified owner and origin, session, attachment, room, and generation, including items already queued locally.
+
+### Admission and control
+
+- Admission is not joined. Attach media within 10 seconds; wait for provider, target, and transport to be ready **and** the local audio path to be ready before allowing capture. Do not buffer pre-join speech.
+- If admission's reply is lost, retry the same attempt only within the 10-second admission window on the original owner and origin, not after restart. To end instead, release by attempt, even without a room ID. Wait for `204` before sending a fresh Start. A cancelled, timed-out, or lost release does not acknowledge cleanup; retry that release, not create. Never reuse an ended attempt. The owner fences cancellation and admission under one lock; see [the source and race tests](../crates/ev-server/src/voice/room/tests.rs).
+- Serialize control requests. If the result is unknown, a status poll is not a receipt; stop capture/playback, end the room, and require a fresh Start. Never automatically retry an uncertain interrupt.
+- Media has exactly one attachment and cannot be reconnected. Reply to pings (about every two seconds; an unresponsive attachment expires around six seconds). On media loss, Close, route switch, or permission loss, immediately stop capture and discard playback; release the old room on its own origin. If the transport cannot deliver Close, read status there for the diagnostic.
+- On iOS, a started room can stay joined across backgrounding and screen lock; this never unmutes it. An interruption or media services reset stops local audio immediately and ends the room. Do not wait for an interruption-ended notification. Rejoin is an explicit new Start, after the old generation's release returns `204` or `404`.
+
+### Capture and playback fences
+
+Send [binary PCM frames](http-api-routes.md#binary-media), not JSON. Sequence numbers strictly increase across epochs in each direction; gaps are permitted. Ignore repeats, regressions, stale ownership, expired data, and obsolete playback epochs. Do not retry audio or play accumulated audio after a stall.
+
+At **Mute** tap, gate capture and discard queued audio. Keep capture gated through the matching successful Unmute reply. Stamp capture when acquired with the acknowledged `capture_epoch`, not when sent. Never assume epoch zero if an older snapshot omits the field. The owner drops mismatched capture epochs without ending the room.
+
+At **Interrupt** tap, gate playback before flushing. Drop all packets until the matching successful reply, even packets carrying a newer epoch. After the acknowledgement, reject anything older than its fence or the latest known epoch. The owner can advance playback epoch when discarding provider playback; adopt newer epochs from packets or status, never lower ones. Interrupt gates EV playback but does not promise an explicit cancellation of provider generation.
+
+### Room state and ephemeral text
+
+Poll snapshots separately from media. `connecting` is not joined; `ready` describes the server side. `listening` and `speaking` reflect a recent PCM level, not speech recognition. `muted` remains authoritative even when the assistant speaks. Stop local audio on `ending`; `ended` and `error` are terminal. An abnormal end may carry `cause: "media_lost"` and allow an explicit Rejoin.
+
+An ephemeral transcript entry has `type: "transcript"`, `id`, `role` (`user` or `assistant`), `text`, and `final`. Replace retained entries by ID in insertion order: finals or corrections can supersede previous text. This bounded window is a preview; do not use it to send commands or answer an approval. Read the ordinary [session stream](#event-streams) for durable history.
+
+### Regular session thread
+
+The durable `voice` payload carries `action` and `by`; utterances add `role`, `text` and optionally `utterance_id`. Native records carry `room` and `generation`: within one server and session, match preview `id` to `utterance_id` only under that same room and generation. Keep a preview until its journal row is displayed. A correction updates the same row; never deduplicate by text. Legacy utterance IDs are scoped to the previous legacy Start and do not match native-room previews. A missing ID is not a match.
+
+For delegated work, `input.voice` records `request`, `human`, `revision`, and optional `correction`. Link delivery by `input.id` to the user message's `message.input` and `message.from: "voice"`. Corrections may revise pending work, not authorize repeating completed work. Room controls neither claim the coding session nor interrupt its turn or answer an approval. Ending voice leaves the coding session open.
 
 ## Related
 

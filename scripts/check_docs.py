@@ -108,8 +108,6 @@ def check(root: Path) -> list[str]:
         return cached_anchors[target]
 
     errors = []
-    if not (root / "docs" / "README.md").is_file():
-        errors.append("docs/README.md:1: missing documentation index")
     for document in documents(root):
         name = document.relative_to(root)
         if not document.is_file():

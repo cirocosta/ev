@@ -576,7 +576,7 @@ mod computer_tests {
 
     #[test]
     fn computer_documentation_contract_covers_every_action_in_operations_table() {
-        let guide = include_str!("../../../docs/computer.md");
+        let guide = include_str!("../../../docs/tools.md");
         let operations = guide
             .split_once("## Operations\n")
             .unwrap()

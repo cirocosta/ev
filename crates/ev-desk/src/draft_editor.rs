@@ -2,7 +2,7 @@
 //! file tab, replacing the compact editing surface at the bottom of the pane.
 //!
 //! The old viewer's workflow is the specification
-//! (`144c5067:crates/ev-view/src/draft_editor.rs`, `docs/ev-view/composer.md`
+//! (`144c5067:crates/ev-view/src/draft_editor.rs`, `docs/desk.md`
 //! "The draft editor"): Ctrl-G opens it, `:w` writes the text back to the
 //! composer, Cmd-Enter and `:wq` write it back and close, and nothing is
 //! ever sent. `:q` over unsaved edits is refused, `:q!` discards, and the

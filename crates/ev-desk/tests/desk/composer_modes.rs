@@ -1,5 +1,5 @@
 //! The box says which mode the session is in
-//! (`docs/ev-view/planning.md`, "While the goal runs"): the footer names
+//! (`docs/desk.md`, "While the goal runs"): the footer names
 //! a goal that works or is paused; Plan mode wins over a goal and is
 //! named by the box's color alone.
 

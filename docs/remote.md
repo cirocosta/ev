@@ -1,397 +1,234 @@
-# Remote work
+# Remote and server operations
 
-By default, a session lives on the ev server on your machine and its tools
-run in your account there. This guide covers three ways to move part of
-that work somewhere else.
+Choose what moves before deploying anything:
 
-| You want | Use | What moves |
+| Use | Session, provider calls, journal | Shell and file tools |
 | --- | --- | --- |
-| The whole session on another machine that you run | A remote server or a discovered machine, with `--remote NAME` | The session, its journal, model calls, and tools |
-| Only the tools in a container, a cluster, or a scratch directory on another host | A pod, with `--pod POOL` or `--on ...` | Shell and file tools; the session stays on the server |
-| The whole session inside a local virtual machine | [MicroVMs](microvms.md), with `--remote vm:DIR` | The session, inside the guest |
+| `ev --remote buildbox` | On the server named `buildbox` | On that server |
+| `ev --pod desktop-linux` | On the selected server | In that server's Docker, Kubernetes, SSH, or named MicroVM pool |
+| `ev --remote vm:DIR` | In a locally supervised Linux guest | In the guest |
 
-The smallest example of each of the first two:
+Combine `--remote buildbox --pod POOL` to use a pool on another server.
+The session inherits the selected server's files, settings, environment,
+and credentials. The client does not forward its shell environment.
 
-```sh
-ev --remote buildbox "run the tests"          # session on machine buildbox
-ev --pod desktop-linux "run the tests"        # tools in a Docker container
-```
+## Run and connect to a server
 
-The second command assumes that the server's settings list a pool named
-`desktop-linux`; see [Compute pools](#compute-pools).
+The first command that needs a local server starts it. Run `ev serve`
+in the foreground to manage its lifecycle explicitly. The default
+Unix socket is `~/.local/state/ev/ev.sock` (or `$EV_STATE/ev.sock`).
+Settings live under `~/.ev` (or `$EV_HOME`); use the environment of the
+account that actually runs the server. Only one server can own a state
+directory. Use the same ev build on both machines.
 
-With `--remote`, your client talks to the other server directly. Your
-local server only finds the machines and keeps the SSH connections:
-
-```mermaid
-flowchart LR
-    C["ev on your machine"]
-    L["your local server"]
-    R["server started with --listen"]
-    T["server on a tailnet machine"]
-    W["server on an SSH worker"]
-    C -->|"asks for the machines"| L
-    C -->|"HTTP with a token"| R
-    C -->|"HTTP over Tailscale"| T
-    C -->|"socket forwarded over SSH"| W
-```
-
-A session on another server uses that server's settings, provider
-credentials, and files, not yours. Your shell's environment variables are
-not sent to it.
-
-## Remote servers
-
-A remote server is an ev server that you reach over HTTP with a token.
-
-**Anyone who holds the token can start sessions on that server, and those
-sessions run commands with the access of the account that runs it. The
-listener speaks plain HTTP. Put it on a network you trust, or behind a
-proxy that adds TLS.**
-
-1. On the remote machine, stop the automatically started server with
-   `ev stop`. One state directory has one server.
-2. Start a server with a TCP listener:
-
-   ```sh
-   ev serve --listen 10.0.0.5:7448
-   ```
-
-   `--listen` takes an IP address and a port. On first use, the server
-   writes a random token to the file `server-token` in its state directory
-   (`~/.local/state/ev` unless `EV_STATE` names another), with mode `0600`.
-3. On your machine, save a profile. The token is read from standard input,
-   so it does not appear in your shell history:
-
-   ```sh
-   ssh buildbox cat .local/state/ev/server-token |
-     ev remote add buildbox --url http://10.0.0.5:7448 --token-stdin --default
-   ```
-
-4. Use it:
-
-   ```sh
-   ev --remote buildbox "explain this repository"
-   ev sessions --remote buildbox
-   ```
-
-To connect your phone, run `ev pair` on the server or
-`ev pair --remote buildbox` on the machine with the saved profile. In the
-iOS app, choose **Add Machine > Scan a Pairing Code**, or scan with the
-phone's Camera. `ev pair` writes the destination and warning to stderr
-before printing the code to stdout. The code includes the server token
-when one is set, so keep it private. Plain HTTP is unencrypted off a
-tailnet.
-
-By default `ev pair` refuses to print a QR code if stdout is not a
-terminal, even if the code has no token. Use `--allow-redirected-qr` only
-when you intend to pipe or save the code. Protect the output like the
-server token.
-
-For local pairing, `ev pair` asks the running server for its pairing
-address and token. It prefers the active tailnet listener, which needs no
-token, and otherwise uses the `--listen` address and its active token. If
-the server listens on loopback only, stop it with `ev stop` and start it
-with `ev serve --listen IP:PORT`, using an IP your phone can reach.
-
-For a wildcard bind or a different hostname, pass `--address HOST:PORT`
-(use `[IPv6]:PORT` for IPv6). The override itself cannot be a loopback or
-wildcard address. It does not change the listener or check whether the
-phone can reach it. If the server has a `--listen` listener, the code uses
-that listener's active token and `ev pair` tells you where the phone will
-send it before showing the code. With only a tailnet listener, the code
-has no token. Use only an address you trust. `--address` cannot be combined
-with `--remote`; a saved profile always uses its own URL.
-
-A remote session cannot see your files. Without `--cwd`, it works in the
-directory where the remote server was started. Pass `--cwd` with an
-absolute path on that machine, or give the session inputs with `--input`
-(see [Volumes](volumes.md)).
-
-`ev sessions --remote buildbox` is the check: it prints the sessions, or
-nothing, when the profile works. Failures name the profile:
-
-| Message contains | Cause |
-| --- | --- |
-| `missing or wrong token` | The token is not the one in the remote `server-token` file. |
-| `server API N is incompatible with API M` | The two machines run different ev builds. Install the same build on both. |
-| `no default remote is configured` | You passed `--remote default` and no profile is the default. |
-
-| Command | Effect |
-| --- | --- |
-| `ev remote add NAME --url URL --token-stdin [--default]` | Saves or replaces a profile. The first profile becomes the default. |
-| `ev remote list` | Prints each profile's name and URL; `*` marks the default. |
-| `ev remote remove NAME` | Deletes a profile. If it was the default, no profile is the default afterward. |
-
-The URL must be an `http` or `https` origin without credentials, a path, a
-query, or a fragment. A name cannot be `local`, contain whitespace, or
-start with `vm:`. The token is 1 to 4096 bytes of printable ASCII without
-spaces. Profiles are stored with their tokens in `remotes.json` in your
-local state directory, with mode `0600`.
-
-`--remote` resolves its value in this order:
-
-| Value | Server |
-| --- | --- |
-| `vm:DIR` | The guest of the microVM whose state directory is `DIR` |
-| empty or `local` | Your local server |
-| `default` | The default profile |
-| a profile name | That profile |
-| any other name | The machine of that name from `ev machines` |
-
-A name that matches nothing fails with `no machine "NAME"; ev machines
-lists them`.
-
-## Find a server on your LAN
-
-By default, an ev server started with `--listen` on a non-loopback address
-advertises `_ev._tcp` using mDNS/DNS-SD. DNS-SD browsers, including the iOS
-app, can discover the server on the same local network without an address.
-Discovery advertises the bound port, API version, and first hostname label.
-It indicates that a token is required, but never publishes the token. Use a
-pairing code to transfer it privately.
-
-After an upgrade, existing `--listen 0.0.0.0:PORT` servers start advertising
-when they next start. To turn it off, pass `ev serve --mdns=false` or set
-`"mdns": false` in `~/.ev/settings.json` (or `$EV_HOME/settings.json`). The
-flag overrides the setting. This leaves the TCP listener and its
-authentication unchanged.
-Unix sockets, loopback-only listeners, and the separate Tailscale listener
-are not advertised.
-
-If the server needs `settings.json` and cannot read or parse it, it skips
-mDNS and warns if it would otherwise advertise a `--listen` socket. The
-TCP listener stays up. Tailscale still defaults to on in this case, unless
-`--tailscale=false` is set.
-
-## Machines on your tailnet
-
-[Tailscale](https://tailscale.com) is a private network (a tailnet)
-between your devices. When Tailscale runs on a machine, the ev server
-there also listens on the machine's Tailscale address, on the first free
-port from 7448 to 7457. This is on by default. Turn it off with
-`ev serve --tailscale=false` or `"tailscale": false` in
-`~/.ev/settings.json`.
-
-The server binds this listener once, when it starts. If Tailscale was not
-running then, or the machine has no Tailscale user as its owner, there is
-no listener until you restart the server (`ev restart`).
-
-This listener needs no token. The server asks the local Tailscale daemon
-who each caller is, remembers the answer for an address for 60 seconds,
-and admits the caller only when its Tailscale user is the user that owns
-the server's machine. Devices of other users on the same tailnet are
-refused with `caller is not a device of this server's owner`. If the
-server also has a `--listen` token, a caller that sends that token is
-admitted here too.
-
-Your local server finds the others: it probes the same ten ports on every
-online machine of the tailnet, except iOS and Android devices, and keeps
-the ones that answer with the same API version.
+On the remote machine, stop the automatically started daemon, then
+bind a private, reachable address:
 
 ```sh
-ev machines                    # name, system, build, and address
-ev --remote studio "run the benchmarks"
+ev stop
+ev serve --listen 10.0.0.5:7448
 ```
 
-`--remote` takes the name in the first column, which is the first label of
-the machine's DNS name. A machine with an empty address column runs no
-reachable ev server of the same API version: check that Tailscale and ev
-run there, under the same Tailscale user.
+The listener writes a random token to `server-token` in the state
+directory on first use, with mode `0600`. On the client:
 
-The iOS app cannot list tailnet devices. While its connect page is open,
-it listens on TCP port 7447 so ev servers can find it instead. By default,
-a server with a Tailscale listener attempts one short TCP connection per
-online iOS or Android device of the same Tailscale user every 5 seconds,
-with a 300 ms connect timeout. It skips phones without an address in the
-listener's IP family (IPv4 or IPv6). These connection attempts keep the
-Tailscale tunnel to each eligible online phone awake, even on phones
-without the ev app. The server refreshes the device list at most once a
-minute and uses that snapshot to decide which devices to contact. If a
-device accepts the connection, the server sends one line of JSON with
-its name, tailnet URL, and API version, then closes. No token or other
-secret is sent. The server skips devices that the snapshot lists under
-other users, and does not fall back to a non-tailnet interface.
+```sh
+ssh buildbox cat .local/state/ev/server-token |
+  ev remote add buildbox --url http://10.0.0.5:7448 --token-stdin --default
+ev sessions --remote buildbox
+ev --remote buildbox --cwd /home/me/project "run the tests"
+```
 
-To keep the Tailscale listener but stop announcements, use
-`ev serve --tailscale-announce=false` or set `"tailscale_announce": false`
-in `~/.ev/settings.json` and restart the server. For troubleshooting,
-start the server with `EV_TAILSCALE_DEBUG=1` to log a missing interface
-or interface binding failure once. Refused or timed-out connections
-stay silent.
+A successful list can be empty. A wrong token or mismatched server API
+is reported as an error. A profile URL is an HTTP(S) origin without a
+path. Without `--cwd` or an input, the remote session works in the
+directory where its server started. To inspect or remove profiles use
+`ev remote list` and `ev remote remove NAME`. `--remote` resolves
+`vm:DIR`, `local`, and `default` first, then profiles, then names
+from `ev machines`.
 
-### SSH workers
+**The explicit TCP listener is plain HTTP.** Use a private network or a
+TLS proxy. Anyone with the token can start sessions and run commands
+with the server account's permissions. There is no per-user filesystem
+isolation. Treat the token, local `remotes.json`, and pairing output as
+secrets. To pair iOS use `ev pair` on the server or
+`ev pair --remote buildbox` with a saved profile, then scan the code.
+Use `--address HOST:PORT` for a wildcard bind or alternate hostname;
+it does not rebind the server or test reachability. See [iOS](ios.md)
+for pairing and [HTTP API](http-api.md) for transport details.
 
-A machine that you can reach only over SSH can also appear in
-`ev machines`. List it under `ssh_workers` in `~/.ev/settings.json`:
+### Discovery and SSH
+
+- **LAN:** A non-loopback `--listen` advertises `_ev._tcp` over mDNS,
+  without publishing its token. `--mdns=false` or
+  `"mdns": false` in settings disables advertising, not access.
+- **Tailscale:** At startup EV binds the first free tailnet port
+  7448–7457 when Tailscale is available. It admits devices of the
+  server machine's Tailscale owner without a token, not other users
+  on that tailnet. It also accepts the explicit listener's token if
+  configured. Restart when Tailscale comes up after the daemon.
+  Use `ev machines` then `ev --remote NAME`. Disable the listener
+  with `--tailscale=false`; to keep it but stop phone announcements,
+  instead use `--tailscale-announce=false` and restart.
+
+For a full remote server reachable only by SSH, add this to the local
+server's settings. This is different from an SSH *pool*:
 
 ```json
 {
   "ssh_workers": [
-    {"name": "lab", "host": "lab-box", "socket": "/home/me/.local/state/ev/ev.sock"}
+    {"name":"lab","host":"lab-box","socket":"/home/me/.local/state/ev/ev.sock"}
   ]
 }
 ```
 
-| Field | Meaning |
+Run a compatible server on the SSH host. Verify its host key and a
+batch-mode login before adding it. The local server rereads the setting
+and keeps a private forwarded Unix socket. Check `ev machines`, then
+use `ev --remote ssh:lab`. The destination trusts the forwarded
+connection as local, not as a network caller.
+
+### What a network caller cannot do
+
+The Unix socket grants local access to the server account. Explicit TCP
+and Tailscale grant network access. Network sessions can still run
+commands and read or modify server memory with the server account's
+authority. Direct environment injection at launch, server-local
+directory/Git inputs, unlisted pools, shutdown, compute inventory,
+volume pulls, full provider configuration or credentials, and MCP
+administration require local access. Network clients can change
+provider **role defaults**. The server refuses browser headers
+(`Origin` or `Sec-Fetch-Site`) on network listeners. See the
+[route access table](http-api-routes.md) rather than treating this
+list as exhaustive.
+
+## Configure providers on the server
+
+A connection binds an adapter, ID, and model list. A role chooses a
+connection and a model. **Work** is the default for new sessions;
+`ev --provider ID --model MODEL --effort LEVEL` overrides it for one
+session. **Background** handles title/summary and memory proposals;
+**Decisions** runs Jev; **Realtime** handles Live Voice; **Dictation**
+transcribes speech. Background, Decisions, and Realtime start disabled.
+Use **Settings > Defaults** to change assignments. Background and
+Decisions have independent hourly budgets; `EV_ROUTINES=off` disables
+both server routines.
+
+Configure credentials on the executing server, as its service account:
+
+| Connection | Setup |
 | --- | --- |
-| `name` | 1 to 64 lowercase letters, digits, `_`, or `-`, starting with a letter or digit, and not `local`; shown as `ssh:NAME`. |
-| `host` | An alias from your SSH configuration, or `user@host`. |
-| `socket` | Absolute path of the ev server's socket on that machine: `ev.sock` in its state directory. |
-| `config` | Optional absolute path of an SSH configuration file. |
+| `codex` (default) | Run `codex login`. EV reads `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`) and does not refresh it. If rejected or expired, sign in again. |
+| `claude` | Put `claude` on the daemon's PATH, run `claude auth login`, and check `claude auth status`. Claude Code runs its own tools, not EV tools or MCP. |
+| `openrouter`, `ai-model-router` | Save a key locally or set `OPENROUTER_API_KEY` / `AI_MODEL_ROUTER_KEY` in the daemon's environment. Restart after changing its environment. |
+| Custom `chat`, additional router connections, `typesafe` | Save a credential for the exact connection. A `chat` endpoint needs streaming Chat Completions and tools; use HTTPS or loopback HTTP. `typesafe` serves Decisions. |
 
-Before you add a worker:
+Saved keys take precedence. An explicit logged-out choice prevents
+fallback. Saved credentials are bound to adapter and base URL; select
+credentials again after changing either. Use the viewer locally, or
+check status over the socket and save a key without putting it in process
+arguments (Bash, curl, jq):
 
-- An ev server of the same API version runs on that machine. A command
-  that needs the server, such as `ev sessions`, starts one.
-- `ssh HOST` logs in without a prompt. The connection runs in batch mode,
-  so use a key from your agent or an `IdentityFile`.
-- The host key is in your `known_hosts`. ev refuses unknown and changed
-  host keys; run `ssh HOST` once to record it.
+```bash
+(
+  set -euo pipefail
+  sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
+  api() {
+    curl -sS --fail-with-body --unix-socket "$sock" \
+      -H 'X-Ev-Client: setup' -H 'Content-Type: application/json' "$@"
+  }
+  settings=$(api http://localhost/v1/providers/settings)
+  jq '.providers[] | {id, auth_configured, auth_source, problem}' <<<"$settings"
+  revision=$(jq -er .revision <<<"$settings")
+  read -rs -p 'OpenRouter API key: ' key
+  printf '\n' >&2
+  printf '%s' "$key" |
+    jq -Rs --arg r "$revision" '{revision:$r, source:"key", key:.}' |
+    api -X PUT --data-binary @- http://localhost/v1/providers/openrouter/credentials
+  ev --provider openrouter "say hello"
+)
+```
 
-Your server reads the setting again every second, so you do not restart
-it. It keeps an SSH connection that forwards a private local socket to the
-remote socket, and reconnects when it drops. At most 32 workers are
-allowed. The desktop viewer can check a host and start or install ev on it
-for you.
+To add a loopback Chat Completions server, take the current settings
+revision and append this connection inside `config.connections` in the
+request to `PUT /v1/providers/settings`:
+
+```json
+{"id":"local","name":"Local server","adapter":"chat","base_url":"http://127.0.0.1:8080/v1","models":["my-model"]}
+```
+
+Then save the credential against `/v1/providers/local/credentials` using
+the new settings revision and test `ev --provider local "say hello"`.
+Do not blindly replace other connections.
+
+The server keeps connection definitions in `providers.json`, saved
+credentials in `provider-<id>-auth.json`, and general settings including
+pools in `settings.json`. See [provider routes](http-api-routes.md) and
+the [provider catalog](../crates/ev-provider/src/catalog.rs) for current
+schema and model defaults.
+
+## Managed workspaces and volumes
+
+Use `--cwd` to work in an existing directory. Use `--input` for a managed
+copy the server owns, including when you want to protect your checkout.
+Inputs and `--cwd` are mutually exclusive. Each `NAME=SOURCE` is copied
+into its own subdirectory; this means the repository's `AGENTS.md` and
+skills are not at the volume root and are not loaded automatically.
 
 ```sh
-ev machines                    # ssh:lab appears with a socket path
-ev --remote ssh:lab "run the tests"
+ev --remote buildbox --input app=git:https://github.com/cirocosta/ev.git#main "run the tests"
+ev --input app=volume:HANDLE/app "continue from this closed session's copy"
 ```
 
-Use the full `ssh:NAME` with `--remote`. A worker with an empty address
-column is not connected: either SSH cannot log in, or no compatible ev
-server answers on `socket`.
+Sources are `git:URL#BRANCH[#COMMIT]`, `volume:HANDLE[/PATH]`,
+`dir:PATH` and GitHub inputs `github-pr:URL` or `github-issue:URL`.
+A PR provides a checkout under `NAME/checkout`; an issue provides
+`NAME/issue.json`. Use a Git input too if an issue task needs a checkout.
+Local path and `file://` Git inputs, and all `dir:` inputs, require
+the local socket. Directory inputs respect Git ignores. A `volume:`
+source must have no open session owning or using it and no pending
+failed pod export. Close the owning session again if its export failed.
+A new volume becomes visible only after all inputs finish.
 
-**An SSH worker reaches the remote server through its Unix socket, so that
-server treats your sessions as local callers, with no restrictions.**
+Without an explicit input, `--pod` copies the current directory to
+`checkout`. With a remote server the CLI uploads it first (respecting
+Git ignores) and removes the temporary volume once the session has its
+copy. Use a project directory, not your home or its ancestor.
 
-## What a network caller cannot do
-
-A server has up to three listeners, and each admits different callers:
-
-| Listener | Who is admitted | Trust |
-| --- | --- | --- |
-| Unix socket `ev.sock` in the state directory, mode `0600` | Any process of the server's account, including an SSH worker connection and a microVM host | Local caller |
-| `--listen ADDR` | Any caller that sends the token | Network caller |
-| Tailscale address | Devices of the Tailscale user that owns the machine | Network caller |
-
-A network caller can start sessions, and those sessions run commands as
-the server's account in any directory that account can reach. Some
-operations still require the Unix socket:
-
-- `dir:` inputs, and `git:` inputs that name a local path or `file://` URL:
-  `directory and local repository inputs are only for the server's own
-  machine`.
-- Pods in a pool that the server's settings do not list: `list NAME under
-  compute in the server's settings to run pods there`.
-- Environment variables for a new session; it gets the server's own.
-- Remote compute inventory and volume pulls, the server's machine list,
-  shutdown, changes to provider credentials or full provider settings,
-  and MCP administration. These answer
-  `perform this operation on the executing machine`.
-
-Network callers can still change [provider role defaults](providers.md#http-routes).
-See the [route reference](http-api-routes.md) for the full access list:
-routes marked Local require the Unix socket.
-
-Requests that carry browser headers (`Origin` or `Sec-Fetch-Site`) are
-refused on every network listener with `browser requests are refused`.
-
-## Pods
-
-A pod session keeps its journal, model calls, credentials, and approvals
-on the server, and runs its tools in an instance of its own: a Kubernetes
-pod, a Docker container, or a directory on a machine reached over SSH.
-
-```mermaid
-flowchart LR
-    C["ev on your machine"] -->|"session API"| S["ev server: journal, model calls, approvals"]
-    S -->|"kubectl exec, docker exec, or ssh"| W["ev worker in the pod"]
-    W -->|"runs shell and file tools"| P["pod workspace"]
-    V["session volume on the server"] -->|"copied in at start"| P
-    P -->|"copied back after a turn and at close"| V
-```
-
-These tools run in the pod: `shell`, `experiment`, `read_file`,
-`write_file`, `edit_file`, `glob_files`, and `grep_files`. Every other
-tool runs on the server. See [Tools](tools.md).
+The CLI prints the session ID before preparation. Disconnecting does
+not cancel accepted work. Retry with `--id ID` and the same effective
+settings and inputs: the server can resume a recorded launch instead
+of following a newer commit or replacing a filled volume. Launch
+environment variables are not journaled; a restart uses the server
+process environment.
 
 ```sh
-ev --pod gpu "train the model"                      # name a pool
-ev --on gpu=l4,arch=amd64 "train the model"         # choose a pool by labels
-ev --pod gpu --image rust:1.90 "build the crate"    # choose the image
-ev pod SESSION_ID                                   # open a shell in the pod
+ev volumes --remote buildbox
+ev volumes show HANDLE --remote buildbox
+ev volumes export HANDLE --remote buildbox > work.tar
+ev volumes pull buildbox HANDLE
 ```
 
-| Flag | Meaning |
-| --- | --- |
-| `--pod POOL` | Run the tools in the named pool. A caller on the server's own machine can also name a kubeconfig context that settings do not list. |
-| `--on POOL` | Same as `--pod POOL`. |
-| `--on KEY=VALUE[,KEY=VALUE]` | Use the first listed pool, by name, whose labels have every value. At most 32 labels. If that pool then fails, the session does not move to the next match. |
-| `--image IMAGE` | The image to run, in place of the pool's. Only valid with `--pod` or `--on`. |
+Export only a settled volume; discard the tar file if the command
+fails. Pull runs from the destination's local socket and uses
+**that server's** profiles, machine list, and credentials. Closing
+a remote session prints the pull command. The committed files are at
+`$EV_STATE/volumes/live/HANDLE/data` (using the default state directory
+when unset). Preserve them before `ev sessions delete ID`: closing
+keeps the volume, deleting the session removes it. Use
+`ev volumes remove HANDLE` only for an unowned volume with no active
+users or readers. See [Sessions](sessions.md) for session lifecycle.
 
-A pod session always works in a [volume](volumes.md). Without `--input`,
-the CLI copies the current directory into it. In that case, if the
-directory has `.devcontainer/devcontainer.json` or `.devcontainer.json`
-with an `image` field, the CLI uses that image unless you pass `--image`.
-It ignores an image that contains `${`, and a dev container that builds
-from a Dockerfile.
+## Pods and compute pools
 
-The server drives each provider through a program on its own machine:
-`kubectl`, `docker`, or `ssh`. It places a static Linux `ev`, the worker,
-in the instance and talks to it over that program's exec channel. Nothing
-is published on the network, and any image with `sh` and the usual core
-utilities works. To use another program, set `EV_KUBECTL`, `EV_DOCKER`, or
-`EV_SSH` in the server's environment.
+The server keeps the journal, model calls, and approvals. Only
+`shell`, `experiment`, and the ordinary file tools execute in the
+pod; other tools stay on the server. The static worker communicates
+over provider exec or, for MicroVMs, vsock. Regular pools do not
+inherit the server's environment, SSH keys, or provider credentials.
+They get pool `env` and the server account's Git author name and email.
 
-| Provider | Instance | Isolation that ev sets |
-| --- | --- | --- |
-| `kubernetes` | Pod `ev-SESSION_ID` in namespace `ev`, which ev creates if it is missing | No service account token, no privilege escalation, `NET_RAW` dropped, default seccomp profile, CPU, memory, and disk limits |
-| `docker` | Container `ev-SESSION_ID` on a Docker context | `no-new-privileges`, `NET_RAW` dropped, CPU and memory limits with no extra swap, no host directory mounted. `disk` is not enforced. |
-| `ssh` | Directory `~/.cache/ev/pods/ev-SESSION_ID` on the machine | None |
-
-**An `ssh` pool shares the remote account with everything else there:
-nothing isolates the session from the account's other files and processes,
-and CPU and memory limits are not enforced. A container or pod is not a
-security boundary against a hostile image or cluster either; ev applies
-the settings above and no more. It does not restrict the pod's network,
-and the process runs as the image's default user, which is often root.**
-
-ev does not copy the server's environment, provider credentials, or SSH
-keys into a pod. The pod gets the pool's `env`, and the Git `user.name`
-and `user.email` of the server's account, so that commits made in the pod
-have an author.
-
-### Life of a pod
-
-After a turn that may have changed files or left a command running, ev
-checks whether it needs to copy the workspace into the session's volume.
-Read-only turns normally skip the copy. The latest successful checkpoint
-is the recovery point: if the pod disappears, the next tool call starts
-a new one from that copy. Changes made after it can be lost.
-
-After the configured idle time, ev can remove a pod when no turn,
-queued input, or shell command is active. It saves pending workspace
-changes before removal; a read-only pod can reuse its last checkpoint.
-A daemon restart does not rearm idle timers for existing pods. A
-later turn can start a new timer.
-
-`ev close ID` copies the workspace back one last time and removes the pod.
-If that copy fails, the pod is kept and closing again retries.
-`ev close --discard-workspace ID` removes the pod without the final copy.
-
-`ev pod ID` opens a login shell in the workspace with `kubectl exec`,
-`docker exec`, or `ssh` on the machine where you run it. For a session on
-a remote server, a Kubernetes pod needs the same context in your local
-kubeconfig, and Docker and SSH pods are reachable only from the server's
-machine.
-
-## Compute pools
-
-A pool is a named place where a server runs pods. Pools are entries under
-`compute` in the server's `~/.ev/settings.json`:
+Put pools in the server's `settings.json`:
 
 ```json
 {
@@ -409,59 +246,51 @@ A pool is a named place where a server runs pods. Pools are entries under
 }
 ```
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `provider` | `kubernetes` | `kubernetes`, `docker`, or `ssh`; `microvm` for a [named MicroVM pool](microvm-pools.md). |
-| `context` | the pool's name | Kubeconfig context, Docker context, or SSH alias or `user@host`. |
-| `namespace` | `ev` | Kubernetes only. |
-| `image` | `buildpack-deps:stable` | Image the pod runs. |
-| `cpu`, `memory`, `disk` | `2`, `4Gi`, `20Gi` | Limits, as Kubernetes quantities. |
-| `mounts` | none | Absolute path in the pod to the name of an existing claim (Kubernetes) or volume (Docker). Not for `ssh`. |
-| `env` | none | Environment variables of the pod. |
-| `spec` | none | Kubernetes placement fields: `affinity`, `imagePullSecrets`, `nodeSelector`, `priorityClassName`, `runtimeClassName`, `schedulerName`, `tolerations`, `topologySpreadConstraints`. |
-| `idle` | never | Idle time before the pod is deleted, such as `90s`, `30m`, or `2h`. |
-| `labels` | none | What `--on KEY=VALUE` matches. ev adds `provider`, `pool`, and `os=linux`; you cannot set `provider`, `pool`, or keys that start with `ev.`. `arch` must be `amd64` or `arm64`. |
-| `explicit` | `false` | When `true`, only a request that names the pool can use it. |
-
-Unknown fields are refused. New Kubernetes, Docker, and SSH pools
-take effect without a restart. New admissions to a named MicroVM pool
-use pins accepted at startup; see [Named MicroVM pools](microvm-pools.md).
-
-### Set up a pool
-
-Each provider needs the [worker bundle](#worker-bundles) on the server and
-the following on the server's machine. The account that runs the server
-runs these programs, with its own configuration and credentials.
-
-| Provider | Needs | Common failures |
-| --- | --- | --- |
-| `docker` | The `docker` program, and a Docker context of the pool's `context` name whose engine answers `docker version`. | `cannot reach docker context NAME: ...; contexts: ...` lists the contexts that exist. `pulling IMAGE failed: ...` gives Docker's last line. A pull may take up to 30 minutes. |
-| `kubernetes` | The `kubectl` program, and a kubeconfig context of that name that may create, read, exec into, and delete pods in the namespace. ev creates the namespace only if it is missing, which needs that permission too. | `cannot reach context NAME: ...; contexts: ...`. `pod NAME cannot start: ErrImagePull: ...` for an image the cluster cannot pull. `pod NAME did not start in time` after 10 minutes. |
-| `ssh` | A Linux machine with `setsid`, `nohup`, `tr`, `flock`, and `grep`; a login without a prompt; the host key in `known_hosts`; a login shell that prints nothing when it is not interactive. | `cannot log in to HOST over SSH: ...`. `cannot reach HOST over SSH: ...; ev never accepts an unknown or changed host key`. `HOST has no flock; ssh pods need setsid, nohup, tr, flock, and grep`. `the login shell on HOST prints "..." before every command`. |
-
-For example, to add an `ssh` pool on the machine `lab-box`, add
-`"lab": {"provider": "ssh", "context": "lab-box"}` under `compute`, run
-`ev compute --refresh`, and start a session with `ev --pod lab "..."` once
-the status is `ok`.
-
-`ev compute` lists the pools and checks each one:
+On the server, run `ev compute --refresh` to check pool configuration
+and provider reachability. It does not reserve capacity. Then try:
 
 ```sh
-ev compute [--remote NAME] [--refresh] [--json]
+ev --pod desktop-linux "run the tests"
+ev --on gpu=l4,arch=amd64 "run the training job"
+ev --pod gpu --image rust:1.90 "build the crate"
 ```
 
-The columns are `NAME`, `PROVIDER`, `CONTEXT`, `OPEN` (open sessions),
-`LABELS`, and `STATUS`. A status of `ok` means a new pod could start there
-now; anything else is the reason it could not. A listing is reused for 5
-seconds unless you pass `--refresh`. `--json` prints every field in full.
+Labels select the first matching pool by name with no fallback on
+failure; `explicit: true` excludes label selection. Without
+`--input`, a supported devcontainer image hint can set the image for
+container pools unless you pass `--image`. Unknown pool fields fail.
+Ordinary pool changes reload without a restart. See
+[pools.rs](../crates/ev-session/src/pods/pools.rs) for all fields.
 
-### Named MicroVM pools
+| Provider | Needs on the server | Isolation and failure cues |
+| --- | --- | --- |
+| Docker | Docker CLI and reachable context | No host worktree mount, no extra swap or `NET_RAW`; CPU/memory limits, no enforced disk limit. Check `docker version` and image pull. |
+| Kubernetes | kubectl context, pod create/read/exec/delete; namespace create if missing | Default namespace `ev`, no service-account token, default seccomp, no escalation or `NET_RAW`, CPU/memory/disk limits. Check context, namespace permissions, and image-pull errors. |
+| SSH | Linux host with `setsid`, `nohup`, `tr`, `flock`, and `grep`; verified host key, batch login, quiet shell | A directory in the remote account; no process, filesystem, CPU, or memory isolation. Inspect login and required utilities. |
 
-A pool with `provider: microvm` runs a session's tools in a Firecracker
-guest on a Linux x86-64 server. It is a pilot: only a request that names
-the pool can use it, never labels or a default. See
-[Named MicroVM pools](microvm-pools.md) for the administrator setup, the
-release journey, and the restart control.
+Containers and cluster pods are not a boundary against a hostile image
+or cluster. By default EV does not restrict container/pod networking,
+and tools run as the image user, often root. Mounts grant whatever
+access the configured volume or claim provides.
+
+### Checkpoints, idle removal, and close
+
+EV considers checkpointing after a turn that may have modified the
+workspace or left a command running; read-only turns usually skip it.
+If the instance disappears, the next tool starts one from the most
+recent successful server copy. Work after that checkpoint can be lost.
+An idle pool may remove an instance only when no turn, queued input,
+or shell command is active. It checkpoints pending changes first. A
+daemon restart does not rearm existing idle timers; a later turn can.
+
+`ev close ID` saves the final workspace before removing the pod. If
+the copy fails, EV keeps the pod and another close retries. Only use
+`ev close --discard-workspace ID` when you intend to lose changes
+not in the server volume. For regular pools `ev pod ID` opens a
+login shell using the local provider CLI. A remote Kubernetes pod
+needs its context on that client; Docker and SSH pods require the
+server's machine. Do not infer that a running pod has a current copy:
+verify expected files in the committed volume before deleting it.
 
 ## Worker bundles
 
@@ -480,14 +309,110 @@ prebuilt artifacts does not. For development, set `EV_POD_WORKER`
 in the server's environment to use one static Linux `ev` instead of
 the installed bundle.
 
-## Related
+## MicroVMs
 
-- [Sessions](sessions.md): session flags, closing, and deleting.
-- [Volumes](volumes.md): the directories that pod sessions work in.
-- [Subagents](subagents.md): child sessions, including on other machines.
-- [HTTP API](http-api.md): how clients reach and authenticate to a server.
-- [compute.rs](../crates/ev-remote/src/compute.rs): the provider interface.
-- [pods.rs](../crates/ev-session/src/pods.rs): pod sessions.
-- [pools.rs](../crates/ev-session/src/pods/pools.rs): pool settings.
-- [Named MicroVM pools](microvm-pools.md): the Linux KVM pool pilot.
-- [discovery.rs](../crates/ev-remote/src/discovery.rs): tailnet discovery.
+### Whole session in a local guest
+
+On a Linux KVM host, use `ev vm doctor` to check prerequisites;
+automatic guest preparation requires x86-64. `ev vm up` supervises
+a full guest server in the foreground. In another terminal, wait
+for `ev vm: guest ready`:
+
+```sh
+ev vm up --state "$HOME/vm/one"
+# In the other terminal:
+ev --remote "vm:$HOME/vm/one" "run the tests"
+ev vm shutdown --state "$HOME/vm/one"
+```
+
+By default that guest only brings up loopback. Prefer `shutdown`:
+`ev vm stop` and Ctrl-C kill the VMM without syncing the guest.
+`ev vm status` shows the state; use `ev vm recover` for an
+interrupted launch only after the recorded VMM is no longer alive.
+`ev vm run` uses custom assets and does not expose the guest EV
+client socket. See `ev vm --help` and
+[vm.rs](../crates/ev-cli/src/vm.rs).
+
+### Named MicroVM pool pilot
+
+A named pool moves only tools; a Mac can connect to the Linux server
+over the normal authenticated API. It is explicit-only, with no label
+or default admission, arbitrary OCI image, guest networking, or
+`ev pod ID` login. Use matching pilot builds. The Linux x86-64
+host needs hardware virtualization, writable `/dev/kvm` for its
+service account, systemd user services with cgroup v2, and bubblewrap.
+Use separate `EV_HOME`, short `EV_STATE`, and test credentials:
+the Firecracker vsock path must fit under 108 bytes.
+
+Use trusted offline Firecracker, kernel, and ext4 assets pinned by
+SHA-256. A supervisor guest is not an `ev vm up` image. The init
+script must mount procfs (the supervisor reads the host-injected
+generation from `/proc/cmdline`), provide writable `/data` without
+a preexisting `/data/ev-microvm`, mount unified cgroup v2 with
+writable child `cgroup.kill`, then run the matching
+`ev worker microvm-supervisor` as root. Use a kernel with virtio-vsock
+and an executable `ev` (mode 0755); tools run as UID 1000.
+Set `init=` to your init script unless it is `/sbin/init`.
+
+Example `settings.json` (substitute actual paths and SHA-256 sums).
+Restart to accept the pins; ordinary settings reload does not enroll
+a new MicroVM pool:
+
+```json
+{
+  "compute": {
+    "pilot": {
+      "provider": "microvm",
+      "explicit": true,
+      "idle": "10s",
+      "microvm": {
+        "version": 1,
+        "worker_version": 2,
+        "slots": 1,
+        "disk_bytes": 1073741824,
+        "vm": {
+          "cpus": 1,
+          "memory_mib": 256,
+          "boot_args": "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=/init",
+          "firecracker": {"path": "/opt/pilot/firecracker", "sha256": "<sha256>"},
+          "kernel": {"path": "/opt/pilot/vmlinux", "sha256": "<sha256>"},
+          "rootfs": {"path": "/opt/pilot/supervisor.ext4", "sha256": "<sha256>"}
+        }
+      }
+    }
+  }
+}
+```
+
+**Acceptance gate.** On the isolated server run `ev compute --refresh`.
+From a Mac, run `ev --remote NAME --pod pilot` against the authenticated
+listener and a fixture provider. Verify the following through real
+tool calls, not only a ready probe:
+
+1. Write a known sentinel in the guest and read it back. Hold a fixture
+   tool open and wait for it to signal it has started. With one slot,
+   a second ID must fail with `provisioning.error.code=pool_capacity`
+   without executing in either guest or host. Release the held tool.
+   Explicit `--image` must fail; a devcontainer hint must not replace
+   the pinned image.
+2. Observe idle removal, then resume the first session and read the
+   same bytes in a fresh generation. Close it and verify the bytes
+   in its committed server volume. Record boot-to-ready, import, first
+   tool, and export separately.
+3. Separately, write a second sentinel in a fresh guest. Prevent idle
+   removal, stop EV without stopping its systemd user manager, remove
+   or change the pool pins, and restart with the same account and state.
+   New admission under the removed or changed definition must fail.
+   Close the original session and verify the bytes and slot release.
+
+Capacity is kept in provisioning status; after a slot frees up, retry
+the same ID. To change assets or slot geometry, enroll a new named pool.
+Do not delete the private state while it owns guests. Removing a pool
+stops new admissions, not recovery or final export of owned workloads.
+If its recorded ledger is unavailable, even close with discard fails
+rather than abandoning the guest. The ignored Linux fixture with
+`EV_MICROVM_WORKER_CONFIG` and
+`cargo test -p ev-session --lib pods::tests::microvm -- --ignored --nocapture --test-threads=1`
+supplements, but does not replace, the authenticated remote journey.
+See [startup ownership](../crates/ev-session/src/pods/microvm_startup.rs)
+and [worker adapter](../crates/ev-session/src/pods/microvm.rs).

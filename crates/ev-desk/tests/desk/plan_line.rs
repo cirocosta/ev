@@ -1,5 +1,5 @@
 //! The Plan line above the message box through the window
-//! (`docs/ev-view/planning.md`, "Draft and review" and "Implement the
+//! (`docs/desk.md`, "Draft and review" and "Implement the
 //! plan"): its states, the path that opens the file, the note after the
 //! file changed, "Recheck plan", and implementing a ready plan.
 

@@ -1,5 +1,5 @@
 //! `/plan` and `/goal` turn the message box into their mode, as on iOS
-//! (`docs/ev-view/planning.md`, "Draft and review"): the command leaves
+//! (`docs/desk.md`, "Draft and review"): the command leaves
 //! the text, the words after it stay with the caret, and the box says
 //! nothing more than its color and its placeholder.
 

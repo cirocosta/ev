@@ -1,4 +1,4 @@
-//! The terminal tab in the window (`docs/ev-view/terminal.md`): opened
+//! The terminal tab in the window (`docs/desk.md`): opened
 //! from the keyboard and the palette, a shell on the session's server
 //! (here the synthetic source, which sends the frames the real server
 //! does), the grid, input and size, and what the tab says when the shell

@@ -1,4 +1,4 @@
-//! The mode separators of the feed (`docs/ev-view/planning.md`, "Mode
+//! The mode separators of the feed (`docs/desk.md`, "Mode
 //! changes in the feed"): a change of Plan mode or of the goal is text
 //! set into a rule, drawn from the recorded event.
 

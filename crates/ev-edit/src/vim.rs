@@ -1,7 +1,7 @@
 //! The Vim grammar of NORMAL and VISUAL mode: `[count] [operator [count]]
 //! motion`, the single-key edits, and the `:` commands.
 //!
-//! See `docs/ev-view/documents.md` for the supported keys.
+//! See `docs/desk.md` for the supported keys.
 //!
 //! Everything a command deletes or yanks also goes to the system clipboard.
 //! In VISUAL mode `d` `x` `y` `c` `s` act on the selection, `u` and `U`

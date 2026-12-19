@@ -569,4 +569,4 @@ fn long_line_file() -> String {
     text
 }
 
-const MARKDOWN: &str = "# ev-edit\n\nA **rope** buffer, `tree-sitter` colors and a *modal* editor.\n\n## Keys\n\n- `i` to type, Esc to return\n- `dd`, `yy`, `p`\n- [documents](docs/ev-view/documents.md)\n\n> Nothing is saved until `:w`.\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n1. one\n2. two\n";
+const MARKDOWN: &str = "# ev-edit\n\nA **rope** buffer, `tree-sitter` colors and a *modal* editor.\n\n## Keys\n\n- `i` to type, Esc to return\n- `dd`, `yy`, `p`\n- [documents](docs/desk.md)\n\n> Nothing is saved until `:w`.\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n1. one\n2. two\n";

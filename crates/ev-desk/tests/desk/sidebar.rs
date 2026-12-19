@@ -1,4 +1,4 @@
-//! The sidebar's marks, order and keyboard (`docs/ev-view/workspace.md`,
+//! The sidebar's marks, order and keyboard (`docs/desk.md`,
 //! "Sidebar"), over a source that lists a few sessions by hand.
 
 use crate::common;

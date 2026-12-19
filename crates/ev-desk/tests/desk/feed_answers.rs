@@ -2,7 +2,7 @@
 //! Markdown, the "Interrupted" mark, streamed text at the end of a
 //! running turn that the recorded answer replaces in place, a long live
 //! paragraph in bounded rows, and a missed frame that leaves the text as
-//! it was (`docs/ev-view/feed.md`, "Messages"). A streamed chunk shows in
+//! it was (`docs/desk.md`, "Messages"). A streamed chunk shows in
 //! the first frame after the data plane takes it.
 
 use std::time::{Duration, Instant};

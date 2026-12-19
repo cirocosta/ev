@@ -181,7 +181,7 @@ impl fmt::Display for Error {
                 connection,
                 variable,
             } => {
-                // the repair, in the words of docs/providers.md.
+                // the repair, in the words of docs/remote.md.
                 write!(
                     f,
                     "connection {connection} has no API key; save one in the viewer's settings or with PUT /v1/providers/{connection}/credentials"

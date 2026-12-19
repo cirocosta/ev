@@ -30,7 +30,7 @@ use serde::Serialize;
 use super::atomic;
 
 /// How long a file's first change waits for company before it is written:
-/// the product's 750 ms (`docs/ev-view/workspace.md`, what persists).
+/// the product's 750 ms (`docs/desk.md`, what persists).
 pub const DELAY: Duration = Duration::from_millis(750);
 
 /// The most distinct files that may be pending at once.

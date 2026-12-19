@@ -1,7 +1,7 @@
 //! The composer at the bottom of the feed: a multi-line text field
 //! and what the session waits for (an approval, a question).
 //!
-//! Follows `docs/ev-view/composer.md` for what exists today: Enter sends,
+//! Follows `docs/desk.md` for what exists today: Enter sends,
 //! and during a turn steers it; Cmd-Enter queues the message for the next
 //! turn; Shift-Enter inserts a newline; the field grows to ten lines and
 //! then scrolls; the draft belongs to the session and survives switching

@@ -218,9 +218,9 @@ impl Transcript {
         );
         // the role is the cause only when the session was not offered decide.
         Err(Error::Message(match self.offered {
-            Some(true) => format!("{why}; decide was offered; see docs/decide.md"),
+            Some(true) => format!("{why}; decide was offered; see docs/tools.md"),
             _ => format!(
-                "{why}; ev decide needs the Decisions role enabled, with its credentials, in Settings > Defaults or over the HTTP API; see docs/decide.md"
+                "{why}; ev decide needs the Decisions role enabled, with its credentials, in Settings > Defaults or over the HTTP API; see docs/tools.md"
             ),
         }))
     }

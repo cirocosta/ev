@@ -1,4 +1,4 @@
-//! The design's cases for the whole window (`docs/ev-desk/README.md`),
+//! The design's cases for the whole window (`docs/architecture.md`),
 //! run by `ev-view perf` through `ev-gauge` together with the other
 //! crates' cases.
 //!

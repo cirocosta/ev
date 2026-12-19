@@ -1,5 +1,5 @@
 //! Compact: one viewer-wide setting that decides how activity groups
-//! start (`docs/ev-view/feed.md`, "Activity groups").
+//! start (`docs/desk.md`, "Activity groups").
 
 use crate::common;
 

@@ -1,4 +1,4 @@
-//! The `@` mentions of the new-session page (`docs/ev-view/composer.md`,
+//! The `@` mentions of the new-session page (`docs/desk.md`,
 //! "Mentions in a new session"): what a query is, what the picker lists
 //! for it, and which combinations a session refuses.
 //!

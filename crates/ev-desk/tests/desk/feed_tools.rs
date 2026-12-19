@@ -1,7 +1,7 @@
 //! Tool calls as the window paints them: the verb by outcome, a call
 //! skipped for new input, the output preview and its controls, the cap
 //! of an expanded result, diffs and when they open, test runs, the plan,
-//! subagents, recalled memories and remote tools (`docs/ev-view/feed.md`,
+//! subagents, recalled memories and remote tools (`docs/desk.md`,
 //! "Tool calls").
 
 use std::fmt::Write as _;

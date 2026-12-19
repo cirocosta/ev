@@ -1,4 +1,4 @@
-//! What the box's footer says of its mode (`docs/ev-view/planning.md`,
+//! What the box's footer says of its mode (`docs/desk.md`,
 //! "While the goal runs"): the old indicator always named the mode, also
 //! while the footer says who has control or what a command does. A
 //! `/plan` or `/goal` typed into the box turns it into the mode with no

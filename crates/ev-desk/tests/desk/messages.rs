@@ -1,5 +1,5 @@
 //! Long messages are cut: a prompt by its lines, an older answer by its
-//! height (`docs/ev-view/feed.md`, "Messages").
+//! height (`docs/desk.md`, "Messages").
 
 use crate::common;
 

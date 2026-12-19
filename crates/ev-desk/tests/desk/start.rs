@@ -1,4 +1,4 @@
-//! Starting a session (`docs/ev-view/workspace.md`, "Open and create
+//! Starting a session (`docs/desk.md`, "Open and create
 //! sessions"): Home, the directory page, and the wait for the server,
 //! through the window over a source that records what it is asked.
 

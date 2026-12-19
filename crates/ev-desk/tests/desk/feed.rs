@@ -1,4 +1,4 @@
-//! The feed's behavior from the product's rules (`docs/ev-view/feed.md`):
+//! The feed's behavior from the product's rules (`docs/desk.md`):
 //! where the reader is placed and left, folds, links, children, copying.
 
 use crate::common;
