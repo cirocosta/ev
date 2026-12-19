@@ -130,7 +130,22 @@ pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool, st: &crate::theme::
     } else {
         measure(&plan.goal, LEVEL)
     };
-    LINE + goal
+    // Estimate the unfolded title as one normalized string, without
+    // shaping or allocating in the virtual list's estimator.
+    let title_bytes = plan
+        .title
+        .split_whitespace()
+        .map(|word| word.len() + 1)
+        .sum::<usize>();
+    let count_bytes = plan.done.checked_ilog10().unwrap_or(0)
+        + plan.steps.len().checked_ilog10().unwrap_or(0)
+        + 3;
+    let room = width - LEVEL - space::S8 - count_bytes as f32 * st.small.size * 0.6;
+    let title_lines = (title_bytes as f32 / (room / (style.size * 0.52)).max(1.0))
+        .ceil()
+        .max(1.0);
+    title_lines * LINE
+        + goal
         + plan
             .steps
             .iter()
@@ -428,14 +443,20 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     let style = super::activity_title(&st);
     let done = format!("{}/{}", plan.done, plan.steps.len());
     let count_width = c.width(&done, st.small);
-    let title_room = c.right() - at - count_width - space::S8;
-    let title = c.fit(title, style, title_room);
-    c.label(&title, style, at, top);
+    let title_room = (c.right() - at - count_width - space::S8).max(0.0);
+    let header = if open && c.width(title, style) > title_room {
+        c.put(title, style, Point::new(at, top), Some(title_room))
+            .max(LINE)
+    } else {
+        let shown = c.fit(title, style, title_room);
+        c.label(&shown, style, at, top);
+        LINE
+    };
     c.label_right(&done, st.small, c.right(), top);
     if foldable {
-        c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, LINE + 4.0), Hit::Fold);
+        c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, header + 4.0), Hit::Fold);
     }
-    let mut y = LINE;
+    let mut y = header;
     if !open {
         return y;
     }
