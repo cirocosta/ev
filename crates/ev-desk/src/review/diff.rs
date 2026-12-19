@@ -920,14 +920,18 @@ impl Diff {
                 format!("File mode {} → {}", mode.before, mode.after).into(),
             ));
         }
-        if file.unreadable_path {
-            contents.push(Content::Header(
-                "The filename is not UTF-8. Preview unavailable.".into(),
-            ));
-        } else if file.status == FileStatus::Conflicted {
-            contents.push(Content::Header(
-                "Unresolved conflict. No two-tree diff is available.".into(),
-            ));
+        let conflicted = file.status == FileStatus::Conflicted;
+        if conflicted || file.unreadable_path {
+            if conflicted {
+                contents.push(Content::Header(
+                    "Unresolved conflict. No two-tree diff is available.".into(),
+                ));
+            }
+            if file.unreadable_path {
+                contents.push(Content::Header(
+                    "The filename is not UTF-8. Preview unavailable.".into(),
+                ));
+            }
         } else if file.binary {
             contents.push(Content::Header("Binary file changed.".into()));
         } else {

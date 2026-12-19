@@ -324,6 +324,7 @@ pub struct Review {
     reader_generation: u64,
     worktree_rows: [usize; 3],
     worktree_summary_unavailable: bool,
+    worktree_roster_stale: bool,
     worktree_total: usize,
     worktree_refresh: bool,
     refresh_selected: Option<usize>,
@@ -420,6 +421,7 @@ impl Review {
             worktree: None,
             worktree_rows: [0; 3],
             worktree_summary_unavailable: false,
+            worktree_roster_stale: false,
             worktree_total: 0,
             worktree_refresh: false,
             refresh_selected: None,
@@ -750,16 +752,20 @@ impl Review {
         if self.worktree_pending == Some(ticket) {
             self.worktree_pending = None;
             match answer {
-                Ok(Received::Answer(Answer::WorktreeSummary(summary))) => {
+                Ok(Received::Answer(Answer::WorktreeSummary(summary)))
+                    if self.worktree.is_none() =>
+                {
                     self.worktree_rows = [summary.unstaged, summary.staged, summary.conflicted];
                     self.worktree_summary_unavailable = false;
                 }
-                Ok(Received::Answer(Answer::Worktree(changes))) => {
+                Ok(Received::Answer(Answer::Worktree(changes))) if self.worktree.is_some() => {
                     self.accept_worktree(now, changes);
                 }
                 _ => {
                     self.worktree_refresh = false;
-                    if self.worktree.is_none() {
+                    if self.worktree.is_some() {
+                        self.worktree_roster_stale = true;
+                    } else {
                         self.worktree_summary_unavailable = true;
                     }
                 }
@@ -793,6 +799,7 @@ impl Review {
         };
         let explicit = std::mem::take(&mut self.worktree_refresh);
         self.worktree_total = changes.len();
+        self.worktree_roster_stale = false;
         // a full answer is a fresh roster: the next idle poll waits from
         // here, so opening or refreshing never repeats its own request. it
         // also proves the reader can read the repository again.
@@ -1130,6 +1137,7 @@ impl Review {
         self.live_after = None;
         self.worktree_pending = None;
         self.worktree_refresh = false;
+        self.worktree_roster_stale = false;
         self.worktree_total = 0;
         self.head_pending = None;
         self.history_reset_scroll = true;
