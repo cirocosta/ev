@@ -200,6 +200,7 @@ pub enum Mail {
     /// the answer, with the preview and the revision it is for.
     MdPreview(u64, Box<crate::md_preview::Answer>),
     JsonPreviewReady,
+    TablePreview(Box<crate::table_preview::Answer>),
     MdPreviewImage(u64, crate::md_preview::RasterAnswer),
     HtmlPreview(u64, String),
     /// A weak hint that a Timeline glyph owner's current answer is available.
