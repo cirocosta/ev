@@ -43,7 +43,10 @@ mod session_clipboard {
 
     use ev_desk::app::Setup;
     use ev_host::{Button, Event, Host, Modifiers, Pointer, PointerKind};
-    use ev_live::{Batch, BoxFuture, Firehose, RequestError, SessionKey, Source, Status};
+    use ev_live::{
+        Batch, BoxFuture, DirectoryRoute, FileContent, FileReadError, Firehose, RequestError,
+        SaveError, SessionKey, Source, Status,
+    };
     use tokio::sync::{mpsc::Sender, oneshot};
     use tokio_util::sync::CancellationToken;
 
@@ -53,12 +56,16 @@ mod session_clipboard {
     const SHORT: &str = "0123456789ab";
     const COPY_ID: &str = "Copy Session ID";
     const COPY_PATH: &str = "Copy Transcript Path";
+    const OPEN: &str = "Open Transcript";
     const PATH: &str = "/source-storage/retained/opaque-transcript.jsonl";
     type Answer = oneshot::Sender<Result<String, RequestError>>;
 
     struct Journals {
         fixture: common::Fixture,
         asked: mpsc::Sender<(SessionKey, Answer)>,
+        reads: mpsc::Sender<(SessionKey, String)>,
+        saves: mpsc::Sender<(SessionKey, FileContent)>,
+        route: DirectoryRoute,
     }
 
     impl Source for Journals {
@@ -80,6 +87,35 @@ mod session_clipboard {
             self.fixture.watch(cancel, out)
         }
 
+        fn registered_route(&self, machine: &str) -> Option<DirectoryRoute> {
+            (machine == "alpha").then(|| self.route.clone())
+        }
+
+        fn read_file(
+            &self,
+            session: SessionKey,
+            path: String,
+        ) -> BoxFuture<'static, Result<FileContent, FileReadError>> {
+            let _ = self.reads.send((session, path.clone()));
+            Box::pin(async move {
+                Ok(FileContent {
+                    path,
+                    content: "{\"type\":\"event\"}\n".into(),
+                    version: "v1".into(),
+                    git_head: None,
+                })
+            })
+        }
+
+        fn save_file(
+            &self,
+            session: SessionKey,
+            file: FileContent,
+        ) -> BoxFuture<'static, Result<FileContent, SaveError>> {
+            let _ = self.saves.send((session, file.clone()));
+            Box::pin(async move { Ok(file) })
+        }
+
         fn journal_path(
             &self,
             session: SessionKey,
@@ -93,17 +129,45 @@ mod session_clipboard {
         }
     }
 
+    struct Files {
+        reads: mpsc::Receiver<(SessionKey, String)>,
+        saves: mpsc::Receiver<(SessionKey, FileContent)>,
+        retire: Box<dyn Fn()>,
+    }
+
     fn rig() -> (Rig, mpsc::Receiver<(SessionKey, Answer)>) {
+        let (rig, requests, _) = file_rig();
+        (rig, requests)
+    }
+
+    fn file_rig() -> (Rig, mpsc::Receiver<(SessionKey, Answer)>, Files) {
         let fixture = common::Fixture::parse(&journal_titled("A session", &[("hi", "hello")]));
         let (asked, requests) = mpsc::channel();
-        let mut setup = Setup::new(Arc::new(Journals { fixture, asked }));
+        let (reads, read) = mpsc::channel();
+        let (saves, saved) = mpsc::channel();
+        let (route, retire) = DirectoryRoute::staged();
+        let mut setup = Setup::new(Arc::new(Journals {
+            fixture,
+            asked,
+            reads,
+            saves,
+            route,
+        }));
         setup.open = vec![SessionKey::new("alpha", ID)];
         let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
         rig.settle("the session is live", |desk| {
             desk.feed()
                 .is_some_and(|feed| feed.snapshot().status == Status::Live)
         });
-        (details(rig), requests)
+        (
+            details(rig),
+            requests,
+            Files {
+                reads: read,
+                saves: saved,
+                retire: Box::new(retire),
+            },
+        )
     }
 
     fn right_click(rig: &mut Rig, label: &str) {
@@ -137,6 +201,133 @@ mod session_clipboard {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn the_session_menu_opens_the_transcript() {
+        let (mut rig, requests, files) = file_rig();
+        let session = SessionKey::new("alpha", ID);
+        // An ordinary editable tab of the identical path must not be reused.
+        rig.desk().open_file(PATH, 0);
+        rig.settle("ordinary editor loaded", |desk| {
+            desk.views()
+                .shown_file()
+                .is_some_and(|tab| tab.host.phase() == &ev_desk::document::Phase::Ready)
+        });
+        let ordinary = rig.desk().views().shown_file().unwrap().serial;
+        assert_eq!(
+            files.reads.try_recv().unwrap(),
+            (session.clone(), PATH.into())
+        );
+        rig.desk().show_details();
+        rig.nudge();
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        let (key, answer) = requests.try_recv().expect("journal lookup");
+        assert_eq!(key, session);
+        assert!(files.reads.try_recv().is_err());
+        answer.send(Ok(PATH.into())).unwrap();
+        rig.settle("transcript editor loaded", |desk| {
+            desk.views().shown_file().is_some_and(|tab| {
+                tab.serial != ordinary && tab.host.phase() == &ev_desk::document::Phase::Ready
+            })
+        });
+        assert_eq!(files.reads.try_recv().unwrap(), (session, PATH.into()));
+        let file = rig.desk().views().shown_file().unwrap();
+        assert!(file.host.editor().document().read_only());
+        let text = file.host.editor().text();
+        assert!(text.contains("\"type\":\"event\""));
+        rig.key(ev_host::Key::char('i'), Modifiers::NONE, ev_host::code::I);
+        rig.key(ev_host::Key::char('x'), Modifiers::NONE, ev_host::code::X);
+        rig.cmd('s', ev_host::code::S);
+        let file = rig.desk().views().shown_file().unwrap();
+        assert_eq!(file.host.editor().text(), text);
+        assert!(!file.dirty());
+        assert!(!file.host.saving());
+        assert!(files.saves.try_recv().is_err());
+        assert_eq!(rig.script.host().clipboard_writes(), 0);
+        rig.desk().show_file(ordinary);
+        assert!(
+            !rig.desk()
+                .views()
+                .shown_file()
+                .unwrap()
+                .host
+                .editor()
+                .document()
+                .read_only()
+        );
+    }
+
+    fn deliver_path(rig: &mut Rig, answer: Answer) {
+        use ev_desk::wiring::Mail;
+
+        answer.send(Ok(PATH.into())).unwrap();
+        let inbox = rig.desk().inbox().clone();
+        let start = Instant::now();
+        let reply = loop {
+            if let Some(mail) = inbox.pop() {
+                assert!(matches!(&mail, Mail::TranscriptPath(_)));
+                break mail;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no transcript reply"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        inbox.push(reply, &rig.script.host().waker());
+        rig.nudge();
+    }
+
+    #[test]
+    fn transcript_reply_does_not_open_after_details_is_replaced() {
+        let (mut rig, requests, files) = file_rig();
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        let (_, answer) = requests.try_recv().unwrap();
+        let serial = rig
+            .desk()
+            .views()
+            .find_details(&SessionKey::new("alpha", ID))
+            .unwrap();
+        rig.desk().close_view(serial);
+        rig.desk().show_details();
+        rig.nudge();
+        deliver_path(&mut rig, answer);
+        assert!(rig.desk().views().shown_file().is_none());
+        assert!(files.reads.try_recv().is_err());
+    }
+
+    #[test]
+    fn transcript_reply_does_not_open_after_its_route_retires() {
+        let (mut rig, requests, files) = file_rig();
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        let (_, answer) = requests.try_recv().unwrap();
+        (files.retire)();
+        deliver_path(&mut rig, answer);
+        assert!(rig.desk().views().shown_file().is_none());
+        assert!(files.reads.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_new_open_supersedes_an_older_transcript_reply() {
+        let (mut rig, requests, files) = file_rig();
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        let (_, older) = requests.try_recv().unwrap();
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        let (_, newer) = requests.try_recv().unwrap();
+        deliver_path(&mut rig, older);
+        assert!(rig.desk().views().shown_file().is_none());
+        assert!(files.reads.try_recv().is_err());
+        deliver_path(&mut rig, newer);
+        assert_eq!(
+            files.reads.try_recv().unwrap(),
+            (SessionKey::new("alpha", ID), PATH.into())
+        );
     }
 
     #[test]

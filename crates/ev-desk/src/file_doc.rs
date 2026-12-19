@@ -23,6 +23,7 @@ pub struct FileAdapter {
     path: String,
     pub(crate) shared_root: Option<Arc<str>>,
     pub(crate) local: bool,
+    pub(crate) transcript_route: Option<ev_live::DirectoryRoute>,
     // Claims from retired routes still need their original outcomes acknowledged.
     claims: Vec<(SessionKey, RequestId, Port)>,
 }
@@ -41,6 +42,7 @@ impl FileAdapter {
             path: path.to_owned(),
             shared_root,
             local: false,
+            transcript_route: None,
             claims: Vec::new(),
         }
     }
@@ -73,6 +75,10 @@ impl FileAdapter {
         self.session = session.clone();
     }
 
+    pub(crate) fn is_transcript(&self) -> bool {
+        self.transcript_route.is_some()
+    }
+
     /// The session whose workspace the file is in.
     pub fn session(&self) -> &SessionKey {
         &self.session
@@ -86,24 +92,35 @@ impl Adapter for FileAdapter {
 
     fn load(&mut self, port: Port) {
         let files = self.files.clone();
-        self.files
-            .open_file(&self.session, &self.path, move |answer| {
-                let answer = match answer {
-                    Ok((file, Some(head))) => Answer::Working(
-                        into_loaded(file),
-                        Box::new(move |port, cancel| {
-                            files
-                                .file_head(head, cancel, move |head| port.send(Answer::Head(head)));
-                        }),
-                    ),
-                    Ok((file, None)) => Answer::Loaded(Ok(into_loaded(file))),
-                    Err(error) => Answer::Loaded(Err(load_failure(error))),
-                };
-                port.send(answer);
-            });
+        let done = move |answer| {
+            let answer = match answer {
+                Ok((file, Some(head))) => Answer::Working(
+                    into_loaded(file),
+                    Box::new(move |port, cancel| {
+                        files.file_head(head, cancel, move |head| port.send(Answer::Head(head)));
+                    }),
+                ),
+                Ok((file, None)) => Answer::Loaded(Ok(into_loaded(file))),
+                Err(error) => Answer::Loaded(Err(load_failure(error))),
+            };
+            port.send(answer);
+        };
+        if let Some(route) = &self.transcript_route {
+            self.files
+                .open_file_routed(&self.session, &self.path, route.clone(), done);
+        } else {
+            self.files.open_file(&self.session, &self.path, done);
+        }
     }
 
     fn save(&mut self, port: Port, text: String, version: Option<String>) {
+        if self.is_transcript() {
+            port.send(Answer::Saved(Err(SaveFailure::Refused {
+                code: None,
+                message: "session journals are read-only".into(),
+            })));
+            return;
+        }
         // the server refuses a save that names no version as a conflict, and
         // a file always has one: without it the save has lost its base
         let Some(version) = version else {
@@ -126,8 +143,8 @@ impl Adapter for FileAdapter {
 
     fn actions(&self) -> crate::document::Actions {
         crate::document::Actions {
-            reload: true,
-            claim: !self.local,
+            reload: !self.is_transcript(),
+            claim: !self.local && !self.is_transcript(),
         }
     }
 

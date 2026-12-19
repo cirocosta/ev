@@ -95,6 +95,15 @@ pub struct Asked {
 /// A failed copy keeps the resource that requested it.
 pub type ClipboardCopy = Result<String, (NoticeHost, String)>;
 
+/// A Details transcript lookup, settled after this frame's input.
+pub struct TranscriptPath {
+    pub(crate) serial: u64,
+    pub(crate) key: SessionKey,
+    pub(crate) ticket: u64,
+    pub(crate) route: ev_live::DirectoryRoute,
+    pub(crate) answer: Result<String, RequestError>,
+}
+
 /// What waits for the UI thread besides slots.
 pub enum Mail {
     /// Fork outbox progress, independent of which pane is visible.
@@ -116,6 +125,7 @@ pub enum Mail {
     Prompt(SessionKey, u64, Result<Arc<ev_live::TurnPrompt>, String>),
     /// The text of an asynchronous clipboard copy, or why it failed.
     ClipboardCopy(ev_ui::ClipboardRequest, ClipboardCopy),
+    TranscriptPath(TranscriptPath),
     /// Ordinary mail interleaved with label hints in the mailbox fixture.
     #[cfg(any(test, feature = "probe"))]
     ProbeCopy(String),

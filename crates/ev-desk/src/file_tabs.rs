@@ -238,11 +238,32 @@ pub fn normalized(path: &str) -> String {
 
 enum InitialLoad {
     Read,
+    Transcript(ev_live::DirectoryRoute),
     OnShow,
     Staged(Result<Loaded, LoadFailure>),
 }
 
 impl Desk {
+    pub(crate) fn open_transcript_file(
+        &mut self,
+        origin: crate::panes::PaneId,
+        session: &SessionKey,
+        path: String,
+        route: ev_live::DirectoryRoute,
+    ) {
+        let identity = identity_of(&session.machine, &Arc::from(""), path);
+        // a fresh snapshot must not inherit an editable tab's draft or route
+        let serial = self.make_file_tab(
+            origin,
+            session,
+            identity,
+            0,
+            None,
+            InitialLoad::Transcript(route),
+        );
+        self.show_file(serial);
+    }
+
     /// Opens `path` of the workspace of `session` in a file tab, or shows
     /// the tab it is already in.
     #[cfg(all(target_os = "macos", feature = "perf"))]
@@ -347,11 +368,12 @@ impl Desk {
             .views
             .file_iter()
             .find(|t| {
-                t.identity.matches_route(
-                    &identity,
-                    (t.session(), &t.host.adapter().shared_root),
-                    (session, &shared_root),
-                )
+                !t.host.adapter().is_transcript()
+                    && t.identity.matches_route(
+                        &identity,
+                        (t.session(), &t.host.adapter().shared_root),
+                        (session, &shared_root),
+                    )
             })
             .map(|tab| tab.serial);
         match found {
@@ -472,12 +494,19 @@ impl Desk {
             &identity.path,
             shared_root,
         );
-        adapter.local = self.local.is_some();
+        if let InitialLoad::Transcript(route) = &initial {
+            adapter.transcript_route = Some(route.clone());
+        }
+        adapter.local = self.local.is_some() && !adapter.is_transcript();
+        let transcript = adapter.is_transcript();
         let mut host = Host::new(adapter, Id::new("editor"), EditEnv::from(&self.cx), post);
+        if transcript {
+            host.editor_mut().set_read_only(true);
+        }
         host.set_line((line as usize).max(1));
         let unstarted = matches!(initial, InitialLoad::OnShow);
         match initial {
-            InitialLoad::Read => host.start(),
+            InitialLoad::Read | InitialLoad::Transcript(_) => host.start(),
             InitialLoad::OnShow => {}
             InitialLoad::Staged(result) => host.stage_load(result),
         }
@@ -559,6 +588,7 @@ impl Desk {
     pub(crate) fn open_files(&self) -> Vec<OpenFile> {
         self.views
             .file_iter()
+            .filter(|tab| !tab.host.adapter().is_transcript())
             .map(|tab| OpenFile {
                 session: crate::persist::record_key(tab.session()),
                 root: tab.identity.root.to_string(),
@@ -813,7 +843,9 @@ impl Desk {
                     .align(Align::Center, Align::Center);
                 ui.container(Id::new("notice"), &style, |ui| {
                     ui.label(Id::new("what"), &tab.page, &heading, false);
-                    if matches!(tab.host.phase(), Phase::Failed(_)) {
+                    if !tab.host.adapter().is_transcript()
+                        && matches!(tab.host.phase(), Phase::Failed(_))
+                    {
                         retry = crate::chrome::start::button(
                             ui,
                             &styles,
