@@ -87,3 +87,61 @@ fn switching_then_closing_does_not_release_a_pending_window_slot_early() {
     assert_eq!(rig.desk().views().shown, Some(new));
     assert!(rig.center_of("Collapse object").is_none());
 }
+
+#[test]
+fn open_preview_shortcut_round_trips_a_dirty_json_lines_tab() {
+    let (mut rig, _) = with_file("fixture.jsonl", "{\"old\":true}\r\n");
+    let serial = rig.desk().views().shown.unwrap();
+    let tabs = rig.desk().views().len();
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.type_text("[0]\n");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    let (draft, cursor) = {
+        let tab = rig.desk().views().shown_file().unwrap();
+        assert!(tab.dirty());
+        let doc = tab.host.editor().document();
+        (doc.text(), doc.cursor())
+    };
+
+    rig.preview_shortcut();
+    wait_label(&mut rig, "Collapse array");
+    assert_eq!(rig.desk().views().shown, Some(serial));
+    assert_eq!(rig.desk().views().len(), tabs);
+
+    rig.preview_shortcut();
+    assert!(rig.center_of("Preview").is_some());
+    assert!(rig.center_of("Collapse array").is_none());
+    assert_eq!(rig.desk().views().shown, Some(serial));
+    assert_eq!(rig.desk().views().len(), tabs);
+    let tab = rig.desk().views().shown_file().unwrap();
+    assert!(tab.dirty());
+    let doc = tab.host.editor().document();
+    assert_eq!(doc.text(), draft);
+    assert_eq!(doc.cursor(), cursor);
+}
+
+#[test]
+fn json_preview_honors_remapped_shortcut_and_palette_command() {
+    let keymap =
+        ev_desk::shortcuts::Keymap::decode(Some(br#"{"app.file_preview":"cmd-shift-p"}"#)).unwrap();
+    let (mut rig, bus) = Rig::with_keys(
+        &super::common::journal_titled("JSON", &[("hi", "hello")]),
+        ev_desk::keys::Keys::new(keymap),
+    );
+    rig.desk().open_file("fixture.json", 0);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    load(&mut rig, &bus, 0, "[0]\n");
+    let serial = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    assert!(rig.center_of("Preview").is_some());
+
+    rig.key(Key::char('p'), Modifiers::META | Modifiers::SHIFT, code::P);
+    wait_label(&mut rig, "Collapse array");
+
+    rig.cmd('k', code::K);
+    rig.type_text("Open Preview");
+    rig.enter(false);
+    assert!(rig.center_of("Preview").is_some());
+    assert!(rig.center_of("Collapse array").is_none());
+    assert_eq!(rig.desk().views().shown, Some(serial));
+}

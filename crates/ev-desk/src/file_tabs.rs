@@ -841,6 +841,20 @@ impl Desk {
         }
     }
 
+    pub(crate) fn toggle_json_preview(&mut self, serial: u64) -> bool {
+        let Some(tab) = self.views.file_mut(serial) else {
+            return false;
+        };
+        if JsonFormat::of(&tab.identity.path).is_none() {
+            return false;
+        }
+        if *tab.host.phase() == Phase::Ready {
+            tab.toggle_json = true;
+            self.again = true;
+        }
+        true
+    }
+
     fn take_json_preview(&mut self) {
         if let Some((revision, model)) = self.json_worker.take()
             && self.resource_visible(Resource::View(revision.0))
