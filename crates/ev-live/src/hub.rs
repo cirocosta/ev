@@ -1217,6 +1217,11 @@ impl Hub {
         self.inner.source.directory_route(machine)
     }
 
+    /// Captures the machine registration (or its absence) before queuing a picture.
+    pub fn document_image_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
+        self.inner.source.directory_route(machine)
+    }
+
     /// Identifies the current registration of this machine, if any.
     pub fn registered_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
         self.inner.source.registered_route(machine)
@@ -2704,6 +2709,17 @@ impl DocumentImages {
         done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
     ) {
         self.load_inner(request, None, false, cancel, done);
+    }
+
+    /// Like `load`, but does not rebind a queued read to a new registration.
+    pub fn try_load_on(
+        &self,
+        request: DocumentImageRequest,
+        route: Option<crate::DirectoryRoute>,
+        cancel: CancellationToken,
+        done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
+    ) {
+        self.load_inner(request, route, false, cancel, done);
     }
 
     /// A feed already bounds its pending reads and cancels out-of-view work.

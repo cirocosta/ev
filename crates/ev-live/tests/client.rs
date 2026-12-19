@@ -630,6 +630,20 @@ fn document_images_refuse_unverified_or_obsolete_routes() {
         "an older server never receives a legacy image read"
     );
 
+    let pin = || rig.hub.document_image_route("ssh:beta").unwrap();
+    let read_pinned = |route| {
+        let (send, receive) = std::sync::mpsc::channel();
+        images.try_load_on(
+            request.clone(),
+            Some(route),
+            CancellationToken::new(),
+            move |answer| {
+                let _ = send.send(answer);
+            },
+        );
+        receive.recv_timeout(WAIT).unwrap()
+    };
+    let old_registration = pin();
     new.set_image(&session, path, Some(root), b"stale bytes");
     let mut held = new.hold_next_image(&session, path);
     let pending = read(request.clone());
@@ -648,9 +662,14 @@ fn document_images_refuse_unverified_or_obsolete_routes() {
     wait_for("the same endpoint is registered again", WAIT, registered);
     // the former registration cannot respond even if the endpoint and
     // its beacon generation were reused, or newer replies arrive first.
-    assert_eq!(pending.recv_timeout(WAIT).unwrap(), Err(changed));
-    let bytes = read(request).recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(pending.recv_timeout(WAIT).unwrap(), Err(changed.clone()));
+    let image_url = format!("/v1/sessions/{session}/document/image");
+    let reads = new.seen_where("GET", &image_url).len();
+    assert_eq!(read_pinned(old_registration), Err(changed));
+    assert_eq!(new.seen_where("GET", &image_url).len(), reads);
+    let bytes = read_pinned(pin()).unwrap();
     assert_eq!(bytes.as_ref(), b"new registration bytes");
+    assert_eq!(new.seen_where("GET", &image_url).len(), reads + 1);
     let _ = held.release.send(());
     rig.hub.shutdown();
 }

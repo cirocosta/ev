@@ -22,6 +22,7 @@ const RETRY: u64 = ev_ui::LINK | (19 << 32);
 type Requests = Arc<Mutex<Vec<DocumentImageRequest>>>;
 type Held = (&'static str, oneshot::Receiver<Arc<[u8]>>);
 type HeldSave = (SessionKey, oneshot::Receiver<()>);
+type Registration = Arc<Mutex<(ev_live::DirectoryRoute, u32)>>;
 
 struct ImageSource {
     journal: common::Fixture,
@@ -29,6 +30,7 @@ struct ImageSource {
     held: Mutex<Vec<Held>>,
     text: String,
     save: Mutex<Option<HeldSave>>,
+    registration: Option<Registration>,
 }
 
 impl Source for ImageSource {
@@ -48,6 +50,31 @@ impl Source for ImageSource {
         out: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
     ) -> BoxFuture<'static, ()> {
         self.journal.watch(cancel, out)
+    }
+
+    fn directory_route(&self, _: &str) -> Option<ev_live::DirectoryRoute> {
+        self.registration
+            .as_ref()
+            .map(|route| route.lock().unwrap().0.clone())
+    }
+
+    fn list_dir(
+        &self,
+        _: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<ev_live::DirectoryListing, RequestError>> {
+        Box::pin(async move {
+            Ok(ev_live::DirectoryListing {
+                path,
+                entries: vec![ev_protocol::FileEntry {
+                    name: "plot.png".into(),
+                    directory: false,
+                    git_status: String::new(),
+                }],
+                truncated: false,
+                git_deferred: false,
+            })
+        })
     }
 
     fn read_file(
@@ -92,11 +119,16 @@ impl Source for ImageSource {
                 .position(|(path, _)| *path == request.path.as_ref())
                 .map(|at| held.swap_remove(at).1)
         };
+        let width = self
+            .registration
+            .as_ref()
+            .map(|route| route.lock().unwrap().1);
         let requests = Arc::clone(&self.requests);
         Box::pin(async move {
             let result = {
                 let mut requests = requests.lock().unwrap();
                 let result = match request.session.machine.as_ref() {
+                    "alpha" if let Some(width) = width => Ok((width, 40)),
                     "alpha" if requests.is_empty() => Err(RequestError::new("Image is missing")),
                     "alpha" => Ok((60, 30)),
                     "beta" => Ok((100, 40)),
@@ -153,6 +185,7 @@ fn image_rig_with_answer(
         held: Mutex::new(held),
         text,
         save: Mutex::new(save),
+        registration: None,
     }));
     setup.open = vec![request.session.clone()];
     if restore_editor {
@@ -270,6 +303,136 @@ fn opening_workspace_png_and_jpeg_bypasses_the_text_editor() {
         assert_eq!(requests[0].root, expected.root);
         assert_eq!(requests[0].session, expected.session);
     }
+}
+
+#[test]
+fn queued_workspace_picture_cannot_read_the_replacement_registration() {
+    use ev_draw::image::ImageState;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (old, retire_old) = ev_live::DirectoryRoute::staged();
+    let (replacement, _retire_replacement) = ev_live::DirectoryRoute::staged();
+    let registration = Arc::new(Mutex::new((old, 60)));
+    let (mut rig, requests) = picture_entry_rig(false, Some(Arc::clone(&registration)));
+    rig.settle("the session workspace is known", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().facts.cwd.as_ref() == "/w")
+    });
+
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    rig.images
+        .request_isolated(ImageKey::of(b"held workspace preview worker"), move |_| {
+            let _ = started.send(());
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            Err("test gate".into())
+        })
+        .unwrap();
+    running.recv_timeout(Duration::from_secs(5)).unwrap();
+    rig.desk().open_file("plot.png", 0);
+    let key = rig.desk().preview_overview_key().expect("queued modal");
+    assert!(matches!(rig.images.peek(key), ImageState::Pending { .. }));
+    retire_old();
+    *registration.lock().unwrap() = (replacement, 100);
+    release.send(()).unwrap();
+
+    let images = rig.images.clone();
+    rig.settle("the old modal completes without a replacement read", |_| {
+        matches!(
+            images.peek(key),
+            ImageState::Failed(_) | ImageState::Ready(_)
+        )
+    });
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "old click reached the replacement"
+    );
+    assert!(
+        matches!(images.peek(key), ImageState::Failed(why) if why.contains("connection changed"))
+    );
+    rig.desk().close_preview();
+    rig.nudge();
+    rig.pump(); // present the dismissal before clicking again
+    rig.desk().open_file("plot.png", 0);
+    assert!(
+        rig.desk().preview().is_some(),
+        "the current click opens a modal"
+    );
+    rig.settle("a current click draws the replacement image", |desk| {
+        desk.preview_drawn().is_some()
+    });
+    let key = rig.desk().preview_overview_key().unwrap();
+    assert_eq!(images.peek(key).size(), Some((100, 40)));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn files_picture_opens_without_its_conversation_tab() {
+    for restored in [false, true] {
+        let (registration, _retire) = ev_live::DirectoryRoute::staged();
+        let (mut rig, requests) =
+            picture_entry_rig(restored, Some(Arc::new(Mutex::new((registration, 60)))));
+        if !restored {
+            rig.settle("the session workspace is known", |desk| {
+                desk.feed()
+                    .is_some_and(|feed| feed.snapshot().facts.cwd.as_ref() == "/w")
+            });
+            rig.desk().show_files(&[]);
+            rig.settle("Files has a listing", |desk| desk.listings_consumed() > 0);
+            rig.desk().close_tab(0);
+        }
+        assert!(
+            rig.desk().tabs().is_empty(),
+            "conversation must not supply the root"
+        );
+        rig.settle("Files has a listing", |desk| desk.listings_consumed() > 0);
+        rig.pump();
+        let row = common::views::tree_node(&rig, "plot.png").expect("Files row");
+        rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
+        rig.pump();
+        assert!(
+            rig.desk().preview().is_some(),
+            "Files picture, restored={restored}"
+        );
+        rig.settle("the Files picture draws", |desk| {
+            desk.preview_drawn().is_some()
+        });
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].root.as_ref(), "/w");
+        assert_eq!(requests[0].path.as_ref(), "plot.png");
+    }
+}
+
+fn picture_entry_rig(restored: bool, registration: Option<Registration>) -> (Rig, Requests) {
+    let request = alpha_request("plot.png");
+    let requests = Requests::default();
+    let mut setup = Setup::new(Arc::new(ImageSource {
+        journal: common::Fixture::parse(&common::journal_titled("Images", &[("hi", "there")])),
+        requests: Arc::clone(&requests),
+        held: Mutex::default(),
+        text: String::new(),
+        save: Mutex::default(),
+        registration,
+    }));
+    if restored {
+        setup
+            .restored
+            .views
+            .push(ev_desk::record::workbench::OpenView {
+                session: ev_desk::record::workbench::SessionKey("alpha".into(), "fixture".into()),
+                kind: "files".into(),
+                root: request.root.to_string(),
+                shown: true,
+                extra: BTreeMap::new(),
+            });
+    } else {
+        setup.open = vec![request.session];
+    }
+    let firehose = Arc::new(ev_live::Firehose::new(common::calm()));
+    (Rig::with_setup(setup, firehose), requests)
 }
 
 #[test]

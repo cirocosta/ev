@@ -324,18 +324,22 @@ impl Desk {
         }
         if is_raster_path(&path) {
             let root = self.session_root(session);
-            if &root == cwd
-                && let Some(path) = raster_path(&root, &path)
-            {
-                self.open_workspace_raster(ev_live::DocumentImageRequest {
-                    session: session.clone(),
-                    root,
-                    document: Arc::clone(&path),
-                    path,
-                });
-            } else {
+            if &root != cwd {
                 self.notify("Pictures must be inside the session workspace".into());
+                return;
             }
+            let route = self.hub().document_image_route(&session.machine);
+            if self
+                .tabs
+                .find(session)
+                .and_then(|at| self.tabs.get(at))
+                .and_then(|tab| tab.data.facts().image_origin())
+                .is_some_and(|origin| !origin.is_current())
+            {
+                self.notify("The machine connection changed".into());
+                return;
+            }
+            self.open_workspace_picture(session, &root, &path, route);
             return;
         }
         let identity = identity_of(&session.machine, cwd, path);
@@ -376,6 +380,28 @@ impl Desk {
         if preview {
             self.open_preview_tab_at(serial, line.checked_sub(1));
         }
+    }
+
+    pub(crate) fn open_workspace_picture(
+        &mut self,
+        session: &SessionKey,
+        root: &Arc<str>,
+        path: &str,
+        route: Option<ev_live::DirectoryRoute>,
+    ) {
+        let Some(path) = raster_path(root, path) else {
+            self.notify("Pictures must be inside the session workspace".into());
+            return;
+        };
+        self.open_workspace_raster(
+            ev_live::DocumentImageRequest {
+                session: session.clone(),
+                root: Arc::clone(root),
+                document: Arc::clone(&path),
+                path,
+            },
+            route,
+        );
     }
 
     /// Finds or creates the editor and requests its route, without selecting it.

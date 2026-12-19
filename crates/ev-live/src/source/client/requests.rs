@@ -1489,9 +1489,11 @@ pub(super) async fn document_image(
             .ok_or_else(route_changed)?
     };
     let mut updates = inner.registry.subscribe();
-    // feed snapshots pin the follow's endpoint, not the directory registration.
+    // inline feed reads pin the follow endpoint; modal reads pin the registration.
     if expected.as_ref().is_some_and(|expected| {
-        !expected.is_current() || !Arc::ptr_eq(&expected.current, &route.origin)
+        !expected.is_current()
+            || !(Arc::ptr_eq(&expected.current, &route.origin)
+                || Arc::ptr_eq(&expected.current, &route.current))
     }) {
         return Err(route_changed());
     }

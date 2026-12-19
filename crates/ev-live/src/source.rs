@@ -144,6 +144,11 @@ pub type OpenFile = Result<(FileContent, Option<DeferredHead>), crate::FileReadE
 pub struct FolderRoute(pub(crate) Arc<AtomicBool>);
 
 impl FolderRoute {
+    /// Whether the registration is the one that supplied this listing.
+    pub fn matches(&self, route: &DirectoryRoute) -> bool {
+        Arc::ptr_eq(&self.0, &route.current) && route.is_current()
+    }
+
     /// Whether this endpoint still owns the route that supplied a listing.
     pub fn is_current(&self) -> bool {
         self.0.load(Ordering::Acquire)

@@ -226,7 +226,11 @@ impl Desk {
         self.install_image_preview(preview, origin, raster);
     }
 
-    pub(crate) fn open_workspace_raster(&mut self, request: ev_live::DocumentImageRequest) {
+    pub(crate) fn open_workspace_raster(
+        &mut self,
+        request: ev_live::DocumentImageRequest,
+        route: Option<ev_live::DirectoryRoute>,
+    ) {
         if self.canvas.is_some() || !self.begin_preview_modal() {
             return;
         }
@@ -242,6 +246,7 @@ impl Desk {
             self.pictures.store(),
             self.hub().document_images(),
             request,
+            route,
         );
         self.install_image_preview(preview, None, raster);
     }
