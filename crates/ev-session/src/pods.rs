@@ -925,15 +925,21 @@ impl Manager {
             return Ok(());
         }
         // what a command did after the turn's copy goes home first.
-        if session.pod_pending.swap(false, Ordering::AcqRel)
-            && matches!(
-                self.checkpoint_once(session)
-                    .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))?,
-                Checkpoint::Closing
-            )
-        {
-            // archive owns the final copy; its lock is still behind ours.
-            return Ok(());
+        if session.pod_pending.swap(false, Ordering::AcqRel) {
+            match self
+                .checkpoint_once(session)
+                .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))?
+            {
+                Checkpoint::Committed => {}
+                // Archive owns the final copy; its lock is still behind ours.
+                Checkpoint::Closing => return Ok(()),
+                Checkpoint::Unavailable => {
+                    // No durable copy for this attempt. A missing runnable UID
+                    // can also mean the instance stopped or is being removed.
+                    session.pod_pending.store(true, Ordering::Release);
+                    return Ok(());
+                }
+            }
         }
         self.config
             .pods
@@ -960,7 +966,7 @@ impl Manager {
             return Ok(());
         }
         let copied = self.checkpoint_once(session);
-        if copied.is_err() || running {
+        if matches!(&copied, Err(_) | Ok(Checkpoint::Unavailable)) || running {
             session.pod_pending.store(true, Ordering::Release);
         }
         copied.map(|_| ())
