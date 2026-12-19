@@ -550,6 +550,7 @@ fn pull_answer(
             item["body"] = json!("Keep the selected worktree when the repository is refreshed. A late response from another machine must not replace the current selection.");
             Reply::Conversation(serde_json::from_value(json!({
                 "repository":REPO,"item":item,"complete":true,
+                "head_sha": "1".repeat(40), "base_sha": "2".repeat(40),
                 "comments":[
                     {"author":{"login":"eli"},"body":"Verified the same PR number on both machines. The `select` check needs [the route](https://example.com/route) to stay current.","created_at":"2026-10-18T14:03:00Z"},
                     {"author":{"login":"maya"},"body":"The comment write lane lands separately; this reader stays read-only.","created_at":"2026-10-18T15:26:00Z"}

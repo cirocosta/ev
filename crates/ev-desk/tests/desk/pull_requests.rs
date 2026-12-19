@@ -384,7 +384,12 @@ fn a_narrow_pull_tab_keeps_refresh_and_session_action_on_one_row() {
 fn pull_summary_disclosure_and_native_changes_keep_one_tab() {
     let server = FakeServer::start("alpha");
     let path = repo(&server, "paint");
-    let files = format!("{path}/42/files");
+    let detail = format!("{path}/42");
+    let files = format!("{detail}/files");
+    let mut summary = conversation("paint", 42, "Fix paint", "Discussion on paint", &[]);
+    summary["head_sha"] = json!("1".repeat(40));
+    summary["base_sha"] = json!("2".repeat(40));
+    server.set_route("GET", &detail, 200, summary);
     server.set_route(
         "GET",
         &files,
@@ -432,6 +437,50 @@ fn pull_summary_disclosure_and_native_changes_keep_one_tab() {
     wait_label(&mut rig, "Discussion on paint");
     assert_eq!(shown(&mut rig), tab);
     assert_eq!(server.seen_where("GET", &files).len(), 1);
+}
+
+#[test]
+fn both_summary_pins_are_required_before_a_held_file_page_can_render() {
+    for missing in ["head_sha", "base_sha"] {
+        let server = FakeServer::start("alpha");
+        let path = repo(&server, "paint");
+        let detail = format!("{path}/42");
+        let files = format!("{detail}/files");
+        let mut summary = conversation("paint", 42, "Fix paint", "Older server summary", &[]);
+        summary["head_sha"] = json!("1".repeat(40));
+        summary["base_sha"] = json!("2".repeat(40));
+        summary.as_object_mut().unwrap().remove(missing);
+        server.set_route("GET", &detail, 200, summary);
+        server.set_route(
+            "GET",
+            &files,
+            200,
+            json!({
+                "repository": "example/paint", "number": 42, "page": 1,
+                "head_sha": "1".repeat(40), "base_sha": "2".repeat(40), "items": [
+                    {"path":"src/diff.rs", "status":"modified", "additions":1, "deletions":0,
+                     "patch_state":"available", "patch":"@@ -1,0 +1 @@\n+unverified change"}
+                ]
+            }),
+        );
+        let mut rig = open_pulls(&server);
+        wait_label(&mut rig, "#42 Fix paint");
+        click_row(&mut rig, "#42 Fix paint");
+        wait_label(&mut rig, "Older server summary");
+        let mut held = server.hold_next_route(&files);
+        click_row(&mut rig, "Changes");
+        rig.settle("file page requested", |_| held.entered.try_recv().is_ok());
+        held.release.send(()).unwrap();
+        wait_label(&mut rig, "Could not verify the pull request revision.");
+        assert!(
+            rig.center_of("+unverified change").is_none(),
+            "missing {missing}"
+        );
+        assert!(rig.center_of("Reload changes").is_some());
+        assert!(rig.center_of("Files on GitHub").is_some());
+        click_row(&mut rig, "Summary");
+        wait_label(&mut rig, "Older server summary");
+    }
 }
 
 #[test]
