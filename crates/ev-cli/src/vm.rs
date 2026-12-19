@@ -35,7 +35,7 @@ pub fn run(input: &[String]) -> Result<()> {
     }
     let (command, rest) = input.split_first().ok_or_else(|| {
         Error::Usage(
-            "vm requires doctor, up, run, status, shutdown, stop, or recover; see docs/microvms.md"
+            "vm requires doctor, up, run, status, shutdown, stop, or recover; see docs/remote.md"
                 .into(),
         )
     })?;

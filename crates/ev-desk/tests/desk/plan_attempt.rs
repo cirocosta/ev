@@ -1,5 +1,5 @@
 //! The attempt to implement a plan, from the click to the plan that
-//! moved on (`docs/ev-view/planning.md`, "Implement the plan"): a retry
+//! moved on (`docs/desk.md`, "Implement the plan"): a retry
 //! lives only as long as the plan it was made for, and the line keeps
 //! saying "Implementing" once the server accepted, until the snapshot
 //! shows what the input did.

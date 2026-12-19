@@ -1,6 +1,6 @@
 //! The images attached to the next message: the chips above the box.
 //!
-//! Follows `docs/ev-view/composer.md#attachments` and the old viewer's
+//! Follows `docs/desk.md#attachments` and the old viewer's
 //! `144c5067:crates/ev-view/src/session/attaching.rs`. An image comes
 //! from a paste (named `Screenshot 1`, `Screenshot 2`, ...) or from a
 //! dropped file. It is prepared (decoded, scaled to 2048 pixels on its

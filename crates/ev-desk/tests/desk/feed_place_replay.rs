@@ -1,6 +1,6 @@
 //! A session that opens while its history still arrives ends at the
 //! reader's latest message, whatever the frames saw of the replay on the
-//! way (`docs/ev-view/feed.md`, "Reading position and live output").
+//! way (`docs/desk.md`, "Reading position and live output").
 
 use crate::common;
 

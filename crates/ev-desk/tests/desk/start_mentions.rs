@@ -1,5 +1,5 @@
-//! Home's context and its `@` mentions (`docs/ev-view/composer.md`,
-//! "Mentions in a new session"; `docs/ev-view/workspace.md`, "Open and
+//! Home's context and its `@` mentions (`docs/desk.md`,
+//! "Mentions in a new session"; `docs/desk.md`, "Open and
 //! create sessions"), through the window over a source with two machines
 //! and a project catalog, which records the sessions it is asked for.
 

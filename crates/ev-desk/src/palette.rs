@@ -1,4 +1,4 @@
-//! The command palette (`docs/ev-view/commands.md`, "Palette"): Cmd-K
+//! The command palette (`docs/desk.md`, "Palette"): Cmd-K
 //! searches sessions, commands, actions and machines in one list, and
 //! Cmd-P the files of the open session's workspace. This module is the
 //! model, ported from the old viewer's `root/palette.rs`: the scopes, the

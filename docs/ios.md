@@ -1,0 +1,170 @@
+# ev for iOS
+
+The experimental native SwiftUI app (iOS 26 or later) connects to an ev
+server. It lists and follows sessions live and sends prompts, image
+attachments, approval decisions, answers, and interrupts. Credentials,
+drafts, and operations awaiting a receipt are kept on the device.
+
+## Build and run
+
+From the repository root, with Xcode 26 or later, an iOS simulator
+runtime, and XcodeGen (`brew install xcodegen`):
+
+```sh
+cd apps/ios
+make project
+open EvMobile.xcodeproj
+```
+
+The generated project is not checked in. To build from the shell, choose
+an available device using `xcrun simctl list devices available`:
+
+```sh
+SIMULATOR_ID='<device ID from the list>'
+xcodebuild -project EvMobile.xcodeproj -scheme EvMobile \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" build
+```
+
+For a phone, choose a signing team in Xcode. Sign the app and both
+extensions (`EvShare` and `EvWidget`); the app and `EvShare` share the
+same app group (`group.dev.cirocosta.ev.mobile` by default). The
+[project spec](../apps/ios/project.yml) defines the targets and entitlements.
+
+Run `make mac` from `apps/ios` for Mac Catalyst. This runs the phone UI
+in a window, without QR scanning. A supported Mac with Apple Intelligence
+enabled can exercise on-device tool-run phrasing; the simulator has no
+on-device model. Catalyst and simulator checks do not verify real-device
+pairing, interruptions, or frame pacing.
+
+## Pair with a server
+
+Run `ev pair` on the server machine, or `ev pair --remote NAME` on a
+machine with a saved remote profile. On iPhone, use **Add Machine >
+Scan a Pairing Code** or scan with Camera. Treat the QR code as a
+password: it can contain the server's bearer token. For reachability
+and remote profiles, see [Remote servers](remote.md#run-and-connect-to-a-server).
+
+For manual setup, use a TCP or tailnet listener; iOS cannot open the
+Unix socket. On a trusted LAN, run `ev serve --listen IP:7448` and
+enter a URL your phone can reach and the token from
+`${EV_STATE:-$HOME/.local/state/ev}/server-token`. Same-owner Tailscale
+connections can leave the token empty. Do not expose plain HTTP to an
+untrusted network.
+
+For development, start `ev serve --listen 127.0.0.1:7448`. With the
+app installed in a booted simulator:
+
+```sh
+token="$(cat "${EV_STATE:-$HOME/.local/state/ev}/server-token")"
+SIMCTL_CHILD_EV_URL=http://127.0.0.1:7448 SIMCTL_CHILD_EV_TOKEN="$token" \
+  xcrun simctl launch booted dev.cirocosta.ev.mobile
+```
+
+Set `SIMCTL_CHILD_EV_OPEN` to a session ID to open it at launch.
+
+## Send and recover safely
+
+The app uses [HTTP API](http-api.md) version 9. Guarded sends also
+require the `session-inputs-v3` capability and a session incarnation.
+If the capability is missing, keep the draft and upgrade the server.
+If an older session still lacks an incarnation, it remains readable;
+start a new session to send. See [Recover input](http-api-routes.md#recover-input).
+
+- In New Session, when the recovered start differs from the current
+  draft, **Resume** retries the saved words and photos; **Use Draft**
+  keeps the current draft for **Start**. An empty draft takes the saved
+  contents for editing. A pending start with photos is offered only
+  on its original pairing.
+- Within a session, **Recovered message > Review** lets you send or
+  discard the saved message. If the app cannot prove the original
+  session or Plan setup, it offers **Copy to draft** instead of **Send**.
+  The saved original remains until discarded. Already accepted
+  messages are recognized in the same session journal.
+- An [asynchronous question](http-api-routes.md#nonblocking-session-questions)
+  does not stop the turn. **Reply** answers it; **Later** folds the
+  card without answering. Reply, Resume and Close are saved with their
+  operation IDs before sending, so recovery asks for the same receipt.
+
+## Other workflows
+
+- **Share photos:** choose ev in the iOS share sheet. New Session offers
+  the pictures in an unsent draft the next time ev opens.
+- **GitHub:** with [server GitHub access](http-api-routes.md#github)
+  configured, browse issues and PRs, write comments or review replies,
+  and follow a failed check to its job attempt and log. Logs open near
+  the first error, or near the end if no error marker exists. On a PR,
+  **Start Session** uses the PR as input. On an issue, **Actions >
+  Plan a fix** opens an editable draft; a first line of `/plan` starts
+  in Plan mode. A write in flight retains its operation ID across
+  relaunch, so recovery observes it rather than posting a second time.
+
+Documents, file browsing, terminal access, and child sessions' own feeds
+are not available in this app. It discovers servers with Bonjour, tailnet
+announcements, a pairing code, or a manually named host; the server's
+`/v1/machines` inventory works only over its Unix socket.
+
+## Verify the app
+
+See [Contributing](../CONTRIBUTING.md) for repo-wide checks and profiling.
+Run these from `apps/ios`:
+
+```sh
+make test                                     # EvKit wire and fold tests
+make test-app SIMULATOR='<installed name>'      # app-model tests; no server
+```
+
+The UI gallery does not need a server. The optional visual matrix
+captures each selected section in light, dark and large type:
+
+```sh
+TEST_RUNNER_EV_GALLERY_VISUAL=1 TEST_RUNNER_EV_GALLERY_ONLY=plan,diff \
+xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -only-testing:EvMobileUITests/GalleryTests
+```
+
+Omit `TEST_RUNNER_EV_GALLERY_ONLY` for all sections. The live
+`FlowTests` need `TEST_RUNNER_EV_URL`, `TEST_RUNNER_EV_TOKEN` and
+`TEST_RUNNER_EV_OPEN`; they approve the waiting call and send a
+follow-up. `RealWorkTests` require `TEST_RUNNER_EV_REAL=1` in addition
+to the URL and token. They start a new scratch session and let the model
+write and run code. Both can spend model tokens.
+
+[DriverTests](../apps/ios/EvMobileUITests/DriverTests.swift) runs
+interactive walkthroughs. Set `TEST_RUNNER_EV_DRIVE` to a fresh
+directory with an empty `in/`, plus the same server URL and token.
+After `out/0.txt` says `ready`, atomically rename each numbered
+`in/<n>.cmd` into place and wait for `out/<n>.txt` before sending the
+next. Finish with `quit`. Reusing a drive directory replays prior
+commands, including any prompts.
+
+### GitHub fixture
+
+For base `GitHubTests` cases, run the
+[fixture](../scripts/github-fixture.py) from `apps/ios`:
+
+```sh
+python3 ../../scripts/github-fixture.py --port 7470 --slow 4 --lag 8 --drop
+```
+
+In a second terminal, start ev on `127.0.0.1:7462` with scratch
+`EV_HOME` and `EV_STATE`. Put this in the scratch `$EV_HOME/github.json`
+(mode `0600`):
+
+```json
+{"token":"fixture","repositories":["fixture/app"],"api_url":"http://127.0.0.1:7470"}
+```
+
+Use the scratch **ev** server's bearer token, not the dummy GitHub token,
+when running the tests from `apps/ios`:
+
+```sh
+fixture_token="$(cat "<scratch EV_STATE>/server-token")"
+TEST_RUNNER_EV_GITHUB_FIXTURE="http://127.0.0.1:7462,$fixture_token" \
+xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -only-testing:EvMobileUITests/GitHubTests
+```
+
+Optional fixture cases may need extra switches; see
+[GitHubTests](../apps/ios/EvMobileUITests/GitHubTests.swift).

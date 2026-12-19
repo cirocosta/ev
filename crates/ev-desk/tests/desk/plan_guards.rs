@@ -1,5 +1,5 @@
 //! `/plan`'s guards and usage through the window
-//! (`docs/ev-view/planning.md`, "Draft and review"): a file save that
+//! (`docs/desk.md`, "Draft and review"): a file save that
 //! is out holds the switch back, and a word that is no mode is answered
 //! with the usage instead of "No command matches".
 

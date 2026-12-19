@@ -1,4 +1,4 @@
-//! The slash commands of the message box (`docs/ev-view/commands.md`,
+//! The slash commands of the message box (`docs/desk.md`,
 //! "Slash commands"): the catalog with the old viewer's wording, and
 //! what `/` and the text after it suggest, as a cheap filter over a
 //! short list. `/plan` and `/goal` are not commands of the list once

@@ -1,7 +1,7 @@
 //! Activity groups and thinking rows as the window paints them: when a
 //! run of calls folds under a header, what ends it, the header's label,
 //! preview, failures, changes and time, and a thought's head, closed by
-//! default (`docs/ev-view/feed.md`, "Activity groups" and "Thinking
+//! default (`docs/desk.md`, "Activity groups" and "Thinking
 //! rows").
 
 use crate::common;

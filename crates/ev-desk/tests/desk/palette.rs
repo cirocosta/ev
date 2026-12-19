@@ -1,4 +1,4 @@
-//! The command palette through the window (`docs/ev-view/commands.md`,
+//! The command palette through the window (`docs/desk.md`,
 //! "Palette"): how it opens, what it lists, what Enter does for each
 //! kind, and where the keyboard goes back to.
 

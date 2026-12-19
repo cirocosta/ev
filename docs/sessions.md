@@ -1,500 +1,307 @@
 # Sessions
 
-A session is one unit of agent work: a conversation with the model, the
-tools it ran, and a working directory. The ev server owns it and records
-it in a journal, so a session outlives the client that started it. This
-guide covers the session's life from the command line: start, list,
-resume, continue from a script, read its answer again, close, and delete.
+Start here to run a session from your terminal, give it work, or get back to
+a session without losing its state. Build ev using the [README](../README.md).
 
-```sh
-ev "fix the failing test"   # start a session in this directory
-ev sessions                 # list sessions
-ev resume                   # return to the latest one in this directory
-ev close last               # close it
-```
-
-[Getting started](getting-started.md) explains the server, permissions,
-and the keys of the terminal client.
-
-## Start a session
-
-`ev [flags] [PROMPT]` starts a session and opens the terminal client.
-`ev ask [flags] PROMPT` starts one, runs the prompt as a single turn,
-prints the answer, and exits. Both take the session flags:
-
-| Flag | Meaning | Default |
-| --- | --- | --- |
-| `--cwd DIR` | The directory the session works in. It must exist. | The current directory |
-| `--provider NAME` | The provider connection to use; see [Providers](providers.md). | The server's default |
-| `--model ID` | The model. With `--provider` alone, ev takes that provider's first listed model. | The server's default |
-| `--effort LEVEL` | The reasoning effort to request from the provider. | The server's default |
-| `--permissions MODE` | `full-access`, `ask`, or `read-only`. Fixed for the life of the session. | `full-access` |
-| `--input NAME=SOURCE` | Gives the session its own directory, built from copies; see [Inputs](#inputs). Repeatable. Excludes `--cwd`. | None |
-| `--id ID` | A session to retry (with `--input`, `--pod`, or `--on`) or to continue (with `ev ask`), instead of a new one. | A new random ID |
-| `--compact=false` | Shows expanded tool output in the terminal client. | Compact |
-| `--remote NAME` | Uses another server; see [Remote work](remote.md). | The local server |
-| `--pod`, `--on`, `--image` | Run the session's tools in a pod: a container, a Kubernetes pod, or a directory on another machine; see [Remote work](remote.md). | None |
-
-**In `full-access`, tool calls run without asking. Pass
-`--permissions ask` to approve each call that has an effect, or
-`--permissions read-only` to have every such call refused; see
-[Read-only sessions](tools.md#read-only-sessions), which also says why
-an older server must not load such a session. No mode is a sandbox.**
-
-Flags take `--name value` or `--name=value` and can appear before, after,
-or between the words of the prompt. `--` ends the flags; what follows is
-prompt text, which is how you send a prompt that starts with `-`. An
-empty value for `--cwd`, `--permissions`, or `--remote` is an error, so
-an unset shell variable does not silently select a default.
-
-A session that you start on the local server runs its tools with the
-environment variables of the shell that ran `ev`.
-
-Words that look like a mistyped command are not sent to the model. For
-example, `ev sesions` fails and suggests `ev sessions`; `ev -- sesions`
-sends the word as a prompt.
-
-A session ID is 32 lowercase hexadecimal characters. Commands that take
-an ID also accept a unique prefix of it, and most accept `last`. If a
-prefix matches several sessions, the error lists up to three matching
-IDs with their machine names and gives the number of remaining matches.
-Use the full machine name and ID to read one match.
-
-```sh
-ev show --remote dev.example.net 0123456789abcdef0123456789abcdef
-```
-
-A saved remote profile with the same name takes precedence over discovery.
-
-## Inputs
-
-By default a session works directly in a directory of yours. With
-`--input`, the server instead creates a new directory for the session,
-called a volume, and copies each input into a named subdirectory of it.
-Your original files are not changed, and several sessions can work on the
-same repository at once without sharing a checkout.
-
-```sh
-ev --input app=git:https://github.com/cirocosta/ev.git#main "run the tests"
-ev --input app=dir:. --input notes=dir:../notes "compare the two"
-```
-
-Inputs are copies made when the session starts. They are never live
-attachments: later changes to the source do not reach the session, and
-the session's changes do not reach the source.
-
-| Source | Copies | Notes |
-| --- | --- | --- |
-| `git:ENDPOINT#BRANCH[#COMMIT]` | A Git repository at a branch | `ENDPOINT` is an HTTPS or SSH URL without credentials, or an absolute path on the server. `BRANCH` is a branch name, not a revision or a `refs/` path. `COMMIT`, if given, is a full 40-character lowercase commit ID. |
-| `volume:HANDLE[/PATH]` | A volume, or a directory inside it | The session that owns the volume must be closed first. `ev volumes` lists handles; see [Volumes](volumes.md). |
-| `dir:PATH` | A directory | A relative path is relative to where you run `ev`. In a Git checkout, files that Git ignores are left out. |
-| `github-pr:URL` | A pull request: its discussion and a checkout of its head | The server reaches GitHub with its own credential; see [GitHub](github.md). |
-| `jira:https://SITE/browse/KEY` | One Jira ticket in `NAME/issue.json` | The URL must match the [configured Jira site](jira.md#capture-a-ticket-in-a-session). The copy persists independently of Jira permissions. |
-
-For a `git:` input, the server resolves the branch to its current commit
-when the session starts and records that commit. In the copy, `HEAD` is a
-new branch named `ev/task/SESSION_ID` at that commit.
-
-Rules:
-
-- `NAME` is the subdirectory: 1 to 64 ASCII letters, digits, dots,
-  underscores, or dashes, starting with a letter or digit. Names must be
-  unique in a session.
-- `--input` excludes `--cwd`: the session's directory is its volume.
-- A `dir:` input that would copy your home directory, the root directory,
-  or ev's own state or configuration is refused.
-- With `--remote`, a relative `dir:` path is refused, because the server
-  would read its own directory of that name; see
-  [Remote work](remote.md).
-
-When the session starts, ev prints its ID and where the volume is:
-
-```text
-ev: session ID; if this fails, rerun with --id ID
-ev: volume HANDLE at PATH
-```
-
-Copying can fail midway, for example when a Git fetch fails. Rerun the
-same command with `--id ID` to finish that session instead of creating
-another. The ID is bound to the inputs: the same ID with different inputs
-fails with `session id belongs to a different request`. `--id` takes the
-full ID here, not a prefix.
-
-The volume stays after the session closes, as the session's output. It is
-removed when you delete the session.
-
-## List sessions
-
-`ev sessions` fits titles and paths to the terminal. Copy a full ID into
-`ev resume ID`. Set `NO_COLOR` to disable color. With `--plain`, a pipe or
-redirection, each session occupies one tab-separated row.
-
-```text
-ID	MACHINE	PARENT	STATUS	UPDATED	DIRECTORY	TITLE	PERMISSIONS
-```
-
-`MACHINE` names the server, with `/CONTEXT` for a pod. `PARENT` is the
-[parent session](subagents.md) ID or `-`. `UPDATED` uses local time
-(`MM-DD HH:MM`), newest first per machine. `TITLE` falls back to the first
-line of the first input. `PERMISSIONS` is `-` if the server omits it.
-
-| Flag | Effect |
+| I want to… | Read |
 | --- | --- |
-| `--last N` | Prints up to N matching sessions across the listed machines, newest first. Ties use machine name, then full session ID, in ascending order. N must be a positive integer. Without text search, this requires a server with `session-page-v1`. See [session paging](http-api-routes.md#page-sessions). |
-| `--search TEXT` | Keeps sessions whose displayed title or working directory contains the phrase, using Unicode case folding. For example, `STRASSE` also matches `Straße`. |
-| `--plain` | Prints the full tab-separated rows even on a terminal. |
-| `--status STATUSES` | Keeps sessions whose status is in the comma-separated list. |
-| `--top-level` | Leaves out subagent sessions. |
-| `--remote NAME` | Lists only that server. Without it, the listing also covers the other machines your server knows; see [Remote work](remote.md). |
+| Use the desktop workspace, editor, or Git view | [Desk](desk.md) |
+| Pair a phone or work from iOS | [iOS](ios.md) |
+| Connect a server, configure providers, or run remote work | [Remote](remote.md) |
+| Understand tools, approvals, files, and shell execution | [Tools](tools.md) |
+| Write a client or script against the server | [HTTP guide](http-api.md) · [Route reference](http-api-routes.md) |
+| Understand the implementation or contribute | [Architecture](architecture.md) · [Contributing](../CONTRIBUTING.md) |
+
+## Start your first session
+
+1. Configure a model on the **machine and account that run the server**.
+   For the default Codex setup, install the Codex CLI and run `codex login`.
+   If a turn reports an expired or rejected login, sign in again; ev does
+   not refresh that login.
+2. Change to the directory you want the agent to see and run:
+
+   ```sh
+   ev --permissions ask "Explain how this repository is organized. Do not edit anything."
+   ```
+
+   Omit the prompt to start idle. Check the directory, permission mode, and
+   model in the banner. `/help` lists terminal commands.
+3. If an approval appears, read the effect before answering. `y` or `yes`
+   allows it; `n`, an empty answer, or Esc denies it. A question instead asks
+   for an option or free text. Prefix a numeric answer with `=` when you
+   mean text, not an option number.
+4. Press Ctrl-D at an empty prompt to detach. The work continues on the
+   server. Use the printed `ev resume ID` to return.
+
+A command that needs the local server connects to its Unix socket and
+starts the server in the background if necessary. Closing the client
+does not stop the server or the session. Run `ev serve` for a foreground
+server, or see [Remote](remote.md) for server configuration.
+
+### Choose permissions before starting
+
+| Mode | What happens |
+| --- | --- |
+| `full-access` (default) | Tool calls normally run without asking. Some actions still require a decision. |
+| `ask` | Reads run without asking; actions such as writing files or running a shell normally request approval. |
+| `read-only` | Effects are refused, without asking. Use it for reviews that must not change the workspace. |
+
+**Permissions are not a sandbox.** Tools run with the access of their
+execution account and environment. You cannot change a session's permission
+mode after creation. Use a new session, or see [tool permissions](tools.md)
+and [remote execution](remote.md).
+
+### Pick a provider or model
+
+- **Codex:** `codex login` on the server account, then `ev "Say hello"`.
+- **Claude Code:** put `claude` on the server's PATH, run `claude auth login`,
+  then `ev --provider claude --effort medium "Say hello"`. Use
+  `claude auth status` for its login. This adapter runs Claude Code's own
+  tools, not the ev tool loop, and cannot run in a pod.
+- **OpenRouter:** set `OPENROUTER_API_KEY` in the server's environment,
+  restart the server when idle, then use `ev --provider openrouter "Say
+  hello"`. Do not put keys in prompts. See [Remote](remote.md) for credentials,
+  other connections, and server settings.
+
+Use `--provider NAME`, `--model ID`, and `--effort LEVEL` at creation.
+Without overrides, the session uses the server's work settings. Switching
+providers without naming a model selects the new connection's default.
+For an existing session, `/provider [NAME [MODEL]]`, `/model [ID]`, and
+`/effort [LEVEL]` show the current value without an argument and set the
+next turn's value with one. They do not change a turn in flight.
+
+## Work in the terminal
+
+| Action | How |
+| --- | --- |
+| Send now / steer a running turn | Enter. While busy, the model receives the steer at its next step; tools for that step that have not started are skipped. |
+| Queue a separate turn | Tab. While busy the message waits, rather than modifying the current turn. Enter and Tab both start work when idle. |
+| Inspect or withdraw waiting input | `/queue` or `/queue --all`; `/queue edit [ID]` withdraws an input to an empty draft. Resending gives it a new queue position. |
+| Interrupt | Esc targets the turn you saw, or denies the pending approval. If the target changed, read the new prompt before pressing it again. |
+| Insert a newline | Ctrl-J, Alt-Enter or Shift-Enter. |
+| Find an earlier draft or workspace file | Ctrl-R searches input history; Ctrl-T searches the attached server's paths. |
+| Inspect the running session | `/status` lists settings and usage; `/files TEXT` searches paths; `/edits [--all]` lists edits; `/output [shID]` reads recorded shell output. |
+| Run a command yourself | `/shell COMMAND` requires an idle controlled session and is unavailable in Plan, read-only, and pod sessions. |
+| Detach without stopping work | Ctrl-D at an empty prompt or `/quit`. |
+
+At `loading>` you can edit your draft but cannot send it until the live
+prompt appears. `/help COMMAND` shows exact syntax. A leading slash
+invokes a command; type `//etc/hosts` to send `/etc/hosts` literally.
+
+Approvals and blocking questions pause the running turn. If a decision is
+uncertain, wait for the displayed journal state. When the terminal offers
+`retry yes` or `retry no`, Enter repeats the original choice for the same
+approval; Esc returns to the prompt. Neither replaces a new draft.
+
+### List, detach, and resume
 
 ```sh
+ev sessions --last 10
 ev sessions --status approval,question --top-level
 ev sessions --search "release notes"
+ev resume ID
+ev resume --observe ID
 ```
 
-### Statuses
+A full ID or unique prefix identifies a session; `ev resume` without
+an ID uses `last`, the latest updated open top-level session in the
+current directory (or `--cwd DIR`). Choose `--remote NAME` when you
+know which server owns it. `ev sessions --plain` emits tab-separated
+rows for scripts. Use `--top-level` to omit subagents.
 
-```mermaid
-stateDiagram-v2
-    [*] --> provisioning: inputs or pod
-    [*] --> idle
-    provisioning --> idle: directory ready
-    idle --> running: input
-    running --> approval: tool call needs approval
-    approval --> running: decision
-    running --> question: model asks
-    question --> running: answer
-    running --> idle: turn ends
-    idle --> closed: close
-    running --> closed: close
-```
+Ordinary `ev resume` takes control and leaves an existing turn running.
+`--observe` follows history and live events without taking control,
+including after reconnect. To take control from a passive observer,
+detach and reattach without that flag. If another client takes over
+an ordinary terminal, Enter on a draft can take control **without**
+sending; read the prompt, then press Enter again to send. Goal changes
+use a separate confirmation: control transfers only on fresh accepted
+work tied to the Goal you saw.
 
-| Status | Meaning |
+Guarded sending needs API 9, the `session-inputs-v3` capability, and the
+creation's nonempty incarnation. An old journal without an incarnation
+can still be read or observed. Start a new session to send, rather than
+dropping the guard. See [input recovery](http-api-routes.md#recover-input).
+
+### Recover when the connection drops
+
+**A lost reply is not proof that a write failed.** Compare the original
+server and session, then check the journal, queued input, or terminal
+status after it catches up. Keep the draft and the original target.
+
+- Retry the same offered operation, with the original identity and guards.
+  Do not change a steer into a queue as part of a retry, and do not
+  automatically take control or retarget a new session. Queue deliberately
+  as new work if the original steer no longer applies.
+- For an uncertain `/shell`, Enter on the same command retries the saved
+  request; inspect `/output` and history first if the journal reset.
+  Bare `/shell` forgets the local retry; it does not undo execution.
+- For an uncertain Goal or fork, inspect the session before creating a
+  replacement. Goal admission and fork creation are not evidence that a
+  model ran the prompt. The [HTTP guide](http-api.md) explains how the
+  stream, receipts, and status differ.
+
+## Plan mode and Goals
+
+Use `/plan on` to ask for a proposal, `/plan show` to inspect the saved
+plan, and `/plan implement` to start an idle accepted plan. `/plan off`
+selects ordinary work. A running turn keeps its mode; the next turn uses
+the pending selection. Planning tools are described in [Tools](tools.md).
+
+A **Goal** makes an objective persist across turns. Choose a checkable
+outcome. Goal continuation uses normal session permissions and pauses on
+restart instead of silently resuming. The working model verifies and
+reports completion; no second model independently signs off. A Goal
+does not create an extra time or turn limit.
+
+| Command | Effect |
 | --- | --- |
-| `provisioning` | The server is still preparing the session's volume or pod, or failed to. Rerunning the command with `--id` resumes the preparation. |
-| `idle` | No turn runs. The session waits for input. |
-| `running` | A turn runs. |
-| `approval` | A turn waits for you to allow or deny a tool call. |
-| `question` | A turn waits for your answer to a question from the model. |
-| `closed` | The session takes no more input. |
+| `/goal` | Show objective, status, token use, and latest milestone. |
+| `/goal OBJECTIVE` | Set the Goal and queue its first input; it can start immediately when idle. |
+| `/goal replace OBJECTIVE` | Replace an unfinished Goal after reviewing the target. |
+| `/goal --budget TOKENS OBJECTIVE` | Start with an optional reported-token limit. |
+| `/goal edit [OBJECTIVE]` | Edit the wording; with no objective, load the current text into the terminal draft. |
+| `/goal budget TOKENS\|off` | Adjust or remove the limit without resetting accumulated usage. |
+| `/goal pause` / `/goal resume` / `/goal clear` | Pause, continue, or clear the Goal. Pausing or clearing does not stop a turn; use Esc to interrupt. |
+| `/goal -- OBJECTIVE` | Send an objective that begins with a reserved Goal command. |
 
-## Resume a session
+A token limit counts reported input and output, not extra copies of
+cached or reasoning tokens. It is **not** a hard cost ceiling: providers
+report usage after calls. To continue a budget-limited Goal, raise or
+remove the limit, then resume. A normally finished turn can schedule
+a continuation when no input or delegation result waits. Repeated stalls
+can mark the Goal blocked. Review the reason before resuming.
 
-`ev resume` replays history, follows live events, and takes control by default. It needs a terminal.
-Guarded sends require API 9, the [guarded input capability](http-api-routes.md#session-pages-and-input-recovery), and a nonempty session incarnation.
-Upgrade an older server or one without the capability; upgrade the client for a newer API. For a journal
-without an incarnation, use `ev resume --observe` or start a new session to send; see [input recovery](http-api-routes.md#recover-input).
+Goal changes are bound to the incarnation and Goal shown by the client.
+If a newer objective replaced it, review the new state rather than
+sending the old draft unguarded. A Goal Set receipt proves both the Goal
+and linked first input were recorded; a legacy or torn record without
+that proof cannot safely acknowledge an exact retry. Inspect `/goal`
+before issuing new work. See [Goal commands](http-api-routes.md#goals)
+for the wire contract. Claude Code cannot start or resume a Goal.
 
-```sh
-ev resume                 # the same as ev resume last
-ev resume --observe 3f9a  # watch a unique prefix without taking control
-ev resume --model ID      # change the model from the next turn
-```
+## Fork, close, or delete
 
-`last` selects the latest updated open, non-subagent session in the current directory
-or `--cwd DIR`. Without `--remote`, ev also searches known machines for an ID absent locally.
+| Action | What remains |
+| --- | --- |
+| Detach | The session, running turn, and shells remain active. |
+| Interrupt | Stops the selected turn, not the session. Children normally keep running. |
+| Fork with `/fork [PROMPT]` | A new session based on the last recorded message. It does not copy the Goal. Review the new session's workspace before editing; a fork is not a checkout isolation mechanism. |
+| Close with `/close` or `ev close ID` | Stops the turn and shells; no more input is accepted. The closed session remains readable. |
+| Delete with `ev sessions delete ID` | Permanently removes the closed session's journal and volume. Back up anything you need first. |
 
-Use `--observe` on an existing server to read `/status`, `/files`, or `/edits`.
-This terminal stays passive across reconnects and `/resume ID` switches, in any
-session permission mode. To take control, detach with Ctrl-D at an empty prompt
-and run ordinary `ev resume ID`.
+If a fork reply is lost, retry the same command or inspect the target with
+`/resume ID`. `/fork --forget` drops the local retry only. Do not infer
+that a fork owns a new session just because an ID exists.
 
-Ordinary resume accepts `--provider`, `--model`, and `--effort` for the next turn.
-Existing sessions keep their permissions and directory. Resume refuses `--permissions`,
-`--input`, `--id`, and pod flags. Closed sessions accept no more input.
+Close does not remove a directory of yours. For a pod it normally copies
+working files back into the volume before removing the pod.
+`--discard-workspace` can lose pod-only work. Historical server-managed
+checkouts have their own cleanup rules; `--keep-workspace` keeps one,
+and `--discard-workspace` can remove uncommitted work. An unfinished
+child can block close: finish or stop it through its immediate parent
+before retrying. If close reports an error, refresh before retrying;
+cleanup may have failed **after** the session closed. See [archive
+recovery](http-api-routes.md#archiving-a-session).
 
-When a fork begins its own work or provider, model, or effort settings change,
-the next turn receives a harness boundary notice before its input. The notice
-names the fork's source session and title, or the old and new settings, and
-states which configured settings apply to that turn. Changes made during a
-running turn apply to the next turn. The notice remains available after
-conversation compaction; it does not resolve provider-selected `auto` effort.
+Delete requires a closed session, a full ID or unique prefix (not `last`),
+and terminal confirmation. `--yes` skips confirmation and is required
+without a terminal. Only use it after verifying the server and ID.
 
-Resuming leaves a running turn active. The controlling client can interrupt it with Esc.
-
-## Ask about piped text
-
-Without prompt arguments, `ev ask` reads its prompt from redirected stdin
-and trims whitespace at both ends.
-Use `--stdin` to include both a question and a pipe or file in one message.
-
-```sh
-git diff --stat | ev ask --stdin "Summarize this diff"
-ev ask --json --id last --stdin "Explain this failure" < test.log
-```
-
-ev separates the instruction and the input with a blank line. It preserves
-the input's indentation and internal newlines and trims trailing whitespace.
-The flag requires nonblank UTF-8 input. The combined message must fit within
-1 MiB. With prompt arguments alone, ev continues to ignore redirected stdin.
-
-## Continue a session from a script
-
-`ev ask --id ID|PREFIX|last PROMPT` sends one more prompt to an existing
-session instead of creating a new one, and prints the answer as `ev ask`
-does. It takes control of the session, so a terminal client that was
-attached becomes an observer.
+## Script one turn or read it back
 
 ```sh
-ev ask "summarize the open TODOs in src/" 2> session.log
-ev ask --id last "now write them to TODO.md"
-```
-
-The session must be idle. Otherwise the command fails without sending the
-prompt:
-
-```text
-the session's status is STATUS; ev ask --id needs it idle; ev resume ID shows it
-```
-
-`--provider`, `--model`, and `--effort` apply here as they do for
-`ev resume`. `--cwd` and `--permissions` are refused, so `last` always
-means the latest session of the current directory. Without `--id`,
-`ev ask` always creates a new session, and prints its ID on standard
-error as `ev: session ID`. Plain `ev ask` also shows live status, such as
-MicroVM wake progress, when standard error is a terminal. This status
-never goes to standard output and is omitted with `--json` or redirected
-standard error.
-
-## Read the result as JSON
-
-`ev ask --json` writes one JSON object and a newline to standard output
-when it ends, and nothing else there. Progress, refusals, and the line
-`ev: session ID` stay on standard error. The exit status keeps its
-meaning: 0 only when `status` is `done`.
-
-```sh
-ev ask --json "summarize the open TODOs in src/" > result.json
+ev ask --permissions read-only "Summarize the README"
+git diff --stat | ev ask --permissions read-only --stdin "Explain this change"
+ev ask --permissions read-only --json "Summarize src/" > result.json
 jq -r .answer result.json
-ev ask --json --id "$(jq -r .session result.json)" "now write them to TODO.md"
+ev show --json "$(jq -r .session result.json)"
 ```
 
-```json
-{"session":"ID","turn":"ID","status":"done","answer":"TEXT","usage":{"input_tokens":2093,"output_tokens":51,"cached_input_tokens":0,"reasoning_tokens":0,"cost_usd":0.0}}
-```
+`ev ask` creates a new session unless `--id ID|PREFIX|last` names an
+existing **idle** one. Continuing with `--id` takes control; it cannot
+change the session's directory or permissions. Without prompt arguments,
+redirected stdin supplies the prompt. With prompt arguments, use `--stdin`
+to include piped text. An unattended `ev ask --permissions ask` refuses
+effectful calls instead of prompting and leaves questions unanswered.
+A plain `ev PROMPT` without a terminal, or with `TERM=dumb`, also uses
+the one-shot path.
 
-| Field | Meaning |
-| --- | --- |
-| `session` | The session's whole ID, to resume or continue it. Always present. |
-| `turn` | The ID of the last turn that ended. |
-| `status` | How the command ended; see the next table. Always present. |
-| `answer` | The text that `ev ask` prints without `--json`, less its last newline: each final assistant message, joined by a newline. |
-| `usage` | The [token usage and cost](context.md#token-usage-and-cost) of the turns that ended, added up, under the journal's field names. |
-| `error` | Unless `status` is `done`, the message that standard error shows after `ev: `. |
+The answer goes to stdout; the new session ID and diagnostics go to
+stderr. `--json` emits one result object on stdout once a session exists.
+Read `status`, not just `answer`. Exit 0 means `done`. `lost` can mean the
+turn is still running; `busy` means no prompt was sent; `superseded`
+means another input reached the session after yours. ev stops following
+rather than return the other input's answer. If setup fails before a
+session exists, stdout stays empty.
 
-A field that ev does not know is absent, not empty. A turn that ended
-has an `answer`, which is `""` if the model said nothing. When no turn
-ended, as when the server is lost first, `turn` and `usage` are absent,
-and `answer` is present only if a message had arrived. A subagent's
-result starts another turn of the same command; `answer` and `usage`
-then cover every turn, and `turn` names the last.
+`ev show ID` prints the last completed answer without sending input or
+claiming control, including from a closed session. Use `--json` for
+structured output or `--transcript` to read the conversation. A "still
+running" notice means the last completed answer is not the new turn's
+result.
 
-| `status` | Meaning |
-| --- | --- |
-| `done` | The turn, and any subagents it started, finished. |
-| `error` | The turn failed. |
-| `interrupted` | Something stopped the turn: `ev close`, another client, or a server restart. |
-| `signal` | A signal stopped `ev ask`; it still ends as that signal ends a process. |
-| `lost` | The server stayed unreachable. The turn may still be running. |
-| `busy` | The session was not idle, so the prompt was not sent. |
-| `superseded` | Another client's input reached the session, and what follows is its answer. |
-| `discarded` | The server dropped the prompt before it ran. |
-| `reset` | The session's history was reset during the turn. |
-| `closed` | The session closed before the prompt completed. |
-| `failed` | Any other failure after the session was found or created. |
+## Context, instructions, and memory
 
-`done`, `error`, and `interrupted` are the turn's own status from its
-`turn.end` event; a newer server may send others. The rest are ev's
-words for a command that did not see its turn end.
+A session's journal keeps the conversation. A model request uses a
+bounded view: instructions, available tool definitions, relevant context,
+and conversation records. The model does not see your whole directory
+unless tools read it. `/status` reports ended turns' tokens and available
+cache counts. Cached input is part of total input, not extra usage;
+absence of provider telemetry is not zero.
 
-After a signal, `error` holds every line that standard error shows, the
-later ones with their `ev: `, and `turn`, `answer`, and `usage` hold
-only what `ev ask` had read by then. ev ends within about 3 seconds of
-the signal even if nothing reads standard output, so a reader that
-stalls can find the object cut short.
+### Put lasting instructions in `AGENTS.md`
 
-Before a session exists there is nothing for an object to name. A wrong
-command line, a server that cannot be reached, and a session that cannot
-be created or found leave standard output empty: the error is on
-standard error, and the exit status is 2 or 1.
+For directory sessions, ev reads the server's configuration-directory
+`AGENTS.md` (`~/.ev` or `EV_HOME`), then walks from the outer directories
+to the working directory. That walk excludes the server home when it is
+an ancestor or the working directory; the separate configuration file
+still applies. Files below the working directory are not preloaded.
+The model is told to read intervening `AGENTS.md` before editing there.
 
-## Read a session's answer again
+Instruction files are captured at session creation, not refreshed in the
+middle of work. A fork copies that captured text and skill catalog; a
+child discovers its own. A volume-backed session reads the configuration
+file and the volume root's file after its inputs arrive, not from the
+directories above the volume. A remote session reads on its server.
 
-`ev show ID|PREFIX` prints the answer of the last turn that ended in a
-session, as `ev ask` printed it. Use it when the output of a scripted
-`ev ask` was lost: a killed pipe, a closed terminal, a background job.
-It reads the session's events and leaves the session as it is: it
-claims no control, sends no input, and works on a closed session. The ID
-is the one `ev ask` printed as `ev: session ID`, or one `ev sessions`
-lists.
+### Free context without deleting the journal
 
-```sh
-ev show ID
-ev show --json ID | jq -r .answer
-ev show --transcript ID
-ev show --transcript --last 3 last
-```
+Compaction changes what the model receives, not your recorded history.
+It keeps recent messages and retains the tool calls needed by kept tool
+results. The older prefix becomes a provider checkpoint or a summary.
+Summaries can omit details; compaction does not guarantee that the next
+request fits the provider's window. Use `/compact` to request it on
+demand. If compaction pauses a turn, follow the displayed retry or
+resume action. Claude Code sessions do not use ev's compaction.
 
-`ev show --json` prints the object that `ev ask --json` prints for that
-turn, with the fields of [Read the result as JSON](#read-the-result-as-json).
-While the session still works, the object also has `"running": true`: a
-later turn runs, or a subagent's result is still to start one. Without
-`--json`, a line on standard error says so.
+### Keep durable facts, not instructions or secrets
 
-The exit status is 0 only when that turn's `status` is `done`.
-Otherwise the turn's failure is on standard error, as with `ev ask`.
-When no turn has ended, standard output stays empty and the command
-fails:
+Memory is bounded recall of useful facts, scoped to the session,
+repository, or server. It is selective and may be stale. Put rules that
+must always apply in `AGENTS.md` and temporary progress in the plan or
+conversation. Never store secrets in memory; if one was recorded,
+rotate it.
 
-```text
-ev: session ID has no turn that ended
-```
+Inspect, pin, or forget facts in [Desk](desk.md), or ask the model to
+find a fact by its ID. Forgetting hides a fact from recall but retains
+its history. Memory scopes organize facts; they are not an access
+boundary. See the [API reference](http-api-routes.md) for memory routes
+and [Remote](remote.md) for server configuration.
 
-The answer and its `usage` are of one turn. An `ev ask` that waited for
-subagents printed the final messages of every turn of its prompt, and
-added up their usage; `ev show` gives the last turn's, and
-`--transcript` has them all. A turn that `/compact` started sends the
-model nothing, so the answer is that of the turn before it.
+## Delegate a bounded task
 
-`ev show --transcript` prints all turns in order, including a running turn.
-In a terminal, it wraps replies at the current width and renders Markdown.
-Progress stays beside its tools. Questions show their status and omit replies.
-Shell rows can group adjacent polls and show a label, duration, and process ID.
-Raw tool output stays out. Set `NO_COLOR` to keep the layout without colors.
+A subagent is a separate session with its own journal. Give it a clear
+task, the files or area to inspect, and what counts as done. A child gets
+the task text rather than the parent's full conversation. It inherits
+the parent's permission mode, discovers instructions and skills for its
+own directory, and uses the executing server's model defaults unless
+the call overrides them.
 
-Pipes and `--transcript --plain` use a fixed format with a blank line between turns.
-
-```text
-> summarize the open TODOs
-> in src/
-tool shell: done
-tool read: failed
-There are three open TODOs.
-```
-
-| Lines | Meaning |
-| --- | --- |
-| `> TEXT` | The turn's input, each of its lines after `>`, or `> /compact`. A turn that a subagent's result started has none. |
-| `tool NAME: STATUS` | One line for each tool call, in the order the calls were made. `STATUS` is `done`, `failed`, `interrupted`, `skipped`, or `running`. A `subagent` call has the status of its subagent, so it is `running` until the subagent's work ends. |
-| The answer | The turn's final assistant messages, as `ev ask` printed them. |
-| `turn ...` | How the turn ended, on one line, unless it ended `done`: `turn interrupted`, `turn error: REASON`, or `turn running`. |
-
-A run or poll that observes a nonzero exit shows it, e.g. `tool shell: failed (exit 7)`.
-If no poll reports it, a yielded run shows the exit recorded in the server's lifecycle.
-A signal after a recorded stop request leaves the run and its polls `done`.
-On a yielded run, `done` means the tool call returned. The process outcome can still be unknown.
-
-Use `--transcript --last N` to print the most recent N turns in the same
-order, in plain text or JSON. N must be a positive integer. Each started
-turn counts, including a running turn, a local shell command, a reader
-compaction, or a turn started by a subagent's result. Queued inputs and
-session notes do not count. The command still reads the full history.
-
-`ev show --transcript --json` prints one array on one line, with an
-object for each turn: the fields of `ev ask --json`, and these two. A
-turn that still runs has no `turn`, `status`, or `usage`, and no
-`answer` before its first final message.
-
-| Field | Meaning |
-| --- | --- |
-| `input` | The turn's input. When the turn took more than one, each starts a new line. Absent when it took none. |
-| `tools` | The turn's tool calls in order, each with `name` and `status`. A shell run or poll that reports a process failure also includes its numeric `exit_code`. Always present, even when empty. |
-
-`ev show` reads once. If the events stop before the server has sent
-them all, it fails and prints no answer; it does not wait for the server
-to come back. `--remote NAME` names the server, as for `ev resume`.
-Without it, an ID that the local server does not have is looked up on
-the other machines your server knows.
-
-## Close a session
-
-**Closing stops the session's running turn and ends the shells it
-started. A closed session takes no more input and cannot be reopened.**
-Its journal, and its volume if it has one, remain until you delete it.
-
-```sh
-ev close ID
-ev close last                 # the latest open session in this directory
-ev close --cwd ~/src/app last
-```
-
-`ev close` takes exactly one ID, prefix, or `last`, and prints
-`ev: closed ID`. In the terminal client, `/close` does the same for the
-attached session.
-
-Closing does not touch a directory of yours that the session worked in.
-For a session with a volume, ev prints where the files are. For a `dir:`
-input that is a Git checkout, it also prints the command that brings the
-session's commits back into your directory:
-
-```text
-ev: the session's files are in volume HANDLE at PATH
-ev: to take its commits: git -C YOUR_DIRECTORY fetch COPY HEAD
-```
-
-Two flags decide what happens to working files that the server manages.
-Give at most one. They change nothing for a session that works in your
-own directory or in a local volume.
-
-| Flag | Pod session | Session with a managed workspace |
-| --- | --- | --- |
-| (none) | Copies the pod's files back into the volume, then removes the pod. | Removes the workspace when its Git checkout is clean: no uncommitted, untracked, or ignored files and no unpushed commits. Otherwise the command fails and the workspace stays. |
-| `--keep-workspace` | Refused: a pod session always keeps its volume. | Leaves the workspace in place. |
-| `--discard-workspace` | Removes the pod without copying its files back. | Removes the workspace without the cleanliness check. |
-
-**`--discard-workspace` loses work that exists only in the pod or in the
-workspace.**
-
-### Managed workspace
-
-A managed workspace is a Git checkout that the server created for one
-session and owns. It lives at `managed/workspaces/SESSION_ID` in the
-server's state directory, on the branch `ev/task/SESSION_ID`, and the
-session's journal records it. It is not a [volume](volumes.md).
-
-No current command, viewer action, or HTTP route creates a managed
-workspace. Sessions that you start now work in your own directory, in a
-volume, or in a private folder. The server still honors a workspace that
-an existing journal records: it verifies the checkout when the session
-uses it, and it removes the checkout when the session closes, as the
-table above describes. Deleting a session does not remove a workspace
-that the close kept.
-
-## Delete a session
-
-**Deleting removes the session's journal and its volume for good. It
-cannot be undone.** Take what you need from the volume first; see
-[Volumes](volumes.md).
-
-```sh
-ev sessions delete ID
-ev sessions delete --yes ID   # no confirmation; required without a terminal
-```
-
-Deleting has more guards than the other commands:
-
-- The session must be closed. An open one fails with
-  `session ID on this machine is open; ev close it first`.
-- It takes a full ID or a unique prefix, never `last`. When you give a
-  prefix and no `--remote`, the prefix must not match a session on any
-  other machine your server knows.
-- Without `--yes`, ev asks for confirmation on the terminal and deletes
-  only on `y`, `Y`, or `yes`.
-
-On success ev prints `ev: deleted ID on this machine`, or names the
-machine that held the session.
-
-## Related
-
-- [Getting started](getting-started.md): concepts, the server, and the
-  terminal client.
-- [Volumes](volumes.md): inspect, export, and remove volumes.
-- [Subagents](subagents.md): sessions that a session starts.
-- [Session commands](http-api-routes.md#session-commands): the same operations over the
-  HTTP API.
-- Source: [app.rs](../crates/ev-cli/src/app.rs) implements the commands,
-  [show.rs](../crates/ev-cli/src/show.rs) implements `ev show`,
-  [args.rs](../crates/ev-cli/src/args.rs) parses the flags,
-  [selection.rs](../crates/ev-cli/src/selection.rs) resolves `last` and
-  prefixes, and [volumes.rs](../crates/ev-session/src/volumes.rs) builds
-  a session's volume from its inputs.
+Child approvals can appear in the parent's session. Stop a child through
+its immediate parent, not by interrupting the root turn. Detaching
+doesn't stop children. `ev sessions` lists children with their parent ID;
+`--top-level` hides them. Independent children doing writes should use
+isolated workspaces, not assume a shared checkout will serialize edits.
+See [Tools](tools.md) for delegation tools and [Remote](remote.md) for
+execution on another machine.

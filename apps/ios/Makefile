@@ -1,4 +1,4 @@
-# the ios client: format, lint, test, and build. see README.md.
+# the ios client: format, lint, test, and build. see ../../docs/ios.md.
 SIMULATOR ?= iPhone 18 Pro
 DESTINATION = platform=iOS Simulator,name=$(SIMULATOR)
 

@@ -8,7 +8,7 @@
 //! the null presenter, also on Linux. Only `window` (the real run, the
 //! scripted run, the showcase) needs macOS.
 //!
-//! See `docs/ev-desk/README.md` for where this crate sits.
+//! See `docs/architecture.md` for where this crate sits.
 
 pub mod app;
 mod archives;

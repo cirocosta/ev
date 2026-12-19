@@ -1,5 +1,5 @@
 //! Turns: the header folds the turn, new turns open, chosen folds stay
-//! (`docs/ev-view/feed.md`, "Turns").
+//! (`docs/desk.md`, "Turns").
 
 use crate::common;
 

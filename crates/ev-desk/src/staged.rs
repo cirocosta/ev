@@ -1792,7 +1792,7 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
             &[(
                 "k1",
                 "read_file",
-                json!({"path": "/work/ev/docs/ev-desk/session-profiler.md"}),
+                json!({"path": "/work/ev/docs/desk.md"}),
             )],
             "",
         );
@@ -1803,7 +1803,7 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
             &[(
                 "k2",
                 "edit_file",
-                json!({"path": "/work/ev/docs/ev-desk/session-profiler.md", "old": "a", "new": "b"}),
+                json!({"path": "/work/ev/docs/desk.md", "old": "a", "new": "b"}),
             )],
             "",
         );

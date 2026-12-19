@@ -1,5 +1,5 @@
 //! Carries out the slash command the reader took from the chips of the
-//! message box (`docs/ev-view/commands.md`, "Slash commands"): the
+//! message box (`docs/desk.md`, "Slash commands"): the
 //! window's side of `slash`, which only decides what the box offers.
 //!
 //! A command that acts for the controller of the session asks first when

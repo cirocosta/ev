@@ -4,7 +4,7 @@
 //! script, no `<style>`, no `<image>`, `<use>` or `<a>`, no external
 //! reference, at most 256 KiB, 1,024 nodes, a raster of 1,600 pixels on the
 //! longer side and 2,000,000 pixels in all, and bounded layer memory and
-//! dashes (see docs/diagrams.md). A refused SVG fails with the crate's
+//! dashes (see docs/desk.md). A refused SVG fails with the crate's
 //! message, which names the element and the position. Text draws in the
 //! fonts bundled with the viewer, whatever `font-family` says.
 //!

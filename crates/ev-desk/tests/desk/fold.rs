@@ -1,5 +1,5 @@
 //! Folding a branch in the sidebar and the mark of what it hides
-//! (`docs/ev-view/workspace.md`, "Sidebar"): the fold control is a hit
+//! (`docs/desk.md`, "Sidebar"): the fold control is a hit
 //! region of the row, the hub drops the children's rows, and the parent's
 //! mark is its own and the most pressing one of the rows it left out.
 

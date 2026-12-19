@@ -1,7 +1,6 @@
 # HTTP API routes
 
-The [HTTP API guide](http-api.md) shows how to connect and run a session. The server's ordered [dispatch table](../crates/ev-server/src/routes.rs) is the source
-of truth: the first matching route wins, and admission precedes reading the body.
+The [HTTP API guide](http-api.md) shows how to connect and run a session. The server's ordered [dispatch table](../crates/ev-server/src/routes.rs) is the source of truth: the first matching route wins, and admission precedes reading the body.
 
 ## How to read the tables
 `{id}` and similar names are path parameters.
@@ -39,10 +38,10 @@ object of at most 2 MiB with no unknown fields; a route without a body ignores o
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-routes.md#session-pages-and-input-recovery). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"jira-browse-v1"` requires configured [Jira](jira.md). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
+| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-routes.md#session-pages-and-input-recovery). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"jira-browse-v1"` requires configured [Jira](#jira). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
-| `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [Providers](providers.md). |
+| `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [provider configuration source](../crates/ev-server/src/providers.rs). |
 | `host` | A report of the machine: `os`, `arch`, `cpus`, `dir`, `checkouts`, `sessions` (counts of loaded sessions), `shells`, and load, memory, and disk figures. |
 
 ### Timing metrics
@@ -67,7 +66,7 @@ object of at most 2 MiB with no unknown fields; a route without a body ignores o
 | `reattached` | counter | count | Event streams that attached again to a loaded session after their subscription ended, within the same response. |
 
 ## Jira
-See [Jira ticket browsing](jira.md) for response shapes and errors. Both routes use the server’s credential, not a caller’s.
+See [Jira route implementation](../crates/ev-server/src/jira.rs) for response shapes and errors. Both routes use the server's credential, not a caller's.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
@@ -75,7 +74,7 @@ See [Jira ticket browsing](jira.md) for response shapes and errors. Both routes 
 | `GET /v1/jira/issues/{key}` | client | Ticket detail with Markdown description, parent, and up to 100 direct children. |
 
 ## Providers and models
-See [Providers](providers.md) for what the settings mean.
+See the [provider configuration source](../crates/ev-server/src/providers.rs) for what the settings mean.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
@@ -120,8 +119,7 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 After an error, refresh: only closure of the selected incarnation confirms archive; some cleanup errors report `reason: "archive_closed"`, but absence is not proof of an open session. If still open, recheck the turn and reconfirm; never drop guards. For retry after restart, use the original incarnation, turn and workspace choice recorded by the durable close receipt. An idle retry may recover a failed close in the still-loaded session; it does not rewrite the originally confirmed turn in that receipt.
 
 ### Creating a session
-`POST /v1/sessions` returns `200` with the [session entry](http-api.md#the-session-entry) after the first journal record is durable. It does not send a prompt
-or start a turn. Only `id` is required.
+`POST /v1/sessions` returns `200` with the [session entry](http-api.md#the-session-entry) after the first journal record is durable. It does not send a prompt or start a turn. Only `id` is required.
 
 | Field | Meaning |
 | --- | --- |
@@ -138,9 +136,7 @@ Retry with the same ID and creation identity (directory or General, project, par
 
 On both create routes, asking for read-only yields `409` if that ID is already writable. The reverse returns the existing read-only session. Always read the returned permission.
 
-For a parent on this server, a child of a read-only session must also be read-only (`400` otherwise). For a parent on another server, the caller supplies the
-child's mode; the serving machine cannot read that parent. An invalid working directory, permissions, or provider, General with a directory or parent, and a
-child request with an explicit project are `400`.
+For a parent on this server, a child of a read-only session must also be read-only (`400` otherwise). For a parent on another server, the caller supplies the child's mode; the serving machine cannot read that parent. An invalid working directory, permissions, or provider, General with a directory or parent, and a child request with an explicit project are `400`.
 
 ## Session commands
 
@@ -228,7 +224,7 @@ Budget `0` removes the cap; omission starts unlimited or keeps existing cap on e
 
 #### Goal tools
 
-`get_goal` and `update_goal` are model tools, not HTTP commands. Read returns `{goal,revision}`; update requires a read of that same working ID/revision in this turn, a status (`complete`, `blocked`, `paused`, `milestone`), and a reason of 1–4096 bytes. See [Goals](goals.md) and the [owner implementation](../crates/ev-session/src/goals.rs).
+`get_goal` and `update_goal` are model tools, not HTTP commands. Read returns `{goal,revision}`; update requires a read of that same working ID/revision in this turn, a status (`complete`, `blocked`, `paused`, `milestone`), and a reason of 1–4096 bytes. See the [owner implementation](../crates/ev-session/src/goals.rs).
 
 ### `voice.record`
 
@@ -305,35 +301,29 @@ Resolve `path` from the session's working directory or, for skill routes, the in
 | `GET /v1/sessions/{id}/skill/files/status` | client | As `files/status`, inside a skill. |
 | `GET /v1/sessions/{id}/skill/image` | client | As `image`, inside a skill. |
 
-To defer Git, send `GET /v1/sessions/{id}/file?path=note.txt&git_head=defer`, then `GET /v1/sessions/{id}/file/head?path=note.txt&version={head_version}`. The
-`head_version` binds the working version and resolved path. The second read uses the current commit. An empty `git_head` means known empty, `null` means stale
-or unavailable, and `404` means deleted. A mismatch or deletion skips Git. Keep the draft and apply a reply only to its original load.
+To defer Git, send `GET /v1/sessions/{id}/file?path=note.txt&git_head=defer`, then `GET /v1/sessions/{id}/file/head?path=note.txt&version={head_version}`. The `head_version` binds the working version and resolved path. The second read uses the current commit. An empty `git_head` means known empty, `null` means stale or unavailable, and `404` means deleted. A mismatch or deletion skips Git. Keep the draft and apply a reply only to its original load.
 
-With `conditional-file-read-v1`, add `known_version` to the deferred file read. A matching save version returns JSON `null`. Otherwise the file includes
-`conditional: true`, even for an empty `known_version`. Stop watching if the marker is missing. Older servers may ignore the parameter.
+With `conditional-file-read-v1`, add `known_version` to the deferred file read. A matching save version returns JSON `null`. Otherwise the file includes `conditional: true`, even for an empty `known_version`. Stop watching if the marker is missing. Older servers may ignore the parameter.
 
 ## Session visual previews
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/sessions/{id}/visual-preview` | client | Render a recorded Mermaid or SVG fence as PNG. |
-| `POST /v1/mermaid-preview` | client | Render [raw Mermaid](diagrams.md#github-mermaid-previews) as PNG; body at most 16 KiB. |
+| `POST /v1/mermaid-preview` | client | Render raw Mermaid as PNG; body at most 16 KiB. |
 
-Give `seq` and exactly one of `block` (one-based ordinal of closed Mermaid/SVG fences; invalid content still counts) or `offset` (zero-based UTF-8 byte offset of the opening fence). A replacement from a repair has its own sequence and starts at `block=1`; the original keeps its fence. See [validation](diagrams.md#validation).
+Give `seq` and exactly one of `block` (one-based ordinal of closed Mermaid/SVG fences; invalid content still counts) or `offset` (zero-based UTF-8 byte offset of the opening fence). A replacement from a repair has its own sequence and starts at `block=1`; the original keeps its fence. See [the visual preview reference](#session-visual-previews).
 
-`size=feed` (default) fits 512 pixels square, `detail` fits 1,024; both preserve aspect ratio and SVG limits. `theme=dark` (default) or `light` styles Mermaid; SVG keeps source colors. Success is `no-store` (server cache is consulted after authorization). Unknown selector: `404`; invalid visual: `422`; full queue: `503 visual_preview_busy`; dormant journal: `503 visual_preview_dormant` (show source). For raw Mermaid see [diagram previews](diagrams.md#github-mermaid-previews).
+`size=feed` (default) fits 512 pixels square, `detail` fits 1,024; both preserve aspect ratio and SVG limits. `theme=dark` (default) or `light` styles Mermaid; SVG keeps source colors. Success is `no-store` (server cache is consulted after authorization). Unknown selector: `404`; invalid visual: `422`; full queue: `503 visual_preview_busy`; dormant journal: `503 visual_preview_dormant` (show source).
 
 ## Git review
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `POST /v1/git/review` | client | Reads a Git worktree on this server. Body contains an absolute `root` and a tagged `operation`. |
 
-The `checkouts` operation suggests directories with Git markers at the requested directory and among its direct children. It reports whether the list reached
-its scan limit. Discovery resolves a candidate to its canonical worktree and returns the refs and their commit IDs. Review operations read history, commit
-metadata, changed files and one file patch at a time. Use the discovered root and full commit IDs for subsequent reads. The endpoint reads committed Git objects
-without fetching or changing repository state.
+The `checkouts` operation suggests directories with Git markers at the requested directory and among its direct children. It reports whether the list reached its scan limit. Discovery resolves a candidate to its canonical worktree and returns the refs and their commit IDs. Review operations read history, commit metadata, changed files and one file patch at a time. Use the discovered root and full commit IDs for subsequent reads. The endpoint reads committed Git objects without fetching or changing repository state.
 
 ## Terminals
-A terminal is a shell that the server runs in a session's working directory. See [Terminal tab](ev-view/terminal.md).
+A terminal is a shell that the server runs in a session's working directory.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
@@ -357,8 +347,7 @@ A work project groups sessions. It is a label, independent of any directory or r
 `previous` makes both writes compare-and-swap. The `id` in the body must match the path.
 
 ## Memory
-Memory holds durable facts at three levels: `session`, `project`, and `machine`. See [Memory](memory.md). Every route in this table answers `404` with `memory
-is off on this server` when memory is disabled.
+Memory holds durable facts at three levels: `session`, `project`, and `machine`. Every route in this table answers `404` with `memory is off on this server` when memory is disabled.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
@@ -383,7 +372,7 @@ Peer routes let sessions find and message each other. They read committed logs w
 | `POST /v1/peers/{id}/mail` | client | Delivers mail to session `id`. Body: `id`, `key`, `from`, `to`, `text`, `evidence`. `to.session` must equal the path. |
 
 ## Volumes
-A volume is a server-owned session directory. Its handle is 32 or 64 lowercase hexadecimal characters. See [Volumes](volumes.md).
+A volume is a server-owned session directory. Its handle is 32 or 64 lowercase hexadecimal characters.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
@@ -397,36 +386,33 @@ A volume is a server-owned session directory. Its handle is 32 or 64 lowercase h
 
 Omit `branch` to use the remote default. Preparation records the resolved branch and commit. An input that supplies `commit` must name a branch.
 
-An input `{"name":"issue-42","github_issue":"https://github.com/OWNER/REPO/issues/42"}` writes `issue-42/issue.json`. Use one named input per issue and a
-separate Git input for a checkout.
+An input `{"name":"issue-42","github_issue":"https://github.com/OWNER/REPO/issues/42"}` writes `issue-42/issue.json`. Use one named input per issue and a separate Git input for a checkout.
 
-Over the network, `POST /v1/volume-sessions` ignores `env` and returns `403` for local file inputs (`directory`, absolute `repository`, or `file://`). The final
-NDJSON frame reports the outcome for both streaming routes. At most 64 such jobs and volume transfers run at once.
+Over the network, `POST /v1/volume-sessions` ignores `env` and returns `403` for local file inputs (`directory`, absolute `repository`, or `file://`). The final NDJSON frame reports the outcome for both streaming routes. At most 64 such jobs and volume transfers run at once.
 
 ## GitHub
-These routes act with the server's GitHub credential on the repositories that `$EV_HOME/github.json` lists; see [GitHub](github.md). Without that file they
-answer `503`; for an unlisted repository, `403`.
+These routes act with the server's GitHub credential on the repositories that `$EV_HOME/github.json` lists. Without that file they answer `503`; for an unlisted repository, `403`.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /v1/github` | client | The account and the configured repositories. |
 | `GET /v1/github/repos/{owner}/{name}` | client | The account's permission in the repository and separate `open_issues` and `open_pulls` totals when GitHub provides them. A draft pull request counts as open. An unknown total is null. Use `view=viewer` for account and branch metadata or `view=counts` for totals alone. |
-| `GET /v1/github/repos/{owner}/{name}/labels` | client | Read a page of the [label catalog](github.md#selecting-labels). |
+| `GET /v1/github/repos/{owner}/{name}/labels` | client | Read a page of the label catalog. |
 | `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
 | `GET /v1/github/repos/{owner}/{name}/issues/{n}` | client | An issue with its comments and the actions the account may take. |
 | `GET /v1/github/repos/{owner}/{name}/pulls` | client | A page of pull requests; the same query. Open pulls also support the opt-in [warm list](http-api.md#warm-github-pull-requests). |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}` | client | A pull request with comments, reviews, and inline threads. |
-| `GET /v1/github/repos/{owner}/{name}/pulls/{n}/ready` | client | Check whether the account can [mark the draft ready](github.md#marking-a-pull-request-ready). |
+| `GET /v1/github/repos/{owner}/{name}/pulls/{n}/ready` | client | Check whether the account can mark the draft ready. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/files` | client | Changed files with bounded patches and diff revisions. Query: `page`. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/checks` | client | Check runs and statuses of the head, with their coverage. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A segment of the job's log. Query: `offset`, `limit`. |
 | `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
-| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes [review thread resolution](github.md#review-thread-resolution). |
+| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes review thread resolution. |
 | `POST /v1/github/repos/{owner}/{name}/images` | client | Uploads a PNG, JPEG or GIF as raw bytes and returns its GitHub asset URL. Requires GitHub.com and repository write access. At most 10 MiB. |
 | `POST /v1/github/repos/{owner}/{name}/image-previews` | client | Fetch a repository-scoped GitHub image preview; body at most 1 KiB. |
 | `GET /v1/github/operations/{id}` | client | A write's status; an unknown one is looked for again. |
-| `GET /v1/github/operations/{id}/ready-status` | client | Observe an uncertain [mark-ready write](github.md#marking-a-pull-request-ready) without resending it. |
+| `GET /v1/github/operations/{id}/ready-status` | client | Observe an uncertain mark-ready write without resending it. |
 
 ## Notifications and voice
 | Method and path | Access | Purpose |
@@ -441,21 +427,32 @@ answer `503`; for an unlisted repository, `403`.
 A notification action `key` identifies the exact notification ID, state, and action. A settled exact retry returns `{}` without repeating the action; an unsettled retry attempts recovery or completion. Reusing the key for another ID, state, or action returns `409`. With a fresh key, changed notification state returns `409` with `the notification changed; act on its current state`.
 
 ## Session voice rooms
-The voice room protocol covers [admission](voice-room-protocol.md#admission-and-control) and the [binary WebSocket](voice-room-protocol.md#binary-media).
+Use the same owner and origin as the session. Every request carries EV authentication and `X-Ev-Client`. For status, control, both DELETEs and upgrade, send `X-Ev-Voice-Attempt`; create supplies the attempt in the JSON body. Never follow redirects. See [client lifecycle](http-api.md#live-voice-rooms).
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/sessions/{id}/voice/rooms` | client | Check the owner's Realtime configuration without reserving a room. |
-| `POST /v1/sessions/{id}/voice/rooms` | client | Admit a room under an attempt ID. |
-| `DELETE /v1/sessions/{id}/voice/rooms` | client | Release a room by admission attempt. |
-| `GET /v1/sessions/{id}/voice/rooms/{room}` | client | Read the room snapshot. |
-| `DELETE /v1/sessions/{id}/voice/rooms/{room}` | client | End the specified room generation. |
-| `POST /v1/sessions/{id}/voice/rooms/{room}/control` | client | Mute, unmute, or interrupt the room. |
-| `GET /v1/sessions/{id}/voice/rooms/{room}/media` | client | Attach audio through a binary WebSocket upgrade. |
+| `GET /v1/sessions/{id}/voice/rooms` | client | Check configuration: `ready` or `disabled`; does not verify login or reserve a room. |
+| `POST /v1/sessions/{id}/voice/rooms` | client | Admit once with `{attempt,version:1,format:"pcm_s16le_24000_mono_20ms"}` (attempt is a lowercase UUIDv4). Returns a snapshot. |
+| `DELETE /v1/sessions/{id}/voice/rooms` | client | Release by attempt header without a body, room ID or generation; `204` means no room held. |
+| `GET /v1/sessions/{id}/voice/rooms/{room}` | client | Snapshot; matching `?since=<revision>` gives `200 {"unchanged":true}` without lease renewal. |
+| `DELETE /v1/sessions/{id}/voice/rooms/{room}` | client | `?generation=<generation>`: release and return `204`; an evicted room returns `404`. |
+| `POST /v1/sessions/{id}/voice/rooms/{room}/control` | client | `{generation,action}`; action is `mute`, `unmute`, or `interrupt`. Returns an acknowledged snapshot. |
+| `GET /v1/sessions/{id}/voice/rooms/{room}/media` | client | `?generation=<generation>` upgrades to one binary attachment; never reconnect it. |
+
+Snapshot (no-store): `room` opaque ID, echoed `attempt`, process-local increasing `generation`, comparison `revision`, `state`, `muted`, positive playback `epoch`, nonnegative `capture_epoch`, `error`, `cause`, and ordered `transcripts`. Error and cause may be null, and `media_lost` distinguishes abnormal transport loss from explicit End or malformed media. Busy, duplicate attachment or stale generation is `409`; wrong session or attachment is `404`. Disabled or invalid provider/format does not fall back. One lease per session; up to four remote rooms per owner.
+
+### Binary media
+One binary WebSocket message is one 976-byte packet. Ping, pong and Close are allowed; text and malformed media are not.
+| Offset | Bytes | Field |
+| --- | --- | --- |
+| 0 | 8 | Unsigned little-endian sequence, starting at 1 per direction |
+| 8 | 8 | Unsigned little-endian capture or playback epoch, by direction |
+| 16 | 960 | 480 signed little-endian 16-bit samples, mono at 24 kHz (20 ms) |
+
+See [protocol types](../crates/ev-protocol/src/voice_room.rs), [admission and cleanup](../crates/ev-server/src/voice/room.rs), [fence and lease tests](../crates/ev-server/src/voice/room/tests.rs), and [media queue implementation](../crates/ev-voice/src/media.rs) for expiry, overflow, and teardown details. No audio or attempt credential is logged.
 
 ## MCP servers
-These routes manage MCP server definitions; see [MCP servers](mcp.md). Each takes an optional `?cwd=` that names the workspace whose configuration to use; the
-default is the server's working directory.
+These routes manage MCP server definitions. Each takes an optional `?cwd=` that names the workspace whose configuration to use; the default is the server's working directory.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
@@ -478,8 +475,7 @@ These routes set up servers on machines reached over SSH; see [Remote work](remo
 | `DELETE /v1/ssh/operations/{id}` | local | Cancels the operation. |
 
 ## Other NDJSON streams
-Three other NDJSON streams send a first frame, then changes, with a `ping` every 15 seconds and the same initial jitter as [session
-events](http-api.md#event-streams):
+Three other NDJSON streams send a first frame, then changes, with a `ping` every 15 seconds and the same initial jitter as [session events](http-api.md#event-streams):
 
 | Route | First frames | Cursor |
 | --- | --- | --- |
@@ -487,5 +483,4 @@ events](http-api.md#event-streams):
 | `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}`. On replay failure, the JSON string `"memory_replay_failed"` follows any successfully replayed versions and ends the stream without `ready`. Older clients see the stream end as a disconnect. | `after` |
 | `GET /v1/voice/events` | One `state` with `state` | None |
 
-After its snapshot, the notification stream sends `upsert` and `remove` frames. Each frame's `version` is higher than the one before, but the numbers can skip,
-so compare versions rather than count them.
+After its snapshot, the notification stream sends `upsert` and `remove` frames. Each frame's `version` is higher than the one before, but the numbers can skip, so compare versions rather than count them.

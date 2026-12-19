@@ -5,7 +5,7 @@
 //! stream, shows a replica, and sends key names, text, pastes and sizes;
 //! it never sends bytes, and it never opens a connection of its own to a
 //! machine (the source reaches the session's server). See
-//! docs/ev-view/terminal.md for the product.
+//! docs/desk.md for the product.
 //!
 //! Like a follow, a terminal is one runtime task and one published slot.
 //! [`Hub::open_terminal`] starts a shell and [`Hub::attach_terminal`]

@@ -2,7 +2,7 @@
 //! surface over its rows, the folds, and the scroll anchor.
 //!
 //! **The reader's place.** The feed does not follow new output (see
-//! `docs/ev-view/feed.md`, "Reading position and live output"). When the
+//! `docs/desk.md`, "Reading position and live output"). When the
 //! session opens, the view scrolls once to the reader's latest message,
 //! unless the records saved a position or the reader already scrolled.
 //! After that, new rows and streaming text leave the place where it is:

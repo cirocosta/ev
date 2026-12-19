@@ -1,4 +1,4 @@
-//! Home's settings and the wait for the server (`docs/ev-view/workspace.md`,
+//! Home's settings and the wait for the server (`docs/desk.md`,
 //! "Open and create sessions"; the composer's "Model and effort"): the
 //! model, effort and permission pickers rest on the server's defaults, a
 //! provider that cannot run is shown and not offered, Start sends what

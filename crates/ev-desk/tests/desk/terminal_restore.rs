@@ -1,4 +1,4 @@
-//! The terminal tab across a restart (`docs/ev-view/terminal.md`, "What
+//! The terminal tab across a restart (`docs/desk.md`, "What
 //! happens when the viewer or the session closes"): the workbench keeps
 //! the server's terminal id, a new window attaches to the same shell and
 //! shows what it retained, quitting never ends a shell and closing the

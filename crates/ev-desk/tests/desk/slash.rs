@@ -1,5 +1,5 @@
 //! The slash commands of the message box through the window
-//! (`docs/ev-view/commands.md`, "Slash commands"): the chips that `/`
+//! (`docs/desk.md`, "Slash commands"): the chips that `/`
 //! opens, the keys that move and take them, and what each command does.
 
 use crate::common;

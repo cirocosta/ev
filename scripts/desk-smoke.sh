@@ -7,7 +7,7 @@
 #   scripts/desk-smoke.sh [--skip-build] [--out DIR] [--keep]
 #
 # A turn needs a model provider, so sending, steering, stopping and
-# answering are not here: docs/ev-desk/README.md lists the window tests
+# answering are not here: docs/architecture.md lists the window tests
 # that cover them against the fake server.
 #
 # Everything is in /tmp/ev-smoke-PID: a server from this checkout with its

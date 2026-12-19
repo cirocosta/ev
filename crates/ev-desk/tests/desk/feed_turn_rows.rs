@@ -1,7 +1,7 @@
 //! The rows around turns, as the window paints them: a turn's end line
 //! with its time, tokens, cost or error, the missing key's end, the
 //! workspace line before the first turn, the notes between turns, and
-//! long content in rows of at most 40 lines (`docs/ev-view/feed.md`,
+//! long content in rows of at most 40 lines (`docs/desk.md`,
 //! "Turns" and "How events become rows").
 
 use std::fmt::Write as _;

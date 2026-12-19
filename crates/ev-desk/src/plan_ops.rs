@@ -1,5 +1,5 @@
 //! What the Plan line does to the window: reading the draft, opening it,
-//! and implementing a ready plan (`docs/ev-view/planning.md`, "Draft and
+//! and implementing a ready plan (`docs/desk.md`, "Draft and
 //! review" and "Implement the plan"). The old viewer's version is
 //! `144c5067:crates/ev-view/src/session/planning.rs`.
 //!

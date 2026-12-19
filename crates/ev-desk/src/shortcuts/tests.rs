@@ -1,6 +1,6 @@
 use super::*;
 
-/// `docs/ev-view/commands.md`, "Application shortcuts" and "Message box
+/// `docs/desk.md`, "Application shortcuts" and "Message box
 /// shortcuts": ID, default as the viewer shows it ("" for none).
 const DOCUMENTED: &[(&str, &str)] = &[
     ("app.quit", "Cmd-Q"),

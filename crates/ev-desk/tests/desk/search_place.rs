@@ -1,5 +1,5 @@
 //! A new query takes the reader to the first match from where the reader
-//! is (`docs/ev-view/feed.md`, "Search"): the top of the view, wrapping to
+//! is (`docs/desk.md`, "Search"): the top of the view, wrapping to
 //! the first match when none follows. Where the reader is, then, is part
 //! of what a search test asserts; the rig puts the view at the end of the
 //! journal and a test that wants the first match waits for it to be there.

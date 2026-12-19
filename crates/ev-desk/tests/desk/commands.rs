@@ -1,4 +1,4 @@
-//! Key bindings that run actions (`docs/ev-view/commands.md`, "Application
+//! Key bindings that run actions (`docs/desk.md`, "Application
 //! shortcuts"): a key finds its command in the catalog and runs it; a
 //! changed binding moves the key; commands whose feature is not built say
 //! so in the status bar.

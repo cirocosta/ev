@@ -1,4 +1,4 @@
-//! Tabs (`docs/ev-view/workspace.md`, "Tabs"): what the window remembers
+//! Tabs (`docs/desk.md`, "Tabs"): what the window remembers
 //! of the tabs the reader closed.
 
 use crate::common;

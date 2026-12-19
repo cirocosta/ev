@@ -1,5 +1,5 @@
 //! Clicking "Implement until complete" while another client controls the
-//! session (`docs/ev-view/planning.md`, "Implement the plan"): the first
+//! session (`docs/desk.md`, "Implement the plan"): the first
 //! click asks and leaves the box alone, the second takes control and
 //! sends. What the reader typed is never replaced.
 

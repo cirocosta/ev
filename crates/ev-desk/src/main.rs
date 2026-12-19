@@ -1,4 +1,4 @@
-//! ev's desktop viewer. See docs/ev-desk/README.md.
+//! ev's desktop viewer. See docs/architecture.md.
 
 use std::process::ExitCode;
 
