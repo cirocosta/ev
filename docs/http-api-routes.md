@@ -134,9 +134,9 @@ or start a turn. Only `id` is required.
 | `env` | Array of `NAME=value` strings. Only honored on the Unix socket; otherwise the server supplies its own environment. |
 | `parent` | Child's parent: `session`, `machine`, and `call`. |
 
-Retry with the same ID and creation identity (directory or General, project, parent). The existing session returns with its original settings, not new provider,
-model, effort, or permission choices; different identity yields `409`. On both create routes, asking for read-only must not return a writable session: it yields
-`409` if that ID is already writable. The reverse returns the existing read-only session. Always read the returned permission.
+Retry with the same ID and creation identity (directory or General, project, parent). A matching retry returns the current session entry without changing settings; a different identity yields `409`. If provider settings cannot be resolved, any nonempty `provider`, `model`, or `effort` in the retry must match the creation journal record, not the current settings, or the server returns `409`.
+
+On both create routes, asking for read-only yields `409` if that ID is already writable. The reverse returns the existing read-only session. Always read the returned permission.
 
 For a parent on this server, a child of a read-only session must also be read-only (`400` otherwise). For a parent on another server, the caller supplies the
 child's mode; the serving machine cannot read that parent. An invalid working directory, permissions, or provider, General with a directory or parent, and a
