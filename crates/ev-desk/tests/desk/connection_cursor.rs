@@ -478,6 +478,134 @@ fn a_refused_cursor_keeps_old_paint_until_the_gated_zero_replay_replaces_it() {
 }
 
 #[test]
+fn a_cursor_reset_retires_ready_and_held_workspace_rasters_before_replay() {
+    const READY: &str = "ready.png";
+    const SHARED: &str = "shared.png";
+    let server = FakeServer::start("alpha");
+    let address = server.listen_loopback_read_only();
+    let journal = |text| {
+        let mut journal = Journal::new(json!({"id": ID, "cwd": "/w"}));
+        journal.turn(1, (0, 1), "image-request", text, json!({"status": "done"}));
+        admitted(&journal)
+    };
+    let old = journal("old-image-answer\n\n![Ready](ready.png)\n\n![Held](shared.png)");
+    let n = old.len() as u64;
+    server.set_journal(ID, old);
+    server.set_sessions(&[fake_server::session(
+        ID,
+        "Raster reset",
+        "idle",
+        "2026-10-18T10:00:03Z",
+    )]);
+    server.set_image(ID, READY, Some("/w"), &crate::common::png(60, 30));
+    server.set_image(ID, SHARED, Some("/w"), &crate::common::png(80, 50));
+    let mut held = server.hold_next_image(ID, SHARED);
+    let (mut rig, notifications) = window(address, n);
+    rig.settle("old image read entered its gate", |_| {
+        held.entered.try_recv().is_ok()
+    });
+    let draws = |desk: &mut ev_desk::app::Desk| -> Vec<_> {
+        desk.feed()
+            .unwrap()
+            .view()
+            .surface()
+            .shown_rows()
+            .flat_map(|row| {
+                row.chunk.into_iter().flat_map(move |chunk| {
+                    chunk.images().iter().map(move |draw| {
+                        (
+                            draw.key,
+                            row.rect.x + draw.rect.x + draw.rect.w / 2.0,
+                            row.rect.y + draw.rect.y + draw.rect.h / 2.0,
+                        )
+                    })
+                })
+            })
+            .collect()
+    };
+    notifications.until(&mut rig, "ready raster painted beside held image", |desk| {
+        prepared(desk) && draws(desk).len() == 1
+    });
+    let (key, x, y) = draws(rig.desk())[0];
+    assert_eq!(rig.images.resolve(key).unwrap().size(), (60, 30));
+    rig.click(x, y);
+    assert!(
+        rig.desk().preview().is_some(),
+        "same point opens while live"
+    );
+    rig.key(
+        ev_host::Key::Escape,
+        ev_host::Modifiers::NONE,
+        ev_host::code::ESCAPE,
+    );
+    assert!(rig.desk().preview().is_none());
+
+    let slot = rig.desk().feed().unwrap().slot().clone();
+    let epoch = slot.load().reset_epoch;
+    let before = slot.generation();
+    server.script(ID, [Attempt::Cursor]);
+    let replay = server.hold_next_events(ID);
+    server.drop_streams();
+    wait(&server, replay.entered).expect("replacement replay entered");
+    let reset = published(&server, &slot, before, |s| {
+        s.status == Status::Replaying && s.reset_epoch == epoch + 1 && s.seq == n
+    });
+    consumed(&mut rig, &notifications, reset);
+    assert_eq!(
+        painted_markers(&mut rig, &["old-image-answer"]),
+        ["old-image-answer"]
+    );
+    assert!(
+        draws(rig.desk()).is_empty(),
+        "ready raster retired even though old text remains"
+    );
+    assert!(!rig.images.contains(key));
+    rig.click(x, y);
+    assert!(
+        rig.desk().preview().is_none(),
+        "old raster cannot open during reset"
+    );
+
+    let path = format!("/v1/sessions/{ID}/document/image");
+    assert_eq!(server.seen_where("GET", &path).len(), 2);
+    let replacement = journal("new-image-answer\n\n![Replacement](shared.png)");
+    server.set_journal(ID, replacement);
+    server.set_image(ID, SHARED, Some("/w"), &crate::common::png(100, 40));
+    // the held response captured the old bytes before the fixture was updated.
+    held.release
+        .send(())
+        .expect("release old image during reset");
+    let mut fresh = server.hold_next_image(ID, SHARED);
+    replay.release.send(()).expect("release replacement replay");
+    let generation = published(&server, &slot, reset, |s| {
+        s.status == Status::Live && s.reset_epoch == epoch + 1
+    });
+    consumed(&mut rig, &notifications, generation);
+    rig.settle("replacement image read entered its gate", |_| {
+        fresh.entered.try_recv().is_ok()
+    });
+    assert!(
+        draws(rig.desk()).is_empty(),
+        "old completion cannot satisfy the replacement row"
+    );
+    fresh.release.send(()).expect("release replacement image");
+    notifications.until(&mut rig, "replacement raster painted", |desk| {
+        prepared(desk) && !draws(desk).is_empty()
+    });
+    let markers = ["old-image-answer", "new-image-answer"];
+    assert_eq!(painted_markers(&mut rig, &markers), [markers[1]]);
+    let drawn = draws(rig.desk());
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(rig.images.resolve(drawn[0].0).unwrap().size(), (100, 40));
+    assert_eq!(server.seen_where("GET", &path).len(), 3);
+    assert!(
+        server
+            .seen_where("GET", &format!("/v1/sessions/{ID}/image"))
+            .is_empty()
+    );
+}
+
+#[test]
 fn an_undecodable_message_paints_its_error_and_later_rows_without_reconnecting() {
     let server = FakeServer::start("alpha");
     let mut activity = server.observe_activity();
