@@ -173,10 +173,13 @@ fn padded_plan_title_estimates_as_its_visible_text() {
         }],
         done: 0,
     };
-    let plain = estimate_plan(&plan, 240.0, true, &styles);
+    let baseline_height = estimate_plan(&plan, 240.0, true, &styles);
     plan.title = format!("A\n{}B", " ".repeat(497)).into();
     let padded = estimate_plan(&plan, 240.0, true, &styles);
-    assert!((plain - padded).abs() < 0.01, "{plain} vs {padded}");
+    assert!(
+        (baseline_height - padded).abs() < 0.01,
+        "{baseline_height} vs {padded}"
+    );
 }
 
 /// What a waiting approval asks to allow: the effect the server wrote,
