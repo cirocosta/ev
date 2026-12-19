@@ -323,6 +323,7 @@ pub struct Review {
     reader: Option<Box<pinned::Reader>>,
     reader_generation: u64,
     worktree_rows: [usize; 3],
+    worktree_summary_unavailable: bool,
     worktree_total: usize,
     worktree_refresh: bool,
     refresh_selected: Option<usize>,
@@ -418,6 +419,7 @@ impl Review {
             pinned: None,
             worktree: None,
             worktree_rows: [0; 3],
+            worktree_summary_unavailable: false,
             worktree_total: 0,
             worktree_refresh: false,
             refresh_selected: None,
@@ -750,11 +752,17 @@ impl Review {
             match answer {
                 Ok(Received::Answer(Answer::WorktreeSummary(summary))) => {
                     self.worktree_rows = [summary.unstaged, summary.staged, summary.conflicted];
+                    self.worktree_summary_unavailable = false;
                 }
                 Ok(Received::Answer(Answer::Worktree(changes))) => {
                     self.accept_worktree(now, changes);
                 }
-                _ => self.worktree_refresh = false,
+                _ => {
+                    self.worktree_refresh = false;
+                    if self.worktree.is_none() {
+                        self.worktree_summary_unavailable = true;
+                    }
+                }
             }
             return Some(true);
         }
@@ -1137,6 +1145,7 @@ impl Review {
     fn reset_repository(&mut self) {
         self.initialized = false;
         self.worktree_rows = [0; 3];
+        self.worktree_summary_unavailable = false;
         self.search.set_text("");
         self.search_after = None;
         // a new checkout has a different repository: its pull request
