@@ -94,7 +94,9 @@ fn read_patch(
             status = std::str::from_utf8(header)
                 .ok()
                 .and_then(|header| header.rsplit(' ').next());
-            break;
+            if status == Some("U") {
+                return Ok(Some(refused(path, PatchUnavailable::Conflicted)));
+            }
         }
     }
     let exact = match status {
@@ -195,43 +197,90 @@ impl Git<'_> {
         self.bytes(&args)
     }
 
+    // Cached U names come from the index, once per path. Unstaged Git
+    // output can include an ordinary-looking M for the very same conflict.
+    fn conflicts(&self, config: &[String], path: Option<&str>) -> Result<Vec<u8>, ServerError> {
+        self.tracked_diff(
+            config,
+            ChangeGroup::Staged,
+            &["--diff-filter=U", "--name-only", "-z"],
+            path,
+        )
+    }
+
     pub(super) fn worktree_summary(
         &self,
     ) -> Result<ev_protocol::git_review::WorktreeSummary, ServerError> {
         let config = self.worktree_config()?;
-        let count = |group| {
-            self.tracked_diff(&config, group, &["--name-only", "-z"], None)
-                .map(|bytes| nul_fields(&bytes).count())
+        // Read staged statuses and unresolved paths in one Git process.
+        let staged_bytes = self.tracked_diff(
+            &config,
+            ChangeGroup::Staged,
+            &["--diff-filter=ADMTU", "--name-status", "-z"],
+            None,
+        )?;
+        let mut fields = nul_fields(&staged_bytes);
+        let mut conflicts = BTreeSet::new();
+        let mut staged = 0;
+        while let Some(status) = fields.next() {
+            let path = fields.next().ok_or_else(invalid_output)?;
+            match status {
+                b"U" => {
+                    conflicts.insert(path);
+                }
+                b"A" | b"D" | b"M" | b"T" => staged += 1,
+                _ => return Err(invalid_output()),
+            }
+        }
+        let count_rows = |bytes: &[u8]| {
+            nul_fields(bytes)
+                .filter(|path| !conflicts.contains(path))
+                .count()
         };
+        let unstaged =
+            self.tracked_diff(&config, ChangeGroup::Unstaged, &["--name-only", "-z"], None)?;
         Ok(ev_protocol::git_review::WorktreeSummary {
-            unstaged: count(ChangeGroup::Unstaged)? + nul_fields(&self.untracked(None)?).count(),
-            staged: count(ChangeGroup::Staged)?,
+            unstaged: count_rows(&unstaged) + count_rows(&self.untracked(None)?),
+            staged,
+            conflicted: conflicts.len(),
         })
     }
 
     pub(super) fn worktree(&self) -> Result<Vec<WorktreeFile>, ServerError> {
         let config = self.worktree_config()?;
+        let conflict_bytes = self.conflicts(&config, None)?;
+        let conflicts: BTreeSet<_> = nul_fields(&conflict_bytes).collect();
         let mut changes = Vec::new();
         for group in [ChangeGroup::Unstaged, ChangeGroup::Staged] {
             let bytes = self.tracked_diff(&config, group, &["--raw", "--numstat", "-z"], None)?;
             changes.extend(
-                parse_files(&bytes)?
+                parse_files_excluding(&bytes, &conflicts)?
                     .into_iter()
                     .map(|file| WorktreeFile { group, file }),
             );
         }
-        changes.extend(nul_fields(&self.untracked(None)?).map(|path| WorktreeFile {
-            group: ChangeGroup::Untracked,
+        let row = |path: &[u8], group, status| WorktreeFile {
+            group,
             file: File {
                 path: String::from_utf8_lossy(path).into_owned(),
-                status: FileStatus::Added,
+                status,
                 added: 0,
                 removed: 0,
                 binary: false,
                 unreadable_path: std::str::from_utf8(path).is_err(),
                 mode: None,
             },
-        }));
+        };
+        changes.extend(
+            nul_fields(&self.untracked(None)?)
+                .filter(|path| !conflicts.contains(path))
+                .map(|path| row(path, ChangeGroup::Untracked, FileStatus::Added)),
+        );
+        changes.extend(
+            conflicts
+                .into_iter()
+                .map(|path| row(path, ChangeGroup::Conflicted, FileStatus::Conflicted)),
+        );
         Ok(changes)
     }
 
@@ -251,11 +300,40 @@ impl Git<'_> {
         {
             return Err(ServerError::invalid("choose a file in the worktree"));
         }
+        let config = self.worktree_config()?;
+        let conflicted = || {
+            self.conflicts(&config, Some(path))
+                .map(|bytes| nul_fields(&bytes).any(|entry| entry == path.as_bytes()))
+        };
+        if group == ChangeGroup::Conflicted {
+            return Ok(refused(
+                path,
+                if conflicted()? {
+                    PatchUnavailable::Conflicted
+                } else {
+                    PatchUnavailable::Gone
+                },
+            ));
+        }
         if group != ChangeGroup::Untracked {
-            let config = self.worktree_config()?;
-            return match read_patch(path, |flags| {
+            let patch = read_patch(path, |flags| {
+                if flags == ["--raw", "-z"] {
+                    return self.tracked_diff(
+                        &config,
+                        group,
+                        &["--diff-filter=ADMTU", "--raw", "-z"],
+                        Some(path),
+                    );
+                }
                 self.tracked_diff(&config, group, flags, Some(path))
-            })? {
+            })?;
+            // A conflict may have appeared after the initial check while
+            // Git was preparing the patch. Never present the synthetic M
+            // as a normal edit when the index now shows an unresolved path.
+            if patch.as_ref().is_some_and(|p| p.unavailable.is_none()) && conflicted()? {
+                return Ok(refused(path, PatchUnavailable::Conflicted));
+            }
+            return match patch {
                 Some(changed) => Ok(changed),
                 // the comparison no longer lists this change: the row is
                 // stale, not the review request.
@@ -263,7 +341,14 @@ impl Git<'_> {
             };
         }
         if !nul_fields(&self.untracked(Some(path))?).any(|entry| entry == path.as_bytes()) {
-            return Ok(refused(path, PatchUnavailable::Gone));
+            return Ok(refused(
+                path,
+                if conflicted()? {
+                    PatchUnavailable::Conflicted
+                } else {
+                    PatchUnavailable::Gone
+                },
+            ));
         }
         let file = match crate::files::open_entry(self.root, path, false) {
             Ok(file) => file,
@@ -348,6 +433,10 @@ fn nul_fields(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 fn parse_files(raw: &[u8]) -> Result<Vec<File>, ServerError> {
+    parse_files_excluding(raw, &BTreeSet::new())
+}
+
+fn parse_files_excluding(raw: &[u8], excluded: &BTreeSet<&[u8]>) -> Result<Vec<File>, ServerError> {
     let mut fields = nul_fields(raw).peekable();
     let mut statuses = BTreeMap::new();
     let mut files = Vec::new();
@@ -376,6 +465,9 @@ fn parse_files(raw: &[u8]) -> Result<Vec<File>, ServerError> {
             <[&[u8]; 3]>::try_from(field.splitn(3, |byte| *byte == b'\t').collect::<Vec<_>>())
                 .map_err(|_| invalid_output())?;
         let (status, mode) = statuses.remove(path).ok_or_else(invalid_output)?;
+        if excluded.contains(path) {
+            continue;
+        }
         let binary = added == b"-" && removed == b"-";
         let count = |bytes| {
             std::str::from_utf8(bytes)

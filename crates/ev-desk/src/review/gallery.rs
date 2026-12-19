@@ -343,6 +343,7 @@ fn answer(query: Query, empty: bool) -> Answer {
             Answer::WorktreeSummary(ev_protocol::git_review::WorktreeSummary {
                 unstaged: if empty || docs { 0 } else { 2 },
                 staged: usize::from(!empty && !docs),
+                conflicted: usize::from(!empty && !docs),
             })
         }
         Operation::Worktree => {
@@ -365,6 +366,13 @@ fn answer(query: Query, empty: bool) -> Answer {
                         0,
                     ),
                     ("notes.md", ChangeGroup::Untracked, FileStatus::Added, 0, 0),
+                    (
+                        "merge.txt",
+                        ChangeGroup::Conflicted,
+                        FileStatus::Conflicted,
+                        0,
+                        0,
+                    ),
                 ] {
                     changes.push(WorktreeFile {
                         group,

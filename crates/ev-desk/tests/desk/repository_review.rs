@@ -96,6 +96,7 @@ fn visible_history_reloads_when_head_moves() {
         &bus,
         2,
         Answer::WorktreeSummary(WorktreeSummary {
+            conflicted: 0,
             unstaged: 0,
             staged: 0,
         }),
@@ -155,6 +156,77 @@ fn visible_history_reloads_when_head_moves() {
     );
     rig.settle("new HEAD is shown without refresh", |_| true);
     assert!(rig.rect_of("New tip").is_some());
+}
+
+#[test]
+fn history_opens_conflicts_without_requesting_a_normal_patch() {
+    use ev_protocol::git_review::{ChangeGroup, WorktreeFile};
+
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 950.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    draw_reply(
+        &mut rig,
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".into(),
+            head: Some("b".repeat(40)),
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 3);
+    draw_reply(&mut rig, &bus, 1, Answer::History(History::default()));
+    draw_reply(
+        &mut rig,
+        &bus,
+        2,
+        Answer::WorktreeSummary(WorktreeSummary {
+            staged: 0,
+            unstaged: 1,
+            conflicted: 1,
+        }),
+    );
+    assert!(rig.center_of("Unstaged changes").is_some());
+    rig.click_label("Unresolved conflicts");
+    wait_for(&mut rig, &bus, 4);
+    assert_eq!(
+        bus.git.lock().unwrap()[3].query.operation,
+        Operation::Worktree
+    );
+    let conflict = WorktreeFile {
+        group: ChangeGroup::Conflicted,
+        file: File {
+            path: "merge.txt".into(),
+            status: FileStatus::Conflicted,
+            added: 0,
+            removed: 0,
+            binary: false,
+            unreadable_path: false,
+            mode: None,
+        },
+    };
+    draw_reply(
+        &mut rig,
+        &bus,
+        3,
+        Answer::Worktree(vec![untracked("other.txt"), conflict]),
+    );
+    rig.settle(
+        "the conflict is explicit without a patch response",
+        |desk| shows_patch(desk, "Unresolved conflict. No two-tree diff is available."),
+    );
+    assert!(shows_patch(rig.desk(), "merge.txt"));
+    assert!(!shows_patch(rig.desk(), "other.txt"));
+    assert!(!shows_patch(rig.desk(), "No text changes."));
+    assert!(
+        !bus.git
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| matches!(call.query.operation, Operation::WorktreePatch { .. }))
+    );
 }
 
 #[test]
@@ -683,6 +755,7 @@ fn history_copies_full_shas_without_changing_the_selected_commit() {
         &bus,
         2,
         Answer::WorktreeSummary(WorktreeSummary {
+            conflicted: 0,
             staged: 0,
             unstaged: 0,
         }),
@@ -876,6 +949,7 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             &bus,
             2,
             Answer::WorktreeSummary(WorktreeSummary {
+                conflicted: 0,
                 staged: 0,
                 unstaged: 0,
             }),
@@ -1170,6 +1244,7 @@ fn open_unstaged_roster(
         bus,
         2,
         Answer::WorktreeSummary(WorktreeSummary {
+            conflicted: 0,
             staged: 0,
             unstaged: count,
         }),
@@ -1292,6 +1367,7 @@ fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
         &bus,
         2,
         Answer::WorktreeSummary(WorktreeSummary {
+            conflicted: 0,
             staged: 0,
             unstaged: 0,
         }),
