@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::pictures::Pictures;
+use crate::pictures::{DocumentRasterError, Pictures};
 
 pub(super) const LIMIT: usize = 8;
 const PENDING: usize = 2;
@@ -36,6 +36,7 @@ struct Entry {
 
 enum State {
     Reading(CancellationToken, oneshot::Receiver<Answer>),
+    Waiting(Arc<[u8]>, u64),
     Decoding,
     Ready,
     Failed,
@@ -64,6 +65,7 @@ impl Rasters {
     pub(super) fn needs_frame(&self, reported: impl Fn(u64) -> bool) -> bool {
         self.entries.lock().iter().any(|entry| match &entry.state {
             State::Reading(_, reply) => !reply.is_empty() || reply.is_terminated(),
+            State::Waiting(_, release) => *release != self.pictures.document_release(),
             State::Decoding => reported(entry.key.0),
             State::Ready | State::Failed => false,
         })
@@ -91,7 +93,7 @@ impl Rasters {
         match entry.state {
             State::Reading(cancel, _) => cancel.cancel(),
             State::Decoding | State::Ready => self.pictures.forget_document_raster(entry.key),
-            State::Failed => {}
+            State::Waiting(..) | State::Failed => {}
         }
     }
 
@@ -121,18 +123,33 @@ impl Rasters {
             }
         }
         for entry in entries.iter_mut() {
-            if let State::Reading(_, reply) = &mut entry.state {
-                entry.state = match reply.try_recv() {
-                    Ok(Ok(bytes))
-                        if self
-                            .pictures
-                            .document_raster(entry.key, Arc::clone(&bytes), session)
-                            .is_ok() =>
-                    {
-                        State::Decoding
-                    }
+            let bytes = match &mut entry.state {
+                State::Reading(_, reply) => match reply.try_recv() {
+                    Ok(Ok(bytes)) => Some(bytes),
                     Err(oneshot::error::TryRecvError::Empty) => continue,
-                    _ => State::Failed,
+                    _ => {
+                        entry.state = State::Failed;
+                        continue;
+                    }
+                },
+                State::Waiting(bytes, release) => {
+                    if *release == self.pictures.document_release() {
+                        continue;
+                    }
+                    Some(Arc::clone(bytes))
+                }
+                _ => None,
+            };
+            if let Some(bytes) = bytes {
+                entry.state = match self.pictures.document_raster(
+                    entry.key,
+                    Arc::clone(&bytes),
+                    session,
+                    Some(waker),
+                ) {
+                    Ok(()) => State::Decoding,
+                    Err(DocumentRasterError::Capacity(release)) => State::Waiting(bytes, release),
+                    Err(DocumentRasterError::TooLarge) => State::Failed,
                 };
             }
             if matches!(entry.state, State::Decoding) {
@@ -152,7 +169,7 @@ impl Rasters {
         let mut available = PENDING.saturating_sub(
             entries
                 .iter()
-                .filter(|entry| matches!(entry.state, State::Reading(..)))
+                .filter(|entry| matches!(entry.state, State::Reading(..) | State::Waiting(..)))
                 .count(),
         );
         for target in targets {
@@ -220,4 +237,89 @@ pub(super) fn path(root: &str, url: &str) -> Option<Arc<str>> {
         .collect::<Option<Vec<_>>>()?
         .join("/");
     crate::file_tabs::raster_path(root, &path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    #[test]
+    fn visible_rasters_resume_after_encoded_capacity_is_released() {
+        let pictures = Arc::new(Pictures::none());
+        let rasters = Rasters::new(Arc::clone(&pictures));
+        let session = SessionKey::new("local", "feed");
+        let root: Arc<str> = "/workspace".into();
+        let timeout = Duration::from_secs(10);
+        // these registered documents keep all 32 MiB charged even after decode fails
+        let filler: Arc<[u8]> = vec![0; 8 << 20].into();
+        let reserved = [ImageKey(1), ImageKey(2), ImageKey(3), ImageKey(4)];
+        for key in reserved {
+            pictures
+                .document_raster(key, Arc::clone(&filler), &session, None)
+                .unwrap();
+        }
+        assert!(pictures.store().wait_idle(timeout));
+
+        let hub = ev_live::Hub::new(
+            Arc::new(ev_live::Firehose::new(ev_live::Params {
+                sessions: 0,
+                ..Default::default()
+            })),
+            ev_live::Wakes::new(|| {}),
+            ev_live::Config::default(),
+        );
+        let woken = Arc::new(AtomicBool::new(false));
+        let waker = ev_host::Waker::new(Arc::clone(&woken), Arc::new(|| {}));
+        let target = |row| Target {
+            row,
+            url: format!("image-{row}.png").into(),
+        };
+        let png: Arc<[u8]> = tiny_skia::Pixmap::new(2, 1)
+            .unwrap()
+            .encode_png()
+            .unwrap()
+            .into();
+        for row in 1..=2 {
+            let (send, reply) = oneshot::channel();
+            send.send(Ok(Arc::clone(&png))).unwrap();
+            rasters.entries.lock().push(Entry {
+                target: target(row),
+                root: Arc::clone(&root),
+                epoch: 0,
+                key: ImageKey(10 + row),
+                state: State::Reading(CancellationToken::new(), reply),
+            });
+        }
+        let sync = |count| {
+            rasters.sync(
+                (1..=count).map(target).collect(),
+                (&session, &root, 0),
+                (&hub.document_images(), None),
+                &waker,
+            )
+        };
+        sync(3);
+        assert_eq!(
+            rasters.entries.lock().len(),
+            PENDING,
+            "do not start a third read"
+        );
+        assert!(!rasters.needs_frame(|_| false), "do not spin while full");
+        pictures.forget_document_raster(reserved[0]);
+        assert!(
+            woken.swap(false, Ordering::AcqRel) && rasters.needs_frame(|_| false),
+            "releasing encoded bytes must schedule a frame without input or a decode completion"
+        );
+        sync(3);
+        assert!(pictures.store().wait_idle(timeout));
+        sync(3);
+        for row in 1..=2 {
+            assert_eq!(
+                rasters.ready(row, &target(row).url),
+                Some(ImageKey(10 + row))
+            );
+        }
+    }
 }
