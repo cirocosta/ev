@@ -37,6 +37,234 @@ fn click_at(rig: &mut Rig, rect: Rect) {
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
 }
 
+mod session_clipboard {
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
+    use ev_desk::app::Setup;
+    use ev_host::{Button, Event, Host, Modifiers, Pointer, PointerKind};
+    use ev_live::{Batch, BoxFuture, Firehose, RequestError, SessionKey, Source, Status};
+    use tokio::sync::{mpsc::Sender, oneshot};
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    const SHORT: &str = "0123456789ab";
+    const COPY_ID: &str = "Copy Session ID";
+    const COPY_PATH: &str = "Copy Transcript Path";
+    const PATH: &str = "/source-storage/retained/opaque-transcript.jsonl";
+    type Answer = oneshot::Sender<Result<String, RequestError>>;
+
+    struct Journals {
+        fixture: common::Fixture,
+        asked: mpsc::Sender<(SessionKey, Answer)>,
+    }
+
+    impl Source for Journals {
+        fn follow(
+            &self,
+            session: SessionKey,
+            after: u64,
+            cancel: CancellationToken,
+            out: Sender<Batch>,
+        ) -> BoxFuture<'static, ()> {
+            self.fixture.follow(session, after, cancel, out)
+        }
+
+        fn watch(
+            &self,
+            cancel: CancellationToken,
+            out: Sender<ev_live::DirectoryUpdate>,
+        ) -> BoxFuture<'static, ()> {
+            self.fixture.watch(cancel, out)
+        }
+
+        fn journal_path(
+            &self,
+            session: SessionKey,
+        ) -> BoxFuture<'static, Result<String, RequestError>> {
+            let (send, recv) = oneshot::channel();
+            self.asked.send((session, send)).unwrap();
+            Box::pin(async {
+                recv.await
+                    .unwrap_or_else(|_| Err(RequestError::new("test ended")))
+            })
+        }
+    }
+
+    fn rig() -> (Rig, mpsc::Receiver<(SessionKey, Answer)>) {
+        let fixture = common::Fixture::parse(&journal_titled("A session", &[("hi", "hello")]));
+        let (asked, requests) = mpsc::channel();
+        let mut setup = Setup::new(Arc::new(Journals { fixture, asked }));
+        setup.open = vec![SessionKey::new("alpha", ID)];
+        let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
+        rig.settle("the session is live", |desk| {
+            desk.feed()
+                .is_some_and(|feed| feed.snapshot().status == Status::Live)
+        });
+        (details(rig), requests)
+    }
+
+    fn right_click(rig: &mut Rig, label: &str) {
+        let at = rig.center_of(label).expect("the chip");
+        let (x, y) = (at.x, at.y);
+        rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
+        rig.pump();
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            rig.send(Event::Pointer(Pointer {
+                kind,
+                position: (x, y),
+                button: Some(Button::Right),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: ev_host::Time::default(),
+            }));
+            rig.pump();
+        }
+    }
+
+    fn settle_frame(rig: &mut Rig, mut done: impl FnMut(&Rig) -> bool) {
+        let start = Instant::now();
+        loop {
+            rig.pump();
+            if done(rig) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no clipboard result"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn primary_click_copies_the_full_id_without_lookup() {
+        let (mut rig, requests) = rig();
+        rig.click_label(SHORT);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(ID));
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn right_click_offers_id_and_source_path_without_copying_until_picked() {
+        let (mut rig, requests) = rig();
+        right_click(&mut rig, SHORT);
+        assert!(rig.center_of(COPY_ID).is_some());
+        assert!(rig.center_of(COPY_PATH).is_some());
+        assert_eq!(rig.script.host().clipboard_writes(), 0);
+        assert!(requests.try_recv().is_err());
+        rig.click_label(COPY_ID);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(ID));
+        assert!(rig.center_of(COPY_PATH).is_none());
+        assert!(requests.try_recv().is_err());
+
+        right_click(&mut rig, SHORT);
+        rig.click_label(COPY_PATH);
+        let (key, answer) = requests.try_recv().expect("journal lookup");
+        assert_eq!(key, SessionKey::new("alpha", ID));
+        assert!(rig.center_of(COPY_PATH).is_none());
+        assert_eq!(rig.script.host().clipboard_writes(), 1);
+        answer.send(Ok(PATH.into())).unwrap();
+        settle_frame(&mut rig, |rig| {
+            rig.script.host().clipboard.as_deref() == Some(PATH)
+        });
+    }
+
+    #[test]
+    fn menus_close_on_escape_and_follow_the_right_clicked_pane() {
+        use ev_desk::keys::{Action, PaneAction};
+
+        const OTHER: &str = "abcdef9876543210abcdef9876543210";
+        const OTHER_SHORT: &str = "abcdef987654";
+        let (mut rig, requests) = rig();
+        rig.resize(1800.0, 700.0);
+        rig.desk().run(Action::Pane(PaneAction::Merge));
+        rig.nudge();
+        let left = rig.desk().panes().command();
+        rig.desk()
+            .open_session_beside(left, &SessionKey::new("alpha", OTHER));
+        rig.nudge();
+        let mut rig = details(rig);
+
+        right_click(&mut rig, SHORT);
+        assert!(rig.center_of(COPY_ID).is_some());
+        rig.key(ev_host::Key::Escape, Modifiers::NONE, ev_host::code::ESCAPE);
+        assert!(rig.center_of(COPY_ID).is_none());
+        assert_eq!(rig.script.host().clipboard_writes(), 0);
+
+        right_click(&mut rig, SHORT);
+        let other = rig.center_of(OTHER_SHORT).expect("neighbor chip");
+        rig.click(other.x, other.y);
+        assert!(rig.center_of(COPY_ID).is_none());
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(OTHER));
+
+        right_click(&mut rig, SHORT);
+        right_click(&mut rig, OTHER_SHORT);
+        let geometry = rig.script.handler().geometry();
+        assert_eq!(
+            (0..geometry.len())
+                .filter_map(|i| geometry.node(i))
+                .filter(|node| node.label() == COPY_PATH && node.role() == ev_ui::Role::MenuItem)
+                .count(),
+            1,
+        );
+        rig.click_label(COPY_PATH);
+        let (key, _) = requests.try_recv().expect("neighbor lookup");
+        assert_eq!(key, SessionKey::new("alpha", OTHER));
+    }
+
+    #[test]
+    fn a_path_reply_does_not_overwrite_a_newer_copy_in_its_frame() {
+        use ev_desk::wiring::Mail;
+
+        let (mut rig, requests) = rig();
+        right_click(&mut rig, SHORT);
+        rig.click_label(COPY_PATH);
+        let (_, answer) = requests.try_recv().expect("journal lookup");
+        answer.send(Ok(PATH.into())).unwrap();
+        let inbox = rig.desk().inbox().clone();
+        let start = Instant::now();
+        let reply = loop {
+            if let Some(mail) = inbox.pop() {
+                assert!(matches!(&mail, Mail::ClipboardCopy(_, Ok(path)) if path == PATH));
+                break mail;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "no path reply");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let at = rig.center_of(SHORT).expect("chip");
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            rig.send(Event::Pointer(Pointer::new(kind, (at.x, at.y))));
+        }
+        inbox.push(reply, &rig.script.host().waker());
+        rig.pump();
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(ID));
+        assert_eq!(rig.script.host().clipboard_writes(), 1);
+    }
+
+    #[test]
+    fn a_failed_lookup_does_not_write_the_clipboard() {
+        let (mut rig, requests) = rig();
+        rig.click_label(SHORT);
+        right_click(&mut rig, SHORT);
+        rig.click_label(COPY_PATH);
+        let (_, answer) = requests.try_recv().expect("journal lookup");
+        answer
+            .send(Err(RequestError::new("test path unavailable")))
+            .unwrap();
+        settle_frame(&mut rig, |rig| {
+            says(
+                rig,
+                "Could not copy: could not find the journal: test path unavailable",
+            )
+        });
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(ID));
+        assert_eq!(rig.script.host().clipboard_writes(), 1);
+    }
+}
+
 #[test]
 fn the_facts_say_where_the_session_stands() {
     let rig = details(Rig::with_journal(&journal_titled(
