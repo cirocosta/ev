@@ -20,7 +20,11 @@ flowchart LR
     J --> C[Chronological Chart]
 ```
 
-Verification: serial model and command, overlapping subagents, and a slow or interrupted operation. Use deterministic EV replay fixtures and Linux EV's normal rendering entry point. Check clipped ranges, stack-width conservation, stale result rejection after session/range changes, and pointer/keyboard exploration. Capture the actual application; record render/work counts separately from visual proof. Native macOS cadence requires a device run.
+For verification, replay serial calls, overlapping subagents, and an
+interrupted operation. Check clipped ranges, stack widths, stale results
+after changing sessions or ranges, and pointer and keyboard navigation.
+The capture recipes below verify what Desk draws. Measure native frame
+cadence separately on a Mac.
 
 ## Implementation
 
@@ -30,7 +34,7 @@ Verification: serial model and command, overlapping subagents, and a slow or int
 - A shell call splits into *before process start*, *process lifetime*, and *after measured exit* only when exactly one matching completed lifecycle is inside its observed invocation. An open, lost, ambiguous, or out-of-bounds lifecycle leaves the observed call unsplit. Time outside the process is not labeled CPU, transport, or queue time without evidence.
 - Whole-window elapsed time can exceed the activity in the graph when there are gaps between turns. Overlapping work can make the reverse true. Unattributed time within a turn is explicit in Hot paths and is the unfilled part of the turn in By turn.
 - The existing cancellable receipt worker folds and flattens; the UI holds an immutable profile, looks up selected IDs, and declares only visible bars. Per-depth width bins allow viewport lookup without walking invisible spans. Each of up to nine depths admits at most 48 legible frames; zooming into a frame increases resolution. When small frames are hidden, Inspect small frames divides the activity-weight range into sections. Previous section, Next section and Zoom out navigate those sections, even when the underlying events overlap in time. No full trace is sorted, parsed or flattened on the UI thread. Temporary aggregate data is dropped in the worker, and the outgoing snapshot uses the existing retirement path.
-- The [Chromium flame chart data provider](https://github.com/ChromeDevTools/devtools-frontend/blob/main/front_end/panels/timeline/TimelineFlameChartDataProvider.ts#L1051-L1067) keeps time and duration data outside the paint loop. Its chronology and EV's weight-space are different data. [DevTools' table implementations](https://github.com/ChromeDevTools/devtools-frontend/blob/main/front_end/panels/timeline/TimelineTreeView.ts) are a reference for later bottom-up and event-log views, not new requirements for this PR.
+- The [Chromium flame chart data provider](https://github.com/ChromeDevTools/devtools-frontend/blob/main/front_end/panels/timeline/TimelineFlameChartDataProvider.ts#L1051-L1067) keeps time and duration data outside the paint loop. Its chronology and EV's weight-space are different data. [DevTools' table implementations](https://github.com/ChromeDevTools/devtools-frontend/blob/main/front_end/panels/timeline/TimelineTreeView.ts) show bottom-up and event-log views, which EV's profiler does not provide.
 
 ## Historical Linux captures
 

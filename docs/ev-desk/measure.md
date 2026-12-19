@@ -143,7 +143,7 @@ nothing when off.
   rectangle in window points, padding, gap, direction, flags (`hit`,
   `focus`, `clip`, `scroll`, `float`), and for text its content (cut to
   80 characters), first baseline, font size, line height and line count.
-  The toolkit documents the format in `crates/ev-ui/src/dump.rs`.
+  See the [toolkit dump format](https://github.com/cirocosta/ev-ui/blob/103e204ef4479bc197c03302c5ed0a6834b9c069/crates/ev-ui/src/dump.rs).
   Virtual lists (the feed, the sidebar's session list) draw retained
   rows, not nodes. While a pose is dumped or guided, each list reports
   what it showed, and the dump lists it after the table's nodes. Such a

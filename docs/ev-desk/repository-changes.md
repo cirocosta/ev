@@ -37,21 +37,18 @@ narrow for both sides.
 **Pull Requests** lists open and draft GitHub pull requests for the selected
 worktree. The server that owns the worktree resolves its GitHub `origin` and
 uses its configured repository access. The list is an inbox: selecting a row
-opens that pull request in
-its own movable view tab, and selecting the same row again focuses the tab
-it already has. Tabs are identified by the checkout, repository and pull
+opens that pull request in a movable tab. Selecting the row again
+focuses the existing tab. Tabs are identified by the checkout, repository and pull
 number, so the same number on another machine or checkout is a different tab.
 A restored tab keeps the repository it was saved with: if the checkout now
 resolves elsewhere, the tab refuses the read instead of showing another
 repository's pull request.
-The
-tab shows the conversation and inline review threads. Each written entry shows
-its author and the time GitHub recorded, in the reader's local zone. The
-discussion and the file threads are separate groups; a review GitHub files only
-to carry inline comments is left out, while approvals, requests for changes and
-written reviews stay. **Refresh** rechecks
-the checkout's repository and reads the conversation again without hiding
-the text or losing the reading position. If the checkout now points to a
+The tab separates the discussion from inline file threads. Each entry
+shows its author and GitHub's timestamp in your time zone. The discussion
+omits empty reviews that only carry inline comments; the comments still
+appear in their file threads. Approvals, requests for changes, and written
+reviews stay. **Refresh** checks the checkout again and updates the
+conversation without hiding it or moving your reading position. If the checkout now points to a
 different repository, the tab refuses that read and keeps its content.
 **Start session** stages the pull request in the composer on that server.
 Submitting the composer prepares the session; opening the list or reading

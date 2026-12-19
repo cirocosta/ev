@@ -103,11 +103,12 @@ network time and total resident memory need separate measurements.
 ### Cmd-P remote-tree refresh
 
 ```sh
-CARGO_BUILD_JOBS=4 flock /tmp/ev-cargo.lock cargo test --locked --release -p ev-desk \
+CARGO_BUILD_JOBS=4 cargo test --locked --release -p ev-desk \
   --lib headless_refresh_timings -- --ignored --nocapture --test-threads=1
 ```
 
-The headless run stages synthetic remote replies before each mailbox drain.
+Run on an idle machine without another build. The test stages synthetic
+remote replies before each mailbox drain.
 It measures listing application, path walk/join/sort, worker-slot submission
 (including any dropped payload), and elapsed time for the whole drain. It
 compares 200 and 10,000 known files, with unchanged-name and badge-only

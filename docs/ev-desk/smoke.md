@@ -27,11 +27,11 @@ window tests against the fake server instead:
 
 | Step | Test |
 | --- | --- |
-| Send | `tests/composer.rs` `enter_sends_the_message_with_a_fresh_input_id_and_the_field_clears_when_it_is_accepted`, `a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id` |
-| Steer, queue | `tests/composer.rs` `a_running_turn_shows_stop_and_enter_steers_and_cmd_enter_queues` |
-| Stop | `tests/composer.rs` `escape_stops_a_running_turn_and_otherwise_returns_to_the_feed`; `tests/commands.rs` `a_changed_stop_key_stops_the_turn_and_esc_only_leaves_the_box` |
-| Approve, deny | `tests/composer.rs` `approve_and_deny_send_the_decision`; `tests/desk.rs` `the_approve_button_sends_a_decide_request_and_the_approval_goes`; `tests/approval.rs` `a_click_on_deny_sends_a_denial_once` |
-| Answer a question | `tests/composer.rs` `a_question_is_answered_through_its_second_query_and_submitted_with_the_last_button` |
+| Send and retry | [composer.rs](../../crates/ev-desk/tests/desk/composer.rs): `enter_sends_the_message_with_a_fresh_input_id_and_the_field_clears_when_it_is_accepted`, `a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id` |
+| Steer, queue, stop | [composer.rs](../../crates/ev-desk/tests/desk/composer.rs): `enter_steers_cmd_enter_queues_and_escape_stops_a_running_turn` |
+| Fixed composer keys | [commands.rs](../../crates/ev-desk/tests/desk/commands.rs): `retired_composer_overrides_cannot_disable_send_queue_newline_or_stop` |
+| Approve, deny | [composer.rs](../../crates/ev-desk/tests/desk/composer.rs): `approve_and_deny_send_the_decision` |
+| Answer a question | [composer.rs](../../crates/ev-desk/tests/desk/composer.rs): `a_question_is_answered_through_its_second_query_and_submitted_with_the_last_button` |
 
 ## State round trip: `scripts/desk-state-roundtrip.sh`
 

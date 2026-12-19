@@ -199,6 +199,7 @@ geometry changes during it.
 | Request size | 16 KiB of JSON |
 | `timeout_ms` | 1 to 30000, default 10000 |
 | `text` | 4096 bytes |
+| `app_path` | 1,024 UTF-8 bytes |
 | `name`, `app`, `title`, `value` | 512 bytes each |
 | Other string fields | 128 bytes each |
 | `depth` | `snapshot`: default 3, maximum 20. `find` and `wait`: default 20, maximum 50 |
