@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_client::Endpoint;
-use ev_desk::app::Setup;
+use ev_desk::app::{Desk, Setup};
 use ev_desk::keys::{Action, PaneAction};
 use ev_desk::panes::Resource;
+use ev_desk::views::Body;
 use ev_live::{ClientConfig, ClientSource, Firehose, SessionKey, Source, Status};
 use serde_json::json;
 
@@ -421,7 +422,9 @@ fn pull_summary_disclosure_and_native_changes_keep_one_tab() {
     wait_label(&mut rig, "Show description");
     click_row(&mut rig, "Changes");
     held.release.send(()).unwrap();
-    wait_label(&mut rig, "+new line");
+    rig.settle("the new line is presented", |desk| {
+        painted_patch(desk, "new line")
+    });
     assert_eq!(
         server.seen_where("GET", &files)[0].path,
         format!("{files}?page=1")
@@ -473,7 +476,7 @@ fn both_summary_pins_are_required_before_a_held_file_page_can_render() {
         held.release.send(()).unwrap();
         wait_label(&mut rig, "Could not verify the pull request revision.");
         assert!(
-            rig.center_of("+unverified change").is_none(),
+            !painted_patch(rig.desk(), "unverified change"),
             "missing {missing}"
         );
         assert!(rig.center_of("Reload changes").is_some());
@@ -514,12 +517,90 @@ fn a_changed_pull_revision_does_not_display_the_new_patch_under_an_old_summary()
         &mut rig,
         "The pull request changed. Refresh to read the latest revision.",
     );
-    assert!(rig.center_of("+new revision").is_none());
+    assert!(!painted_patch(rig.desk(), "new revision"));
     summary["head_sha"] = json!("3".repeat(40));
     server.set_route("GET", &detail, 200, summary);
     click_row(&mut rig, "Reload changes");
-    wait_label(&mut rig, "+new revision");
+    rig.settle("the refreshed revision is presented", |desk| {
+        painted_patch(desk, "new revision")
+    });
     assert_eq!(server.seen_where("GET", &files).len(), 2);
+}
+
+fn painted_patch(desk: &Desk, needle: &str) -> bool {
+    let views = desk.views();
+    let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
+        panic!("expected a pull request tab");
+    };
+    review.patch_rows().any(|row| {
+        row.chunk
+            .into_iter()
+            .flat_map(ev_draw::chunk::Chunk::texts)
+            .any(|text| text.shaped.source() == Some(needle))
+    })
+}
+
+#[test]
+fn narrow_pull_patch_presents_only_the_viewport_and_resets_for_another_file() {
+    let server = FakeServer::start("alpha");
+    let path = repo(&server, "paint");
+    let detail = format!("{path}/42");
+    let mut summary = conversation("paint", 42, "Fix paint", "Discussion on paint", &[]);
+    summary["head_sha"] = json!("1".repeat(40));
+    summary["base_sha"] = json!("2".repeat(40));
+    server.set_route("GET", &detail, 200, summary);
+    let mut patch = String::from("@@ -1,0 +1,239 @@\n+fixture start\n");
+    for n in 1..238 {
+        patch.push_str(&format!("+{n:03} {}\n", "near-limit ".repeat(12)));
+    }
+    patch.push_str("+fixture tail");
+    assert!((30_000..=32_768).contains(&patch.len()));
+    server.set_route(
+        "GET",
+        &format!("{detail}/files"),
+        200,
+        json!({
+            "repository": "example/paint", "number": 42, "page": 1,
+            "head_sha": "1".repeat(40), "base_sha": "2".repeat(40), "items": [
+                {"path":"src/large.rs", "status":"modified", "additions":239, "deletions":0,
+                 "patch_state":"available", "patch":patch},
+                {"path":"src/short.rs", "status":"modified", "additions":1, "deletions":0,
+                 "patch_state":"available", "patch":"@@ -1,0 +1 @@\n+short fixture"}
+            ]
+        }),
+    );
+    let mut rig = open_pulls(&server);
+    rig.resize(640.0, 520.0);
+    wait_label(&mut rig, "#42 Fix paint");
+    click_row(&mut rig, "#42 Fix paint");
+    wait_label(&mut rig, "Discussion on paint");
+    click_row(&mut rig, "Changes");
+    wait_label(&mut rig, "src/large.rs");
+    rig.settle("patch is painted in the shared virtual surface", |desk| {
+        painted_patch(desk, "fixture start")
+    });
+    assert!(!painted_patch(rig.desk(), "fixture tail"));
+    let (count, clip) = {
+        let views = rig.desk().views();
+        let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
+            panic!("expected a pull request tab");
+        };
+        (review.patch_rows().count(), review.patch_clip())
+    };
+    assert!((1..80).contains(&count), "{count} patch rows present");
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -100_000.0), ScrollUnit::Pixels)
+            .with_position((clip.x + clip.w * 0.5, clip.y + clip.h * 0.5)),
+    ));
+    rig.settle("the patch tail is painted", |desk| {
+        painted_patch(desk, "fixture tail")
+    });
+    assert!(!painted_patch(rig.desk(), "fixture start"));
+    click_row(&mut rig, "src/short.rs");
+    rig.settle("switching files reveals the short patch", |desk| {
+        painted_patch(desk, "short fixture")
+    });
+    assert!(!painted_patch(rig.desk(), "fixture tail"));
 }
 
 /// A fixture with every shape the reader groups: written comments with and

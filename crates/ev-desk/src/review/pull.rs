@@ -20,8 +20,10 @@ use ev_protocol::{
 };
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
+pub(crate) use super::diff::PullPatch;
 use super::{
     PullTarget,
+    diff::Diff,
     page::{bar, column, rule, state, text},
     same_repository,
 };
@@ -82,6 +84,7 @@ pub(super) struct Pull {
     changes: bool,
     description_closed: bool,
     files: Option<Arc<Reply>>,
+    patches: Vec<Option<PullPatch>>,
     files_request: Option<u32>,
     files_error: Option<String>,
     selected_file: usize,
@@ -121,6 +124,7 @@ impl Pull {
             changes: false,
             description_closed: false,
             files: None,
+            patches: Vec::new(),
             files_request: None,
             files_error: None,
             selected_file: 0,
@@ -214,7 +218,11 @@ impl Pull {
             return false;
         }
         self.pending = None;
-        let PullsAnswer { reply, prose } = answer;
+        let PullsAnswer {
+            reply,
+            prose,
+            files,
+        } = answer;
         match lane {
             Lane::Resolve => match reply {
                 Ok(reply) => match reply.as_ref() {
@@ -278,14 +286,16 @@ impl Pull {
                 Err(error) => self.keep_last_read(error.to_string()),
             },
             Lane::Files(page) => match answer_file_page(self, page, reply) {
-                Ok(files) => {
-                    self.files = Some(files);
+                Ok(reply) => {
+                    self.files = Some(reply);
+                    self.patches = files;
                     self.files_error = None;
                     self.selected_file = 0;
                     self.patch_scroll_reset = true;
                 }
                 Err(message) => {
                     self.files = None;
+                    self.patches.clear();
                     self.files_error = Some(message);
                 }
             },
@@ -360,6 +370,7 @@ impl Pull {
 
     fn reset_files(&mut self) {
         self.files = None;
+        self.patches.clear();
         self.files_error = None;
         self.files_request = self.changes.then_some(1);
         self.selected_file = 0;
@@ -438,6 +449,7 @@ pub(super) fn show(
     ui: &mut Ui,
     styles: &Styles,
     pull: &mut Pull,
+    diff: &mut Diff,
     width: f32,
     clipboard: &mut FeedClipboard,
 ) {
@@ -550,7 +562,7 @@ pub(super) fn show(
             .size(Sizing::grow_between(0.0, measure), Sizing::GROW)
             .padding(Edges::xy(0.0, space::S4));
         if pull.changes {
-            changes(ui, styles, pull);
+            changes(ui, styles, pull, diff, clipboard);
         } else {
             match pull.detail.as_deref() {
                 Some(Reply::Conversation(detail)) => {
@@ -626,7 +638,13 @@ fn totals(ui: &mut Ui, styles: &Styles, added: Option<u64>, removed: Option<u64>
     }
 }
 
-fn changes(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
+fn changes(
+    ui: &mut Ui,
+    styles: &Styles,
+    pull: &mut Pull,
+    diff: &mut Diff,
+    clipboard: &mut FeedClipboard,
+) {
     if let Some(error) = &pull.files_error {
         state(ui, styles, error);
         ui.container(Id::new("file-controls"), &bar(), |ui| {
@@ -741,12 +759,32 @@ fn changes(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
             totals(ui, styles, Some(file.additions), Some(file.deletions));
         });
     });
-    let id = Id::new("patch").with(pull.number);
+    let patch = pull
+        .patches
+        .get(pull.selected_file)
+        .and_then(Option::as_ref);
     if std::mem::take(&mut pull.patch_scroll_reset) {
-        ui.set_scroll_offset(id, 0.0);
+        diff.show_pull_patch(patch);
     }
-    let style = Style::column().size(Sizing::GROW, Sizing::GROW);
-    ui.scroll(id, &style, |ui| patch(ui, styles, file));
+    let Some(patch) = patch else {
+        state(
+            ui,
+            styles,
+            "Patch unavailable here. Open Files on GitHub for the full change.",
+        );
+        return;
+    };
+    if patch.clipped {
+        state(
+            ui,
+            styles,
+            "Showing the first 240 patch lines. Open Files on GitHub for the rest.",
+        );
+    }
+    let response = diff.view.declare(ui);
+    if let Some((order, text)) = response.selection_copy {
+        clipboard.offer(order, FeedCopy::Text(text));
+    }
 }
 
 fn open_files_on_github(ui: &mut Ui, styles: &Styles, pull: &Pull) {
@@ -760,51 +798,6 @@ fn open_files_on_github(ui: &mut Ui, styles: &Styles, pull: &Pull) {
         )
     {
         crate::app::open_url(&format!("{url}/files"));
-    }
-}
-
-fn patch(ui: &mut Ui, styles: &Styles, file: &ev_protocol::github_pulls::PullFile) {
-    const ROW_LIMIT: usize = 240;
-    let Some(patch) = file
-        .patch
-        .as_deref()
-        .filter(|p| !p.is_empty() && p.len() <= 32 << 10 && file.patch_state == "available")
-    else {
-        state(
-            ui,
-            styles,
-            "Patch unavailable here. Open Files on GitHub for the full change.",
-        );
-        return;
-    };
-    let mut truncated = false;
-    for (index, line) in patch.lines().enumerate() {
-        if index == ROW_LIMIT {
-            truncated = true;
-            break;
-        }
-        let fill = match line.as_bytes().first() {
-            Some(b'+') => Some(role::ADDED_BG),
-            Some(b'-') => Some(role::REMOVED_BG),
-            Some(b'@') => Some(role::FILL_1),
-            _ => None,
-        };
-        let mut row = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(space::S8, space::S4));
-        if let Some(fill) = fill {
-            row = row.fill(Paint::indexed(fill));
-        }
-        ui.container(Id::new("patch-row").with(index as u64), &row, |ui| {
-            text(ui, styles, "line", line, Type::MONO, role::TEXT, true);
-        });
-    }
-    if truncated {
-        state(
-            ui,
-            styles,
-            "Showing the first 240 patch lines. Open Files on GitHub for the rest.",
-        );
     }
 }
 
@@ -1401,6 +1394,7 @@ mod tests {
             PullsAnswer {
                 reply: Ok(Arc::new(Reply::Conversation(conversation))),
                 prose: Vec::new(),
+                files: Vec::new(),
             }
         ));
         pull
@@ -1413,6 +1407,7 @@ mod tests {
                 message: message.into(),
             }))),
             prose: Vec::new(),
+            files: Vec::new(),
         }
     }
 

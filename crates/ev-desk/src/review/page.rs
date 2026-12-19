@@ -89,7 +89,7 @@ pub(super) fn show(
     review.graph.marks.clear();
     review.graph.clip = None;
     if let Some(pull) = review.pull.as_mut() {
-        super::pull::show(ui, styles, pull, width, clipboard);
+        super::pull::show(ui, styles, pull, &mut review.diff, width, clipboard);
         return None;
     }
     let keys = ui.scoped(super::pinned::KEYS);
