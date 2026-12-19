@@ -1789,11 +1789,7 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
         kid.answer(
             158.3,
             171.0,
-            &[(
-                "k1",
-                "read_file",
-                json!({"path": "/work/ev/docs/desk.md"}),
-            )],
+            &[("k1", "read_file", json!({"path": "/work/ev/docs/desk.md"}))],
             "",
         );
         kid.result("k1", 171.1, 171.6, "rows");

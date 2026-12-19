@@ -334,7 +334,7 @@ impl Removal {
                 });
             }
             Err(Errno::NOTDIR | Errno::LOOP) => {
-                os(rf::unlinkat(parent, name, rf::AtFlags::empty()))?
+                os(rf::unlinkat(parent, name, rf::AtFlags::empty()))?;
             }
             Err(err) => return os(Err(err)),
         }

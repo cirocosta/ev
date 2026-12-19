@@ -323,22 +323,21 @@ fn worker_loop(shared: &Arc<Shared>) {
         };
         let watchdog = Deadline::new(job.cancel.clone(), shared.options.timeout);
         let session = job.session.upgrade();
-        if let Some(session) = &session {
-            if matches!(session.begin_bug_attempt(&job.report), Ok(true)) {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    session.process_bug(&job.report, shared.backend.as_ref(), &job.cancel)
-                }));
-                // A watchdog expiry consumes the durable attempt too. Shutdown
-                // may prevent this append; the next owner settles exhaustion.
-                match outcome {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        let _ = session.bug_error(&job.report, &error.to_string());
-                    }
-                    Err(_) => {
-                        let _ =
-                            session.bug_error(&job.report, "bug investigation failed internally");
-                    }
+        if let Some(session) = &session
+            && matches!(session.begin_bug_attempt(&job.report), Ok(true))
+        {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                session.process_bug(&job.report, shared.backend.as_ref(), &job.cancel)
+            }));
+            // A watchdog expiry consumes the durable attempt too. Shutdown
+            // may prevent this append; the next owner settles exhaustion.
+            match outcome {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    let _ = session.bug_error(&job.report, &error.to_string());
+                }
+                Err(_) => {
+                    let _ = session.bug_error(&job.report, "bug investigation failed internally");
                 }
             }
         }

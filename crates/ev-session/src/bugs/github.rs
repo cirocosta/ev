@@ -78,9 +78,6 @@ impl GitHub {
             .collect()
     }
     pub fn find(&self, id: &str, cancel: &AtomicBool) -> Result<Option<String>> {
-        if !crate::valid_id(id) {
-            return Err(SessionError::invalid("invalid bug report identity"));
-        }
         // Repository.issues excludes pull requests and includes both open
         // and closed issues. Walk oldest first so new issues append at the end.
         const QUERY: &str = "query($after: String, $first: Int!) {
@@ -91,10 +88,13 @@ impl GitHub {
                 }
             }
         }";
+        const PAGE_SIZE: usize = 50;
+        if !crate::valid_id(id) {
+            return Err(SessionError::invalid("invalid bug report identity"));
+        }
         let marker = format!("<!-- ev-report:{id} -->");
         let mut after: Option<String> = None;
         let mut seen = HashSet::new();
-        const PAGE_SIZE: usize = 50;
         let mut first = PAGE_SIZE;
         let until = Instant::now() + Duration::from_secs(90);
         loop {
