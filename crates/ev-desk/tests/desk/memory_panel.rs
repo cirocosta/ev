@@ -119,6 +119,45 @@ fn changes(server: &Server) -> Vec<(String, ev_live::FactChange)> {
 const HELD: &str = "Use the subprocess harness for tool tests.";
 
 #[test]
+fn wrapped_fact_stays_clear_of_its_hover_actions() {
+    // An unbroken run can exceed the width of the text column.
+    let text = format!(
+        "{} is the generated fixture name. Use it in tests.",
+        "W".repeat(120)
+    );
+    let (mut rig, _server) = memory_rig::details(store(&[("m1", LEVEL_SESSION, &text)]));
+    let text_rect = |rig: &Rig| {
+        let geometry = rig.script.handler().geometry();
+        (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .find(|n| n.role() == ev_ui::Role::Label && n.label() == text)
+            .expect("fact text label")
+            .rect()
+    };
+    let row = node(&rig, &text).expect("fact row");
+    let rest = text_rect(&rig);
+    assert!(rest.h > 22.0, "the fact wraps: {rest:?}");
+    let actions = ["Edit", "Move to", "Forget"];
+    assert!(actions.iter().all(|label| !labelled(&rig, label)));
+
+    hover(&mut rig, &text);
+    assert_eq!(
+        node(&rig, &text),
+        Some(row),
+        "hover must not resize the row"
+    );
+    assert_eq!(text_rect(&rig), rest, "hover must not reflow the text");
+    for label in actions {
+        let button = node(&rig, label).unwrap_or_else(|| panic!("no {label:?} button"));
+        let overlap = rest.intersect(button);
+        assert!(
+            overlap.w <= 0.0 || overlap.h <= 0.0,
+            "fact text {rest:?} overlaps the {label} button {button:?}"
+        );
+    }
+}
+
+#[test]
 fn remember_something_adds_a_fact_of_the_session_and_it_shows_at_once() {
     let (mut rig, server) = memory_rig::details(store(&[("m1", LEVEL_SESSION, HELD)]));
     assert!(labelled(&rig, HELD), "the session's own fact is listed");
