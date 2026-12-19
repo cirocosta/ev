@@ -684,6 +684,20 @@ impl Transport {
         .await
     }
 
+    pub async fn github_pull_files(
+        &self,
+        repo: &ev_protocol::git_review::GitHubRepository,
+        number: u64,
+        page: u32,
+    ) -> Result<ev_protocol::github_pulls::PullFiles, Error> {
+        self.get_json(&format!(
+            "/v1/github/repos/{}/{}/pulls/{number}/files?page={page}",
+            crate::escape(&repo.owner),
+            crate::escape(&repo.name)
+        ))
+        .await
+    }
+
     /// Immediate folders on this host, on a trusted local transport.
     pub async fn host_directories(
         &self,

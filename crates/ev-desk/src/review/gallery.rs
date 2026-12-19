@@ -537,6 +537,14 @@ fn pull_answer(
             "repository":REPO,"source":"warm","has_more":false,
             "items": if state == 2 { vec![] } else { vec![item, json!({"number":41,"title":"Document checkout selection","state":"draft","author":{"login":"eli"}})] },
         })).expect("synthetic pull page")),
+        Request::Files(_, number, page) => Reply::Files(serde_json::from_value(json!({
+            "repository": REPO, "number": number, "page": page, "next": null,
+            "head_sha": "1".repeat(40), "base_sha": "2".repeat(40),
+            "additions": 1, "deletions": 1, "items": [{
+                "path": "src/review.rs", "status": "modified", "additions": 1, "deletions": 1,
+                "patch_state": "available", "patch": "@@ -4 +4 @@\n-old selection\n+retain selected repository"
+            }]
+        })).expect("synthetic pull files")),
         Request::Conversation(..) => {
             let mut item = item;
             item["body"] = json!("Keep the selected worktree when the repository is refreshed. A late response from another machine must not replace the current selection.");

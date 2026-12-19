@@ -1338,6 +1338,17 @@ pub(super) async fn github_pulls(
                 }
             }
         }
+        Request::Files(scope, number, page)
+            if scope.machine == machine && scope.route == current =>
+        {
+            Reply::Files(
+                route
+                    .transport
+                    .github_pull_files(&scope.repository, number, page)
+                    .await
+                    .map_err(client_error)?,
+            )
+        }
         _ => return Err(moved()),
     };
     if !inner.registry.holds_route(&machine, &route) {

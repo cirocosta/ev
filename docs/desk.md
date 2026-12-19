@@ -314,12 +314,18 @@ unavailable rather than reporting no conflicts. An older Desk may reject a
 newer server's file list if it contains a `conflicted` entry.
 
 **Pull Requests** uses the selected checkout's GitHub origin and the owning
-server's access. Select an open or draft PR to open the conversation and
-inline review threads; selecting it again focuses the same tab.
+server's access. Select an open or draft PR to open its tab; selecting it
+again focuses the same tab. **Summary** shows the description and activity,
+including inline review threads. **Changes** reads the PR's changed files
+from the owning server, one page at a time. Select a file to see its patch.
+Use **Files on GitHub** for patches that are unavailable or too large to
+show in Desk. Switching between Summary and Changes doesn't open another tab.
+
 **Refresh** keeps the last visible conversation while rereading, and
 refuses a checkout whose origin now resolves to a different repository.
-**Start session** stages the PR as an input; reading it doesn't create a
-checkout or volume. Checks and logs are not part of this desktop reader.
+**Copy GitHub link** copies the resolved PR URL. **Start session** stages the
+PR as an input; reading it doesn't create a checkout or volume. Review
+writes, checks, and logs are not part of this desktop reader.
 
 ### Monitor a pull request
 

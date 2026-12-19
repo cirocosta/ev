@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ev_protocol::{
     git_review::GitHubRepository,
-    github_pulls::{PullConversation, PullPage},
+    github_pulls::{PullConversation, PullFiles, PullPage},
 };
 
 use crate::DirectoryRoute;
@@ -19,6 +19,7 @@ pub enum Request {
     Resolve(String),
     Page(Scope, PageRequest),
     Conversation(Scope, u64),
+    Files(Scope, u64, u32),
 }
 
 pub enum PageRequest {
@@ -32,6 +33,7 @@ pub enum Reply {
     Page(PullPage),
     PagingConflict(String),
     Conversation(PullConversation),
+    Files(PullFiles),
     /// The read of one conversation produced no conversation. The kind says
     /// whether the owner confirmed that this pull request is unavailable or
     /// whether the read may succeed again.
