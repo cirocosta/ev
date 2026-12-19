@@ -270,7 +270,8 @@ impl Desk {
             let Some((pane, _)) = self.resource_origin(resource) else {
                 continue;
             };
-            if self.views.find_details(&reply.key) != Some(reply.serial)
+            if pane != self.panes.command()
+                || self.views.find_details(&reply.key) != Some(reply.serial)
                 || !self
                     .details
                     .get(&reply.key)
