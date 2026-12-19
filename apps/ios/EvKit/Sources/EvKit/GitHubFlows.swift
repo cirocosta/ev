@@ -375,6 +375,7 @@ public extension GitHub {
         public var key: JobKey
         public var generation: Int
         public var offset: Int?
+        public var before: Int? = nil
     }
 
     enum LogState: Equatable, Sendable {
@@ -397,25 +398,38 @@ public extension GitHub {
         /// Counts the answers taken: one more for each, none for a request.
         /// What the page made of an answer is good while this is unchanged.
         public private(set) var accepted = 0
+        private var lastRequest: LogTicket?
 
         public init() {}
 
         /// `key.attempt` 0 is an attempt not known yet: the answer says it.
         public mutating func select(_ key: JobKey) -> LogTicket {
             selected = key
-            generation += 1
             state = .loading
             if job?.id != key.jobId {
                 job = nil
             }
-            return LogTicket(key: key, generation: generation, offset: nil)
+            return request(key, offset: nil, before: nil)
         }
 
         /// Another segment of the selected log.
-        public mutating func page(_ offset: Int) -> LogTicket? {
+        public mutating func page(_ offset: Int, earlier: Bool = false) -> LogTicket? {
             guard let selected else { return nil }
+            return request(selected, offset: earlier ? nil : offset, before: earlier ? offset : nil)
+        }
+
+        /// Reissue the same window only while its job is still selected.
+        public mutating func retry(for key: JobKey) -> LogTicket? {
+            guard case .failed = state, selected == key, let lastRequest else { return nil }
+            state = .loading
+            return request(key, offset: lastRequest.offset, before: lastRequest.before)
+        }
+
+        private mutating func request(_ key: JobKey, offset: Int?, before: Int?) -> LogTicket {
             generation += 1
-            return LogTicket(key: selected, generation: generation, offset: offset)
+            let ticket = LogTicket(key: key, generation: generation, offset: offset, before: before)
+            lastRequest = ticket
+            return ticket
         }
 
         @discardableResult
@@ -434,7 +448,16 @@ public extension GitHub {
                 }
                 job = log.job
                 switch log.state {
-                case "readable": state = log.segment.map(LogState.readable) ?? .unavailable
+                case "readable":
+                    if let before = ticket.before,
+                       !(log.segment.map { $0.end == before && $0.offset < before } ?? false)
+                    {
+                        state = .failed("GitHub did not return the requested earlier log window")
+                    } else if let offset = ticket.offset, log.segment?.offset != offset {
+                        state = .failed("GitHub did not return the requested later log window")
+                    } else {
+                        state = log.segment.map(LogState.readable) ?? .unavailable
+                    }
                 case "not_yet": state = .notYet
                 case "inaccessible": state = .inaccessible
                 case "unavailable": state = .unavailable

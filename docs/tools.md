@@ -234,10 +234,11 @@ Read and comment from the native clients, or put a repository, issue,
 or pull request into a [session workspace](sessions.md). A pull request
 input captures a pinned head plus its discussion. The API uses the
 configured GitHub credential; Git fetch uses the server account's own
-Git credentials. Inspecting a pull
-request does not prepare a checkout. For a failed check, select its job
-and attempt before reading the log. A retryable download failure is
-not an oversized or missing log.
+Git credentials. Inspecting a pull request does not prepare a checkout.
+For a failed check, select its job and attempt before reading the log.
+Use **Earlier lines** and **Later lines** to page without skipping the
+context between segments. Try Again retries the same page. A retryable
+download failure is not an oversized or missing log.
 
 A write can have taken effect even if the reply was lost. Reuse the
 existing draft/request identity and reconcile it rather than posting the

@@ -511,6 +511,68 @@ struct LogModelTests {
         #expect(model.job == nil)
     }
 
+    @Test func earlierPageRetainsTheVisibleAnchorAndRejectsAnUnanchoredReply() throws {
+        var model = GitHub.LogModel()
+        _ = model.select(key(attempt: 1, job: 501))
+        let earlier = try #require(model.page(4, earlier: true))
+        #expect(earlier.offset == nil)
+        #expect(earlier.before == 4)
+        model.apply(earlier, .success(log(attempt: 1, job: 501, text: "gap")))
+        #expect(model.state == .failed("GitHub did not return the requested earlier log window"))
+
+        let again = try #require(model.retry(for: earlier.key))
+        #expect(again.generation > earlier.generation)
+        let matching = log(attempt: 1, job: 501, text: "plan")
+        model.apply(again, .success(matching))
+        #expect(try model.state == .readable(#require(matching.segment)))
+        let later = try #require(model.page(4))
+        #expect(later.offset == 4)
+        #expect(later.before == nil)
+    }
+
+    @Test func retryKeepsTheFailedWindowAndFencesOldReplies() throws {
+        let current = key(attempt: 1, job: 501)
+        let moved = key(attempt: 2, job: 502)
+        let paths: [Bool?] = [nil, false, true]
+        for earlier in paths {
+            var model = GitHub.LogModel()
+            let initial = model.select(current)
+            let ticket: GitHub.LogTicket
+            if let earlier {
+                ticket = try #require(model.page(4, earlier: earlier))
+            } else {
+                ticket = initial
+            }
+            var failed = log(attempt: 1, job: 501, text: "")
+            failed.state = "error"
+            #expect(model.apply(ticket, .success(failed)))
+            #expect(model.retry(for: moved) == nil)
+            let retry = try #require(model.retry(for: current))
+            #expect(retry.key == ticket.key)
+            #expect(retry.offset == ticket.offset)
+            #expect(retry.before == ticket.before)
+            #expect(retry.generation > ticket.generation)
+            #expect(model.state == .loading)
+            #expect(!model.apply(ticket, .success(failed)))
+            _ = model.select(moved)
+            #expect(!model.apply(retry, .success(failed)))
+        }
+    }
+
+    @Test func invalidPageBoundsAreNotDisplayed() throws {
+        let current = key(attempt: 1, job: 501)
+        var model = GitHub.LogModel()
+        _ = model.select(current)
+        let before = try #require(model.page(4, earlier: true))
+        var empty = log(attempt: 1, job: 501, text: "")
+        empty.segment = GitHub.Segment(offset: 4, end: 4, total: 8, errorOffset: nil, text: "")
+        #expect(model.apply(before, .success(empty)))
+        #expect(model.state == .failed("GitHub did not return the requested earlier log window"))
+        let offset = try #require(model.page(4))
+        #expect(model.apply(offset, .success(log(attempt: 1, job: 501, text: "offset zero"))))
+        #expect(model.state == .failed("GitHub did not return the requested later log window"))
+    }
+
     @Test func aNewHeadInvalidatesTheSelection() {
         var model = GitHub.LogModel()
         let before = model.select(key(attempt: 1, job: 501, head: "h1"))
