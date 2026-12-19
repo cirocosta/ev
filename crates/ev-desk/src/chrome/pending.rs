@@ -12,7 +12,7 @@
 
 use ev_draw::color::Paint;
 use ev_live::{PendingInput, SubmitMode};
-use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Sizing, Style, Truncate, Ui};
 
 use crate::chrome::composer::Composer;
 use crate::chrome::controls::{IconButton, icon_button};
@@ -100,7 +100,22 @@ pub fn show(
                     .fill(Paint::indexed(role::TEXT_2));
                 ui.container(Id::new("dot"), &dot, |_| {});
                 ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
-                ui.label(Id::new("label"), label(input, running), &label_ink, false);
+                let status = label(input, running);
+                if input.recorded && input.from_voice {
+                    // Middle elision keeps the action and Voice visible as the
+                    // pane narrows, and leaves the full accessible status intact.
+                    let share = Sizing::Grow {
+                        weight: 0.5,
+                        min: 0.0,
+                        max: 16.0 * caption.size,
+                    };
+                    let badge = Style::row().size(share, Sizing::FIT);
+                    ui.container(Id::new("voice-status"), &badge, |ui| {
+                        ui.label_truncating(Id::new("label"), status, &label_ink, Truncate::Middle);
+                    });
+                } else {
+                    ui.label(Id::new("label"), status, &label_ink, false);
+                }
                 ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
                 let text = Style::row()
                     .size(Sizing::GROW, Sizing::FIT)

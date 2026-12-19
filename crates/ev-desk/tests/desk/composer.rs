@@ -1681,6 +1681,107 @@ fn queued_inputs_show_as_lines_and_remove_discards_one_and_the_line_stays_until_
 }
 
 #[test]
+fn narrow_voice_queue_keeps_prompts_distinct_and_remove_reachable() {
+    use ev_draw::geom::Point;
+    use ev_ui::Role;
+    use serde_json::json;
+
+    const COMMON: &str = "Check the builds on ";
+    const LINUX: &str =
+        "Check the builds on Linux, then summarize artifact and installation errors.";
+    const MACOS: &str =
+        "Check the builds on macOS, then summarize artifact and installation errors.";
+    const STATUS: &str = "Queued · From Live Voice";
+
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.resize(640.0, 420.0);
+    rig.desk().set_sidebar_open(true);
+    rig.nudge();
+    let records = [(11, "voice-linux", LINUX), (12, "voice-macos", MACOS)]
+        .map(|(seq, id, human)| {
+            json!({
+                "seq": seq, "time": "2026-10-18T11:00:00Z", "type": "input",
+                "input": {
+                    "id": id, "text": "Delegated voice context", "mode": "queue",
+                    "voice": { "request": id, "human": human },
+                },
+            })
+            .to_string()
+        })
+        .join("\n");
+    bus.append(&records);
+    rig.settle("two voice inputs", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().pending.len() == 2)
+    });
+    rig.nudge();
+    assert_eq!(
+        rig.rects_of(STATUS).len(),
+        2,
+        "full accessible status for both rows"
+    );
+
+    let find_remove = |rig: &Rig, prompt: &str| {
+        let geometry = rig.script.handler().geometry();
+        let node = geometry
+            .iter()
+            .find(|n| n.label() == prompt)
+            .expect("voice prompt");
+        let (rect, clip) = (node.rect(), node.clip());
+        let visible = (rect.x + rect.w).min(clip.x + clip.w) - rect.x.max(clip.x);
+        // FixedShaper caption advances 0.6 × 11 points for these ASCII
+        // glyphs. Budget for the first differing glyph and the ellipsis.
+        let distinct_prefix = f32::from(u16::try_from(COMMON.len() + 2).unwrap()) * 0.6 * 11.0;
+        assert!(
+            visible + 0.5 >= distinct_prefix,
+            "indistinguishable {prompt:?}: {visible}pt"
+        );
+        let y = rect.y + rect.h * 0.5;
+        let remove = geometry
+            .iter()
+            .find(|n| {
+                let r = n.rect();
+                n.role() == Role::Button
+                    && n.label() == "Remove pending input"
+                    && y >= r.y
+                    && y < r.y + r.h
+            })
+            .expect("the matching row's Remove");
+        let (r, clip) = (remove.rect(), remove.clip());
+        assert!(r.x >= clip.x - 0.5 && r.x + r.w <= clip.x + clip.w + 0.5);
+        let center = Point::new(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        assert!(clip.contains(center), "Remove is reachable");
+        center
+    };
+    let _ = find_remove(&rig, LINUX);
+    let remove = find_remove(&rig, MACOS);
+    rig.click(remove.x, remove.y);
+    settle_sent(&mut rig, &bus, 1);
+    assert_eq!(
+        bus.sent(),
+        [Command::Discard {
+            input: "voice-macos".into()
+        }]
+    );
+    assert_eq!(
+        rig.rects_of(STATUS).len(),
+        2,
+        "a click alone does not remove the row"
+    );
+
+    bus.append(r#"{"seq":13,"time":"2026-10-18T11:00:01Z","type":"discard","discard":{"input":"voice-macos"}}"#);
+    rig.settle("only the other voice input remains", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let snap = feed.snapshot();
+            snap.pending.len() == 1 && &*snap.pending[0].id == "voice-linux"
+        })
+    });
+    rig.nudge();
+    assert!(rig.center_of(MACOS).is_none());
+    let _ = find_remove(&rig, LINUX);
+}
+
+#[test]
 fn a_message_in_flight_is_a_sending_line_with_no_working_button() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     bus.hold(true);
