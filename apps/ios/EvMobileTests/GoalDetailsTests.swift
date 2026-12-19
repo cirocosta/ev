@@ -8,6 +8,18 @@ import Testing
 struct GoalDetailsTests {
     private let goal = { var g = Goal(plan: "Run tests"); g.status = .spent; return g }()
 
+    @Test func aShortGoalKeepsItsFullSpokenTitle() {
+        let objective = "# Run tests\nInclude the slow suite."
+        #expect(GoalBar.accessibilityTitle(GoalBar.title(of: objective)) == "Run tests")
+    }
+
+    @Test func aLongGoalHasABoundedSpokenTitleWithoutSplittingCharacters() {
+        let prefix = String(repeating: "👩🏽‍💻", count: 80)
+        #expect(GoalBar.accessibilityTitle(prefix) == prefix)
+        let objective = prefix + String(repeating: " check the build", count: 120)
+        #expect(GoalBar.accessibilityTitle(GoalBar.title(of: objective)) == prefix + "…")
+    }
+
     @Test func aReconnectKeepsTheSheetAndItsGoal() {
         var details = GoalDetails()
         details.open(goal)
