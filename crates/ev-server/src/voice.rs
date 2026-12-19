@@ -14,7 +14,8 @@ use ev_voice::{
     Error,
     controller::Request,
     owner::{
-        Control, OwnerConfig, TargetEvents, UncertainAdmission, VoiceHost, VoiceOwner, VoiceState,
+        Control, OwnerConfig, SubmitScope, TargetEvents, UncertainAdmission, VoiceHost, VoiceOwner,
+        VoiceState,
     },
     realtime::{Config as RealtimeConfig, TokenSource},
     transcription::Credentials,
@@ -371,13 +372,17 @@ impl VoiceHost for Host {
         session: &str,
         client: &str,
         input: &str,
-        incarnation: Option<&str>,
+        scope: SubmitScope<'_>,
         request: Request,
     ) -> Result<(), Error> {
+        if request.correction && scope.turn.is_none() {
+            return Err("a voice correction needs its original coding turn".into());
+        }
         let input = ev_protocol::Input {
             id: input.into(),
             text: request.text,
             mode: "steer".into(),
+            turn: scope.turn.map(Into::into),
             voice: Some(ev_protocol::VoiceInput {
                 request: request.id,
                 human: request.human_text,
@@ -387,13 +392,13 @@ impl VoiceHost for Host {
             ..ev_protocol::Input::default()
         };
         let matches_owner = |status: ev_protocol::command::InputStatus| {
-            status.incarnation.as_deref() == incarnation
+            status.incarnation.as_deref() == scope.incarnation
         };
         if let Some(client) = self.remote(machine, client)? {
             return match client.submit_voice_with_receipt(
                 session,
                 &input,
-                incarnation,
+                scope.incarnation,
                 Duration::from_secs(5),
             ) {
                 Ok(()) => Ok(()),
@@ -405,7 +410,7 @@ impl VoiceHost for Host {
         }
         let owner = self.sessions.get(session)?;
         let id = input.id.clone();
-        match owner.submit_receipt(client, input, incarnation) {
+        match owner.submit_receipt(client, input, scope.incarnation) {
             Ok(_) => Ok(()),
             Err(error) if error.code.as_str() == "unavailable" => {
                 if owner.input_status(&id).is_ok_and(matches_owner) {

@@ -23,7 +23,26 @@ pub(crate) struct Tracked {
     pub input: String,
     pub status: String,
 }
+pub(crate) enum CorrectionTarget {
+    Waiting,
+    Current(String),
+    Unavailable,
+}
+
 impl Tracker {
+    /// Bind a correction to the durable delivery of its original input.
+    pub fn correction_target(&self, input: &str) -> CorrectionTarget {
+        use ev_protocol::command::InputState;
+        match self.state.view.input_status(input).map(|(_, state)| state) {
+            None | Some(InputState::Queued) => CorrectionTarget::Waiting,
+            Some(InputState::Delivered {
+                turn: Some(turn), ..
+            }) if self.state.turn.as_deref() == Some(turn.as_str()) => {
+                CorrectionTarget::Current(turn)
+            }
+            _ => CorrectionTarget::Unavailable,
+        }
+    }
     pub fn track(&mut self, request: Request) {
         self.pending.insert(request.input.clone(), request);
     }
