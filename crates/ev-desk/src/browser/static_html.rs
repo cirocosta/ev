@@ -2,6 +2,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use ev_edit::doc::Document;
 use ev_host::{BrowserCommand, BrowserId, MAX_BROWSER_TABS, MAX_STATIC_HTML_BYTES};
 
 use crate::app::Desk;
@@ -17,6 +18,20 @@ fn is_html(path: &str) -> bool {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
+fn prepare_html(document: &Document) -> Option<impl FnOnce() -> String + use<>> {
+    let buffer = document.buffer();
+    let final_eol = document.final_eol();
+    if buffer.len() + final_eol.len() > MAX_STATIC_HTML_BYTES {
+        return None;
+    }
+    let snapshot = buffer.snapshot();
+    Some(move || {
+        let mut html = snapshot.to_text();
+        html.push_str(final_eol);
+        html
+    })
 }
 
 impl Desk {
@@ -42,11 +57,10 @@ impl Desk {
         let Some(origin) = self.panes.placement(Resource::View(source)) else {
             return true;
         };
-        let buffer = tab.host.editor().document().buffer();
-        if buffer.len() > MAX_STATIC_HTML_BYTES {
+        let Some(prepare) = prepare_html(tab.host.editor().document()) else {
             self.notify("HTML snapshot is larger than 512 KiB.".to_owned());
             return true;
-        }
+        };
 
         let existing = self.views.list.iter().find_map(|view| {
             matches!(&view.body, Body::Browser(browser) if browser.source_file() == Some(source))
@@ -62,7 +76,6 @@ impl Desk {
             self.notify("Close a browser tab to open another.".to_owned());
             return true;
         }
-        let snapshot = buffer.snapshot();
         let owner = self
             .resource_owner(Resource::View(source))
             .cloned()
@@ -81,10 +94,9 @@ impl Desk {
         // Keep the slot even if the pane closes while its snapshot is being
         // prepared; an abandoned request cannot create a second queued job.
         self.native_browsers.html_pending = Some(serial);
-        self.wiring.hub().compute(
-            move || snapshot.slice(0..snapshot.len()).into_owned(),
-            move |html| inbox.push(Mail::HtmlPreview(serial, html), &waker),
-        );
+        self.wiring.hub().compute(prepare, move |html| {
+            inbox.push(Mail::HtmlPreview(serial, html), &waker)
+        });
         true
     }
 
@@ -116,7 +128,30 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::is_html;
+    use super::{Document, MAX_STATIC_HTML_BYTES, is_html, prepare_html};
+
+    #[test]
+    fn html_snapshot_preserves_the_source_terminator() {
+        let content = "<!doctype html><title>Résumé</title><body>";
+        for ending in ["", "\n", "\r\n"] {
+            let source = format!("{content}{ending}");
+            let document = Document::new(&source);
+            let prepare = prepare_html(&document).expect("small snapshot");
+            assert_eq!(prepare(), source);
+        }
+    }
+
+    #[test]
+    fn html_snapshot_counts_the_terminator_against_its_byte_limit() {
+        let source = format!("{}\r\n", "é".repeat((MAX_STATIC_HTML_BYTES - 2) / 2));
+        let document = Document::new(&source);
+        let prepare = prepare_html(&document).expect("exact byte limit");
+        assert_eq!(prepare(), source);
+
+        let oversized = format!(" {source}");
+        assert_eq!(oversized.len(), MAX_STATIC_HTML_BYTES + 1);
+        assert!(prepare_html(&Document::new(&oversized)).is_none());
+    }
 
     #[test]
     fn only_html_paths_are_dispatched_to_webkit() {
