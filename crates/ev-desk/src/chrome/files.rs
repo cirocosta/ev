@@ -452,6 +452,7 @@ pub struct Out {
     pub(crate) revalidate: Vec<String>,
     /// A file was chosen: its path from the workspace.
     pub file: Option<String>,
+    pub(crate) file_route: Option<FolderRoute>,
     pub(crate) status: Vec<(String, u64, Option<FolderRoute>)>,
     /// The first palette mark and the node that clips them.
     pub marks: Option<(usize, Id)>,
@@ -1023,7 +1024,14 @@ impl Tree {
                     out.load.push(row.path);
                 }
             }
-            Kind::File => out.file = Some(row.path),
+            Kind::File => {
+                let parent = row.path.rsplit_once('/').map_or("", |(parent, _)| parent);
+                out.file_route = match self.dirs.get(parent) {
+                    Some(Dir::Loaded { route, .. }) => route.clone(),
+                    _ => None,
+                };
+                out.file = Some(row.path);
+            }
             Kind::Retry => {
                 self.dirs.insert(row.path.clone(), Dir::Loading);
                 out.load.push(row.path);

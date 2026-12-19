@@ -69,6 +69,7 @@ impl PreviewRaster {
         store: &ImageStore,
         images: ev_live::DocumentImages,
         request: ev_live::DocumentImageRequest,
+        route: Option<ev_live::DirectoryRoute>,
     ) -> Self {
         Self::open_fetch(
             store,
@@ -76,7 +77,7 @@ impl PreviewRaster {
             None,
             tokio_util::sync::CancellationToken::new(),
             move |cancel, done| {
-                images.load(request.clone(), cancel, done);
+                images.try_load_on(request.clone(), route.clone(), cancel, done);
             },
         )
     }

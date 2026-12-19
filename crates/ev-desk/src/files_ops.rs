@@ -63,7 +63,18 @@ impl Desk {
                 });
         }
         if let Some(path) = out.file.take() {
-            self.open_workspace_file_as_in(origin, key, root, &path, 0, false);
+            if crate::file_tabs::is_raster_path(&path) {
+                let route = self.hub().document_image_route(&key.machine);
+                if out.file_route.as_ref().is_some_and(|listing| {
+                    !route.as_ref().is_some_and(|route| listing.matches(route))
+                }) {
+                    self.notify("The machine connection changed. Refresh the folder.".into());
+                    return;
+                }
+                self.open_workspace_picture(key, root, &crate::file_tabs::normalized(&path), route);
+            } else {
+                self.open_workspace_file_as_in(origin, key, root, &path, 0, false);
+            }
         }
     }
 
