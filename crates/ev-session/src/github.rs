@@ -173,6 +173,8 @@ pub struct Service {
     claims: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Bounds full-size files responses held for decoding.
     file_reads: Arc<tokio::sync::Semaphore>,
+    /// Completed job logs, so paging through one downloads it once.
+    kept_logs: Mutex<logs::KeptLogs>,
     warm: Mutex<warm::Warm>,
     warm_reads: Arc<tokio::sync::Semaphore>,
 }
@@ -216,6 +218,7 @@ impl Service {
             gh_deadline: GH_DEADLINE,
             claims: Mutex::default(),
             file_reads: Arc::new(tokio::sync::Semaphore::new(4)),
+            kept_logs: Mutex::default(),
             warm: Mutex::default(),
             warm_reads: Arc::new(tokio::sync::Semaphore::new(4)),
         }

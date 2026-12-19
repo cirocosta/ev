@@ -7,11 +7,17 @@ use super::{
     BoundedReadError, Service, Transport, checks::job_summary, read_bounded_classified, text,
 };
 use crate::Result;
+use bytes::Bytes;
 use reqwest::Method;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// The largest log the server reads; a larger one is offered by link.
 const MAX_LOG: usize = 32 << 20;
+/// How many completed logs stay downloaded for paging, and for how long.
+const KEPT_LOGS: usize = 2;
+const KEEP_LOG: Duration = Duration::from_secs(60);
 /// A segment's default and largest size.
 const SEGMENT: u64 = 48 << 10;
 const MAX_SEGMENT: u64 = 256 << 10;
@@ -92,7 +98,13 @@ impl Service {
         &self,
         access: &super::Access,
         job_id: u64,
-    ) -> std::result::Result<Vec<u8>, &'static str> {
+    ) -> std::result::Result<Bytes, &'static str> {
+        let key = LogKey {
+            api: access.settings.api_url.clone(),
+            credential: access.credential.clone(),
+            repository: access.repository(),
+            job: job_id,
+        };
         // a download address lives a minute; one fresh one is worth asking for.
         for _ in 0..2 {
             let answer = self
@@ -122,6 +134,11 @@ impl Service {
             else {
                 return Err("error");
             };
+            // GitHub has just granted this credential the log, and a
+            // completed job's log does not change: reuse its last download.
+            if let Some(log) = crate::lock(&self.kept_logs).get(&key) {
+                return Ok(log);
+            }
             let Ok(response) = self.downloads.get(location).send().await else {
                 return Err("error");
             };
@@ -137,14 +154,49 @@ impl Service {
             {
                 return Err("too_large");
             }
-            return read_bounded_classified(response, MAX_LOG)
-                .await
-                .map_err(|error| match error {
+            let log = Bytes::from(read_bounded_classified(response, MAX_LOG).await.map_err(
+                |error| match error {
                     BoundedReadError::Transport(_) => "error",
                     BoundedReadError::TooLarge => "too_large",
-                });
+                },
+            )?);
+            crate::lock(&self.kept_logs).keep(key, log.clone());
+            return Ok(log);
         }
         Err("unavailable")
+    }
+}
+
+/// Logs of completed jobs downloaded in the last minute. Each belongs to
+/// one API, credential, repository and job; a reader still asks GitHub for
+/// the log with its own credential before one is reused.
+#[derive(Default)]
+pub(super) struct KeptLogs(VecDeque<(LogKey, Instant, Bytes)>);
+
+#[derive(PartialEq, Eq)]
+struct LogKey {
+    api: String,
+    credential: String,
+    repository: String,
+    job: u64,
+}
+
+impl KeptLogs {
+    fn get(&mut self, key: &LogKey) -> Option<Bytes> {
+        self.0.retain(|(_, kept, _)| kept.elapsed() < KEEP_LOG);
+        self.0
+            .iter()
+            .find(|(kept, ..)| kept == key)
+            .map(|(.., log)| log.clone())
+    }
+
+    /// Keeps `log` in place of the oldest when full.
+    fn keep(&mut self, key: LogKey, log: Bytes) {
+        self.0.retain(|(kept, ..)| kept != &key);
+        if self.0.len() >= KEPT_LOGS {
+            self.0.pop_front();
+        }
+        self.0.push_back((key, Instant::now(), log));
     }
 }
 
@@ -275,6 +327,24 @@ fn char_start(log: &[u8], at: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_logs_hold_at_most_two_logs() {
+        let key = |job| LogKey {
+            api: "https://api.github.com".into(),
+            credential: "c".into(),
+            repository: "o/r".into(),
+            job,
+        };
+        let mut kept = KeptLogs::default();
+        for job in [1, 2, 2, 3] {
+            kept.keep(key(job), Bytes::from(format!("job {job}")));
+        }
+        assert_eq!(kept.0.len(), 2);
+        assert!(kept.get(&key(1)).is_none(), "the oldest log was displaced");
+        assert_eq!(kept.get(&key(2)).as_deref(), Some(&b"job 2"[..]));
+        assert_eq!(kept.get(&key(3)).as_deref(), Some(&b"job 3"[..]));
+    }
 
     #[test]
     fn previous_segment_ends_at_the_displayed_offset() {

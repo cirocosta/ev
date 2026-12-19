@@ -933,8 +933,9 @@ fn a_truncated_job_log_can_be_retried_without_hiding_a_size_error() {
             github(world, request, url)
         });
     let home = home();
-    let service = service(&fixture, home.path(), "t1");
     for (downloads, expected) in [(1, "error"), (2, "readable"), (3, "too_large")] {
+        // a server that kept the readable copy would answer from it.
+        let service = service(&fixture, home.path(), "t1");
         let log = run(service.job_log(OWNER, REPO, 501, Some(0), None)).unwrap();
         assert_eq!(log["state"], expected, "{log}");
         assert_eq!(fixture.count("GET", "/download/501"), downloads);
@@ -975,6 +976,79 @@ fn earlier_actions_log_page_meets_the_window_it_came_from() {
     assert_eq!(earlier["segment"]["offset"], 40_000);
     let later = run(service.job_log(OWNER, REPO, 501, Some(anchor), None)).unwrap();
     assert_eq!(later["segment"], initial["segment"]);
+}
+
+#[test]
+fn paging_a_completed_job_log_downloads_it_once() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let pages = [
+        run(service.job_log(OWNER, REPO, 501, None, None)).unwrap(),
+        run(service.job_log(OWNER, REPO, 501, Some(0), Some(8))).unwrap(),
+        run(service.job_log(OWNER, REPO, 501, Some(8), Some(8))).unwrap(),
+        run(service.job_log_before(OWNER, REPO, 501, 16, Some(8))).unwrap(),
+    ];
+    for page in &pages {
+        assert_eq!(page["state"], "readable", "{page}");
+    }
+    assert_eq!(pages[1]["segment"]["offset"], 0);
+    assert_eq!(pages[2]["segment"]["offset"], 8);
+    assert_eq!(pages[3]["segment"]["end"], 16);
+    assert_eq!(fixture.count("GET", "/download/501"), 1);
+    // every page still asks GitHub for the job and its log as the caller.
+    assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/501"), 4);
+    assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/501/logs"), 4);
+}
+
+#[test]
+fn a_kept_job_log_stays_with_its_job_and_credential() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let read = |job| run(service.job_log(OWNER, REPO, job, Some(0), None)).unwrap();
+    assert_eq!(read(501)["state"], "readable");
+    let other = read(502);
+    assert!(
+        other["segment"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("job 502")
+    );
+    assert_eq!(fixture.count("GET", "/download/502"), 1);
+
+    configure(home.path(), &fixture.url, "t2", &["o/r"]);
+    assert_eq!(read(501)["state"], "readable");
+    assert_eq!(
+        fixture.count("GET", "/download/501"),
+        2,
+        "another credential downloads its own copy"
+    );
+
+    // the credential that read it can no longer: the kept text stays hidden.
+    fixture.world.lock().unwrap().log_status = 403;
+    let denied = read(501);
+    assert_eq!(denied["state"], "inaccessible", "{denied}");
+    assert!(denied.get("segment").is_none());
+    assert_eq!(fixture.count("GET", "/download/501"), 2);
+}
+
+#[test]
+fn a_failed_job_log_download_is_not_kept() {
+    let fixture = Fixture::start(|world, request, url| {
+        if request.path == "/download/501" && world.extra.get("failed").is_none() {
+            world.extra = json!({"failed": true});
+            return Reply::Text(500, "busy".into());
+        }
+        github(world, request, url)
+    });
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let read = || run(service.job_log(OWNER, REPO, 501, Some(0), None)).unwrap();
+    assert_eq!(read()["state"], "error");
+    assert_eq!(read()["state"], "readable");
+    assert_eq!(read()["state"], "readable");
+    assert_eq!(fixture.count("GET", "/download/501"), 2);
 }
 
 #[test]
