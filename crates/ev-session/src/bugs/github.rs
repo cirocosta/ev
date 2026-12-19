@@ -310,3 +310,155 @@ pub(super) fn fixture_command(directory: &std::path::Path, script: &str) -> Path
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     path
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_marker_listing_walks_issues_and_rejects_partial_pages() {
+        let root = std::env::temp_dir().join(format!("ev-gh-listing-{}", crate::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let id = "a".repeat(32);
+        let page = |body: &str, has_next, cursor| {
+            json!({"data":{"repository":{"issues":{"nodes":[{
+                "body":body,"url":"https://github.com/cirocosta/ev/issues/42"
+            }],"pageInfo":{"hasNextPage":has_next,"endCursor":cursor}}}}})
+        };
+        std::fs::write(
+            root.join("first"),
+            page("other", true, "second").to_string(),
+        )
+        .unwrap();
+        let old_rest: Vec<_> = (0..50)
+            .map(|_| json!({"pull_request":{},"body":"PR"}))
+            .collect();
+        std::fs::write(root.join("old-rest"), json!(old_rest).to_string()).unwrap();
+        let second = root.join("second");
+        let command = fixture_command(
+            &root,
+            r#"#!/bin/sh
+    if [ "$1 $2 $3 $4 $5 $6" = 'api --hostname github.com --method GET repos/cirocosta/ev/issues' ]; then
+        cat ../old-rest
+        exit 0
+    fi
+    [ "$1 $2 $3 $4 $5 $6 $7" = 'api --hostname github.com --method POST graphql --input' ] || exit 11
+    grep -Fq 'issues(first: $first, after: $after,' "$8" || exit 12
+    grep -Fq 'pullRequests' "$8" && exit 13
+    case "$(cat "$8")" in
+        *'"after":null'*) cat ../first ;;
+        *'"after":"second"'*)
+            [ "$(cat ../second)" != "exit 15" ] || exit 15
+            cat ../second ;;
+        *) exit 14 ;;
+    esac
+    "#,
+        );
+        let github =
+            GitHub::new(root.join("private"), std::env::vars().collect()).with_command(command);
+        let cancel = AtomicBool::new(false);
+        std::fs::write(
+            &second,
+            page(&format!("<!-- ev-report:{id} -->"), false, "last").to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            github.find(&id, &cancel).unwrap().as_deref(),
+            Some("https://github.com/cirocosta/ev/issues/42")
+        );
+
+        std::fs::write(&second, page("other", false, "last").to_string()).unwrap();
+        assert_eq!(github.find(&id, &cancel).unwrap(), None);
+
+        let mut partial = page("other", false, "last");
+        partial["errors"] = json!([{"message":"partial response"}]);
+        for invalid in [
+            partial,
+            json!({"data":{"repository":null}}),
+            page("other", true, "second"),
+        ] {
+            std::fs::write(&second, invalid.to_string()).unwrap();
+            assert!(github.find(&id, &cancel).is_err());
+        }
+        std::fs::write(&second, "exit 15").unwrap();
+        assert!(github.find(&id, &cancel).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn report_marker_retries_large_pages_at_the_same_cursor() {
+        let root = std::env::temp_dir().join(format!("ev-gh-large-page-{}", crate::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let id = "a".repeat(32);
+        let page = |body: &str, has_next, cursor| {
+            json!({"data":{"repository":{"issues":{"nodes":[{
+                "body":body,"url":"https://github.com/cirocosta/ev/issues/42"
+            }],"pageInfo":{"hasNextPage":has_next,"endCursor":cursor}}}}})
+        };
+        for (name, value) in [
+            ("first", page("other", true, "second")),
+            ("second", page("other", true, "third")),
+            (
+                "third",
+                page(&format!("<!-- ev-report:{id} -->"), false, "last"),
+            ),
+        ] {
+            std::fs::write(root.join(name), value.to_string()).unwrap();
+        }
+        let mut oversized = page("other", true, "third");
+        oversized["data"]["repository"]["issues"]["nodes"] = json!(
+            (0..50)
+                .map(|_| json!({
+                    "body": "\0".repeat(32 << 10),
+                    "url": "https://github.com/cirocosta/ev/issues/21"
+                }))
+                .collect::<Vec<_>>()
+        );
+        let oversized = oversized.to_string();
+        assert!(oversized.len() > 8 << 20);
+        std::fs::write(root.join("oversized"), oversized).unwrap();
+        let command = fixture_command(
+            &root,
+            r#"#!/bin/sh
+    [ "$1 $2 $3 $4 $5 $6 $7" = 'api --hostname github.com --method POST graphql --input' ] || exit 11
+    if grep -Fq '"after":null' "$8"; then
+        echo initial >> ../calls
+        cat ../first
+    elif grep -Fq '"after":"second"' "$8"; then
+        if grep -Fq '"first":25' "$8" && [ ! -f ../always-big ]; then
+            echo second-small >> ../calls
+            cat ../second
+        else
+            echo second-overflow >> ../calls
+            cat ../oversized
+        fi
+    elif grep -Fq '"after":"third"' "$8"; then
+        grep -Fq '"first":25' "$8" || exit 12
+        echo third-small >> ../calls
+        cat ../third
+    else
+        exit 13
+    fi
+    "#,
+        );
+        let github =
+            GitHub::new(root.join("private"), std::env::vars().collect()).with_command(command);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            github.find(&id, &cancel).unwrap().as_deref(),
+            Some("https://github.com/cirocosta/ev/issues/42")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            "initial\nsecond-overflow\nsecond-small\nthird-small\n"
+        );
+
+        std::fs::write(root.join("always-big"), "").unwrap();
+        std::fs::remove_file(root.join("calls")).unwrap();
+        assert!(github.find(&id, &cancel).is_err());
+        let calls = std::fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls.matches("second-overflow\n").count(), 6);
+        assert!(!calls.contains("third-small"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
