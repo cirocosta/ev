@@ -161,7 +161,8 @@ impl State {
         &self.delegations
     }
 
-    pub(crate) fn delegation(&self, child: &str) -> Option<&crate::DelegationState> {
+    /// Look up a recorded delegation by its child session ID.
+    pub fn delegation(&self, child: &str) -> Option<&crate::DelegationState> {
         self.delegation_children
             .get(child)
             .map(|&i| &self.delegations[i])

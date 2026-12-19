@@ -8,13 +8,17 @@ pub(crate) struct Request {
     pub input: String,
     pub revision: u64,
 }
+struct ReceivedRequest {
+    request: Request,
+    children: Vec<String>,
+}
 #[derive(Default)]
 pub(crate) struct Tracker {
     state: ev_protocol::authority::AuthoritativeState,
     live: bool,
     pending: HashMap<String, Request>,
-    turn: Vec<Request>,
-    waiting: Vec<Request>,
+    turn: Vec<ReceivedRequest>,
+    waiting: Vec<ReceivedRequest>,
     calls: HashMap<String, String>,
     answer: String,
 }
@@ -65,9 +69,10 @@ impl Tracker {
         let mut output = Vec::new();
         match kind{
             "input"=>{if let Some(request)=self.pending.get(text(&event["input"],"id")){output.push(tracked(request,"accepted",false,"The session accepted the request into its queue. Work and a final result are still pending."));}},
-            "turn.start"=>{self.turn=std::mem::take(&mut self.waiting);self.answer.clear();},
+            "turn.start" => self.answer.clear(),
+            "delegation" => self.child_started(&event["delegation"]),
             "message"=>{let message=&event["message"];match text(message,"role"){
-                "user"=>{if let Some(request)=self.pending.remove(text(message,"input")){self.answer.clear();output.push(tracked(&request,"running",false,"The session started working on the request. A final result is still pending."));self.turn.push(request);}},
+                "user" => self.receive_user_message(message, &mut output),
                 "assistant"=>{let calls=message["tool_calls"].as_array();if !text(message,"text").is_empty()&&calls.is_none_or(Vec::is_empty)&&message["interrupted"]!=true{self.answer=text(message,"text").into();}for call in calls.into_iter().flatten(){self.calls.insert(text(call,"id").into(),text(call,"name").into());self.progress(&mut output,&format!("Session tool {} started. This is progress, not a final result.",text(call,"name")));}},
                 "tool"=>{let name=self.calls.remove(text(message,"tool_call_id")).unwrap_or_default();self.progress(&mut output,&format!("Session tool {name} {}. This is progress, not a final result.",if message["failed"]==true{"failed"}else{"finished"}));},_=>{}}},
             "compact"=>self.progress(&mut output,"The session is compacting its context before it continues. This is progress, not a final result; do not repeat the pending request."),
@@ -76,6 +81,44 @@ impl Tracker {
             "close"=>return Err("the session was closed".into()),_=>{}}
         Ok(output)
     }
+    fn receive_user_message(&mut self, message: &Value, output: &mut Vec<Tracked>) {
+        if let Some(request) = self.pending.remove(text(message, "input")) {
+            self.answer.clear();
+            output.push(tracked(
+                &request,
+                "running",
+                false,
+                "The session started working on the request. A final result is still pending.",
+            ));
+            self.turn.push(ReceivedRequest {
+                request,
+                children: Vec::new(),
+            });
+        }
+        let child = text(message, "delegation");
+        if !child.is_empty() {
+            // This turn received a model-visible result for a specific
+            // child. Unrelated turns must not pick up suspended requests.
+            let before = self.turn.len();
+            self.turn.extend(
+                self.waiting
+                    .extract_if(.., |entry| entry.children.iter().any(|id| id == child)),
+            );
+            if self.turn.len() != before {
+                self.answer.clear();
+            }
+        }
+    }
+
+    fn child_started(&mut self, delegation: &Value) {
+        if text(delegation, "action") == "start" {
+            let child = text(delegation, "child");
+            for entry in &mut self.turn {
+                entry.children.push(child.into());
+            }
+        }
+    }
+
     fn progress(&self, output: &mut Vec<Tracked>, text: &str) {
         if self.turn.is_empty() {
             if self.state.turn.is_some() {
@@ -92,23 +135,11 @@ impl Tracker {
             output.extend(
                 self.turn
                     .iter()
-                    .map(|request| tracked(request, "", false, text)),
+                    .map(|entry| tracked(&entry.request, "", false, text)),
             );
         }
     }
     fn end(&mut self, output: &mut Vec<Tracked>, end: &Value) {
-        let working = self
-            .state
-            .view
-            .delegations()
-            .iter()
-            .any(|value| !value.paused && (!value.terminal() || !value.delivered));
-        if text(end, "status") == "done" && !self.turn.is_empty() && working {
-            self.progress(output,"The session handed work to subagents and waits for their results. A final result is still pending.");
-            self.waiting = std::mem::take(&mut self.turn);
-            self.answer.clear();
-            return;
-        }
         let (status, answer) = match text(end, "status") {
             "interrupted" => (
                 "failed",
@@ -139,11 +170,23 @@ impl Tracker {
                 status: String::new(),
             });
         } else {
-            output.extend(
-                self.turn
-                    .drain(..)
-                    .map(|request| tracked(&request, status, true, &answer)),
-            );
+            let view = &self.state.view;
+            for mut entry in self.turn.drain(..) {
+                if text(end, "status") == "done" {
+                    entry.children.retain(|child| {
+                        view.delegation(child).is_some_and(|value| {
+                            !value.paused && (!value.terminal() || !value.delivered)
+                        })
+                    });
+                    if !entry.children.is_empty() {
+                        output.push(tracked(&entry.request, "", false,
+                            "The session handed work to subagents and waits for their results. A final result is still pending."));
+                        self.waiting.push(entry);
+                        continue;
+                    }
+                }
+                output.push(tracked(&entry.request, status, true, &answer));
+            }
         }
         self.answer.clear();
     }
@@ -222,5 +265,183 @@ mod tests {
         assert!(result[0].update.final_);
         assert_eq!(result[0].update.revision, 2);
         assert_eq!(result[0].update.text, "The tests passed.");
+    }
+
+    struct Scenario {
+        tracker: Tracker,
+        seq: u64,
+    }
+
+    impl Scenario {
+        fn new() -> Self {
+            let mut s = Self {
+                tracker: Tracker::default(),
+                seq: 0,
+            };
+            s.apply(
+                "session",
+                "session",
+                json!({
+                    "id": "a".repeat(32), "cwd": "/work",
+                    "settings": {"provider": "codex", "model": "m"}
+                }),
+            );
+            s.tracker.apply(&json!({"type":"live"})).unwrap();
+            s
+        }
+
+        fn apply(&mut self, kind: &str, key: &str, payload: Value) -> Vec<Tracked> {
+            self.seq += 1;
+            self.tracker
+                .apply(&event(self.seq, kind, key, payload))
+                .unwrap()
+        }
+
+        fn queue_voice(&mut self) {
+            self.tracker.track(Request {
+                id: "spoken".into(),
+                input: "input".into(),
+                revision: 1,
+            });
+            self.apply(
+                "input",
+                "input",
+                json!({"id":"input","text":"work","mode":"steer"}),
+            );
+        }
+
+        fn deliver_voice(&mut self) {
+            self.apply(
+                "message",
+                "message",
+                json!({"role":"user","text":"work","input":"input"}),
+            );
+        }
+
+        fn start(&mut self, id: &str) {
+            self.apply("turn.start", "turn_start", json!({"id":id}));
+        }
+
+        fn assistant(&mut self, answer: &str) {
+            self.apply(
+                "message",
+                "message",
+                json!({"role":"assistant","text":answer}),
+            );
+        }
+
+        fn end(&mut self, id: &str) -> Vec<Tracked> {
+            self.apply("turn.end", "turn_end", json!({"id":id,"status":"done"}))
+        }
+
+        fn launch(&mut self, call: &str) -> String {
+            let child = ev_protocol::child_id(&"a".repeat(32), call);
+            self.apply(
+                "delegation",
+                "delegation",
+                json!({
+                    "action":"start", "child":child, "call":call,
+                    "task":"work", "permissions":"ask", "status":"starting"
+                }),
+            );
+            child
+        }
+
+        fn child_done(&mut self, child: &str) {
+            self.apply(
+                "delegation",
+                "delegation",
+                json!({
+                    "action":"update", "child":child,"status":"done","text":"verified"
+                }),
+            );
+        }
+
+        fn deliver_child(&mut self, child: &str) {
+            self.apply(
+                "message",
+                "message",
+                json!({
+                    "role":"user", "delegation":child,
+                    "text":format!("Subagent {child} on this machine (done):\nverified")
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn existing_background_work_does_not_delay_the_voice_answer() {
+        let mut s = Scenario::new();
+        s.launch("background");
+        s.queue_voice();
+        s.start("voice");
+        s.deliver_voice();
+        s.assistant("Quick answer.");
+        let result = s.end("voice");
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].update.id, "spoken");
+        assert_eq!(result[0].update.text, "Quick answer.");
+        assert!(result[0].update.final_);
+    }
+
+    #[test]
+    fn only_dependent_child_delivery_resumes_a_waiting_voice_request() {
+        let mut s = Scenario::new();
+        let unrelated = s.launch("unrelated");
+        s.queue_voice();
+        s.start("voice");
+        s.deliver_voice();
+        let related = s.launch("related");
+        s.assistant("Waiting for the result.");
+        let result = s.end("voice");
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].update.id, "spoken");
+        assert!(!result[0].update.final_);
+
+        s.child_done(&unrelated);
+        s.start("unrelated");
+        s.deliver_child(&unrelated);
+        s.assistant("Answer for an unrelated turn.");
+        let unrelated_result = s.end("unrelated");
+        assert!(
+            unrelated_result
+                .iter()
+                .all(|event| event.update.id != "spoken"),
+            "an unrelated turn must not emit a result for the waiting handoff"
+        );
+
+        s.child_done(&related);
+        s.start("continuation");
+        s.deliver_child(&related);
+        s.assistant("The requested checks passed.");
+        let result = s.end("continuation");
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].update.id, "spoken");
+        assert_eq!(result[0].update.text, "The requested checks passed.");
+        assert!(result[0].update.final_);
+    }
+
+    #[test]
+    fn text_before_child_delivery_is_not_the_resumed_voice_answer() {
+        let mut s = Scenario::new();
+        s.queue_voice();
+        s.start("voice");
+        s.deliver_voice();
+        let related = s.launch("related");
+        s.end("voice");
+
+        s.start("continuation");
+        s.assistant("Answer before the requested result arrived.");
+        s.child_done(&related);
+        s.deliver_child(&related);
+        let result = s.end("continuation");
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].update.id, "spoken");
+        assert!(result[0].update.final_);
+        assert_eq!(
+            result[0].update.text,
+            "The session returned no final result. Do not claim the task succeeded."
+        );
     }
 }
