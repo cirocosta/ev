@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+/// Simultaneous cold downloads (each can hold a full log body).
+pub(super) const LOG_DOWNLOADS: usize = 2;
+/// Absorb a short burst without keeping a signed URL queued near expiry.
+const WAIT_FOR_DOWNLOAD: Duration = Duration::from_millis(750);
 /// The largest log the server reads; a larger one is offered by link.
 const MAX_LOG: usize = 32 << 20;
 /// How many completed logs stay downloaded for paging, and for how long.
@@ -85,8 +89,8 @@ impl Service {
         };
         let limit = limit.unwrap_or(SEGMENT).clamp(1, MAX_SEGMENT);
         let window = match before {
-            Some(before) => previous_segment(&log, before, limit),
-            None => segment(&log, offset, limit),
+            Some(before) => previous_segment(&log.bytes, log.error, before, limit),
+            None => segment(&log.bytes, log.error, offset, limit),
         };
         answer["state"] = json!("readable");
         answer["segment"] = window;
@@ -98,7 +102,7 @@ impl Service {
         &self,
         access: &super::Access,
         job_id: u64,
-    ) -> std::result::Result<Bytes, &'static str> {
+    ) -> std::result::Result<Log, &'static str> {
         let key = LogKey {
             api: access.settings.api_url.clone(),
             credential: access.credential.clone(),
@@ -139,6 +143,15 @@ impl Service {
             if let Some(log) = crate::lock(&self.kept_logs).get(&key) {
                 return Ok(log);
             }
+            let _permit = tokio::time::timeout(WAIT_FOR_DOWNLOAD, self.log_downloads.acquire())
+                .await
+                .map_err(|_| "error")?
+                .map_err(|_| "error")?;
+            // A request may have finished this log while we waited. This
+            // page already obtained its own fresh authorization above.
+            if let Some(log) = crate::lock(&self.kept_logs).get(&key) {
+                return Ok(log);
+            }
             let Ok(response) = self.downloads.get(location).send().await else {
                 return Err("error");
             };
@@ -162,7 +175,7 @@ impl Service {
                 })?;
             // a kept log holds its whole allocation, not only its length.
             log.shrink_to_fit();
-            let log = Bytes::from(log);
+            let log = Log::new(Bytes::from(log));
             crate::lock(&self.kept_logs).keep(key, log.clone());
             return Ok(log);
         }
@@ -175,7 +188,20 @@ impl Service {
 /// GitHub for the log with its own credential before one is reused. An
 /// expired log is freed by the next log read that reaches the download.
 #[derive(Default)]
-pub(super) struct KeptLogs(VecDeque<(LogKey, Instant, Bytes)>);
+pub(super) struct KeptLogs(VecDeque<(LogKey, Instant, Log)>);
+
+#[derive(Clone)]
+struct Log {
+    bytes: Bytes,
+    error: Option<u64>,
+}
+
+impl Log {
+    fn new(bytes: Bytes) -> Self {
+        let error = find_error(&bytes);
+        Self { bytes, error }
+    }
+}
 
 #[derive(PartialEq, Eq)]
 struct LogKey {
@@ -186,7 +212,7 @@ struct LogKey {
 }
 
 impl KeptLogs {
-    fn get(&mut self, key: &LogKey) -> Option<Bytes> {
+    fn get(&mut self, key: &LogKey) -> Option<Log> {
         self.expire();
         self.0
             .iter()
@@ -195,7 +221,7 @@ impl KeptLogs {
     }
 
     /// Keeps `log` in place of the oldest when full.
-    fn keep(&mut self, key: LogKey, log: Bytes) {
+    fn keep(&mut self, key: LogKey, log: Log) {
         self.expire();
         self.0.retain(|(kept, ..)| kept != &key);
         if self.0.len() >= KEPT_LOGS {
@@ -213,9 +239,8 @@ impl KeptLogs {
 /// error marker is. Segments keep to line boundaries where a line fits and
 /// cut a longer line at a character boundary, so paging always moves: a
 /// segment asked for at an offset starts at or after it.
-fn segment(log: &[u8], offset: Option<u64>, limit: u64) -> Value {
+fn segment(log: &[u8], error: Option<u64>, offset: Option<u64>, limit: u64) -> Value {
     let total = log.len() as u64;
-    let error = find_error(log);
     let start = match offset {
         // a page resumes exactly where it was asked to: skipping to a line
         // boundary would drop what lies before it.
@@ -256,7 +281,7 @@ fn segment(log: &[u8], offset: Option<u64>, limit: u64) -> Value {
 
 /// Keep the right edge fixed; prefer a complete line on the left unless
 /// that would produce an empty page.
-fn previous_segment(log: &[u8], before: u64, limit: u64) -> Value {
+fn previous_segment(log: &[u8], error: Option<u64>, before: u64, limit: u64) -> Value {
     let end = char_start(log, before);
     let start = end.saturating_sub(limit);
     #[allow(clippy::cast_possible_truncation)] // both offsets are within the bounded log.
@@ -271,7 +296,7 @@ fn previous_segment(log: &[u8], before: u64, limit: u64) -> Value {
     {
         from += newline + 1;
     }
-    segment_value(log, from as u64, end, find_error(log))
+    segment_value(log, from as u64, end, error)
 }
 
 fn segment_value(log: &[u8], start: u64, end: u64, error: Option<u64>) -> Value {
@@ -290,9 +315,7 @@ const MARKER: &[u8] = b"##[error]";
 
 /// The offset of the first error marker GitHub writes.
 fn find_error(log: &[u8]) -> Option<u64> {
-    log.windows(MARKER.len())
-        .position(|window| window == MARKER)
-        .map(|at| at as u64)
+    memchr::memmem::find(log, MARKER).map(|at| at as u64)
 }
 
 /// The start of the line that holds `at`.
@@ -337,6 +360,29 @@ fn char_start(log: &[u8], at: u64) -> u64 {
 mod tests {
     use super::*;
 
+    fn segment(log: &[u8], offset: Option<u64>, limit: u64) -> Value {
+        super::segment(log, find_error(log), offset, limit)
+    }
+
+    fn previous_segment(log: &[u8], before: u64, limit: u64) -> Value {
+        super::previous_segment(log, find_error(log), before, limit)
+    }
+
+    #[test]
+    fn cached_pages_keep_the_first_error_offset_in_both_directions() {
+        let text = Bytes::from_static(b"setup\n##[error]first\n##[error]later\nend\n");
+        let log = Log::new(text);
+        assert_eq!(log.error, Some(6));
+        assert_eq!(
+            super::segment(&log.bytes, log.error, Some(20), 12)["error_offset"],
+            6
+        );
+        assert_eq!(
+            super::previous_segment(&log.bytes, log.error, 6, 6)["error_offset"],
+            6
+        );
+    }
+
     #[test]
     fn kept_logs_hold_at_most_two_logs() {
         let key = |job| LogKey {
@@ -346,15 +392,21 @@ mod tests {
             job,
         };
         let mut kept = KeptLogs::default();
-        kept.keep(key(1), Bytes::from_static(b"job 1"));
-        kept.keep(key(2), Bytes::from_static(b"old job 2"));
-        kept.keep(key(2), Bytes::from_static(b"job 2"));
+        kept.keep(key(1), Log::new(Bytes::from_static(b"job 1")));
+        kept.keep(key(2), Log::new(Bytes::from_static(b"old job 2")));
+        kept.keep(key(2), Log::new(Bytes::from_static(b"job 2")));
         assert_eq!(kept.0.len(), 2, "keeping a log again replaces it");
-        kept.keep(key(3), Bytes::from_static(b"job 3"));
+        kept.keep(key(3), Log::new(Bytes::from_static(b"job 3")));
         assert_eq!(kept.0.len(), 2);
         assert!(kept.get(&key(1)).is_none(), "the oldest log was displaced");
-        assert_eq!(kept.get(&key(2)).as_deref(), Some(&b"job 2"[..]));
-        assert_eq!(kept.get(&key(3)).as_deref(), Some(&b"job 3"[..]));
+        assert_eq!(
+            kept.get(&key(2)).map(|log| log.bytes).as_deref(),
+            Some(&b"job 2"[..])
+        );
+        assert_eq!(
+            kept.get(&key(3)).map(|log| log.bytes).as_deref(),
+            Some(&b"job 3"[..])
+        );
     }
 
     #[test]

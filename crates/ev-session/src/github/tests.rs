@@ -35,6 +35,7 @@ pub(crate) enum Reply {
     Text(u16, String),
     Headers(u16, String, Value),
     HeldHeaders(u16, String, Value),
+    HeldBody(String),
     /// Close the connection without an answer.
     Drop,
     /// Wait until the gate opens, then close without an answer.
@@ -134,6 +135,14 @@ impl Drop for Fixture {
     }
 }
 
+fn wait_for_gate(gate: &(Mutex<bool>, Condvar)) {
+    let (state, ready) = gate;
+    let mut open = state.lock().unwrap();
+    while !*open {
+        open = ready.wait(open).unwrap();
+    }
+}
+
 fn serve(
     stream: TcpStream,
     world: &Mutex<World>,
@@ -200,12 +209,19 @@ fn serve(
             let _ = stream.write_all(raw.as_bytes());
             return;
         }
+        Reply::HeldBody(body) => {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            wait_for_gate(gate);
+            let _ = stream.write_all(body.as_bytes());
+            return;
+        }
         Reply::Drop => return,
         Reply::Hold => {
-            let mut open = gate.0.lock().unwrap();
-            while !*open {
-                open = gate.1.wait(open).unwrap();
-            }
+            wait_for_gate(gate);
             return;
         }
         Reply::Json(status, value) => (status, String::new(), value.to_string()),
@@ -221,10 +237,7 @@ fn serve(
         Reply::Redirect(location) => (302, format!("Location: {location}\r\n"), String::new()),
         Reply::Text(status, text) => (status, String::new(), text),
         Reply::HeldHeaders(status, headers, value) => {
-            let mut open = gate.0.lock().unwrap();
-            while !*open {
-                open = gate.1.wait(open).unwrap();
-            }
+            wait_for_gate(gate);
             (status, headers, value.to_string())
         }
         Reply::Headers(status, headers, value) => (status, headers, value.to_string()),
@@ -979,6 +992,97 @@ fn earlier_actions_log_page_meets_the_window_it_came_from() {
     assert_eq!(earlier["segment"]["offset"], 40_000);
     let later = run(service.job_log(OWNER, REPO, 501, Some(anchor), None)).unwrap();
     assert_eq!(later["segment"], initial["segment"]);
+}
+
+#[test]
+fn cold_job_log_slots_leave_warm_pages_open_and_release_on_abort_and_error() {
+    let fixture = Fixture::start(|world, request, url| {
+        match request.path.as_str() {
+            "/download/502" | "/download/503" => {
+                return Reply::HeldBody("held\n".into());
+            }
+            "/download/504" => {
+                return Reply::Raw(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 30\r\nConnection: close\r\n\r\nshort"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+        github(world, request, url)
+    });
+    let home = home();
+    let service = Arc::new(service(&fixture, home.path(), "t1"));
+    run(async {
+        // The real API and signed-download fixture must run; no synthetic cache entry.
+        assert_eq!(
+            service.job_log(OWNER, REPO, 501, None, None).await.unwrap()["state"],
+            "readable"
+        );
+        let cold = |job| {
+            let service = service.clone();
+            tokio::spawn(async move { service.job_log(OWNER, REPO, job, None, None).await })
+        };
+        let fixture = &fixture;
+        let wait_for_download = |job| async move {
+            let path = format!("/download/{job}");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while fixture.count("GET", &path) == 0 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        let one = cold(502);
+        let two = cold(503);
+        wait_for_download(502).await;
+        wait_for_download(503).await;
+
+        let warm = tokio::time::timeout(
+            Duration::from_secs(5),
+            service.job_log_before(OWNER, REPO, 501, 8, Some(8)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(warm["state"], "readable");
+        assert_eq!(fixture.count("GET", "/download/501"), 1);
+        assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/501/logs"), 2);
+
+        let saturated = tokio::time::timeout(
+            Duration::from_secs(5),
+            service.job_log(OWNER, REPO, 505, None, None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(saturated["state"], "error");
+        assert_eq!(fixture.count("GET", "/repos/o/r/actions/jobs/505/logs"), 1);
+        assert_eq!(fixture.count("GET", "/download/505"), 0);
+        assert_eq!(service.log_downloads.available_permits(), 0);
+
+        one.abort();
+        assert!(one.await.unwrap_err().is_cancelled());
+        assert_eq!(service.log_downloads.available_permits(), 1);
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            service.job_log(OWNER, REPO, 504, None, None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(error["state"], "error");
+        assert_eq!(fixture.count("GET", "/download/504"), 1);
+        assert_eq!(service.log_downloads.available_permits(), 1);
+
+        fixture.open_gate();
+        assert_eq!(two.await.unwrap().unwrap()["state"], "readable");
+        assert_eq!(
+            service.log_downloads.available_permits(),
+            logs::LOG_DOWNLOADS
+        );
+    });
 }
 
 #[test]
