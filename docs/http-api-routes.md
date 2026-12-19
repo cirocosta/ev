@@ -442,7 +442,9 @@ Use the same owner and origin as the session. Every request carries EV authentic
 Snapshot (no-store): `room` opaque ID, echoed `attempt`, process-local increasing `generation`, comparison `revision`, `state`, `muted`, positive playback `epoch`, nonnegative `capture_epoch`, `error`, `cause`, and ordered `transcripts`. Error and cause may be null, and `media_lost` distinguishes abnormal transport loss from explicit End or malformed media. Busy, duplicate attachment or stale generation is `409`; wrong session or attachment is `404`. Disabled or invalid provider/format does not fall back. One lease per session; up to four remote rooms per owner.
 
 ### Binary media
+
 One binary WebSocket message is one 976-byte packet. Ping, pong and Close are allowed; text and malformed media are not.
+
 | Offset | Bytes | Field |
 | --- | --- | --- |
 | 0 | 8 | Unsigned little-endian sequence, starting at 1 per direction |
