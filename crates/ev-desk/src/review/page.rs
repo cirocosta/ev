@@ -365,6 +365,19 @@ pub(super) fn heading(
             ui.absolute_scope(modes_scope, |ui| modes(ui, styles, marks, rv));
         });
     }
+    if rv.worktree_roster_stale {
+        ui.container(Id::new("worktree-roster-status"), &bar(), |ui| {
+            text(
+                ui,
+                styles,
+                "status",
+                "Worktree changes are unavailable. Showing last known files.",
+                Type::UI,
+                role::DANGER,
+                true,
+            );
+        });
+    }
     rule(ui, "heading-edge", false);
 }
 

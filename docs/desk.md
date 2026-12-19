@@ -298,12 +298,21 @@ machine. Click the repository name to choose a different checkout there.
 **History** opens the current branch (or detached `HEAD`), newest first.
 **Staged changes** compares HEAD to the index; **Unstaged changes** compares
 the index to the worktree and includes untracked files. A partly staged file
-can appear twice. Unresolved paths appear separately under **Conflicted**;
+can appear twice. Unresolved paths appear separately under **Unresolved conflicts**;
 they do not show a two-tree patch. Open a commit or group as its own read-only diff tab, use
 **Jump to file**, and choose **Unified** when **Split** is too narrow.
 A merge commit shows its first-parent patch. History refreshes while
 visible. The full list in a large change reader refreshes less often; use
-**Refresh Changes** when you need it immediately.
+**Refresh Changes** when you need it immediately. If a background refresh
+fails, the tab keeps the last known list and marks it as stale until a
+successful refresh.
+
+Use Desk and server builds that both support conflict reporting. A newer
+Desk cannot decode an older server's worktree summary without the `conflicted`
+count; the History summary is unavailable rather than reporting zero conflicts.
+An older Desk may reject a newer server's file list if it contains a
+`conflicted` entry. An older server's file list does not identify unresolved
+paths separately, so a mixed-build list is not a reliable conflict check.
 
 **Pull Requests** uses the selected checkout's GitHub origin and the owning
 server's access. Select an open or draft PR to open the conversation and

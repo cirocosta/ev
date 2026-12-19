@@ -268,6 +268,79 @@ fn failed_worktree_summary_is_visible_and_recovers_without_losing_history() {
 
 #[test]
 fn history_opens_conflicts_without_requesting_a_normal_patch() {
+    let (mut rig, bus) = open_conflict_roster(false);
+    assert!(shows_patch(
+        rig.desk(),
+        "Unresolved conflict. No two-tree diff is available."
+    ));
+    assert!(shows_patch(rig.desk(), "merge.txt"));
+    assert!(!shows_patch(rig.desk(), "other.txt"));
+    assert!(!shows_patch(rig.desk(), "No text changes."));
+    assert_no_conflict_patch_reads(&bus);
+}
+
+#[test]
+fn failed_conflict_roster_poll_warns_until_an_empty_success() {
+    use std::time::Duration;
+
+    const STALE: &str = "Worktree changes are unavailable. Showing last known files.";
+    let (mut rig, bus) = open_conflict_roster(false);
+    assert!(shows_patch(rig.desk(), "merge.txt"));
+    assert!(rig.rect_of(STALE).is_none());
+    let tab = rig.desk().views().shown;
+
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, 5);
+    assert_eq!(
+        bus.git.lock().unwrap()[4].query.operation,
+        Operation::Worktree
+    );
+    // The server cannot report the external resolution on this poll.
+    queue_review_result(
+        &mut rig,
+        &bus,
+        4,
+        Err(ev_live::RequestError::new("temporarily unavailable")),
+        None,
+    );
+    rig.pump();
+    assert!(shows_patch(rig.desk(), "merge.txt"));
+    assert!(
+        rig.rect_of(STALE).is_some(),
+        "retained roster must be marked stale"
+    );
+
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, 6);
+    assert_eq!(
+        bus.git.lock().unwrap()[5].query.operation,
+        Operation::Worktree
+    );
+    draw_reply(&mut rig, &bus, 5, Answer::Worktree(Vec::new()));
+    assert_eq!(rig.desk().views().shown, tab);
+    assert!(rig.rect_of("No files changed.").is_some());
+    assert!(!shows_patch(rig.desk(), "merge.txt"));
+    assert!(rig.rect_of(STALE).is_none());
+    assert_no_conflict_patch_reads(&bus);
+}
+
+#[test]
+fn non_utf8_conflict_explains_both_the_conflict_and_the_filename() {
+    let (mut rig, bus) = open_conflict_roster(true);
+    assert!(shows_patch(
+        rig.desk(),
+        "The filename is not UTF-8. Preview unavailable."
+    ));
+    assert!(shows_patch(
+        rig.desk(),
+        "Unresolved conflict. No two-tree diff is available."
+    ));
+    assert_no_conflict_patch_reads(&bus);
+}
+
+fn open_conflict_roster(unreadable_path: bool) -> (Rig, Bus) {
     use ev_protocol::git_review::{ChangeGroup, WorktreeFile};
 
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
@@ -311,7 +384,7 @@ fn history_opens_conflicts_without_requesting_a_normal_patch() {
             added: 0,
             removed: 0,
             binary: false,
-            unreadable_path: false,
+            unreadable_path,
             mode: None,
         },
     };
@@ -321,13 +394,10 @@ fn history_opens_conflicts_without_requesting_a_normal_patch() {
         3,
         Answer::Worktree(vec![untracked("other.txt"), conflict]),
     );
-    rig.settle(
-        "the conflict is explicit without a patch response",
-        |desk| shows_patch(desk, "Unresolved conflict. No two-tree diff is available."),
-    );
-    assert!(shows_patch(rig.desk(), "merge.txt"));
-    assert!(!shows_patch(rig.desk(), "other.txt"));
-    assert!(!shows_patch(rig.desk(), "No text changes."));
+    (rig, bus)
+}
+
+fn assert_no_conflict_patch_reads(bus: &Bus) {
     assert!(
         !bus.git
             .lock()
