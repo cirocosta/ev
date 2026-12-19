@@ -868,6 +868,93 @@ fn every_turn_end_checkpoints_the_pod() {
 }
 
 #[test]
+fn waiting_for_checkpoint_volume_does_not_hold_the_session_owner() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    for discard in [false, true] {
+        let fixture = Fixture::new();
+        let session = fixture.create(&new_id(), "kind-ev").unwrap();
+        let manager = &fixture.manager;
+        let live = cwd(&session).join("checkpoint.md");
+        fs::write(&live, "before\n").unwrap();
+        let wrote = session.toolset().execute(
+            &call(
+                "write_file",
+                json!({"path":"checkpoint.md","content":"after\n"}),
+            ),
+            &AtomicBool::new(false),
+        );
+        assert!(!wrote.failed, "{}", wrote.text);
+        let handle = text(&lock(&session.inner).state.session["volume"], "handle").to_owned();
+        let volume = manager
+            .volume_store()
+            .unwrap()
+            .hold(&handle)
+            .unwrap()
+            .unwrap();
+
+        let (waiting, wait_waiting) = mpsc::channel();
+        let (resume, wait_resume) = mpsc::channel();
+        let (read, wait_read) = mpsc::channel();
+        let (archived, wait_archive) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let session = &session;
+            let task = scope.spawn(move || {
+                let _copying = lock(&session.checkpoint);
+                let mut first = true;
+                manager.checkpoint_once_gated(
+                    session,
+                    || {
+                        if std::mem::take(&mut first) {
+                            let _ = waiting.send(());
+                            let _ = wait_resume.recv();
+                        }
+                    },
+                    || {},
+                )
+            });
+            let paused = wait_waiting.recv_timeout(Duration::from_secs(5));
+            scope.spawn(move || {
+                let _ = read.send(session.info());
+            });
+            let info = wait_read.recv_timeout(Duration::from_secs(1));
+            let archive = discard.then(|| {
+                scope.spawn(move || {
+                    let _ = archived.send(manager.archive_loaded(
+                        session,
+                        "client",
+                        ev_protocol::ArchiveRequest {
+                            force: true,
+                            ..Default::default()
+                        },
+                        |_| {},
+                    ));
+                });
+                wait_archive.recv_timeout(Duration::from_secs(1))
+            });
+            let pending = fs::read_to_string(&live);
+            drop(volume);
+            let _ = resume.send(());
+            let outcome = task.join().unwrap();
+            assert!(paused.is_ok(), "checkpoint reached a contended volume");
+            assert_eq!(info.unwrap()["status"], "idle");
+            assert_eq!(pending.unwrap(), "before\n");
+            if let Some(archive) = archive {
+                archive.unwrap().unwrap();
+                assert!(matches!(outcome, Ok(Checkpoint::Closing)));
+            } else {
+                assert!(matches!(outcome, Ok(Checkpoint::Committed)));
+            }
+        });
+        assert_eq!(
+            fs::read_to_string(&live).unwrap(),
+            if discard { "before\n" } else { "after\n" }
+        );
+    }
+}
+
+#[test]
 fn checkpoint_cleanup_does_not_hold_the_session_owner() {
     use std::sync::mpsc;
     use std::time::Duration;

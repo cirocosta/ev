@@ -967,12 +967,22 @@ impl Manager {
     }
 
     fn checkpoint_once(&self, session: &Session) -> Result<Checkpoint> {
-        self.checkpoint_once_before_cleanup(session, || {})
+        self.checkpoint_once_gated(session, || {}, || {})
     }
 
+    #[cfg(test)]
     fn checkpoint_once_before_cleanup(
         &self,
         session: &Session,
+        before_cleanup: impl FnOnce(),
+    ) -> Result<Checkpoint> {
+        self.checkpoint_once_gated(session, || {}, before_cleanup)
+    }
+
+    fn checkpoint_once_gated(
+        &self,
+        session: &Session,
+        before_volume_wait: impl FnMut(),
         before_cleanup: impl FnOnce(),
     ) -> Result<Checkpoint> {
         let (description, recorded, closed) = {
@@ -1015,16 +1025,19 @@ impl Manager {
         }
         // closing marks the session closed before its final copy; deciding
         // under the session's lock keeps a discarded close discarded.
-        let owner = lock(&session.inner);
-        if owner.state.closed {
-            return Ok(Checkpoint::Closing);
-        }
-        let (result, cleanup) = prepared.commit_deferred_cleanup();
-        drop(owner);
+        let (result, cleanup) = prepared.commit_deferred_cleanup_guarded(
+            || {
+                let owner = lock(&session.inner);
+                (!owner.state.closed).then_some(owner)
+            },
+            before_volume_wait,
+        );
         before_cleanup();
         drop(cleanup);
-        result.map_err(dirty_as_conflict)?;
-        Ok(Checkpoint::Committed)
+        Ok(match result.map_err(dirty_as_conflict)? {
+            Some(_) => Checkpoint::Committed,
+            None => Checkpoint::Closing,
+        })
     }
 
     /// Stream the pod's workspace, as `copy` reads it, into a replacement for

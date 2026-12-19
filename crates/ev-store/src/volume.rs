@@ -31,6 +31,8 @@ use std::{
 };
 
 const METADATA: &str = "volume.json";
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// How file data was copied into the volume. `Reflink` shares extents with the
 /// source until either side writes; `Copy` duplicated every byte.
@@ -420,12 +422,12 @@ impl Volumes {
     /// keeps the lock until it execs.
     fn try_lock(&self, handle: &str) -> Result<Option<Lock>> {
         let file = self.lock_file(handle)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + LOCK_WAIT;
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Some(Lock(file))),
                 Err(stdfs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    std::thread::sleep(LOCK_RETRY);
                 }
                 Err(stdfs::TryLockError::WouldBlock) => return Ok(None),
                 Err(stdfs::TryLockError::Error(error)) => return Err(error.into()),
@@ -483,11 +485,43 @@ impl Replacement {
         self.exchange(None)
     }
 
-    /// Swap as in [`Self::commit`], but defer staging-tree cleanup on both
-    /// success and error. A failed sync after exchange leaves the old tree
-    /// in the cleanup owner; failure does not permit a second exchange.
-    pub fn commit_deferred_cleanup(self) -> (Result<usize>, ReplacementCleanup) {
-        let result = self.exchange(None);
+    /// Try the volume lock only while caller admission holds. Do not keep the
+    /// admission guard across retries, and recheck it before each lock attempt.
+    /// `Ok(None)` means the caller withdrew admission before any exchange.
+    pub fn commit_deferred_cleanup_guarded<G>(
+        self,
+        mut admit: impl FnMut() -> Option<G>,
+        mut before_wait: impl FnMut(),
+    ) -> (Result<Option<usize>>, ReplacementCleanup) {
+        let result = (|| {
+            let Some(mut guard) = admit() else {
+                return Ok(None);
+            };
+            let file = self.store.lock_file(&self.handle)?;
+            let deadline = std::time::Instant::now() + LOCK_WAIT;
+            loop {
+                match file.try_lock() {
+                    Ok(()) => return self.exchange_locked(&Lock(file), None).map(Some),
+                    Err(stdfs::TryLockError::WouldBlock)
+                        if std::time::Instant::now() < deadline =>
+                    {
+                        drop(guard);
+                        before_wait();
+                        std::thread::sleep(LOCK_RETRY);
+                        let Some(next) = admit() else {
+                            return Ok(None);
+                        };
+                        guard = next;
+                    }
+                    Err(stdfs::TryLockError::WouldBlock) => {
+                        return Err(Error::Conflict(
+                            "the volume is being copied or exported; retry".into(),
+                        ));
+                    }
+                    Err(stdfs::TryLockError::Error(error)) => return Err(error.into()),
+                }
+            }
+        })();
         (result, ReplacementCleanup { _stage: self.next })
     }
 
@@ -499,13 +533,17 @@ impl Replacement {
     }
 
     fn exchange(&self, generation: Option<&str>) -> Result<usize> {
-        #[cfg(not(target_os = "linux"))]
-        let _ = generation;
-        let Some(_lock) = self.store.try_lock(&self.handle)? else {
+        let Some(lock) = self.store.try_lock(&self.handle)? else {
             return Err(Error::Conflict(
                 "the volume is being copied or exported; retry".into(),
             ));
         };
+        self.exchange_locked(&lock, generation)
+    }
+
+    fn exchange_locked(&self, _lock: &Lock, generation: Option<&str>) -> Result<usize> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = generation;
         #[cfg(target_os = "linux")]
         if let Some(generation) = generation {
             const WITNESS: &str = "user.ev.final-generation";
