@@ -372,8 +372,11 @@ Read-only turns normally skip the copy. The latest successful checkpoint
 is the recovery point: if the pod disappears, the next tool call starts
 a new one from that copy. Changes made after it can be lost.
 
-When an `idle` timer expires for a running pod, ev checkpoints before
-removing it. A daemon restart does not restart the timer for every pod.
+After the configured idle time, ev can remove a pod when no turn,
+queued input, or shell command is active. It saves pending workspace
+changes before removal; a read-only pod can reuse its last checkpoint.
+A daemon restart does not rearm idle timers for existing pods. A
+later turn can start a new timer.
 
 `ev close ID` copies the workspace back one last time and removes the pod.
 If that copy fails, the pod is kept and closing again retries.
