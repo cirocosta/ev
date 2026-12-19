@@ -28,6 +28,67 @@ impl Client {
         self.command_within(session, &Command::Input(input.into()), timeout)
     }
 
+    /// Admit voice input with at most one write. If the response was lost,
+    /// check for that input on the same owner without replaying the POST.
+    pub fn submit_voice_with_receipt(
+        &self,
+        session: &str,
+        input: &ev_protocol::Input,
+        incarnation: Option<&str>,
+        timeout: std::time::Duration,
+    ) -> Result<(), crate::SubmitError> {
+        let error = match self.submit_once_with_timeout(session, input, incarnation, timeout) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        let uncertain = error.write_may_have_succeeded();
+        // A missing receipt isn't a refusal: the original POST may still finish.
+        if uncertain
+            && self
+                .input_status_with_timeout(session, &input.id, std::time::Duration::from_secs(1))
+                .is_ok_and(|status| status.incarnation.as_deref() == incarnation)
+        {
+            return Ok(());
+        }
+        Err(crate::SubmitError { error, uncertain })
+    }
+
+    /// Sends one guarded input and validates its receipt. The caller must
+    /// reconcile uncertain writes; this method never replays the mutation.
+    fn submit_once_with_timeout(
+        &self,
+        session: &str,
+        input: &ev_protocol::Input,
+        incarnation: Option<&str>,
+        timeout: std::time::Duration,
+    ) -> Result<(), Error> {
+        crate::inputs::path(session, &input.id)?;
+        let command =
+            crate::inputs::submit(input, incarnation.into()).map_err(|failure| failure.error)?;
+        let body =
+            serde_json::to_value(&command).map_err(|error| Error::Invalid(error.to_string()))?;
+        let answer =
+            self.request_json_with_timeout("POST", &commands(session), Some(&body), timeout)?;
+        let bytes =
+            serde_json::to_vec(&answer).map_err(|error| Error::Decode(error.to_string()))?;
+        crate::inputs::accepted(&bytes, &command, false).map(drop)
+    }
+
+    /// Reads an input receipt without allowing an unresponsive owner to block
+    /// the caller beyond the total deadline.
+    fn input_status_with_timeout(
+        &self,
+        session: &str,
+        input: &str,
+        timeout: std::time::Duration,
+    ) -> Result<command::InputStatus, Error> {
+        let path = crate::inputs::path(session, input)?;
+        let answer = self.request_json_with_timeout("GET", &path, None, timeout)?;
+        let status =
+            serde_json::from_value(answer).map_err(|error| Error::Decode(error.to_string()))?;
+        crate::inputs::status(status, input)
+    }
+
     /// Sends `command` to `session` once, within `timeout`. A malformed
     /// session id fails here, before any request is made.
     pub(crate) fn command_within(

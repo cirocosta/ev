@@ -11,6 +11,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex as StdMutex,
         mpsc::{Receiver, RecvTimeoutError},
@@ -60,6 +61,17 @@ pub struct TargetEvents {
     pub receiver: Receiver<Arc<Value>>,
     pub guard: Box<dyn Send>,
 }
+/// The submission may have committed without a receipt. Keep tracking the
+/// exact input rather than treating an ambiguous response as a refusal.
+#[derive(Debug)]
+pub struct UncertainAdmission(pub Error);
+impl std::fmt::Display for UncertainAdmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl std::error::Error for UncertainAdmission {}
+
 pub trait VoiceHost: Send + Sync {
     fn context(&self, machine: &str, session: &str) -> Result<String, Error>;
     fn submit(
@@ -68,6 +80,7 @@ pub trait VoiceHost: Send + Sync {
         session: &str,
         client: &str,
         input: &str,
+        incarnation: Option<&str>,
         request: Request,
     ) -> Result<(), Error>;
     fn record(&self, machine: &str, session: &str, client: &str, event: Value)
@@ -278,6 +291,29 @@ struct Admissions {
     lines: mpsc::Receiver<Value>,
     said: String,
 }
+struct Submission {
+    id: String,
+    input: String,
+    revision: u64,
+    witnessed: bool,
+    task: tokio::task::JoinHandle<Result<(), Error>>,
+}
+trait TalkOutput: Sync {
+    fn cancellation(&self) -> CancellationToken;
+    fn error(&self) -> Option<String>;
+    fn update(&self, update: controller::Update) -> Result<(), Error>;
+}
+impl TalkOutput for Controller {
+    fn cancellation(&self) -> CancellationToken {
+        self.cancellation()
+    }
+    fn error(&self) -> Option<String> {
+        self.error()
+    }
+    fn update(&self, update: controller::Update) -> Result<(), Error> {
+        self.update(update)
+    }
+}
 struct AttachmentContext {
     config: Arc<OwnerConfig>,
     room: Option<(String, u64)>,
@@ -330,6 +366,12 @@ impl AttachmentContext {
         let (context, events) = self.target().await?;
         let tracker = Arc::new(StdMutex::new(Tracker::default()));
         prime_tracker(&tracker, &events.replay)?;
+        let incarnation = events
+            .replay
+            .iter()
+            .find(|event| event["type"] == "session" && event["seq"] == 1)
+            .and_then(|event| event["session"]["incarnation"].as_str())
+            .map(str::to_owned);
         let (event_tx, event_rx) = mpsc::channel(256);
         let follow_cancel = self.cancel.child_token();
         let cancel = follow_cancel.clone();
@@ -349,7 +391,6 @@ impl AttachmentContext {
             }
             let _ = ended_tx.send(());
         });
-        let host_submit = self.submit_callback(tracker.clone());
         let Callbacks {
             submit,
             transcript,
@@ -400,7 +441,7 @@ impl AttachmentContext {
                 state.status = "live".into();
                 let _ = self.frames.send(json!({"type":"state","state":*state}));
             }
-            self.talk(&controller, &tracker, &mut streams, host_submit)
+            self.talk(controller.as_ref(), &tracker, &mut streams, incarnation)
                 .await
         }
         .await;
@@ -481,26 +522,51 @@ impl AttachmentContext {
     }
     async fn talk(
         &self,
-        controller: &Arc<Controller>,
+        controller: &impl TalkOutput,
         tracker: &Arc<StdMutex<Tracker>>,
         streams: &mut Admissions,
-        host_submit: Arc<dyn Fn(Request) -> Result<(), Error> + Send + Sync>,
+        incarnation: Option<String>,
     ) -> Result<(), Error> {
         let ended = controller.cancellation();
+        let mut submitting: Option<Submission> = None;
+        // A prolonged outage must not grow the attachment's receipt cache.
+        let mut unresolved = VecDeque::<String>::new();
         let outcome: Result<(), Error> = async {
             loop { tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => return Ok(()),
                 () = ended.cancelled() => return Err(controller.error().unwrap_or_else(|| "voice attachment ended".into()).into()),
-                request = streams.requests.recv() => {
+                request = streams.requests.recv(), if submitting.is_none() => {
                     let request = request.ok_or("voice request admission closed")?;
                     let deadline=std::time::Instant::now()+Duration::from_secs(5);
                     self.drain_lines(streams,deadline).await?;
                     if !request.human_text.trim().is_empty(){self.record_line(json!({"action":"utterance","role":"user","text":head(&request.human_text,4096),"utterance_id":request.human_id}),&mut streams.said,deadline).await?;}
-                    let submit = host_submit.clone();
-                    let id = request.id.clone(); let revision = request.revision;
-                    if let Err(error) = tokio::task::spawn_blocking(move || submit(request)).await.map_err(|_| "voice request worker failed")? {
-                        controller.update(controller::Update { id, revision, text:format!("The session refused the request: {error}. Do not claim success or retry automatically."), final_:true })?;
+                    submitting = Some(self.start_submit(request, tracker, incarnation.clone()));
+                },
+                result = async { (&mut submitting.as_mut().expect("submission").task).await }, if submitting.is_some() => {
+                    let submission = submitting.take().expect("completed submission");
+                    if let Err(error) = result.map_err(|_| "voice request worker failed")?
+                        && !submission.witnessed
+                    {
+                        let uncertain = error.is::<UncertainAdmission>();
+                        if uncertain {
+                            if unresolved.len() == 64
+                                && let Some(old) = unresolved.pop_front()
+                            {
+                                tracker.lock().expect("voice tracker mutex").forget(&old);
+                            }
+                            unresolved.push_back(submission.input.clone());
+                        } else {
+                            tracker.lock().expect("voice tracker mutex").forget(&submission.input);
+                        }
+                        let text = if uncertain {
+                            "The session did not confirm admission; the request may still run. Do not claim success or resend it.".into()
+                        } else {
+                            format!("The session refused the request: {error}. Do not claim success or retry automatically.")
+                        };
+                        let status = if uncertain { "uncertain" } else { "failed" };
+                        let _ = self.frames.send(json!({"type":"request","id":submission.id,"input":submission.input,"text":text,"status":status,"revision":submission.revision}));
+                        controller.update(controller::Update { id:submission.id, revision:submission.revision, text, final_:!uncertain })?;
                     }
                 },
                 line = streams.lines.recv() => {
@@ -511,12 +577,28 @@ impl AttachmentContext {
                     let event = event.ok_or("lost the session's events")?;
                     if event["type"]=="voice.target.error" {return Err(event["error"].as_str().unwrap_or("lost the session's events").to_owned().into());}
                     for update in tracker.lock().expect("voice tracker mutex").apply(&event)? {
+                        if update.status == "accepted" {
+                            if let Some(submission) = &mut submitting
+                                && update.input == submission.input
+                            {
+                                submission.witnessed = true;
+                            }
+                            unresolved.retain(|id| id != &update.input);
+                        }
                         if !update.status.is_empty() { let _=self.frames.send(json!({"type":"request","id":update.update.id,"input":update.input,"text":update.update.text,"status":update.status,"revision":update.update.revision})); }
                         controller.update(update.update)?;
                     }
                 }
             } }
         }.await;
+        // Keep the attachment's worker joinable before a successor can open.
+        // Queued requests are not started after cancellation.
+        if let Some(submission) = submitting {
+            // Stop capture/playback promptly without dropping the in-flight
+            // write or letting a new attachment inherit its completion.
+            ended.cancel();
+            let _ = submission.task.await;
+        }
         outcome
     }
     async fn drain_lines(
@@ -566,37 +648,50 @@ impl AttachmentContext {
         }
         Ok(())
     }
-    fn submit_callback(
+    fn start_submit(
         &self,
-        tracker: Arc<StdMutex<Tracker>>,
-    ) -> Arc<dyn Fn(Request) -> Result<(), Error> + Send + Sync> {
+        request: Request,
+        tracker: &StdMutex<Tracker>,
+        incarnation: Option<String>,
+    ) -> Submission {
         let host = self.config.host.clone();
         let machine = self.machine.clone();
         let session = self.session.clone();
         let client = self.client.clone();
-        let frames = self.frames.clone();
         let cancel = self.cancel.clone();
-        Arc::new(move |request: Request| {
+        let input = uuid::Uuid::new_v4().simple().to_string();
+        let id = request.id.clone();
+        let revision = request.revision;
+        tracker
+            .lock()
+            .expect("voice tracker mutex")
+            .track(TrackedRequest {
+                id: id.clone(),
+                input: input.clone(),
+                revision,
+            });
+        let _ = self.frames.send(json!({"type":"request","id":id,"input":input,"text":request.human_text,"status":"sent","revision":revision}));
+        let worker_input = input.clone();
+        let task = tokio::task::spawn_blocking(move || {
             if cancel.is_cancelled() {
                 return Err("voice attachment is ending".into());
             }
-            let input = uuid::Uuid::new_v4().simple().to_string();
-            tracker
-                .lock()
-                .expect("voice tracker mutex")
-                .track(TrackedRequest {
-                    id: request.id.clone(),
-                    input: input.clone(),
-                    revision: request.revision,
-                });
-            let _=frames.send(json!({"type":"request","id":request.id,"input":input,"text":request.human_text,"status":"sent","revision":request.revision}));
-            if let Err(error) = host.submit(&machine, &session, &client, &input, request.clone()) {
-                tracker.lock().expect("voice tracker mutex").forget(&input);
-                let _=frames.send(json!({"type":"request","id":request.id,"input":input,"text":error.to_string(),"status":"failed","revision":request.revision}));
-                return Err(error);
-            }
-            Ok(())
-        })
+            host.submit(
+                &machine,
+                &session,
+                &client,
+                &worker_input,
+                incarnation.as_deref(),
+                request,
+            )
+        });
+        Submission {
+            id,
+            input,
+            revision,
+            witnessed: false,
+            task,
+        }
     }
 }
 
@@ -621,7 +716,15 @@ mod tests {
             self.calls.fetch_add(1, Ordering::AcqRel);
             Err("fixture session unavailable".into())
         }
-        fn submit(&self, _: &str, _: &str, _: &str, _: &str, _: Request) -> Result<(), Error> {
+        fn submit(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+            _: Request,
+        ) -> Result<(), Error> {
             panic!("no submission before successful startup")
         }
         fn record(&self, _: &str, _: &str, _: &str, _: Value) -> Result<(), Error> {
@@ -775,6 +878,7 @@ mod lifecycle_tests {
         _sender: std::sync::mpsc::Sender<Arc<Value>>,
         fail_record: bool,
         hold_submit: StdMutex<Option<(tokio::sync::oneshot::Sender<()>, Receiver<()>)>>,
+        receipt_before_reply: std::sync::atomic::AtomicBool,
         log: StdMutex<Vec<Value>>,
     }
     impl VoiceHost for Host {
@@ -786,14 +890,31 @@ mod lifecycle_tests {
             _: &str,
             _: &str,
             _: &str,
-            _: &str,
+            input: &str,
+            _: Option<&str>,
             request: Request,
         ) -> Result<(), Error> {
+            let receipt_before_reply = self.receipt_before_reply.load(Ordering::Acquire);
+            if receipt_before_reply {
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push(json!({"action":"admitted","input":input}));
+                self._sender
+                    .send(Arc::new(json!({
+                        "type":"input","seq":2,"time":"2026-12-19T00:00:00Z",
+                        "input":{"id":input,"text":"work","mode":"steer"}
+                    })))
+                    .unwrap();
+            }
             if let Some((entered, release)) = self.hold_submit.lock().unwrap().take() {
                 let _ = entered.send(());
                 release
                     .recv_timeout(Duration::from_secs(5))
                     .expect("test must explicitly release the held submission");
+            }
+            if receipt_before_reply {
+                return Err(UncertainAdmission("fixture lost submit reply".into()).into());
             }
             self.log
                 .lock()
@@ -825,6 +946,7 @@ mod lifecycle_tests {
             _sender: sender,
             fail_record,
             hold_submit: StdMutex::new(None),
+            receipt_before_reply: std::sync::atomic::AtomicBool::new(false),
             log: StdMutex::new(Vec::new()),
         })
     }
@@ -1022,6 +1144,157 @@ mod lifecycle_tests {
         owner.close().await;
         a.close().await;
         b.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_held_submit_reply_does_not_delay_the_journal_receipt() {
+        struct Sink(CancellationToken);
+        impl TalkOutput for Sink {
+            fn cancellation(&self) -> CancellationToken {
+                self.0.clone()
+            }
+            fn error(&self) -> Option<String> {
+                None
+            }
+            fn update(&self, _: controller::Update) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        let host = host(false);
+        host.receipt_before_reply.store(true, Ordering::Release);
+        let (entered, submitting) = tokio::sync::oneshot::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        *host.hold_submit.lock().unwrap() = Some((entered, release));
+        let receiver = host.source.lock().unwrap().take().unwrap();
+        let (frames, mut seen) = broadcast::channel(16);
+        let cancel = CancellationToken::new();
+        let context = AttachmentContext {
+            config: Arc::new(OwnerConfig {
+                host: host.clone(),
+                auth: Arc::new(realtime::Credentials {
+                    token: "fixture".into(),
+                    account_id: "fixture".into(),
+                }),
+                realtime: realtime::Config::default(),
+                audio: AudioConfig::default(),
+            }),
+            room: None,
+            media: None,
+            observer: None,
+            state: Arc::new(StdMutex::new(VoiceState::default())),
+            frames,
+            cancel: cancel.clone(),
+            controller: Arc::new(StdMutex::new(None)),
+            machine: String::new(),
+            session: "s".into(),
+            client: "client".into(),
+        };
+        let (journal, events) = mpsc::channel(16);
+        let (submit, requests) = mpsc::channel(1);
+        let (_lines, lines) = mpsc::channel(1);
+        let mut streams = Admissions {
+            events,
+            requests,
+            lines,
+            said: String::new(),
+        };
+        let tracker = Arc::new(StdMutex::new(Tracker::default()));
+        prime_tracker(&tracker, &[json!({
+            "type":"session","seq":1,"time":"2026-12-19T00:00:00Z",
+            "session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}
+        })]).unwrap();
+        let sink = Sink(CancellationToken::new());
+        let route = context.talk(&sink, &tracker, &mut streams, None);
+        let exercise = async {
+            submit
+                .send(Request {
+                    id: "handoff".into(),
+                    revision: 1,
+                    correction: false,
+                    human_id: String::new(),
+                    human_text: String::new(),
+                    text: "work".into(),
+                })
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(3), submitting)
+                .await
+                .unwrap()
+                .unwrap();
+            let admitted = receiver
+                .try_recv()
+                .expect("fixture commits before holding the reply");
+            let input = admitted["input"]["id"].as_str().unwrap().to_owned();
+            journal.send(admitted).await.unwrap();
+            let while_held = tokio::time::timeout(Duration::from_millis(500), async {
+                loop {
+                    let frame = seen.recv().await.unwrap();
+                    if frame["status"] == "accepted" {
+                        return frame["input"].as_str().unwrap().to_owned();
+                    }
+                }
+            })
+            .await;
+            // Release before the assertion so the baseline cannot strand a worker.
+            resume.send(()).unwrap();
+            assert_eq!(
+                while_held.expect("journal receipt must arrive before the held submit reply"),
+                input
+            );
+            for (seq, kind, key, payload) in [
+                (3, "turn.start", "turn_start", json!({"id":"turn"})),
+                (
+                    4,
+                    "message",
+                    "message",
+                    json!({"role":"user","text":"work","input":input}),
+                ),
+                (
+                    5,
+                    "message",
+                    "message",
+                    json!({"role":"assistant","text":"Finished."}),
+                ),
+                (
+                    6,
+                    "turn.end",
+                    "turn_end",
+                    json!({"id":"turn","status":"done"}),
+                ),
+            ] {
+                let mut event = json!({"type":kind,"seq":seq,"time":"2026-12-19T00:00:00Z"});
+                event[key] = payload;
+                journal.send(Arc::new(event)).await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let frame = seen.recv().await.unwrap();
+                    assert!(
+                        !matches!(frame["status"].as_str(), Some("uncertain" | "failed")),
+                        "a lost acknowledgement must not override a witnessed receipt"
+                    );
+                    if frame["status"] == "done" {
+                        assert_eq!(frame["input"], input);
+                        assert_eq!(frame["text"], "Finished.");
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                host.log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e["action"] == "admitted")
+                    .count(),
+                1
+            );
+            cancel.cancel();
+        };
+        let (outcome, ()) = tokio::join!(route, exercise);
+        outcome.unwrap();
     }
 
     #[tokio::test]

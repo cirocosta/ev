@@ -316,3 +316,70 @@ async fn private_socket_serves_both_admission_and_media_upgrade() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn voice_input_reconciles_a_lost_reply_without_a_second_post() {
+    let listener = origin().await;
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::remote(&url, "voice-test-token", CLIENT).unwrap();
+    let session = "a".repeat(32);
+    let id = "b".repeat(32);
+    let incarnation = "c".repeat(32);
+    let submitting = {
+        let (session, id, incarnation) = (session.clone(), id.clone(), incarnation.clone());
+        tokio::task::spawn_blocking(move || {
+            client.submit_voice_with_receipt(
+                &session,
+                &ev_protocol::Input {
+                    id,
+                    mode: "steer".into(),
+                    text: "Check the build".into(),
+                    voice: Some(ev_protocol::VoiceInput {
+                        request: "handoff".into(),
+                        human: "Check the build".into(),
+                        correction: false,
+                        revision: 1,
+                    }),
+                    ..ev_protocol::Input::default()
+                },
+                Some(&incarnation),
+                Duration::from_millis(500),
+            )
+        })
+    };
+    let post = timeout(
+        Duration::from_secs(2),
+        Exchange::accept(
+            &listener,
+            "POST",
+            &format!("/v1/sessions/{session}/commands"),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(post.body["id"], id);
+    assert_eq!(post.body["expected_incarnation"], incarnation);
+    assert_eq!(post.body["voice"]["request"], "handoff");
+    // Keep the original reply held until the same-ID read has succeeded.
+    let get = timeout(
+        Duration::from_secs(3),
+        Exchange::accept(
+            &listener,
+            "GET",
+            &format!("/v1/sessions/{session}/inputs/{id}"),
+        ),
+    )
+    .await
+    .unwrap();
+    get.ok(&json!({
+        "id":id,"seq":2,"lineage":"journal","incarnation":incarnation,"status":"queued"
+    }))
+    .await;
+    assert!(submitting.await.unwrap().is_ok());
+    drop(post);
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
