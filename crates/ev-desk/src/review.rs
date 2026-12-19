@@ -932,21 +932,7 @@ impl Review {
                     ..
                 },
             ) => {
-                if std::mem::take(&mut self.history_reload) {
-                    let selected = self
-                        .history
-                        .commits
-                        .get(self.history.selected)
-                        .map(|commit| &commit.meta.id);
-                    let index = selected
-                        .and_then(|id| commits.iter().position(|commit| &commit.meta.id == id));
-                    self.history = History::default();
-                    self.history.selected = index.unwrap_or_default();
-                }
-                self.history.append(commits, next);
-                if search.is_empty() {
-                    self.graph.rebuild(&self.history.commits);
-                }
+                self.accept_history_page(commits, next, &search);
             }
             (Received::Commit(commit), Operation::Commit { .. }) => {
                 self.label = format!("{} · {}", short_id(&commit.meta.id), commit.meta.subject);
@@ -989,6 +975,29 @@ impl Review {
         }
         self.sync_patch();
         true
+    }
+
+    fn accept_history_page(
+        &mut self,
+        commits: Vec<body::PreparedCommit>,
+        next: Option<usize>,
+        search: &str,
+    ) {
+        if std::mem::take(&mut self.history_reload) {
+            let selected = self
+                .history
+                .commits
+                .get(self.history.selected)
+                .map(|commit| &commit.meta.id);
+            let index =
+                selected.and_then(|id| commits.iter().position(|commit| &commit.meta.id == id));
+            self.history = History::default();
+            self.history.selected = index.unwrap_or_default();
+        }
+        self.history.append(commits, next);
+        if search.is_empty() {
+            self.graph.rebuild(&self.history.commits);
+        }
     }
 
     fn answer_error(

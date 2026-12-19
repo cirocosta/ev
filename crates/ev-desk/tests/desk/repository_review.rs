@@ -158,6 +158,14 @@ fn visible_history_reloads_when_head_moves() {
     assert!(rig.rect_of("New tip").is_some());
 }
 
+fn unstaged_summary(unstaged: usize) -> Answer {
+    Answer::WorktreeSummary(WorktreeSummary {
+        unstaged,
+        staged: 0,
+        conflicted: 0,
+    })
+}
+
 #[test]
 fn failed_worktree_summary_is_visible_and_recovers_without_losing_history() {
     use ev_protocol::git_review::HistoryTip;
@@ -208,32 +216,14 @@ fn failed_worktree_summary_is_visible_and_recovers_without_losing_history() {
             Some(UNAVAILABLE),
             false,
         ),
-        (
-            4,
-            Ok(Answer::WorktreeSummary(WorktreeSummary {
-                unstaged: 1,
-                staged: 0,
-                conflicted: 0,
-            })),
-            None,
-            true,
-        ),
+        (4, Ok(unstaged_summary(1)), None, true),
         (
             6,
             Err(ev_live::RequestError::new("temporarily unavailable")),
             Some(STALE),
             true,
         ),
-        (
-            8,
-            Ok(Answer::WorktreeSummary(WorktreeSummary {
-                unstaged: 0,
-                staged: 0,
-                conflicted: 0,
-            })),
-            None,
-            false,
-        ),
+        (8, Ok(unstaged_summary(0)), None, false),
     ] {
         if index != 2 {
             rig.script.advance(Duration::from_secs(3));

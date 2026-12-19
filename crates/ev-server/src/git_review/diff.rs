@@ -316,7 +316,7 @@ impl Git<'_> {
             ));
         }
         if group != ChangeGroup::Untracked {
-            let patch = read_patch(path, |flags| {
+            let tracked = read_patch(path, |flags| {
                 if flags == ["--raw", "-z"] {
                     return self.tracked_diff(
                         &config,
@@ -330,10 +330,10 @@ impl Git<'_> {
             // A conflict may have appeared after the initial check while
             // Git was preparing the patch. Never present the synthetic M
             // as a normal edit when the index now shows an unresolved path.
-            if patch.as_ref().is_some_and(|p| p.unavailable.is_none()) && conflicted()? {
+            if tracked.as_ref().is_some_and(|p| p.unavailable.is_none()) && conflicted()? {
                 return Ok(refused(path, PatchUnavailable::Conflicted));
             }
-            return match patch {
+            return match tracked {
                 Some(changed) => Ok(changed),
                 // the comparison no longer lists this change: the row is
                 // stale, not the review request.
