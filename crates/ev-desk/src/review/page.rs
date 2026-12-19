@@ -544,6 +544,16 @@ fn history(
                 }
             });
             rule(ui, "search-edge", false);
+            if rv.worktree_summary_unavailable {
+                let message = if rv.worktree_rows == [0; 3] {
+                    "Worktree changes are unavailable."
+                } else {
+                    "Worktree changes are unavailable. Showing last known counts."
+                };
+                ui.container(Id::new("worktree-summary-status"), &bar(), |ui| {
+                    text(ui, styles, "status", message, Type::UI, role::DANGER, true);
+                });
+            }
             let searching = !rv.search.text().trim().is_empty();
             let repo = rv.repo.as_ref();
             let id = Id::new("history-list");

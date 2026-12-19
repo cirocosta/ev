@@ -159,6 +159,114 @@ fn visible_history_reloads_when_head_moves() {
 }
 
 #[test]
+fn failed_worktree_summary_is_visible_and_recovers_without_losing_history() {
+    use ev_protocol::git_review::HistoryTip;
+    use std::time::Duration;
+
+    const UNAVAILABLE: &str = "Worktree changes are unavailable.";
+    const STALE: &str = "Worktree changes are unavailable. Showing last known counts.";
+    const COMMIT: &str = "History stays visible";
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 950.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    let id = "a".repeat(40);
+    draw_reply(
+        &mut rig,
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".into(),
+            head: Some(id.clone()),
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 3);
+    draw_reply(
+        &mut rig,
+        &bus,
+        1,
+        Answer::History(History {
+            commits: vec![Commit {
+                id: id.clone(),
+                parents: Vec::new(),
+                author: "Alex".into(),
+                date: "2026-11-19T09:00:00Z".into(),
+                subject: COMMIT.into(),
+                message: String::new(),
+            }],
+            ..History::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 4);
+    draw_reply(&mut rig, &bus, 3, Answer::Files(Vec::new()));
+
+    for (index, result, message, has_changes) in [
+        (
+            2,
+            Err(ev_live::RequestError::new("missing field conflicted")),
+            Some(UNAVAILABLE),
+            false,
+        ),
+        (
+            4,
+            Ok(Answer::WorktreeSummary(WorktreeSummary {
+                unstaged: 1,
+                staged: 0,
+                conflicted: 0,
+            })),
+            None,
+            true,
+        ),
+        (
+            6,
+            Err(ev_live::RequestError::new("temporarily unavailable")),
+            Some(STALE),
+            true,
+        ),
+        (
+            8,
+            Ok(Answer::WorktreeSummary(WorktreeSummary {
+                unstaged: 0,
+                staged: 0,
+                conflicted: 0,
+            })),
+            None,
+            false,
+        ),
+    ] {
+        if index != 2 {
+            rig.script.advance(Duration::from_secs(3));
+            rig.nudge();
+            wait_for(&mut rig, &bus, index + 2);
+            draw_reply(
+                &mut rig,
+                &bus,
+                index + 1,
+                Answer::HistoryTip(HistoryTip {
+                    head: Some(id.clone()),
+                    branch: None,
+                }),
+            );
+        }
+        assert_eq!(
+            bus.git.lock().unwrap()[index].query.operation,
+            Operation::WorktreeSummary
+        );
+        rig.pump();
+        queue_review_result(&mut rig, &bus, index, result, None);
+        rig.pump();
+        assert_eq!(
+            rig.rect_of(UNAVAILABLE).is_some(),
+            message == Some(UNAVAILABLE)
+        );
+        assert_eq!(rig.rect_of(STALE).is_some(), message == Some(STALE));
+        assert_eq!(rig.center_of("Unstaged changes").is_some(), has_changes);
+        assert!(rig.rect_of(COMMIT).is_some());
+    }
+}
+
+#[test]
 fn history_opens_conflicts_without_requesting_a_normal_patch() {
     use ev_protocol::git_review::{ChangeGroup, WorktreeFile};
 
@@ -1171,13 +1279,28 @@ fn queue_reply(
     value: Answer,
     expected: Option<(u64, u64)>,
 ) {
+    queue_review_result(rig, bus, index, Ok(value), expected);
+}
+
+fn queue_review_result(
+    rig: &mut Rig,
+    bus: &Bus,
+    index: usize,
+    value: Result<Answer, ev_live::RequestError>,
+    expected: Option<(u64, u64)>,
+) {
     use ev_desk::wiring::Mail;
     use ev_host::Host;
     use std::time::{Duration, Instant};
 
     let waker = rig.script.host().waker();
     let inbox = rig.desk().inbox().clone();
-    answer(bus, index, value);
+    bus.git.lock().unwrap()[index]
+        .reply
+        .take()
+        .unwrap()
+        .send(value)
+        .unwrap();
     // Wait for this callback's actual mail, even when it is stale and
     // intentionally produces no new request or visible state.
     let started = Instant::now();
