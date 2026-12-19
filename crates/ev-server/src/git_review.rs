@@ -580,7 +580,7 @@ mod tests {
         for path in ["nested/both.txt", "nested/delete.txt"] {
             for group in [conflicted, Unstaged, Staged] {
                 let patch = git.worktree_patch(group, path).unwrap();
-                assert!(patch.diff.hunks.is_empty());
+                assert_eq!(patch.diff.hunks, [] as [ev_protocol::Hunk; 0]);
                 assert_eq!(patch.unavailable, Some(conflict_refusal));
             }
         }
