@@ -608,6 +608,18 @@ impl Session {
             AppendClass::Normal,
         )
     }
+    fn submit_bug(&self, id: &str, url: &str) -> Result<()> {
+        validate_url(url)?;
+        // Record the checked result even if ordinary session work filled
+        // the log while the remote operation was in flight.
+        self.append(
+            &mut lock(&self.inner),
+            "bug.report",
+            "bug_report",
+            json!({"action":"submitted","id":id,"url":url}),
+            AppendClass::Finalization,
+        )
+    }
     fn begin_bug_attempt(&self, id: &str) -> Result<bool> {
         let mut owner = lock(&self.inner);
         let Some(report) = owner
@@ -778,7 +790,10 @@ impl Session {
             if text(&report, "phase") == "ready" {
                 self.change_bug(json!({"action":"publishing","id":id}))?;
             }
-            return self.change_bug(json!({"action":"submitted","id":id,"url":format!("https://github.com/cirocosta/ev/issues/{}",finding.duplicate)}));
+            return self.submit_bug(
+                id,
+                &format!("https://github.com/cirocosta/ev/issues/{}", finding.duplicate),
+            );
         }
         if text(&report, "phase") == "publishing" {
             let Some(url) = backend.find(id, cancel)? else {
@@ -786,21 +801,19 @@ impl Session {
                     "publication outcome is uncertain; no issue with the report marker was found, so no new issue was created",
                 ));
             };
-            validate_url(&url)?;
-            return self.change_bug(json!({"action":"submitted","id":id,"url":url}));
+            return self.submit_bug(id, &url);
         }
         if let Some(url) = backend.find(id, cancel)? {
             validate_url(&url)?;
             self.change_bug(json!({"action":"publishing","id":id}))?;
-            return self.change_bug(json!({"action":"submitted","id":id,"url":url}));
+            return self.submit_bug(id, &url);
         }
         let source = text(&lock(&self.inner).state.session, "id").to_owned();
         let publication = evidence::publication(&report, &finding, &source, &self.config.build)?;
         check_cancel(cancel)?;
         self.change_bug(json!({"action":"publishing","id":id}))?;
         let url=backend.publish(&publication,cancel).map_err(|_|SessionError::unavailable("publication outcome is uncertain; reconciliation will search the report marker without creating another issue"))?;
-        validate_url(&url)?;
-        self.change_bug(json!({"action":"submitted","id":id,"url":url}))
+        self.submit_bug(id, &url)
     }
 }
 fn validate_candidates(candidates: &[Candidate]) -> Result<()> {
@@ -833,9 +846,9 @@ fn validate_url(url: &str) -> Result<()> {
     let number = url
         .strip_prefix("https://github.com/cirocosta/ev/issues/")
         .unwrap_or_default();
-    if number.is_empty()
-        || number.starts_with('0')
+    if number.starts_with('0')
         || !number.bytes().all(|byte| byte.is_ascii_digit())
+        || number.parse::<u64>().is_err()
     {
         Err(SessionError::invalid(
             "GitHub returned an issue outside cirocosta/ev",
