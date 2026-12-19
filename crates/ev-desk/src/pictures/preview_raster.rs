@@ -54,33 +54,65 @@ impl PreviewRaster {
         reference: Arc<str>,
         cache: Arc<BlobCache>,
     ) -> Self {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let cache_key = (session.clone(), Arc::clone(&reference));
+        Self::open_fetch(
+            store,
+            fallback,
+            Some((cache, cache_key, cancel.clone())),
+            cancel,
+            move |cancel, done| fetch(&session, &reference, cancel, done),
+        )
+    }
+
+    pub(crate) fn open_workspace(
+        store: &ImageStore,
+        images: ev_live::DocumentImages,
+        request: ev_live::DocumentImageRequest,
+    ) -> Self {
+        Self::open_fetch(
+            store,
+            ImageKey::of(b"workspace-photo-preview"),
+            None,
+            tokio_util::sync::CancellationToken::new(),
+            move |cancel, done| {
+                images.load(request.clone(), cancel, done);
+            },
+        )
+    }
+
+    fn open_fetch(
+        store: &ImageStore,
+        fallback: ImageKey,
+        cache: Option<CacheBinding>,
+        cancel: tokio_util::sync::CancellationToken,
+        fetch: impl Fn(tokio_util::sync::CancellationToken, Box<dyn FnOnce(BlobReply) + Send>)
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let tx = Arc::new(tx);
         let fetch_reply = Arc::downgrade(&tx);
         let pending = Mutex::new(Some((tx, rx)));
-        let cancel = tokio_util::sync::CancellationToken::new();
         let read_cancel = cancel.clone();
-        let cache_key = (session.clone(), Arc::clone(&reference));
-        let mut preview = Self::open_with_cache(
-            store,
-            fallback,
-            Some((cache, cache_key, cancel.clone())),
-            move || {
-                let (tx, rx) = pending
-                    .lock()
-                    .take()
-                    .ok_or("Preview fetch already started")?;
-                fetch(
-                    &session,
-                    &reference,
-                    read_cancel.clone(),
-                    Box::new(move |reply| {
-                        let _ = tx.send(reply);
-                    }),
-                );
-                wait_for_blob(&rx)
-            },
-        );
+        let mut preview = Self::open_with_cache(store, fallback, cache, move || {
+            let (tx, rx) = pending
+                .lock()
+                .take()
+                .ok_or("Preview fetch already started")?;
+            fetch(
+                read_cancel.clone(),
+                Box::new(move |result| {
+                    let _ = tx.send(result);
+                }),
+            );
+            let result = wait_for_blob(&rx);
+            if result.is_err() {
+                read_cancel.cancel();
+            }
+            result
+        });
         preview.fetch_reply = fetch_reply;
         preview.cancel = cancel;
         preview

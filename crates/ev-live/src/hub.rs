@@ -2745,19 +2745,52 @@ impl DocumentImages {
         cancel: CancellationToken,
         done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
     ) {
+        self.load_inner(request, None, false, cancel, done);
+    }
+
+    /// A feed already bounds its pending reads and cancels out-of-view work.
+    /// Let those reads wait for capacity without rebinding to another route.
+    pub fn load_on(
+        &self,
+        request: DocumentImageRequest,
+        route: Option<crate::DirectoryRoute>,
+        cancel: CancellationToken,
+        done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
+    ) {
+        self.load_inner(request, route, true, cancel, done);
+    }
+
+    fn load_inner(
+        &self,
+        request: DocumentImageRequest,
+        route: Option<crate::DirectoryRoute>,
+        wait: bool,
+        cancel: CancellationToken,
+        done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
+    ) {
         let inner = Arc::clone(&self.inner);
         self.inner.tasks.spawn_on(
             async move {
                 if cancel.is_cancelled() || inner.cancel.is_cancelled() {
                     return;
                 }
-                let Ok(permit) = inner.document_images.try_acquire() else {
+                let permit = if wait {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return,
+                        () = inner.cancel.cancelled() => return,
+                        permit = inner.document_images.acquire() => permit.ok(),
+                    }
+                } else {
+                    inner.document_images.try_acquire().ok()
+                };
+                let Some(permit) = permit else {
                     done(Err(RequestError::new(
                         "Too many images are loading. Try again",
                     )));
                     return;
                 };
-                let load = inner.source.document_image(request);
+                let load = inner.source.document_image_on(request, route);
                 let answer = tokio::select! {
                     biased;
                     () = cancel.cancelled() => return,

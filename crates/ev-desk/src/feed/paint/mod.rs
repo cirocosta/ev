@@ -273,6 +273,7 @@ pub struct FeedPrepare {
     /// from both edges of the surface, as wide as the rest (a diff in the
     /// Changes view uses the window's width).
     pub edge: Option<f32>,
+    pub(crate) rasters: Option<Arc<super::rasters::Rasters>>,
 }
 
 impl FeedPrepare {
@@ -285,6 +286,7 @@ impl FeedPrepare {
             pictures: Arc::new(Pictures::none()),
             session: SessionKey::new("", ""),
             edge: None,
+            rasters: None,
         }
     }
 
@@ -314,6 +316,7 @@ pub struct Canvas<'a, 'b> {
     /// Where the pictures come from, and the session they belong to.
     pub pictures: &'a Arc<Pictures>,
     pub session: &'a SessionKey,
+    pub(super) rasters: Option<&'a super::rasters::Rasters>,
     pub cx: &'a mut PrepareCx<'b>,
     pub row: &'a FeedRow,
     /// The left edge of the row's content, with its indentation.
@@ -339,6 +342,7 @@ impl<'a, 'b> Canvas<'a, 'b> {
             shapes: &p.shapes,
             pictures: &p.pictures,
             session: &p.session,
+            rasters: p.rasters.as_deref(),
             cx,
             row,
             left: col_left + indent,

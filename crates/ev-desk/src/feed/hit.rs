@@ -34,6 +34,8 @@ pub enum Hit {
     Preview(u32),
     /// Expands a ready SVG fence in the shared image preview.
     ExpandSvg,
+    /// Expands an inline workspace raster image.
+    WorkspaceRaster,
     /// Switches the diagram or picture of the row between its drawing and
     /// its source.
     Source,
@@ -106,6 +108,7 @@ impl Hit {
             Self::Fit => (15, 0),
             Self::ExpandSvg => (17, 0),
             Self::Card(act) => (21, act as u64),
+            Self::WorkspaceRaster => (22, 0),
         };
         LINK | (kind << KIND_SHIFT) | payload
     }
@@ -133,6 +136,7 @@ impl Hit {
             15 => Self::Fit,
             17 if payload == 0 => Self::ExpandSvg,
             21 => Self::Card(*CardAct::ALL.get(usize::try_from(payload).ok()?)?),
+            22 if payload == 0 => Self::WorkspaceRaster,
             _ => return None,
         })
     }
@@ -163,6 +167,7 @@ mod tests {
             Hit::VoiceTurn,
             Hit::Fit,
             Hit::ExpandSvg,
+            Hit::WorkspaceRaster,
             Hit::Card(CardAct::Reply),
             Hit::Card(CardAct::Later),
             Hit::Card(CardAct::Show),
