@@ -130,13 +130,8 @@ pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool, st: &crate::theme::
     } else {
         measure(&plan.goal, LEVEL)
     };
-    // Estimate the unfolded title as one normalized string, without
-    // shaping or allocating in the virtual list's estimator.
-    let title_bytes = plan
-        .title
-        .split_whitespace()
-        .map(|word| word.len() + 1)
-        .sum::<usize>();
+    // Estimate from the trimmed byte length; shaping accounts for wrapping.
+    let title_bytes = plan.title.trim().len();
     let count_bytes = plan.done.checked_ilog10().unwrap_or(0)
         + plan.steps.len().checked_ilog10().unwrap_or(0)
         + 3;
