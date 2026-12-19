@@ -2226,6 +2226,59 @@ fn a_restarted_server_finds_a_pods_settings_by_its_recorded_pool() {
 }
 
 #[test]
+fn hibernating_a_recovered_pod_keeps_uncopied_work() {
+    let mut fixture = Fixture::new();
+    fixture.settings(&json!({"kind-test": {"idle": "1s"}}));
+    let id = new_id();
+    let session = fixture.create(&id, "kind-test").unwrap();
+    let pod = Fixture::pod(&session);
+    let never = AtomicBool::new(false);
+    let wrote = session.toolset().execute(
+        &call(
+            "write_file",
+            json!({"path":"uncopied.md","content":"before restart\n"}),
+        ),
+        &never,
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    let uid = fixture.pods.uid(&pod).unwrap().unwrap();
+    assert!(!cwd(&session).join("uncopied.md").exists());
+    drop(session);
+    fixture.reopen();
+
+    let session = fixture.manager.get(&id).unwrap();
+    let volume_file = cwd(&session).join("uncopied.md");
+    assert!(!volume_file.exists());
+    let read = session
+        .toolset()
+        .execute(&call("read_file", json!({"path":"uncopied.md"})), &never);
+    assert!(!read.failed, "{}", read.text);
+    assert!(read.text.contains("before restart"));
+    assert_eq!(
+        fixture.pods.uid(&pod).unwrap().as_deref(),
+        Some(uid.as_str())
+    );
+
+    // A failed copy must leave the pod available for retry, not destroy it.
+    fixture.pods.fail_snapshot.store(true, Ordering::Relaxed);
+    assert!(fixture.manager.hibernate_when_idle(&session).is_err());
+    assert_eq!(
+        fixture.pods.uid(&pod).unwrap().as_deref(),
+        Some(uid.as_str())
+    );
+    assert!(!volume_file.exists());
+
+    fixture.manager.hibernate_when_idle(&session).unwrap();
+    assert!(fixture.pods.uid(&pod).unwrap().is_none());
+    assert_eq!(fs::read(&volume_file).unwrap(), b"before restart\n");
+    let restored = session
+        .toolset()
+        .execute(&call("read_file", json!({"path":"uncopied.md"})), &never);
+    assert!(!restored.failed, "{}", restored.text);
+    assert!(restored.text.contains("before restart"));
+}
+
+#[test]
 fn an_unlisted_context_records_itself_as_the_pool_whose_settings_apply() {
     let fixture = Fixture::new();
     let session = fixture.create(&new_id(), "kind-test").unwrap();
