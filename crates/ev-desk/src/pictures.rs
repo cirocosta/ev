@@ -23,7 +23,7 @@
 //! finds it ready.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -93,7 +93,7 @@ pub struct Pictures {
     retry_seen: AtomicU64,
     svg_ready_seen: AtomicU64,
     dark: AtomicBool,
-    document_bytes: Arc<AtomicUsize>,
+    document_budget: Arc<Mutex<DocumentBudget>>,
     document_rows: Mutex<FxHashMap<ImageKey, (SessionKey, Arc<DocumentBytes>)>>,
     /// The diagrams laid out so far, by the key of their source.
     layouts: Arc<Mutex<Layouts>>,
@@ -101,9 +101,32 @@ pub struct Pictures {
     themed: Mutex<FxHashMap<(ImageKey, bool), Arc<Themed>>>,
 }
 
+#[derive(Default)]
+struct DocumentBudget {
+    used: usize,
+    release: u64,
+    // all feeds here share one window waker; rearm only on rejection
+    wake: Option<ev_host::Waker>,
+}
+
+#[derive(Debug)]
+pub(crate) enum DocumentRasterError {
+    TooLarge,
+    Capacity(u64),
+}
+
+impl DocumentRasterError {
+    pub(crate) fn message(&self) -> &'static str {
+        match self {
+            Self::TooLarge => "The image exceeds 8 MiB",
+            Self::Capacity(_) => "The preview image cache is full",
+        }
+    }
+}
+
 struct DocumentBytes {
     bytes: Arc<[u8]>,
-    used: Arc<AtomicUsize>,
+    budget: Arc<Mutex<DocumentBudget>>,
 }
 
 impl DocumentBytes {
@@ -114,7 +137,18 @@ impl DocumentBytes {
 
 impl Drop for DocumentBytes {
     fn drop(&mut self) {
-        self.used.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+        if self.bytes.is_empty() {
+            return;
+        }
+        let wake = {
+            let mut budget = self.budget.lock();
+            budget.used -= self.bytes.len();
+            budget.release = budget.release.wrapping_add(1);
+            budget.wake.take()
+        };
+        if let Some(wake) = wake {
+            wake.wake();
+        }
     }
 }
 
@@ -149,7 +183,7 @@ impl Pictures {
             retry_seen: AtomicU64::new(0),
             svg_ready_seen,
             dark: AtomicBool::new(true),
-            document_bytes: Arc::default(),
+            document_budget: Arc::default(),
             document_rows: Mutex::default(),
             layouts: Arc::default(),
             themed: Mutex::new(FxHashMap::default()),
@@ -320,23 +354,30 @@ impl Pictures {
         key: ImageKey,
         bytes: Arc<[u8]>,
         preview: &SessionKey,
-    ) -> Result<(), &'static str> {
+        wake: Option<&ev_host::Waker>,
+    ) -> Result<(), DocumentRasterError> {
         // decoded and texture budgets do not include the encoded data
         // a reloadable loader holds.
         const MAX_ENCODED: usize = 32 << 20;
         let len = bytes.len();
         let limits = decode::Limits::default();
         if len > limits.max_bytes {
-            return Err("The image exceeds 8 MiB");
+            return Err(DocumentRasterError::TooLarge);
         }
-        self.document_bytes
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                (len <= MAX_ENCODED - used).then_some(used + len)
-            })
-            .map_err(|_| "The preview image cache is full")?;
+        {
+            let mut budget = self.document_budget.lock();
+            if len > MAX_ENCODED - budget.used {
+                // arm in the same critical section as the check so a release cannot be lost
+                if let Some(wake) = wake {
+                    budget.wake = Some(wake.clone());
+                }
+                return Err(DocumentRasterError::Capacity(budget.release));
+            }
+            budget.used += len;
+        }
         let encoded = Arc::new(DocumentBytes {
             bytes,
-            used: Arc::clone(&self.document_bytes),
+            budget: Arc::clone(&self.document_budget),
         });
         self.document_rows
             .lock()
@@ -352,6 +393,10 @@ impl Pictures {
         });
         self.demand_metadata(key, None);
         Ok(())
+    }
+
+    pub(crate) fn document_release(&self) -> u64 {
+        self.document_budget.lock().release
     }
 
     pub(crate) fn forget_document_raster(&self, key: ImageKey) {
