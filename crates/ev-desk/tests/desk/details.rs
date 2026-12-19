@@ -44,8 +44,8 @@ mod session_clipboard {
     use ev_desk::app::Setup;
     use ev_host::{Button, Event, Host, Modifiers, Pointer, PointerKind};
     use ev_live::{
-        Batch, BoxFuture, DirectoryRoute, FileContent, FileReadError, Firehose, RequestError,
-        SaveError, SessionKey, Source, Status,
+        Batch, BoxFuture, DirectoryRoute, FileContent, FileReadError, Firehose, OpenFile,
+        RequestError, SaveError, SessionKey, Source, Status,
     };
     use tokio::sync::{mpsc::Sender, oneshot};
     use tokio_util::sync::CancellationToken;
@@ -65,7 +65,20 @@ mod session_clipboard {
         asked: mpsc::Sender<(SessionKey, Answer)>,
         reads: mpsc::Sender<(SessionKey, String)>,
         saves: mpsc::Sender<(SessionKey, FileContent)>,
+        heads: mpsc::Sender<bool>,
         route: DirectoryRoute,
+    }
+
+    // Report true when the deferred read is polled, or false when the
+    // reader drops the future unused. No negative assertion races a worker.
+    struct HeadProbe(Option<mpsc::Sender<bool>>);
+
+    impl Drop for HeadProbe {
+        fn drop(&mut self) {
+            if let Some(send) = self.0.take() {
+                let _ = send.send(false);
+            }
+        }
     }
 
     impl Source for Journals {
@@ -107,6 +120,18 @@ mod session_clipboard {
             })
         }
 
+        fn open_file(&self, session: SessionKey, path: String) -> BoxFuture<'static, OpenFile> {
+            let read = self.read_file(session, path);
+            let mut probe = HeadProbe(Some(self.heads.clone()));
+            let head: ev_live::DeferredHead = Box::pin(async move {
+                if let Some(send) = probe.0.take() {
+                    let _ = send.send(true);
+                }
+                Some("ordinary HEAD".into())
+            });
+            Box::pin(async move { read.await.map(|file| (file, Some(head))) })
+        }
+
         fn save_file(
             &self,
             session: SessionKey,
@@ -132,6 +157,7 @@ mod session_clipboard {
     struct Files {
         reads: mpsc::Receiver<(SessionKey, String)>,
         saves: mpsc::Receiver<(SessionKey, FileContent)>,
+        heads: mpsc::Receiver<bool>,
         retire: Box<dyn Fn()>,
     }
 
@@ -145,12 +171,14 @@ mod session_clipboard {
         let (asked, requests) = mpsc::channel();
         let (reads, read) = mpsc::channel();
         let (saves, saved) = mpsc::channel();
+        let (heads, head) = mpsc::channel();
         let (route, retire) = DirectoryRoute::staged();
         let mut setup = Setup::new(Arc::new(Journals {
             fixture,
             asked,
             reads,
             saves,
+            heads,
             route,
         }));
         setup.open = vec![SessionKey::new("alpha", ID)];
@@ -165,6 +193,7 @@ mod session_clipboard {
             Files {
                 reads: read,
                 saves: saved,
+                heads: head,
                 retire: Box::new(retire),
             },
         )
@@ -219,6 +248,10 @@ mod session_clipboard {
             files.reads.try_recv().unwrap(),
             (session.clone(), PATH.into())
         );
+        assert!(
+            files.heads.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "the ordinary editor uses its deferred Git baseline"
+        );
         rig.desk().show_details();
         rig.nudge();
         right_click(&mut rig, SHORT);
@@ -233,6 +266,10 @@ mod session_clipboard {
             })
         });
         assert_eq!(files.reads.try_recv().unwrap(), (session, PATH.into()));
+        assert!(
+            !files.heads.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "a read-only transcript must drop the deferred Git baseline without polling it"
+        );
         let file = rig.desk().views().shown_file().unwrap();
         assert!(file.host.editor().document().read_only());
         let text = file.host.editor().text();
