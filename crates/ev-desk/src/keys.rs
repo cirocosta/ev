@@ -249,6 +249,7 @@ const FIXED: [(&str, Action); 17] = [
 pub struct Keys {
     keymap: Keymap,
     fixed: Vec<(Chord, Action)>,
+    preview_key: Option<ev_host::BrowserPreviewKey>,
 }
 
 impl Keys {
@@ -261,7 +262,19 @@ impl Keys {
         if let Ok(chord) = Chord::parse("cmd-9") {
             fixed.push((chord, Action::GoTab(9)));
         }
-        Self { keymap, fixed }
+        let preview_key = keymap
+            .binding("app.file_preview")
+            .and_then(|binding| binding.chord)
+            .map(preview_key);
+        Self {
+            keymap,
+            fixed,
+            preview_key,
+        }
+    }
+
+    pub(crate) fn preview_key(&self) -> Option<ev_host::BrowserPreviewKey> {
+        self.preview_key
     }
 
     /// The bindings in use.
@@ -478,19 +491,60 @@ impl Keys {
         let ChordKey::Char(key) = chord.key else {
             return None;
         };
-        let m = chord.modifiers;
-        let mut modifiers = Modifiers::NONE;
-        for (on, flag) in [
-            (m.cmd, Modifiers::META),
-            (m.alt, Modifiers::ALT),
-            (m.ctrl, Modifiers::CTRL),
-            (m.shift, Modifiers::SHIFT),
-        ] {
-            if on {
-                modifiers |= flag;
-            }
+        Some(Shortcut {
+            key,
+            modifiers: host_modifiers(chord.modifiers),
+        })
+    }
+}
+
+fn host_modifiers(m: ChordModifiers) -> Modifiers {
+    let mut modifiers = Modifiers::NONE;
+    for (on, flag) in [
+        (m.cmd, Modifiers::META),
+        (m.alt, Modifiers::ALT),
+        (m.ctrl, Modifiers::CTRL),
+        (m.shift, Modifiers::SHIFT),
+    ] {
+        if on {
+            modifiers |= flag;
         }
-        Some(Shortcut { key, modifiers })
+    }
+    modifiers
+}
+
+fn preview_key(chord: Chord) -> ev_host::BrowserPreviewKey {
+    let (key, physical) = match chord.key {
+        ChordKey::Char(c) => (
+            Key::char(c),
+            (0..=code::SLASH.max(code::BACKQUOTE))
+                .find(|&code| physical(code).is_some_and(|key| key.us_char() == c)),
+        ),
+        ChordKey::Named(named) => (
+            match named {
+                Named::Enter => Key::Enter,
+                Named::Escape => Key::Escape,
+                Named::Tab => Key::Tab,
+                Named::Space => Key::Space,
+                Named::Backspace => Key::Backspace,
+                Named::Delete => Key::Delete,
+                Named::Left => Key::Left,
+                Named::Right => Key::Right,
+                Named::Up => Key::Up,
+                Named::Down => Key::Down,
+                Named::Home => Key::Home,
+                Named::End => Key::End,
+                Named::PageUp => Key::PageUp,
+                Named::PageDown => Key::PageDown,
+                Named::F(n) => Key::F(n),
+            },
+            None,
+        ),
+    };
+    ev_host::BrowserPreviewKey {
+        key,
+        modifiers: host_modifiers(chord.modifiers),
+        physical,
     }
 }
 
