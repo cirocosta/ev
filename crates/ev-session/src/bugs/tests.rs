@@ -17,6 +17,7 @@ struct Backend {
     candidates_failed: AtomicBool,
     candidate_requests: AtomicUsize,
     marker_hidden: AtomicBool,
+    cap_on_confirm: Mutex<Option<Weak<Session>>>,
 }
 impl Backend {
     fn new() -> Arc<Self> {
@@ -32,7 +33,18 @@ impl Backend {
             candidates_failed: AtomicBool::new(false),
             candidate_requests: AtomicUsize::new(0),
             marker_hidden: AtomicBool::new(false),
+            cap_on_confirm: Mutex::new(None),
         })
+    }
+}
+impl Backend {
+    fn fill_log_before_confirmation(&self) {
+        if let Some(session) = lock(&self.cap_on_confirm)
+            .take()
+            .and_then(|session| session.upgrade())
+        {
+            lock(&session.inner).journal.size = crate::journal::MAX_LOG_BYTES;
+        }
     }
 }
 impl BugBackend for Backend {
@@ -78,7 +90,11 @@ impl BugBackend for Backend {
         Ok(if self.marker_hidden.load(Ordering::Acquire) {
             None
         } else {
-            lock(&self.found).clone()
+            let found = lock(&self.found).clone();
+            if found.is_some() {
+                self.fill_log_before_confirmation();
+            }
+            found
         })
     }
     fn publish(&self, report: &PublicReport, cancel: &AtomicBool) -> Result<String> {
@@ -88,6 +104,7 @@ impl BugBackend for Backend {
         if self.uncertain.load(Ordering::Acquire) {
             return Err(SessionError::unavailable("injected lost mutation response"));
         }
+        self.fill_log_before_confirmation();
         Ok("https://github.com/cirocosta/ev/issues/42".into())
     }
 }
@@ -918,4 +935,42 @@ fn restart_loads_only_sessions_with_pending_reports() {
         manager.shutdown().unwrap();
     }
     std::fs::remove_dir_all(&fixture.root).unwrap();
+}
+
+#[test]
+fn confirmed_report_receipt_fits_after_normal_journal_fills() {
+    for lost_reply in [false, true] {
+        let backend = Backend::new();
+        backend.uncertain.store(lost_reply, Ordering::Release);
+        let fixture = Fixture::new(backend.clone(), 0);
+        let id = fixture.queue();
+        *lock(&backend.cap_on_confirm) = Some(Arc::downgrade(&fixture.session));
+        let cancel = AtomicBool::new(false);
+        assert!(fixture.session.begin_bug_attempt(&id).unwrap());
+        let first = fixture.session.process_bug(&id, backend.as_ref(), &cancel);
+        if lost_reply {
+            assert!(first.is_err());
+            assert_eq!(fixture.report(&id)["phase"], "publishing");
+            assert!(fixture.session.begin_bug_attempt(&id).unwrap());
+            fixture
+                .session
+                .process_bug(&id, backend.as_ref(), &cancel)
+                .unwrap();
+        } else {
+            first.unwrap();
+        }
+        let report = fixture.report(&id);
+        assert_eq!(report["phase"], "submitted", "{report}");
+        assert_eq!(report["url"], "https://github.com/cirocosta/ev/issues/42");
+        assert_eq!(lock(&backend.publications).len(), 1);
+    }
+}
+
+#[test]
+fn confirmed_report_url_is_canonical_and_bounded() {
+    let prefix = "https://github.com/cirocosta/ev/issues/";
+    assert!(validate_url(&format!("{prefix}{}", u64::MAX)).is_ok());
+    for suffix in ["0", "01", "+1", "1?extra", "18446744073709551616"] {
+        assert!(validate_url(&format!("{prefix}{suffix}")).is_err());
+    }
 }
