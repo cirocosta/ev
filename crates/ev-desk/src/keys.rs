@@ -428,7 +428,7 @@ impl Keys {
 
     pub(crate) fn local_menus(&self, directory: bool) -> Vec<Menu> {
         let item = |title, action| self.menu_item(title, action);
-        let mut view = vec![item("Open Markdown Preview", Action::ToggleFilePreview)];
+        let mut view = vec![item("Open Preview", Action::ToggleFilePreview)];
         if directory {
             view.insert(0, item("Toggle File Tree", Action::ToggleSidebar));
         }

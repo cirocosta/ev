@@ -279,6 +279,16 @@ open or focus the browser tab beside the session. Use the address bar
 and Back, Forward, or Reload. It runs in Desk, unlike the server's
 [browser tool](tools.md#browser-and-desktop).
 
+To render a workspace `.html` or `.htm` file, open it in the editor and
+choose **Open Preview** (Cmd-Shift-V). Desk takes a read-only snapshot of
+the current editor text, including unsaved edits, and opens it on the
+viewing Mac. **Back to source** closes the snapshot and returns to the
+editor. This works with self-contained HTML up to 512 KiB. Inline styles
+and embedded images render; scripts, external resources and page navigation
+are disabled. For an interactive or multi-file site, serve it and open its
+address in the normal browser tab. Where the native browser is unavailable,
+the source stays in the editor.
+
 ## Review a repository
 
 Use **Cmd-Shift-C** outside Terminal, `/changes`, or **+ > Changes** from a host session, or
