@@ -31,7 +31,7 @@ unless status confirms an unchanged revision. Errors use the EV JSON format.
 
 | Method and suffix | Request and effect |
 | --- | --- |
-| `GET /` (no trailing slash) | Check local Realtime configuration. Returns `"ready"` or `"disabled"`, or an `invalid` error for a closed or damaged session. This does not verify provider login, admit a room, or reserve resources. |
+| `GET /` (no trailing slash) | Check local Realtime configuration. Returns `"ready"` or `"disabled"`. A closed or damaged session or invalid Realtime provider or model returns an `invalid` error. This does not verify provider login, admit a room, or reserve resources. |
 | `POST /` (no trailing slash) | `{"attempt":"<new UUID>","version":1,"format":"pcm_s16le_24000_mono_20ms"}`. Admit once and return the room snapshot. |
 | `GET /{room}` | Read the snapshot. If `?since=<revision>` equals its current revision, returns `{"unchanged":true}`. This does not renew the lease or resume audio. |
 | `POST /{room}/control` | `{"generation":1,"action":"mute"}`. Actions: `mute`, `unmute`, `interrupt`. |
