@@ -909,19 +909,47 @@ fn an_expired_download_address_is_asked_for_again() {
 }
 
 #[test]
-fn a_truncated_job_log_is_a_retryable_error() {
-    let fixture = Fixture::start(|world, request, url| {
-        if request.path == "/download/501" {
-            return Reply::Raw(
-                "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\nshort".into(),
-            );
-        }
-        github(world, request, url)
-    });
+fn a_truncated_job_log_can_be_retried_without_hiding_a_size_error() {
+    let fixture =
+        Fixture::start(|world, request, url| {
+            if request.path == "/download/501" {
+                match world
+                    .seen
+                    .iter()
+                    .filter(|(_, path, _)| path == &request.path)
+                    .count()
+                {
+                    1 => return Reply::Raw(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\nshort"
+                            .into(),
+                    ),
+                    3 => return Reply::Raw(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 33554433\r\nConnection: close\r\n\r\n"
+                            .into(),
+                    ),
+                    _ => {}
+                }
+            }
+            github(world, request, url)
+        });
     let home = home();
     let service = service(&fixture, home.path(), "t1");
-    let log = run(service.job_log(OWNER, REPO, 501, None, None)).unwrap();
-    assert_eq!(log["state"], "error", "{log}");
+    for (downloads, expected) in [(1, "error"), (2, "readable"), (3, "too_large")] {
+        let log = run(service.job_log(OWNER, REPO, 501, Some(0), None)).unwrap();
+        assert_eq!(log["state"], expected, "{log}");
+        assert_eq!(fixture.count("GET", "/download/501"), downloads);
+        if expected == "readable" {
+            assert_eq!(log["segment"]["offset"], 0);
+            assert!(
+                log["segment"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("##[error]")
+            );
+        } else {
+            assert!(log.get("segment").is_none());
+        }
+    }
 }
 
 #[test]
