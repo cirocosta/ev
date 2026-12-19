@@ -7780,9 +7780,31 @@ async fn guarded_transcript_reads_only_the_expected_incarnation() {
             .as_ref(),
         padded
     );
-    padded.push(b' ');
+    // Exercise the same boundary with the journal retained by its owner.
+    drop(app.sessions.get(&id).unwrap());
+    assert_eq!(app.sessions.loaded_infos().len(), 1);
+    let response = read(&current).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), ev_protocol::MAX_FILE_BYTES)
+            .await
+            .unwrap()
+            .as_ref(),
+        padded
+    );
+    crate::stream::tests::unload(&app);
+    assert!(app.sessions.loaded_infos().is_empty());
+
+    // Keep the over-cap journal valid JSONL so size is the only refusal.
+    *padded.last_mut().unwrap() = b' ';
+    padded.push(b'\n');
     std::fs::write(&journal, &padded).unwrap();
     assert_eq!(read(&current).await.status(), StatusCode::BAD_REQUEST);
+    drop(app.sessions.get(&id).unwrap());
+    assert_eq!(app.sessions.loaded_infos().len(), 1);
+    assert_eq!(read(&current).await.status(), StatusCode::BAD_REQUEST);
+    crate::stream::tests::unload(&app);
+    assert!(app.sessions.loaded_infos().is_empty());
 
     let torn = [bytes.as_ref(), b"{\"type\":"].concat();
     std::fs::write(&journal, &torn).unwrap();
