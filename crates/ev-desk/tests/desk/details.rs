@@ -58,15 +58,19 @@ mod session_clipboard {
     const COPY_PATH: &str = "Copy Transcript Path";
     const OPEN: &str = "Open Transcript";
     const PATH: &str = "/source-storage/retained/opaque-transcript.jsonl";
+    const TEXT: &str = "{\"type\":\"transcript-fixture\"}\n";
+    type Capture = (SessionKey, String, Answer);
     type Answer = oneshot::Sender<Result<String, RequestError>>;
 
     struct Journals {
         fixture: common::Fixture,
         asked: mpsc::Sender<(SessionKey, Answer)>,
+        captures: mpsc::Sender<Capture>,
         reads: mpsc::Sender<(SessionKey, String)>,
         saves: mpsc::Sender<(SessionKey, FileContent)>,
         heads: mpsc::Sender<bool>,
-        route: DirectoryRoute,
+        origin: DirectoryRoute,
+        registration: DirectoryRoute,
     }
 
     // Report true when the deferred read is polled, or false when the
@@ -89,7 +93,26 @@ mod session_clipboard {
             cancel: CancellationToken,
             out: Sender<Batch>,
         ) -> BoxFuture<'static, ()> {
-            self.fixture.follow(session, after, cancel, out)
+            let (send, mut recv) = tokio::sync::mpsc::channel::<Batch>(8);
+            let follow = self.fixture.follow(session, after, cancel, send);
+            let route = Arc::new(self.origin.clone());
+            Box::pin(async move {
+                tokio::pin!(follow);
+                loop {
+                    tokio::select! {
+                        () = &mut follow => break,
+                        batch = recv.recv() => {
+                            let Some(mut batch) = batch else { break };
+                            for signal in &mut batch.signals {
+                                if matches!(signal, ev_live::Signal::FollowOrigin(_)) {
+                                    *signal = ev_live::Signal::FollowOrigin(Arc::clone(&route));
+                                }
+                            }
+                            if out.send(batch).await.is_err() { break }
+                        }
+                    }
+                }
+            })
         }
 
         fn watch(
@@ -101,7 +124,19 @@ mod session_clipboard {
         }
 
         fn registered_route(&self, machine: &str) -> Option<DirectoryRoute> {
-            (machine == "alpha").then(|| self.route.clone())
+            (machine == "alpha").then(|| self.registration.clone())
+        }
+
+        fn transcript_route(
+            &self,
+            machine: &str,
+            origin: &DirectoryRoute,
+        ) -> Option<DirectoryRoute> {
+            if origin != &self.origin || !origin.is_current() {
+                return None;
+            }
+            self.registered_route(machine)
+                .filter(DirectoryRoute::is_current)
         }
 
         fn read_file(
@@ -141,6 +176,21 @@ mod session_clipboard {
             Box::pin(async move { Ok(file) })
         }
 
+        fn transcript(
+            &self,
+            session: SessionKey,
+            expected: String,
+            route: DirectoryRoute,
+        ) -> BoxFuture<'static, Result<String, RequestError>> {
+            assert_eq!(route, self.registration);
+            let (send, recv) = oneshot::channel();
+            self.captures.send((session, expected, send)).unwrap();
+            Box::pin(async {
+                recv.await
+                    .unwrap_or_else(|_| Err(RequestError::new("test ended")))
+            })
+        }
+
         fn journal_path(
             &self,
             session: SessionKey,
@@ -155,6 +205,8 @@ mod session_clipboard {
     }
 
     struct Files {
+        bus: common::Bus,
+        captures: mpsc::Receiver<Capture>,
         reads: mpsc::Receiver<(SessionKey, String)>,
         saves: mpsc::Receiver<(SessionKey, FileContent)>,
         heads: mpsc::Receiver<bool>,
@@ -168,18 +220,23 @@ mod session_clipboard {
 
     fn file_rig() -> (Rig, mpsc::Receiver<(SessionKey, Answer)>, Files) {
         let fixture = common::Fixture::parse(&journal_titled("A session", &[("hi", "hello")]));
+        let bus = fixture.bus();
         let (asked, requests) = mpsc::channel();
+        let (captures, captured) = mpsc::channel();
         let (reads, read) = mpsc::channel();
         let (saves, saved) = mpsc::channel();
         let (heads, head) = mpsc::channel();
-        let (route, retire) = DirectoryRoute::staged();
+        let (origin, _) = DirectoryRoute::staged();
+        let (registration, retire) = DirectoryRoute::staged();
         let mut setup = Setup::new(Arc::new(Journals {
             fixture,
             asked,
+            captures,
             reads,
             saves,
             heads,
-            route,
+            origin,
+            registration,
         }));
         setup.open = vec![SessionKey::new("alpha", ID)];
         let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
@@ -191,6 +248,8 @@ mod session_clipboard {
             details(rig),
             requests,
             Files {
+                bus,
+                captures: captured,
                 reads: read,
                 saves: saved,
                 heads: head,
@@ -256,24 +315,22 @@ mod session_clipboard {
         rig.nudge();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
-        let (key, answer) = requests.try_recv().expect("journal lookup");
+        let (key, expected, answer) = files.captures.try_recv().expect("guarded capture");
         assert_eq!(key, session);
-        assert!(files.reads.try_recv().is_err());
-        answer.send(Ok(PATH.into())).unwrap();
+        assert_eq!(expected, "fixture-life");
+        assert!(requests.try_recv().is_err());
+        answer.send(Ok(TEXT.into())).unwrap();
         rig.settle("transcript editor loaded", |desk| {
             desk.views().shown_file().is_some_and(|tab| {
                 tab.serial != ordinary && tab.host.phase() == &ev_desk::document::Phase::Ready
             })
         });
-        assert_eq!(files.reads.try_recv().unwrap(), (session, PATH.into()));
-        assert!(
-            !files.heads.recv_timeout(Duration::from_secs(5)).unwrap(),
-            "a read-only transcript must drop the deferred Git baseline without polling it"
-        );
+        assert!(files.reads.try_recv().is_err());
+        assert!(files.heads.try_recv().is_err());
         let file = rig.desk().views().shown_file().unwrap();
         assert!(file.host.editor().document().read_only());
         let text = file.host.editor().text();
-        assert!(text.contains("\"type\":\"event\""));
+        assert_eq!(text, TEXT);
         rig.key(ev_host::Key::char('i'), Modifiers::NONE, ev_host::code::I);
         rig.key(ev_host::Key::char('x'), Modifiers::NONE, ev_host::code::X);
         rig.cmd('s', ev_host::code::S);
@@ -296,15 +353,72 @@ mod session_clipboard {
         );
     }
 
-    fn deliver_path(rig: &mut Rig, answer: Answer) {
+    #[test]
+    fn client_source_opens_transcript_with_distinct_route_stamps() {
+        use crate::fake_server::{self, FakeServer};
+        use ev_live::{ClientConfig, ClientSource};
+
+        let server = FakeServer::start("alpha");
+        server.set_sessions(&[fake_server::session(
+            ID,
+            "A session",
+            "idle",
+            "2026-10-18T10:00:03Z",
+        )]);
+        let journal = journal_titled("A session", &[("hi", "hello")]);
+        server.set_journal(ID, journal.lines().map(str::to_owned).collect());
+        let path = format!("/v1/sessions/{ID}/incarnations/fixture-life/transcript");
+        let capture = serde_json::json!({"type": "transcript-fixture"});
+        server.set_route("GET", &path, 200, capture.clone());
+
+        let config = ClientConfig::new("desk-transcript-test").socket(server.path());
+        let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+        setup.open = vec![SessionKey::new("alpha", ID)];
+        let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(common::calm())));
+        rig.ready();
+        let registration = rig.desk().hub().registered_route("alpha").unwrap();
+        let snap = rig.desk().feed().unwrap().snapshot();
+        let (incarnation, origin) = snap.transcript_owner().unwrap();
+        assert_eq!(incarnation, "fixture-life");
+        assert_ne!(origin, &registration);
+        assert!(origin.is_current() && registration.is_current());
+
+        let mut rig = details(rig);
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        rig.settle("guarded ClientSource transcript editor", |desk| {
+            desk.views()
+                .shown_file()
+                .is_some_and(|tab| tab.host.phase() == &ev_desk::document::Phase::Ready)
+        });
+        let file = rig.desk().views().shown_file().unwrap();
+        assert!(file.host.editor().document().read_only());
+        assert_eq!(file.host.editor().text(), capture.to_string());
+        assert_eq!(server.seen_where("GET", &path).len(), 1);
+        assert!(
+            server
+                .seen_where("GET", &format!("/v1/sessions/{ID}/file"))
+                .is_empty()
+        );
+    }
+
+    fn deliver_transcript(rig: &mut Rig, answer: Answer) {
+        deliver_transcript_result(rig, answer, Ok(TEXT.into()));
+    }
+
+    fn deliver_transcript_result(
+        rig: &mut Rig,
+        answer: Answer,
+        result: Result<String, RequestError>,
+    ) {
         use ev_desk::wiring::Mail;
 
-        answer.send(Ok(PATH.into())).unwrap();
+        answer.send(result).unwrap();
         let inbox = rig.desk().inbox().clone();
         let start = Instant::now();
         let reply = loop {
             if let Some(mail) = inbox.pop() {
-                assert!(matches!(&mail, Mail::TranscriptPath(_)));
+                assert!(matches!(&mail, Mail::TranscriptRead(_)));
                 break mail;
             }
             assert!(
@@ -339,7 +453,8 @@ mod session_clipboard {
         assert_eq!(rig.desk().panes().command(), left);
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
-        let (key, answer) = requests.try_recv().expect("held transcript lookup");
+        let (key, _, answer) = files.captures.try_recv().expect("held transcript read");
+        assert!(requests.try_recv().is_err());
         assert_eq!(key, session);
 
         rig.desk().run(Action::Pane(PaneAction::Next));
@@ -350,7 +465,7 @@ mod session_clipboard {
             Some(details)
         );
         assert_eq!(rig.desk().active_key(), Some(&neighbor));
-        deliver_path(&mut rig, answer);
+        deliver_transcript(&mut rig, answer);
 
         assert_eq!(
             rig.desk().panes().command(),
@@ -370,7 +485,8 @@ mod session_clipboard {
         let (mut rig, requests, files) = file_rig();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
-        let (_, answer) = requests.try_recv().unwrap();
+        let (_, _, answer) = files.captures.try_recv().unwrap();
+        assert!(requests.try_recv().is_err());
         let serial = rig
             .desk()
             .views()
@@ -379,7 +495,7 @@ mod session_clipboard {
         rig.desk().close_view(serial);
         rig.desk().show_details();
         rig.nudge();
-        deliver_path(&mut rig, answer);
+        deliver_transcript(&mut rig, answer);
         assert!(rig.desk().views().shown_file().is_none());
         assert!(files.reads.try_recv().is_err());
     }
@@ -389,9 +505,10 @@ mod session_clipboard {
         let (mut rig, requests, files) = file_rig();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
-        let (_, answer) = requests.try_recv().unwrap();
+        let (_, _, answer) = files.captures.try_recv().unwrap();
+        assert!(requests.try_recv().is_err());
         (files.retire)();
-        deliver_path(&mut rig, answer);
+        deliver_transcript(&mut rig, answer);
         assert!(rig.desk().views().shown_file().is_none());
         assert!(files.reads.try_recv().is_err());
     }
@@ -401,18 +518,107 @@ mod session_clipboard {
         let (mut rig, requests, files) = file_rig();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
-        let (_, older) = requests.try_recv().unwrap();
+        let (_, _, older) = files.captures.try_recv().unwrap();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
-        let (_, newer) = requests.try_recv().unwrap();
-        deliver_path(&mut rig, older);
+        let (_, _, newer) = files.captures.try_recv().unwrap();
+        assert!(requests.try_recv().is_err());
+        deliver_transcript(&mut rig, older);
         assert!(rig.desk().views().shown_file().is_none());
         assert!(files.reads.try_recv().is_err());
-        deliver_path(&mut rig, newer);
-        assert_eq!(
-            files.reads.try_recv().unwrap(),
-            (SessionKey::new("alpha", ID), PATH.into())
+        deliver_transcript(&mut rig, newer);
+        assert!(rig.desk().views().shown_file().is_some());
+        assert!(files.reads.try_recv().is_err());
+    }
+
+    // Publish a replacement on the same route without advancing the painted frame.
+    fn replace_owner_before_paint(rig: &mut Rig, files: &Files) {
+        let mut later = files.bus.later.lock().unwrap();
+        later.push(ev_live::Signal::Reset);
+        later.extend(common::started_session(ID, "replacement-life").signals);
+        drop(later);
+        let slot = rig.desk().feed().unwrap().slot().clone();
+        let start = Instant::now();
+        while !slot
+            .load()
+            .transcript_owner()
+            .is_some_and(|(token, _)| token == "replacement-life")
+        {
+            assert!(start.elapsed() < Duration::from_secs(5), "no replacement");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn transcript_click_does_not_rebind_before_repaint() {
+        let (mut rig, requests, files) = file_rig();
+        right_click(&mut rig, SHORT);
+        let at = rig.center_of(OPEN).unwrap();
+        for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
+            rig.send(Event::Pointer(
+                Pointer::new(kind, (at.x, at.y)).with_button(Button::Left),
+            ));
+        }
+        let held = rig.frames();
+        replace_owner_before_paint(&mut rig, &files);
+        assert_eq!(rig.frames(), held);
+        rig.pump();
+        assert!(
+            files.captures.try_recv().is_err(),
+            "stale click issued a capture"
         );
+        assert!(requests.try_recv().is_err());
+        assert!(rig.desk().views().shown_file().is_none());
+    }
+
+    #[test]
+    fn successful_transcript_reply_does_not_open_for_a_replacement() {
+        let (mut rig, _, files) = file_rig();
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        let (_, expected, answer) = files.captures.try_recv().expect("held capture");
+        assert_eq!(expected, "fixture-life");
+        replace_owner_before_paint(&mut rig, &files);
+        deliver_transcript(&mut rig, answer);
+        assert!(
+            rig.desk().views().shown_file().is_none(),
+            "stale success opened a tab"
+        );
+    }
+
+    #[test]
+    fn open_transcript_never_uses_the_generic_path_lookup() {
+        let (mut rig, requests, files) = file_rig();
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        assert!(
+            requests.try_recv().is_err(),
+            "Open Transcript used the unguarded journal lookup"
+        );
+        let (key, expected, answer) = files.captures.try_recv().unwrap();
+        assert_eq!(key, SessionKey::new("alpha", ID));
+        assert_eq!(expected, "fixture-life");
+
+        let mut later = files.bus.later.lock().unwrap();
+        later.push(ev_live::Signal::Reset);
+        later.extend(common::started_session(ID, "replacement-life").signals);
+        drop(later);
+        rig.settle("replacement on the same route", |desk| {
+            desk.feed().is_some_and(|feed| {
+                feed.snapshot()
+                    .transcript_owner()
+                    .is_some_and(|(token, _)| token == "replacement-life")
+            })
+        });
+        deliver_transcript_result(
+            &mut rig,
+            answer,
+            Err(RequestError::new("session incarnation mismatch")),
+        );
+        assert!(rig.desk().views().shown_file().is_none());
+        assert!(files.captures.try_recv().is_err());
+        assert!(files.reads.try_recv().is_err());
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]

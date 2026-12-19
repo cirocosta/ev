@@ -347,6 +347,24 @@ impl Registry {
         crate::DirectoryRoute::new(Arc::clone(current), changed)
     }
 
+    /// Bind a still-current follow origin to the registration under one lock.
+    pub(super) fn transcript_route(
+        &self,
+        machine: &str,
+        origin: &crate::DirectoryRoute,
+    ) -> Option<crate::DirectoryRoute> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        let beacon = state.beacons.get(machine)?;
+        if !origin.is_current() || !Arc::ptr_eq(&beacon.origin, &origin.current) {
+            return None;
+        }
+        Some(crate::DirectoryRoute::new(
+            Arc::clone(&known.current),
+            self.changed.subscribe(),
+        ))
+    }
+
     pub(super) fn registered_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
         let state = self.state.lock();
         let known = state.machines.get(machine)?;
@@ -666,6 +684,33 @@ mod tests {
         registry.found(vec![server("alpha", "http://127.0.0.1:1236")], now);
         assert!(!first.is_current());
         assert_ne!(Some(first), registry.registered_route("alpha"));
+    }
+
+    #[test]
+    fn transcript_route_binds_only_the_current_follow_origin() {
+        let server = |address| Server {
+            machine: "remote".into(),
+            client: Client::from_url(address, "regression").unwrap(),
+            local: false,
+            host: None,
+            build: String::new(),
+        };
+        let registry = Registry::new();
+        let now = Instant::now();
+        registry.found(vec![server("http://127.0.0.1:1234")], now);
+        let route = registry.routed("remote").unwrap();
+        let origin = registry.follow_origin("remote", route.generation).unwrap();
+        let registration = registry.registered_route("remote").unwrap();
+        assert_ne!(*origin, registration);
+        assert!(registry.transcript_route("remote", &registration).is_none());
+        assert_eq!(
+            registry.transcript_route("remote", &origin),
+            Some(registration)
+        );
+
+        registry.found(vec![server("http://127.0.0.1:1235")], now);
+        assert!(!origin.is_current());
+        assert!(registry.transcript_route("remote", &origin).is_none());
     }
 
     #[test]

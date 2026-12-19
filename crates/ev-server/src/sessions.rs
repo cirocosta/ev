@@ -513,6 +513,18 @@ pub(crate) fn put_blob_guarded(call: &Call) -> Reply {
         session(call)?.put_blob_guarded(&call.body, call.param(1))?,
     ))
 }
+pub(crate) fn read_transcript(call: &Call) -> Reply {
+    let bytes = call
+        .app
+        .sessions
+        .read_transcript(call.param(0), call.param(1))?;
+    Ok(bytes_response(
+        bytes,
+        "text/plain; charset=utf-8",
+        "no-store",
+    ))
+}
+
 pub(crate) fn blob(call: &Call) -> Reply {
     let data = call
         .app

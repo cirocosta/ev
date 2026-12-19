@@ -7700,6 +7700,98 @@ async fn both_file_listings_keep_the_row_cap_and_defer_git() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
+async fn guarded_transcript_reads_only_the_expected_incarnation() {
+    let (root, app) = fixture(true);
+    let id = "f".repeat(32);
+    let path = format!("/v1/sessions/{id}");
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    let create_session = async || {
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/sessions", &create)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        app.sessions.get(&id).unwrap().info()["incarnation"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let old = create_session().await;
+    assert_eq!(
+        request(app.clone(), "PUT", &format!("{path}/archive"), "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(app.clone(), "DELETE", &path, "").await.status(),
+        StatusCode::OK
+    );
+    let current = create_session().await;
+    assert_ne!(old, current);
+    let read = async |token: &str| {
+        request(
+            app.clone(),
+            "GET",
+            &format!("{path}/incarnations/{token}/transcript"),
+            "",
+        )
+        .await
+    };
+    let stale = read(&old).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(value(stale).await["reason"], "session_incarnation_mismatch");
+    let response = read(&current).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), ev_protocol::MAX_FILE_BYTES)
+        .await
+        .unwrap();
+    let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    assert_eq!(bytes.as_ref(), std::fs::read(&journal).unwrap());
+
+    crate::stream::tests::unload(&app);
+    assert!(app.sessions.loaded_infos().is_empty());
+    assert_eq!(read(&old).await.status(), StatusCode::CONFLICT);
+    assert_eq!(read("%20").await.status(), StatusCode::BAD_REQUEST);
+    let response = read(&current).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), ev_protocol::MAX_FILE_BYTES)
+            .await
+            .unwrap(),
+        bytes
+    );
+    assert!(app.sessions.loaded_infos().is_empty());
+    assert_eq!(std::fs::read(&journal).unwrap(), bytes);
+
+    // An exact-limit, still valid JSONL capture is accepted whole.
+    let mut padded = bytes.to_vec();
+    assert_eq!(padded.pop(), Some(b'\n'));
+    padded.resize(ev_protocol::MAX_FILE_BYTES - 1, b' ');
+    padded.push(b'\n');
+    std::fs::write(&journal, &padded).unwrap();
+    let response = read(&current).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), ev_protocol::MAX_FILE_BYTES)
+            .await
+            .unwrap()
+            .as_ref(),
+        padded
+    );
+    padded.push(b' ');
+    std::fs::write(&journal, &padded).unwrap();
+    assert_eq!(read(&current).await.status(), StatusCode::BAD_REQUEST);
+
+    let torn = [bytes.as_ref(), b"{\"type\":"].concat();
+    std::fs::write(&journal, &torn).unwrap();
+    assert_eq!(read(&current).await.status(), StatusCode::BAD_REQUEST);
+    assert!(app.sessions.loaded_infos().is_empty());
+    assert_eq!(std::fs::read(&journal).unwrap(), torn);
+}
+
+#[tokio::test]
 async fn guarded_blob_uploads_cannot_cross_session_incarnations() {
     let (root, app) = fixture(true);
     let id = "f".repeat(32);

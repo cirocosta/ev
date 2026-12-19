@@ -280,6 +280,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/document/image", CLIENT, Empty, Blocking(sessions::document_image)),
         route(M::POST, "/v1/sessions/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob)),
         route(M::POST, "/v1/sessions/{}/incarnations/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob_guarded)),
+        route(M::GET, "/v1/sessions/{}/incarnations/{}/transcript", CLIENT, Empty, Blocking(sessions::read_transcript)),
         route(M::GET, "/v1/sessions/{}/blobs/{}", CLIENT, Empty, Blocking(sessions::blob)),
         route(M::GET, "/v1/sessions/{}/visual-preview", CLIENT, Empty, Async(crate::visual_preview::get)),
         route(M::POST, "/v1/mermaid-preview", CLIENT, Read(16 << 10), Async(crate::visual_preview::post_mermaid)),

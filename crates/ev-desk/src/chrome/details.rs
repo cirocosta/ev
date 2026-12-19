@@ -68,6 +68,20 @@ pub(crate) struct GoalWitness {
     pub(crate) binding: ev_live::SubmitBinding,
 }
 
+/// The journal owner presented by one Details view.
+#[derive(Clone)]
+pub(crate) struct TranscriptWitness {
+    pub(crate) serial: u64,
+    pub(crate) incarnation: String,
+    pub(crate) origin: ev_live::DirectoryRoute,
+}
+
+#[derive(Default)]
+pub(crate) struct PresentedTranscript {
+    chip: Option<TranscriptWitness>,
+    menu: Option<TranscriptWitness>,
+}
+
 /// The editor in the panel.
 pub struct Edit {
     pub field: Field,
@@ -130,7 +144,7 @@ pub struct Out {
     pub copy: Option<(usize, String)>,
     /// The click order of a request to copy the journal path.
     pub journal: Option<usize>,
-    pub(crate) open_transcript: bool,
+    pub(crate) open_transcript: Option<Result<TranscriptWitness, &'static str>>,
     session_menu: Option<Point>,
     /// A field's new text to save (`""` resets it to automatic) and the
     /// generation of the editor that asked, 0 for a reset.
@@ -234,6 +248,8 @@ pub struct Details {
     shown_title: ShownTitle,
     pub(crate) shown_goal: Option<(u64, GoalWitness)>,
     pub(crate) pending_goal: Option<(u64, Option<GoalWitness>)>,
+    pub(crate) shown_transcript: PresentedTranscript,
+    pub(crate) pending_transcript: Option<(u64, PresentedTranscript)>,
     /// The directory listing's `cwd` of the session, and the listing it
     /// was read from: the snapshot of the session does not carry it.
     listed: (u64, Arc<str>),
@@ -744,6 +760,7 @@ fn tone_slots(tone: Tone) -> (Option<u8>, u8) {
 pub struct Context<'a> {
     pub key: &'a SessionKey,
     pub now: Time,
+    pub serial: u64,
 }
 
 /// Declares the tab for `snap`.
@@ -807,7 +824,15 @@ pub(crate) fn show(
             );
         });
     });
-    session_menu(ui, styles, &cx.key.id, &mut out);
+    let menu = session_menu(ui, styles, cx, &details.shown_transcript, &mut out);
+    let chip = snap
+        .transcript_owner()
+        .map(|(incarnation, origin)| TranscriptWitness {
+            serial: cx.serial,
+            incarnation: incarnation.into(),
+            origin: origin.clone(),
+        });
+    details.pending_transcript = Some((cx.serial, PresentedTranscript { chip, menu }));
     // a click changed what the tab shows: the new state needs a frame
     if details.shape() != before {
         ui.request_frame();
@@ -1286,17 +1311,25 @@ fn notes(ui: &mut Ui, look: &Look, texts: &Texts, session_id: &str, out: &mut Ou
     }
 }
 
-fn session_menu(ui: &mut Ui, styles: &Styles, session_id: &str, out: &mut Out) {
+fn session_menu(
+    ui: &mut Ui,
+    styles: &Styles,
+    cx: &Context,
+    shown: &PresentedTranscript,
+    out: &mut Out,
+) -> Option<TranscriptWitness> {
+    type MenuState = Option<(Point, Option<TranscriptWitness>)>;
     let menu = Id::new("session-clipboard-menu");
     let state = Id::new("session-clipboard-anchor");
     let opening = out.session_menu.take();
-    let prior = *ui.state::<Option<Point>>(state);
-    // a Details view can be hidden while its state is retained. Do not
-    // reopen a menu that was absent from the previous frame.
-    let at =
-        opening.or_else(|| prior.filter(|_| ui.rect(menu).is_some() && !ui.pressed_outside(menu)));
-    *ui.state::<Option<Point>>(state) = at;
-    let Some(at) = at else { return };
+    let prior = ui.state::<MenuState>(state).clone();
+    // bind a new menu to the painted chip, not to the snapshot being declared
+    let next = opening
+        .map(|at| (at, shown.chip.clone().filter(|w| w.serial == cx.serial)))
+        // a hidden view retains state; do not reopen an absent menu
+        .or_else(|| prior.filter(|_| ui.rect(menu).is_some() && !ui.pressed_outside(menu)));
+    *ui.state::<MenuState>(state) = next.clone();
+    let (at, witness) = next?;
     // an inactive split pane cannot grab keyboard focus for its menu
     let escape = ui.events().any(|event| {
         if !event.consumed()
@@ -1309,8 +1342,8 @@ fn session_menu(ui: &mut Ui, styles: &Styles, session_id: &str, out: &mut Out) {
         }
     });
     if escape {
-        *ui.state::<Option<Point>>(state) = None;
-        return;
+        *ui.state::<MenuState>(state) = None;
+        return None;
     }
     let size = ui.input().size;
     let width = (size.w - 2.0 * space::S8).clamp(1.0, 200.0);
@@ -1327,7 +1360,7 @@ fn session_menu(ui: &mut Ui, styles: &Styles, session_id: &str, out: &mut Out) {
         if popup::item(ui, styles, &Popup::MENU, id, Item::new("Copy Session ID"))
             && let Some(order) = ui.last_click_order(ui.scoped(id))
         {
-            out.offer_copy(order, session_id);
+            out.offer_copy(order, &cx.key.id);
             close = true;
         }
         if popup::item(
@@ -1348,7 +1381,13 @@ fn session_menu(ui: &mut Ui, styles: &Styles, session_id: &str, out: &mut Out) {
             Id::new("open"),
             Item::new("Open Transcript"),
         ) {
-            out.open_transcript = true;
+            out.open_transcript = Some(
+                shown
+                    .menu
+                    .clone()
+                    .filter(|w| w.serial == cx.serial)
+                    .ok_or("the displayed journal identity is unavailable"),
+            );
             close = true;
         }
         if opening.is_some() {
@@ -1356,9 +1395,11 @@ fn session_menu(ui: &mut Ui, styles: &Styles, session_id: &str, out: &mut Out) {
         }
     });
     if close {
-        *ui.state::<Option<Point>>(state) = None;
+        *ui.state::<MenuState>(state) = None;
         ui.request_frame();
     }
+    // the menu is still part of this declaration on the closing frame
+    witness
 }
 
 #[cfg(test)]

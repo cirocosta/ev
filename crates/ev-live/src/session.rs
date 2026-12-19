@@ -338,6 +338,19 @@ impl SessionSnap {
         self.incarnation.as_deref().filter(|s| !s.trim().is_empty())
     }
 
+    /// Journal identity for read-only requests, including closed sessions.
+    pub fn transcript_owner(&self) -> Option<(&str, &crate::DirectoryRoute)> {
+        let incarnation = self
+            .incarnation
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())?;
+        let route = self
+            .follow_origin
+            .as_deref()
+            .filter(|route| route.is_current())?;
+        Some((incarnation, route))
+    }
+
     /// The endpoint of the live session displayed by this snapshot.
     pub fn voice_origin(&self) -> Option<&crate::DirectoryRoute> {
         self.current_origin()

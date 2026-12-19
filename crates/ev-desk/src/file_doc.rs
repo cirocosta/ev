@@ -23,7 +23,7 @@ pub struct FileAdapter {
     path: String,
     pub(crate) shared_root: Option<Arc<str>>,
     pub(crate) local: bool,
-    pub(crate) transcript_route: Option<ev_live::DirectoryRoute>,
+    pub(crate) transcript: bool,
     // Claims from retired routes still need their original outcomes acknowledged.
     claims: Vec<(SessionKey, RequestId, Port)>,
 }
@@ -42,7 +42,7 @@ impl FileAdapter {
             path: path.to_owned(),
             shared_root,
             local: false,
-            transcript_route: None,
+            transcript: false,
             claims: Vec::new(),
         }
     }
@@ -76,7 +76,7 @@ impl FileAdapter {
     }
 
     pub(crate) fn is_transcript(&self) -> bool {
-        self.transcript_route.is_some()
+        self.transcript
     }
 
     /// The session whose workspace the file is in.
@@ -90,17 +90,20 @@ impl Adapter for FileAdapter {
         &self.path
     }
 
+    fn versioned(&self) -> bool {
+        !self.is_transcript()
+    }
+
     fn load(&mut self, port: Port) {
+        if self.is_transcript() {
+            port.send(Answer::Loaded(Err(LoadFailure::Refused(
+                "session transcript snapshots cannot be reloaded".into(),
+            ))));
+            return;
+        }
         let files = self.files.clone();
-        let transcript = self.is_transcript();
         let done = move |answer: ev_live::OpenFile| {
             let answer = match answer {
-                // A journal snapshot has no editable Git baseline. Discard
-                // deferred work and any inline HEAD text from older peers.
-                Ok((mut file, _)) if transcript => {
-                    file.git_head = None;
-                    Answer::Loaded(Ok(into_loaded(file)))
-                }
                 Ok((file, Some(head))) => Answer::Working(
                     into_loaded(file),
                     Box::new(move |port, cancel| {
@@ -112,12 +115,7 @@ impl Adapter for FileAdapter {
             };
             port.send(answer);
         };
-        if let Some(route) = &self.transcript_route {
-            self.files
-                .open_file_routed(&self.session, &self.path, route.clone(), done);
-        } else {
-            self.files.open_file(&self.session, &self.path, done);
-        }
+        self.files.open_file(&self.session, &self.path, done);
     }
 
     fn save(&mut self, port: Port, text: String, version: Option<String>) {

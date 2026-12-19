@@ -680,7 +680,7 @@ type DirAnswer =
     tokio::sync::oneshot::Sender<Result<ev_live::DirectoryListing, ev_live::RequestError>>;
 
 impl Fixture {
-    fn bus(&self) -> Bus {
+    pub(super) fn bus(&self) -> Bus {
         Bus {
             retire_follow: Arc::clone(&self.retire_follow),
             forks: Arc::clone(&self.forks),
