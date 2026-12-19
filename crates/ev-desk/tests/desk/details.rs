@@ -318,6 +318,54 @@ mod session_clipboard {
     }
 
     #[test]
+    fn transcript_reply_does_not_take_command_focus_from_another_pane() {
+        use ev_desk::keys::{Action, PaneAction};
+        use ev_desk::panes::Resource;
+
+        let (mut rig, requests, files) = file_rig();
+        let session = SessionKey::new("alpha", ID);
+        let neighbor = SessionKey::new("alpha", "neighbor");
+        rig.resize(1800.0, 700.0);
+        rig.desk().run(Action::Pane(PaneAction::Merge));
+        rig.nudge();
+        let left = rig.desk().panes().command();
+        let details = Resource::View(rig.desk().views().find_details(&session).unwrap());
+        rig.desk().open_session_beside(left, &neighbor);
+        rig.nudge();
+        let right = rig.desk().panes().command();
+        assert_ne!(left, right);
+        rig.desk().run(Action::Pane(PaneAction::Previous));
+        rig.nudge();
+        assert_eq!(rig.desk().panes().command(), left);
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        let (key, answer) = requests.try_recv().expect("held transcript lookup");
+        assert_eq!(key, session);
+
+        rig.desk().run(Action::Pane(PaneAction::Next));
+        rig.nudge();
+        assert_eq!(rig.desk().panes().command(), right);
+        assert_eq!(
+            rig.desk().panes().pane(left).unwrap().selected(),
+            Some(details)
+        );
+        assert_eq!(rig.desk().active_key(), Some(&neighbor));
+        deliver_path(&mut rig, answer);
+
+        assert_eq!(
+            rig.desk().panes().command(),
+            right,
+            "the reply stole command focus"
+        );
+        assert_eq!(rig.desk().active_key(), Some(&neighbor));
+        assert_eq!(
+            rig.desk().panes().pane(left).unwrap().selected(),
+            Some(details)
+        );
+        assert!(files.reads.try_recv().is_err());
+    }
+
+    #[test]
     fn transcript_reply_does_not_open_after_details_is_replaced() {
         let (mut rig, requests, files) = file_rig();
         right_click(&mut rig, SHORT);
