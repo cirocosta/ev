@@ -1175,7 +1175,7 @@ fn fact_row(
     let actionable = !gone && !busy;
     let posed = panel.posed.as_deref() == Some(fact.id.as_str());
     let wanted = within || menu_open || posed || ui.focused() == Some(node);
-    let style = Style::row()
+    let style = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(bleed::CHROME, space::S2))
         .radius(radius::CONTROL)
@@ -1187,15 +1187,7 @@ fn fact_row(
         });
     let mut pick = None;
     let response = ui.control(id, Role::ListItem, &fact.text, &style, |ui, _| {
-        // optical: 3 above and below center the 22-point first line on
-        // the 28-point buttons beside it; no step of the scale does
-        let text = Style::column()
-            .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges {
-                top: 3.0,
-                bottom: 3.0,
-                ..Edges::default()
-            });
+        let text = Style::column().size(Sizing::GROW, Sizing::FIT);
         ui.container(Id::new("words"), &text, |ui| {
             let faint = gone || busy;
             let ink = if faint {
@@ -1254,8 +1246,11 @@ fn fact_row(
                 told_line(ui, look, told, false);
             }
         });
+        // a wrapped label keeps its longest unbroken run as its minimum
+        // width, so it can spill into a sibling column. Reserve a separate
+        // strip below it and keep the same rhythm for unavailable rows.
         let room = Style::row()
-            .size(Sizing::Fixed(3.0 * height::CONTROL), Sizing::FIT)
+            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
             .align(Align::End, Align::Start);
         ui.container(Id::new("actions"), &room, |ui| {
             let focused = ui.focused();
