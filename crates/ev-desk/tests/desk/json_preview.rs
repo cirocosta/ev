@@ -1,5 +1,5 @@
 //! Tests the real file tab with synthetic reads and input.
-use ev_host::{Key, Modifiers, code};
+use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit, code};
 
 use super::common::Rig;
 use super::md_preview::{load, with_file};
@@ -144,4 +144,51 @@ fn json_preview_honors_remapped_shortcut_and_palette_command() {
     assert!(rig.center_of("Preview").is_some());
     assert!(rig.center_of("Collapse array").is_none());
     assert_eq!(rig.desk().views().shown, Some(serial));
+}
+
+#[test]
+fn a_near_limit_array_materializes_only_the_narrow_viewport() {
+    // Two array rows and 3,332 three-row records: 9,998 preview rows.
+    let mut json = String::from("[");
+    for _ in 0..3331 {
+        json.push_str(r#"{"record":0},"#);
+    }
+    json.push_str(r#"{"tail":1}]"#);
+    let (mut rig, _) = with_file("many-records.json", &json);
+    rig.resize(640.0, 520.0);
+    rig.click_label("Preview");
+    wait_label(&mut rig, "Collapse array");
+
+    let visible_objects = rig.rects_of("Collapse object").len();
+    assert!(
+        (1..40).contains(&visible_objects),
+        "visible object controls: {visible_objects}"
+    );
+    assert!(
+        rig.center_of(r#""tail""#).is_none(),
+        "the tail was materialized before scrolling"
+    );
+
+    let root = rig.center_of("Collapse array").expect("visible root");
+    let inside_preview = (root.x, root.y + 32.0);
+    // Go past the end, then reveal the last records just above the closing bracket.
+    for wheel_delta in [-1_000_000.0, 200.0] {
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, wheel_delta), ScrollUnit::Pixels).with_position(inside_preview),
+        ));
+        rig.nudge();
+    }
+    wait_label(&mut rig, r#""tail""#);
+    let tail = rig.center_of(r#""tail""#).unwrap();
+    assert!((root.y..520.0).contains(&tail.y), "tail: {tail:?}");
+    let visible_objects = rig.rects_of("Collapse object").len();
+    assert!(
+        visible_objects < 40,
+        "visible object controls after scrolling: {visible_objects}"
+    );
+
+    rig.click_label("Edit");
+    let tab = rig.desk().views().shown_file().unwrap();
+    assert_eq!(tab.host.editor().document().text(), json);
+    assert!(!tab.dirty());
 }
