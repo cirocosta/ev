@@ -439,6 +439,7 @@ pub struct Desk {
     pub(crate) canvas_owned: bool,
     /// A bounded handoff for whole previews removed from file tabs.
     pub(crate) md_retirement: crate::md_preview::Retirement,
+    pub(crate) json_worker: crate::json_preview::Worker,
     /// The card of the shell reference under the pointer, as last made.
     pub(crate) ref_card: Option<crate::ref_card::RefCard>,
     pub(crate) ref_card_owner: Option<u64>,
@@ -902,6 +903,7 @@ impl Desk {
             canvas: None,
             canvas_owned: false,
             md_retirement: crate::md_preview::Retirement::default(),
+            json_worker: crate::json_preview::Worker::default(),
             ref_card: None,
             ref_card_owner: None,
             #[cfg(feature = "probe")]

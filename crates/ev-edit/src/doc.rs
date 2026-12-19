@@ -218,6 +218,11 @@ impl Document {
         &self.buf
     }
 
+    /// The file's final newline, stored separately from the editable buffer.
+    pub fn final_eol(&self) -> &'static str {
+        self.final_eol
+    }
+
     /// The text, copied, with the final newline the file had.
     pub fn text(&self) -> String {
         let mut text = self.buf.contents();

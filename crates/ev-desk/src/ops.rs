@@ -1040,6 +1040,7 @@ impl Desk {
                     self.pulls_answer(ui, serial, ticket, *answer);
                 }
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
+                Mail::JsonPreviewReady => self.again = true,
                 Mail::MdPreviewImage(serial, answer) => {
                     if let Some(preview) = self.views.preview_mut(serial)
                         && preview.image_answer(answer)
