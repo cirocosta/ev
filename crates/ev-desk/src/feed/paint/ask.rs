@@ -113,6 +113,14 @@ fn estimate_question_content(q: &QuestionRow, width: f32, open: bool, allowed: b
 
 const PLAN_STEP_INSET: f32 = 2.0 * LEVEL;
 
+// the plan tool accepts multiline titles; join their nonempty lines.
+fn plan_title_lines(title: &str) -> impl Iterator<Item = &str> {
+    title
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+}
+
 pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool, st: &crate::theme::Styles) -> f32 {
     if !open {
         return LINE;
@@ -130,8 +138,9 @@ pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool, st: &crate::theme::
     } else {
         measure(&plan.goal, LEVEL)
     };
-    // Estimate from the trimmed byte length; shaping accounts for wrapping.
-    let title_bytes = plan.title.trim().len();
+    // count the painted summary without building it on the estimate path
+    let title_bytes =
+        plan_title_lines(&plan.title).fold(0, |len, line| len + usize::from(len != 0) + line.len());
     let count_bytes = plan.done.checked_ilog10().unwrap_or(0)
         + plan.steps.len().checked_ilog10().unwrap_or(0)
         + 3;
@@ -146,6 +155,28 @@ pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool, st: &crate::theme::
             .iter()
             .map(|s| measure(&s.text, PLAN_STEP_INSET))
             .sum::<f32>()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn padded_plan_title_estimates_as_its_visible_text() {
+    use ev_draw::text::CoreTextShaper;
+    use ev_live::row::PlanStep;
+
+    let styles = crate::theme::Styles::new(&CoreTextShaper::new());
+    let mut plan = PlanRow {
+        title: "A B".into(),
+        goal: "".into(),
+        steps: vec![PlanStep {
+            text: "Check the server".into(),
+            status: StepStatus::Pending,
+        }],
+        done: 0,
+    };
+    let plain = estimate_plan(&plan, 240.0, true, &styles);
+    plan.title = format!("A\n{}B", " ".repeat(497)).into();
+    let padded = estimate_plan(&plan, 240.0, true, &styles);
+    assert!((plain - padded).abs() < 0.01, "{plain} vs {padded}");
 }
 
 /// What a waiting approval asks to allow: the effect the server wrote,
@@ -422,15 +453,9 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     let at = x + LEVEL;
     let title = plan.title.trim();
     let title = if title.is_empty() { "Plan" } else { title };
-    // the plan tool allows multiline titles; fit a summary of all lines.
     let one_line;
     let title = if title.contains(['\n', '\r']) {
-        one_line = title
-            .split(['\n', '\r'])
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        one_line = plan_title_lines(title).collect::<Vec<_>>().join(" ");
         &one_line
     } else {
         title
