@@ -2268,8 +2268,9 @@ fn hibernating_a_recovered_pod_keeps_uncopied_work() {
     );
     assert!(!volume_file.exists());
 
-    fixture.manager.hibernate_when_idle(&session).unwrap();
-    assert!(fixture.pods.uid(&pod).unwrap().is_none());
+    session.submit("client", crate::tests::input("go")).unwrap();
+    crate::tests::done(&session);
+    crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
     assert_eq!(fs::read(&volume_file).unwrap(), b"before restart\n");
     let restored = session
         .toolset()
