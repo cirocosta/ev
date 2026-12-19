@@ -425,10 +425,7 @@ impl Desk {
                 }
                 self.focus_composer();
             }
-            Target::Machine(_) => {
-                self.notify("Machine pages are not built yet".to_owned());
-                self.focus_composer();
-            }
+            Target::Machine(machine) => self.open_machine_page(&machine),
             Target::File(path) => {
                 if let Some(key) = context {
                     let root = self.session_root(&key);
