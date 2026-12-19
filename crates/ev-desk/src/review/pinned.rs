@@ -184,11 +184,16 @@ impl Reader {
             if has_source {
                 ui.flow_block(ACTIONS, &block, |ui| {
                     match &review.patch.files {
-                        None if review.error.is_none() => {
+                        None if review.error.is_none() && !review.worktree_roster_unavailable => {
                             page::state(ui, styles, "Loading changed files…");
                         }
                         Some(files) if files.is_empty() => {
-                            page::state(ui, styles, "No files changed.");
+                            let message = if review.worktree_roster_unavailable {
+                                "Last known list was empty."
+                            } else {
+                                "No files changed."
+                            };
+                            page::state(ui, styles, message);
                         }
                         Some(_) => {
                             selected = page::stack_controls(ui, styles, review, can_split, width);

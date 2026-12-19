@@ -346,7 +346,7 @@ fn answer(query: Query, empty: bool) -> Answer {
                 conflicted: usize::from(!empty && !docs),
             })
         }
-        Operation::Worktree => {
+        Operation::Worktree | Operation::WorktreeWithConflicts => {
             use ev_protocol::git_review::{ChangeGroup, WorktreeFile};
             let mut changes = Vec::new();
             if !empty && !docs {

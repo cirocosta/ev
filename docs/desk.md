@@ -303,16 +303,15 @@ they do not show a two-tree patch. Open a commit or group as its own read-only d
 **Jump to file**, and choose **Unified** when **Split** is too narrow.
 A merge commit shows its first-parent patch. History refreshes while
 visible. The full list in a large change reader refreshes less often; use
-**Refresh Changes** when you need it immediately. If a background refresh
-fails, the tab keeps the last known list and marks it as stale until a
-successful refresh.
+**Refresh Changes** when you need it immediately or to retry an unavailable
+list. If a refresh fails after a successful read, the tab keeps the last known
+list and marks it as stale, even when that list was empty.
 
-Use Desk and server builds that both support conflict reporting. A newer
-Desk cannot decode an older server's worktree summary without the `conflicted`
-count; the History summary is unavailable rather than reporting zero conflicts.
-An older Desk may reject a newer server's file list if it contains a
-`conflicted` entry. An older server's file list does not identify unresolved
-paths separately, so a mixed-build list is not a reliable conflict check.
+Use matching Desk and server builds that both support conflict reporting. When
+updating separately, update Desk first. On an older server, the newer Desk
+cannot verify the History summary or the Changes list and shows them as
+unavailable rather than reporting no conflicts. An older Desk may reject a
+newer server's file list if it contains a `conflicted` entry.
 
 **Pull Requests** uses the selected checkout's GitHub origin and the owning
 server's access. Select an open or draft PR to open the conversation and
