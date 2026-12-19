@@ -933,9 +933,12 @@ fn a_truncated_job_log_can_be_retried_without_hiding_a_size_error() {
             github(world, request, url)
         });
     let home = home();
+    let mut service = service(&fixture, home.path(), "t1");
     for (downloads, expected) in [(1, "error"), (2, "readable"), (3, "too_large")] {
-        // a server that kept the readable copy would answer from it.
-        let service = service(&fixture, home.path(), "t1");
+        if expected == "too_large" {
+            // a server that kept the readable copy would answer from it.
+            service = self::service(&fixture, home.path(), "t1");
+        }
         let log = run(service.job_log(OWNER, REPO, 501, Some(0), None)).unwrap();
         assert_eq!(log["state"], expected, "{log}");
         assert_eq!(fixture.count("GET", "/download/501"), downloads);

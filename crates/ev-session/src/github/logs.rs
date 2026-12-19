@@ -154,12 +154,15 @@ impl Service {
             {
                 return Err("too_large");
             }
-            let log = Bytes::from(read_bounded_classified(response, MAX_LOG).await.map_err(
-                |error| match error {
+            let mut log = read_bounded_classified(response, MAX_LOG)
+                .await
+                .map_err(|error| match error {
                     BoundedReadError::Transport(_) => "error",
                     BoundedReadError::TooLarge => "too_large",
-                },
-            )?);
+                })?;
+            // a kept log holds its whole allocation, not only its length.
+            log.shrink_to_fit();
+            let log = Bytes::from(log);
             crate::lock(&self.kept_logs).keep(key, log.clone());
             return Ok(log);
         }
@@ -167,9 +170,10 @@ impl Service {
     }
 }
 
-/// Logs of completed jobs downloaded in the last minute. Each belongs to
-/// one API, credential, repository and job; a reader still asks GitHub for
-/// the log with its own credential before one is reused.
+/// Logs of completed jobs, reused for a minute after their download. Each
+/// belongs to one API, credential, repository and job; a reader still asks
+/// GitHub for the log with its own credential before one is reused. An
+/// expired log is freed by the next log read that reaches the download.
 #[derive(Default)]
 pub(super) struct KeptLogs(VecDeque<(LogKey, Instant, Bytes)>);
 
@@ -183,7 +187,7 @@ struct LogKey {
 
 impl KeptLogs {
     fn get(&mut self, key: &LogKey) -> Option<Bytes> {
-        self.0.retain(|(_, kept, _)| kept.elapsed() < KEEP_LOG);
+        self.expire();
         self.0
             .iter()
             .find(|(kept, ..)| kept == key)
@@ -192,11 +196,16 @@ impl KeptLogs {
 
     /// Keeps `log` in place of the oldest when full.
     fn keep(&mut self, key: LogKey, log: Bytes) {
+        self.expire();
         self.0.retain(|(kept, ..)| kept != &key);
         if self.0.len() >= KEPT_LOGS {
             self.0.pop_front();
         }
         self.0.push_back((key, Instant::now(), log));
+    }
+
+    fn expire(&mut self) {
+        self.0.retain(|(_, kept, _)| kept.elapsed() < KEEP_LOG);
     }
 }
 
@@ -337,9 +346,11 @@ mod tests {
             job,
         };
         let mut kept = KeptLogs::default();
-        for job in [1, 2, 2, 3] {
-            kept.keep(key(job), Bytes::from(format!("job {job}")));
-        }
+        kept.keep(key(1), Bytes::from_static(b"job 1"));
+        kept.keep(key(2), Bytes::from_static(b"old job 2"));
+        kept.keep(key(2), Bytes::from_static(b"job 2"));
+        assert_eq!(kept.0.len(), 2, "keeping a log again replaces it");
+        kept.keep(key(3), Bytes::from_static(b"job 3"));
         assert_eq!(kept.0.len(), 2);
         assert!(kept.get(&key(1)).is_none(), "the oldest log was displaced");
         assert_eq!(kept.get(&key(2)).as_deref(), Some(&b"job 2"[..]));
