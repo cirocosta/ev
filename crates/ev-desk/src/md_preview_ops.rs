@@ -382,7 +382,9 @@ impl Desk {
     }
 
     pub(crate) fn open_preview_tab(&mut self, source: u64) {
-        self.open_preview_tab_at(source, None);
+        if !self.toggle_json_preview(source) {
+            self.open_preview_tab_at(source, None);
+        }
     }
 
     pub(crate) fn open_preview_tab_at(&mut self, source: u64, line: Option<u32>) {
