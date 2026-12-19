@@ -49,7 +49,7 @@ struct GoalBar: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Goal: \(title). \(standing)")
+            .accessibilityLabel("Goal: \(Self.accessibilityTitle(title)). \(standing)")
             .accessibilityHint("Shows the goal")
             Menu {
                 switch goal.status {
@@ -124,6 +124,13 @@ struct GoalBar: View {
             remaining = remaining[remaining.index(after: end)...]
         }
         return objective
+    }
+
+    /// VoiceOver reads the whole label, regardless of the visible line limit.
+    nonisolated static func accessibilityTitle(_ title: String) -> String {
+        let preview = title.prefix(81)
+        guard preview.count > 80 else { return String(preview) }
+        return String(preview.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
     }
 
     /// The bar's line and the caption under it. A goal that is done
