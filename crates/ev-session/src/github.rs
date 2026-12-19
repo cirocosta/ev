@@ -175,6 +175,8 @@ pub struct Service {
     file_reads: Arc<tokio::sync::Semaphore>,
     /// Completed job logs, so paging through one downloads it once.
     kept_logs: Mutex<logs::KeptLogs>,
+    /// Bounds active signed log downloads and their full-sized body buffers.
+    log_downloads: tokio::sync::Semaphore,
     warm: Mutex<warm::Warm>,
     warm_reads: Arc<tokio::sync::Semaphore>,
 }
@@ -219,6 +221,7 @@ impl Service {
             claims: Mutex::default(),
             file_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             kept_logs: Mutex::default(),
+            log_downloads: tokio::sync::Semaphore::new(logs::LOG_DOWNLOADS),
             warm: Mutex::default(),
             warm_reads: Arc::new(tokio::sync::Semaphore::new(4)),
         }
