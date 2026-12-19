@@ -399,6 +399,9 @@ Use normal EV authentication and a stable `X-Ev-Client` attachment. Use HTTPS/WS
 
 ### Admission and control
 
+Do not use legacy CLI voice through a different server concurrently
+with a native room. Servers do not share room admission authority.
+
 - Admission is not joined. Attach media within 10 seconds; wait for provider, target, and transport to be ready **and** the local audio path to be ready before allowing capture. Do not buffer pre-join speech.
 - If admission's reply is lost, retry the same attempt only within the 10-second admission window on the original owner and origin, not after restart. To end instead, release by attempt, even without a room ID. Wait for `204` before sending a fresh Start. A cancelled, timed-out, or lost release does not acknowledge cleanup; retry that release, not create. Never reuse an ended attempt. The owner fences cancellation and admission under one lock; see [the source and race tests](../crates/ev-server/src/voice/room/tests.rs).
 - Serialize control requests. If the result is unknown, a status poll is not a receipt; stop capture/playback, end the room, and require a fresh Start. Never automatically retry an uncertain interrupt.
