@@ -1932,3 +1932,69 @@ fn html_preview_shortcut_leaves_the_dirty_editor_intact() {
     assert!(tab.dirty());
     assert_eq!(rig.desk().views().len(), tabs);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn html_preview_native_return_respects_rebinding_and_preserves_dirty_source() {
+    use ev_host::{BrowserEvent, BrowserEventKind, BrowserId, BrowserPreviewKey, BrowserShortcut};
+
+    let keymap = ev_desk::shortcuts::Keymap::decode(Some(
+        br#"{"app.inspector":null,"app.file_preview":"cmd-r"}"#,
+    ))
+    .unwrap();
+    let (mut rig, bus) = Rig::with_keys(
+        &journal_titled("Docs", &[("hi", "hello")]),
+        ev_desk::keys::Keys::new(keymap),
+    );
+    rig.desk().open_file("report.html", 0);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    load(&mut rig, &bus, 0, "<h1>Report</h1>\n");
+    let source = rig.desk().views().shown.unwrap();
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.type_text("<!-- unsaved -->");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    let doc = rig
+        .desk()
+        .views()
+        .shown_file()
+        .unwrap()
+        .host
+        .editor()
+        .document();
+    let (draft, cursor) = (doc.text(), doc.cursor());
+
+    rig.cmd('r', code::R);
+    let preview = rig.desk().views().shown.unwrap();
+    assert_ne!(preview, source);
+    let event = |kind| {
+        Event::Browser(BrowserEvent {
+            id: BrowserId(preview),
+            kind,
+        })
+    };
+    // A native browser Reload and a stale default chord are not a return.
+    rig.send(event(BrowserEventKind::Shortcut(BrowserShortcut::Reload)));
+    rig.send(event(BrowserEventKind::ReturnToSource(BrowserPreviewKey {
+        key: Key::char('v'),
+        modifiers: Modifiers::META | Modifiers::SHIFT,
+        physical: Some(code::V),
+    })));
+    rig.pump();
+    assert_eq!(rig.desk().views().shown, Some(preview));
+
+    rig.send(event(BrowserEventKind::ReturnToSource(BrowserPreviewKey {
+        key: Key::char('r'),
+        modifiers: Modifiers::META,
+        physical: Some(code::R),
+    })));
+    rig.pump();
+    let tab = rig
+        .desk()
+        .views()
+        .shown_file()
+        .expect("source after native return");
+    assert_eq!(tab.serial, source);
+    assert!(tab.dirty());
+    let doc = tab.host.editor().document();
+    assert_eq!((doc.text(), doc.cursor()), (draft, cursor));
+}

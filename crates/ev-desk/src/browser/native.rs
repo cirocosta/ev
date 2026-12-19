@@ -215,6 +215,7 @@ impl Desk {
             return;
         }
         let covered = self.browser_covered();
+        let preview_key = self.keys.preview_key();
         let mut placements = std::mem::take(&mut self.native_browsers.placements);
         placements.clear();
         self.native_browsers.open.retain(|&id| {
@@ -237,6 +238,7 @@ impl Desk {
                 if let Some(clip) = cx.geometry().native_browser_clip(clip) {
                     placements.push(BrowserPlacement {
                         id,
+                        return_to_source: tab.source_file().and(preview_key),
                         rect: host_rect(rect),
                         clip: host_rect(clip),
                     });
@@ -250,6 +252,18 @@ impl Desk {
     }
 
     pub(crate) fn browser_event(&mut self, cx: &mut EventCx, event: &BrowserEvent) {
+        if let BrowserEventKind::ReturnToSource(key) = event.kind {
+            let serial = event.id.0;
+            if self.keys.preview_key() == Some(key)
+                && self.command_resource() == Some(Resource::View(serial))
+                && self.html_preview_source(serial).is_some()
+                && !self.browser_covered()
+            {
+                self.close_view(serial);
+                cx.request_frame();
+            }
+            return;
+        }
         if let BrowserEventKind::FocusReturned(direction) = event.kind {
             let Some(Body::Browser(tab)) = self.views.get(event.id.0).map(|view| &view.body) else {
                 return;
@@ -295,7 +309,9 @@ impl Desk {
                 }
                 return;
             }
-            BrowserEventKind::Focused | BrowserEventKind::FocusReturned(_) => tab.status,
+            BrowserEventKind::Focused
+            | BrowserEventKind::FocusReturned(_)
+            | BrowserEventKind::ReturnToSource(_) => tab.status,
             BrowserEventKind::Navigation(ref nav) => {
                 if tab.source_file().is_some() {
                     return;
