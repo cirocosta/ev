@@ -351,6 +351,11 @@ impl SessionSnap {
         Some((incarnation, route))
     }
 
+    /// The route that supplied the journal, including a retired route.
+    pub fn image_origin(&self) -> Option<&crate::DirectoryRoute> {
+        self.follow_origin.as_deref()
+    }
+
     /// The endpoint of the live session displayed by this snapshot.
     pub fn voice_origin(&self) -> Option<&crate::DirectoryRoute> {
         self.current_origin()

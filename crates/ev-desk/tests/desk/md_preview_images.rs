@@ -135,9 +135,20 @@ fn image_rig_with_save(
     save: Option<HeldSave>,
     restore_editor: bool,
 ) -> (Rig, Requests) {
+    image_rig_with_answer(request, text, held, save, restore_editor, "there")
+}
+
+fn image_rig_with_answer(
+    request: &DocumentImageRequest,
+    text: String,
+    held: Vec<Held>,
+    save: Option<HeldSave>,
+    restore_editor: bool,
+    answer: &str,
+) -> (Rig, Requests) {
     let requests = Requests::default();
     let mut setup = Setup::new(Arc::new(ImageSource {
-        journal: common::Fixture::parse(&common::journal_titled("Images", &[("hi", "there")])),
+        journal: common::Fixture::parse(&common::journal_titled("Images", &[("hi", answer)])),
         requests: Arc::clone(&requests),
         held: Mutex::new(held),
         text,
@@ -228,6 +239,142 @@ fn image(rig: &mut Rig, size: (f32, f32), red: u8) -> ImageKey {
         [red, 0, 90, 255]
     );
     key
+}
+
+#[test]
+fn opening_workspace_png_and_jpeg_bypasses_the_text_editor() {
+    for (path, bytes) in [
+        ("shots/plot.png", common::png(60, 30)),
+        ("shots/plot.JPEG", jpeg()),
+    ] {
+        let expected = alpha_request(path);
+        let (send, receive) = oneshot::channel();
+        send.send(bytes.into()).unwrap();
+        let (mut rig, requests) = image_rig(&expected, String::new(), vec![(path, receive)]);
+        rig.settle("the session workspace is present", |desk| {
+            desk.feed()
+                .is_some_and(|feed| feed.snapshot().facts.cwd == expected.root)
+        });
+        rig.desk().open_file_as(path, 0, true);
+        assert!(
+            rig.desk().preview().is_some(),
+            "{path} must open as a picture"
+        );
+        rig.settle("the decoded picture is painted", |desk| {
+            desk.preview_drawn().is_some()
+        });
+        assert!(rig.desk().shown_file_tab_mut().is_none());
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path.as_ref(), path);
+        assert_eq!(requests[0].root, expected.root);
+        assert_eq!(requests[0].session, expected.session);
+    }
+}
+
+#[test]
+fn closing_a_direct_picture_releases_its_held_read() {
+    let path = "shots/held.jpeg";
+    let expected = alpha_request(path);
+    let (send, receive) = oneshot::channel();
+    let (mut rig, requests) = image_rig(&expected, String::new(), vec![(path, receive)]);
+    rig.settle("the workspace is known", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().facts.cwd == expected.root)
+    });
+    rig.desk().open_file_as(path, 0, true);
+    rig.settle("the preview issued its workspace read", |_| {
+        !requests.lock().unwrap().is_empty()
+    });
+    rig.key(Key::Escape, Modifiers::NONE, ev_host::code::ESCAPE);
+    rig.settle("closing the preview cancels the read", |desk| {
+        desk.preview().is_none() && send.is_closed()
+    });
+}
+
+#[test]
+fn feed_png_and_jpeg_paint_inline_and_open_without_another_read() {
+    use ev_desk::feed::hit::Hit;
+
+    let expected = alpha_request("shots/first.png");
+    let mut held = Vec::new();
+    for (path, bytes) in [
+        ("shots/first.png", common::png(42, 30)),
+        ("shots/second.jpeg", jpeg()),
+    ] {
+        let (send, receive) = oneshot::channel();
+        send.send(bytes.into()).unwrap();
+        held.push((path, receive));
+    }
+    let (mut rig, requests) = image_rig_with_answer(
+        &expected,
+        String::new(),
+        held,
+        None,
+        false,
+        "![PNG diagram](./shots/first.png)\n\n![JPEG photo](shots/second.jpeg)\n\n![External alt](https://example.invalid/photo.jpeg)\n\n![Parent alt](../private.jpeg)",
+    );
+    let draws = |desk: &mut Desk| -> Vec<_> {
+        let feed = desk.feed().unwrap();
+        let surface = feed.view().surface();
+        let clip = surface.shown_viewport();
+        surface
+            .shown_rows()
+            .filter_map(|row| {
+                let chunk = row.chunk?;
+                let hit = chunk.hit_rect(Hit::WorkspaceRaster.id())?;
+                let image = chunk.images().first()?;
+                let point = Point::new(
+                    row.rect.x + hit.x + hit.w / 2.0,
+                    row.rect.y + hit.y + hit.h / 2.0,
+                );
+                clip.contains(point)
+                    .then_some((point, image.key, image.rect.w))
+            })
+            .collect()
+    };
+    rig.settle("both workspace reads reach the source", |_| {
+        requests.lock().unwrap().len() >= 2
+    });
+    rig.settle("both workspace pictures paint in the feed", |desk| {
+        draws(desk).len() == 2
+    });
+    let images = draws(rig.desk());
+    assert!((images[0].2 - 42.0).abs() < 0.1);
+    assert!((images[1].2 - 60.0).abs() < 0.1);
+    for (index, title) in ["PNG diagram", "JPEG photo"].into_iter().enumerate() {
+        let (point, key, _) = draws(rig.desk())[index];
+        assert!(rig.images.resolve(key).is_some());
+        rig.click(point.x, point.y);
+        assert_eq!(
+            rig.desk().preview().map(|preview| preview.name.as_ref()),
+            Some(title)
+        );
+        rig.settle("the inline image opens in the zoomable viewer", |desk| {
+            desk.preview_drawn().is_some()
+        });
+        rig.key(Key::Escape, Modifiers::NONE, ev_host::code::ESCAPE);
+        assert!(rig.desk().preview().is_none());
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "remote paths and preview clicks must not issue reads"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.root == expected.root && request.session == expected.session)
+    );
+}
+
+fn jpeg() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+        .encode(&[120; 60 * 30 * 3], 60, 30, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    bytes
 }
 
 #[test]

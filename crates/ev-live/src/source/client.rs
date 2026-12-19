@@ -281,7 +281,19 @@ impl Source for ClientSource {
         &self,
         request: DocumentImageRequest,
     ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
-        Box::pin(requests::document_image(Arc::clone(&self.inner), request))
+        self.document_image_on(request, None)
+    }
+
+    fn document_image_on(
+        &self,
+        request: DocumentImageRequest,
+        route: Option<crate::DirectoryRoute>,
+    ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
+        Box::pin(requests::document_image(
+            Arc::clone(&self.inner),
+            request,
+            route,
+        ))
     }
 
     fn models(&self, machine: Arc<str>) -> BoxFuture<'static, Result<Models, RequestError>> {

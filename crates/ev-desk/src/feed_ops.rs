@@ -108,6 +108,23 @@ impl Desk {
                     self.open_preview_in(preview, origin);
                 }
             }
+            Hit::WorkspaceRaster => {
+                if let RowBody::Text(block) = &*row.body
+                    && let ev_live::row::model::BlockKind::Image { url } = &block.kind
+                    && let Some(key) = tab.data.ready_raster_hit(&click.hit, url)
+                {
+                    let resource = crate::panes::Resource::Session(tab.serial);
+                    let session = tab.key.clone();
+                    let name = if block.text.is_empty() {
+                        url.clone()
+                    } else {
+                        block.text.clone()
+                    };
+                    if !self.covered() && self.resource_visible(resource) {
+                        self.open_workspace_preview(key, session, name);
+                    }
+                }
+            }
             Hit::ExpandSvg => {
                 if let RowBody::Text(block) = &*row.body
                     && matches!(&block.kind, ev_live::row::model::BlockKind::Code { lang, first_line: 1 } if lang.as_ref() == "svg")

@@ -1737,6 +1737,7 @@ impl Desk {
                 id: prep.id.as_str().into(),
             },
             edge: None,
+            rasters: None,
         });
         let mut feed = SurfaceView::new(Id::new("feed"), Surface::new(prepare, &self.cx.pool));
         feed.set_describe(|row: &crate::feed::FeedRow| match row.body() {

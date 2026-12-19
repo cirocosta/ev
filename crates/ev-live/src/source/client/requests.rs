@@ -1493,6 +1493,7 @@ pub(super) async fn check_file(
 pub(super) async fn document_image(
     inner: Arc<Inner>,
     request: DocumentImageRequest,
+    expected: Option<crate::DirectoryRoute>,
 ) -> Result<Arc<[u8]>, RequestError> {
     let DocumentImageRequest {
         session,
@@ -1506,6 +1507,9 @@ pub(super) async fn document_image(
         ));
     }
     let route_changed = || RequestError::new("The machine connection changed");
+    if expected.as_ref().is_some_and(|route| !route.is_current()) {
+        return Err(route_changed());
+    }
     let route = if let Some(route) = inner.registry.routed(&session.machine) {
         route
     } else {
@@ -1517,6 +1521,12 @@ pub(super) async fn document_image(
             .ok_or_else(route_changed)?
     };
     let mut updates = inner.registry.subscribe();
+    if expected.as_ref().is_some_and(|expected| {
+        !expected.is_current()
+            || *expected != crate::DirectoryRoute::new(Arc::clone(&route.current), updates.clone())
+    }) {
+        return Err(route_changed());
+    }
     let route_lost = async {
         while inner.registry.holds_route(&session.machine, &route) {
             if updates.changed().await.is_err() {

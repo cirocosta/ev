@@ -105,6 +105,9 @@ impl Source for Files {
     ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
         let root = root_for(&request.session);
         Box::pin(async move {
+            if root.as_os_str().is_empty() || root.as_os_str() != request.root.as_ref() {
+                return Err(RequestError::new("The image workspace changed"));
+            }
             tokio::task::spawn_blocking(move || {
                 let (parent, name) = parent_at(&root, &request.path)?;
                 let file = open_file(&parent, name, OFlags::RDONLY)?;

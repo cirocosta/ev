@@ -48,6 +48,113 @@ impl FeedTab {
         true
     }
 
+    pub(crate) fn rasters_need_frame(&self, changed: &[(SessionKey, u64)]) -> bool {
+        self.prepare.rasters.as_ref().is_some_and(|rasters| {
+            rasters.needs_frame(|key| {
+                changed
+                    .iter()
+                    .any(|(session, id)| session == &self.key && *id == key)
+            })
+        })
+    }
+
+    pub(crate) fn retire_rasters(&mut self) -> bool {
+        let Some(rasters) = &self.prepare.rasters else {
+            return false;
+        };
+        let changed = rasters.clear();
+        self.bump_rows(&changed)
+    }
+
+    pub(super) fn raster_scope_matches(&self, other: &ev_live::SessionSnap) -> bool {
+        self.snap.same_source(other)
+            && self.snap.reset_epoch == other.reset_epoch
+            && self.snap.facts.cwd == other.facts.cwd
+    }
+
+    fn raster_scope_current(&self) -> bool {
+        self.snap.status == ev_live::Status::Live
+            && self
+                .snap
+                .image_origin()
+                .is_none_or(ev_live::DirectoryRoute::is_current)
+            && self.raster_scope_matches(&self.slot.load())
+    }
+
+    pub(crate) fn fence_rasters(&mut self) {
+        if self.prepare.rasters.as_ref().is_some_and(|rasters| {
+            !rasters.scope_matches(&self.snap.facts.cwd, self.snap.reset_epoch)
+        }) || !self.raster_scope_current()
+        {
+            self.retire_rasters();
+        }
+    }
+
+    pub(crate) fn sync_rasters(&mut self, hub: &ev_live::Hub) -> bool {
+        use super::super::rasters::{LIMIT, Target, path};
+        use ev_live::{RowBody, row::model::BlockKind};
+        if !self.raster_scope_current() {
+            return false;
+        }
+        let Some(rasters) = &self.prepare.rasters else {
+            return false;
+        };
+        let surface = self.view.surface();
+        let clip = surface
+            .shown_viewport()
+            .intersect(self.view.presented_clip());
+        let root = &self.snap.facts.cwd;
+        let targets = surface
+            .shown_rows()
+            .filter_map(|shown| {
+                if shown.chunk.is_none() || shown.rect.intersect(clip).is_empty() {
+                    return None;
+                }
+                let row = self.list.rows().get(shown.index)?;
+                if row.id.0 != shown.id {
+                    return None;
+                }
+                let RowBody::Text(block) = &*row.body else {
+                    return None;
+                };
+                let BlockKind::Image { url } = &block.kind else {
+                    return None;
+                };
+                path(root, url)?;
+                Some(Target {
+                    row: shown.id,
+                    url: std::sync::Arc::clone(url),
+                })
+            })
+            .take(LIMIT)
+            .collect();
+        let changed = rasters.sync(
+            targets,
+            (&self.key, root, self.snap.reset_epoch),
+            (&hub.document_images(), self.snap.image_origin()),
+            &self.waker,
+        );
+        self.bump_rows(&changed)
+    }
+
+    pub(crate) fn ready_raster_hit(
+        &self,
+        hit: &ev_ui::surface::SurfaceHit,
+        url: &str,
+    ) -> Option<ev_draw::image::ImageKey> {
+        let surface = self.view.surface();
+        if !surface.hit_is_current(hit) || !self.raster_scope_current() {
+            return None;
+        }
+        let key = self.prepare.rasters.as_ref()?.ready(hit.id, url)?;
+        let row = surface.shown_rows().find(|row| row.id == hit.id)?;
+        row.chunk?
+            .images()
+            .iter()
+            .any(|image| image.key == key)
+            .then_some(key)
+    }
+
     /// The revision of the row at `index` as the surface sees it: it
     /// changes when the row's pictures asked for it to paint again.
     pub fn row_rev(&self, index: usize) -> Option<u32> {
