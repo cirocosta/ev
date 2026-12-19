@@ -104,7 +104,7 @@ goal starts fresh.
 | Command | Effect |
 | --- | --- |
 | `/goal` | Show the current goal's objective, status, token usage, and last milestone in the terminal. |
-| `/goal OBJECTIVE` | Set a goal and start its first turn. |
+| `/goal OBJECTIVE` | Set a goal and queue its objective. An idle session can start it right away. |
 | `/goal --budget TOKENS OBJECTIVE` | Start a goal with a token cap. |
 | `/goal replace OBJECTIVE` | Explicitly replace the current goal. Accepts the same `--budget TOKENS` option. |
 | `/goal pause` | Pause continuation. |
@@ -118,6 +118,12 @@ goal starts fresh.
 The desktop Goal section shows the state, reason, token budget, and full
 objective. A fork does not copy the goal. [Plan mode](ev-view/planning.md)
 can start a goal with the accepted plan as its objective.
+
+If you lose the reply to setting a goal, check `/goal` before starting
+another one. A matching API retry can recover the original admission
+receipt, but admission does not mean a turn ran. An older or incomplete
+journal that cannot verify the linked input returns a conflict rather
+than guessing. A working goal pauses on server restart.
 
 The [HTTP API](http-api-routes.md#goals) lists the command fields, exact
 journal and listing JSON, and model tool arguments. Provider capabilities

@@ -278,8 +278,8 @@ A server has up to three listeners, and each admits different callers:
 | Tailscale address | Devices of the Tailscale user that owns the machine | Network caller |
 
 A network caller can start sessions, and those sessions run commands as
-the server's account in any directory that account can reach. The server
-refuses only these requests from a network caller:
+the server's account in any directory that account can reach. Some
+operations still require the Unix socket:
 
 - `dir:` inputs, and `git:` inputs that name a local path or `file://` URL:
   `directory and local repository inputs are only for the server's own
@@ -287,10 +287,14 @@ refuses only these requests from a network caller:
 - Pods in a pool that the server's settings do not list: `list NAME under
   compute in the server's settings to run pods there`.
 - Environment variables for a new session; it gets the server's own.
-- `ev compute --remote NAME` and `ev volumes pull --remote NAME` against
-  that server, its list of machines, stopping it, and changes to its
-  provider credentials, provider settings, and MCP servers. These answer
+- Remote compute inventory and volume pulls, the server's machine list,
+  shutdown, changes to provider credentials or full provider settings,
+  and MCP administration. These answer
   `perform this operation on the executing machine`.
+
+Network callers can still change [provider role defaults](providers.md#http-routes).
+See the [route reference](http-api-routes.md) for the full access list:
+routes marked Local require the Unix socket.
 
 Requests that carry browser headers (`Origin` or `Sec-Fetch-Site`) are
 refused on every network listener with `browser requests are refused`.
@@ -362,12 +366,14 @@ have an author.
 
 ### Life of a pod
 
-The server copies the pod's workspace into the session's volume after each
-turn that ran something in the pod, so the volume holds the work as of the
-last turn. If the pod disappears, the next tool call starts a new one from
-that copy, and work done since the copy is lost. With an `idle` time in
-the pool's settings, the server deletes an idle pod after copying its
-workspace, and the next tool call starts it again.
+After a turn that may have changed files or left a command running, ev
+checks whether it needs to copy the workspace into the session's volume.
+Read-only turns normally skip the copy. The latest successful checkpoint
+is the recovery point: if the pod disappears, the next tool call starts
+a new one from that copy. Changes made after it can be lost.
+
+When an `idle` timer expires for a running pod, ev checkpoints before
+removing it. A daemon restart does not restart the timer for every pod.
 
 `ev close ID` copies the workspace back one last time and removes the pod.
 If that copy fails, the pod is kept and closing again retries.
@@ -414,8 +420,9 @@ A pool is a named place where a server runs pods. Pools are entries under
 | `labels` | none | What `--on KEY=VALUE` matches. ev adds `provider`, `pool`, and `os=linux`; you cannot set `provider`, `pool`, or keys that start with `ev.`. `arch` must be `amd64` or `arm64`. |
 | `explicit` | `false` | When `true`, only a request that names the pool can use it. |
 
-Unknown fields are refused. The server reads the settings for each
-request, so a new pool needs no restart.
+Unknown fields are refused. New Kubernetes, Docker, and SSH pools
+take effect without a restart. New admissions to a named MicroVM pool
+use pins accepted at startup; see [Named MicroVM pools](microvm-pools.md).
 
 ### Set up a pool
 
@@ -462,12 +469,13 @@ install INSTALL_WORKERS=1, or set EV_POD_WORKER for the server`.
 | Command | Effect |
 | --- | --- |
 | `make workers` | Cross-compiles `ev` in Docker for `linux-amd64`, `linux-arm64`, `darwin-amd64`, and `darwin-arm64`, and prints the directory that holds them. |
-| `make install INSTALL_WORKERS=1` | Runs that build, then installs the workers as a bundle in `ev-workers/` beside the installed `ev`. |
+| `make install INSTALL_WORKERS=1` | Runs that build, then installs the workers in `ev-workers/<bundle-id>/` beside the installed `ev`. |
 | `make install WORKER_ARTIFACTS=DIR` | Installs a bundle from a directory that `make workers` printed. |
 
-Both worker builds need a running Docker. For development, set
-`EV_POD_WORKER` in the server's environment to the path of one static
-Linux `ev` to use in place of the bundle.
+Compiling workers needs a running Docker. Installing complete
+prebuilt artifacts does not. For development, set `EV_POD_WORKER`
+in the server's environment to use one static Linux `ev` instead of
+the installed bundle.
 
 ## Related
 

@@ -177,17 +177,18 @@ nonzero status as "no" reads an outage or a disabled role as a ruling.
 Separate the three outcomes:
 
 ```sh
-ev decide --cwd "$repo" "Does CHANGELOG.md mention every user-visible change in the last commit?" > verdict.json
-case $? in
+status=0
+ev decide --cwd "$repo" "Does CHANGELOG.md mention every user-visible change in the last commit?" > verdict.json || status=$?
+case "$status" in
   0) echo "yes" ;;
   1) echo "no or uncertain"; jq -r .reason verdict.json; exit 1 ;;
   *) echo "ev decide did not produce an answer" >&2; exit 2 ;;
 esac
 ```
 
-Write questions that name what to read and what to run. The agent
-gathers only the evidence the question calls for, and Jev answers `no`
-when that evidence is thin.
+Write questions that name what to read and what to run. Ask the agent
+to gather only the evidence you need. Jev answers `no` when the evidence
+is thin.
 
 The session stays on the server after the command exits. To see how the
 agent reached its evidence, open it with `ev resume ID`, using the ID
@@ -214,25 +215,36 @@ In the viewer, open **Settings > Defaults**, enable **Decisions**, and
 save an API key for the Typesafe provider.
 
 Over HTTP, use the server's Unix socket on the machine that runs the
-server. Saving a key is refused over the network. These commands assume
-the default state directory and need `curl` and `jq`:
+server. Saving a key is refused over the network. Run this in Bash with
+`curl` and `jq` installed. It stops before changing defaults if saving
+the key fails.
 
-```sh
-sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
-api() { curl -sS --unix-socket "$sock" -H 'X-Ev-Client: setup' "$@"; }
+```bash
+(
+  set -euo pipefail
+  sock="${EV_STATE:-$HOME/.local/state/ev}/ev.sock"
+  api() {
+    curl -sS --fail-with-body --unix-socket "$sock" -H 'X-Ev-Client: setup' "$@"
+  }
 
-# 1. read the saved settings and their revision
-api http://localhost/v1/providers/settings > settings.json
-revision=$(jq -r .revision settings.json)
+  # 1. read the saved settings and their revision
+  settings=$(api http://localhost/v1/providers/settings)
+  revision=$(jq -er .revision <<<"$settings")
 
-# 2. save the API key; type or paste it, then press Enter
-read -rs key
-jq -n --arg r "$revision" --arg k "$key" '{revision: $r, source: "key", key: $k}' |
-  api -X PUT --data @- http://localhost/v1/providers/typesafe/credentials
+  # 2. save the API key without putting it in a process argument
+  read -rsp 'Typesafe API key: ' key
+  printf '\n'
+  printf '%s' "$key" |
+    jq -Rs --arg r "$revision" '{revision: $r, source: "key", key: .}' |
+    api -X PUT -H 'Content-Type: application/json' --data-binary @- \
+      http://localhost/v1/providers/typesafe/credentials
+  unset key
 
-# 3. enable the role, keeping every other assignment as it is
-jq '{revision, defaults: (.config.defaults | .decisions.enabled = true)}' settings.json |
-  api -X PUT --data @- http://localhost/v1/providers/defaults
+  # 3. enable the role, preserving all other assignments
+  jq '{revision, defaults: (.config.defaults | .decisions.enabled = true)}' <<<"$settings" |
+    api -X PUT -H 'Content-Type: application/json' --data-binary @- \
+      http://localhost/v1/providers/defaults
+)
 ```
 
 Step 3 sends all five role assignments, because the route replaces them

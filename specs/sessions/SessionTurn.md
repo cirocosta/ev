@@ -1,9 +1,10 @@
 # Retrying steering input
 
-A person sends one message to steer the running turn. The app may queue
-that message for a later turn when the server confirms that it missed its
-target. A lost response, an ordinary conflict, or a delayed transcript
-alone cannot authorize another input ID.
+A person sends one message to steer the running turn. If the server
+definitively says it missed the target, the person can take the message
+back and queue it with a fresh ID. The app does not queue it on its own.
+A lost response, ordinary conflict, or delayed transcript alone cannot
+authorize another input ID.
 
 | Action | Owner and implementation |
 | --- | --- |

@@ -8,7 +8,7 @@ do safely with the evidence it holds.
 | Model | What the guarded configuration checks |
 | --- | --- |
 | [Start and first input](SessionStart.md) | Keep the machine, session ID and original request across uncertain replies. Admit the first input once within the same journal. |
-| [Turn admission](SessionTurn.md) | Keep the displayed turn and input ID. Only the turn-mismatch receipt permits automatic replacement. An unrecognized gateway response keeps the original input pending. |
+| [Turn admission](SessionTurn.md) | Keep the displayed turn and input ID. A definitive turn-mismatch refusal lets the person take the input back and send it again. A prior uncertain attempt stays pending. |
 | [Stop](SessionStop.md) | A delayed command can cancel only the displayed turn. |
 | [Session feed](SessionFeed.md) | A replay is published as live only when the phone can verify that the prefix it shows belongs to the journal that answered. |
 | [Questions and approvals](SessionDecision.md) | A refused or stale decision moves no control. Only a fresh, durably recorded decision can take control. |
@@ -22,9 +22,11 @@ succeeded.
 
 ## Where each guarantee lives
 
-Paths are relative to the repository root. Swift tests run with
-`swift test` in `apps/ios/EvKit` or as `EvMobileTests` in the app; Rust
-tests run with `cargo test -p <crate>`.
+Paths are relative to the repository root unless shortened in the test
+column: `EvKitTests/` is under `apps/ios/EvKit/Tests/`, and
+`EvMobileTests/` is under `apps/ios/`. Run EvKit tests with `swift test`
+in `apps/ios/EvKit`, app tests with the `EvMobileTests` target, and Rust
+tests with `cargo test -p <crate>`.
 
 | Guarantee | Code | Tests |
 | --- | --- | --- |
