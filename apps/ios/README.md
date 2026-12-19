@@ -9,9 +9,10 @@ credentials, drafts, and pending operations for recovery.
 This is an experimental app for iOS 26 or later. It connects to
 [HTTP API](../../docs/http-api.md) version 9. Version alone does not
 enable guarded sends: the server must advertise `session-inputs-v3`
-and the session must report an incarnation. If an older server or
-session cannot provide those, keep the draft and upgrade the server
-or start a new session. See [Recover input](../../docs/http-api-routes.md#recover-input).
+and the session must report an incarnation. If the server lacks the
+capability, keep the draft and upgrade the server. If an older session
+still lacks an incarnation after upgrading, you can read it, but start
+a new session to send. See [Recover input](../../docs/http-api-routes.md#recover-input).
 
 ## Layout
 
@@ -46,9 +47,9 @@ xcodebuild -project EvMobile.xcodeproj -scheme EvMobile \
 ```
 
 To run on a phone, choose your team under Signing & Capabilities.
-If you use a different team or bundle identifier, configure the app
-and its `EvShare` and `EvWidget` extensions together, including their
-shared app-group entitlement.
+If you use a different team or bundle identifier, sign the app and
+both extensions, `EvShare` and `EvWidget`. The app and `EvShare`
+need the same app group.
 
 To run it in a window on the Mac:
 
@@ -275,19 +276,25 @@ enables Plan mode when you tap **Start**.
 Drafts and the id of a write in flight are kept on disk, so a lost reply
 or a relaunch observes the write instead of sending it again.
 
-`GitHubTests` drive these pages against a fixture. Run the fake GitHub
-service in one terminal:
+Run the base `GitHubTests` fixture cases against a fake GitHub service.
+Start the fixture in one terminal:
 
 ```sh
 python3 ../../scripts/github-fixture.py --port 7470 --slow 4 --lag 8 --drop
 ```
 
 In another terminal, start a scratch ev server with a TCP listener at
-`127.0.0.1:7462` and set its [GitHub configuration](../../docs/github.md#configure-the-server)
-to use `http://127.0.0.1:7470` as `api_url`. Use the scratch
-server's token, not the token from a different ev instance:
+`127.0.0.1:7462`. In that server's `$EV_HOME/github.json`, set:
+
+```json
+{"token":"fixture","repositories":["fixture/app"],"api_url":"http://127.0.0.1:7470"}
+```
+
+Use the scratch ev server's bearer token for the tests, not the fake
+GitHub token above:
 
 ```sh
+fixture_token="$(cat "${EV_STATE:-$HOME/.local/state/ev}/server-token")"
 TEST_RUNNER_EV_GITHUB_FIXTURE="http://127.0.0.1:7462,$fixture_token" \
 xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
   -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
