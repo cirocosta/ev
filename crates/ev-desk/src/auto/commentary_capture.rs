@@ -123,7 +123,13 @@ fn expanded_activity_obeys_the_grid() {
             .find(|row| row.id == plan)
             .unwrap();
         assert!(plan_folded.rect.h < plan_expanded);
-        assert_eq!(plan_folded.chunk.unwrap().texts().len(), 2);
+        let [title, count] = plan_folded.chunk.unwrap().texts() else {
+            panic!("a folded plan shows only its title and progress");
+        };
+        assert_eq!(title.lines.lines.len(), 1);
+        assert_eq!(count.shaped.source(), Some("1/3"));
+        assert!(title.origin.x + title.lines.size.w + 7.5 <= count.origin.x);
+        assert_eq!(title.shaped.source().unwrap().ends_with('…'), width == 390);
         click_fold(&mut window, group);
         let feed = window.desk().feed().unwrap();
         let surface = feed.view().surface();
@@ -242,16 +248,15 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     assert!(title.origin.x + title.lines.size.w + 7.5 <= count.origin.x);
     if narrow {
         assert!(commentary.lines.lines.len() > 1 && active.lines.lines.len() > 1);
-        assert!(title.shaped.source().unwrap().ends_with('…'));
-    } else {
-        assert!(
-            title
-                .shaped
-                .source()
-                .unwrap()
-                .ends_with("for unattended startup one source at a time")
-        );
+        assert!(title.lines.lines.len() > 1);
     }
+    assert!(
+        title
+            .shaped
+            .source()
+            .unwrap()
+            .ends_with("for unattended startup one source at a time")
+    );
     let (column_x, column_w) = crate::feed::paint::column(view.w);
     for row in rows
         .iter()
