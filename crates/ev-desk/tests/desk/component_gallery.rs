@@ -641,6 +641,19 @@ fn history_scrolls_the_body_and_file_rows_in_one_inspector() {
             .any(|node| { node.label() == file && !node.clip().intersect(node.rect()).is_empty() })
     );
 
+    // Worktree status rows can push this commit below the short viewport.
+    let history_list = rig.center_of("Unstaged changes").unwrap();
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -120.0), ScrollUnit::Pixels)
+            .with_position((history_list.x, history_list.y)),
+    ));
+    rig.pump();
+    let short_center = rig.center_of(short).unwrap();
+    assert!(rig.script.handler().geometry().iter().any(|node| {
+        node.label() == short
+            && node.rect().contains(short_center)
+            && node.clip().contains(short_center)
+    }));
     rig.click_label(short);
     assert!(rig.rect_of("View less").is_none());
     assert!(rig.rect_of("View more").is_none());
