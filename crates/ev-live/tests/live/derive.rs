@@ -94,6 +94,7 @@ fn same_every_way(name: &str, events: &[Event]) -> SessionSnap {
             rows_of(&whole.rows),
             "{name}: chunks of {chunk}"
         );
+        assert_eq!(last.pending, whole.pending, "{name}: chunks of {chunk}");
     }
     whole
 }
@@ -124,7 +125,23 @@ fn voice_delegation_links_to_the_delivered_turn_and_preserves_its_words() {
         ("turn.start", json!({"id":"t2"})),
         ("voice", utterance("run the tests")),
     ]);
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(signals(&events[..2]));
+    folder.apply(signals(&events[2..3]));
+    let queued = snap(&mut folder);
+    assert_eq!(queued.pending.len(), 1);
+    assert_eq!(&*queued.pending[0].id, "in1");
+    assert!(queued.pending[0].from_voice);
+    assert!(queued.pending[0].recorded);
+    assert_eq!(
+        queued.pending,
+        same_every_way("queued voice input", &events[..3]).pending
+    );
+
+    folder.apply(signals(&events[3..5]));
+    assert!(snap(&mut folder).pending.is_empty());
     let snap = same_every_way("delivered voice input", &events);
+    assert!(snap.pending.is_empty());
     let mut voice = Vec::new();
     let mut links = Vec::new();
     for row in &snap.rows {
@@ -143,6 +160,29 @@ fn voice_delegation_links_to_the_delivered_turn_and_preserves_its_words() {
         .find(|r| matches!(r.body.as_ref(), RowBody::Turn(_)))
         .unwrap();
     assert_eq!(links, [("From Live Voice · Turn 1", first_turn.id)]);
+}
+
+#[test]
+fn discarding_a_voice_input_removes_it_without_a_turn_link() {
+    let events = number(vec![
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        (
+            "input",
+            json!({"id":"in1","text":"voice context","mode":"steer","voice":{"request":"d1","human":"run tests"}}),
+        ),
+        ("discard", json!({"input":"in1","reason":"removed"})),
+    ]);
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(signals(&events[..2]));
+    assert!(snap(&mut folder).pending[0].from_voice);
+    folder.apply(signals(&events[2..]));
+    assert!(snap(&mut folder).pending.is_empty());
+    let replay = same_every_way("discarded voice input", &events);
+    assert!(replay.pending.is_empty());
+    assert!(!replay.rows.iter().any(|row| matches!(
+        row.body.as_ref(),
+        RowBody::Note(note) if matches!(note.kind, ev_live::row::NoteKind::VoiceDelegation(_))
+    )));
 }
 
 fn subagent(call: &str) -> Value {

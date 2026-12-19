@@ -110,6 +110,7 @@ impl Atlas {
                 }
                 .into(),
                 mode: SubmitMode::Queue,
+                from_voice: false,
                 mine: true,
                 recorded,
                 removing: false,

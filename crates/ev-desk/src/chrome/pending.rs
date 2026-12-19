@@ -28,10 +28,13 @@ pub fn label(input: &PendingInput, running: bool) -> &'static str {
         "Unconfirmed"
     } else if !input.recorded {
         "Sending"
-    } else if running && input.mode == SubmitMode::Steer {
-        "Steering"
     } else {
-        "Queued"
+        match (running && input.mode == SubmitMode::Steer, input.from_voice) {
+            (true, true) => "Steering · From Live Voice",
+            (false, true) => "Queued · From Live Voice",
+            (true, false) => "Steering",
+            (false, false) => "Queued",
+        }
     }
 }
 
@@ -128,6 +131,7 @@ mod tests {
             id: "a".into(),
             text: "t".into(),
             mode,
+            from_voice: false,
             mine: true,
             recorded,
             removing,
@@ -148,6 +152,14 @@ mod tests {
             label(&input(false, SubmitMode::Steer, false), true),
             "Sending"
         );
+    }
+
+    #[test]
+    fn a_voice_line_keeps_its_pending_status() {
+        let mut voice = input(true, SubmitMode::Steer, false);
+        voice.from_voice = true;
+        assert_eq!(label(&voice, true), "Steering · From Live Voice");
+        assert_eq!(label(&voice, false), "Queued · From Live Voice");
     }
 
     #[test]
