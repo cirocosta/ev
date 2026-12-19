@@ -83,9 +83,9 @@ impl GitHub {
         }
         // Repository.issues excludes pull requests and includes both open
         // and closed issues. Walk oldest first so new issues append at the end.
-        const QUERY: &str = "query($after: String) {
+        const QUERY: &str = "query($after: String, $first: Int!) {
             repository(owner: \"cirocosta\", name: \"ev\") {
-                issues(first: 50, after: $after, states: [OPEN, CLOSED], orderBy: {field: CREATED_AT, direction: ASC}) {
+                issues(first: $first, after: $after, states: [OPEN, CLOSED], orderBy: {field: CREATED_AT, direction: ASC}) {
                     nodes { body url }
                     pageInfo { hasNextPage endCursor }
                 }
@@ -94,15 +94,24 @@ impl GitHub {
         let marker = format!("<!-- ev-report:{id} -->");
         let mut after: Option<String> = None;
         let mut seen = HashSet::new();
+        let mut first = 50;
         let until = Instant::now() + Duration::from_secs(90);
         loop {
-            let input = json!({"query": QUERY, "variables": {"after": after}});
-            let value = self.api_until(
+            let input = json!({"query": QUERY, "variables": {"after": after, "first": first}});
+            let value = match self.api_until(
                 &["--method", "POST", "graphql"],
                 Some(&input),
                 cancel,
                 until,
-            )?;
+            )? {
+                ApiOutput::Response(value) => value,
+                ApiOutput::TooLarge if first > 1 => {
+                    // Retry from the same cursor. Only a complete page may advance it.
+                    first /= 2;
+                    continue;
+                }
+                ApiOutput::TooLarge => return Err(output_bound_error()),
+            };
             check_cancel(cancel)?;
             if value
                 .get("errors")
@@ -115,7 +124,7 @@ impl GitHub {
             let connection = &value["data"]["repository"]["issues"];
             let issues = connection["nodes"]
                 .as_array()
-                .filter(|issues| issues.len() <= 50)
+                .filter(|issues| issues.len() <= first)
                 .ok_or_else(|| SessionError::invalid("GitHub returned an invalid issue page"))?;
             let page = &connection["pageInfo"];
             let more = page["hasNextPage"].as_bool().ok_or_else(|| {
@@ -174,7 +183,8 @@ impl GitHub {
             input,
             cancel,
             Instant::now() + Duration::from_secs(20),
-        )
+        )?
+        .into_response()
     }
     fn api_until(
         &self,
@@ -182,7 +192,7 @@ impl GitHub {
         input: Option<&Value>,
         cancel: &AtomicBool,
         deadline: Instant,
-    ) -> Result<Value> {
+    ) -> Result<ApiOutput> {
         check_cancel(cancel)?;
         let until = deadline.min(Instant::now() + Duration::from_secs(20));
         if Instant::now() >= until {
@@ -231,9 +241,7 @@ impl GitHub {
         let mut output = String::new();
         loop {
             if observation.truncated || output.len() + observation.output.len() > 8 << 20 {
-                return Err(SessionError::unavailable(
-                    "GitHub response exceeded its output bound",
-                ));
+                return Ok(ApiOutput::TooLarge);
             }
             output.push_str(&observation.output);
             if !observation.running {
@@ -256,9 +264,28 @@ impl GitHub {
             return Err(SessionError::unavailable("GitHub request timed out"));
         }
         serde_json::from_str(&output)
+            .map(ApiOutput::Response)
             .map_err(|_| SessionError::invalid("GitHub returned unreadable JSON"))
     }
 }
+enum ApiOutput {
+    Response(Value),
+    TooLarge,
+}
+
+impl ApiOutput {
+    fn into_response(self) -> Result<Value> {
+        match self {
+            Self::Response(value) => Ok(value),
+            Self::TooLarge => Err(output_bound_error()),
+        }
+    }
+}
+
+fn output_bound_error() -> SessionError {
+    SessionError::unavailable("GitHub response exceeded its output bound")
+}
+
 fn request_error() -> SessionError {
     SessionError::unavailable(
         "GitHub request failed; check gh authentication on the executing server",
