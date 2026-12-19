@@ -19,7 +19,7 @@ use crate::feed::hit::Hit;
 use crate::icons::Icon;
 use crate::theme::{slots, space};
 
-const PAD: f32 = space::S4;
+const PAD: f32 = space::S2;
 pub(super) const HEIGHT: f32 = LINE + 2.0 * PAD;
 
 /// The group's header line: disclosure, label, status and tally, then
@@ -37,12 +37,13 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     c.gutter_chevron(c.row.open(), x, (top, LINE));
     let mut at = x + LEVEL;
     // disclosure, the primary label and the state survive at narrow widths.
+    let title_style = super::activity_title(&st);
     let label = c.fit(
         head.title(c.row.open()),
-        st.row_title,
+        title_style,
         right - at - LEVEL - space::S8,
     );
-    at += c.label(&label, tint(st.row_title, slot::TEXT), at, text) + space::S8;
+    at += c.label(&label, title_style, at, text) + space::S8;
     let failed = match head.failed {
         0 => String::new(),
         1 => "1 call failed".to_owned(),
@@ -106,8 +107,11 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         at += LEVEL;
     }
     let (words, style) = match (preview, head.running) {
-        (Some(preview), true) => (preview, st.mono_dim),
-        _ => (head.tally.as_ref(), tint(st.row_title, slot::TEXT_DIM)),
+        (Some(preview), true) => (preview, super::activity_path(&st)),
+        _ => (
+            head.tally.as_ref(),
+            super::activity_text(&st, slot::TEXT_DIM),
+        ),
     };
     let room = edge - at - space::S8;
     if room > 24.0 && !words.is_empty() {

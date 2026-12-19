@@ -4,7 +4,9 @@
 use std::fmt::Write as _;
 
 use ev_draw::geom::{Point, Rect};
-use ev_live::row::{MemoryFact, MemoryRow, NoteKind, NoteRow, SetupLine, SetupState, ThinkingHead};
+use ev_live::row::{
+    MemoryFact, MemoryRow, NoteKind, NoteRow, SetupLine, SetupState, ThinkingHead, ThinkingState,
+};
 use ev_ui::slot;
 
 use super::{Canvas, LABEL, LEVEL, lines_guess, tint};
@@ -174,12 +176,22 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     let foldable = c.row.foldable();
     // the kind's icon in the gutter, as the calls around it have; the
     // whole line still opens the thought
-    c.gutter_kind(crate::icons::Icon::Brain, slot::TEXT_DIM, x, (0.0, LABEL));
+    let (icon_ink, ink) = match t.state {
+        ThinkingState::Done => (slots::FAINT, slot::TEXT_DIM),
+        ThinkingState::Live => (slot::TEXT_DIM, slot::TEXT),
+        ThinkingState::Interrupted => (slots::WAITING, slot::TEXT_DIM),
+    };
+    c.gutter_kind(crate::icons::Icon::Brain, icon_ink, x, (0.0, HEAD));
     let at = x + LEVEL;
-    // the summary line reads like an activity group's: one type and ink
-    let width = c.label(&t.label, tint(st.row_title, slot::TEXT), at, 0.0);
+    let style = super::activity_text(&st, ink);
+    let label = c.fit(&t.label, style, c.right() - at);
+    let width = c.label(&label, style, at, 0.0);
     if t.truncated {
-        c.label("(capture limit reached)", st.small, at + width + 8.0, 0.0);
+        let meta = at + width + space::S8;
+        let limit = "(capture limit reached)";
+        if c.width(limit, st.small) <= c.right() - meta {
+            c.label(limit, st.small, meta, 0.0);
+        }
     }
     if foldable {
         c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEAD + 4.0), Hit::Fold);

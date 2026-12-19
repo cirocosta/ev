@@ -28,7 +28,7 @@ use crate::chrome::controls::look as look_of;
 use crate::chrome::controls::{Kind, Look, State, look};
 use crate::feed::hit::{CardAct, Hit};
 use crate::feed::model::{Card, FeedRow, Phase};
-use crate::theme::{MONO_LINE, slots};
+use crate::theme::{MONO_LINE, slots, space};
 
 /// The height of an approval's line, settled or waiting: one label line.
 const LINE: f32 = LABEL;
@@ -111,15 +111,31 @@ fn estimate_question_content(q: &QuestionRow, width: f32, open: bool, allowed: b
             .sum::<f32>()
 }
 
-pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool) -> f32 {
+const PLAN_STEP_INSET: f32 = 2.0 * LEVEL;
+
+pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool, st: &crate::theme::Styles) -> f32 {
     if !open {
         return LINE;
     }
-    LINE + plan
-        .steps
-        .iter()
-        .map(|s| STEP + lines_guess(&s.text, width - 40.0, 7.0) * 20.0)
-        .sum::<f32>()
+    let style = super::activity_text(st, slot::TEXT);
+    let measure = |text: &str, inset: f32| {
+        if text.is_empty() {
+            STEP
+        } else {
+            STEP + lines_guess(text, width - inset, style.size * 0.52) * style.line_height
+        }
+    };
+    let goal = if plan.goal.is_empty() {
+        0.0
+    } else {
+        measure(&plan.goal, LEVEL)
+    };
+    LINE + goal
+        + plan
+            .steps
+            .iter()
+            .map(|s| measure(&s.text, PLAN_STEP_INSET))
+            .sum::<f32>()
 }
 
 /// What a waiting approval asks to allow: the effect the server wrote,
@@ -393,15 +409,29 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     if foldable {
         c.gutter_chevron(c.row.open(), x, (top, LABEL));
     }
-    let mut at = x + LEVEL;
-    let title = if plan.title.is_empty() {
-        "Plan"
+    let at = x + LEVEL;
+    let title = plan.title.trim();
+    let title = if title.is_empty() { "Plan" } else { title };
+    // the plan tool allows multiline titles; fit a summary of all lines.
+    let one_line;
+    let title = if title.contains(['\n', '\r']) {
+        one_line = title
+            .split(['\n', '\r'])
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        &one_line
     } else {
-        &plan.title
+        title
     };
-    at += c.label(title, tint(st.title, slot::TEXT_DIM), at, top) + 10.0;
+    let style = super::activity_title(&st);
     let done = format!("{}/{}", plan.done, plan.steps.len());
-    c.label(&done, st.small, at, top);
+    let count_width = c.width(&done, st.small);
+    let title_room = c.right() - at - count_width - space::S8;
+    let title = c.fit(title, style, title_room);
+    c.label(&title, style, at, top);
+    c.label_right(&done, st.small, c.right(), top);
     if foldable {
         c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, LINE + 4.0), Hit::Fold);
     }
@@ -413,8 +443,8 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
         y += STEP;
         y += c.put(
             &plan.goal,
-            st.small,
-            Point::new(x + LEVEL, y),
+            super::activity_text(&st, slot::TEXT_DIM),
+            Point::new(at, y),
             Some(w - LEVEL),
         );
     }
@@ -424,23 +454,21 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
             StepStatus::InProgress => ("\u{25D0}", slot::TEXT_DIM),
             StepStatus::Pending => ("\u{25CB}", slots::FAINT),
         };
-        let line = crate::feed::paint::lined(tint(st.body, color), st.body.line_height);
         y += STEP;
-        c.put(glyph, line, Point::new(x + LEVEL, y), None);
-        let style = if step.status == StepStatus::Done {
-            st.muted
+        c.label(glyph, super::activity_text(&st, color), at + space::S4, y);
+        let ink = if step.status == StepStatus::Done {
+            slot::TEXT_DIM
         } else {
-            st.body
+            slot::TEXT
         };
-        let indent = LEVEL + 20.0;
         y += c.put(
             &step.text,
-            style,
-            Point::new(x + indent, y),
-            Some(w - indent),
-        ) + 4.0;
+            super::activity_text(&st, ink),
+            Point::new(x + PLAN_STEP_INSET, y),
+            Some(w - PLAN_STEP_INSET),
+        );
     }
-    y + 8.0
+    y
 }
 
 /// What the head of a card says of where it stands.

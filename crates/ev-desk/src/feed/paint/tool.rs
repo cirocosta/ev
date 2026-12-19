@@ -143,17 +143,14 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     };
     // the verb in muted ink (the failure color when it failed), then the
     // hint, one space after it: a path in monospace, the rest in sans
-    let verb_style = tint(
-        st.row_title,
-        if failed { slots::FAILED } else { slot::TEXT },
-    );
+    let verb_style = super::activity_text(&st, if failed { slots::FAILED } else { slot::TEXT });
     let space = c.width(" ", verb_style);
     let verb_w = c.label(&line.verb, verb_style, at, text);
     let hint_at = at + verb_w + space;
     let hint_style = if matches!(&*line.name, "read_file" | "write_file" | "edit_file") {
-        st.mono_dim
+        super::activity_path(&st)
     } else {
-        tint(st.row_title, slot::TEXT_DIM)
+        super::activity_text(&st, slot::TEXT_DIM)
     };
     // a finished file change names where it starts, as `path:line`
     let named = match c.row.edit_line() {
@@ -254,7 +251,7 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     };
     let status_w = c.width(&status, st.small);
     let room = (pill.x - at - status_w - 24.0).max(40.0);
-    let ui = tint(st.row_title, slot::TEXT_DIM);
+    let ui = super::activity_text(&st, slot::TEXT_DIM);
     let task = c.fit(&child.task, ui, room);
     let used = c.label(&task, ui, at, y);
     // a child with no task starts its status on the text edge

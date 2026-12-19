@@ -360,12 +360,20 @@ impl Ticks {
 }
 
 /// The text style a role reads in.
+fn activity_inset(role: Role) -> f32 {
+    if role == Role::Note {
+        super::LEVEL
+    } else {
+        0.0
+    }
+}
+
 fn base_style(st: &Styles, role: Role) -> TextStyle {
     match role {
         Role::User => st.bubble,
         Role::Answer => st.prose,
         Role::Thinking => st.thought,
-        Role::Note => st.small,
+        Role::Note => super::activity_text(st, slot::TEXT_DIM),
     }
 }
 
@@ -384,6 +392,7 @@ pub fn estimate(
         width
     })
     .max(60.0);
+    let w = w - activity_inset(b.role);
     let body = base_style(st, b.role);
     let per = body.size * 0.52;
     let line = body.line_height;
@@ -589,7 +598,8 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
     // a bubble ends at the column's right edge; its text starts one pad
     // inside it
     let left = if bubble { c.right() - reach } else { c.left };
-    let (x, w) = (left + inset, reach - 2.0 * inset);
+    let gutter = activity_inset(b.role);
+    let (x, w) = (left + inset + gutter, reach - 2.0 * inset - gutter);
     let base = base_style(&st, b.role);
     let top_edge = 0.0;
     // the old viewer keeps a prompt's blank line as a line of its own,
