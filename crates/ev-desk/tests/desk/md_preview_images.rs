@@ -532,6 +532,124 @@ fn feed_png_and_jpeg_paint_inline_and_open_without_another_read() {
     );
 }
 
+#[test]
+fn feed_image_paths_resolve_once_even_across_frames() {
+    use ev_desk::feed::view::FeedTab;
+
+    let before = FeedTab::raster_work_here();
+    let (mut rig, requests) = image_rig_with_answer(
+        &alpha_request("shots/first image.png"),
+        String::new(),
+        Vec::new(),
+        None,
+        false,
+        "![External](https://example.invalid/p.png)\n\n![Local](./shots/first%20image.png?view#top)",
+    );
+    rig.settle("the sole workspace read reached the source", |_| {
+        !requests.lock().unwrap().is_empty()
+    });
+    for _ in 0..3 {
+        assert!(rig.nudge() > 0);
+    }
+    assert_eq!(FeedTab::raster_work_here(), (before.0 + 2, before.1 + 1));
+    let reads = requests.lock().unwrap();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(&*reads[0].path, "shots/first image.png");
+}
+
+#[test]
+fn feed_image_waits_for_the_final_revision_to_be_presented() {
+    use ev_desk::feed::view::FeedTab;
+    use serde_json::json;
+    use std::time::Duration;
+
+    let request = alpha_request("a.png");
+    let journal = common::Fixture::parse(
+        &common::journal(&[("hi", "unused")])
+            .lines()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let bus = journal.bus();
+    let requests = Requests::default();
+    let (_hold_a, a) = oneshot::channel();
+    let (_hold_b, b) = oneshot::channel();
+    let mut setup = Setup::new(Arc::new(ImageSource {
+        journal,
+        requests: Arc::clone(&requests),
+        held: Mutex::new(vec![("a.png", a), ("b.png", b)]),
+        text: String::new(),
+        save: Mutex::new(None),
+        registration: None,
+    }));
+    setup.open = vec![request.session];
+    let mut rig = Rig::with_setup(setup, Arc::new(ev_live::Firehose::new(common::calm())));
+    rig.settle("fixture follow is live", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().status == ev_live::Status::Live)
+    });
+    bus.append(
+        &json!({"seq": 0, "time": "2026-10-18T10:00:05Z", "type": "text",
+        "text": {"turn": "t0", "offset": 0, "delta": "![Stream image](a.png)"}})
+        .to_string(),
+    );
+    rig.settle("stream image queued one held read", |_| {
+        !requests.lock().unwrap().is_empty()
+    });
+    assert_eq!(&*requests.lock().unwrap()[0].path, "a.png");
+    let (_, row) = common::screen::rows_where(
+        &mut rig,
+        |body| matches!(body, ev_live::RowBody::Text(block) if &*block.text == "Stream image"),
+    )[0];
+    assert!(
+        common::screen::row(&mut rig, row)
+            .unwrap()
+            .has("Stream image")
+    );
+
+    let feed = rig.desk().feed().unwrap();
+    feed.view().set_budget(Duration::ZERO, Duration::ZERO);
+    let slot = feed.slot().clone();
+    let generation = slot.generation();
+    let reads = FeedTab::raster_work_here().1;
+    bus.append(
+        &json!({"seq": 5, "time": "2026-10-18T10:00:06Z", "type": "message",
+        "message": {"role": "assistant", "text": "![Final image](b.png)"}})
+        .to_string(),
+    );
+    common::connection_display::Harness::published(&slot, generation, |snap| snap.seq == 5);
+    rig.send(Event::Visibility(true));
+    assert!(rig.script.frame(rig.window));
+    let feed = rig.desk().feed().unwrap();
+    assert_eq!(feed.snapshot().seq, 5, "the frame took the final revision");
+    let final_row = feed.row(feed.index_of(row).unwrap()).unwrap();
+    assert!(
+        matches!(&*final_row.body, ev_live::RowBody::Text(block) if &*block.text == "Final image")
+    );
+    assert!(
+        common::screen::row(&mut rig, row)
+            .unwrap()
+            .has("Stream image")
+    );
+    assert_eq!(
+        FeedTab::raster_work_here().1,
+        reads,
+        "B must not queue from A's chunk"
+    );
+
+    rig.nudge();
+    rig.settle("final image queued a read after being presented", |_| {
+        requests.lock().unwrap().len() == 2
+    });
+    assert!(
+        common::screen::row(&mut rig, row)
+            .unwrap()
+            .has("Final image")
+    );
+    assert_eq!(&*requests.lock().unwrap()[1].path, "b.png");
+}
+
 fn jpeg() -> Vec<u8> {
     let mut bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new(&mut bytes)
