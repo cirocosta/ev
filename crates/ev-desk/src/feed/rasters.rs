@@ -1,5 +1,6 @@
 //! Workspace image reads belong to the presented feed, not its painters.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,17 +14,60 @@ use crate::pictures::{DocumentRasterError, Pictures};
 
 pub(super) const LIMIT: usize = 8;
 const PENDING: usize = 2;
+const REJECTED_LIMIT: usize = 32;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 type Answer = Result<Arc<[u8]>, RequestError>;
+
+#[cfg(feature = "probe")]
+thread_local! {
+    pub(super) static WORK_HERE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
 
 pub(crate) struct Rasters {
     pictures: Arc<Pictures>,
     entries: Mutex<Vec<Entry>>,
+    paths: Mutex<Paths>,
 }
 
 pub(super) struct Target {
     pub row: u64,
     pub url: Arc<str>,
+    pub path: Arc<str>,
+}
+
+// The feed retires this cache with its reads on route, root, or epoch changes.
+#[derive(Default)]
+struct Paths {
+    eligible: VecDeque<(Arc<str>, Arc<str>)>,
+    rejected: VecDeque<Arc<str>>,
+}
+
+impl Paths {
+    fn resolve(&mut self, root: &str, url: &Arc<str>) -> Option<Arc<str>> {
+        if let Some(at) = self.eligible.iter().position(|(prior, _)| prior == url) {
+            let found = self.eligible.remove(at).expect("found eligible URL");
+            let path = Arc::clone(&found.1);
+            self.eligible.push_back(found);
+            return Some(path);
+        }
+        if self.rejected.contains(url) {
+            return None;
+        }
+        if let Some(path) = path(root, url) {
+            if self.eligible.len() == LIMIT {
+                self.eligible.pop_front();
+            }
+            self.eligible
+                .push_back((Arc::clone(url), Arc::clone(&path)));
+            Some(path)
+        } else {
+            if self.rejected.len() == REJECTED_LIMIT {
+                self.rejected.pop_front();
+            }
+            self.rejected.push_back(Arc::clone(url));
+            None
+        }
+    }
 }
 
 struct Entry {
@@ -47,7 +91,19 @@ impl Rasters {
         Self {
             pictures,
             entries: Mutex::default(),
+            paths: Mutex::default(),
         }
+    }
+
+    pub(super) fn resolve(&self, root: &str, url: &Arc<str>) -> Option<Arc<str>> {
+        self.paths.lock().resolve(root, url)
+    }
+
+    pub(super) fn contains(&self, row: u64, url: &str) -> bool {
+        self.entries
+            .lock()
+            .iter()
+            .any(|entry| entry.target.row == row && entry.target.url.as_ref() == url)
     }
 
     pub(super) fn ready(&self, id: u64, url: &str) -> Option<ImageKey> {
@@ -79,6 +135,7 @@ impl Rasters {
     }
 
     pub(super) fn clear(&self) -> Vec<u64> {
+        *self.paths.lock() = Paths::default();
         std::mem::take(&mut *self.entries.lock())
             .into_iter()
             .map(|entry| {
@@ -99,11 +156,12 @@ impl Rasters {
 
     pub(super) fn sync(
         &self,
-        targets: Vec<Target>,
+        mut targets: impl Iterator<Item = Target>,
         (session, root, epoch): (&SessionKey, &Arc<str>, u64),
         (loader, route): (&DocumentImages, Option<&ev_live::DirectoryRoute>),
         waker: &ev_host::Waker,
     ) -> Vec<u64> {
+        let targets: [Option<Target>; LIMIT] = std::array::from_fn(|_| targets.next());
         let mut changed = Vec::new();
         let mut entries = self.entries.lock();
         let mut at = 0;
@@ -113,6 +171,7 @@ impl Rasters {
                 && &entry.root == root
                 && targets
                     .iter()
+                    .flatten()
                     .any(|t| t.row == entry.target.row && t.url == entry.target.url)
             {
                 at += 1;
@@ -172,27 +231,29 @@ impl Rasters {
                 .filter(|entry| matches!(entry.state, State::Reading(..) | State::Waiting(..)))
                 .count(),
         );
-        for target in targets {
+        for target in targets.into_iter().flatten() {
             if available == 0 {
                 break;
             }
             if entries.iter().any(|entry| entry.target.row == target.row) {
                 continue;
             }
-            let Some(path) = path(root, &target.url) else {
-                continue;
-            };
             let key = ImageKey::of(b"feed-workspace-raster")
                 .derive(&[NEXT.fetch_add(1, Ordering::Relaxed)]);
             let cancel = CancellationToken::new();
             let (send, reply) = oneshot::channel();
             let wake = waker.clone();
+            #[cfg(feature = "probe")]
+            WORK_HERE.with(|work| {
+                let (paths, reads) = work.get();
+                work.set((paths, reads + 1));
+            });
             loader.load_on(
                 DocumentImageRequest {
                     session: session.clone(),
                     root: Arc::clone(root),
-                    document: Arc::clone(&path),
-                    path,
+                    document: Arc::clone(&target.path),
+                    path: Arc::clone(&target.path),
                 },
                 route.cloned(),
                 cancel.clone(),
@@ -223,7 +284,12 @@ impl Drop for Rasters {
     }
 }
 
-pub(super) fn path(root: &str, url: &str) -> Option<Arc<str>> {
+fn path(root: &str, url: &str) -> Option<Arc<str>> {
+    #[cfg(feature = "probe")]
+    WORK_HERE.with(|work| {
+        let (paths, reads) = work.get();
+        work.set((paths + 1, reads));
+    });
     // Markdown is a URL, not a literal filename. Resolve within the
     // workspace without issuing passive network requests.
     let url = url.split(['?', '#']).next()?;
@@ -244,6 +310,68 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
+
+    #[test]
+    fn rejected_paths_do_not_displace_eligible_slots_and_clear_with_scope() {
+        let rasters = Rasters::new(Arc::new(Pictures::none()));
+        let hub = ev_live::Hub::new(
+            Arc::new(ev_live::Firehose::new(ev_live::Params {
+                sessions: 0,
+                ..Default::default()
+            })),
+            ev_live::Wakes::new(|| {}),
+            ev_live::Config::default(),
+        );
+        let root: Arc<str> = "/work".into();
+        let session = SessionKey::new("local", "feed");
+        let waker = ev_host::Waker::new(Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
+        let urls = (0..REJECTED_LIMIT + 2)
+            .map(|n| format!("https://example.invalid/{n}.png"))
+            .chain((0..=LIMIT).map(|n| format!("/work/{n}.png")))
+            .map(Arc::<str>::from)
+            .collect::<Vec<_>>();
+        let target = |(row, url): (usize, &Arc<str>)| {
+            Some(Target {
+                row: row as u64,
+                url: Arc::clone(url),
+                path: rasters.resolve(&root, url)?,
+            })
+        };
+        // Prepopulate failed reads so sync checks admission without dispatching.
+        for item in urls.iter().enumerate().skip(REJECTED_LIMIT + 2) {
+            rasters.entries.lock().push(Entry {
+                target: target(item).unwrap(),
+                root: Arc::clone(&root),
+                epoch: 0,
+                key: ImageKey(0),
+                state: State::Failed,
+            });
+        }
+        assert_eq!(
+            rasters.sync(
+                urls.iter().enumerate().filter_map(target),
+                (&session, &root, 0),
+                (&hub.document_images(), None),
+                &waker,
+            ),
+            [urls.len() as u64 - 1],
+            "only the ninth eligible row is retired",
+        );
+        assert_eq!(rasters.entries.lock().len(), LIMIT);
+        assert_eq!(rasters.paths.lock().rejected.len(), REJECTED_LIMIT);
+        let rejected: Arc<str> = "/other/now-valid.png".into();
+        assert!(rasters.resolve(&root, &rejected).is_none());
+        rasters.clear();
+        assert!(
+            rasters
+                .resolve("/other", &urls[REJECTED_LIMIT + 2])
+                .is_none()
+        );
+        assert_eq!(
+            rasters.resolve("/other", &rejected).as_deref(),
+            Some("now-valid.png")
+        );
+    }
 
     #[test]
     fn visible_rasters_resume_after_encoded_capacity_is_released() {
@@ -272,9 +400,13 @@ mod tests {
         );
         let woken = Arc::new(AtomicBool::new(false));
         let waker = ev_host::Waker::new(Arc::clone(&woken), Arc::new(|| {}));
-        let target = |row| Target {
-            row,
-            url: format!("image-{row}.png").into(),
+        let target = |row| {
+            let url: Arc<str> = format!("image-{row}.png").into();
+            Target {
+                row,
+                path: Arc::clone(&url),
+                url,
+            }
         };
         let png: Arc<[u8]> = tiny_skia::Pixmap::new(2, 1)
             .unwrap()
@@ -294,7 +426,7 @@ mod tests {
         }
         let sync = |count| {
             rasters.sync(
-                (1..=count).map(target).collect(),
+                (1..=count).map(target),
                 (&session, &root, 0),
                 (&hub.document_images(), None),
                 &waker,

@@ -90,9 +90,16 @@ impl FeedTab {
         }
     }
 
+    /// Feed image path resolutions and reads queued on this thread.
+    #[cfg(feature = "probe")]
+    pub fn raster_work_here() -> (u64, u64) {
+        super::super::rasters::WORK_HERE.with(std::cell::Cell::get)
+    }
+
     pub(crate) fn sync_rasters(&mut self, hub: &ev_live::Hub) -> bool {
-        use super::super::rasters::{LIMIT, Target, path};
+        use super::super::rasters::Target;
         use ev_live::{RowBody, row::model::BlockKind};
+        use ev_ui::surface::SurfaceHit;
         if !self.raster_scope_current() {
             return false;
         }
@@ -104,30 +111,39 @@ impl FeedTab {
             .shown_viewport()
             .intersect(self.view.presented_clip());
         let root = &self.snap.facts.cwd;
-        let targets = surface
-            .shown_rows()
-            .filter_map(|shown| {
-                if shown.chunk.is_none() || shown.rect.intersect(clip).is_empty() {
-                    return None;
-                }
-                let row = self.list.rows().get(shown.index)?;
-                if row.id.0 != shown.id {
-                    return None;
-                }
-                let RowBody::Text(block) = &*row.body else {
-                    return None;
-                };
-                let BlockKind::Image { url } = &block.kind else {
-                    return None;
-                };
-                path(root, url)?;
-                Some(Target {
-                    row: shown.id,
-                    url: std::sync::Arc::clone(url),
+        let targets = surface.shown_rows().filter_map(|shown| {
+            if shown.chunk.is_none() || shown.rect.intersect(clip).is_empty() {
+                return None;
+            }
+            let row = self.list.rows().get(shown.index)?;
+            if row.id.0 != shown.id {
+                return None;
+            }
+            let RowBody::Text(block) = &*row.body else {
+                return None;
+            };
+            let BlockKind::Image { url } = &block.kind else {
+                return None;
+            };
+            // keep an admitted URL through picture-only repaint bumps, but
+            // never admit a new URL using a retained chunk for an older body.
+            if !rasters.contains(shown.id, url)
+                && !surface.hit_is_current(&SurfaceHit {
+                    index: shown.index,
+                    id: shown.id,
+                    present: true,
+                    hit: None,
+                    local: ev_draw::geom::Point::default(),
                 })
+            {
+                return None;
+            }
+            Some(Target {
+                row: shown.id,
+                url: std::sync::Arc::clone(url),
+                path: rasters.resolve(root, url)?,
             })
-            .take(LIMIT)
-            .collect();
+        });
         let changed = rasters.sync(
             targets,
             (&self.key, root, self.snap.reset_epoch),
