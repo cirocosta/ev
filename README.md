@@ -69,7 +69,7 @@ there.
 | --- | --- |
 | `ev` command-line interface (CLI) and server | macOS, Linux |
 | Desktop viewer | macOS, experimental Linux X11 preview |
-| [iOS app](apps/ios/README.md) | iOS, experimental |
+| [iOS app](apps/ios/README.md) | iOS 26 or later, experimental |
 
 ## Build and install
 
@@ -138,15 +138,16 @@ edits. Use `/edits --all` for the full list.
 **Sessions start in the `full-access` permission mode unless you pass
 `--permissions ask`, which makes ev ask before it runs commands or
 changes files, or `--permissions read-only`, which makes ev refuse them.
-No mode is a sandbox: tools run with the access of the account that runs
-the server.**
+These modes control approval, not isolation. Without a pod, tools run
+with the server account's access.** See [Pods](docs/remote.md#pods) to run
+tools in a separate environment.
 
 ## Documentation
 
-[Getting started](docs/getting-started.md) explains the concepts and walks
-through a first session. [Documentation](docs/README.md) lists every
-guide: using ev, the desktop viewer, the HTTP API, and working on the
-code.
+[Getting started](docs/getting-started.md) walks through a first terminal
+session. [Pair an iPhone](apps/ios/README.md#connect-to-a-server) to
+continue from iOS, or use the [documentation index](docs/README.md) to
+find the desktop guides, HTTP API, and contributor references.
 
 ## Contributing
 

@@ -65,6 +65,8 @@ Finder or the Dock. Both paths run the same code.
 | `ev view open ID` | Opens the session with that ID, or the first listed session whose ID starts with `ID`, on any machine. |
 | `ev view DIR` | Creates a session on the local server with `DIR` as its working directory, then opens it. |
 | `ev view DIR --resume ID` | Opens an existing local session that works in `DIR` instead of creating one. |
+| `ev view review [DIRECTORY]` | Opens [Repository Changes](../ev-desk/repository-changes.md) for a local checkout. |
+| `ev view monitor …` | Opens a separate [monitoring window](../ev-desk/monitoring.md) for a pull request. |
 | `ev view settings` | Opens the Settings page. |
 | `ev view sessions` | Prints the sessions of every machine and exits. No window. |
 | `ev view dump [--full] FILE` | Prints a file of session events (one JSON event per line) as text and exits. |
@@ -89,9 +91,10 @@ no error and waits up to two minutes for a machine to list it.
 `--resume` takes a lowercase hexadecimal session ID or a unique prefix of
 one; an ambiguous prefix fails with `session prefix "ID" is ambiguous`.
 The session must already use `DIR`; otherwise the command fails with
-`session ID uses directory OTHER, not DIR`. The words `open`, `settings`,
-`sessions`, `dump`, `perf`, and `showcase` are viewer commands, so write
-`ev view -- NAME` to open a directory with one of those names.
+`session ID uses directory OTHER, not DIR`. The words `open`, `review`,
+`settings`, `monitor`, `sessions`, `dump`, `perf`, and `showcase` are
+viewer commands. To open a directory with one of those names, use
+`ev view -- NAME`.
 
 ### How the viewer finds the server
 

@@ -40,8 +40,9 @@ the terminal or the viewer.
 ## Permissions
 
 **A session starts in `full-access` unless you pass `--permissions ask`
-or `--permissions read-only`. No mode is a sandbox: tools run with the
-access of the account that runs the server.**
+or `--permissions read-only`. These modes control approval, not isolation.
+Without a pod, tools run with the server account's access.** See
+[Pods](remote.md#pods) to run tools in a separate environment.
 
 In `full-access`, the model's tool calls run without asking. In `ask`,
 the server requests your approval before a tool call that has an effect,

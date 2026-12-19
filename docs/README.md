@@ -1,20 +1,12 @@
 # Documentation
 
-These guides explain how to use ev and how to work on its code. ev is a
-coding agent whose sessions live on a server: the work continues after
-you close the terminal or the desktop viewer that started it.
+Start with [Build and install](../README.md#build-and-install), then
+[Getting started](getting-started.md) for a first session. To connect
+from a phone, go straight to [Pair an iPhone](../apps/ios/README.md#connect-to-a-server).
 
-If you are new, read the [README](../README.md) for what ev is and how to
-install it, then [Getting started](getting-started.md).
-
-```mermaid
-flowchart LR
-    New["New to ev"] --> GS["Getting started"]
-    GS --> Use["Using ev"]
-    GS --> Viewer["The desktop viewer"]
-    Code["Changing the code"] --> Contrib["CONTRIBUTING.md"]
-    Contrib --> Arch["Architecture"]
-```
+Use the guides below for everyday tasks and the references for exact
+commands and protocol behavior. If you're changing ev itself, start
+with [Contributing](../CONTRIBUTING.md).
 
 ## Using ev
 
@@ -46,8 +38,9 @@ flowchart LR
 
 ## The desktop viewer
 
-The viewer is ev's macOS app. Start with the
-[Viewer overview](ev-view/README.md).
+Start with the [Viewer overview](ev-view/README.md) for the macOS app.
+Linux has an [experimental X11 preview](../perf/linux-desk/README.md),
+not the full macOS feature set.
 
 | Guide | What it covers |
 | --- | --- |
@@ -60,9 +53,16 @@ The viewer is ev's macOS app. Start with the
 | [Terminal](ev-view/terminal.md) | The terminal tab: where its shell runs, its keys, and its limits. |
 | [Plan mode](ev-view/planning.md) | Drafting a plan, reviewing it, and implementing it as a verified goal. |
 | [Forks](ev-view/forks.md) | Continuing a session independently from a recorded message. |
-| [Panels](ev-view/panels.md) | Machines, projects, memory, settings, notifications, archives, changes, and the inspector. |
+| [Session sources](ev-view/session-sources.md) | Start with prepared Git, GitHub, or Jira working copies. |
+| [Panels](ev-view/panels.md) | Machines, projects, memory, settings, notifications, archives, and the inspector. |
+| [Repository Changes](ev-desk/repository-changes.md) | Read working-tree diffs, commit history, and pull requests on the session's machine. |
 | [Canvas](ev-view/canvas.md) | Drawing on an image or a blank sheet before you send it. |
 | [Dictation](ev-view/dictation.md) | Hold-to-talk dictation into any macOS app, and what it sends off the machine. |
+
+## iOS
+
+[ev for iOS](../apps/ios/README.md) covers building, pairing, recovering
+a draft, and testing the native app. It also lists differences from Desk.
 
 ## Scripting against the server
 
@@ -70,6 +70,7 @@ The viewer is ev's macOS app. Start with the
 | --- | --- |
 | [HTTP API guide](http-api.md) | Connect, create a session, follow events, send input, and recover a lost reply. |
 | [HTTP API reference](http-api-routes.md) | Routes, command payloads, paging, nonblocking questions, and timing metrics. |
+| [Live voice protocol](voice-room-protocol.md) | The preview media and room lifecycle for native clients. |
 
 ## Working on ev
 
@@ -83,4 +84,9 @@ change must follow and the checks to run.
 | [ev-desk architecture](ev-desk/README.md) | How the viewer is built: design rules, crates, threads, and how to build, test, and measure it. |
 | [Monitoring windows](ev-desk/monitoring.md) | Reading one pull request in its own app instance: launch, identity, records, and close limits. |
 | [Viewer compatibility](ev-desk/parity.md) | Current differences, migration evidence and comparison tools. |
-| [ev-desk smoke test](ev-desk/smoke.md) | The scripts that check the viewer the way a branch tester uses it. |
+| [ev-desk smoke test](ev-desk/smoke.md) | Run the viewer against a fixture or a branch build. |
+| [Design system](ev-desk/design-system.md) and [component gallery](ev-desk/component-gallery.md) | Use the shared UI primitives and inspect their states. |
+| [Activity grouping](ev-desk/activity-grouping.md) and [session profiler](ev-desk/session-profiler.md) | Understand how Desk organizes feed activity and measures session work. |
+| [Performance measurements](../perf/README.md) and [Desk measurement](ev-desk/measure.md) | Reproduce benchmarks and distinguish measured results from acceptance criteria. |
+| [Context for contributors](context-contributors.md) | Try prompt changes without rebuilding the server. |
+| [Session specifications](../specs/sessions/README.md) | Check retry, reconnect, and ownership guarantees with the state-machine models. |

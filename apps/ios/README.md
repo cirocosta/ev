@@ -6,8 +6,12 @@ prompts (steer or queue), image attachments, approval decisions, answers
 to questions, and interrupts. It also keeps local state, including server
 credentials, drafts, and pending operations for recovery.
 
-This is an experiment. It speaks [HTTP API](../../docs/http-api.md)
-version 9 and refuses other versions.
+This is an experimental app for iOS 26 or later. It connects to
+[HTTP API](../../docs/http-api.md) version 9. Version alone does not
+enable guarded sends: the server must advertise `session-inputs-v3`
+and the session must report an incarnation. If an older server or
+session cannot provide those, keep the draft and upgrade the server
+or start a new session. See [Recover input](../../docs/http-api-routes.md#recover-input).
 
 ## Layout
 
@@ -16,6 +20,7 @@ version 9 and refuses other versions.
 | `EvKit/` | Swift package: wire types, the HTTP and NDJSON client, and the fold from events to feed rows. No UI; builds and tests on macOS. |
 | `EvMobile/` | The app (iOS 26, SwiftUI, Liquid Glass), by feature: `App/` (entry, connection), `SessionList/`, `SessionDetail/`, `SharedUI/` (palette, status glyph). |
 | `EvShare/` | The share extension: it saves the pictures shared to ev in the app group `group.dev.cirocosta.ev.mobile`, and the next time ev opens, New Session offers them in an unsent draft. |
+| `EvWidget/` | The widget and Live Activity extension. |
 | `EvMobileTests/` | Model tests that run in the app without a server. |
 | `EvMobileUITests/` | UI tests that drive the app against a live server, and a driver an agent can operate step by step. |
 | `project.yml` | [XcodeGen](https://github.com/yonaskolb/XcodeGen) spec. The `.xcodeproj` is generated and not checked in. |
@@ -31,15 +36,19 @@ xcodegen generate
 open EvMobile.xcodeproj
 ```
 
-Or from the command line:
+Or build and test from the command line. Choose an installed simulator
+from `xcrun simctl list devices available` and set its device ID:
 
 ```sh
+SIMULATOR_ID='<device ID from the list>'
 xcodebuild -project EvMobile.xcodeproj -scheme EvMobile \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' build
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" build
 ```
 
-To run on a phone, open the project in Xcode, select the `EvMobile`
-target, and choose your team under Signing & Capabilities.
+To run on a phone, choose your team under Signing & Capabilities.
+If you use a different team or bundle identifier, configure the app
+and its `EvShare` and `EvWidget` extensions together, including their
+shared app-group entitlement.
 
 To run it in a window on the Mac:
 
@@ -56,28 +65,32 @@ on has one.
 
 ## Connect to a server
 
-The app needs a TCP or tailnet listener; it cannot open the server's Unix
-socket. On the machine that runs ev:
+Run `ev pair` on the machine running the server, or
+`ev pair --remote NAME` on a machine with a saved remote profile.
+On your iPhone, choose **Add Machine > Scan a Pairing Code** or scan
+with Camera. Treat the pairing code like a password: it may include
+the server's bearer token. See [Remote work](../../docs/remote.md#remote-servers)
+if the phone cannot reach the advertised address.
+
+For manual setup, the app needs a TCP or tailnet listener; it cannot
+open the Unix socket. On a trusted LAN, bind the server to an IP
+your phone can reach with `ev serve --listen IP:7448`. Enter its URL
+and the token from `${EV_STATE:-$HOME/.local/state/ev}/server-token`.
+A same-owner Tailscale connection can leave the token empty. Plain
+HTTP is unencrypted outside the tailnet; don't expose it to an
+untrusted network.
+
+For simulator development, start a server listening on
+`127.0.0.1:7448` with `ev serve --listen 127.0.0.1:7448`. After
+installing the app and booting a simulator, run:
 
 ```sh
-ev serve --listen 0.0.0.0:7448
-cat ~/.local/state/ev/server-token
-```
-
-Enter `http://<machine>:7448` and the token in the app. Over Tailscale,
-use the machine's tailnet address (port 7448 to 7457) and leave the
-token empty: the server admits devices of the same owner.
-
-**The token grants full use of the server's account.** The server speaks
-plain HTTP, so use it on a trusted network or over Tailscale.
-
-For development, the app also reads `EV_URL`, `EV_TOKEN`, and `EV_OPEN`
-(a session id to open at launch) from its environment:
-
-```sh
+token="$(cat "${EV_STATE:-$HOME/.local/state/ev}/server-token")"
 SIMCTL_CHILD_EV_URL=http://127.0.0.1:7448 SIMCTL_CHILD_EV_TOKEN="$token" \
   xcrun simctl launch booted dev.cirocosta.ev.mobile
 ```
+
+Set `SIMCTL_CHILD_EV_OPEN` to a session ID to open it at launch.
 
 ## Recover a start
 
@@ -104,7 +117,7 @@ the settings in `.swiftformat` and `.swiftlint.yml`
 cd apps/ios
 make fmt     # format and apply safe lint fixes
 make lint    # what review expects: no formatting changes, no warnings
-make check   # lint, EvKit tests, and the app model tests
+make check SIMULATOR='installed simulator name'  # lint, EvKit, app model tests
 ```
 
 ## Test
@@ -126,11 +139,11 @@ dark and large type, with screenshots kept in the result.
 ```sh
 TEST_RUNNER_EV_GALLERY_VISUAL=1 TEST_RUNNER_EV_GALLERY_ONLY=plan,diff \
 xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
   -only-testing:EvMobileUITests/GalleryTests
 ```
 
-Leave out `EV_GALLERY_ONLY` to capture every section.
+Leave out `TEST_RUNNER_EV_GALLERY_ONLY` to capture every section.
 
 The tests against a server skip unless you point them at one. Both of
 these spend model tokens:
@@ -146,7 +159,7 @@ these spend model tokens:
 TEST_RUNNER_EV_URL=http://127.0.0.1:7448 TEST_RUNNER_EV_TOKEN="$token" \
 TEST_RUNNER_EV_REAL=1 \
 xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
   -only-testing:EvMobileUITests/RealWorkTests
 ```
 
@@ -167,7 +180,7 @@ mkdir "$drive/in"
 TEST_RUNNER_EV_URL=http://127.0.0.1:7448 TEST_RUNNER_EV_TOKEN="$token" \
 TEST_RUNNER_EV_DRIVE="$drive" \
 xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
   -only-testing:EvMobileUITests/DriverTests &
 ```
 
@@ -229,7 +242,7 @@ message that moves:
 
 ```sh
 make hang-report                 # the booted simulator
-make hang-report DEVICE=<udid>   # a phone
+make hang-report DEVICE='<phone UDID>'
 ```
 
 The notes are off without `EV_HANG`, and cost a string and a short lock
@@ -262,14 +275,22 @@ enables Plan mode when you tap **Start**.
 Drafts and the id of a write in flight are kept on disk, so a lost reply
 or a relaunch observes the write instead of sending it again.
 
-`GitHubTests` drive these pages; each skips without its server:
+`GitHubTests` drive these pages against a fixture. Run the fake GitHub
+service in one terminal:
 
 ```sh
 python3 ../../scripts/github-fixture.py --port 7470 --slow 4 --lag 8 --drop
-# an ev server whose github.json points api_url at http://127.0.0.1:7470
-TEST_RUNNER_EV_GITHUB_FIXTURE="http://127.0.0.1:7462,$token" \
+```
+
+In another terminal, start a scratch ev server with a TCP listener at
+`127.0.0.1:7462` and set its [GitHub configuration](../../docs/github.md#configure-the-server)
+to use `http://127.0.0.1:7470` as `api_url`. Use the scratch
+server's token, not the token from a different ev instance:
+
+```sh
+TEST_RUNNER_EV_GITHUB_FIXTURE="http://127.0.0.1:7462,$fixture_token" \
 xcodebuild test -project EvMobile.xcodeproj -scheme EvMobile \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
   -only-testing:EvMobileUITests/GitHubTests
 ```
 

@@ -30,7 +30,14 @@ The platform limit is lower on macOS than on Linux.
 ### TCP and the token
 
 The server reads `$EV_STATE/server-token` and creates it with mode `0600`
-and 64 random hexadecimal characters if missing. For a loopback listener:
+and 64 random hexadecimal characters if missing. Start a server with a
+loopback listener in one terminal:
+
+```sh
+ev serve --listen 127.0.0.1:7000
+```
+
+From another terminal, with the same `EV_STATE`:
 
 ```sh
 state="${EV_STATE:-$HOME/.local/state/ev}"
