@@ -237,8 +237,11 @@ configured GitHub credential; Git fetch uses the server account's own
 Git credentials. Inspecting a pull request does not prepare a checkout.
 For a failed check, select its job and attempt before reading the log.
 Use **Earlier lines** and **Later lines** to page without skipping the
-context between segments. Try Again retries the same page. A retryable
-download failure is not an oversized or missing log.
+context between segments. Reversing direction reopens the exact windows
+remembered for the selected attempt. The client keeps up to 1,024 adjacent
+windows; beyond that history, it requests the next adjacent page. **Try Again**
+retries the same request.
+A retryable download failure is not an oversized or missing log.
 
 A write can have taken effect even if the reply was lost. Reuse the
 existing draft/request identity and reconcile it rather than posting the

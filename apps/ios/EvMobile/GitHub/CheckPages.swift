@@ -391,7 +391,7 @@ struct JobPage: View {
     private func retry() {
         guard let ticket = log.retry(for: key()) else { return }
         Task {
-            if ticket.offset == nil && ticket.before == nil {
+            if ticket.loadsAnnotations {
                 await fetchWithAnnotations(ticket)
             } else {
                 await fetch(ticket)
