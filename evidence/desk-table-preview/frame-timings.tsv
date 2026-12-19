@@ -1,0 +1,8 @@
+Command	P50 (ms)	P95 (ms)	Allocations
+Open Session	2.4	4.1	24
+Open File	5.0	8.2	42
+Fold Selection	0.4	0.7	0
+Toggle Preview	1.4	2.2	8
+Scroll Transcript	0.8	1.5	0
+Move Pane	0.5	0.9	0
+Switch Tab	3.5	6.8	6
