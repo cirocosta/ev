@@ -376,6 +376,10 @@ public extension GitHub {
         public var generation: Int
         public var offset: Int?
         public var before: Int? = nil
+        /// Only a selection and its retries also fetch job annotations.
+        public fileprivate(set) var loadsAnnotations = false
+        fileprivate var position: Int?
+        fileprivate var expected: Range<Int>?
     }
 
     enum LogState: Equatable, Sendable {
@@ -400,36 +404,86 @@ public extension GitHub {
         public private(set) var accepted = 0
         private var lastRequest: LogTicket?
 
+        private struct Visit: Sendable {
+            let offset: Int?
+            let before: Int?
+            let edges: Range<Int>
+        }
+
+        // a bounded, contiguous chain of nonempty windows. Looking up a
+        // neighbor never scans the log or history.
+        private static let maxVisitedWindows = 1024
+        private var visited: [Int: Visit] = [:]
+        private var position = 0
+        private var visitedAttempt: Int?
+
         public init() {}
 
         /// `key.attempt` 0 is an attempt not known yet: the answer says it.
         public mutating func select(_ key: JobKey) -> LogTicket {
             selected = key
             state = .loading
+            visited.removeAll()
+            visitedAttempt = nil
             if job?.id != key.jobId {
                 job = nil
             }
-            return request(key, offset: nil, before: nil)
+            return request(LogTicket(key: key, generation: generation, loadsAnnotations: true))
         }
 
         /// Another segment of the selected log.
         public mutating func page(_ offset: Int, earlier: Bool = false) -> LogTicket? {
             guard let selected else { return nil }
-            return request(selected, offset: earlier ? nil : offset, before: earlier ? offset : nil)
+            var ticket = LogTicket(
+                key: selected, generation: generation, offset: earlier ? nil : offset, before: earlier ? offset : nil
+            )
+            if case .readable = state, let current = visited[position],
+               offset == (earlier ? current.edges.lowerBound : current.edges.upperBound)
+            {
+                let neighbor = position + (earlier ? -1 : 1)
+                ticket.position = neighbor
+                if let visit = visited[neighbor] {
+                    // direction-dependent line snapping (including the default
+                    // error-centered slice) can produce a different window.
+                    ticket.offset = visit.offset
+                    ticket.before = visit.before
+                    ticket.expected = visit.edges
+                }
+            }
+            return request(ticket)
         }
 
-        /// Reissue the same window only while its job is still selected.
+        /// Reissue the same recipe and edge check only while its job is selected.
         public mutating func retry(for key: JobKey) -> LogTicket? {
             guard case .failed = state, selected == key, let lastRequest else { return nil }
             state = .loading
-            return request(key, offset: lastRequest.offset, before: lastRequest.before)
+            return request(lastRequest)
         }
 
-        private mutating func request(_ key: JobKey, offset: Int?, before: Int?) -> LogTicket {
+        private mutating func request(_ recipe: LogTicket) -> LogTicket {
             generation += 1
-            let ticket = LogTicket(key: key, generation: generation, offset: offset, before: before)
+            var ticket = recipe
+            ticket.generation = generation
             lastRequest = ticket
             return ticket
+        }
+
+        private mutating func record(_ segment: Segment, for ticket: LogTicket, attempt: Int) {
+            // a nonadjacent request starts a new chain; it must not mix
+            // overlapping windows into the history of the old chain.
+            if ticket.position == nil || segment.offset == segment.end {
+                visited.removeAll()
+            }
+            guard segment.offset < segment.end else { return }
+            let prior = position
+            position = ticket.position ?? 0
+            visitedAttempt = attempt
+            visited[position] = Visit(offset: ticket.offset, before: ticket.before, edges: segment.offset ..< segment.end)
+            if visited.count > Self.maxVisitedWindows {
+                // only extending one end can grow the chain; drop the other.
+                let distance = position > prior ? -Self.maxVisitedWindows : Self.maxVisitedWindows
+                visited.removeValue(forKey: position + distance)
+            }
         }
 
         @discardableResult
@@ -438,8 +492,8 @@ public extension GitHub {
             accepted += 1
             switch result {
             case let .success(log):
-                guard log.job.id == ticket.key.jobId, ticket.key.attempt == 0 || log.job.attempt == ticket.key.attempt
-                else {
+                let attempt = visitedAttempt ?? ticket.key.attempt
+                guard log.job.id == ticket.key.jobId, attempt == 0 || log.job.attempt == attempt else {
                     // the answer to the request on screen, about another job:
                     // said, not shown, and not waited for forever.
                     job = nil
@@ -449,14 +503,25 @@ public extension GitHub {
                 job = log.job
                 switch log.state {
                 case "readable":
-                    if let before = ticket.before,
-                       !(log.segment.map { $0.end == before && $0.offset < before } ?? false)
+                    if let expected = ticket.expected,
+                       log.segment?.offset != expected.lowerBound || log.segment?.end != expected.upperBound
+                    {
+                        state = .failed("GitHub did not return the requested visited log window")
+                    } else if let before = ticket.before,
+                              !(log.segment.map { $0.end == before && $0.offset < before } ?? false)
                     {
                         state = .failed("GitHub did not return the requested earlier log window")
                     } else if let offset = ticket.offset, log.segment?.offset != offset {
                         state = .failed("GitHub did not return the requested later log window")
+                    } else if let segment = log.segment {
+                        if segment.offset < 0 || segment.offset > segment.end || segment.end > segment.total {
+                            state = .failed("GitHub returned invalid log bounds")
+                        } else {
+                            state = .readable(segment)
+                            record(segment, for: ticket, attempt: log.job.attempt)
+                        }
                     } else {
-                        state = log.segment.map(LogState.readable) ?? .unavailable
+                        state = .unavailable
                     }
                 case "not_yet": state = .notYet
                 case "inaccessible": state = .inaccessible
