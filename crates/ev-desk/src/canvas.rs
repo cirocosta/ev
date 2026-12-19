@@ -1287,6 +1287,7 @@ impl Canvas {
 
     /// The showcase's pose: an arrow to a spot, and `text` typed in a new
     /// label at `at`, in source pixels.
+    #[cfg(target_os = "macos")]
     pub(crate) fn pose_label(&mut self, at: Point, text: &str) {
         let tip = Point::new(at.x - 24.0, at.y + 64.0);
         let tail = Point::new(tip.x - 160.0, tip.y + 160.0);

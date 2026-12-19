@@ -953,11 +953,10 @@ fn discarding_archive_completes_while_checkpoint_cleanup_is_held() {
                 wait_release.recv().unwrap();
             })
         });
-        let paused = wait_held.recv_timeout(Duration::from_secs(5));
-        if paused.is_err() {
+        if let Err(timeout) = wait_held.recv_timeout(Duration::from_secs(5)) {
             // Don't unwind across a scoped thread that may still reach its gate.
             let _ = release.send(());
-            paused.unwrap();
+            panic!("checkpoint copy did not reach its gate: {timeout}");
         }
         let stage_count = fs::read_dir(&init).map(Iterator::count);
         let archive = scope.spawn(move || {

@@ -36,6 +36,10 @@ impl Session {
 
     /// Apply a goal change with request conditions supplied only in `guard`.
     /// Control transfers only after a fresh admission.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "admission, receipt checks and the append share one owner lock"
+    )]
     pub fn goal_guarded(
         self: &Arc<Self>,
         client: &str,
