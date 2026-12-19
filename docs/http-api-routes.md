@@ -322,7 +322,7 @@ Give `seq` and exactly one of `block` (one-based ordinal of closed Mermaid/SVG f
 
 The `checkouts` operation suggests directories with Git markers at the requested directory and among its direct children. It reports whether the list reached its scan limit. Discovery resolves a candidate to its canonical worktree and returns the refs and their commit IDs. Review operations read history, commit metadata, changed files and one file patch at a time. Use the discovered root and full commit IDs for subsequent commit reads.
 
-`worktree_summary` counts staged, unstaged, and conflicted paths separately. `worktree` lists an unresolved path once as `conflicted`; `worktree_patch` returns that status without ordinary two-tree hunks. These reads do not fetch or change the repository.
+`worktree_summary` counts staged, unstaged, and conflicted paths separately. Use `worktree_with_conflicts` for a list that reports each unresolved path once as `conflicted`. Older servers reject this operation. Servers that support it return the same `worktree` answer for both operations; do not fall back to the legacy `worktree` operation when conflict classification is required. `worktree_patch` returns the conflict status without ordinary two-tree hunks. These reads do not fetch or change the repository.
 
 ## Terminals
 A terminal is a shell that the server runs in a session's working directory.

@@ -324,7 +324,7 @@ pub struct Review {
     reader_generation: u64,
     worktree_rows: [usize; 3],
     worktree_summary_unavailable: bool,
-    worktree_roster_stale: bool,
+    worktree_roster_unavailable: bool,
     worktree_total: usize,
     worktree_refresh: bool,
     refresh_selected: Option<usize>,
@@ -421,7 +421,7 @@ impl Review {
             worktree: None,
             worktree_rows: [0; 3],
             worktree_summary_unavailable: false,
-            worktree_roster_stale: false,
+            worktree_roster_unavailable: false,
             worktree_total: 0,
             worktree_refresh: false,
             refresh_selected: None,
@@ -555,6 +555,9 @@ impl Review {
     }
 
     fn review_operation(&mut self, ui: &mut Ui) -> Option<ReviewRequest> {
+        if self.worktree_refresh && !self.roster_in_flight() {
+            return Some(Operation::WorktreeWithConflicts.into());
+        }
         if self.error.is_some() {
             return None;
         }
@@ -574,8 +577,8 @@ impl Review {
                 self.patch_request()
             }
         } else if self.worktree.is_some() {
-            if self.patch.files.is_none() || self.worktree_refresh && !self.roster_in_flight() {
-                Some(Operation::Worktree.into())
+            if self.patch.files.is_none() && !self.worktree_roster_unavailable {
+                Some(Operation::WorktreeWithConflicts.into())
             } else {
                 self.patch_request()
             }
@@ -677,17 +680,14 @@ impl Review {
             || self
                 .pending
                 .as_ref()
-                .is_some_and(|(_, request)| request.operation == Operation::Worktree)
+                .is_some_and(|(_, request)| request.operation == Operation::WorktreeWithConflicts)
     }
 
     /// Whether an explicit roster refresh can be accepted now. A press
     /// while a roster request is in flight is absorbed by that request; a
     /// press while a patch is in flight is queued until it answers.
     fn can_refresh_worktree(&self) -> bool {
-        self.worktree.is_some()
-            && self.error.is_none()
-            && !self.worktree_refresh
-            && !self.roster_in_flight()
+        self.worktree.is_some() && !self.worktree_refresh && !self.roster_in_flight()
     }
 
     fn request_worktree_refresh(&mut self) {
@@ -717,7 +717,7 @@ impl Review {
                         Query {
                             root: self.root.clone(),
                             operation: if self.worktree.is_some() {
-                                Operation::Worktree
+                                Operation::WorktreeWithConflicts
                             } else {
                                 Operation::WorktreeSummary
                             },
@@ -751,24 +751,13 @@ impl Review {
     ) -> Option<bool> {
         if self.worktree_pending == Some(ticket) {
             self.worktree_pending = None;
-            match answer {
-                Ok(Received::Answer(Answer::WorktreeSummary(summary)))
-                    if self.worktree.is_none() =>
-                {
-                    self.worktree_rows = [summary.unstaged, summary.staged, summary.conflicted];
-                    self.worktree_summary_unavailable = false;
-                }
-                Ok(Received::Answer(Answer::Worktree(changes))) if self.worktree.is_some() => {
-                    self.accept_worktree(now, changes);
-                }
-                _ => {
-                    self.worktree_refresh = false;
-                    if self.worktree.is_some() {
-                        self.worktree_roster_stale = true;
-                    } else {
-                        self.worktree_summary_unavailable = true;
-                    }
-                }
+            if self.worktree.is_some() {
+                self.worktree_answer(now, answer);
+            } else if let Ok(Received::Answer(Answer::WorktreeSummary(summary))) = answer {
+                self.worktree_rows = [summary.unstaged, summary.staged, summary.conflicted];
+                self.worktree_summary_unavailable = false;
+            } else {
+                self.worktree_summary_unavailable = true;
             }
             return Some(true);
         }
@@ -793,13 +782,23 @@ impl Review {
         None
     }
 
+    fn worktree_answer(&mut self, now: Time, answer: &Result<Received, RequestError>) {
+        if let Ok(Received::Answer(Answer::Worktree(changes))) = answer {
+            self.accept_worktree(now, changes);
+        } else {
+            self.worktree_refresh = false;
+            self.worktree_roster_unavailable = true;
+            self.live_after = Some(now + self.idle_gap());
+        }
+    }
+
     fn accept_worktree(&mut self, now: Time, changes: &[WorktreeFile]) {
         let Some(side) = self.worktree else {
             return;
         };
         let explicit = std::mem::take(&mut self.worktree_refresh);
         self.worktree_total = changes.len();
-        self.worktree_roster_stale = false;
+        self.worktree_roster_unavailable = false;
         // a full answer is a fresh roster: the next idle poll waits from
         // here, so opening or refreshing never repeats its own request. it
         // also proves the reader can read the repository again.
@@ -910,6 +909,10 @@ impl Review {
         } else {
             return false;
         };
+        if request.operation == Operation::WorktreeWithConflicts {
+            self.worktree_answer(now, &answer);
+            return true;
+        }
         let answer = match answer {
             Ok(answer) => answer,
             Err(error) => {
@@ -948,9 +951,6 @@ impl Review {
             (Received::Commit(commit), Operation::Commit { .. }) => {
                 self.label = format!("{} · {}", short_id(&commit.meta.id), commit.meta.subject);
                 self.pinned = Some(commit);
-            }
-            (Received::Answer(Answer::Worktree(changes)), Operation::Worktree) => {
-                self.accept_worktree(now, &changes);
             }
             (Received::Answer(Answer::Files(files)), Operation::Files { .. }) => {
                 if let Some(path) = self.initial_file.take()
@@ -1024,19 +1024,13 @@ impl Review {
             // named a list that is no longer shown
             return;
         }
-        if *operation == Operation::Worktree {
-            self.worktree_refresh = false;
-        }
         if self.worktree.is_some() {
-            // a failed roster keeps its idle cadence instead of
-            // retrying on every frame
+            // keep the idle roster cadence after a patch failure
             self.live_after = Some(now + self.idle_gap());
         }
         self.error = Some(
-            if matches!(
-                operation,
-                Operation::Worktree | Operation::WorktreePatch { .. }
-            ) && message.contains("unknown variant `worktree")
+            if matches!(operation, Operation::WorktreePatch { .. })
+                && message.contains("unknown variant `worktree")
             {
                 "Update the server to view uncommitted changes.".to_owned()
             } else {
@@ -1137,7 +1131,7 @@ impl Review {
         self.live_after = None;
         self.worktree_pending = None;
         self.worktree_refresh = false;
-        self.worktree_roster_stale = false;
+        self.worktree_roster_unavailable = false;
         self.worktree_total = 0;
         self.head_pending = None;
         self.history_reset_scroll = true;

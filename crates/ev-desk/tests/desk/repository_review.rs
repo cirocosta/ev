@@ -280,6 +280,84 @@ fn history_opens_conflicts_without_requesting_a_normal_patch() {
 }
 
 #[test]
+fn restored_conflict_roster_rejects_legacy_server_and_recovers() {
+    use std::time::Duration;
+
+    const EMPTY: &str = "No files changed.";
+    const UNAVAILABLE: &str = "Worktree changes are unavailable.";
+    const STALE: &str = "Worktree changes are unavailable. Showing last known files.";
+    let records = tempfile::tempdir().unwrap();
+    let journal = journal(&[("hello", "hi")]);
+    {
+        let (mut rig, bus) = Rig::with_records(&journal, records.path());
+        load_conflict_roster(&mut rig, &bus, false);
+        rig.desk().shutdown();
+    }
+
+    let (mut rig, bus) = Rig::with_records(&journal, records.path());
+    rig.resize(1440.0, 950.0);
+    let serial = rig
+        .desk()
+        .views()
+        .iter()
+        .find(|view| view.label() == "Unresolved conflicts")
+        .expect("saved conflict tab")
+        .serial;
+    rig.desk().show_view(serial);
+    rig.nudge();
+    let legacy = |rig: &mut Rig, index: usize| {
+        wait_for(rig, &bus, index + 1);
+        let operation = serde_json::to_value(&bus.git.lock().unwrap()[index].query.operation)
+            .expect("wire operation");
+        let result = match operation["kind"].as_str() {
+            Some("worktree") => Ok(Answer::Worktree(vec![untracked("ordinary.txt")])),
+            Some("worktree_with_conflicts") => Err(ev_live::RequestError::new(
+                "unknown variant `worktree_with_conflicts`",
+            )),
+            _ => panic!("expected a roster request, got {operation}"),
+        };
+        queue_review_result(rig, &bus, index, result, None);
+        rig.pump();
+    };
+    legacy(&mut rig, 0);
+    assert!(
+        rig.rect_of(EMPTY).is_none(),
+        "legacy roster cannot prove no conflicts"
+    );
+    assert!(rig.rect_of(UNAVAILABLE).is_some());
+    assert!(rig.rect_of(STALE).is_none());
+    assert!(rig.rect_of("Loading changed files…").is_none());
+
+    // An initial refusal must not start a retry loop or require reopening.
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    assert_eq!(bus.git.lock().unwrap().len(), 1);
+    rig.click_label("Refresh Changes");
+    wait_for(&mut rig, &bus, 2);
+    draw_reply(&mut rig, &bus, 1, Answer::Worktree(Vec::new()));
+    assert!(rig.rect_of(EMPTY).is_some());
+    assert!(rig.rect_of(UNAVAILABLE).is_none());
+
+    // After a verified empty result, a failed live refresh is stale, not clean.
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    legacy(&mut rig, 2);
+    assert!(rig.rect_of(STALE).is_some());
+    assert!(rig.rect_of("Last known list was empty.").is_some());
+    assert!(rig.rect_of(EMPTY).is_none());
+    assert!(rig.rect_of(UNAVAILABLE).is_none());
+
+    rig.script.advance(Duration::from_secs(3));
+    rig.nudge();
+    wait_for(&mut rig, &bus, 4);
+    draw_reply(&mut rig, &bus, 3, Answer::Worktree(Vec::new()));
+    assert!(rig.rect_of(EMPTY).is_some());
+    assert!(rig.rect_of(STALE).is_none());
+    assert_eq!(rig.desk().views().shown, Some(serial));
+    assert_eq!(bus.git.lock().unwrap().len(), 4);
+}
+
+#[test]
 fn failed_conflict_roster_poll_warns_until_an_empty_success() {
     use std::time::Duration;
 
@@ -294,7 +372,7 @@ fn failed_conflict_roster_poll_warns_until_an_empty_success() {
     wait_for(&mut rig, &bus, 5);
     assert_eq!(
         bus.git.lock().unwrap()[4].query.operation,
-        Operation::Worktree
+        Operation::WorktreeWithConflicts
     );
     // The server cannot report the external resolution on this poll.
     queue_review_result(
@@ -316,7 +394,7 @@ fn failed_conflict_roster_poll_warns_until_an_empty_success() {
     wait_for(&mut rig, &bus, 6);
     assert_eq!(
         bus.git.lock().unwrap()[5].query.operation,
-        Operation::Worktree
+        Operation::WorktreeWithConflicts
     );
     draw_reply(&mut rig, &bus, 5, Answer::Worktree(Vec::new()));
     assert_eq!(rig.desk().views().shown, tab);
@@ -341,15 +419,20 @@ fn non_utf8_conflict_explains_both_the_conflict_and_the_filename() {
 }
 
 fn open_conflict_roster(unreadable_path: bool) -> (Rig, Bus) {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    load_conflict_roster(&mut rig, &bus, unreadable_path);
+    (rig, bus)
+}
+
+fn load_conflict_roster(rig: &mut Rig, bus: &Bus, unreadable_path: bool) {
     use ev_protocol::git_review::{ChangeGroup, WorktreeFile};
 
-    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
     rig.resize(1440.0, 950.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    wait_for(&mut rig, &bus, 1);
+    wait_for(rig, bus, 1);
     draw_reply(
-        &mut rig,
-        &bus,
+        rig,
+        bus,
         0,
         Answer::Repository(Repository {
             root: "/w".into(),
@@ -357,11 +440,11 @@ fn open_conflict_roster(unreadable_path: bool) -> (Rig, Bus) {
             ..Repository::default()
         }),
     );
-    wait_for(&mut rig, &bus, 3);
-    draw_reply(&mut rig, &bus, 1, Answer::History(History::default()));
+    wait_for(rig, bus, 3);
+    draw_reply(rig, bus, 1, Answer::History(History::default()));
     draw_reply(
-        &mut rig,
-        &bus,
+        rig,
+        bus,
         2,
         Answer::WorktreeSummary(WorktreeSummary {
             staged: 0,
@@ -371,10 +454,10 @@ fn open_conflict_roster(unreadable_path: bool) -> (Rig, Bus) {
     );
     assert!(rig.center_of("Unstaged changes").is_some());
     rig.click_label("Unresolved conflicts");
-    wait_for(&mut rig, &bus, 4);
+    wait_for(rig, bus, 4);
     assert_eq!(
         bus.git.lock().unwrap()[3].query.operation,
-        Operation::Worktree
+        Operation::WorktreeWithConflicts
     );
     let conflict = WorktreeFile {
         group: ChangeGroup::Conflicted,
@@ -389,12 +472,11 @@ fn open_conflict_roster(unreadable_path: bool) -> (Rig, Bus) {
         },
     };
     draw_reply(
-        &mut rig,
-        &bus,
+        rig,
+        bus,
         3,
         Answer::Worktree(vec![untracked("other.txt"), conflict]),
     );
-    (rig, bus)
 }
 
 fn assert_no_conflict_patch_reads(bus: &Bus) {
@@ -429,7 +511,7 @@ fn unchanged_worktree_polls_recover_an_oversized_patch_and_reach_the_ninth_file(
         wait_for(rig, &bus, *next + 1);
         assert_eq!(
             bus.git.lock().unwrap()[*next].query.operation,
-            Operation::Worktree
+            Operation::WorktreeWithConflicts
         );
         draw_reply(rig, &bus, *next, files.clone());
         *next += 1;
@@ -601,7 +683,7 @@ fn an_opened_worktree_does_not_duplicate_its_roster_and_reanchors_after_each_pol
             .lock()
             .unwrap()
             .iter()
-            .filter(|call| call.query.operation == Operation::Worktree)
+            .filter(|call| call.query.operation == Operation::WorktreeWithConflicts)
             .count(),
         1
     );
@@ -618,7 +700,7 @@ fn an_opened_worktree_does_not_duplicate_its_roster_and_reanchors_after_each_pol
     wait_for(&mut rig, &bus, first + 2);
     assert_eq!(
         bus.git.lock().unwrap()[first + 1].query.operation,
-        Operation::Worktree
+        Operation::WorktreeWithConflicts
     );
 
     // answer after the send-time gap has nearly elapsed: the next poll
@@ -670,7 +752,7 @@ fn a_large_worktree_roster_waits_twenty_seconds_between_polls() {
     wait_for(&mut rig, &bus, first + 2);
     assert_eq!(
         bus.git.lock().unwrap()[first + 1].query.operation,
-        Operation::Worktree
+        Operation::WorktreeWithConflicts
     );
 
     draw_reply(&mut rig, &bus, first + 1, Answer::Worktree(rows));
@@ -713,7 +795,7 @@ fn refresh_changes_keeps_the_old_list_and_sends_one_roster_request() {
     wait_for(&mut rig, &bus, first + 2);
     assert_eq!(
         bus.git.lock().unwrap()[first + 1].query.operation,
-        Operation::Worktree
+        Operation::WorktreeWithConflicts
     );
     assert!(
         shows_patch(rig.desk(), "small.txt"),
@@ -750,7 +832,7 @@ fn a_refresh_press_during_a_roster_poll_is_absorbed() {
     wait_for(&mut rig, &bus, first + 2);
     assert_eq!(
         bus.git.lock().unwrap()[first + 1].query.operation,
-        Operation::Worktree,
+        Operation::WorktreeWithConflicts,
         "the idle poll is in flight"
     );
 
@@ -819,7 +901,7 @@ fn refresh_changes_reads_the_selected_patch_before_the_passive_batch() {
     wait_for(&mut rig, &bus, first + 12);
     assert_eq!(
         bus.git.lock().unwrap()[first + 11].query.operation,
-        Operation::Worktree
+        Operation::WorktreeWithConflicts
     );
     draw_reply(&mut rig, &bus, first + 11, Answer::Worktree(rows));
     wait_for(&mut rig, &bus, first + 13);
@@ -874,7 +956,7 @@ fn a_same_count_change_repaints_through_rotation() {
     wait_for(&mut rig, &bus, first + 3);
     assert_eq!(
         bus.git.lock().unwrap()[first + 2].query.operation,
-        Operation::Worktree,
+        Operation::WorktreeWithConflicts,
         "the unchanged same-count roster is polled"
     );
     draw_reply(&mut rig, &bus, first + 2, Answer::Worktree(rows));
@@ -1446,7 +1528,7 @@ fn open_unstaged_roster(
     wait_for(rig, bus, 4);
     assert_eq!(
         bus.git.lock().unwrap()[3].query.operation,
-        Operation::Worktree
+        Operation::WorktreeWithConflicts
     );
     draw_reply(rig, bus, 3, list);
     wait_for(rig, bus, 5);

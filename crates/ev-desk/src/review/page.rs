@@ -365,13 +365,17 @@ pub(super) fn heading(
             ui.absolute_scope(modes_scope, |ui| modes(ui, styles, marks, rv));
         });
     }
-    if rv.worktree_roster_stale {
+    if rv.worktree_roster_unavailable {
         ui.container(Id::new("worktree-roster-status"), &bar(), |ui| {
             text(
                 ui,
                 styles,
                 "status",
-                "Worktree changes are unavailable. Showing last known files.",
+                if rv.patch.files.is_some() {
+                    "Worktree changes are unavailable. Showing last known files."
+                } else {
+                    "Worktree changes are unavailable."
+                },
                 Type::UI,
                 role::DANGER,
                 true,

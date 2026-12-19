@@ -59,6 +59,7 @@ pub enum Operation {
     Files { trees: Trees },
     Patch { trees: Trees, path: String },
     Worktree,
+    WorktreeWithConflicts,
     WorktreeSummary,
     WorktreePatch { group: ChangeGroup, path: String },
 }
