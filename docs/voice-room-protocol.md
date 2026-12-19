@@ -31,21 +31,22 @@ unless status confirms an unchanged revision. Errors use the EV JSON format.
 
 | Method and suffix | Request and effect |
 | --- | --- |
-| `GET /` (no trailing slash) | Check the session owner's local Realtime configuration. Returns `"ready"` or `"disabled"`. No token fetch, room admission, or reservation. The owner validates again on startup. |
+| `GET /` (no trailing slash) | Check local Realtime configuration. Returns `"ready"` or `"disabled"`, or an `invalid` error for a closed or damaged session. This does not verify provider login, admit a room, or reserve resources. |
 | `POST /` (no trailing slash) | `{"attempt":"<new UUID>","version":1,"format":"pcm_s16le_24000_mono_20ms"}`. Admit once and return the room snapshot. |
-| `GET /{room}` | Read the snapshot, or [confirm it is unchanged](http-api.md#conventions) with `?since=<revision>`; does not renew the lease or resume audio. |
+| `GET /{room}` | Read the snapshot. If `?since=<revision>` equals its current revision, returns `{"unchanged":true}`. This does not renew the lease or resume audio. |
 | `POST /{room}/control` | `{"generation":1,"action":"mute"}`. Actions: `mute`, `unmute`, `interrupt`. |
 | `DELETE /` (no trailing slash) | Release the room admitted under `X-Ev-Voice-Attempt` for this session and attachment, even if still connecting or unattached. No body, room ID, or generation. `204` means no room is held for the attempt, whether or not one existed. Never admits a room. |
 | `DELETE /{room}?generation=1` | End or cancel this generation only. `204` means cleanup released the session's room lease; a new attempt need not wait or retry because of this room. An evicted room returns `404`. |
 | `GET /{room}/media?generation=1` | Binary WebSocket upgrade. Exactly one attachment; never reconnect it. |
 
 Snapshot fields: `room` (opaque server-generated string), `attempt` (echoed),
-`generation` (positive, increasing integer within a server process), `state`
-(string), `muted` (boolean), `epoch` (positive playback epoch), `capture_epoch`
-(nonnegative capture epoch), `error` (null or a
-specific error string), `cause` (null, or `media_lost` when the room stopped
-because its media socket dropped without a Close, as a network change does) and
-`transcripts` (ordered array of ephemeral events).
+`generation` (positive, increasing within a server process), `revision`
+(the snapshot comparison value), `state`, `muted`, `epoch` (positive
+playback epoch), `capture_epoch` (nonnegative capture epoch), `error`
+(null or diagnostic text), `cause` (null or `media_lost`), and
+`transcripts` (ordered ephemeral events). A dropped connection, an
+expired heartbeat, a failed socket write, or a stalled writer can set
+`media_lost`. Explicit End and malformed media do not set it.
 The media format is exactly the one requested, or admission fails. The client
 must serialize control requests and must not automatically retry an uncertain
 `interrupt`. It can read the snapshot to learn the latest epoch.

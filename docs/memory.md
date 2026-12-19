@@ -239,8 +239,11 @@ for a project, where you read, edit, pin, and forget facts; see
 has no memory subcommand. In any session you can ask the model to search
 memory or to forget a fact by its identifier.
 
-Clients use these HTTP routes, described in
-[http-api-routes.md](http-api-routes.md):
+Authenticated network clients can read and modify server memory through
+the same routes as local clients. Machine and project scopes organize
+facts; they do not isolate users or devices.
+
+See the [HTTP API reference](http-api-routes.md) for the full contract:
 
 | Route | Use |
 | --- | --- |

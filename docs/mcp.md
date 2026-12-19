@@ -123,10 +123,10 @@ turn`.
 
 ev keeps the tool list a `stdio` server sent and lists again when the
 server sends `notifications/tools/list_changed`, or when a call names a
-tool that the kept list lacks or describes differently. An `http` server
-cannot send that notification to ev, so ev lists its tools again before
-each call and at the first use in each turn. `mcp_search` always lists
-`http` servers again.
+tool that the kept list lacks or describes differently. ev does not
+subscribe to tool-list changes from its `http` connections. It relists
+those tools before each call and at first use in each turn.
+`mcp_search` also relists HTTP servers.
 
 ## Configuration files
 

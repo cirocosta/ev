@@ -43,11 +43,10 @@ flowchart LR
 | --- | --- |
 | [ev-mermaid](../crates/ev-mermaid/src/lib.rs) | Parses Mermaid source and lays it out into a `Scene`. It has no dependencies. |
 | [ev-visuals](../crates/ev-visuals/src/lib.rs) | Checks an SVG against a bounded subset and prepares it for rasterizing. |
-| [ev-validate](../crates/ev-validate/src/lib.rs) | Finds the `mermaid` and `svg` fences in a Markdown text and reports an error for each one that will not draw. |
+| [ev-validate](../crates/ev-validate/src/lib.rs) | Finds closed `mermaid` and `svg` fences, checks Mermaid parser acceptance and validates SVG against its supported subset. |
 
-`ev-validate` exists so that the server and the viewer agree. The session
-checks a message with the same code the viewer uses to decide whether a
-fence is closed and whether its content draws.
+The server and viewer use the same fence and content checks. Passing
+validation does not verify a particular layout, font, or display.
 
 ## Mermaid
 
@@ -79,7 +78,9 @@ comments, a leading `---` front matter block, and `%%{init}%%`
 directives. These only style a diagram in Mermaid, so ev skips them and
 uses its own theme. Two class diagram settings are read from them because
 they change the layout: `hierarchicalNamespaces` and
-`hideEmptyMembersBox`.
+`hideEmptyMembersBox`. Event modeling parses from the original source
+so literal data blocks retain indentation, blank lines, and lines that
+look like comments.
 
 Input is bounded:
 
@@ -101,8 +102,7 @@ Rendering has three steps, and each has one entry point in
 [lib.rs](../crates/ev-mermaid/src/lib.rs):
 
 1. `parse(source)` returns a `Diagram`, one variant per diagram type.
-   Parsing is cheap, so a caller can learn whether a diagram draws before
-   it has fonts.
+   This checks syntax and input limits without requiring fonts.
 2. `Diagram::layout(measure)` returns a `Scene`. The caller passes a
    `Measure`, which answers how wide a string is in a given font, so the
    layout fits the fonts that the window draws with.
@@ -137,10 +137,11 @@ cargo run -p ev-mermaid -- convert diagram.mmd diagram.svg
 | `convert INPUT OUTPUT.svg` | Writes the laid out diagram as SVG. The output name must end in `.svg`. |
 | `--help`, `--version` | Prints usage or the version. |
 
-Use `-` for standard input or standard output. The input is Mermaid
-source alone, not Markdown with fences. `convert` overwrites an existing
-output file, but only after the diagram renders. The exit status is 0 for
-success, 1 for an input, parse, or output error, and 2 for a usage error.
+The input is Mermaid source, not Markdown with fences. `validate` can
+read standard input (`-`) once. `convert` accepts `-` as either input
+or output, and overwrites an existing output file only after rendering.
+Exit status is 0 for success, 1 for a read, parse, or write error, and
+2 for a usage error such as a non-SVG output filename.
 
 `convert` is an approximation of what the viewer shows: it uses a fixed
 dark palette and estimates text width from the character count instead of
@@ -215,8 +216,8 @@ fence. An example response:
 {"version":1,"blocks":[{"index":1,"language":"mermaid","source":"pie\n  title A","error":"pie diagrams are not supported. Use flowchart, sequenceDiagram, stateDiagram, erDiagram, classDiagram, eventmodeling, gantt, or swimlane-beta."}]}
 ```
 
-`index` counts the visual fences from 1, and `error` is empty when the
-block draws. An error is cut to 4,096 bytes. The request itself fails,
+`index` counts closed visual fences from 1. `error` is empty when the
+block passes validation. An error is cut to 4,096 bytes. The request itself fails,
 instead of blaming a diagram, when the Markdown is over 4 MiB (`visual
 validation request exceeds 4 MiB`) or holds more than 64 visual fences.
 

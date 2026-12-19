@@ -314,7 +314,9 @@ can differ from the input ref after re-encoding, cropping, or downsampling.
 ## Recording a screen region
 
 `record` saves a video of a rectangle on the main display. It works on
-macOS only and needs Screen Recording permission.
+macOS only and needs Screen Recording permission. In `ask` mode,
+a valid recording request also needs session approval. Linux does not
+request approval because it cannot record.
 
 ```json
 {"region": {"x": 0, "y": 0, "width": 640, "height": 400}, "duration": 5}
@@ -328,10 +330,16 @@ runs at a time.
 
 The file lands in the session's working directory at
 `.agi.local/computer-recordings/<session>-<timestamp>.mov`. ev does not
-delete it and does not check whether Git ignores that path. The result is
-JSON with the path, size, duration, frame count, and codec. The video is
-never attached to the conversation, and `view_artifact` does not open it.
-The region can include whatever else is on screen at that place.
+delete it or check whether Git ignores that path. The video is not
+attached to the conversation, and `view_artifact` cannot open it. The
+region can include anything else visible there.
+
+The result's `data` includes `path`, `size_bytes`, the requested
+`region`, and `requested_cap_s`. The file metadata supplies
+`duration_s`, `nominal_fps` (a ratio such as `"60/1"`),
+`encoded_frames`, and `codec`. Unreadable metadata is `null` and
+listed in `metadata_note`. Encoded cadence does not measure presented
+frames or input-to-screen latency.
 
 ## Related
 
