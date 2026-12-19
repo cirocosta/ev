@@ -2783,12 +2783,14 @@ impl AuthoritativeState {
             }
             "submitted" => {
                 let issue = text(c, "url").strip_prefix("https://github.com/cirocosta/ev/issues/");
-                if text(r, "phase") != "publishing"
+                if !matches!(text(r, "phase"), "ready" | "publishing")
                     || issue.is_none_or(|s| {
                         s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit())
                     })
                 {
-                    return Err("submission needs a publishing report and an ev issue URL".into());
+                    return Err(
+                        "submission needs a ready or publishing report and an ev issue URL".into(),
+                    );
                 }
             }
             "attempt" => {
