@@ -92,8 +92,8 @@ pub struct Asked {
     pub ticket: u64,
 }
 
-/// A failed copy keeps the resource that asked for the transcript.
-pub type ShellCopy = Result<String, (NoticeHost, String)>;
+/// A failed copy keeps the resource that requested it.
+pub type ClipboardCopy = Result<String, (NoticeHost, String)>;
 
 /// What waits for the UI thread besides slots.
 pub enum Mail {
@@ -114,14 +114,11 @@ pub enum Mail {
     /// The answer to a request for a turn's prompt: the session, the
     /// turn's row, the prompt or why there is none.
     Prompt(SessionKey, u64, Result<Arc<ev_live::TurnPrompt>, String>),
-    /// What a copy of a shell call puts on the clipboard, or why it
-    /// cannot be made.
-    ShellCopy(ev_ui::ClipboardRequest, ShellCopy),
+    /// The text of an asynchronous clipboard copy, or why it failed.
+    ClipboardCopy(ev_ui::ClipboardRequest, ClipboardCopy),
     /// Ordinary mail interleaved with label hints in the mailbox fixture.
     #[cfg(any(test, feature = "probe"))]
     ProbeCopy(String),
-    /// Where the session's journal file is, or why it cannot be said.
-    Journal(u64, Result<String, String>),
     /// How a change of a memory panel ended: the panel, the ticket of the
     /// change, and the end.
     Memory(

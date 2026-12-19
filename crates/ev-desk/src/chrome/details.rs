@@ -17,6 +17,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use ev_draw::color::Paint;
+use ev_draw::geom::Point;
 use ev_draw::text::TextStyle;
 use ev_host::{Event, KeyState};
 use ev_live::status::Tone;
@@ -24,10 +25,12 @@ use ev_live::{SessionFacts, SessionKey, SessionSnap, Status};
 use ev_protocol::Time;
 use ev_protocol::command::ExpectTitle;
 use ev_ui::{
-    Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Truncate, Ui, slot,
+    Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Truncate, Ui,
+    slot,
 };
 
 use super::controls;
+use super::popup::{self, Item, Popup};
 use crate::icons::{self, Icon, Mark};
 use crate::pane_ops::Origin;
 use crate::theme::{Styles, bleed, ink, radius, slots, space};
@@ -125,8 +128,9 @@ pub struct FieldSave {
 pub struct Out {
     /// Text for the clipboard.
     pub copy: Option<(usize, String)>,
-    /// The id was clicked: show where the journal is.
-    pub journal: bool,
+    /// The click order of a request to copy the journal path.
+    pub journal: Option<usize>,
+    session_menu: Option<Point>,
     /// A field's new text to save (`""` resets it to automatic) and the
     /// generation of the editor that asked, 0 for a reset.
     pub save: Option<FieldSave>,
@@ -801,6 +805,7 @@ pub(crate) fn show(
             );
         });
     });
+    session_menu(ui, styles, &cx.key.id, &mut out);
     // a click changed what the tab shows: the new state needs a frame
     if details.shape() != before {
         ui.request_frame();
@@ -838,7 +843,7 @@ fn overview(
             false,
         );
         workspace(ui, look, marks, &details.texts, &cx.key.machine, out);
-        notes(ui, look, &details.texts, out);
+        notes(ui, look, &details.texts, &cx.key.id, out);
     });
 }
 
@@ -1232,7 +1237,7 @@ fn workspace(
 
 /// The settings, permissions, start, usage and the label routine's use:
 /// secondary labels; the start time remains supplementary metadata.
-fn notes(ui: &mut Ui, look: &Look, texts: &Texts, out: &mut Out) {
+fn notes(ui: &mut Ui, look: &Look, texts: &Texts, session_id: &str, out: &mut Out) {
     let note = |ui: &mut Ui, id: Id, text: &str| {
         let pad = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
@@ -1249,21 +1254,26 @@ fn notes(ui: &mut Ui, look: &Look, texts: &Texts, out: &mut Out) {
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(8.0, 0.0));
     ui.container(Id::new("started"), &pad, |ui| {
-        if !texts.started.is_empty() {
-            ui.label(Id::new("when"), &texts.started, &look.note, false);
+        let dim = ink(&look.note, slot::TEXT_DIM);
+        let chip = ui.clickable(
+            Id::new("id"),
+            Role::Button,
+            "Copy full session ID",
+            &Style::row(),
+            |ui, _| {
+                if !texts.started.is_empty() {
+                    ui.label(Id::new("when"), &texts.started, &look.note, false);
+                }
+                ui.label(Id::new("l"), &texts.id, &dim, false);
+            },
+        );
+        if chip.clicked()
+            && let Some(order) = ui.last_click_order(chip.id())
+        {
+            out.offer_copy(order, session_id);
         }
-        let id = ink(&look.note, slot::TEXT_DIM);
-        let clicked = ui
-            .clickable(
-                Id::new("id"),
-                Role::Button,
-                "Show the session journal",
-                &Style::row(),
-                |ui, _| ui.label(Id::new("l"), &texts.id, &id, false),
-            )
-            .clicked();
-        if clicked {
-            out.journal = true;
+        if chip.secondary_clicked() {
+            out.session_menu = ui.input().pointer;
         }
     });
     if !texts.usage.is_empty() {
@@ -1271,6 +1281,71 @@ fn notes(ui: &mut Ui, look: &Look, texts: &Texts, out: &mut Out) {
     }
     for (at, line) in texts.companion.iter().enumerate() {
         note(ui, Id::new("companion").with(at as u64), line);
+    }
+}
+
+fn session_menu(ui: &mut Ui, styles: &Styles, session_id: &str, out: &mut Out) {
+    let menu = Id::new("session-clipboard-menu");
+    let state = Id::new("session-clipboard-anchor");
+    let opening = out.session_menu.take();
+    let prior = *ui.state::<Option<Point>>(state);
+    // a Details view can be hidden while its state is retained. Do not
+    // reopen a menu that was absent from the previous frame.
+    let at =
+        opening.or_else(|| prior.filter(|_| ui.rect(menu).is_some() && !ui.pressed_outside(menu)));
+    *ui.state::<Option<Point>>(state) = at;
+    let Some(at) = at else { return };
+    // an inactive split pane cannot grab keyboard focus for its menu
+    let escape = ui.events().any(|event| {
+        if !event.consumed()
+            && matches!(&event.event, Event::Key(k) if k.state == KeyState::Down && k.key == ev_host::Key::Escape)
+        {
+            event.consume();
+            true
+        } else {
+            false
+        }
+    });
+    if escape {
+        *ui.state::<Option<Point>>(state) = None;
+        return;
+    }
+    let size = ui.input().size;
+    let width = (size.w - 2.0 * space::S8).clamp(1.0, 200.0);
+    let height = 2.0 * (Popup::MENU.padding + Popup::MENU.row);
+    let at = Point::new(
+        at.x.min((size.w - width - space::S8).max(0.0)),
+        at.y.min((size.h - height - space::S8).max(0.0)),
+    );
+    let panel = Popup::MENU.panel().size(Sizing::Fixed(width), Sizing::FIT);
+    let mut close = false;
+    ui.floating(menu, Anchor::Point(at), &panel, |ui| {
+        let id = Id::new("id");
+        let path = Id::new("path");
+        if popup::item(ui, styles, &Popup::MENU, id, Item::new("Copy Session ID"))
+            && let Some(order) = ui.last_click_order(ui.scoped(id))
+        {
+            out.offer_copy(order, session_id);
+            close = true;
+        }
+        if popup::item(
+            ui,
+            styles,
+            &Popup::MENU,
+            path,
+            Item::new("Copy Transcript Path"),
+        ) && let Some(order) = ui.last_click_order(ui.scoped(path))
+        {
+            out.journal = Some(order);
+            close = true;
+        }
+        if opening.is_some() {
+            ui.focus(id);
+        }
+    });
+    if close {
+        *ui.state::<Option<Point>>(state) = None;
+        ui.request_frame();
     }
 }
 

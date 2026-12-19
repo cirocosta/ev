@@ -147,11 +147,18 @@ impl Desk {
         if let Some((order, text)) = out.copy.take() {
             ui.clipboard_set_at(&text, order);
         }
-        if std::mem::take(&mut out.journal) {
+        if let Some(order) = out.journal.take()
+            && let Some(request) = ui.clipboard_request_at(order)
+        {
             let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
             self.wiring.hub().journal_path(key, move |answer| {
-                let answer = answer.map_err(|e| e.to_string());
-                inbox.push(Mail::Journal(serial, answer), &waker);
+                let answer = answer.map_err(|why| {
+                    (
+                        NoticeHost::Resource(Resource::View(serial)),
+                        format!("could not find the journal: {why}"),
+                    )
+                });
+                inbox.push(Mail::ClipboardCopy(request, answer), &waker);
             });
         }
         if let Some(save) = out.save.take() {
@@ -503,15 +510,5 @@ impl Desk {
             details.unfold(title);
         }
         self.again = true;
-    }
-
-    /// Where the journal is: the file editor does not exist in this
-    /// viewer yet, so the path is named instead of opened.
-    pub(crate) fn journal_answer(&mut self, serial: u64, answer: Result<String, String>) {
-        let text = match answer {
-            Ok(path) => format!("The session journal is {path} (the file editor is not built yet)"),
-            Err(why) => format!("Could not find the journal: {why}"),
-        };
-        self.notify_at(NoticeHost::Resource(Resource::View(serial)), text);
     }
 }

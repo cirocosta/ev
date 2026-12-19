@@ -685,13 +685,13 @@ impl Desk {
             let answer = answer
                 .map(|t| t.transcript)
                 .map_err(|e| (origin, e.to_string()));
-            inbox.push(crate::wiring::Mail::ShellCopy(request, answer), &waker);
+            inbox.push(crate::wiring::Mail::ClipboardCopy(request, answer), &waker);
         });
     }
 
-    pub(crate) fn finish_shell_copy(&mut self, ui: &mut ev_ui::Ui) {
+    pub(crate) fn finish_clipboard_copy(&mut self, ui: &mut ev_ui::Ui) {
         // Input handled after the inbox can supersede a reply in this frame.
-        if let Some((request, answer)) = self.shell_copy_reply.take()
+        if let Some((request, answer)) = self.clipboard_copy_reply.take()
             && ui.clipboard_request_current(request)
         {
             match answer {

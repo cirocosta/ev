@@ -1016,14 +1016,13 @@ impl Desk {
                     self.again = true;
                 }
                 Mail::Credentials(machine, answer) => self.home_credentials(&machine, answer),
-                Mail::ShellCopy(request, answer) => {
+                Mail::ClipboardCopy(request, answer) => {
                     if ui.clipboard_request_current(request) {
-                        self.shell_copy_reply = Some((request, answer));
+                        self.clipboard_copy_reply = Some((request, answer));
                     }
                 }
                 #[cfg(any(test, feature = "probe"))]
                 Mail::ProbeCopy(text) => ui.clipboard_set(&text),
-                Mail::Journal(serial, answer) => self.journal_answer(serial, answer),
                 Mail::Memory(owner, ticket, answer) => self.memory_answer(&owner, &ticket, answer),
                 Mail::ProjectRepos(ticket, repos) => self.project_repositories(ticket, &repos),
                 Mail::Refreshed(serial, key, answer) => self.refreshed(serial, &key, answer),
