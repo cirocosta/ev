@@ -65,12 +65,16 @@ impl Manager {
 fn capture_loaded(session: &crate::Session, id: &str, expected: &str) -> Result<Vec<u8>> {
     let owner = lock(&session.inner);
     check_owner(&owner.state, id, expected)?;
-    let lines = owner.journal.lines();
-    let len: usize = lines.iter().map(|line| line.len()).sum();
-    if len > MAX_FILE_BYTES {
+    // The final record end advances only when its bytes are committed.
+    let len = owner.journal.ends().last().copied().unwrap_or(0);
+    if len > MAX_FILE_BYTES as u64 {
         return Err(invalid_text());
     }
-    Ok(lines.concat())
+    let mut bytes = Vec::with_capacity(len as usize);
+    for line in owner.journal.lines() {
+        bytes.extend_from_slice(line);
+    }
+    Ok(bytes)
 }
 
 fn check_owner(state: &AuthoritativeState, id: &str, expected: &str) -> Result<()> {
