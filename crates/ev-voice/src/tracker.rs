@@ -2,6 +2,10 @@ use crate::{Error, controller::Update};
 use ev_protocol::authority::text;
 use serde_json::Value;
 use std::collections::HashMap;
+
+const INTERRUPTED: &str =
+    "The session's work was interrupted before it finished. Do not claim success.";
+
 #[derive(Clone, Debug)]
 pub(crate) struct Request {
     pub id: String,
@@ -51,7 +55,7 @@ impl Tracker {
         match kind{
             "input"=>{if let Some(request)=self.pending.get(text(&event["input"],"id")){output.push(tracked(request,"accepted",false,"The session accepted the request into its queue. Work and a final result are still pending."));}},
             "turn.start" => self.answer.clear(),
-            "delegation" => self.child_started(&event["delegation"]),
+            "delegation" => self.delegation_changed(&event["delegation"], &mut output),
             "message"=>{let message=&event["message"];match text(message,"role"){
                 "user" => self.receive_user_message(message, &mut output),
                 "assistant"=>{let calls=message["tool_calls"].as_array();if !text(message,"text").is_empty()&&calls.is_none_or(Vec::is_empty)&&message["interrupted"]!=true{self.answer=text(message,"text").into();}for call in calls.into_iter().flatten(){self.calls.insert(text(call,"id").into(),text(call,"name").into());self.progress(&mut output,&format!("Session tool {} started. This is progress, not a final result.",text(call,"name")));}},
@@ -91,12 +95,24 @@ impl Tracker {
         }
     }
 
-    fn child_started(&mut self, delegation: &Value) {
-        if text(delegation, "action") == "start" {
-            let child = text(delegation, "child");
-            for entry in &mut self.turn {
-                entry.children.push(child.into());
+    fn delegation_changed(&mut self, delegation: &Value, output: &mut Vec<Tracked>) {
+        match text(delegation, "action") {
+            "start" => {
+                let child = text(delegation, "child");
+                for entry in &mut self.turn {
+                    entry.children.push(child.into());
+                }
             }
+            "pause" => {
+                // The session interrupted delivery for all outstanding children.
+                // A later input may resume a child, but not the stopped request.
+                output.extend(
+                    self.waiting
+                        .drain(..)
+                        .map(|entry| tracked(&entry.request, "failed", true, INTERRUPTED)),
+                );
+            }
+            _ => {}
         }
     }
 
@@ -122,12 +138,8 @@ impl Tracker {
     }
     fn end(&mut self, output: &mut Vec<Tracked>, end: &Value) {
         let (status, answer) = match text(end, "status") {
-            "interrupted" => (
-                "failed",
-                "The session's work was interrupted before it finished. Do not claim success."
-                    .into(),
-            ),
-            "failed" => (
+            "interrupted" => ("failed", INTERRUPTED.into()),
+            "error" | "failed" => (
                 "failed",
                 format!(
                     "The session's work did not complete successfully: {}. Do not claim success or retry automatically.",
@@ -401,6 +413,81 @@ mod tests {
         assert_eq!(result[0].update.id, "spoken");
         assert_eq!(result[0].update.text, "The requested checks passed.");
         assert!(result[0].update.final_);
+    }
+
+    #[test]
+    fn interrupting_delegation_delivery_finishes_the_waiting_request_once() {
+        let mut s = Scenario::new();
+        s.queue_voice();
+        s.start("voice");
+        s.deliver_voice();
+        let child = s.launch("related");
+        let waiting = s.end("voice");
+        assert_eq!(waiting[0].update.id, "spoken");
+        assert!(!waiting[0].update.final_);
+
+        // The runtime pauses all delegations immediately before recording
+        // an interrupted turn, even if the turn did not receive this child.
+        s.start("unrelated");
+        let mut stopped = s.apply("delegation", "delegation", json!({"action":"pause"}));
+        stopped.extend(s.apply(
+            "turn.end",
+            "turn_end",
+            json!({"id":"unrelated","status":"interrupted"}),
+        ));
+        let spoken: Vec<_> = stopped
+            .iter()
+            .filter(|entry| entry.update.id == "spoken")
+            .collect();
+        assert_eq!(
+            spoken.len(),
+            1,
+            "the stopped request must not remain pending"
+        );
+        assert!(spoken[0].update.final_);
+        assert_eq!(spoken[0].status, "failed");
+
+        // A later input can make the child deliverable again, but cannot
+        // reopen the voice request that already reported the interruption.
+        s.apply(
+            "input",
+            "input",
+            json!({"id":"later","text":"resume","mode":"steer"}),
+        );
+        s.child_done(&child);
+        s.start("later");
+        s.deliver_child(&child);
+        s.assistant("A later answer.");
+        assert!(
+            s.end("later")
+                .iter()
+                .all(|entry| entry.update.id != "spoken")
+        );
+    }
+
+    #[test]
+    fn an_errored_continuation_does_not_report_a_successful_handoff() {
+        let mut s = Scenario::new();
+        s.queue_voice();
+        s.start("voice");
+        s.deliver_voice();
+        let child = s.launch("related");
+        s.end("voice");
+
+        s.child_done(&child);
+        s.start("continuation");
+        s.deliver_child(&child);
+        s.assistant("The requested checks passed.");
+        let result = s.apply(
+            "turn.end",
+            "turn_end",
+            json!({"id":"continuation","status":"error","error":"provider disconnected"}),
+        );
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].update.id, "spoken");
+        assert!(result[0].update.final_);
+        assert_eq!(result[0].status, "failed");
+        assert!(result[0].update.text.contains("provider disconnected"));
     }
 
     #[test]
