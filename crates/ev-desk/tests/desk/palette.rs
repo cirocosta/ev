@@ -345,13 +345,41 @@ fn enter_on_a_session_opens_it_and_on_a_command_writes_it_into_the_box() {
 }
 
 #[test]
-fn a_machine_row_says_its_page_is_not_built_and_quit_runs_from_the_palette() {
+fn a_machine_row_opens_the_named_page_and_preserves_the_workbench() {
+    for follows in [0, 1] {
+        let mut rig = Rig::new(calm(), follows);
+        rig.ready();
+        let original = rig.desk().active_key().cloned();
+        let machine = if original.as_ref().is_some_and(|key| &*key.machine == "beta") {
+            "alpha"
+        } else {
+            "beta"
+        };
+        rig.resize(640.0, 600.0);
+        rig.desk().set_sidebar_open(false);
+        rig.nudge();
+
+        open(&mut rig);
+        rig.type_text(&format!("machine: {machine}"));
+        rig.settle("the named machine is ranked", |desk| {
+            desk.palette()
+                .and_then(|palette| palette.row(0))
+                .is_some_and(|item| item.label == machine)
+        });
+        press(&mut rig, Key::Enter);
+        assert!(rig.desk().palette().is_none());
+        assert_eq!(rig.desk().machine_page(), Some(machine));
+        assert!(!rig.desk().sidebar_open());
+        rig.click_label("Back to app");
+        assert_eq!(rig.desk().machine_page(), None);
+        assert_eq!(rig.desk().active_key(), original.as_ref());
+    }
+}
+
+#[test]
+fn quit_runs_from_the_palette() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
-    open(&mut rig);
-    rig.type_text("machine: ");
-    press(&mut rig, Key::Enter);
-    assert_eq!(rig.desk().notice(), Some("Machine pages are not built yet"));
     open(&mut rig);
     rig.type_text("action: quit");
     press(&mut rig, Key::Enter);

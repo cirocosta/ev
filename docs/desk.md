@@ -330,8 +330,8 @@ doesn't close the main workbench.
 directory and session memory. Use the title editor to rename a session.
 From the sidebar filter, choose **Machine page** for host load, memory,
 disk, counts, and server information; **Refresh** keeps the last report if
-a poll fails. The palette can list machines, but opening their pages from
-it is not wired up. To connect a machine use [Remote work](remote.md);
+a poll fails. You can also open a machine page from the **Machines**
+scope in Cmd-K. To connect a machine use [Remote work](remote.md);
 the in-app Connect machine dialog is not implemented.
 
 Memory facts are scoped to the session, machine or project repository.
