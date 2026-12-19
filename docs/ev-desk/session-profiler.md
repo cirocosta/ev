@@ -20,11 +20,10 @@ flowchart LR
     J --> C[Chronological Chart]
 ```
 
-For verification, replay serial calls, overlapping subagents, and an
-interrupted operation. Check clipped ranges, stack widths, stale results
-after changing sessions or ranges, and pointer and keyboard navigation.
-The capture recipes below verify what Desk draws. Measure native frame
-cadence separately on a Mac.
+The replay below checks what Desk draws for overlapping calls, shell
+previews, and transcript targets. Separately test interrupted work,
+stale results after changing sessions or ranges, and pointer and
+keyboard navigation. Measure native frame cadence on a Mac.
 
 ## Implementation
 
