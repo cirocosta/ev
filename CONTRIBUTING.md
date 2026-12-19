@@ -67,20 +67,6 @@ toolkit crates pinned to the same [ev-ui revision](https://github.com/cirocosta/
 - Verify live desktop control and audio separately with a disposable
   desktop session and the required platform permissions.
 
-### Check protocol state machines
-
-Install Java and set `TLA2TOOLS` to the absolute path to the TLC jar:
-
-```sh
-sh specs/github/check.sh "$PWD"/specs/sessions/*.cfg "$PWD"/specs/github/*.cfg
-```
-
-State each model's bounds, assumptions, and invariant. Require the
-guarded configuration to exhaust its state space and the deliberate
-variant to fail in the way the model intends. A stopped run is
-inconclusive. Use the shortest useful counterexample to drive a source
-regression test; passing a finite model is not a complete product proof.
-
 ## Measure performance before calling it faster
 
 Compare the same baseline and candidate in Release on the same

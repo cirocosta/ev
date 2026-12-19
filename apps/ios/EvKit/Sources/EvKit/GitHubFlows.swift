@@ -3,8 +3,7 @@ import Foundation
 // Two state machines of the GitHub pages, apart from the views so that
 // tests drive them event by event: a draft that survives a lost reply,
 // and a log selection that a late answer cannot replace. The list is in
-// GitHubList.swift. See specs/github in the repository for the models
-// these follow.
+// GitHubList.swift.
 
 // MARK: drafts
 

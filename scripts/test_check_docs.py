@@ -32,11 +32,10 @@ class DocumentationChecks(unittest.TestCase):
             "perf/example/README.md:5: missing local target missing.md", errors[0]
         )
 
-    def test_repository_readmes_and_specifications_are_checked(self):
+    def test_repository_readmes_are_checked(self):
         paths = [
             "apps/ios/README.md",
             "crates/ev-mermaid/tests/examples/README.md",
-            "specs/sessions/README.md",
         ]
         for path in paths:
             self.write(path, "[missing](missing.md)\n")

@@ -17,7 +17,7 @@ IGNORED_DIRS = {"target", "build", "dist", "node_modules", "scratch", "generated
 def documents(root: Path) -> Iterator[Path]:
     for name in ENTRY_POINTS:
         yield root / name
-    for directory in ("docs", "perf", "specs"):
+    for directory in ("docs", "perf"):
         for path in sorted((root / directory).rglob("*.md")):
             if not any(
                 part.startswith(".") or part in IGNORED_DIRS

@@ -292,29 +292,3 @@ See [panes.rs](../crates/ev-desk/src/panes.rs),
   [scripted-host integration tests](../crates/ev-desk/tests/desk) as well
   as native presentation and performance checks. See
   [Contributing](../CONTRIBUTING.md) for commands and measurement rules.
-
-### Executable protocol models
-
-The models describe boundaries under lost responses, delayed actions,
-replay and replacement, not every line of client or server code.
-
-| Boundary | Model and matching implementation/test area |
-| --- | --- |
-| Start and first input | [SessionStart](../specs/sessions/SessionStart.tla), [handoff](../specs/sessions/SessionStartHandoff.tla); retain machine, session and input IDs across uncertainty, deduplicate within one journal. |
-| Steering | [SessionTurn](../specs/sessions/SessionTurn.tla); bind to the displayed turn. A definitive mismatch permits user take-back and a fresh send, never automatic queueing or erasing an earlier uncertainty. |
-| Stop | [SessionStop](../specs/sessions/SessionStop.tla); delayed Stop can cancel only the rendered turn in the selected incarnation, and cannot take control on refusal. |
-| Feed | [SessionFeed](../specs/sessions/SessionFeed.tla); publish replay as live only when evidence ties the applied prefix to the replying journal. |
-| Question and approval | [SessionDecision](../specs/sessions/SessionDecision.tla); only a fresh, durable decision can transfer control. |
-| Archive | [SessionArchive](../specs/sessions/SessionArchive.tla); guard incarnation and confirmed turn before close; a delayed receipt applies only to that life. |
-| Voice | [room ownership](../specs/sessions/SessionVoice.tla), [shared audio](../specs/sessions/SessionVoiceAudio.tla); release an uncertain admission by attempt; stale teardown cannot deactivate a replacement audio owner. |
-| GitHub | [Remote writes](../specs/github/GitHubWrite.tla), [draft acknowledgements](../specs/github/DraftAck.tla), [paging](../specs/github/ListPages.tla) and [log selection](../specs/github/LogSelection.tla). In particular, late refusal of a retry cannot erase an earlier uncertain write. |
-
-[The runner](../specs/github/check.sh) checks the finite `.cfg` files using
-TLC. The recorded checks used TLC 2.19 (TLA+ tools v1.7.4), one worker and
-no fairness assumptions. Plain configurations must exhaust without a
-violation. Named variants must reach their specified counterexample:
-most remove a guard; positive witnesses instead disprove that a useful
-outcome can never happen even with guards enabled. An incomplete run is
-not a pass. These finite models do not compose to a system-wide liveness
-proof. The source and adjacent configurations define each bound, invariant and
-named counterexample.

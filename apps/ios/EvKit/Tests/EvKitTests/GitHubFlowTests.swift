@@ -2,8 +2,7 @@
 import Foundation
 import Testing
 
-// Fixture evidence for the GitHub pages' state machines: each test plays
-// an interleaving the TLA+ models in specs/github explore.
+// Regression fixtures for delayed and out-of-order GitHub operations.
 
 private let server = URL(string: "http://127.0.0.1:7448")!
 private let repo = GitHub.Repository(owner: "o", name: "r")

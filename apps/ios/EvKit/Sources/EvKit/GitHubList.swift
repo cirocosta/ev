@@ -2,8 +2,7 @@ import Foundation
 
 // The list of issues or pull requests, apart from the view so that tests
 // drive it event by event: a read fenced by generation, and for a warm
-// open pull request list, a paging run fenced by page 1's revision. See
-// specs/github/ListPages.tla for the model the legacy list follows.
+// open pull request list, a paging run fenced by page 1's revision.
 
 public extension GitHub {
     /// What a list shows: the server, repository, kind and state filter.
