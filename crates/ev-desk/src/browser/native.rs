@@ -37,6 +37,10 @@ impl BrowserTab {
         let (load, status) = match event {
             BrowserEventKind::Ready => (Load::Ready, ""),
             BrowserEventKind::Failed => (Load::Failed, "Page could not load."),
+            BrowserEventKind::ContentTerminated if self.source_file().is_some() => (
+                Load::Failed,
+                "HTML preview stopped. Return to source and reopen it.",
+            ),
             BrowserEventKind::ContentTerminated => (
                 Load::Failed,
                 "Web content stopped. Reload the page to continue.",

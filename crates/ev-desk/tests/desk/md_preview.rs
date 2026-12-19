@@ -1910,8 +1910,9 @@ fn html_preview_shortcut_leaves_the_dirty_editor_intact() {
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     let tab = rig.desk().views().shown_file().unwrap();
     assert!(tab.dirty());
-    let draft = tab.host.editor().document().text();
-    rig.key(Key::char('v'), Modifiers::META | Modifiers::SHIFT, code::V);
+    let doc = tab.host.editor().document();
+    let (draft, cursor) = (doc.text(), doc.cursor());
+    rig.preview_shortcut();
     if ev_host::native_browser_available() {
         assert_eq!(rig.desk().views().len(), tabs + 1);
         assert_ne!(rig.desk().views().shown, Some(source));
@@ -1925,7 +1926,9 @@ fn html_preview_shortcut_leaves_the_dirty_editor_intact() {
     }
     let tab = rig.desk().views().shown_file().expect("source editor");
     assert_eq!(tab.serial, source);
-    assert_eq!(tab.host.editor().document().text(), draft);
+    let doc = tab.host.editor().document();
+    assert_eq!(doc.text(), draft);
+    assert_eq!(doc.cursor(), cursor);
     assert!(tab.dirty());
     assert_eq!(rig.desk().views().len(), tabs);
 }

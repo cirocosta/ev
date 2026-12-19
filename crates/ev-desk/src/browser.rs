@@ -295,6 +295,16 @@ mod tests {
     }
 
     #[test]
+    fn static_snapshots_do_not_offer_a_reload_after_content_stops() {
+        let mut tab = BrowserTab::static_snapshot(42, "Report (Preview)".to_owned());
+        assert_eq!(
+            tab.load_settlement(&BrowserEventKind::ContentTerminated),
+            "HTML preview stopped. Return to source and reopen it."
+        );
+        assert!(tab.load == Load::Failed);
+    }
+
+    #[test]
     fn submits_bare_addresses_using_the_address_bar_default() {
         for (draft, expected) in [
             (" google.com ", "https://google.com/"),
