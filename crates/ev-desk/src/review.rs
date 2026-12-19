@@ -138,6 +138,7 @@ impl Received {
 pub enum WorktreeSide {
     Unstaged,
     Staged,
+    Conflicted,
 }
 
 impl WorktreeSide {
@@ -145,11 +146,19 @@ impl WorktreeSide {
         match self {
             Self::Unstaged => "Unstaged changes",
             Self::Staged => "Staged changes",
+            Self::Conflicted => "Unresolved conflicts",
         }
     }
 
     fn includes(self, group: ChangeGroup) -> bool {
-        (self == Self::Staged) == (group == ChangeGroup::Staged)
+        matches!(
+            (self, group),
+            (
+                Self::Unstaged,
+                ChangeGroup::Unstaged | ChangeGroup::Untracked
+            ) | (Self::Staged, ChangeGroup::Staged)
+                | (Self::Conflicted, ChangeGroup::Conflicted)
+        )
     }
 }
 
@@ -313,7 +322,7 @@ pub struct Review {
     pinned: Option<body::PreparedCommit>,
     reader: Option<Box<pinned::Reader>>,
     reader_generation: u64,
-    worktree_rows: [usize; 2],
+    worktree_rows: [usize; 3],
     worktree_total: usize,
     worktree_refresh: bool,
     refresh_selected: Option<usize>,
@@ -408,7 +417,7 @@ impl Review {
             initialized: false,
             pinned: None,
             worktree: None,
-            worktree_rows: [0; 2],
+            worktree_rows: [0; 3],
             worktree_total: 0,
             worktree_refresh: false,
             refresh_selected: None,
@@ -740,7 +749,7 @@ impl Review {
             self.worktree_pending = None;
             match answer {
                 Ok(Received::Answer(Answer::WorktreeSummary(summary))) => {
-                    self.worktree_rows = [summary.unstaged, summary.staged];
+                    self.worktree_rows = [summary.unstaged, summary.staged, summary.conflicted];
                 }
                 Ok(Received::Answer(Answer::Worktree(changes))) => {
                     self.accept_worktree(now, changes);
@@ -1127,7 +1136,7 @@ impl Review {
 
     fn reset_repository(&mut self) {
         self.initialized = false;
-        self.worktree_rows = [0; 2];
+        self.worktree_rows = [0; 3];
         self.search.set_text("");
         self.search_after = None;
         // a new checkout has a different repository: its pull request
@@ -1149,7 +1158,9 @@ impl Review {
 }
 
 fn previewable(file: &File) -> bool {
-    !file.binary && !file.unreadable_path
+    !file.binary
+        && !file.unreadable_path
+        && file.status != ev_protocol::git_review::FileStatus::Conflicted
 }
 
 /// Whole-message refusals from a server older than `Patch.unavailable`.

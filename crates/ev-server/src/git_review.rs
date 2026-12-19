@@ -504,6 +504,109 @@ mod tests {
     }
 
     #[test]
+    fn linked_worktree_conflicts_are_not_ordinary_patches() {
+        use ev_protocol::git_review::ChangeGroup::{Staged, Unstaged};
+        use std::fs;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let origin = root.join("origin");
+        let worktree = root.join("remote");
+        fs::create_dir_all(origin.join("nested")).unwrap();
+        run(&origin, &["init", "-q", "-b", "main"]);
+        for path in ["both.txt", "delete.txt", "ordinary.txt"] {
+            fs::write(origin.join("nested").join(path), "original\n").unwrap();
+        }
+        run(&origin, &["add", "--all"]);
+        run(&origin, &["commit", "-qm", "base"]);
+        run(
+            &origin,
+            &["worktree", "add", "-q", "-b", "ours", "../remote"],
+        );
+        fs::write(origin.join("nested/both.txt"), "theirs\n").unwrap();
+        fs::write(origin.join("nested/delete.txt"), "theirs\n").unwrap();
+        run(&origin, &["commit", "-qam", "incoming"]);
+        run(&worktree, &["rm", "-q", "nested/delete.txt"]);
+        fs::write(worktree.join("nested/both.txt"), "ours\n").unwrap();
+        run(&worktree, &["add", "nested/both.txt"]);
+        run(&worktree, &["commit", "-qm", "local"]);
+        let merge = Command::new("git")
+            .current_dir(&worktree)
+            .args([
+                "-c",
+                "user.name=Review",
+                "-c",
+                "user.email=review@example.test",
+                "merge",
+                "main",
+            ])
+            .status()
+            .unwrap();
+        assert_eq!(merge.code(), Some(1));
+        assert!(worktree.join(".git").is_file());
+        fs::write(worktree.join("nested/ordinary.txt"), "index\n").unwrap();
+        run(&worktree, &["add", "nested/ordinary.txt"]);
+        fs::write(worktree.join("nested/ordinary.txt"), "disk\n").unwrap();
+
+        let repo = repository(worktree.join("nested").to_str().unwrap()).unwrap();
+        assert_eq!(repo.root, worktree.to_str().unwrap());
+        let git = Git::new(&repo.root).unwrap();
+        git.verify_root().unwrap();
+        let summary = serde_json::to_value(git.worktree_summary().unwrap()).unwrap();
+        assert_eq!(
+            summary,
+            serde_json::json!({"unstaged":1,"staged":1,"conflicted":2})
+        );
+        let conflicted = serde_json::from_str("\"conflicted\"").unwrap();
+        let conflict_status = serde_json::from_str("\"conflicted\"").unwrap();
+        let conflict_refusal = serde_json::from_str("\"conflicted\"").unwrap();
+        let rows = git.worktree().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.group, row.file.path.as_str(), row.file.status))
+                .collect::<Vec<_>>(),
+            [
+                (Unstaged, "nested/ordinary.txt", FileStatus::Modified),
+                (Staged, "nested/ordinary.txt", FileStatus::Modified),
+                (conflicted, "nested/both.txt", conflict_status),
+                (conflicted, "nested/delete.txt", conflict_status),
+            ],
+        );
+        for path in ["nested/both.txt", "nested/delete.txt"] {
+            for group in [conflicted, Unstaged, Staged] {
+                let patch = git.worktree_patch(group, path).unwrap();
+                assert!(patch.diff.hunks.is_empty());
+                assert_eq!(patch.unavailable, Some(conflict_refusal));
+            }
+        }
+        let ordinary = git.worktree_patch(Unstaged, "nested/ordinary.txt").unwrap();
+        assert_eq!(ordinary.diff.hunks[0].lines, ["-index", "+disk"]);
+        let commit = git
+            .commits(&[repo.head.as_deref().unwrap()])
+            .unwrap()
+            .remove(0);
+        let history = git.files(&commit.trees()).unwrap();
+        run(&worktree, &["add", "nested/both.txt", "nested/delete.txt"]);
+        let git = Git::new(&repo.root).unwrap();
+        assert_eq!(
+            serde_json::to_value(git.worktree_summary().unwrap()).unwrap()["conflicted"],
+            0
+        );
+        assert_eq!(
+            git.worktree_patch(conflicted, "nested/both.txt")
+                .unwrap()
+                .unavailable,
+            Some(PatchUnavailable::Gone),
+        );
+        assert_eq!(git.files(&commit.trees()).unwrap(), history);
+    }
+
+    #[test]
     fn worktree_preview_refusals_stay_on_their_file() {
         use ev_protocol::git_review::ChangeGroup::{Staged, Unstaged, Untracked};
         use std::fs;

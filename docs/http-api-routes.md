@@ -320,7 +320,9 @@ Give `seq` and exactly one of `block` (one-based ordinal of closed Mermaid/SVG f
 | --- | --- | --- |
 | `POST /v1/git/review` | client | Reads a Git worktree on this server. Body contains an absolute `root` and a tagged `operation`. |
 
-The `checkouts` operation suggests directories with Git markers at the requested directory and among its direct children. It reports whether the list reached its scan limit. Discovery resolves a candidate to its canonical worktree and returns the refs and their commit IDs. Review operations read history, commit metadata, changed files and one file patch at a time. Use the discovered root and full commit IDs for subsequent reads. The endpoint reads committed Git objects without fetching or changing repository state.
+The `checkouts` operation suggests directories with Git markers at the requested directory and among its direct children. It reports whether the list reached its scan limit. Discovery resolves a candidate to its canonical worktree and returns the refs and their commit IDs. Review operations read history, commit metadata, changed files and one file patch at a time. Use the discovered root and full commit IDs for subsequent commit reads.
+
+`worktree_summary` counts staged, unstaged, and conflicted paths separately. `worktree` lists an unresolved path once as `conflicted`; `worktree_patch` returns that status without ordinary two-tree hunks. These reads do not fetch or change the repository.
 
 ## Terminals
 A terminal is a shell that the server runs in a session's working directory.

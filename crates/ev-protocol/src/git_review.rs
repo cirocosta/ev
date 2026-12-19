@@ -104,12 +104,14 @@ pub enum ChangeGroup {
     Unstaged,
     Staged,
     Untracked,
+    Conflicted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeSummary {
     pub unstaged: usize,
     pub staged: usize,
+    pub conflicted: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +176,7 @@ pub enum FileStatus {
     Modified,
     Deleted,
     TypeChanged,
+    Conflicted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +197,8 @@ pub enum PatchUnavailable {
     Unsupported,
     /// The listed change was gone by the time the preview was read.
     Gone,
+    /// The index still has unresolved entries for this path.
+    Conflicted,
     /// A reason added after this viewer was built.
     #[serde(other)]
     Unknown,

@@ -492,6 +492,7 @@ impl PreparedPatch {
             PatchUnavailable::Oversized => "This file is too large to preview.",
             PatchUnavailable::Unsupported => "This file cannot be previewed.",
             PatchUnavailable::Gone => "This file changed before its preview was read.",
+            PatchUnavailable::Conflicted => "Unresolved conflict. No two-tree diff is available.",
             PatchUnavailable::Unknown => "Preview unavailable.",
         })
     }
@@ -922,6 +923,10 @@ impl Diff {
         if file.unreadable_path {
             contents.push(Content::Header(
                 "The filename is not UTF-8. Preview unavailable.".into(),
+            ));
+        } else if file.status == FileStatus::Conflicted {
+            contents.push(Content::Header(
+                "Unresolved conflict. No two-tree diff is available.".into(),
             ));
         } else if file.binary {
             contents.push(Content::Header("Binary file changed.".into()));

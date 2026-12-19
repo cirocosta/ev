@@ -559,6 +559,7 @@ fn history(
                     for (index, side, mark) in [
                         (0, super::WorktreeSide::Unstaged, "○"),
                         (1, super::WorktreeSide::Staged, "◇"),
+                        (2, super::WorktreeSide::Conflicted, "!"),
                     ] {
                         let count = rv.worktree_rows[index];
                         if count == 0 {
@@ -971,6 +972,7 @@ fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: b
         FileStatus::Deleted => ("−", role::DANGER),
         FileStatus::TypeChanged => ("T", role::TEXT_2),
         FileStatus::Modified => ("M", role::TEXT_2),
+        FileStatus::Conflicted => ("!", role::DANGER),
     };
     let id = file_id(index);
     let row = Style::row()
