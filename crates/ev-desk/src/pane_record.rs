@@ -21,6 +21,7 @@ impl Desk {
                 let view = self.views.get(serial)?;
                 let extra = std::collections::BTreeMap::new();
                 Some(match &view.body {
+                    Body::File(tab) if tab.host.adapter().is_transcript() => return None,
                     Body::File(tab) => Tab::FileReference {
                         file: tab.as_ref().into(),
                         extra,

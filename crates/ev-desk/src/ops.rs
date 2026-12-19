@@ -1021,6 +1021,7 @@ impl Desk {
                         self.clipboard_copy_reply = Some((request, answer));
                     }
                 }
+                Mail::TranscriptPath(reply) => self.transcript_paths.push(reply),
                 #[cfg(any(test, feature = "probe"))]
                 Mail::ProbeCopy(text) => ui.clipboard_set(&text),
                 Mail::Memory(owner, ticket, answer) => self.memory_answer(&owner, &ticket, answer),

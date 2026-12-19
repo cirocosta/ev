@@ -585,7 +585,26 @@ impl Source for ClientSource {
     }
 
     fn open_file(&self, session: SessionKey, path: String) -> BoxFuture<'static, crate::OpenFile> {
-        Box::pin(requests::open_file(Arc::clone(&self.inner), session, path))
+        Box::pin(requests::open_file(
+            Arc::clone(&self.inner),
+            session,
+            path,
+            None,
+        ))
+    }
+
+    fn open_file_routed(
+        &self,
+        session: SessionKey,
+        path: String,
+        route: crate::DirectoryRoute,
+    ) -> BoxFuture<'static, crate::OpenFile> {
+        Box::pin(requests::open_file(
+            Arc::clone(&self.inner),
+            session,
+            path,
+            Some(route),
+        ))
     }
 
     fn check_file(

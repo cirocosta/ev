@@ -161,6 +161,9 @@ impl Desk {
                 inbox.push(Mail::ClipboardCopy(request, answer), &waker);
             });
         }
+        if std::mem::take(&mut out.open_transcript) {
+            self.request_transcript(serial, key);
+        }
         if let Some(save) = out.save.take() {
             self.save_field(serial, key, save);
         }
@@ -211,6 +214,91 @@ impl Desk {
             self.return_from_rename(origin);
         }
         self.settle_goals();
+    }
+
+    fn request_transcript(&mut self, serial: u64, key: &SessionKey) {
+        let Some(details) = self.details.get_mut(key) else {
+            return;
+        };
+        details.transcript_ticket += 1;
+        let ticket = details.transcript_ticket;
+        let host = NoticeHost::Resource(Resource::View(serial));
+        if !self.transcript_file_available(key) {
+            self.notify_at(
+                host,
+                "Open Transcript requires a session with native file access".into(),
+            );
+            return;
+        }
+        let hub = self.wiring.hub();
+        let Some(route) = hub.registered_route(&key.machine) else {
+            self.notify_at(
+                host,
+                "Could not open transcript: the machine connection is unavailable".into(),
+            );
+            return;
+        };
+        let reply_key = key.clone();
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        hub.journal_path(key, move |answer| {
+            inbox.push(
+                Mail::TranscriptPath(crate::wiring::TranscriptPath {
+                    serial,
+                    key: reply_key,
+                    ticket,
+                    route,
+                    answer,
+                }),
+                &waker,
+            );
+        });
+    }
+
+    fn transcript_file_available(&self, key: &SessionKey) -> bool {
+        // a pod's absolute file paths name its snapshot, not server storage
+        self.local.is_none()
+            && self
+                .tabs
+                .find(key)
+                .and_then(|at| self.tabs.get(at))
+                .is_some_and(|tab| tab.data.facts().facts.pod_workspace.is_none())
+    }
+
+    pub(crate) fn finish_transcript_paths(&mut self) {
+        for reply in std::mem::take(&mut self.transcript_paths) {
+            let resource = Resource::View(reply.serial);
+            let Some((pane, _)) = self.resource_origin(resource) else {
+                continue;
+            };
+            if self.views.find_details(&reply.key) != Some(reply.serial)
+                || !self
+                    .details
+                    .get(&reply.key)
+                    .is_some_and(|d| d.transcript_ticket == reply.ticket)
+                || !self.transcript_file_available(&reply.key)
+                || !reply.route.is_current()
+                || Some(&reply.route)
+                    != self
+                        .wiring
+                        .hub()
+                        .registered_route(&reply.key.machine)
+                        .as_ref()
+            {
+                continue;
+            }
+            let why = match reply.answer {
+                Ok(path) if path.starts_with('/') && !path.ends_with('/') => {
+                    self.open_transcript_file(pane, &reply.key, path, reply.route);
+                    continue;
+                }
+                Ok(_) => "the source did not return an absolute file path".into(),
+                Err(error) => error.to_string(),
+            };
+            self.notify_at(
+                NoticeHost::Resource(resource),
+                format!("Could not open transcript: {why}"),
+            );
+        }
     }
 
     /// Follows the changes of the goal that were sent: the goal itself

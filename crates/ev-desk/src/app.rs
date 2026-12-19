@@ -196,6 +196,7 @@ pub struct Desk {
     pub(crate) local: Option<crate::local::Workspace>,
     pub(crate) clipboard_copy_reply:
         Option<(ev_ui::ClipboardRequest, crate::wiring::ClipboardCopy)>,
+    pub(crate) transcript_paths: Vec<crate::wiring::TranscriptPath>,
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
@@ -755,6 +756,7 @@ impl Desk {
             monitor,
             local: None,
             clipboard_copy_reply: None,
+            transcript_paths: Vec::new(),
             notices,
             tabs: Tabs::default(),
             panes: crate::panes::Arrangement::default(),
@@ -2169,6 +2171,7 @@ impl App for Desk {
         self.declare_expansion(ui);
         self.declare_canvas(ui);
         self.finish_clipboard_copy(ui);
+        self.finish_transcript_paths();
         #[cfg(target_os = "macos")]
         self.sync_voice_menu();
         if std::mem::take(&mut self.again) {

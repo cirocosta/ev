@@ -130,6 +130,7 @@ pub struct Out {
     pub copy: Option<(usize, String)>,
     /// The click order of a request to copy the journal path.
     pub journal: Option<usize>,
+    pub(crate) open_transcript: bool,
     session_menu: Option<Point>,
     /// A field's new text to save (`""` resets it to automatic) and the
     /// generation of the editor that asked, 0 for a reset.
@@ -225,6 +226,7 @@ impl ShownTitle {
 #[derive(Default)]
 pub struct Details {
     pub edit: Editor,
+    pub(crate) transcript_ticket: u64,
     /// The Memory section: the session's memory panel.
     pub memory: super::memory::Panel,
     texts: Texts,
@@ -1312,7 +1314,7 @@ fn session_menu(ui: &mut Ui, styles: &Styles, session_id: &str, out: &mut Out) {
     }
     let size = ui.input().size;
     let width = (size.w - 2.0 * space::S8).clamp(1.0, 200.0);
-    let height = 2.0 * (Popup::MENU.padding + Popup::MENU.row);
+    let height = 2.0 * Popup::MENU.padding + 3.0 * Popup::MENU.row;
     let at = Point::new(
         at.x.min((size.w - width - space::S8).max(0.0)),
         at.y.min((size.h - height - space::S8).max(0.0)),
@@ -1337,6 +1339,16 @@ fn session_menu(ui: &mut Ui, styles: &Styles, session_id: &str, out: &mut Out) {
         ) && let Some(order) = ui.last_click_order(ui.scoped(path))
         {
             out.journal = Some(order);
+            close = true;
+        }
+        if popup::item(
+            ui,
+            styles,
+            &Popup::MENU,
+            Id::new("open"),
+            Item::new("Open Transcript"),
+        ) {
+            out.open_transcript = true;
             close = true;
         }
         if opening.is_some() {
