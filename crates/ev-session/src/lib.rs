@@ -21,6 +21,7 @@ mod input;
 pub mod jira;
 mod journal;
 mod lifecycle;
+mod transcript_read;
 use lifecycle::CreateIdentity;
 mod memory;
 mod operations;

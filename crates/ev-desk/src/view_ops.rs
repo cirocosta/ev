@@ -358,7 +358,11 @@ impl Desk {
             .as_ref()
             .filter(|(shown, _)| *shown == serial)
             .map(|(_, witness)| witness.clone());
-        let cx = Context { key: &key, now };
+        let cx = Context {
+            key: &key,
+            now,
+            serial,
+        };
         let (styles, marks) = (&self.styles, &mut self.marks);
         let mut out = details::Out::default();
         ui.scope(Id::new("view").with(serial), |ui| {
@@ -369,7 +373,7 @@ impl Desk {
         });
         details.pending_goal = Some((serial, pending));
         crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
-        self.details_out(ui, serial, &key, &mut out);
+        self.details_out(ui, serial, &key, &snap, &mut out);
     }
 
     fn prompt_page(&mut self, ui: &mut Ui, serial: u64) {

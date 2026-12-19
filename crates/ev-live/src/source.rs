@@ -745,6 +745,24 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source does not route file status")) })
     }
 
+    /// Bind a presented follow origin to a registration for one transcript read.
+    /// Sources that cannot verify the association must refuse.
+    fn transcript_route(&self, machine: &str, origin: &DirectoryRoute) -> Option<DirectoryRoute> {
+        let _ = (machine, origin);
+        None
+    }
+
+    /// Read a frozen journal incarnation on its bound registration, or refuse.
+    fn transcript(
+        &self,
+        session: SessionKey,
+        expected: String,
+        route: DirectoryRoute,
+    ) -> BoxFuture<'static, Result<String, RequestError>> {
+        let _ = (session, expected, route);
+        Box::pin(async { Err(RequestError::new("this source does not read transcripts")) })
+    }
+
     /// The text of one file of `session`'s workspace (`path` is relative
     /// to it) and its version. A source that has no files keeps this
     /// default, which refuses.

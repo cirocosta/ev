@@ -2142,6 +2142,33 @@ impl Hub {
         run_files(&self.inner, FileClass::Background, future, done);
     }
 
+    /// Bind the presented follow origin to the live one-shot registration.
+    pub fn transcript_route(
+        &self,
+        machine: &str,
+        origin: &crate::DirectoryRoute,
+    ) -> Result<crate::DirectoryRoute, RequestError> {
+        self.inner
+            .source
+            .transcript_route(machine, origin)
+            .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))
+    }
+
+    /// Capture one transcript over its bound registration on the bounded file lane.
+    pub fn transcript(
+        &self,
+        session: &SessionKey,
+        expected: String,
+        route: crate::DirectoryRoute,
+        done: impl FnOnce(Result<String, RequestError>) + Send + 'static,
+    ) {
+        let future = self
+            .inner
+            .source
+            .transcript(session.clone(), expected, route);
+        run_file(&self.inner, FileClass::Interactive, None, future, done);
+    }
+
     /// The path of the file that holds `session`'s journal on its
     /// machine, for the details panel's "Started" line. `done` runs on a
     /// runtime thread. A session that runs in a pod has its journal on

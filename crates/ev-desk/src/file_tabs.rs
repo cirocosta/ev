@@ -238,7 +238,7 @@ pub fn normalized(path: &str) -> String {
 
 enum InitialLoad {
     Read,
-    Transcript(ev_live::DirectoryRoute),
+    Transcript(String),
     OnShow,
     Staged(Result<Loaded, LoadFailure>),
 }
@@ -248,10 +248,13 @@ impl Desk {
         &mut self,
         origin: crate::panes::PaneId,
         session: &SessionKey,
-        path: String,
-        route: ev_live::DirectoryRoute,
+        text: String,
     ) {
-        let identity = identity_of(&session.machine, &Arc::from(""), path);
+        let identity = identity_of(
+            &session.machine,
+            &Arc::from(""),
+            format!("{}.jsonl", session.id),
+        );
         // a fresh snapshot must not inherit an editable tab's draft or route
         let serial = self.make_file_tab(
             origin,
@@ -259,7 +262,7 @@ impl Desk {
             identity,
             0,
             None,
-            InitialLoad::Transcript(route),
+            InitialLoad::Transcript(text),
         );
         self.show_file(serial);
     }
@@ -494,9 +497,7 @@ impl Desk {
             &identity.path,
             shared_root,
         );
-        if let InitialLoad::Transcript(route) = &initial {
-            adapter.transcript_route = Some(route.clone());
-        }
+        adapter.transcript = matches!(initial, InitialLoad::Transcript(_));
         adapter.local = self.local.is_some() && !adapter.is_transcript();
         let transcript = adapter.is_transcript();
         let mut host = Host::new(adapter, Id::new("editor"), EditEnv::from(&self.cx), post);
@@ -506,7 +507,12 @@ impl Desk {
         host.set_line((line as usize).max(1));
         let unstarted = matches!(initial, InitialLoad::OnShow);
         match initial {
-            InitialLoad::Read | InitialLoad::Transcript(_) => host.start(),
+            InitialLoad::Read => host.start(),
+            InitialLoad::Transcript(text) => host.stage_load(Ok(Loaded {
+                text,
+                version: None,
+                head: None,
+            })),
             InitialLoad::OnShow => {}
             InitialLoad::Staged(result) => host.stage_load(result),
         }

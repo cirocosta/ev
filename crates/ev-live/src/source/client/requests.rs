@@ -1038,6 +1038,20 @@ pub(super) async fn delete_session(
     deleted.map_err(|error| delete_error(&error))
 }
 
+pub(super) async fn transcript(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    expected: String,
+    route: crate::DirectoryRoute,
+) -> Result<String, RequestError> {
+    let transport = session_transport(&inner, &session.machine, Some(&route)).await?;
+    let answer = transport.transcript(&session.id, &expected).await;
+    if !route.is_current() {
+        return Err(RequestError::new(crate::source::START_ROUTE_LOST));
+    }
+    answer.map_err(|error| RequestError::new(&client_error_text(&error)))
+}
+
 /// Where the server of `session`'s machine keeps its journal.
 pub(super) async fn journal_path(
     inner: Arc<Inner>,

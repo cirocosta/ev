@@ -727,6 +727,26 @@ impl Transport {
         .await
     }
 
+    /// Read only the selected journal incarnation, with no legacy fallback.
+    pub async fn transcript(&self, session: &str, expected: &str) -> Result<String, Error> {
+        let path = crate::incarnation_path(session, expected, "transcript")?;
+        let reply = self
+            .exchange(
+                self.request(reqwest::Method::GET, &path),
+                ev_protocol::MAX_FILE_BYTES,
+            )
+            .await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        if reply.body.contains(&0) {
+            return Err(Error::Decode("invalid transcript text".into()));
+        }
+        std::str::from_utf8(&reply.body)
+            .map(str::to_owned)
+            .map_err(|_| Error::Decode("invalid transcript text".into()))
+    }
+
     /// Read working text without Git, as [`Client::file_working`] does.
     pub async fn file_working(
         &self,

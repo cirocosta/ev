@@ -1140,7 +1140,7 @@ impl Manager {
         Ok(state)
     }
 
-    fn verify_lifecycle_binding(
+    pub(super) fn verify_lifecycle_binding(
         &self,
         description: &Value,
         workspace: Option<&Value>,

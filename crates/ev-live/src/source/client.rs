@@ -514,6 +514,14 @@ impl Source for ClientSource {
         self.inner.registry.registered_route(machine)
     }
 
+    fn transcript_route(
+        &self,
+        machine: &str,
+        origin: &crate::DirectoryRoute,
+    ) -> Option<crate::DirectoryRoute> {
+        self.inner.registry.transcript_route(machine, origin)
+    }
+
     fn host_directories(
         &self,
         machine: Arc<str>,
@@ -661,6 +669,20 @@ impl Source for ClientSource {
         session: SessionKey,
     ) -> BoxFuture<'static, Result<(), crate::archive_ops::DeleteError>> {
         Box::pin(requests::delete_session(Arc::clone(&self.inner), session))
+    }
+
+    fn transcript(
+        &self,
+        session: SessionKey,
+        expected: String,
+        route: crate::DirectoryRoute,
+    ) -> BoxFuture<'static, Result<String, RequestError>> {
+        Box::pin(requests::transcript(
+            Arc::clone(&self.inner),
+            session,
+            expected,
+            route,
+        ))
     }
 
     fn journal_path(

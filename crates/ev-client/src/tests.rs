@@ -1766,6 +1766,36 @@ fn the_async_upload_posts_what_the_blocking_upload_posts() {
 }
 
 #[test]
+fn guarded_transcript_uses_only_the_distinct_bounded_route() {
+    let limit = ev_protocol::MAX_FILE_BYTES;
+    for (status, text, expected_error) in [
+        (404, "not found".into(), true),
+        (200, "x".repeat(limit), false),
+        (200, "x".repeat(limit + 1), true),
+        (200, "text\0".into(), true),
+    ] {
+        let (client, server) = raw_server(vec![(status, text.clone())]);
+        let transport = client.transport().unwrap();
+        let result = block_on(transport.transcript("s1", "life"));
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].0,
+            "GET /v1/sessions/s1/incarnations/life/transcript HTTP/1.1"
+        );
+        if expected_error {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap(), text);
+        }
+        assert!(matches!(
+            block_on(transport.transcript("s1", "")),
+            Err(Error::Invalid(_))
+        ));
+    }
+}
+
+#[test]
 fn guarded_uploads_use_the_distinct_route_and_never_fall_back() {
     let reply = r#"{"ref":"abc123","name":"","mime":"image/png","size":1,"width":1,"height":1}"#;
     let (client, task) = raw_server(vec![(200, reply.into())]);

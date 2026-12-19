@@ -1074,15 +1074,25 @@ impl Desk {
                         if let Some(view) = self.views.get(serial)
                             && matches!(&view.body, crate::views::Body::Details)
                             && let Some(details) = self.details.get_mut(&view.owner)
-                            && details
+                        {
+                            if details
                                 .pending_goal
                                 .as_ref()
                                 .is_some_and(|(pending, _)| *pending == serial)
-                        {
-                            details.shown_goal = details
-                                .pending_goal
-                                .take()
-                                .and_then(|(serial, goal)| goal.map(|goal| (serial, goal)));
+                            {
+                                details.shown_goal = details
+                                    .pending_goal
+                                    .take()
+                                    .and_then(|(serial, goal)| goal.map(|goal| (serial, goal)));
+                            }
+                            if details
+                                .pending_transcript
+                                .as_ref()
+                                .is_some_and(|(pending, _)| *pending == serial)
+                                && let Some((_, presented)) = details.pending_transcript.take()
+                            {
+                                details.shown_transcript = presented;
+                            }
                         }
                         if !self.paint_file(cx, serial)
                             && !self.paint_preview_tab(cx, serial)

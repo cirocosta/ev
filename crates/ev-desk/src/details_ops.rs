@@ -9,7 +9,7 @@ use ev_protocol::command::{ExpectGoal, ExpectTitle};
 use ev_ui::{Id, Ui};
 
 use crate::app::{Desk, NoticeHost};
-use crate::chrome::details::{Field, FieldSave, GoalAct, GoalWitness, Out};
+use crate::chrome::details::{Field, FieldSave, GoalAct, GoalWitness, Out, TranscriptWitness};
 use crate::memory_ops::Owner;
 use crate::pane_ops::Origin;
 use crate::panes::Resource;
@@ -142,6 +142,7 @@ impl Desk {
         ui: &mut Ui,
         serial: u64,
         key: &SessionKey,
+        snap: &ev_live::SessionSnap,
         out: &mut Out,
     ) {
         if let Some((order, text)) = out.copy.take() {
@@ -161,8 +162,8 @@ impl Desk {
                 inbox.push(Mail::ClipboardCopy(request, answer), &waker);
             });
         }
-        if std::mem::take(&mut out.open_transcript) {
-            self.request_transcript(serial, key);
+        if let Some(witness) = out.open_transcript.take() {
+            self.request_transcript(serial, key, snap, witness);
         }
         if let Some(save) = out.save.take() {
             self.save_field(serial, key, save);
@@ -216,83 +217,116 @@ impl Desk {
         self.settle_goals();
     }
 
-    fn request_transcript(&mut self, serial: u64, key: &SessionKey) {
-        let Some(details) = self.details.get_mut(key) else {
-            return;
-        };
-        details.transcript_ticket += 1;
-        let ticket = details.transcript_ticket;
+    fn request_transcript(
+        &mut self,
+        serial: u64,
+        key: &SessionKey,
+        snap: &ev_live::SessionSnap,
+        witness: Result<TranscriptWitness, &'static str>,
+    ) {
         let host = NoticeHost::Resource(Resource::View(serial));
-        if !self.transcript_file_available(key) {
+        if self.local.is_some() || snap.facts.pod_workspace.is_some() {
             self.notify_at(
                 host,
                 "Open Transcript requires a session with native file access".into(),
             );
             return;
         }
-        let hub = self.wiring.hub();
-        let Some(route) = hub.registered_route(&key.machine) else {
-            self.notify_at(
-                host,
-                "Could not open transcript: the machine connection is unavailable".into(),
-            );
+        let witness = match witness {
+            Ok(witness)
+                if witness.serial == serial && self.transcript_owner_is_current(key, &witness) =>
+            {
+                witness
+            }
+            Ok(_) => {
+                self.notify_at(
+                    host,
+                    "Could not open transcript: the session changed".into(),
+                );
+                return;
+            }
+            Err(why) => {
+                self.notify_at(host, format!("Could not open transcript: {why}"));
+                return;
+            }
+        };
+        let registration = match self
+            .wiring
+            .hub()
+            .transcript_route(&key.machine, &witness.origin)
+        {
+            Ok(route) => route,
+            Err(why) => {
+                self.notify_at(host, format!("Could not open transcript: {why}"));
+                return;
+            }
+        };
+        let Some(details) = self.details.get_mut(key) else {
             return;
         };
+        details.transcript_ticket += 1;
+        let ticket = details.transcript_ticket;
+        let expected = witness.incarnation.clone();
         let reply_key = key.clone();
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        hub.journal_path(key, move |answer| {
-            inbox.push(
-                Mail::TranscriptPath(crate::wiring::TranscriptPath {
-                    serial,
-                    key: reply_key,
-                    ticket,
-                    route,
-                    answer,
-                }),
-                &waker,
-            );
-        });
+        self.wiring
+            .hub()
+            .transcript(key, expected, registration.clone(), move |answer| {
+                inbox.push(
+                    Mail::TranscriptRead(crate::wiring::TranscriptRead {
+                        witness,
+                        registration,
+                        key: reply_key,
+                        ticket,
+                        answer,
+                    }),
+                    &waker,
+                );
+            });
     }
 
-    fn transcript_file_available(&self, key: &SessionKey) -> bool {
-        // a pod's absolute file paths name its snapshot, not server storage
-        self.local.is_none()
+    fn transcript_owner_is_current(&self, key: &SessionKey, witness: &TranscriptWitness) -> bool {
+        self.views.find_details(key) == Some(witness.serial)
+            && self.local.is_none()
             && self
                 .tabs
                 .find(key)
                 .and_then(|at| self.tabs.get(at))
-                .is_some_and(|tab| tab.data.facts().facts.pod_workspace.is_none())
+                .is_some_and(|tab| {
+                    let snap = tab.data.slot().load();
+                    snap.facts.pod_workspace.is_none()
+                        && snap.transcript_owner()
+                            == Some((witness.incarnation.as_str(), &witness.origin))
+                })
     }
 
-    pub(crate) fn finish_transcript_paths(&mut self) {
-        for reply in std::mem::take(&mut self.transcript_paths) {
-            let resource = Resource::View(reply.serial);
+    pub(crate) fn finish_transcript_reads(&mut self) {
+        for reply in std::mem::take(&mut self.transcript_reads) {
+            let resource = Resource::View(reply.witness.serial);
             let Some((pane, _)) = self.resource_origin(resource) else {
                 continue;
             };
             if pane != self.panes.command()
-                || self.views.find_details(&reply.key) != Some(reply.serial)
                 || !self
                     .details
                     .get(&reply.key)
                     .is_some_and(|d| d.transcript_ticket == reply.ticket)
-                || !self.transcript_file_available(&reply.key)
-                || !reply.route.is_current()
-                || Some(&reply.route)
-                    != self
-                        .wiring
-                        .hub()
-                        .registered_route(&reply.key.machine)
-                        .as_ref()
+                || !self.transcript_owner_is_current(&reply.key, &reply.witness)
+                || !reply.registration.is_current()
+                || self
+                    .wiring
+                    .hub()
+                    .registered_route(&reply.key.machine)
+                    .as_ref()
+                    != Some(&reply.registration)
             {
                 continue;
             }
             let why = match reply.answer {
-                Ok(path) if path.starts_with('/') && !path.ends_with('/') => {
-                    self.open_transcript_file(pane, &reply.key, path, reply.route);
+                Ok(text) => {
+                    self.open_transcript_file(pane, &reply.key, text);
                     continue;
                 }
-                Ok(_) => "the source did not return an absolute file path".into(),
                 Err(error) => error.to_string(),
             };
             self.notify_at(

@@ -147,7 +147,7 @@ pub(crate) fn components(path: &str) -> Result<Vec<&str>> {
     }
     Ok(parts)
 }
-fn check_metadata(metadata: &Metadata) -> Result<()> {
+pub(super) fn check_metadata(metadata: &Metadata) -> Result<()> {
     if !metadata.is_file() || metadata.len() > MAX_FILE as u64 {
         return Err(SessionError::invalid(
             "file must be a regular text file of at most 2.5 MiB",
