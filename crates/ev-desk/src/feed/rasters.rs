@@ -18,7 +18,7 @@ const REJECTED_LIMIT: usize = 32;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 type Answer = Result<Arc<[u8]>, RequestError>;
 
-#[cfg(feature = "probe")]
+#[cfg(any(test, feature = "probe"))]
 thread_local! {
     pub(super) static WORK_HERE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
@@ -39,7 +39,9 @@ pub(super) struct Target {
 #[derive(Default)]
 struct Paths {
     eligible: VecDeque<(Arc<str>, Arc<str>)>,
-    rejected: VecDeque<Arc<str>>,
+    rejected: Vec<Arc<str>>,
+    rejected_hits: usize,
+    new_rejected: Vec<Arc<str>>,
 }
 
 impl Paths {
@@ -50,7 +52,15 @@ impl Paths {
             self.eligible.push_back(found);
             return Some(path);
         }
-        if self.rejected.contains(url) {
+        if let Some(at) = self.rejected.iter().position(|prior| prior == url) {
+            // partition hits into a prefix, counting each URL only once
+            if at >= self.rejected_hits {
+                self.rejected.swap(at, self.rejected_hits);
+                self.rejected_hits += 1;
+            }
+            return None;
+        }
+        if self.new_rejected.contains(url) {
             return None;
         }
         if let Some(path) = path(root, url) {
@@ -61,12 +71,21 @@ impl Paths {
                 .push_back((Arc::clone(url), Arc::clone(&path)));
             Some(path)
         } else {
-            if self.rejected.len() == REJECTED_LIMIT {
-                self.rejected.pop_front();
+            if self.new_rejected.len() < REJECTED_LIMIT - self.rejected_hits {
+                self.new_rejected.push(Arc::clone(url));
             }
-            self.rejected.push_back(Arc::clone(url));
             None
         }
+    }
+
+    fn finish_scan(&mut self) {
+        // a miss must not evict a retained URL before the scan reaches it.
+        // replace only unvisited entries so a different scroll window can warm.
+        self.rejected.truncate(self.rejected_hits);
+        self.new_rejected
+            .truncate(REJECTED_LIMIT - self.rejected_hits);
+        self.rejected.append(&mut self.new_rejected);
+        self.rejected_hits = 0;
     }
 }
 
@@ -162,6 +181,7 @@ impl Rasters {
         waker: &ev_host::Waker,
     ) -> Vec<u64> {
         let targets: [Option<Target>; LIMIT] = std::array::from_fn(|_| targets.next());
+        self.paths.lock().finish_scan();
         let mut changed = Vec::new();
         let mut entries = self.entries.lock();
         let mut at = 0;
@@ -243,7 +263,7 @@ impl Rasters {
             let cancel = CancellationToken::new();
             let (send, reply) = oneshot::channel();
             let wake = waker.clone();
-            #[cfg(feature = "probe")]
+            #[cfg(any(test, feature = "probe"))]
             WORK_HERE.with(|work| {
                 let (paths, reads) = work.get();
                 work.set((paths, reads + 1));
@@ -285,7 +305,7 @@ impl Drop for Rasters {
 }
 
 fn path(root: &str, url: &str) -> Option<Arc<str>> {
-    #[cfg(feature = "probe")]
+    #[cfg(any(test, feature = "probe"))]
     WORK_HERE.with(|work| {
         let (paths, reads) = work.get();
         work.set((paths + 1, reads));
@@ -347,18 +367,49 @@ mod tests {
                 state: State::Failed,
             });
         }
-        assert_eq!(
+        let sync = |urls: &[Arc<str>]| {
             rasters.sync(
                 urls.iter().enumerate().filter_map(target),
                 (&session, &root, 0),
                 (&hub.document_images(), None),
                 &waker,
-            ),
+            )
+        };
+        assert_eq!(
+            sync(&urls),
             [urls.len() as u64 - 1],
             "only the ninth eligible row is retired",
         );
-        assert_eq!(rasters.entries.lock().len(), LIMIT);
-        assert_eq!(rasters.paths.lock().rejected.len(), REJECTED_LIMIT);
+        let sync_unchanged = |urls: &[Arc<str>]| {
+            WORK_HERE.with(|work| work.set((0, 0)));
+            assert!(sync(urls).is_empty());
+            assert_eq!(rasters.entries.lock().len(), LIMIT);
+            assert_eq!(rasters.paths.lock().rejected.len(), REJECTED_LIMIT);
+            WORK_HERE.with(std::cell::Cell::get)
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                sync_unchanged(&urls),
+                (2, 0),
+                "only the two overflow rejects should resolve again",
+            );
+        }
+        let mut scrolled = urls.clone();
+        for (n, url) in scrolled[..REJECTED_LIMIT + 2].iter_mut().enumerate() {
+            *url = format!("https://example.invalid/scrolled/{n}.png").into();
+        }
+        assert_eq!(sync_unchanged(&scrolled), ((REJECTED_LIMIT + 2) as u64, 0));
+        assert_eq!(
+            sync_unchanged(&scrolled),
+            (2, 0),
+            "the new scroll window should warm the rejection cache",
+        );
+        scrolled[..REJECTED_LIMIT + 2].rotate_right(2);
+        assert_eq!(
+            sync_unchanged(&scrolled),
+            (2, 0),
+            "early misses must not evict hits later in the scan",
+        );
         let rejected: Arc<str> = "/other/now-valid.png".into();
         assert!(rasters.resolve(&root, &rejected).is_none());
         rasters.clear();
