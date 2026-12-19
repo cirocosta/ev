@@ -916,6 +916,88 @@ fn checkpoint_cleanup_does_not_hold_the_session_owner() {
 }
 
 #[test]
+fn discarding_archive_completes_while_checkpoint_cleanup_is_held() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let fixture = Fixture::new();
+    let session = fixture.create(&new_id(), "kind-ev").unwrap();
+    let pod = Fixture::pod(&session);
+    let live = cwd(&session).join("checkpoint.md");
+    fs::write(&live, "displaced\n").unwrap();
+    let wrote = session.toolset().execute(
+        &call(
+            "write_file",
+            json!({"path":"checkpoint.md","content":"published\n"}),
+        ),
+        &AtomicBool::new(false),
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    let init = fixture
+        .manager
+        .state_directory()
+        .unwrap()
+        .join("volumes/init");
+    assert_eq!(fs::read_dir(&init).unwrap().count(), 0);
+    let (held, wait_held) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel();
+    let (drained, wait_drain) = mpsc::channel();
+    let (archived, wait_archive) = mpsc::channel();
+    let stage_count = std::thread::scope(|scope| {
+        let manager = &fixture.manager;
+        let session = &session;
+        let checkpoint = scope.spawn(move || {
+            let _copying = lock(&session.checkpoint);
+            manager.checkpoint_once_before_cleanup(session, || {
+                held.send(()).unwrap();
+                wait_release.recv().unwrap();
+            })
+        });
+        let paused = wait_held.recv_timeout(Duration::from_secs(5));
+        if paused.is_err() {
+            // Don't unwind across a scoped thread that may still reach its gate.
+            let _ = release.send(());
+            paused.unwrap();
+        }
+        let stage_count = fs::read_dir(&init).map(Iterator::count);
+        let archive = scope.spawn(move || {
+            let result = manager.archive_loaded(
+                session,
+                "client",
+                ev_protocol::ArchiveRequest {
+                    force: true,
+                    ..Default::default()
+                },
+                |closed| drained.send(lock(&closed.inner).state.closed).unwrap(),
+            );
+            archived.send(result).unwrap();
+        });
+        let drain = wait_drain.recv_timeout(Duration::from_secs(5));
+        let done = wait_archive.recv_timeout(Duration::from_secs(5));
+        let _ = release.send(());
+        assert!(matches!(
+            checkpoint.join().unwrap(),
+            Ok(Checkpoint::Committed)
+        ));
+        archive.join().unwrap();
+        assert!(drain.unwrap(), "archive reaches drain only after close");
+        done.unwrap().unwrap();
+        stage_count.unwrap()
+    });
+    assert_eq!(
+        stage_count, 1,
+        "the replaced tree was still staged during archive"
+    );
+    assert_eq!(fs::read_dir(init).unwrap().count(), 0);
+    assert_eq!(fs::read_to_string(live).unwrap(), "published\n");
+    assert_eq!(fixture.pods.uid(&pod).unwrap(), None);
+    assert!(!fixture.pods.workspace(&pod).exists());
+    assert!(fixture.pods.packed_uids.lock().unwrap().is_empty());
+    let owner = lock(&session.inner);
+    assert!(owner.state.closed && owner.state.archive_complete());
+}
+
+#[test]
 fn turns_that_ran_nothing_in_the_pod_copy_nothing() {
     let fixture = Fixture::new();
     let session = fixture.create(&new_id(), "kind-ev").unwrap();
