@@ -13,7 +13,9 @@ use axum::{
 use ev_voice::{
     Error,
     controller::Request,
-    owner::{Control, OwnerConfig, TargetEvents, VoiceHost, VoiceOwner, VoiceState},
+    owner::{
+        Control, OwnerConfig, TargetEvents, UncertainAdmission, VoiceHost, VoiceOwner, VoiceState,
+    },
     realtime::{Config as RealtimeConfig, TokenSource},
     transcription::Credentials,
 };
@@ -369,29 +371,51 @@ impl VoiceHost for Host {
         session: &str,
         client: &str,
         input: &str,
+        incarnation: Option<&str>,
         request: Request,
     ) -> Result<(), Error> {
+        let input = ev_protocol::Input {
+            id: input.into(),
+            text: request.text,
+            mode: "steer".into(),
+            voice: Some(ev_protocol::VoiceInput {
+                request: request.id,
+                human: request.human_text,
+                revision: request.revision,
+                correction: request.correction,
+            }),
+            ..ev_protocol::Input::default()
+        };
+        let matches_owner = |status: ev_protocol::command::InputStatus| {
+            status.incarnation.as_deref() == incarnation
+        };
         if let Some(client) = self.remote(machine, client)? {
-            client.submit_with_timeout(
+            return match client.submit_voice_with_receipt(
                 session,
-                &ev_protocol::Input {
-                    id: input.into(),
-                    text: request.text,
-                    mode: "steer".into(),
-                    voice: Some(ev_protocol::VoiceInput {
-                        request: request.id,
-                        human: request.human_text,
-                        revision: request.revision,
-                        correction: request.correction,
-                    }),
-                    ..ev_protocol::Input::default()
-                },
+                &input,
+                incarnation,
                 Duration::from_secs(5),
-            )?;
-        } else {
-            self.sessions.get(session)?.voice_request(client,json!({"input":input,"id":request.id,"text":request.text,"human_text":request.human_text,"revision":request.revision,"correction":request.correction}))?;
+            ) {
+                Ok(()) => Ok(()),
+                Err(failure) if failure.uncertain => {
+                    Err(UncertainAdmission(failure.error.into()).into())
+                }
+                Err(failure) => Err(failure.error.into()),
+            };
         }
-        Ok(())
+        let owner = self.sessions.get(session)?;
+        let id = input.id.clone();
+        match owner.submit_receipt(client, input, incarnation) {
+            Ok(_) => Ok(()),
+            Err(error) if error.code.as_str() == "unavailable" => {
+                if owner.input_status(&id).is_ok_and(matches_owner) {
+                    Ok(())
+                } else {
+                    Err(UncertainAdmission(error.into()).into())
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
     }
     fn record(
         &self,
