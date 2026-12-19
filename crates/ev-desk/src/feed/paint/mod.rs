@@ -53,7 +53,7 @@ use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::{Align, Lines, ShapeCache, Shaped, StyleRun, TextStyle};
 use ev_edit::highlight::Span;
-use ev_live::row::model::BlockKind;
+use ev_live::row::model::{BlockKind, Role};
 use ev_live::{RowBody, SessionKey};
 use ev_ui::slot;
 use ev_ui::surface::{Prepare, PrepareCx, Prepared};
@@ -74,11 +74,27 @@ pub const LEVEL: f32 = 24.0;
 /// kind icon of 16 (4 on each side).
 pub const GUTTER_CHEVRON: f32 = 12.0;
 pub const GUTTER_KIND: f32 = 16.0;
-/// The height of the one-line rows of an activity (a tool call, a group
-/// header): one label line.
+/// One line of activity text, including wrapped commentary and steps.
 pub const LINE: f32 = LABEL;
 /// The line height of single-line labels, so mixed sizes share a baseline.
 pub const LABEL: f32 = 18.0;
+
+/// Activity has one size and line height. Section titles alone use medium
+/// weight; secondary text changes ink, not size. Metadata stays smaller.
+fn activity_text(st: &Styles, ink: u8) -> TextStyle {
+    lined(tint(st.row_title, ink), LINE)
+}
+
+fn activity_title(st: &Styles) -> TextStyle {
+    lined(st.row_title_new, LINE)
+}
+
+fn activity_path(st: &Styles) -> TextStyle {
+    TextStyle {
+        font: st.mono_dim.font,
+        ..activity_text(st, slot::TEXT_DIM)
+    }
+}
 
 /// The gap above a row, from the scale and the kinds of the row and of the
 /// row above it: 4 between the rows of a group and between the items of a
@@ -123,23 +139,27 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             _ if one_message => S16,
             _ => S24,
         },
+        RowBody::Text(b) if b.role == Role::Note => match before {
+            Before::Plan => S8,
+            Before::Call | Before::Detail => S4,
+            _ => S24,
+        },
         // the text of a thought: under its head, then between paragraphs
         RowBody::Text(_) => match before {
             Before::Call => S8,
             Before::Detail => S12,
             _ => S16,
         },
+        RowBody::Plan(_) if row.nesting() > 1 => S8,
         RowBody::Tool(_)
         | RowBody::Child(_)
         | RowBody::Group(_)
         | RowBody::Thinking(_)
-        | RowBody::Memory(_) => {
-            if row.nesting() > 1 && matches!(before, Before::Call | Before::Detail) {
-                S4
-            } else {
-                S24
-            }
-        }
+        | RowBody::Memory(_) => match before {
+            Before::Plan if row.nesting() > 1 => S8,
+            Before::Call | Before::Detail if row.nesting() > 1 => S4,
+            _ => S24,
+        },
         RowBody::MemoryFact(_) if matches!(before, Before::Call | Before::Detail) => S4,
         RowBody::Output(o) if o.more => 0.0,
         RowBody::Diff(d) if d.more => 0.0,
@@ -569,7 +589,7 @@ impl<'a, 'b> Canvas<'a, 'b> {
 /// than a group, and the file and case rows of a test run, share the
 /// last edge.
 pub fn indent_of(row: &FeedRow) -> f32 {
-    let deepest = if hangs_icons(row.body()) {
+    let deepest = if has_text_gutter(row.body()) {
         LEVEL
     } else {
         2.0 * LEVEL
@@ -577,20 +597,19 @@ pub fn indent_of(row: &FeedRow) -> f32 {
     (f32::from(row.nesting().saturating_sub(1)) * LEVEL).min(deepest)
 }
 
-/// Whether the row's icons hang in the gutter before its origin's text
-/// (a call, a group, a thinking head, a memory recall), which then
-/// starts one level after the origin.
-fn hangs_icons(body: &RowBody) -> bool {
-    matches!(
-        body,
-        RowBody::Tool(_)
-            | RowBody::Child(_)
-            | RowBody::Group(_)
-            | RowBody::Thinking(_)
-            | RowBody::Memory(_)
-            | RowBody::Plan(_)
-            | RowBody::Originals(_)
-    )
+/// Activity leaves a gutter before the text, even without an icon.
+fn has_text_gutter(body: &RowBody) -> bool {
+    matches!(body, RowBody::Text(b) if b.role == Role::Note)
+        || matches!(
+            body,
+            RowBody::Tool(_)
+                | RowBody::Child(_)
+                | RowBody::Group(_)
+                | RowBody::Thinking(_)
+                | RowBody::Memory(_)
+                | RowBody::Plan(_)
+                | RowBody::Originals(_)
+        )
 }
 
 /// Whether the old viewer draws the row as part of an activity: under a
@@ -680,7 +699,7 @@ impl FeedPrepare {
             RowBody::Approval(a) => ask::estimate_approval(row, a, w),
             RowBody::Question(q) => ask::estimate_question_row(row, q, w),
             RowBody::AsyncQuestion(q) => ask::estimate_card(row, q, w),
-            RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown),
+            RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown, st),
             RowBody::MemoryFact(f) => note::estimate_fact(f, w),
             RowBody::Note(n) => note::estimate_note(n, w),
             RowBody::Setup(_) => note::ESTIMATE_SETUP,

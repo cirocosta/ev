@@ -130,8 +130,7 @@ impl Next {
 
 /// What the row before a row is, as far as the gap above the row cares:
 /// the gaps of the feed read the kind of both neighbors (see
-/// `paint::gap_above`). At most eight kinds: three bits of the row's
-/// revision.
+/// `paint::gap_above`). Four bits of the row's revision.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Before {
     /// The row is the first of the list.
@@ -150,7 +149,9 @@ pub enum Before {
     /// What is nested under a call: its output, a diff, a test run, the
     /// text of a thought.
     Detail,
-    /// A card: an approval, a question, a plan, a note, a turn's header
+    /// A checklist between activity rows.
+    Plan,
+    /// A card: an approval, a question, a note, a turn's header
     /// or end, the workspace line.
     Card,
 }
@@ -165,6 +166,7 @@ impl Before {
                 BlockKind::TableRow { .. } => Self::Table,
                 _ => Self::Block,
             },
+            RowBody::Text(t) if t.role == Role::Note => Self::Call,
             RowBody::Text(_)
             | RowBody::Output(_)
             | RowBody::Diff(_)
@@ -177,6 +179,7 @@ impl Before {
             | RowBody::Group(_)
             | RowBody::Thinking(_)
             | RowBody::Memory(_) => Self::Call,
+            RowBody::Plan(_) => Self::Plan,
             _ => Self::Card,
         }
     }
@@ -513,10 +516,10 @@ impl Row for FeedRow {
         // the data plane raises `rev` whenever a body changes; the fold
         // state, the chunks ahead and the cut are more bits of what the
         // painter draws
-        let rev = self.row.rev.wrapping_mul(128)
+        let rev = self.row.rev.wrapping_mul(256)
             | u32::from(self.open)
             | ((self.before as u32) << 1)
-            | ((self.next as u32) << 4);
+            | ((self.next as u32) << 5);
         let rev = match self.edit_line {
             Some(line) => rev.wrapping_mul(0x9E37_79B1) ^ line,
             None => rev,
