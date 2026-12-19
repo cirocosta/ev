@@ -32,6 +32,7 @@ use ev_ui::{Align, Geometry, Id, Sizing, Style, Ui};
 use crate::app::Desk;
 use crate::document::{Answered, Host, LoadFailure, Loaded, Phase, Poster, Step};
 use crate::file_doc::FileAdapter;
+use crate::json_preview::{self, Format as JsonFormat};
 use crate::md_preview::adopt::{FileRevision, PreviewBasis, PreviewText};
 use crate::md_preview_disk::DiskPreview;
 use crate::md_preview_ops::{PreviewOpen, Source};
@@ -155,11 +156,24 @@ pub struct FileTab {
     /// Made the first frame the preview shows and retained across modes
     /// that still show it.
     pub preview: Option<Box<crate::md_preview::MdPreview>>,
+    json: Option<Box<json_preview::View>>,
+    json_epoch: u64,
+    toggle_json: bool,
     /// The line of the file (from 0) the next preview shows at its top.
     pub(crate) preview_line: u32,
 }
 
 impl FileTab {
+    fn json_revision(&self) -> json_preview::Revision {
+        let editor = self.host.editor();
+        json_preview::Revision(
+            self.serial,
+            self.json_epoch,
+            editor.files.generation,
+            editor.document().buffer().revision(),
+        )
+    }
+
     /// The admitted route, independent of the view's visual owner.
     pub fn session(&self) -> &SessionKey {
         self.host.adapter().session()
@@ -526,6 +540,7 @@ impl Desk {
         self.claim_resource(Resource::View(serial));
         let tab = self.views.file_mut(serial).expect("admitted file");
         tab.host.adapter_mut().rebind(&route.session);
+        tab.json_epoch += 1;
         if let Some(preview) = tab.preview.take() {
             self.md_retirement.retire(self.wiring.hub(), preview);
         }
@@ -610,6 +625,9 @@ impl Desk {
             next_mode: None,
             preview_root: None,
             preview: None,
+            json: None,
+            json_epoch: 0,
+            toggle_json: false,
             preview_line: line.saturating_sub(1),
         };
         tab.describe();
@@ -823,6 +841,30 @@ impl Desk {
         }
     }
 
+    fn take_json_preview(&mut self) {
+        if let Some((revision, model)) = self.json_worker.take()
+            && self.resource_visible(Resource::View(revision.0))
+            && let Some(tab) = self.views.file_mut(revision.0)
+            && *tab.host.phase() == Phase::Ready
+            && tab.json_revision() == revision
+            && let Some(view) = &mut tab.json
+        {
+            view.adopt(revision, model);
+            self.again = true;
+        }
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn hold_json_preview_answer(&mut self, hold: bool) {
+        self.json_worker.hold = hold;
+        self.again = true;
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn json_preview_pending(&self) -> bool {
+        self.json_worker.pending()
+    }
+
     /// Declares the file's editor, preview, or both.
     #[allow(clippy::too_many_lines)] // one declaration of the page, top to bottom
     pub(crate) fn file_page(
@@ -842,6 +884,14 @@ impl Desk {
         let companion = self.preview_companion(serial).is_some();
         self.apply_file_mode(serial);
         self.sync_file_preview(serial);
+        if let Some(tab) = self.views.file_mut(serial)
+            && std::mem::take(&mut tab.toggle_json)
+        {
+            tab.json_epoch += 1;
+            tab.json = tab.json.is_none().then(Box::default);
+            tab.focus = tab.json.is_none();
+        }
+        self.take_json_preview();
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
@@ -861,6 +911,25 @@ impl Desk {
         let mut preview_out = crate::md_preview_ops::PageOut::default();
         let styles = self.styles;
         let (marks, float) = (&mut self.marks, &mut self.float_marks);
+        let json_format = JsonFormat::of(&tab.identity.path);
+        let revision = tab.json_revision();
+        let mut toggle_json = false;
+        if let Some(format) = json_format
+            && ui.presentation_visible()
+            && *tab.host.phase() == Phase::Ready
+            && tab
+                .json
+                .as_ref()
+                .is_some_and(|view| !view.current(revision))
+        {
+            self.json_worker.start(
+                self.wiring.hub(),
+                (&self.inbox, &self.cx.waker),
+                revision,
+                format,
+                tab.host.editor().document(),
+            );
+        }
         ui.scope(Id::new("file").with(serial), |ui| {
             let t = ui.theme();
             let (heading, caption) = (t.heading, t.caption);
@@ -871,6 +940,13 @@ impl Desk {
                     picked = crate::md_preview_ops::head(ui, &styles, tab.mode);
                 }
                 if *tab.host.phase() == Phase::Ready {
+                    if json_format.is_some() {
+                        toggle_json = json_preview::toggle(ui, &styles, tab.json.is_some());
+                        if let Some(view) = &mut tab.json {
+                            view.show(ui, &styles, revision);
+                            return;
+                        }
+                    }
                     let beside = tab.mode == FileMode::Split && width >= SIDE_BY_SIDE;
                     let body = if beside {
                         Style::row()
@@ -945,6 +1021,10 @@ impl Desk {
                 ui.spacer(Sizing::Fixed(0.0), Sizing::Fixed(0.0));
             });
         });
+        if toggle_json {
+            tab.toggle_json = true;
+            self.again = true;
+        }
         if retry {
             tab.host.start();
             tab.describe();
@@ -1009,7 +1089,7 @@ impl Desk {
         self.views.iter().any(|view| {
             self.resource_visible(crate::panes::Resource::View(view.serial))
                 && matches!(&view.body, crate::views::Body::File(tab)
-                    if tab.mode.shows_editor() && tab.host.editor().wants_frame())
+                    if tab.json.is_none() && tab.mode.shows_editor() && tab.host.editor().wants_frame())
         })
     }
 
@@ -1026,7 +1106,7 @@ impl Desk {
         let Some(tab) = self.views.file_mut(serial) else {
             return false;
         };
-        if *tab.host.phase() == Phase::Ready && tab.mode.shows_editor() {
+        if *tab.host.phase() == Phase::Ready && tab.mode.shows_editor() && tab.json.is_none() {
             tab.host.editor_mut().paint(cx);
         }
         let mode = tab.mode;

@@ -120,6 +120,7 @@ mod inbox;
 mod inbox_buttons;
 mod inbox_escape;
 mod inline;
+mod json_preview;
 mod links;
 mod list_focus;
 mod machine_embedding;

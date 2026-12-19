@@ -50,6 +50,7 @@ pub mod home_semantics;
 pub mod icons;
 pub mod inbox;
 pub mod instance;
+mod json_preview;
 pub mod keys;
 mod local;
 pub mod log;
