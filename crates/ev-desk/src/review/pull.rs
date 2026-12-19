@@ -401,9 +401,13 @@ fn answer_file_page(
     {
         return Err("The server returned a different pull request file page.".into());
     }
-    let summary_changed = matches!(pull.detail.as_deref(), Some(Reply::Conversation(detail))
-        if detail.head_sha.as_ref().is_some_and(|head| head != &files.head_sha)
-            || detail.base_sha.as_ref().is_some_and(|base| base != &files.base_sha));
+    let Some((head, base)) = pull.detail.as_deref().and_then(|reply| match reply {
+        Reply::Conversation(detail) => detail.head_sha.as_deref().zip(detail.base_sha.as_deref()),
+        _ => None,
+    }) else {
+        return Err("Could not verify the pull request revision.".into());
+    };
+    let summary_changed = head != files.head_sha || base != files.base_sha;
     let page_changed = pull
         .files()
         .is_some_and(|prior| prior.head_sha != files.head_sha || prior.base_sha != files.base_sha);
@@ -625,15 +629,18 @@ fn totals(ui: &mut Ui, styles: &Styles, added: Option<u64>, removed: Option<u64>
 fn changes(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
     if let Some(error) = &pull.files_error {
         state(ui, styles, error);
-        if button(
-            ui,
-            styles,
-            None,
-            Id::new("reload-files"),
-            Button::new(Kind::Secondary, "Reload changes").enabled(pull.pending.is_none()),
-        ) {
-            pull.request_refresh();
-        }
+        ui.container(Id::new("file-controls"), &bar(), |ui| {
+            if button(
+                ui,
+                styles,
+                None,
+                Id::new("reload-files"),
+                Button::new(Kind::Secondary, "Reload changes").enabled(pull.pending.is_none()),
+            ) {
+                pull.request_refresh();
+            }
+            open_files_on_github(ui, styles, pull);
+        });
         return;
     }
     // Keep the reply alive locally while the controls change the selection.
@@ -672,17 +679,7 @@ fn changes(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
         {
             pull.files_request = Some(next);
         }
-        if let Some(url) = pull_url(pull)
-            && button(
-                ui,
-                styles,
-                None,
-                Id::new("open-files"),
-                Button::new(Kind::Ghost, "Files on GitHub"),
-            )
-        {
-            crate::app::open_url(&format!("{url}/files"));
-        }
+        open_files_on_github(ui, styles, pull);
     });
     if files.items.is_empty() {
         state(ui, styles, "No changed files on this page.");
@@ -750,6 +747,20 @@ fn changes(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
     }
     let style = Style::column().size(Sizing::GROW, Sizing::GROW);
     ui.scroll(id, &style, |ui| patch(ui, styles, file));
+}
+
+fn open_files_on_github(ui: &mut Ui, styles: &Styles, pull: &Pull) {
+    if let Some(url) = pull_url(pull)
+        && button(
+            ui,
+            styles,
+            None,
+            Id::new("open-files"),
+            Button::new(Kind::Ghost, "Files on GitHub"),
+        )
+    {
+        crate::app::open_url(&format!("{url}/files"));
+    }
 }
 
 fn patch(ui: &mut Ui, styles: &Styles, file: &ev_protocol::github_pulls::PullFile) {
