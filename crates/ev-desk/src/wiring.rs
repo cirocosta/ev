@@ -211,6 +211,8 @@ pub struct PullsAnswer {
     pub reply: Result<Arc<ev_live::github_pulls::Reply>, RequestError>,
     /// The conversation's prepared bodies and time labels in reply order.
     pub prose: Vec<crate::review::pull::PreparedBody>,
+    /// A bounded patch per changed file, prepared beside the decode.
+    pub(crate) files: Vec<Option<crate::review::pull::PullPatch>>,
 }
 
 impl PullsAnswer {
@@ -228,7 +230,19 @@ impl PullsAnswer {
             },
             Err(_) => Vec::new(),
         };
-        PullsAnswer { reply, prose }
+        let files = match reply.as_deref() {
+            Ok(ev_live::github_pulls::Reply::Files(files)) if files.items.len() <= 20 => files
+                .items
+                .iter()
+                .map(crate::review::pull::PullPatch::prepare)
+                .collect(),
+            _ => Vec::new(),
+        };
+        PullsAnswer {
+            reply,
+            prose,
+            files,
+        }
     }
 }
 

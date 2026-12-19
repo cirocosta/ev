@@ -456,6 +456,67 @@ fn copy(
     true
 }
 
+/// GitHub sends a bounded unified patch instead of a local Git diff.
+pub(crate) struct PullPatch {
+    rows: Vec<Content>,
+    pub(super) clipped: bool,
+}
+
+impl PullPatch {
+    pub(crate) fn prepare(file: &ev_protocol::github_pulls::PullFile) -> Option<Self> {
+        const ROW_LIMIT: usize = 240;
+        let patch = file.patch.as_deref().filter(|patch| {
+            !patch.is_empty() && patch.len() <= 32 << 10 && file.patch_state == "available"
+        })?;
+        let mut lines = patch.lines();
+        let mut old = 0..0;
+        let mut new = 0..0;
+        let language = Language::detect(&file.path, "");
+        let rows = lines
+            .by_ref()
+            .take(ROW_LIMIT)
+            .map(|line| {
+                if line.starts_with("@@") {
+                    (old, new) = hunk_ranges(line).unwrap_or((0..0, 0..0));
+                    return Content::Header(line.into());
+                }
+                let Some(sign @ (b'+' | b'-' | b' ')) = line.as_bytes().first().copied() else {
+                    return Content::Header(line.into());
+                };
+                let before = (sign != b'+').then(|| old.next()).flatten();
+                let after = (sign != b'-').then(|| new.next()).flatten();
+                Content::Unified(
+                    before,
+                    after,
+                    Line {
+                        number: after.or(before).unwrap_or_default(),
+                        sign,
+                        language,
+                        text: line[1..].into(),
+                    },
+                )
+            })
+            .collect();
+        Some(Self {
+            rows,
+            clipped: lines.next().is_some(),
+        })
+    }
+}
+
+fn hunk_ranges(line: &str) -> Option<(Range<u64>, Range<u64>)> {
+    fn range(word: &str) -> Option<Range<u64>> {
+        let (start, count) = word.split_once(',').unwrap_or((word, "1"));
+        let start: u64 = start.parse().ok()?;
+        let count = count.parse().ok()?;
+        Some(start..start.checked_add(count)?)
+    }
+    let mut fields = line.strip_prefix("@@ ")?.split(' ');
+    let old = range(fields.next()?.strip_prefix('-')?)?;
+    let new = range(fields.next()?.strip_prefix('+')?)?;
+    (fields.next()? == "@@").then_some((old, new))
+}
+
 /// Prepare both layouts once on the request task. A format switch only
 /// arranges these shared rows and lets the surface reflow visible text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -682,6 +743,17 @@ impl Diff {
             }],
         );
         self.rows = rows;
+    }
+
+    pub(super) fn show_pull_patch(&mut self, patch: Option<&PullPatch>) {
+        let rows = patch
+            .into_iter()
+            .flat_map(|patch| &patch.rows)
+            .cloned()
+            .map(|content| self.item(None, content))
+            .collect();
+        self.replace_rows(Rows(rows));
+        self.view.surface_mut().scroll_to_top();
     }
 
     fn file_item(&mut self, file: &File, group: usize) -> Item {
@@ -1093,6 +1165,42 @@ fn flush(items: &mut Vec<Content>, old: &mut Vec<Line>, new: &mut Vec<Line>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pull_patch_reads_bounded_source_coordinates_without_guessing() {
+        let file = ev_protocol::github_pulls::PullFile {
+            path: "src/demo.rs".into(),
+            previous_path: None,
+            status: "modified".into(),
+            additions: 2,
+            deletions: 1,
+            patch: Some(
+                "@@ -8,2 +11,2 @@ function\n-old\n+new\n keep\n@@ unreadable @@\n+unknown".into(),
+            ),
+            patch_state: "available".into(),
+        };
+        let patch = PullPatch::prepare(&file).unwrap();
+        let coordinates = patch
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Content::Unified(old, new, _) => Some((*old, *new)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            coordinates,
+            [
+                (Some(8), None),
+                (None, Some(11)),
+                (Some(9), Some(12)),
+                (None, None)
+            ]
+        );
+        assert!(hunk_ranges("@@ -18446744073709551615,2 +1 @@").is_none());
+        assert_eq!(hunk_ranges("@@ -0,0 +1 @@"), Some((0..0, 1..2)));
+        assert!(!patch.clipped);
+    }
 
     #[test]
     fn split_copy_keeps_each_side_and_its_blank_lines() {
