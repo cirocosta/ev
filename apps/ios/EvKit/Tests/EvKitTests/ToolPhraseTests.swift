@@ -64,36 +64,63 @@ private func read(_ id: String, running: Bool = false) throws -> ToolItem {
     #expect(PhraseFile.phrases(in: Data("not json".utf8)).isEmpty)
 }
 
-/// A fork at three open calls copies their ids and records them failed;
-/// its source finishes them well. Same first and last ids, same count,
-/// nothing after: in both sessions' scopes the keys differ, so one's
-/// phrase never labels the other's run. Within one scope, a log that
-/// started over can hold the same key for another prompt: the prompt's
-/// fingerprint tells them apart, the same on every launch (#1422).
+/// A fork copies call IDs, not the source session's phrase.
 @Test func aForkDoesNotShareItsSourcesPhrase() throws {
-    func run(failed: Bool) throws -> [ToolItem] {
-        try ["alpha", "beta", "gamma"].map {
-            var tool = try read($0)
-            tool.result = failed ? "interrupted: forked" : "ok"
-            tool.failed = failed
-            return tool
-        }
-    }
-    let origin = try #require(ToolDigest(run(failed: false), after: "", scope: "http://a:7448/#s1"))
-    let fork = try #require(ToolDigest(run(failed: true), after: "", scope: "http://a:7448/#s2"))
-    #expect(origin.prompt != fork.prompt)
+    let run = try ["alpha", "beta", "gamma"].map { try read($0) }
+    let origin = try #require(ToolDigest(run, after: "", scope: "http://a:7448/#s1"))
+    let fork = try #require(ToolDigest(run, after: "", scope: "http://a:7448/#s2"))
     #expect(origin.key != fork.key)
-    #expect(try ToolDigest.key(of: run(failed: true), after: "", scope: "http://a:7448/#s2") == fork.key)
-
-    let replaced = try #require(ToolDigest(run(failed: true), after: "", scope: "http://a:7448/#s1"))
-    #expect(replaced.key == origin.key)
-    #expect(replaced.fingerprint != origin.fingerprint)
-    #expect(try ToolDigest(run(failed: false), after: "", scope: "http://a:7448/#s1")?.fingerprint
-        == origin.fingerprint)
-    // FNV-1a's published values: not Swift's seeded hash, which changes
-    // with each launch.
+    #expect(origin.fingerprint == fork.fingerprint)
+    // A changed prompt on a reset may keep the key, but not the fingerprint.
+    let reset = try #require(ToolDigest(run, after: "Found the files.", scope: "http://a:7448/#s1"))
+    #expect(reset.key == origin.key)
+    #expect(reset.fingerprint != origin.fingerprint)
     #expect(ToolDigest.fingerprint("") == "cbf29ce484222325")
     #expect(ToolDigest.fingerprint("a") == "af63dc4c8601ec8c")
+}
+
+struct ToolPhraseOutcomeTests {
+    @Test func aFailedOrUnresolvedRunCannotReuseAFalseSuccess() throws {
+        let json = #"{"id":"check","name":"shell","arguments":{"command":"cargo test pair"}}"#
+        var check = try ToolItem(call: JSONDecoder().decode(ToolCall.self, from: Data(json.utf8)))
+        check.result = "{}"
+        check.recorded = ToolStatus(exitCode: 0, isBackground: false)
+        let reads = try (0 ..< 12).map { try read("file\($0)") }
+        // The command is in the middle: the digest's line cap drops it.
+        func tools(_ check: ToolItem) -> [ToolItem] {
+            Array(reads.prefix(6)) + [check] + Array(reads.suffix(6))
+        }
+        let good = try #require(ToolDigest(tools(check), after: "", scope: "s"))
+        #expect(good.lines.count == ToolDigest.most)
+        #expect(!good.lines.contains { $0.contains("cargo") })
+        let stale = RunPhrase(key: good.key, text: "Fixed the failing pair tests")
+        for status in [
+            ToolStatus(exitCode: 101, isBackground: false),
+            ToolStatus(exitCode: nil, isBackground: true),
+            .unknown
+        ] {
+            check.recorded = status
+            let key = ToolDigest.key(of: tools(check), after: "", scope: "s")
+            #expect(key == nil)
+            #expect(stale.text(of: key) == nil)
+            #expect(ToolDigest(tools(check), after: "", scope: "s") == nil)
+        }
+        check.recorded = ToolStatus(exitCode: 0, isBackground: false)
+        check.failed = true
+        #expect(ToolDigest.key(of: tools(check), after: "", scope: "s") == nil)
+        check.failed = false
+        check.interrupted = true
+        #expect(ToolDigest.key(of: tools(check), after: "", scope: "s") == nil)
+    }
+
+    @Test func aDeniedOrSkippedCallKeepsTheTally() throws {
+        var tools = try ["first", "second", "third"].map { try read($0) }
+        tools[1].approved = false
+        #expect(ToolDigest.key(of: tools, after: "", scope: "s") == nil)
+        tools[1].approved = nil
+        tools[1].skipped = true
+        #expect(ToolDigest.key(of: tools, after: "", scope: "s") == nil)
+    }
 }
 
 /// The phrase file on disk; the first write is held until the test lets

@@ -29,7 +29,8 @@ public enum PhraseFile {
     /// names their record.
     /// 3: the key names the server and the session, and each phrase the
     /// prompt it was made from.
-    public static let revision = 3
+    /// 4: runs with failed, interrupted, or unresolved calls keep the tally.
+    public static let revision = 4
 
     /// A phrase, and the fingerprint of the prompt that made it (see
     /// `ToolDigest.fingerprint`).
