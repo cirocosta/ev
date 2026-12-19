@@ -1181,6 +1181,64 @@ mod tests {
     }
 
     #[test]
+    fn cold_set_receipt_distinguishes_a_torn_prefix_from_full_admission() {
+        for complete in [false, true] {
+            let (root, manager, session, _, id) = paused_fixture();
+            let session_id = session.info()["id"].as_str().unwrap().to_owned();
+            let path = manager.path(&session_id);
+            let change = json!({"action":"set","id":id,"objective":"new objective"});
+            let input_id = new_id();
+            let records = {
+                let owner = lock(&session.inner);
+                let mut records =
+                    crate::journal::encode(&next_set_record(&owner, change.clone(), &input_id))
+                        .unwrap()
+                        .to_vec();
+                let mut input = Session::next_event(
+                    &owner,
+                    "input",
+                    "input",
+                    json!({"id": input_id, "text": "new objective", "mode": "queue"}),
+                );
+                let seq = input["seq"].as_u64().unwrap();
+                Arc::make_mut(&mut input)["seq"] = json!(seq + 1);
+                let input = crate::journal::encode(&input).unwrap();
+                records.extend_from_slice(if complete {
+                    &input
+                } else {
+                    &input[..input.len() / 2]
+                });
+                records
+            };
+            manager.shutdown().unwrap();
+            drop(session);
+            drop(manager);
+            std::io::Write::write_all(
+                &mut std::fs::OpenOptions::new().append(true).open(path).unwrap(),
+                &records,
+            )
+            .unwrap();
+            let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
+            let session = manager.get(&session_id).unwrap();
+            let before = session.info();
+            assert_eq!(before["goal"]["status"], "paused");
+            assert_eq!(before["queued"], 0);
+            let retry = session.goal("desk", change);
+            if complete {
+                retry.unwrap();
+            } else {
+                assert_eq!(retry.unwrap_err().code, crate::ErrorCode::Conflict);
+            }
+            let after = session.info();
+            for field in ["last_seq", "goal", "queued", "controller"] {
+                assert_eq!(before[field], after[field], "{field}, complete={complete}");
+            }
+            manager.shutdown().unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
     fn repaired_set_receipt_wakes_once_without_taking_control_back() {
         let (root, manager, session, _, id) = paused_fixture();
         let change = json!({"action":"set","id":id,"objective":"new objective"});
