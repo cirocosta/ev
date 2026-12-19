@@ -191,7 +191,7 @@ struct JobPage: View {
     let route: JobRoute
     @State private var log = GitHub.LogModel()
     @State private var attempt: Int
-    @State private var annotations: [GitHub.Annotation] = []
+    @State private var annotations = JobAnnotations()
     /// Whether the lines above the first error are shown.
     @State private var whole = false
     /// Makes each segment shown ready once, off the main actor.
@@ -245,9 +245,9 @@ struct JobPage: View {
                 }
                 .listRowBackground(Color.clear)
             }
-            if !annotations.isEmpty {
+            if !annotations.value.isEmpty {
                 Section("Annotations") {
-                    ForEach(Array(annotations.enumerated()), id: \.offset) { _, note in
+                    ForEach(Array(annotations.value.enumerated()), id: \.offset) { _, note in
                         VStack(alignment: .leading, spacing: 2) {
                             Text([note.path, note.startLine.map { "line \($0)" }].compactMap(\.self)
                                 .joined(separator: ":"))
@@ -279,8 +279,8 @@ struct JobPage: View {
                 }
             }
         }
-        // not a task tied to the attempt: an answer for an attempt no
-        // longer chosen still arrives, and the log model drops it.
+        // not a task tied to the attempt: late answers can still arrive,
+        // but only the current requests can publish.
         .onChange(of: attempt, initial: true) { Task { await select() } }
         .task(id: LogPreparer.key(log)) { await preparer.prepare(log) }
     }
@@ -368,16 +368,18 @@ struct JobPage: View {
     }
 
     private func select() async {
-        annotations = []
+        annotations.clear()
         whole = false
         await fetchWithAnnotations(log.select(key()))
     }
 
     private func fetchWithAnnotations(_ ticket: GitHub.LogTicket) async {
-        async let notes = try? client.githubJob(ticket.key.repository, job: ticket.key.jobId)
-        await fetch(ticket)
-        if let detail = await notes, ticket.key == key(), detail.job.id == ticket.key.jobId {
-            annotations = detail.annotations
+        // a retry's task may start after a newer selection.
+        guard ticket.key == key(), ticket.generation == log.generation else { return }
+        await annotations.load(for: ticket.key, currentKey: key) { [client] key in
+            try? await client.githubJob(key.repository, job: key.jobId)
+        } alongside: {
+            await fetch(ticket)
         }
     }
 
@@ -409,5 +411,33 @@ struct JobPage: View {
         }
         guard ticket.key == key() else { return }
         log.apply(ticket, result)
+    }
+}
+
+@MainActor
+@Observable
+final class JobAnnotations {
+    private(set) var value: [GitHub.Annotation] = []
+    // a new selection or an annotation-bearing retry supersedes this read;
+    // paging the same attempt does not.
+    @ObservationIgnored private var request = 0
+
+    func clear() {
+        value = []
+    }
+
+    func load(
+        for key: GitHub.JobKey,
+        currentKey: () -> GitHub.JobKey,
+        fetch: @Sendable (GitHub.JobKey) async -> GitHub.JobDetail?,
+        alongside fetchLog: () async -> Void
+    ) async {
+        request += 1
+        let token = request
+        async let notes = fetch(key)
+        await fetchLog()
+        if let detail = await notes, token == request, key == currentKey(), detail.job.id == key.jobId {
+            value = detail.annotations
+        }
     }
 }
