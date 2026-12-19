@@ -64,7 +64,9 @@ fn document_without_a_drawable_resumes_when_a_slot_opens() {
     let (pictures, release) = saturated();
     let session = SessionKey::new("local", "preview");
     let key = ImageKey::of(b"document image");
-    pictures.document_raster(key, png(), &session).unwrap();
+    pictures
+        .document_raster(key, png(), &session, None)
+        .unwrap();
     resume(&pictures, &release, key);
     assert_eq!(pictures.changed(), [(session, key.0)]);
     assert_eq!(pictures.changed(), []);
@@ -98,7 +100,9 @@ fn a_full_queue_retains_only_distinct_live_metadata_and_rearms_after_one_slot() 
         pictures.request_thumbnail(&session, blob, None, Some((&session, row)));
     }
     let key = ImageKey::of(b"retired document");
-    pictures.document_raster(key, png(), &session).unwrap();
+    pictures
+        .document_raster(key, png(), &session, None)
+        .unwrap();
     pictures.forget_document_raster(key);
     assert_eq!(pictures.deferred.lock().len(), 2);
     for (slot, remaining) in [(1, 1), (2, 0)] {

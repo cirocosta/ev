@@ -345,10 +345,10 @@ impl MdPreview {
                 .prepare
                 .feed
                 .pictures
-                .document_raster(answer.key, bytes, &self.key)
+                .document_raster(answer.key, bytes, &self.key, None)
             {
                 Ok(()) => State::Stored(answer.key),
-                Err(why) => State::Failed(why.into()),
+                Err(why) => State::Failed(why.message().into()),
             },
             Err(error) => State::Failed(error.to_string().into()),
         };
