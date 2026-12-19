@@ -1284,6 +1284,81 @@ fn what_a_command_writes_after_its_turn_is_copied_before_idle_deletion() {
 }
 
 #[test]
+fn an_unavailable_checkpoint_never_retires_the_pod() {
+    use std::sync::mpsc;
+
+    for (at_idle, replacement) in [
+        (true, Some("replacement")),
+        (true, None),
+        (false, Some("replacement")),
+        (true, Some("unchanged")),
+    ] {
+        let fixture = Fixture::new();
+        fixture.settings(&json!({"kind-test": {"idle": "1s"}}));
+        let session = fixture.create(&new_id(), "kind-test").unwrap();
+        let pod = Fixture::pod(&session);
+        let original = fixture.pods.uid(&pod).unwrap().unwrap();
+        let live = cwd(&session).join("uncopied.md");
+        let wrote = session.toolset().execute(
+            &call(
+                "write_file",
+                json!({"path":"uncopied.md","content":"must be copied first\n"}),
+            ),
+            &AtomicBool::new(false),
+        );
+        assert!(!wrote.failed, "{}", wrote.text);
+        let (staged, wait_staged) = mpsc::channel();
+        let (resume, wait_resume) = mpsc::channel();
+        *fixture.pods.snapshot_gate.lock().unwrap() = Some((staged, wait_resume));
+        let current = replacement.map(|uid| {
+            if uid == "unchanged" {
+                original.as_str()
+            } else {
+                uid
+            }
+        });
+        std::thread::scope(|scope| {
+            let work = scope.spawn(|| {
+                if at_idle {
+                    fixture.manager.hibernate_when_idle(&session)
+                } else {
+                    fixture.manager.checkpoint_pod(&session)
+                }
+            });
+            let staged = wait_staged.recv_timeout(Duration::from_secs(5));
+            if staged.is_ok() {
+                let mut uids = fixture.pods.uids.lock().unwrap();
+                match current {
+                    Some(uid) => {
+                        uids.insert(pod.name.clone(), uid.to_owned());
+                    }
+                    None => {
+                        uids.remove(&pod.name);
+                    }
+                }
+            }
+            let _ = resume.send(());
+            work.join().unwrap().unwrap();
+            staged.unwrap();
+        });
+
+        if current == Some(original.as_str()) {
+            assert_eq!(fs::read_to_string(&live).unwrap(), "must be copied first\n");
+            assert!(!fixture.pods.workspace(&pod).exists());
+            assert!(!session.pod_pending.load(Ordering::Acquire));
+        } else {
+            assert!(!live.exists(), "no successful checkpoint");
+            assert!(fixture.pods.workspace(&pod).exists(), "no provider delete");
+            assert_eq!(fixture.pods.uid(&pod).unwrap().as_deref(), current);
+            assert!(
+                session.pod_pending.load(Ordering::Acquire),
+                "retry remains pending"
+            );
+        }
+    }
+}
+
+#[test]
 fn idle_snapshot_skipped_by_archive_leaves_pod_for_final_export() {
     let fixture = Fixture::new();
     let settings = fixture
