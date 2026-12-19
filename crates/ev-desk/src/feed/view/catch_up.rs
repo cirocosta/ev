@@ -348,6 +348,9 @@ impl FeedTab {
         self.update_glance(&next, caught.generation);
         self.seen = caught.generation;
         self.search_stale();
+        if !self.raster_scope_matches(&next) {
+            self.retire_rasters();
+        }
         let shown = std::mem::replace(&mut self.snap, next);
         // the old rows and list are dropped on the worker; the snapshot
         // they were of goes back to the hub as every replaced one does

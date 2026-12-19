@@ -1051,6 +1051,7 @@ impl Desk {
                                 } else {
                                     held
                                 };
+                                tab.data.fence_rasters();
                                 tab.data.paint_panned(
                                     cx,
                                     held,
@@ -1062,7 +1063,8 @@ impl Desk {
                                 }
                                 if (!prepared || ready)
                                     && let Some(rect) = tab.data.view().rect(cx)
-                                    && tab.data.after_paint(rect, cx.scale())
+                                    && (tab.data.after_paint(rect, cx.scale())
+                                        | tab.data.sync_rasters(self.wiring.hub()))
                                 {
                                     cx.request_frame();
                                 }

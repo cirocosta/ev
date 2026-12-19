@@ -99,7 +99,7 @@ fn safe_component(part: &str) -> bool {
         && !part.chars().any(char::is_control)
 }
 
-fn decoded(part: &str) -> Option<Cow<'_, str>> {
+pub(crate) fn decoded(part: &str) -> Option<Cow<'_, str>> {
     if part.len() > MAX_COMPONENT * 3 {
         return None;
     }
@@ -519,7 +519,7 @@ impl PreviewPrepare {
     }
 }
 
-pub(super) fn fitted(room: f32, (w, h): (u32, u32)) -> (f32, f32) {
+pub(crate) fn fitted(room: f32, (w, h): (u32, u32)) -> (f32, f32) {
     #[allow(clippy::cast_precision_loss)] // the decoder bounds both sides
     let (w, h) = (w as f32, h as f32);
     let scale = (room / w).min(IMAGE_HEIGHT / h).min(1.0);

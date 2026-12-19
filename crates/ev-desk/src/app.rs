@@ -508,10 +508,13 @@ impl Desk {
                 any |= preview.refinement_changed();
             }
         }
-        if !changed.is_empty() {
-            for tab in self.tabs.iter_mut() {
+        for tab in self.tabs.iter_mut() {
+            any |= tab.data.rasters_need_frame(&changed);
+            if !changed.is_empty() {
                 any |= tab.data.pictures_changed(&changed);
             }
+        }
+        if !changed.is_empty() {
             any |= self.previews_pictures_changed(&changed);
         }
         any

@@ -516,6 +516,9 @@ impl Desk {
             let feed =
                 !covered && workbench.is_visible(crate::panes::Resource::Session(tab.serial));
             let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
+            if !feed {
+                tab.data.retire_rasters();
+            }
             tab.data.set_watched(
                 feed || facts || tab.data.untitled() || voice.key.as_ref() == Some(&tab.key),
             );

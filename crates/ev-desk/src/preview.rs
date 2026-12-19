@@ -144,6 +144,8 @@ impl Placed {
                     preview.name,
                     fmt::bytes(preview.size)
                 );
+            } else if preview.size == 0 {
+                let _ = write!(self.caption, "{} · {width}×{height}", preview.name);
             } else {
                 let _ = write!(
                     self.caption,
@@ -222,6 +224,26 @@ impl Desk {
             .pictures
             .open_attachment(&preview.session, &preview.blob);
         self.install_image_preview(preview, origin, raster);
+    }
+
+    pub(crate) fn open_workspace_raster(&mut self, request: ev_live::DocumentImageRequest) {
+        if self.canvas.is_some() || !self.begin_preview_modal() {
+            return;
+        }
+        let preview = Preview {
+            session: request.session.clone(),
+            blob: Arc::from(""),
+            name: Arc::clone(&request.path),
+            size: 0,
+            width: 0,
+            height: 0,
+        };
+        let raster = PreviewRaster::open_workspace(
+            self.pictures.store(),
+            self.hub().document_images(),
+            request,
+        );
+        self.install_image_preview(preview, None, raster);
     }
 
     pub(crate) fn open_workspace_preview(
@@ -358,7 +380,11 @@ impl Desk {
                 && surface.hit_is_current(&hit)
                 && matches!(
                     hit.hit.and_then(crate::feed::hit::Hit::decode),
-                    Some(crate::feed::hit::Hit::Preview(_) | crate::feed::hit::Hit::ExpandSvg)
+                    Some(
+                        crate::feed::hit::Hit::Preview(_)
+                            | crate::feed::hit::Hit::ExpandSvg
+                            | crate::feed::hit::Hit::WorkspaceRaster
+                    )
                 ))
             .then_some((index, hit))
         }) else {

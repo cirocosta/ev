@@ -311,6 +311,7 @@ impl FeedTab {
             pictures: Arc::clone(pictures),
             session: key.clone(),
             edge: None,
+            rasters: Some(Arc::new(super::rasters::Rasters::new(Arc::clone(pictures)))),
         });
         let mut surface = Surface::new(Arc::clone(&prepare), &cx.pool);
         surface.set_rows(
@@ -652,6 +653,9 @@ impl FeedTab {
         }
         self.update_glance(&next, generation);
         self.search_stale();
+        if !self.raster_scope_matches(&next) {
+            self.retire_rasters();
+        }
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
         if let Some(facts) = self.facts.take() {
@@ -1167,6 +1171,7 @@ impl FeedTab {
     /// Releases the follow: the slot is no longer watched and the hub may
     /// keep the follow warm for a reopen.
     pub fn release(mut self, hub: &Hub) {
+        self.retire_rasters();
         self.set_watched(false);
         hub.close(&self.key);
         hub.retire(self.snap);

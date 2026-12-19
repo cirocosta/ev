@@ -386,6 +386,18 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source reads no document images")) })
     }
 
+    /// Reads an image on the same registration that supplied the feed.
+    fn document_image_on(
+        &self,
+        request: DocumentImageRequest,
+        route: Option<DirectoryRoute>,
+    ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
+        if route.is_some_and(|route| !route.is_current()) {
+            return Box::pin(async { Err(RequestError::new("The machine connection changed")) });
+        }
+        self.document_image(request)
+    }
+
     /// The models and efforts the server of `machine` offers a session.
     /// A source that has no models keeps this default, which refuses.
     fn models(&self, machine: Arc<str>) -> BoxFuture<'static, Result<Models, RequestError>> {

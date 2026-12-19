@@ -919,10 +919,31 @@ fn rule(c: &mut Canvas, body: &Body) -> f32 {
     1.0
 }
 
-/// An image in an answer shows its alt text: the product draws the
-/// picture in the file preview and only its alt text in a feed message,
-/// so no source is fetched here, a remote one least of all.
+/// Remote, unavailable and as-yet undecoded pictures keep their alt text.
 fn image(c: &mut Canvas, b: &TextBlock, body: &Body) -> f32 {
+    use ev_draw::image::{ImageStyle, Placed, place_image_with};
+    if let BlockKind::Image { url } = &b.kind
+        && let Some(key) = c.rasters.and_then(|r| r.ready(c.row.row_id(), url))
+        && let Some(size) = c.pictures.store().peek(key).size()
+    {
+        let room = body.w.min(c.cx.width - body.x);
+        let (w, h) = crate::md_preview::images::fitted(room.max(0.0), size);
+        if w > 0.0 {
+            let rect = Rect::new(body.x, body.y + 4.0, w, h);
+            let style = ImageStyle {
+                radius: 4.0,
+                lazy: true,
+                ..ImageStyle::default()
+            };
+            if !matches!(
+                place_image_with(c.cx.builder, rect, key, c.pictures.store(), &style),
+                Placed::Failed(_)
+            ) {
+                c.hit(rect, Hit::WorkspaceRaster);
+                return h + 8.0;
+            }
+        }
+    }
     let st = c.st;
     let alt = if b.text.is_empty() { "Image" } else { &b.text };
     4.0 + c.put(

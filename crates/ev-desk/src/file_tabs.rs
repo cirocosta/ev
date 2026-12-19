@@ -236,6 +236,35 @@ pub fn normalized(path: &str) -> String {
     }
 }
 
+pub(crate) fn is_raster_path(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["png", "jpg", "jpeg", "gif", "webp"]
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
+}
+
+pub(crate) fn raster_path(root: &str, path: &str) -> Option<Arc<str>> {
+    if !root.starts_with('/') || !is_raster_path(path) {
+        return None;
+    }
+    let path = if path.starts_with('/') {
+        let root = root.trim_end_matches('/');
+        path.strip_prefix(root)?.strip_prefix('/')?
+    } else {
+        path
+    };
+    (path.len() <= 4096
+        && path.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && !part.eq_ignore_ascii_case(".git")
+                && part.len() <= 255
+                && !part.contains(['\\', ':'])
+                && !part.chars().any(char::is_control)
+        }))
+    .then(|| Arc::from(path))
+}
+
 enum InitialLoad {
     Read,
     OnShow,
@@ -291,6 +320,22 @@ impl Desk {
         }
         let path = normalized(path);
         if path.is_empty() {
+            return;
+        }
+        if is_raster_path(&path) {
+            let root = self.session_root(session);
+            if &root == cwd
+                && let Some(path) = raster_path(&root, &path)
+            {
+                self.open_workspace_raster(ev_live::DocumentImageRequest {
+                    session: session.clone(),
+                    root,
+                    document: Arc::clone(&path),
+                    path,
+                });
+            } else {
+                self.notify("Pictures must be inside the session workspace".into());
+            }
             return;
         }
         let identity = identity_of(&session.machine, cwd, path);
