@@ -252,16 +252,10 @@ pub struct Hovered {
 impl FeedTab {
     /// While the composer shows a decision, follows its request's fate and
     /// the session's snapshot.
-    pub(crate) fn observe_decision(
-        &mut self,
-        hub: &Hub,
-        requests: &ev_live::Requests,
-        key: &SessionKey,
-    ) {
+    pub(crate) fn observe_decision(&mut self, hub: &Hub, requests: &ev_live::Requests) {
         if self.composer.is_deciding() {
-            let slot = self.slot().clone();
             self.composer
-                .observe_decision(hub, requests, key, Some(&slot));
+                .observe_decision(hub, requests, &self.key, &self.slot);
         }
     }
 

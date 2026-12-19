@@ -27,18 +27,26 @@ impl Target {
         })
     }
 
-    fn current(&self, snap: &SessionSnap) -> bool {
+    fn decision_command(&self, approved: bool) -> Command {
+        Command::Decide {
+            approval: self.approval.id.clone(),
+            approved,
+            reason: String::new(),
+        }
+    }
+
+    fn same_row_and_epoch(&self, snap: &SessionSnap) -> bool {
         !snap.closed && snap.approval_row == Some(self.row) && snap.reset_epoch == self.epoch
     }
 
-    fn matches(&self, snap: &SessionSnap) -> bool {
-        self.current(snap) && snap.approval.as_deref() == Some(&*self.approval)
+    fn matches_approval(&self, snap: &SessionSnap) -> bool {
+        self.same_row_and_epoch(snap) && snap.approval.as_deref() == Some(&*self.approval)
     }
 
-    fn same(&self, snap: &SessionSnap) -> bool {
+    fn shares_approval(&self, snap: &SessionSnap) -> bool {
         // Folder shares the pending Arc while its complete value is equal.
         // journal validation never rereads a long effect on a steady frame.
-        self.current(snap)
+        self.same_row_and_epoch(snap)
             && snap
                 .approval
                 .as_ref()
@@ -64,25 +72,14 @@ enum Phase {
 }
 
 pub(super) struct Pending {
-    target: Option<Target>,
+    target: Target,
     approved: bool,
     phase: Phase,
-    seen: u64,
+    seen_generation: u64,
     notice: Option<String>,
 }
 
 impl Pending {
-    /// compatibility for callers that only record a sent request id.
-    pub(super) fn sent(id: RequestId) -> Self {
-        Self {
-            target: None,
-            approved: false,
-            phase: Phase::Decide(id),
-            seen: 0,
-            notice: None,
-        }
-    }
-
     pub(super) fn request(&self) -> Option<RequestId> {
         match self.phase {
             Phase::Claim(id) | Phase::Decide(id) => Some(id),
@@ -147,32 +144,25 @@ impl Composer {
         target: Target,
         approved: bool,
     ) {
-        self.observe_decision(hub, requests, session, Some(slot));
+        self.observe_decision(hub, requests, session, slot);
         if self.deciding.is_some() {
             return;
         }
         let (latest, generation) = slot.load_with_generation();
-        if !target.matches(&latest) {
+        if !target.matches_approval(&latest) {
             return;
         }
         let phase = if !latest.controller.client.is_empty() && !latest.controller.ours {
             Phase::Claim(hub.request(session, Command::Claim))
         } else {
-            Phase::Decide(hub.request(
-                session,
-                Command::Decide {
-                    approval: target.approval.id.clone(),
-                    approved,
-                    reason: String::new(),
-                },
-            ))
+            Phase::Decide(hub.request(session, target.decision_command(approved)))
         };
         self.error = None;
         self.deciding = Some(Pending {
-            target: Some(target),
+            target,
             approved,
             phase,
-            seen: generation,
+            seen_generation: generation,
             notice: None,
         });
     }
@@ -217,31 +207,25 @@ impl Composer {
         hub: &Hub,
         requests: &Requests,
         session: &SessionKey,
-        slot: Option<&Slot<SessionSnap>>,
+        slot: &Slot<SessionSnap>,
     ) {
         let Some(mut pending) = self.deciding.take() else {
             return;
         };
-        if let Some(target) = &pending.target {
-            let Some(slot) = slot else {
-                self.deciding = Some(pending);
-                return;
-            };
-            if slot.generation() != pending.seen {
-                let (latest, generation) = slot.load_with_generation();
-                if !target.same(&latest) {
-                    if pending
-                        .notice
-                        .as_ref()
-                        .is_some_and(|notice| self.error.as_deref() == Some(notice.as_str()))
-                    {
-                        self.error = None;
-                    }
-                    self.drain_decision(hub, requests, session, pending.request());
-                    return;
+        if slot.generation() != pending.seen_generation {
+            let (latest, generation) = slot.load_with_generation();
+            if !pending.target.shares_approval(&latest) {
+                if pending
+                    .notice
+                    .as_deref()
+                    .is_some_and(|notice| self.error.as_deref() == Some(notice))
+                {
+                    self.error = None;
                 }
-                pending.seen = generation;
+                self.drain_decision(hub, requests, session, pending.request());
+                return;
             }
+            pending.seen_generation = generation;
         }
         let Some(id) = pending.request() else {
             self.deciding = Some(pending);
@@ -267,29 +251,17 @@ impl Composer {
             Fate::Accepted => {
                 hub.acknowledge(session, id);
                 if matches!(pending.phase, Phase::Claim(_)) {
-                    let Some(target) = &pending.target else {
-                        return;
-                    };
-                    let Some(slot) = slot else {
-                        return;
-                    };
+                    let target = &pending.target;
                     let (latest, generation) = slot.load_with_generation();
-                    if !target.matches(&latest) {
+                    if !target.matches_approval(&latest) {
                         return;
                     }
-                    pending.seen = generation;
-                    pending.phase = Phase::Decide(hub.request(
-                        session,
-                        Command::Decide {
-                            approval: target.approval.id.clone(),
-                            approved: pending.approved,
-                            reason: String::new(),
-                        },
-                    ));
-                } else if pending.target.is_some() {
-                    pending.phase = Phase::Journal;
+                    pending.seen_generation = generation;
+                    pending.phase = Phase::Decide(
+                        hub.request(session, target.decision_command(pending.approved)),
+                    );
                 } else {
-                    return;
+                    pending.phase = Phase::Journal;
                 }
             }
         }
@@ -297,9 +269,7 @@ impl Composer {
     }
 
     pub(crate) fn decision_row(&self) -> Option<RowId> {
-        self.deciding
-            .as_ref()
-            .and_then(|p| p.target.as_ref().map(|t| t.row))
+        self.deciding.as_ref().map(|pending| pending.target.row)
     }
 
     #[cfg(target_os = "macos")]

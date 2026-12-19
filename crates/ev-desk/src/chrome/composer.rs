@@ -1691,12 +1691,6 @@ impl Composer {
         }
     }
 
-    /// Records the decision of an approval that was sent: the approval's
-    /// row says "Sending" until it finishes.
-    pub fn deciding(&mut self, id: RequestId) {
-        self.deciding = Some(decision::Pending::sent(id));
-    }
-
     /// Whether a stop is on its way: the status reads "Stopping".
     pub fn is_stopping(&self) -> bool {
         self.stopping.is_some()
@@ -1755,7 +1749,6 @@ impl Composer {
         self.observe_discards(hub, requests, session);
         self.observe_stop(hub, requests, session);
         self.observe_slash(hub, requests, session);
-        self.observe_decision(hub, requests, session, None);
         self.observe_send(hub, requests, session);
         if let Some(request) = self.form.sent {
             match requests.fate(session, request) {
