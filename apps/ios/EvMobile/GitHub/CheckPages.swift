@@ -307,7 +307,7 @@ struct JobPage: View {
         case let .failed(message):
             VStack(alignment: .leading) {
                 Text(message.summary).font(.footnote).foregroundStyle(Theme.failed).errorDetail(message)
-                Button("Try Again") { Task { await select() } }
+                Button("Try Again") { retry() }
             }
         }
     }
@@ -346,7 +346,7 @@ struct JobPage: View {
             Button("Show \(hidden) earlier lines") { whole = true }.font(.footnote)
                 .accessibilityIdentifier("log-earlier")
         } else if segment.offset > 0 {
-            Button("Earlier lines") { page(max(0, segment.offset - 48 * 1024)) }.font(.footnote)
+            Button("Earlier lines") { page(segment.offset, earlier: true) }.font(.footnote)
         }
         ScrollView(.horizontal) {
             Text(hidden > 0 ? lines.focused : lines.whole)
@@ -370,28 +370,44 @@ struct JobPage: View {
     private func select() async {
         annotations = []
         whole = false
-        let ticket = log.select(key())
-        async let notes = try? client.githubJob(route.repository, job: ticket.key.jobId)
+        await fetchWithAnnotations(log.select(key()))
+    }
+
+    private func fetchWithAnnotations(_ ticket: GitHub.LogTicket) async {
+        async let notes = try? client.githubJob(ticket.key.repository, job: ticket.key.jobId)
         await fetch(ticket)
-        if let detail = await notes, detail.job.id == jobId {
+        if let detail = await notes, ticket.key == key(), detail.job.id == ticket.key.jobId {
             annotations = detail.annotations
         }
     }
 
-    private func page(_ offset: Int) {
-        guard let ticket = log.page(offset) else { return }
+    private func page(_ offset: Int, earlier: Bool = false) {
+        guard log.selected == key(), let ticket = log.page(offset, earlier: earlier) else { return }
         Task { await fetch(ticket) }
     }
 
+    private func retry() {
+        guard let ticket = log.retry(for: key()) else { return }
+        Task {
+            if ticket.offset == nil && ticket.before == nil {
+                await fetchWithAnnotations(ticket)
+            } else {
+                await fetch(ticket)
+            }
+        }
+    }
+
     private func fetch(_ ticket: GitHub.LogTicket) async {
+        guard ticket.key == key(), ticket.generation == log.generation else { return }
         let result: Result<GitHub.Log, Error>
         do {
             result = try await .success(client.githubLog(
-                ticket.key.repository, job: ticket.key.jobId, offset: ticket.offset
+                ticket.key.repository, job: ticket.key.jobId, offset: ticket.offset, before: ticket.before
             ))
         } catch {
             result = .failure(error)
         }
+        guard ticket.key == key() else { return }
         log.apply(ticket, result)
     }
 }

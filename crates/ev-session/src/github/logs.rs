@@ -32,6 +32,32 @@ impl Service {
         offset: Option<u64>,
         limit: Option<u64>,
     ) -> Result<Value> {
+        self.job_log_window(owner, name, job_id, offset, None, limit)
+            .await
+    }
+
+    /// A page ending immediately before this byte offset in the same log.
+    pub async fn job_log_before(
+        &self,
+        owner: &str,
+        name: &str,
+        job_id: u64,
+        before: u64,
+        limit: Option<u64>,
+    ) -> Result<Value> {
+        self.job_log_window(owner, name, job_id, None, Some(before), limit)
+            .await
+    }
+
+    async fn job_log_window(
+        &self,
+        owner: &str,
+        name: &str,
+        job_id: u64,
+        offset: Option<u64>,
+        before: Option<u64>,
+        limit: Option<u64>,
+    ) -> Result<Value> {
         let access = self.access(owner, name).await?;
         let job = self
             .get(&access, &format!("/actions/jobs/{job_id}"), &[], "the job")
@@ -52,7 +78,10 @@ impl Service {
             }
         };
         let limit = limit.unwrap_or(SEGMENT).clamp(1, MAX_SEGMENT);
-        let window = segment(&log, offset, limit);
+        let window = match before {
+            Some(before) => previous_segment(&log, before, limit),
+            None => segment(&log, offset, limit),
+        };
         answer["state"] = json!("readable");
         answer["segment"] = window;
         Ok(answer)
@@ -161,12 +190,36 @@ fn segment(log: &[u8], offset: Option<u64>, limit: u64) -> Value {
             char_start(log, cut)
         }
     };
+    segment_value(log, start, end, error)
+}
+
+/// Keep the right edge fixed; prefer a complete line on the left unless
+/// that would produce an empty page.
+fn previous_segment(log: &[u8], before: u64, limit: u64) -> Value {
+    let end = char_start(log, before);
+    let start = end.saturating_sub(limit);
+    #[allow(clippy::cast_possible_truncation)] // both offsets are within the bounded log.
+    let (mut from, to) = (start as usize, end as usize);
+    while from < to && log[from] & 0xc0 == 0x80 {
+        from += 1;
+    }
+    if from > 0
+        && from < to
+        && log[from - 1] != b'\n'
+        && let Some(newline) = log[from..to - 1].iter().position(|b| *b == b'\n')
+    {
+        from += newline + 1;
+    }
+    segment_value(log, from as u64, end, find_error(log))
+}
+
+fn segment_value(log: &[u8], start: u64, end: u64, error: Option<u64>) -> Value {
     #[allow(clippy::cast_possible_truncation)] // offsets are within the bounded log.
     let bytes = &log[start as usize..end as usize];
     json!({
         "offset": start,
         "end": end,
-        "total": total,
+        "total": log.len() as u64,
         "error_offset": error,
         "text": String::from_utf8_lossy(bytes),
     })
@@ -222,6 +275,27 @@ fn char_start(log: &[u8], at: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previous_segment_ends_at_the_displayed_offset() {
+        let mut bytes = vec![b'x'; 99_152];
+        bytes[847..851].copy_from_slice("🦀".as_bytes());
+        bytes[39_999] = b'\n';
+        bytes[49_999] = b'\n';
+        let initial = segment(&bytes, None, SEGMENT);
+        let end = initial["offset"].as_u64().unwrap();
+        assert_eq!(end, 50_000);
+        let earlier = previous_segment(&bytes, end, SEGMENT);
+        assert_eq!(earlier["end"], end);
+        assert_eq!(earlier["offset"], 40_000);
+        assert_eq!(segment(&bytes, Some(end), SEGMENT), initial);
+        assert_eq!(previous_segment(&bytes, 0, SEGMENT)["text"], "");
+        let long_line = "🦀".repeat(30_000);
+        let earlier = previous_segment(long_line.as_bytes(), 60_000, SEGMENT - 1);
+        assert_eq!(earlier["end"], 60_000);
+        assert_eq!(earlier["offset"], 10_852);
+        assert!(!earlier["text"].as_str().unwrap().contains('�'));
+    }
 
     #[test]
     fn the_default_segment_starts_above_the_error() {

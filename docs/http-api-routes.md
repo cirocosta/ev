@@ -406,13 +406,21 @@ These routes act with the server's GitHub credential on the repositories that `$
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/files` | client | Changed files with bounded patches and diff revisions. Query: `page`. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/checks` | client | Check runs and statuses of the head, with their coverage. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
-| `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A segment of the job's log. Query: `offset`, `limit`. |
+| `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A job log segment. Query: `offset` (forward) or `before` (backward), optional `limit`. |
 | `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
 | `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes review thread resolution. |
 | `POST /v1/github/repos/{owner}/{name}/images` | client | Uploads a PNG, JPEG or GIF as raw bytes and returns its GitHub asset URL. Requires GitHub.com and repository write access. At most 10 MiB. |
 | `POST /v1/github/repos/{owner}/{name}/image-previews` | client | Fetch a repository-scoped GitHub image preview; body at most 1 KiB. |
 | `GET /v1/github/operations/{id}` | client | A write's status; an unknown one is looked for again. |
 | `GET /v1/github/operations/{id}/ready-status` | client | Observe an uncertain mark-ready write without resending it. |
+
+For a readable job log, `segment.offset` and `segment.end` are byte offsets
+in the original log, not character positions. Use the current `end` as
+the next `offset`, or its `offset` as the previous page's exclusive
+`before`. The two query fields are mutually exclusive. Pages stay within
+the byte limit and keep UTF-8 boundaries; a very small limit can yield
+an empty previous page. With neither cursor, the first error or tail
+chooses the window. See [Tools](tools.md#github) for reader workflows.
 
 ## Notifications and voice
 | Method and path | Access | Purpose |

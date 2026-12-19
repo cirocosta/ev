@@ -664,12 +664,17 @@ public extension EvClient {
         try await github(Self.repo(repository) + "/jobs/\(job)", as: GitHub.JobDetail.self)
     }
 
-    /// A segment of a job's log; without `offset`, the one above its
-    /// first error line.
-    func githubLog(_ repository: GitHub.Repository, job: Int, offset: Int? = nil) async throws -> GitHub.Log {
-        try await github(
+    /// A segment of a job's log. Without either cursor, open near the
+    /// first error line, or at the tail if there is no error marker.
+    func githubLog(
+        _ repository: GitHub.Repository, job: Int, offset: Int? = nil, before: Int? = nil
+    ) async throws -> GitHub.Log {
+        var query: [URLQueryItem] = []
+        if let offset { query.append(URLQueryItem(name: "offset", value: String(offset))) }
+        if let before { query.append(URLQueryItem(name: "before", value: String(before))) }
+        return try await github(
             Self.repo(repository) + "/jobs/\(job)/log",
-            query: offset.map { [URLQueryItem(name: "offset", value: String($0))] } ?? [],
+            query: query,
             as: GitHub.Log.self
         )
     }

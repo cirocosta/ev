@@ -221,12 +221,26 @@ pub(crate) fn job_log(call: Call) -> Pending {
     Box::pin(async move {
         let id = number(call.param(2), "a job id")?;
         let (offset, limit) = (optional(&call, "offset")?, optional(&call, "limit")?);
+        let before = optional(&call, "before")?;
         let github = &call.app.github;
-        Ok(json_response(
-            github
-                .job_log(call.param(0), call.param(1), id, offset, limit)
-                .await?,
-        ))
+        let response = match (offset, before) {
+            (Some(_), Some(_)) => {
+                return Err(ServerError::invalid(
+                    "offset and before are mutually exclusive",
+                ));
+            }
+            (_, Some(before)) => {
+                github
+                    .job_log_before(call.param(0), call.param(1), id, before, limit)
+                    .await?
+            }
+            _ => {
+                github
+                    .job_log(call.param(0), call.param(1), id, offset, limit)
+                    .await?
+            }
+        };
+        Ok(json_response(response))
     })
 }
 

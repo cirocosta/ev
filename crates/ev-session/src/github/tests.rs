@@ -953,6 +953,31 @@ fn a_truncated_job_log_can_be_retried_without_hiding_a_size_error() {
 }
 
 #[test]
+fn earlier_actions_log_page_meets_the_window_it_came_from() {
+    let fixture = Fixture::start(|world, request, url| {
+        if request.path == "/download/501" {
+            let mut bytes = vec![b'x'; 99_152];
+            bytes[847..851].copy_from_slice("🦀".as_bytes());
+            bytes[39_999] = b'\n';
+            bytes[49_999] = b'\n';
+            return Reply::Text(200, String::from_utf8(bytes).unwrap());
+        }
+        github(world, request, url)
+    });
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let initial = run(service.job_log(OWNER, REPO, 501, None, None)).unwrap();
+    let anchor = initial["segment"]["offset"].as_u64().unwrap();
+    assert_eq!(anchor, 50_000);
+    let earlier = run(service.job_log_before(OWNER, REPO, 501, anchor, None)).unwrap();
+    assert_eq!(earlier["state"], "readable");
+    assert_eq!(earlier["segment"]["end"], anchor);
+    assert_eq!(earlier["segment"]["offset"], 40_000);
+    let later = run(service.job_log(OWNER, REPO, 501, Some(anchor), None)).unwrap();
+    assert_eq!(later["segment"], initial["segment"]);
+}
+
+#[test]
 fn log_states_say_why_there_is_no_text() {
     let fixture = Fixture::start(github);
     let home = home();
