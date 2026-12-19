@@ -241,6 +241,13 @@ impl Rig {
         drawn
     }
 
+    /// Advances one host frame without consuming a worker answer on a later frame.
+    pub fn frame_once(&mut self) -> bool {
+        self.pool.run_pending(usize::MAX);
+        self.script.wake_pending();
+        self.script.frame(self.window)
+    }
+
     /// Pumps, with short sleeps for the runtime's threads, until `done`.
     pub fn settle(&mut self, what: &str, mut done: impl FnMut(&mut Desk) -> bool) {
         let started = Instant::now();

@@ -96,24 +96,99 @@ fn tsv_preview_uses_the_palette_and_pages_across_wide_records() {
     );
 }
 
+fn hold_table_reply(rig: &mut Rig) -> ev_desk::wiring::Mail {
+    use ev_desk::wiring::Mail;
+    use ev_host::{Event, KeyEvent, KeyState, Waker};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let key = KeyEvent::new(KeyState::Down, Key::char('v'))
+        .with_modifiers(Modifiers::META | Modifiers::SHIFT)
+        .with_code(code::V);
+    rig.send(Event::Key(key));
+    for _ in 0..8 {
+        assert!(rig.frame_once(), "Open Preview did not request a frame");
+        if rig.desk().views().shown_file().unwrap().mode == FileMode::Preview {
+            break; // no second frame can drain the worker mail
+        }
+    }
+    assert_eq!(
+        rig.desk().views().shown_file().unwrap().mode,
+        FileMode::Preview,
+    );
+
+    let inbox = Arc::clone(rig.desk().inbox());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut others = Vec::new();
+    let answer = loop {
+        assert!(Instant::now() < deadline, "table worker did not post");
+        match inbox.pop() {
+            Some(mail @ Mail::TablePreview(_)) => break mail,
+            Some(other) => others.push(other),
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+    };
+    let quiet = Waker::new(Arc::default(), Arc::new(|| {}));
+    for other in others {
+        inbox.push(other, &quiet);
+    }
+    answer
+}
+
 #[test]
-fn switching_file_types_does_not_adopt_a_table_into_a_new_tab() {
-    let (mut rig, bus) = with_file("one.csv", &"old,record\n".repeat(9_999));
+fn a_held_reply_survives_close_and_reopen_without_stalling_the_new_preview() {
+    use ev_host::Waker;
+    use std::sync::Arc;
+
+    let (mut rig, bus) = with_file("same.csv", "retired-cell,record\n");
     let first = rig.desk().views().shown.unwrap();
-    rig.preview_shortcut();
-    rig.desk().open_file("two.tsv", 0);
-    rig.settle("replacement file was asked for", |_| {
+    let held = hold_table_reply(&mut rig);
+    assert!(rig.center_of("retired-cell").is_none());
+
+    rig.desk().close_view(first);
+    rig.nudge();
+    rig.settle("original tab closed", |desk| {
+        desk.views().get(first).is_none()
+    });
+    rig.desk().open_file("same.csv", 0);
+    rig.nudge();
+    rig.settle("replacement file asked for", |_| {
         bus.file_calls().len() == 2
     });
-    load(&mut rig, &bus, 1, "new\trecord\n");
+    load(&mut rig, &bus, 1, "replacement-cell,record\n");
     let second = rig.desk().views().shown.unwrap();
     assert_ne!(first, second);
-    rig.desk().close_view(first);
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.type_text("draft-");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    let (draft, cursor) = {
+        let tab = rig.desk().views().shown_file().unwrap();
+        assert!(tab.dirty());
+        let doc = tab.host.editor().document();
+        (doc.text(), doc.cursor())
+    };
+
     rig.preview_shortcut();
-    wait_cell(&mut rig, "new");
-    assert!(rig.center_of("old").is_none());
+    assert_eq!(
+        rig.desk().views().shown_file().unwrap().mode,
+        FileMode::Preview,
+    );
+    assert!(rig.center_of("Preparing table preview…").is_some());
+    assert!(rig.center_of("draft-replacement-cell").is_none());
+
+    let quiet = Waker::new(Arc::default(), Arc::new(|| {}));
+    rig.desk().inbox().push(held, &quiet);
+    rig.nudge();
+    wait_cell(&mut rig, "draft-replacement-cell");
+    assert!(rig.center_of("replacement-cell").is_none());
+    assert!(rig.center_of("retired-cell").is_none());
     assert_eq!(rig.desk().views().shown, Some(second));
-    assert!(rig.desk().views().get(first).is_none());
+    rig.preview_shortcut();
+    let tab = rig.desk().views().shown_file().unwrap();
+    assert_eq!(tab.mode, FileMode::Edit);
+    assert!(tab.dirty());
+    let doc = tab.host.editor().document();
+    assert_eq!((doc.text(), doc.cursor()), (draft, cursor));
 }
 
 #[test]
