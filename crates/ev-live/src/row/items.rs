@@ -403,7 +403,7 @@ pub fn build(
             }
             text_pieces(blocks, 1, 1, out);
             let mut built = Built::new(id, class, out, start);
-            built.contrib = Contrib::thought(!*ended);
+            built.contrib = Contrib::thought(state == ThinkingState::Live);
             built
         }
         Item::Tool(tool) => build_tool(cx, previews, at, tool, prev, out),

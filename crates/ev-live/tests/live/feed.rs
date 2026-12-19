@@ -1236,6 +1236,22 @@ fn thoughts_count_in_a_group_and_a_group_can_be_only_thoughts() {
 }
 
 #[test]
+fn a_missing_thinking_end_does_not_keep_a_finished_turns_group_running() {
+    let mut feed = Feed::new();
+    feed.shell("c1", "ls");
+    feed.push(
+        "thinking",
+        json!({"op": "delta", "turn": "t1", "segment": "s0", "delta": "no end event"}),
+    );
+    assert!(group(&feed.snap(), 2).running, "thought is initially live");
+    feed.push("turn.end", json!({"id": "t1", "status": "interrupted"}));
+    let snap = feed.snap();
+    let head = group(&snap, 2);
+    assert_eq!(&*head.label, "Ran a command and thought");
+    assert!(!head.running, "interrupted thought is not live: {head:?}");
+}
+
+#[test]
 fn group_labels_name_memory_actions_and_mixed_calls() {
     let mut feed = Feed::new();
     for (id, action) in [("m1", "add"), ("m2", "search")] {
