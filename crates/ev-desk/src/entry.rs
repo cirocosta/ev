@@ -175,7 +175,7 @@ fn window(env: &Env, paths: &Paths, launch: Launch, isolated: bool) -> u8 {
 #[cfg(target_os = "macos")]
 fn run_window(owner: Owner, env: &Env, launch: Launch, isolated: bool) -> u8 {
     if let Launch::Editor(target) = &launch {
-        let mut setup = crate::local::setup(target);
+        let mut setup = standalone_setup(target, env);
         setup.owner = Some(owner);
         crate::window::run(setup, None, None);
     }
@@ -204,6 +204,27 @@ fn run_window(owner: Owner, env: &Env, _launch: Launch, isolated: bool) -> u8 {
     2
 }
 
+#[cfg(target_os = "macos")]
+fn standalone_setup(target: &crate::local::Open, env: &Env) -> crate::app::Setup {
+    let mut setup = crate::local::setup(target);
+    // read the viewer's shortcuts without opening a workbench or naming writable settings.
+    setup.keys = load_keys(&workbench_records(env, false).shortcuts());
+    setup
+}
+
+#[cfg(target_os = "macos")]
+fn load_keys(path: &std::path::Path) -> crate::keys::Keys {
+    use crate::shortcuts::Keymap;
+
+    // a bad shortcuts file keeps the defaults; the settings page will show why when it exists.
+    let bytes = std::fs::read(path).ok();
+    let keymap = Keymap::decode(bytes.as_deref()).unwrap_or_else(|error| {
+        eprintln!("ev-view: {}: {error}", path.display());
+        Keymap::defaults()
+    });
+    crate::keys::Keys::new(keymap)
+}
+
 /// The setup of the window on the real server: the client source over
 /// the server's socket, the records, and the viewer's own settings.
 #[cfg(target_os = "macos")]
@@ -218,9 +239,7 @@ pub(crate) fn real_setup(
     use ev_live::{ClientConfig, ClientSource, Config};
 
     use crate::app::Setup;
-    use crate::keys::Keys;
     use crate::persist::Restored;
-    use crate::shortcuts::Keymap;
 
     let paths = env.paths();
     let client = ev_client::new_client_id("ev-desk");
@@ -253,17 +272,11 @@ pub(crate) fn real_setup(
                 setup.restored = Restored::empty();
             }
         }
-        // a bad shortcuts file keeps the defaults; the settings page will
-        // show why when it exists
-        let bytes = std::fs::read(records.shortcuts()).ok();
-        let keymap = Keymap::decode(bytes.as_deref()).unwrap_or_else(|error| {
-            eprintln!("ev-view: {}: {error}", records.shortcuts().display());
-            Keymap::defaults()
-        });
-        setup.keys = Keys::new(keymap);
+        let shortcuts = records.shortcuts();
+        setup.keys = load_keys(&shortcuts);
         setup.files = crate::settings::Files {
             settings: Some(paths.settings.clone()),
-            shortcuts: Some(records.shortcuts()),
+            shortcuts: Some(shortcuts),
         };
     }
     setup.owner = owner;
@@ -559,6 +572,32 @@ mod tests {
         ] {
             assert!(!state.join(name).exists(), "{name} must not exist");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_standalone_editor_reads_shortcuts_without_opening_a_workbench() {
+        use crate::shortcuts::Chord;
+
+        let dir = tempfile::tempdir().unwrap();
+        let env = env(dir.path());
+        let state = env.paths().state;
+        std::fs::create_dir(&state).unwrap();
+        let shortcuts = state.join("view-shortcuts.json");
+        let remap = r#"{"app.inspector":null,"app.file_preview":"cmd-r"}"#;
+        std::fs::write(&shortcuts, remap).unwrap();
+        let target = crate::local::Open {
+            path: "/workspace/report.html".into(),
+            kind: crate::local::Kind::File,
+        };
+        let setup = standalone_setup(&target, &env);
+        let preview = setup.keys.keymap().binding("app.file_preview").unwrap();
+        assert_eq!(preview.chord, Some(Chord::parse("cmd-r").unwrap()));
+        assert!(setup.persist.is_none());
+        assert!(setup.files.shortcuts.is_none());
+        assert!(setup.files.settings.is_none());
+        assert_eq!(std::fs::read_to_string(&shortcuts).unwrap(), remap);
+        assert_eq!(std::fs::read_dir(state).unwrap().count(), 1);
     }
 
     #[cfg(target_os = "macos")]
