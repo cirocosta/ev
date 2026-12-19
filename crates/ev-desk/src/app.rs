@@ -1353,7 +1353,7 @@ impl Desk {
                 !covered && workbench.is_visible(crate::panes::Resource::Session(tab.serial));
             let facts = !covered && crate::pane_ops::facts_visible(workbench, &tab.key);
             let details_shown = !covered && crate::pane_ops::details_visible(workbench, &tab.key);
-            tab.data.observe_decision(hub, &self.requests, &tab.key);
+            tab.data.observe_decision(hub, &self.requests);
             if feed {
                 tab.data.sync(hub, ui);
                 let opened = tab.data.frame_search(ui);
@@ -1449,7 +1449,7 @@ impl Desk {
         let hub = self.wiring.hub();
         for tab in self.tabs.iter_mut() {
             tab.data.composer.observe(hub, &self.requests, &tab.key);
-            tab.data.observe_decision(hub, &self.requests, &tab.key);
+            tab.data.observe_decision(hub, &self.requests);
         }
         self.observe_question_fates();
     }
