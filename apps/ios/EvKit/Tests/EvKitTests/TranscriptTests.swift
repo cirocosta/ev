@@ -399,8 +399,8 @@ private func call(
             "b",
             "shell",
             #"{"command":"make test | tail -3 || true && pwd; echo done"}"#,
-            result: #"{"exit_code":2,"id":"sh1","output":"x","running":false}"#,
-            exit: 2
+            result: #"{"exit_code":0,"id":"sh1","output":"x","running":false}"#,
+            exit: 0
         ),
         call("c", "edit_file", #"{"path":"/work/ev/apps/ios/EvKit/Sources/EvKit/Client.swift"}"#),
         call(
@@ -416,7 +416,7 @@ private func call(
     // the plan is the agent's bookkeeping; a pipeline is its first command.
     #expect(digest.lines == [
         "Read EvKit/Client.swift",
-        "Ran make test (exit 2)",
+        "Ran make test",
         "Edited EvKit/Client.swift",
         "Ran make test alpha beta gamma delta",
     ])

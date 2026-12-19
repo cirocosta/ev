@@ -45,14 +45,26 @@ public struct ToolDigest: Sendable, Equatable {
     /// source's call ids, and its own results for them, and two servers
     /// can hand out the same ids.
     ///
-    /// Nil too when the work contains the model's own commentary.
+    /// Nil too for narrated, failed, interrupted, or unresolved work.
     public static func key(of tools: [ToolItem], after: String?, record: UInt64 = 0, scope: String) -> String? {
         guard after != nil, tools.count >= least, let first = tools.first,
               let last = tools.last,
-              !tools.contains(where: { $0.isRunning || $0.preamble != nil })
+              tools.allSatisfy(Self.canSummarize)
         else { return nil }
         let run = "\(scope) \(first.call.id)-\(last.call.id)-\(tools.count)"
         return record == 0 ? run : "\(run)@\(record)"
+    }
+
+    private static func canSummarize(_ tool: ToolItem) -> Bool {
+        guard !tool.isRunning, tool.preamble == nil, !tool.failed, !tool.interrupted,
+              !tool.skipped, tool.approved != false
+        else { return false }
+        let status = tool.status
+        if status.isBackground || status.exitCode.map({ $0 != 0 }) == true { return false }
+        guard tool.call.name == "shell" else { return true }
+        let action = tool.call.arguments["action"]?.string ?? ""
+        // A command or poll returning without an exit code does not prove it completed.
+        return action == "list" || action == "stop" || status.exitCode == 0
     }
 
     public init(key: String, lines: [String], after: String = "") {
@@ -123,7 +135,7 @@ public struct ToolDigest: Sendable, Equatable {
 
     What the agent said afterwards: (nothing)
 
-    Answer: Fixed the failing pair tests
+    Answer: Edited and reran pair tests
     """
 
     public var prompt: String {
@@ -184,16 +196,8 @@ public struct ToolDigest: Sendable, Equatable {
         } else if name == "shell" {
             subject = command(subject)
         }
-        var line = subject.isEmpty ? shown.verb : "\(shown.verb) \(subject)"
-        if line.count > width {
-            line = line.prefix(width - 1) + "…"
-        }
-        if tool.failed || tool.interrupted {
-            line += " (failed)"
-        } else if let code = shown.status.exitCode, code != 0 {
-            line += " (exit \(code))"
-        }
-        return line
+        let line = subject.isEmpty ? shown.verb : "\(shown.verb) \(subject)"
+        return line.count > width ? line.prefix(width - 1) + "…" : line
     }
 
     /// The first command of a shell line and its first words: a pipeline

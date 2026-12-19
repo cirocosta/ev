@@ -24,8 +24,11 @@ struct PreambleLineTests {
             try apply("message", body)
         }
 
-        mutating func result(_ id: String, failed: Bool = false) throws {
-            try apply("message", ["role": "tool", "tool_call_id": id, "text": "ok", "failed": failed])
+        mutating func result(_ id: String, failed: Bool = false, exitCode: Int = 0) throws {
+            try apply("message", [
+                "role": "tool", "tool_call_id": id, "text": "ok", "failed": failed,
+                "facts": ["shell": ["exit_code": exitCode]]
+            ])
         }
 
         var lines: [FeedLine] {
@@ -192,14 +195,14 @@ struct PreambleLineTests {
     /// on the device; the same calls without a label do.
     @Test @MainActor
     func aLabelledRunAsksNothingOfTheDevice() async throws {
-        func run(phase: String?) throws -> Run {
+        func run(phase: String?, lastExit: Int = 0) throws -> Run {
             var log = Log()
             try log.apply("turn.start", ["id": "t1"])
             try log.say("Run the pairing tests.", phase: phase, calls: ["a", "b", "c"])
             for id in ["a", "b", "c"] {
-                try log.result(id)
+                try log.result(id, exitCode: id == "c" ? lastExit : 0)
             }
-            try log.say("Two passed, one failed.")
+            try log.say(lastExit == 0 ? "All three passed." : "Two passed, one failed.")
             return try #require(log.runs.first)
         }
         let labelled = try run(phase: "commentary")
@@ -211,6 +214,11 @@ struct PreambleLineTests {
         let engine = Counting()
         let summaries = ToolSummaries(engine: engine)
         if let digest = ToolDigest(labelled.tools, after: labelled.after, record: labelled.record, scope: "s") {
+            _ = await summaries.phrase(for: digest)
+        }
+        let failed = try run(phase: nil, lastExit: 101)
+        #expect(ToolDigest.key(of: failed.tools, after: failed.after, record: failed.record, scope: "s") == nil)
+        if let digest = ToolDigest(failed.tools, after: failed.after, record: failed.record, scope: "s") {
             _ = await summaries.phrase(for: digest)
         }
         #expect(await engine.asked == 0)

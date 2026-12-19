@@ -40,7 +40,10 @@ struct PreambleTests {
         }
 
         mutating func result(_ id: String, failed: Bool = false) throws {
-            try apply("message", ["role": "tool", "tool_call_id": id, "text": "ok", "failed": failed])
+            try apply("message", [
+                "role": "tool", "tool_call_id": id, "text": "ok", "failed": failed,
+                "facts": ["shell": ["exit_code": failed ? 1 : 0]]
+            ])
         }
 
         mutating func think() throws {
@@ -228,6 +231,7 @@ struct PreambleTests {
         let run = log.runs.flatMap(\.self).map { tool -> ToolItem in
             var tool = tool
             tool.result = "ok"
+            tool.recorded = ToolStatus(exitCode: 0, isBackground: false)
             return tool
         }
         #expect(ToolDigest.key(of: run, after: "", scope: "s") != nil)
