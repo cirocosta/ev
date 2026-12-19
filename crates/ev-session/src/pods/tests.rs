@@ -868,6 +868,54 @@ fn every_turn_end_checkpoints_the_pod() {
 }
 
 #[test]
+fn checkpoint_cleanup_does_not_hold_the_session_owner() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let fixture = Fixture::new();
+    let session = fixture.create(&new_id(), "kind-ev").unwrap();
+    let wrote = session.toolset().execute(
+        &call(
+            "write_file",
+            json!({"path":"checkpoint.md","content":"published\n"}),
+        ),
+        &AtomicBool::new(false),
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    let (arrived, wait_arrived) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let manager = &fixture.manager;
+        let session = &session;
+        let checkpoint = scope.spawn(move || {
+            manager.checkpoint_once_before_cleanup(session, || {
+                arrived.send(()).unwrap();
+                wait_release.recv().unwrap();
+            })
+        });
+        let paused = wait_arrived.recv_timeout(Duration::from_secs(5));
+        // Request a fresh read after publication, while cleanup is still held.
+        let (fresh, wait_fresh) = mpsc::channel();
+        let fresh_reader = scope.spawn(move || {
+            fresh.send(session.info()).unwrap();
+        });
+        let during_cleanup = wait_fresh.recv_timeout(Duration::from_secs(2));
+        let _ = release.send(());
+        assert!(matches!(
+            checkpoint.join().unwrap(),
+            Ok(Checkpoint::Committed)
+        ));
+        fresh_reader.join().unwrap();
+        paused.unwrap();
+        assert_eq!(during_cleanup.unwrap()["status"], "idle");
+    });
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("checkpoint.md")).unwrap(),
+        "published\n",
+    );
+}
+
+#[test]
 fn turns_that_ran_nothing_in_the_pod_copy_nothing() {
     let fixture = Fixture::new();
     let session = fixture.create(&new_id(), "kind-ev").unwrap();

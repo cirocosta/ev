@@ -470,11 +470,25 @@ pub struct Replacement {
     pub dropped: usize,
 }
 
+/// Owns the displaced or rejected workspace until cleanup is safe.
+#[must_use = "drop the cleanup after releasing any caller locks"]
+pub struct ReplacementCleanup {
+    _stage: Staged,
+}
+
 impl Replacement {
     /// Swap the files in with one exchange of directories: readers see the
     /// old files or the new.
     pub fn commit(self) -> Result<usize> {
         self.exchange(None)
+    }
+
+    /// Swap as in [`Self::commit`], but defer staging-tree cleanup on both
+    /// success and error. A failed sync after exchange leaves the old tree
+    /// in the cleanup owner; failure does not permit a second exchange.
+    pub fn commit_deferred_cleanup(self) -> (Result<usize>, ReplacementCleanup) {
+        let result = self.exchange(None);
+        (result, ReplacementCleanup { _stage: self.next })
     }
 
     /// Publish a generation's final workspace once. The witness moves with
@@ -484,7 +498,7 @@ impl Replacement {
         self.exchange(Some(generation))
     }
 
-    fn exchange(self, generation: Option<&str>) -> Result<usize> {
+    fn exchange(&self, generation: Option<&str>) -> Result<usize> {
         #[cfg(not(target_os = "linux"))]
         let _ = generation;
         let Some(_lock) = self.store.try_lock(&self.handle)? else {

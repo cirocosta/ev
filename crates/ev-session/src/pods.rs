@@ -967,6 +967,14 @@ impl Manager {
     }
 
     fn checkpoint_once(&self, session: &Session) -> Result<Checkpoint> {
+        self.checkpoint_once_before_cleanup(session, || {})
+    }
+
+    fn checkpoint_once_before_cleanup(
+        &self,
+        session: &Session,
+        before_cleanup: impl FnOnce(),
+    ) -> Result<Checkpoint> {
         let (description, recorded, closed) = {
             let owner = lock(&session.inner);
             (
@@ -1011,8 +1019,11 @@ impl Manager {
         if owner.state.closed {
             return Ok(Checkpoint::Closing);
         }
-        prepared.commit().map_err(dirty_as_conflict)?;
+        let (result, cleanup) = prepared.commit_deferred_cleanup();
         drop(owner);
+        before_cleanup();
+        drop(cleanup);
+        result.map_err(dirty_as_conflict)?;
         Ok(Checkpoint::Committed)
     }
 
