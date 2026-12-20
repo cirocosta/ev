@@ -329,21 +329,34 @@ impl Manager {
     /// catalog has it active under the catalog lease.
     fn create_raw_admitted(
         &self,
-        mut description: Value,
+        description: Value,
         environment: Vec<String>,
         project: Option<&str>,
     ) -> Result<Arc<Session>> {
         let id = self.check_new(&description)?;
+        self.create_with_admission(&id, description, environment, project, |_| Ok(()))
+    }
+
+    /// Prepare a new journal only after reserving its ID. Retries return
+    /// the existing journal without running preparation again.
+    fn create_with_admission(
+        &self,
+        id: &str,
+        mut description: Value,
+        environment: Vec<String>,
+        project: Option<&str>,
+        prepare: impl FnOnce(&mut Value) -> Result<()>,
+    ) -> Result<Arc<Session>> {
         let parent_id = self.local_parent(&description);
         let (reservation, mut running, parent) = loop {
-            let operation = self.admit(&id);
+            let operation = self.admit(id);
             if self.stopped.load(Ordering::Acquire) {
                 return Err(SessionError::closed());
             }
-            if let Some(session) = self.loaded(&id) {
+            if let Some(session) = self.loaded(id) {
                 return Ok(session);
             }
-            let reservation = self.operations.reserve(operation, &id);
+            let reservation = self.operations.reserve(operation, id);
             // file work stays outside the lock. A fence (fork, volumes) may
             // create `id` while this waits for a slot, so check after it;
             // while this runs, no other create, load, or fence adds the
@@ -352,16 +365,16 @@ impl Manager {
             if self.stopped.load(Ordering::Acquire) {
                 return Err(SessionError::closed());
             }
-            if let Some(session) = self.loaded(&id) {
+            if let Some(session) = self.loaded(id) {
                 return Ok(session);
             }
-            if self.path(&id).exists() {
+            if self.path(id).exists() {
                 drop(running);
                 drop(reservation);
-                match self.get(&id) {
+                match self.get(id) {
                     Ok(session) => return Ok(session),
                     // an empty journal a crash left behind was removed.
-                    Err(error) if error.code == ErrorCode::NotFound && !self.path(&id).exists() => {
+                    Err(error) if error.code == ErrorCode::NotFound && !self.path(id).exists() => {
                         continue;
                     }
                     Err(error) => return Err(error),
@@ -383,8 +396,9 @@ impl Manager {
             }
             break (reservation, running, parent);
         };
-        // discovery reads files and runs `git` under the slot; the journal
-        // needs no bound, since each loaded session keeps it open anyway.
+        // Preparation and discovery do filesystem work under the slot.
+        // The journal needs no bound: each loaded session keeps it open.
+        prepare(&mut description)?;
         self.discover(&mut description)?;
         #[cfg(test)]
         if let Some(hook) = AFTER_DISCOVERY.take() {
@@ -407,9 +421,9 @@ impl Manager {
                     .map_err(crate::error::dirty_as_conflict)
             })
             .transpose()?;
-        let session = self.write_new(&id, description, environment)?;
+        let session = self.write_new(id, description, environment)?;
         drop(admission);
-        self.insert_loaded(&id, &session);
+        self.insert_loaded(id, &session);
         drop(running);
         drop(reservation);
         Ok(session)
