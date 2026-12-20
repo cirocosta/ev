@@ -1961,6 +1961,67 @@ async fn archive_retries_failed_completion_after_workspace_removal() {
 }
 
 #[tokio::test]
+async fn idle_sweep_preserves_a_refreshed_archive_retry_until_workspace_cleanup() {
+    use std::fs;
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let (managed, intent) = seed_archive_workspace(&app, &id);
+    let workspace = std::path::Path::new(&intent.path);
+    let path = format!("/v1/sessions/{id}");
+    let archive = format!("{path}/archive");
+    let started = request(
+        app.clone(),
+        "POST",
+        &format!("{path}/commands"),
+        &json!({"type":"shell.run", "id":"d".repeat(32), "command":"exec /bin/sleep 60"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(started.status(), StatusCode::OK, "{}", value(started).await);
+    let running = value(request(app.clone(), "GET", &path, "").await).await;
+    let mut body = json!({"expected_incarnation":running["incarnation"],
+        "expected_turn":running["turn"], "force":true});
+    let session = app.sessions.get(&id).unwrap();
+    session.fail_journal_sync_for("close");
+    let interrupted = request(app.clone(), "PUT", &archive, &body.to_string()).await;
+    assert_eq!(interrupted.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let refreshed = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(refreshed["turn"], "");
+    body["expected_turn"] = refreshed["turn"].clone();
+    let body = body.to_string();
+    let blocker = managed.root().join("staging").join(format!("remove-{id}"));
+    fs::write(&blocker, "unowned").unwrap();
+    let blocked = request(app.clone(), "PUT", &archive, &body).await;
+    assert_eq!(value(blocked).await["reason"], "archive_closed");
+    assert!(session.is_closed());
+    assert!(workspace.exists());
+
+    // Prove a worker reference cannot accidentally keep this object loaded.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while Arc::strong_count(&session) != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(session);
+    let during_cleanup = app.sessions.unload_idle(std::time::Duration::ZERO);
+    fs::remove_file(blocker).unwrap();
+    let retry = request(app.clone(), "PUT", &archive, &body).await;
+    assert_eq!(
+        retry.status(),
+        StatusCode::OK,
+        "idle sweep unloaded {during_cleanup:?}: {}",
+        value(retry).await
+    );
+    assert!(during_cleanup.is_empty());
+    assert!(!workspace.exists());
+    assert_eq!(app.sessions.unload_idle(std::time::Duration::ZERO), [id]);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn confirmed_archive_retries_pending_workspace_cleanup_after_restart() {
     use std::{fs, path::Path};
     let (_root, app) = fixture(true);

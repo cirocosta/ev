@@ -185,9 +185,12 @@ impl Session {
     /// desktop; no pod; and no activity for `idle`.
     pub(crate) fn idle(&self, owner: &Inner, idle: Duration) -> bool {
         let state = &owner.state;
-        // Close leaves the admission fences set. A durably closed
-        // session can unload after its local resources finish closing.
-        let finished_close = state.closed && owner.resource_cleanup == ResourceCleanup::Complete;
+        // Close leaves the admission fences set. After local teardown they
+        // can be ignored, unless an unfinished archive still needs to
+        // remember which client was allowed to retry with a refreshed turn.
+        let finished_close = state.closed
+            && owner.resource_cleanup == ResourceCleanup::Complete
+            && (owner.refreshed_archive_client.is_none() || state.archive_complete());
         let quiet = !owner.unloaded
             && ((!owner.stopping && !owner.closing) || finished_close)
             && !owner.cascading
