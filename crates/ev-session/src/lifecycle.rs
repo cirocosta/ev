@@ -267,46 +267,44 @@ impl Manager {
         project_id: Option<&str>,
     ) -> Result<Arc<Session>> {
         validate_id(id)?;
-        let _operation = self.operation();
-        if let Some(existing) = self.existing_lifecycle(id)? {
-            self.check_create_identity(&existing, &CreateIdentity::General { project_id })?;
-            return Ok(existing);
+        let mut description =
+            json!({"id":id,"settings":serde_json::to_value(settings)?,"general":true});
+        if let Some(project_id) = project_id {
+            description["project_id"] = json!(project_id);
         }
-        if let Some(id) = project_id
-            && self
-                .work_projects()?
-                .get(id)
-                .map_err(dirty_as_conflict)?
-                .archived
-        {
-            return Err(SessionError::invalid(
-                "archived projects cannot receive sessions",
-            ));
-        }
-        let general = private_directory(&self.config.directory, "general")?;
-        let cwd = private_directory(&general, id)?;
-        let discovery =
-            ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
-                .map_err(dirty_as_conflict)?;
-        let skills = ev_tools::skills::discover(
-            &cwd,
-            &self.config.user_home,
-            &self.config.config_directory,
-            true,
-        );
-        let mut description = json!({"id":id,"cwd":cwd,"settings":serde_json::to_value(settings)?,"general":true,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog});
-        if let Some(id) = project_id {
-            description["project_id"] = json!(id);
-        }
-        // hold the same lock used by catalog PUT through the first durable header.
-        let _admission = project_id
-            .map(|id| {
-                self.work_projects()?
-                    .admit_active(id)
-                    .map_err(dirty_as_conflict)
-            })
-            .transpose()?;
-        self.create_raw_locked(description, environment)
+        let session =
+            self.create_with_admission(id, description, environment, project_id, |description| {
+                if let Some(project_id) = project_id
+                    && self
+                        .work_projects()?
+                        .get(project_id)
+                        .map_err(dirty_as_conflict)?
+                        .archived
+                {
+                    return Err(SessionError::invalid(
+                        "archived projects cannot receive sessions",
+                    ));
+                }
+                let general = private_directory(&self.config.directory, "general")?;
+                let cwd = private_directory(&general, id)?;
+                let discovery =
+                    ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
+                        .map_err(dirty_as_conflict)?;
+                let skills = ev_tools::skills::discover(
+                    &cwd,
+                    &self.config.user_home,
+                    &self.config.config_directory,
+                    true,
+                );
+                description["cwd"] = json!(cwd);
+                description["instructions"] = json!(discovery.instructions);
+                description["instruction_sources"] = json!(discovery.instruction_sources);
+                description["skills"] = json!(skills.catalog);
+                self.check_new(description)?;
+                Ok(())
+            })?;
+        self.check_create_identity(&session, &CreateIdentity::General { project_id })?;
+        Ok(session)
     }
 
     pub fn fork(&self, source: &str, target: &str, seq: u64) -> Result<Arc<Session>> {
@@ -3572,6 +3570,54 @@ mod tests {
                 .join(format!("{target}.blobs"))
                 .exists()
         );
+    }
+
+    #[test]
+    fn a_general_create_does_not_block_an_unrelated_dormant_load() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let fixture = Fixture::new();
+        let dormant = fixture.session().id();
+        assert_eq!(
+            fixture.manager.unload_idle(Duration::ZERO).as_slice(),
+            std::slice::from_ref(&dormant)
+        );
+        let general = new_id();
+        std::thread::scope(|scope| {
+            let (entered_tx, entered) = mpsc::sync_channel(0);
+            let (resume, resume_rx) = mpsc::channel();
+            let manager = &fixture.manager;
+            let create = scope.spawn(move || {
+                let expected = general.clone();
+                crate::BEFORE_NOTE.set(Some(Box::new(move |id| {
+                    assert_eq!(id, expected);
+                    entered_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                })));
+                manager
+                    .create_general_in_project(&general, Vec::new(), settings(), None)
+                    .unwrap()
+            });
+            entered.recv().unwrap();
+
+            let (loaded_tx, loaded) = mpsc::channel();
+            let load = scope.spawn(move || {
+                let result = manager.get(&dormant).map(|session| session.id());
+                loaded_tx.send(result).unwrap();
+                dormant
+            });
+            let before_release = loaded.recv_timeout(Duration::from_secs(2));
+            resume.send(()).unwrap();
+            assert_eq!(create.join().unwrap().info()["general"], true);
+            let dormant = load.join().unwrap();
+            assert_eq!(
+                before_release
+                    .expect("unrelated dormant load waited for General publication")
+                    .unwrap(),
+                dormant
+            );
+        });
     }
 
     #[test]
