@@ -223,7 +223,8 @@ fn id(at: usize) -> String {
 }
 
 fn commits() -> Vec<Commit> {
-    [
+    const OLDER: usize = 30;
+    let mut commits: Vec<_> = [
         (
             3,
             vec![2, 1],
@@ -272,7 +273,27 @@ fn commits() -> Vec<Commit> {
         subject: subject.to_owned(),
         message: message.to_owned(),
     })
-    .collect()
+    .collect();
+
+    // A scrollable first page exercises the real viewport in the gallery.
+    let older_id = |index: usize| format!("{:07x}{:033}", 0x2ed_5000 + index, 0);
+    let oldest_sample = commits.last_mut().unwrap();
+    oldest_sample.parents.push(older_id(0));
+    let author = oldest_sample.author.clone();
+    commits.extend((0..OLDER).map(|index| {
+        Commit {
+            id: older_id(index),
+            parents: (index + 1 < OLDER)
+                .then(|| older_id(index + 1))
+                .into_iter()
+                .collect(),
+            author: author.clone(),
+            date: "2026-11-18T10:00:00+00:00".to_owned(),
+            subject: format!("Synthetic older commit {index}"),
+            message: String::new(),
+        }
+    }));
+    commits
 }
 
 #[allow(clippy::too_many_lines)] // one fixture response per real operation

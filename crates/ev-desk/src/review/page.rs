@@ -579,7 +579,15 @@ fn history(
                 ui.set_scroll_offset(id, 0.0);
                 rv.history_reset_scroll = false;
             }
-            let rows = visible_rows(ui, id, len, HISTORY_ROW);
+            // Worktree rows and commits share one scroll coordinate space.
+            let prefix_rows = if searching {
+                0
+            } else {
+                rv.worktree_rows.iter().filter(|&&count| count != 0).count()
+            };
+            let visible = visible_rows(ui, id, prefix_rows + len, HISTORY_ROW);
+            let rows =
+                visible.start.saturating_sub(prefix_rows)..visible.end.saturating_sub(prefix_rows);
             rv.graph.clip = Some(ui.scoped(id));
             ui.scroll(id, &list, |ui| {
                 if !searching && rows.start == 0 {
@@ -616,7 +624,12 @@ fn history(
                         }
                     }
                 }
-                skipped_rows(ui, "before", rows.start, HISTORY_ROW);
+                let skipped = if rows.start == 0 {
+                    0
+                } else {
+                    prefix_rows + rows.start
+                };
+                skipped_rows(ui, "before", skipped, HISTORY_ROW);
                 for index in rows.clone() {
                     let commit = &rv.history.commits[index].meta;
                     let head = repo.and_then(|repo| repo.head.as_deref()) == Some(&commit.id);
