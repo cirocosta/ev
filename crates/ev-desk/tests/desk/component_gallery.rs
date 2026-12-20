@@ -799,3 +799,35 @@ fn start_is_refused_with_a_broken_reference_under_the_caret() {
     rig.click_label("Start");
     assert!(rig.rect_of("Would start").is_none(), "nothing started");
 }
+
+#[test]
+fn history_prefix_does_not_jump_when_old_commits_mount() {
+    use ev_host::{Event, Scroll, ScrollUnit};
+
+    let (mut rig, _) = gallery();
+    rig.resize(1400.0, 420.0);
+    rig.click_label("Changes");
+    rig.click_label("History");
+    let anchor = rig.center_of("Unstaged changes").unwrap();
+    let scroll = |rig: &mut Rig, delta| {
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, delta), ScrollUnit::Pixels).with_position((anchor.x, anchor.y)),
+        ));
+        rig.pump();
+    };
+    scroll(&mut rig, -210.0);
+    let assert_scroll = |rig: &mut Rig, label, delta| {
+        let before = rig.rect_of(label).unwrap().1;
+        scroll(rig, delta);
+        let after = rig.rect_of(label).unwrap().1;
+        assert!(
+            (after - before - delta).abs() < 1.0,
+            "{label}: scrolled {delta}, before={before}, after={after}"
+        );
+    };
+    assert_scroll(&mut rig, "Synthetic older commit 1", -20.0);
+    // Cross the point at which all three worktree controls leave overscan.
+    scroll(&mut rig, -112.0);
+    assert_scroll(&mut rig, "Synthetic older commit 5", -20.0);
+    assert_scroll(&mut rig, "Synthetic older commit 5", 20.0);
+}
