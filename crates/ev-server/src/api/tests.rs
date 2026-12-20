@@ -1990,8 +1990,8 @@ async fn idle_sweep_preserves_a_refreshed_archive_retry_until_workspace_cleanup(
     assert_eq!(refreshed["turn"], "");
     body["expected_turn"] = refreshed["turn"].clone();
     let body = body.to_string();
-    let blocker = managed.root().join("staging").join(format!("remove-{id}"));
-    fs::write(&blocker, "unowned").unwrap();
+    let obstruction = managed.root().join("staging").join(format!("remove-{id}"));
+    fs::write(&obstruction, "unowned").unwrap();
     let blocked = request(app.clone(), "PUT", &archive, &body).await;
     assert_eq!(value(blocked).await["reason"], "archive_closed");
     assert!(session.is_closed());
@@ -2007,7 +2007,7 @@ async fn idle_sweep_preserves_a_refreshed_archive_retry_until_workspace_cleanup(
     .unwrap();
     drop(session);
     let during_cleanup = app.sessions.unload_idle(std::time::Duration::ZERO);
-    fs::remove_file(blocker).unwrap();
+    fs::remove_file(obstruction).unwrap();
     let retry = request(app.clone(), "PUT", &archive, &body).await;
     assert_eq!(
         retry.status(),
@@ -2015,7 +2015,7 @@ async fn idle_sweep_preserves_a_refreshed_archive_retry_until_workspace_cleanup(
         "idle sweep unloaded {during_cleanup:?}: {}",
         value(retry).await
     );
-    assert!(during_cleanup.is_empty());
+    assert_eq!(during_cleanup, Vec::<String>::new());
     assert!(!workspace.exists());
     assert_eq!(app.sessions.unload_idle(std::time::Duration::ZERO), [id]);
     app.sessions.shutdown().unwrap();
