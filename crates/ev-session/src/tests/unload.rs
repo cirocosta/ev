@@ -57,6 +57,51 @@ fn an_idle_session_unloads_and_reloads_without_recovery() {
 }
 
 #[test]
+fn closed_and_archived_sessions_unload_without_replaying_finalization() {
+    for archive in [false, true] {
+        let (root, manager, session) = fixture(&Script::new(vec![]));
+        let id = session.id();
+        if archive {
+            manager.archive(&id, "client", false, false).unwrap();
+        } else {
+            session.close("client").unwrap();
+        }
+        let before = session.events();
+        assert_eq!(kinds(&before, "close"), 1);
+        assert_eq!(kinds(&before, "archive"), usize::from(archive));
+        assert_eq!(text(&session.info(), "status"), "closed");
+        {
+            let mut owner = lock(&session.inner);
+            assert!(owner.resource_cleanup == ResourceCleanup::Complete);
+            for unfinished in [ResourceCleanup::Pending, ResourceCleanup::Running] {
+                owner.resource_cleanup = unfinished;
+                assert!(!session.idle(&owner, Duration::ZERO));
+            }
+            owner.resource_cleanup = ResourceCleanup::Complete;
+        }
+        drop(session);
+
+        assert_eq!(
+            manager.unload_idle(Duration::ZERO).as_slice(),
+            std::slice::from_ref(&id)
+        );
+        assert!(!lock(&manager.sessions).contains_key(&id));
+        drop(Journal::open(&manager.path(&id)).unwrap());
+
+        let reloaded = manager.get(&id).unwrap();
+        assert_eq!(text(&reloaded.info(), "status"), "closed");
+        assert_eq!(reloaded.events(), before);
+        let refused = reloaded
+            .submit("client", input("must not run"))
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Closed);
+        assert_eq!(reloaded.events(), before);
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn busy_or_recent_sessions_stay_loaded() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);

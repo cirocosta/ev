@@ -13,7 +13,9 @@
 //! reservation ends, so the next load opens the journal itself. The
 //! session's environment, which its journal does not keep, waits in the
 //! manager for that load.
-use crate::{Arc, AuthoritativeState, Duration, Inner, Manager, Session, lock, operations};
+use crate::{
+    Arc, AuthoritativeState, Duration, Inner, Manager, ResourceCleanup, Session, lock, operations,
+};
 use std::sync::{MutexGuard, TryLockError};
 
 /// How long a loaded session stays idle before the background sweep
@@ -183,16 +185,18 @@ impl Session {
     /// desktop; no pod; and no activity for `idle`.
     pub(crate) fn idle(&self, owner: &Inner, idle: Duration) -> bool {
         let state = &owner.state;
+        // Close leaves the admission fences set. A durably closed
+        // session can unload after its local resources finish closing.
+        let finished_close = state.closed && owner.resource_cleanup == ResourceCleanup::Complete;
         let quiet = !owner.unloaded
-            && !owner.stopping
-            && !owner.closing
+            && ((!owner.stopping && !owner.closing) || finished_close)
             && !owner.cascading
             && !owner.saving
             && !owner.forwarding
             && owner.broken.is_none()
             && !owner.journal.pending()
             && owner.cancel.is_none()
-            && owner.resource_cleanup != crate::ResourceCleanup::Running
+            && owner.resource_cleanup != ResourceCleanup::Running
             && {
                 let registry = lock(&self.subscribers);
                 registry
