@@ -90,7 +90,7 @@ fn commentary_groups_its_search_and_command_but_not_the_answer() {
     let mut feed = Feed::new();
     feed.push(
         "message",
-        json!({"role": "assistant", "phase": "commentary", "text": "I'll verify the macOS permission APIs and Ev's existing hooks.", "tool_calls": [
+        json!({"role": "assistant", "phase": "commentary", "text": "I'll verify the **macOS** permission APIs and Ev's existing `hooks`.", "tool_calls": [
             {"id": "search", "name": "grep_files", "arguments": {"query": "permission"}},
             {"id": "shell", "name": "shell", "arguments": {"command": "git status --short"}}
         ]}),

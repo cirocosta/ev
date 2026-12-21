@@ -267,6 +267,9 @@ pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, F
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
+                // a head paints plain text
+                .replace("**", "")
+                .replace('`', "")
                 .into(),
         );
     }
