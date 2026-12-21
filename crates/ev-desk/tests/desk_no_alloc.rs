@@ -1930,7 +1930,10 @@ fn pull_summary() -> (Rig, fake_server::FakeServer) {
     let mut rig = Rig::with_setup(setup, std::sync::Arc::new(ev_live::Firehose::new(calm())));
     rig.resize(1280.0, 900.0);
     rig.settle("the session is open", |desk| {
-        desk.active_key() == Some(&key) && desk.feed().is_some()
+        desk.active_key() == Some(&key)
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot().status == ev_live::Status::Live && feed.snapshot().events >= 6
+            })
     });
     rig.key(
         ev_host::Key::char('c'),
