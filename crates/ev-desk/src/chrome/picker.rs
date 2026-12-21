@@ -536,7 +536,7 @@ fn brief(why: &str) -> &str {
     if why.contains("has no API key") {
         "No API key. Add one in Settings."
     } else if why.starts_with("use claude auth status") {
-        "Login not confirmed. Check it with claude auth status."
+        "Login not confirmed. Run claude auth status."
     } else {
         why
     }

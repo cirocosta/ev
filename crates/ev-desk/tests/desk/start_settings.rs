@@ -457,6 +457,33 @@ fn a_reason_a_provider_cannot_run_is_said_once_above_its_models() {
 }
 
 #[test]
+fn an_unconfirmed_claude_login_is_said_on_one_line() {
+    let ledger = Ledger {
+        provider_settings: Some(Providers {
+            snapshot: Snapshot {
+                providers: vec![ProviderInfo {
+                    id: "claude".into(),
+                    name: "claude".into(),
+                    problem: "use claude auth status to check the external CLI login".into(),
+                    ..ProviderInfo::default()
+                }],
+                ..Snapshot::default()
+            },
+            local: true,
+        }),
+        ..Ledger::default()
+    };
+    let (mut rig, _ledger) = rig_with(ledger);
+    rig.settle("the reasons arrived", |desk| desk.start_lists_in());
+    rig.click_label("gpt-a");
+    let says = "Login not confirmed. Run claude auth status.";
+    rig.until_shown(says);
+    let (.., tall) = rig.rect_of(says).expect("the reason");
+    let line = ev_desk::theme::SMALL_LINE;
+    assert!(tall <= line + 0.5, "{tall} is more than one line of {line}");
+}
+
+#[test]
 fn defaults_show_the_inherited_models_efforts_and_saved_selection() {
     let snapshot = serde_json::from_value(serde_json::json!({
         "revision":"fixture",
