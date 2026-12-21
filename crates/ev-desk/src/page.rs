@@ -1237,9 +1237,9 @@ impl Desk {
         }
         let card = ev_draw::geom::Rect::new(
             row.x + crate::sidebar::PAD,
-            row.y,
+            row.y + (row.h - crate::sidebar::CARD) / 2.0,
             (row.w - 2.0 * crate::sidebar::PAD).max(0.0),
-            row.h,
+            crate::sidebar::CARD,
         );
         let slot = cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0));
         cx.frame().mid(

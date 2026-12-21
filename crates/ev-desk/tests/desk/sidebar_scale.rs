@@ -105,15 +105,15 @@ fn the_header_shares_the_rows_edges() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
     let width = rig.desk().sidebar_width();
-    // the rows: 32 tall, one under the other, their fill where the cards'
+    // the rows: 30 tall on a pitch of 32, their fill where the cards'
     // are and their label after a 16-point icon on the text edge
     let new = node(&rig, Role::Button, "New session");
     let more = node(&rig, Role::Button, "More");
     for r in [new, more] {
-        assert!(near(r.h, 32.0), "{r:?}");
+        assert!(near(r.h, 30.0), "{r:?}");
         assert!(near(r.x, FILL) && near(r.x + r.w, width - FILL), "{r:?}");
     }
-    assert!(near(more.y, new.y + new.h), "{new:?} {more:?}");
+    assert!(near(more.y, new.y + 32.0), "{new:?} {more:?}");
     let label = node(&rig, Role::Label, "More");
     assert!(near(label.x, TEXT + 16.0 + 8.0), "{label:?}");
     // the list's own line: its name on the text edge, two icon buttons

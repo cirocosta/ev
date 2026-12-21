@@ -24,7 +24,7 @@ use ev_ui::surface::{Change, Row, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView, Ui, ViewResponse};
 
 pub use model::{Mark, SidebarList, SidebarRow, age, diff, row_id};
-pub use paint::{PAD, PROJECT, ROW, SidebarPrepare, mark_word};
+pub use paint::{CARD, PAD, PROJECT, ROW, SidebarPrepare, mark_word};
 pub use seen::SeenIndex;
 #[doc(hidden)]
 pub use seen::copied as seen_copies;

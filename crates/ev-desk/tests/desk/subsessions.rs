@@ -155,7 +155,7 @@ fn lit(rig: &Rig) -> Vec<Rect> {
         .map(|(instance, _)| instance)
         .filter(|i| i.fill_paint() == Paint::indexed(role::FILL_2) && i.glyph_slot().is_none())
         .map(|i| i.rect())
-        .filter(|r| r.x < 16.0 && r.w >= 100.0 && (r.h - ev_desk::sidebar::ROW).abs() < 0.5)
+        .filter(|r| r.x < 16.0 && r.w >= 100.0 && (r.h - ev_desk::sidebar::CARD).abs() < 0.5)
         .collect()
 }
 
@@ -224,4 +224,37 @@ fn a_subsessions_tab_lights_the_row_of_the_session_at_the_top() {
             row_id(&SessionKey::new("alpha", "p"))
         );
     }
+}
+
+#[test]
+fn the_selected_and_the_hovered_rows_fills_do_not_touch() {
+    let (mut rig, _later) = rig();
+    let y = common::side_rows::row_y(&rig, 0);
+    rig.click(60.0, y);
+    rig.pump();
+    let next = common::side_rows::row_y(&rig, 1);
+    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
+        ev_host::PointerKind::Moved,
+        (60.0, next),
+    )));
+    rig.pump();
+    let fills: Vec<Rect> = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .map(|(instance, _)| instance)
+        .filter(|i| {
+            [role::FILL_2, ev_ui::slot::HOVER]
+                .map(Paint::indexed)
+                .contains(&i.fill_paint())
+                && i.glyph_slot().is_none()
+        })
+        .map(|i| i.rect())
+        .filter(|r| r.x < 16.0 && r.w >= 100.0 && (r.h - ev_desk::sidebar::CARD).abs() < 0.5)
+        .collect();
+    assert_eq!(fills.len(), 2, "{fills:?}");
+    let gap = (fills[0].y - fills[1].y).abs() - ev_desk::sidebar::CARD;
+    assert!(gap >= 2.0, "{gap} between {fills:?}");
 }

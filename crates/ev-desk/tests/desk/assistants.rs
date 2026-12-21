@@ -340,3 +340,17 @@ fn a_failed_capability_request_is_asked_again() {
         "a delay"
     );
 }
+
+/// The header's rows leave room between their fills, as the sessions' do.
+#[test]
+fn the_headers_rows_do_not_touch() {
+    let rig = rig(&Arc::new(Server::default()));
+    let at = |label: &str| rig.rect_of(label).expect("a row");
+    let (_, new, _, tall) = at("New session");
+    let (_, assistant, ..) = at("Assistant, alpha");
+    let (_, more, ..) = at("More");
+    for pair in [(new, assistant), (assistant, more)] {
+        assert!(pair.1 - (pair.0 + tall) >= 2.0, "{pair:?}, {tall} tall");
+        assert!((pair.1 - pair.0 - 32.0).abs() < 0.5, "the pitch: {pair:?}");
+    }
+}

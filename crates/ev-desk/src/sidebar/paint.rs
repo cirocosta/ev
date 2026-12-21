@@ -36,6 +36,9 @@ pub const PAD: f32 = side::FILL;
 const GAP: f32 = space::S8;
 /// A session's row.
 pub const ROW: f32 = height::LIST;
+/// A row's card: short of the row, so that the selected row's and the
+/// hovered row's do not read as one block.
+pub const CARD: f32 = ROW - space::S2;
 /// The title's top: its line centered in the row.
 const TOP: f32 = (ROW - Type::UI.line) / 2.0;
 /// The room a title keeps before the machine's name may take any.

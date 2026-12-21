@@ -226,7 +226,9 @@ pub fn header(
             right: side::FILL,
             top: 0.0,
             bottom: space::S4,
-        });
+        })
+        // between two rows' fills, as between the sessions' cards
+        .gap(space::S2);
     ui.container(Id::new("filters"), &block, |ui| {
         let new = Row::new("New session", Icon::SquarePen);
         out.new = row(ui, styles, marks, Id::new("new"), &new);
@@ -260,7 +262,7 @@ pub fn header(
             filters.menu = if open { None } else { Some(Menu::More) };
         }
         menu(ui, styles, filters, choices, &mut out, window, Menu::More);
-        ui.spacer(Sizing::GROW, Sizing::Fixed(space::S12));
+        ui.spacer(Sizing::GROW, Sizing::Fixed(space::S12 - space::S2));
         list_line(ui, styles, filters, choices, marks, &mut out, window);
     });
     out
@@ -302,7 +304,7 @@ impl<'a> Row<'a> {
 /// right. Returns whether it was clicked.
 fn row(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, id: Id, look: &Row) -> bool {
     let mut style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::LIST))
+        .size(Sizing::GROW, Sizing::Fixed(height::LIST - space::S2))
         .padding(Edges::xy(side::TEXT - side::FILL, 0.0))
         .gap(space::S8)
         .radius(radius::CONTROL)
