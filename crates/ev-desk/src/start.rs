@@ -2519,16 +2519,14 @@ impl Desk {
             }
         }
         if start.kind == Kind::Home {
-            self.home_semantics.publish(
-                ui,
-                &mut crate::home_semantics::Frame {
+            self.home_semantics
+                .publish(&mut crate::home_semantics::Frame {
                     message: &start.message,
                     refs: &mut start.refs,
                     can_start,
                     field: out.field_rect,
                     start: out.start_rect,
-                },
-            );
+                });
         }
         self.home_action(start, &out, start.can_retry())
     }

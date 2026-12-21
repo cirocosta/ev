@@ -45,6 +45,10 @@ impl Format {
 pub(super) struct Table {
     text: String,
     cells: Vec<Range<u32>>,
+    // Sparse and in cell order. Most fields paint exactly as decoded.
+    // One backing buffer also bounds the work to drop an old grid.
+    originals: Vec<(usize, Range<usize>)>,
+    decoded: String,
     row_ends: Vec<usize>,
     pub(super) columns: usize,
     pub(super) notice: Option<&'static str>,
@@ -62,26 +66,46 @@ impl Table {
         self.row_ends.len()
     }
 
-    pub(super) fn get(&self, row: usize, column: usize) -> &str {
+    fn index(&self, row: usize, column: usize) -> Option<usize> {
+        let end = *self.row_ends.get(row)?;
         let start = row.checked_sub(1).map_or(0, |prior| self.row_ends[prior]);
         let cell = start + column;
-        if cell >= self.row_ends[row] {
-            return "";
-        }
+        (cell < end).then_some(cell)
+    }
+
+    fn painted(&self, cell: usize) -> &str {
         let span = &self.cells[cell];
         &self.text[span.start as usize..span.end as usize]
+    }
+
+    pub(super) fn get(&self, row: usize, column: usize) -> &str {
+        self.index(row, column)
+            .map_or("", |cell| self.painted(cell))
+    }
+
+    /// A short row has no field here. An empty field is still readable.
+    pub(super) fn value(&self, row: usize, column: usize) -> Option<&str> {
+        let cell = self.index(row, column)?;
+        Some(
+            match self.originals.binary_search_by_key(&cell, |entry| entry.0) {
+                Ok(at) => &self.decoded[self.originals[at].1.clone()],
+                Err(_) => self.painted(cell),
+            },
+        )
     }
 
     fn push(&mut self, field: &str, quoted: bool) {
         // Total source is at most 2.5 MiB. Replacing control characters and
         // adding at most one ellipsis per field still fits in a u32 offset.
         let start = u32::try_from(self.text.len()).expect("bounded preview");
+        let mut changed = false;
         let mut chars = field.chars().peekable();
         for _ in 0..CELL_CHARS {
             let Some(ch) = chars.next() else { break };
             if quoted && ch == '"' && chars.peek() == Some(&'"') {
                 chars.next();
             }
+            changed |= ch.is_control();
             self.text.push(match ch {
                 '\n' => '↵',
                 '\r' => {
@@ -96,9 +120,20 @@ impl Table {
             });
         }
         if chars.peek().is_some() {
+            changed = true;
             self.text.push('…');
         }
         let end = u32::try_from(self.text.len()).expect("bounded preview");
+        if changed {
+            let offset = self.decoded.len();
+            if quoted && field.contains('"') {
+                self.decoded.push_str(&field.replace("\"\"", "\""));
+            } else {
+                self.decoded.push_str(field);
+            }
+            self.originals
+                .push((self.cells.len(), offset..self.decoded.len()));
+        }
         self.cells.push(start..end);
     }
 
@@ -113,6 +148,8 @@ impl Table {
         'records: while !source.is_empty() {
             let row_start = table.cells.len();
             let text_start = table.text.len();
+            let originals_start = table.originals.len();
+            let decoded_start = table.decoded.len();
             if table.rows() == MAX_ROWS {
                 clipped = true;
                 break;
@@ -121,6 +158,8 @@ impl Table {
                 let Some(field) = Field::read(source, delimiter) else {
                     table.cells.truncate(row_start);
                     table.text.truncate(text_start);
+                    table.originals.truncate(originals_start);
+                    table.decoded.truncate(decoded_start);
                     table.notice = Some("Malformed quoted field. Only complete rows are shown.");
                     return table;
                 };
@@ -128,6 +167,8 @@ impl Table {
                     if table.cells.len() == MAX_CELLS {
                         table.cells.truncate(row_start);
                         table.text.truncate(text_start);
+                        table.originals.truncate(originals_start);
+                        table.decoded.truncate(decoded_start);
                         clipped = true;
                         break 'records;
                     }
@@ -201,6 +242,26 @@ impl<'a> Field<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readers_get_decoded_data_even_when_paint_normalizes_or_clips_it() {
+        let value = format!("line\r\n\"quoted\"\t{}", "長".repeat(CELL_CHARS));
+        let source = format!("\"{}\",,\nshort\n", value.replace('"', "\"\""));
+        let table = Table::parse(&source, Format::Csv);
+        assert_eq!(table.value(0, 0), Some(value.as_str()));
+        assert!(table.get(0, 0).ends_with('…'));
+        assert_eq!(table.value(0, 2), Some(""));
+        assert_eq!(table.value(1, 1), None);
+        assert_eq!(table.originals.len(), 1);
+    }
+
+    #[test]
+    fn rejected_records_retain_no_alternate_values() {
+        let table = Table::parse("valid,record\n\"not\nvisible\",\"broken", Format::Csv);
+        assert_eq!(table.rows(), 1);
+        assert_eq!(table.originals, []);
+        assert_eq!(table.decoded, "");
+    }
 
     #[test]
     fn csv_keeps_bom_crlf_quotes_and_literals_in_cells() {

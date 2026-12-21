@@ -982,8 +982,8 @@ impl Desk {
     ) {
         // Consume the shortcut before the editor can treat it as paste.
         // Let the editor apply queued text before switching to the preview.
-        let preview_key =
-            self.command_resource() == Some(Resource::View(serial)) && self.take_preview_key(ui);
+        let command = self.command_resource() == Some(Resource::View(serial));
+        let preview_key = command && self.take_preview_key(ui);
         #[cfg(feature = "probe")]
         let companion = self.preview_companion(serial).is_some();
         self.apply_file_mode(serial);
@@ -1063,7 +1063,14 @@ impl Desk {
                     if let (Some(format), Some(ticket), Some(view)) =
                         (table_format, table_ticket, &mut tab.table_preview)
                     {
-                        view.show(ui, &styles, width, format, ticket);
+                        let viewport = view.show(ui, &styles, width, format, ticket);
+                        if command
+                            && ui.presentation_visible()
+                            && let Some(viewport) = viewport
+                            && let Some(cells) = view.semantics(ui, viewport)
+                        {
+                            self.home_semantics.grid(cells);
+                        }
                         return;
                     }
                     let beside = tab.mode == FileMode::Split && width >= SIDE_BY_SIDE;

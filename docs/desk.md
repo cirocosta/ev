@@ -244,7 +244,10 @@ For `.csv` and `.tsv`, **Open Preview** toggles a read-only grid in the same tab
 including unsaved edits. Column letters and row numbers identify cells; use
 **Earlier columns** and **Later columns** for wide tables. Cells show literal
 text (not formulas); long values and oversized tables are clipped. Run **Open
-Preview** again for the full text in the editor.
+Preview** again for the full text in the editor. In the focused grid, macOS
+screen readers can read visible cells by row and column, including the full
+value of a clipped cell. An empty field has an empty value. Short rows have
+no elements for missing fields.
 
 The editor opens in Vim NORMAL mode. Use `i` to type, Esc to return, `/`
 then `n`/`N` to search, `v`/`V`/Ctrl-V for visual selection, and
