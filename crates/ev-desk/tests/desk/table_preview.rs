@@ -212,3 +212,132 @@ fn scrolling_a_long_table_replaces_offscreen_rows_and_keeps_column_letters() {
     assert!(rig.center_of("entry-0").is_none());
     assert!(rig.center_of("A").is_some());
 }
+
+fn semantics(rig: &Rig) -> Option<&ev_host::Semantics> {
+    rig.script
+        .window(rig.window)?
+        .semantics()
+        .map(AsRef::as_ref)
+}
+
+#[test]
+fn only_visible_fields_publish_their_unabridged_values_and_stable_coordinates() {
+    use ev_host::{Event, Scroll, ScrollUnit, SemanticRole};
+
+    let value = format!("a\"quote\r\n{}end", "長".repeat(180));
+    let header = format!(
+        "marker,,\"{}\"{}",
+        value.replace('"', "\"\""),
+        ",data".repeat(17)
+    );
+    let text = format!("{header}\nshort\n{}", "entry,second\n".repeat(500));
+    let (mut rig, _) = with_file("wide.csv", &text);
+    rig.preview_shortcut();
+    wait_cell(&mut rig, "marker");
+    let nodes = &semantics(&rig).expect("published cells").nodes;
+    assert!(nodes.len() < 500);
+    let first = nodes.iter().find(|n| n.label == "Row 1, column A").unwrap();
+    assert_eq!(first.role, SemanticRole::StaticText);
+    assert_eq!(first.actions, []);
+    assert!(first.rect.width > 0.0 && first.rect.height > 0.0);
+    assert_eq!(first.value, "marker");
+    let key = first.key;
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.label == "Row 1, column B" && n.value.is_empty())
+    );
+    assert!(!nodes.iter().any(|n| n.label == "Row 2, column B"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.label == "Row 1, column C" && n.value == value)
+    );
+    let updates = rig.script.window(rig.window).unwrap().semantics_updates();
+    rig.nudge();
+    assert_eq!(
+        rig.script.window(rig.window).unwrap().semantics_updates(),
+        updates
+    );
+    rig.click_label("Later columns");
+    let page = &semantics(&rig).expect("next page").nodes;
+    assert!(page.iter().any(|n| n.value == "data"));
+    assert!(page.iter().all(|n| n.key != key));
+    rig.click_label("Earlier columns");
+    let page = &semantics(&rig).unwrap().nodes;
+    assert!(page.iter().any(|n| n.value == "marker" && n.key == key));
+    let point = rig.center_of("marker").unwrap();
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -4_800.0), ScrollUnit::Pixels).with_position((point.x, point.y)),
+    ));
+    rig.pump();
+    let scrolled = &semantics(&rig).unwrap().nodes;
+    assert!(scrolled.iter().all(|n| n.key != key));
+    assert!(
+        scrolled
+            .iter()
+            .any(|n| n.label == "Row 201, column B" && n.value == "second")
+    );
+    rig.preview_shortcut();
+    assert!(semantics(&rig).is_none());
+}
+
+#[test]
+fn a_focused_grid_keeps_the_adjacent_home_draft_readable() {
+    use ev_desk::home_semantics::{MESSAGE, base};
+
+    let (mut rig, _) = with_file("grid.tsv", "anchor\tsecond\n");
+    rig.preview_shortcut();
+    wait_cell(&mut rig, "anchor");
+    rig.desk().open_home();
+    rig.nudge();
+    rig.type_text("draft for later");
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    rig.click_label("anchor");
+    let nodes = &semantics(&rig).expect("grid and home").nodes;
+    assert!(
+        nodes
+            .iter()
+            .any(|n| base(n.key) == MESSAGE && n.value == "draft for later")
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.label == "Row 1, column A" && n.value == "anchor")
+    );
+    rig.preview_shortcut();
+    let nodes = &semantics(&rig).expect("home remains").nodes;
+    assert!(
+        nodes
+            .iter()
+            .any(|n| base(n.key) == MESSAGE && n.value == "draft for later")
+    );
+    assert!(nodes.iter().all(|n| n.value != "anchor"));
+}
+
+#[test]
+fn closing_a_preview_retires_its_cells_and_keys() {
+    let (mut rig, bus) = with_file("same.csv", "original\n");
+    rig.preview_shortcut();
+    wait_cell(&mut rig, "original");
+    let first = semantics(&rig).unwrap().nodes[0].key;
+    let serial = rig.desk().views().shown.unwrap();
+    rig.desk().close_view(serial);
+    rig.nudge();
+    rig.settle("file closed", |desk| desk.views().get(serial).is_none());
+    assert!(semantics(&rig).is_none());
+    rig.desk().open_file("same.csv", 0);
+    rig.nudge();
+    rig.settle("file reopened", |_| bus.file_calls().len() == 2);
+    load(&mut rig, &bus, 1, "new-value\n");
+    rig.preview_shortcut();
+    wait_cell(&mut rig, "new-value");
+    let cell = &semantics(&rig).unwrap().nodes[0];
+    assert_eq!(cell.value, "new-value");
+    assert_ne!(first, cell.key);
+}

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ev_draw::color::Paint;
 use ev_edit::doc::Document;
-use ev_host::Waker;
+use ev_host::{SemanticNode, SemanticRole, Semantics, Waker};
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
 use crate::chrome::controls::{self, Button, Kind};
@@ -76,6 +76,8 @@ pub(crate) struct View {
     answer: Option<Answer>,
     left: usize,
     reset_scroll: bool,
+    viewport: Option<Viewport>,
+    cells: Option<Arc<Semantics>>,
 }
 
 impl View {
@@ -98,7 +100,7 @@ impl View {
         width: f32,
         format: Format,
         ticket: Ticket,
-    ) {
+    ) -> Option<Viewport> {
         let table = self
             .answer
             .as_ref()
@@ -111,7 +113,7 @@ impl View {
         toolbar(ui, styles, format, columns, &mut self.left, fit);
         let Some(table) = table else {
             notice(ui, styles, "Preparing table preview…");
-            return;
+            return None;
         };
         if let Some(message) = table.notice {
             notice(ui, styles, message);
@@ -120,7 +122,7 @@ impl View {
             if table.notice.is_none() {
                 notice(ui, styles, "No rows to preview.");
             }
-            return;
+            return None;
         }
         // Clicks update the column page for the next frame. Both the body
         // and the headers declare from this frame's same page.
@@ -131,8 +133,10 @@ impl View {
         if std::mem::take(&mut self.reset_scroll) {
             ui.set_scroll_offset(scroll, 0.0);
         }
-        let viewport = ui.rect(scroll).map_or(ui.input().size.h, |rect| rect.h);
-        let rows = viewport_rows(ui.scroll_offset_of(scroll), viewport, table.rows());
+        let bounds = ui.rect(scroll);
+        let height = bounds.map_or(ui.input().size.h, |rect| rect.h);
+        let offset = ui.scroll_offset_of(scroll);
+        let rows = viewport_rows(offset, height, table.rows());
         ui.scroll(scroll, &Style::column().grow(), |ui| {
             skip_rows(ui, rows.start);
             for index in rows.clone() {
@@ -140,6 +144,87 @@ impl View {
             }
             skip_rows(ui, table.rows() - rows.end);
         });
+        Some(Viewport {
+            ticket,
+            scroll: ui.scoped(scroll),
+            bounds,
+            width,
+            offset,
+            rows,
+            columns,
+        })
+    }
+
+    pub(crate) fn semantics(&mut self, ui: &mut Ui, viewport: Viewport) -> Option<&Arc<Semantics>> {
+        // Geometry describes the last committed frame. Do not label a new
+        // page with the old page's rectangles while layout catches up.
+        if self.viewport.as_ref() != Some(&viewport) {
+            self.viewport = Some(viewport);
+            self.cells = None;
+            ui.request_frame();
+            return None;
+        }
+        let table = &self.answer.as_ref()?.table;
+        Some(
+            self.cells
+                .get_or_insert_with(|| Arc::new(viewport.snapshot(ui.geometry(), table))),
+        )
+    }
+}
+
+#[derive(PartialEq)]
+pub(crate) struct Viewport {
+    ticket: Ticket,
+    scroll: Id,
+    bounds: Option<ev_draw::geom::Rect>,
+    width: f32,
+    offset: f32,
+    rows: Range<usize>,
+    columns: Range<usize>,
+}
+
+impl Viewport {
+    fn snapshot(&self, geometry: ev_ui::Geometry<'_>, table: &Table) -> Semantics {
+        let mut snapshot = Semantics::default();
+        let file = self.ticket.revision;
+        // Bit 47 is outside Home's local keys. Reserve 14 bits for the
+        // row and eight for the column (10,000 by 256 at most).
+        let grid = (file.generation << 48) | (1 << 47) | ((file.editor & 0x01ff_ffff) << 22);
+        for row in self.rows.clone() {
+            let row_id = Id::within(self.scroll, Id::new("sheet-row").with(row as u64));
+            for column in self.columns.clone() {
+                let id = Id::within(row_id, Id::new("sheet-cell").with(column as u64));
+                let Some(cell) = geometry.get(id) else {
+                    continue;
+                };
+                let rect = cell.rect().intersect(cell.clip());
+                if rect.is_empty() {
+                    continue;
+                }
+                let Some(value) = table.value(row, column) else {
+                    continue;
+                };
+                let (letters, start) = column_letters(column);
+                let name = std::str::from_utf8(&letters[start..]).expect("ASCII column name");
+                snapshot.nodes.push(SemanticNode {
+                    key: grid | ((row as u64) << 8) | column as u64,
+                    role: SemanticRole::StaticText,
+                    parent: None,
+                    label: format!("Row {}, column {name}", row + 1),
+                    value: value.to_owned(),
+                    rect: ev_host::Rect {
+                        x: rect.x,
+                        y: rect.y,
+                        width: rect.w,
+                        height: rect.h,
+                    },
+                    actions: Vec::new(),
+                    focused: false,
+                    enabled: true,
+                });
+            }
+        }
+        snapshot
     }
 }
 

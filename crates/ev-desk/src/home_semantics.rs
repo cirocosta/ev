@@ -97,6 +97,12 @@ pub(crate) struct Frame<'a> {
 pub(crate) struct HomeSemantics {
     /// Home published (or kept) its snapshot this frame.
     shown: bool,
+    // Home and the focused grid can occupy different panes. Publish one
+    // window snapshot, with Home first so its parent indices stay valid.
+    home: Option<Arc<Semantics>>,
+    home_changed: bool,
+    grid: Option<Arc<Semantics>>,
+    staged_grid: Option<Arc<Semantics>>,
     /// What the host holds, `None` when it holds no snapshot of Home.
     published: Option<Signature>,
     /// The newest pill the last snapshot listed, to say a new one once.
@@ -117,18 +123,45 @@ impl HomeSemantics {
     /// Before the frame's pages are declared.
     pub(crate) fn begin(&mut self) {
         self.shown = false;
+        self.staged_grid = None;
     }
 
-    /// After them: a window that no longer shows Home holds no snapshot.
+    pub(crate) fn grid(&mut self, grid: &Arc<Semantics>) {
+        self.staged_grid = Some(grid.clone());
+    }
+
+    /// Drop the contribution of any pane no longer shown.
     pub(crate) fn end(&mut self, ui: &mut Ui) {
         if !self.shown {
             // an action asked of a Home no longer shown is stale
             self.pending = None;
             if self.published.take().is_some() {
                 self.returning = true;
-                ui.set_semantics(None);
             }
+            self.home_changed |= self.home.take().is_some();
         }
+        let changed = std::mem::take(&mut self.home_changed);
+        if !changed
+            && self.staged_grid.as_ref().map(Arc::as_ptr) == self.grid.as_ref().map(Arc::as_ptr)
+        {
+            return;
+        }
+        self.grid = self.staged_grid.take();
+        let snapshot = match (&self.home, &self.grid) {
+            (None, grid) => grid.clone(),
+            (Some(home), None) if changed => Some(home.clone()),
+            (Some(home), grid) => {
+                let mut combined = (**home).clone();
+                if !changed {
+                    combined.announcement.clear();
+                }
+                if let Some(grid) = grid {
+                    combined.nodes.extend_from_slice(&grid.nodes);
+                }
+                Some(Arc::new(combined))
+            }
+        };
+        ui.set_semantics(snapshot);
     }
 
     /// Home cannot take actions now (a start is in flight): one asked
@@ -217,7 +250,7 @@ impl HomeSemantics {
 
     /// Publishes Home's snapshot when it changed; a frame that changed
     /// nothing compares a few numbers and allocates nothing.
-    pub(crate) fn publish(&mut self, ui: &mut Ui, frame: &mut Frame<'_>) {
+    pub(crate) fn publish(&mut self, frame: &mut Frame<'_>) {
         self.shown = true;
         let broken = frame.refs.unresolved_all(frame.message).len();
         let signature = Signature {
@@ -249,7 +282,8 @@ impl HomeSemantics {
             semantics.announcement = format!("Attached {}", pill.source.label);
         }
         self.newest = newest;
-        ui.set_semantics(Some(Arc::new(semantics)));
+        self.home = Some(Arc::new(semantics));
+        self.home_changed = true;
     }
 }
 
