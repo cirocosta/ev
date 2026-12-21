@@ -248,7 +248,7 @@ impl Desk {
                     ui.focus(Id::new("sidebar-list"));
                 }
                 keys = sidebar_keys(ui, list);
-                side_notices(ui, &self.styles, &self.sidebar);
+                side_notices(ui, &self.styles, &self.sidebar, &mut marks);
                 let response = self.sidebar.declare(ui, ui.focused() == Some(list));
                 // Enter on the focused list is a click the toolkit made, with no
                 // pointer: it opens the row the cursor is on
@@ -1249,21 +1249,42 @@ impl Desk {
     }
 }
 
-/// What the list says besides its rows: a row for each machine that
+/// What the list says besides its rows: a notice for each machine that
 /// cannot be listed, with its name and the error, and why no row shows.
 /// Both start on the sidebar's text edge.
-fn side_notices(ui: &mut Ui, styles: &crate::theme::Styles, sidebar: &crate::sidebar::Sidebar) {
-    use crate::theme::{side, space};
+fn side_notices(
+    ui: &mut Ui,
+    styles: &crate::theme::Styles,
+    sidebar: &crate::sidebar::Sidebar,
+    marks: &mut Vec<Mark>,
+) {
+    use crate::theme::{icon, role, side, space};
+    let quiet = styles.row_meta.with_paint(Paint::indexed(role::TEXT_2));
     for (at, (name, why)) in sidebar.lost().iter().enumerate() {
-        let row = Style::column()
-            .size(
-                Sizing::GROW,
-                Sizing::Fixed(crate::theme::height::SESSION_ROW),
-            )
-            .padding(Edges::xy(side::TEXT, space::S8));
-        ui.container(Id::new("lost").with(at as u64), &row, |ui| {
-            ui.label_truncated(Id::new("name"), name, &styles.ui);
-            ui.label_truncated(Id::new("why"), why, &styles.row_meta);
+        // a mark and small quiet words: a row in a session's size and
+        // ink read as a session
+        let notice = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(side::TEXT, space::S8))
+            .gap(space::S8);
+        ui.container(Id::new("lost").with(at as u64), &notice, |ui| {
+            crate::icons::declare(
+                ui,
+                marks,
+                Id::new("mark"),
+                Icon::CircleAlert,
+                icon::SMALL,
+                role::TEXT_3,
+            );
+            let words = Style::column().size(Sizing::GROW, Sizing::FIT);
+            ui.container(Id::new("words"), &words, |ui| {
+                let line = Style::row().size(Sizing::GROW, Sizing::FIT);
+                ui.container(Id::new("line"), &line, |ui| {
+                    ui.label(Id::new("what"), "Cannot reach ", &quiet, false);
+                    ui.label_truncated(Id::new("name"), name, &quiet);
+                });
+                ui.label_truncated(Id::new("why"), why, &styles.row_meta);
+            });
         });
     }
     if let Some(words) = sidebar.empty_words() {

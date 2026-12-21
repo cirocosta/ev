@@ -734,6 +734,10 @@ fn an_empty_sidebar_says_why_and_a_lost_machine_gets_a_row_with_its_error() {
     });
     assert!(rig.center_of("connection refused").is_some());
     assert!(rig.center_of("beta").is_some());
+    // it says what is wrong, and after a mark, not where a title starts
+    assert!(rig.center_of("Cannot reach ").is_some());
+    let (x, ..) = rig.rect_of("Cannot reach ").expect("the words");
+    assert!(x > ev_desk::theme::side::TEXT + 8.0, "{x}");
 }
 
 #[test]
