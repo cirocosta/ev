@@ -362,14 +362,26 @@ impl App {
     }
 
     pub fn locate(&self, args: &Args, reference: &str) -> Result<Located> {
-        self.locate_with(args, reference, LocalServer::UpgradeIdle)
+        self.locate_with(args, reference, LocalServer::UpgradeIdle, false)
     }
 
     pub(super) fn locate_reusing_server(&self, args: &Args, reference: &str) -> Result<Located> {
-        self.locate_with(args, reference, LocalServer::StartIfMissing)
+        self.locate_with(args, reference, LocalServer::StartIfMissing, false)
     }
 
-    fn locate_with(&self, args: &Args, reference: &str, mode: LocalServer) -> Result<Located> {
+    /// Finds a session to read. Asking for the assistant can start its next
+    /// chapter, which has nothing to read yet: a reader takes the open one.
+    pub(super) fn locate_to_read(&self, args: &Args, reference: &str) -> Result<Located> {
+        self.locate_with(args, reference, LocalServer::StartIfMissing, true)
+    }
+
+    fn locate_with(
+        &self,
+        args: &Args,
+        reference: &str,
+        mode: LocalServer,
+        reads: bool,
+    ) -> Result<Located> {
         // an unset "$ID" in a script must not reach the newest session.
         if reference.is_empty() {
             return Err(Error::Usage(
@@ -386,9 +398,7 @@ impl App {
             },
         )?;
         if reference == ASSISTANT {
-            // asking for it can start its next chapter, which has nothing
-            // to read yet: a reader takes the chapter that is open.
-            let open = if matches!(mode, LocalServer::StartIfMissing) {
+            let open = if reads || args.flag("observe") {
                 let listed = client.list()?.into_iter();
                 listed
                     .filter(|session| session.assistant.is_some())
