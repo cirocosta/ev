@@ -132,7 +132,7 @@ pub fn chips(
                     role::FILL_1
                 },
             ));
-            let text_style = styles.ui_medium.with_paint(Paint::indexed(role::TEXT));
+            let text_style = styles.ui.with_paint(Paint::indexed(role::TEXT));
             let mut remove = false;
             let draw = |ui: &mut Ui, marks: &mut Vec<Mark>, remove: &mut bool| {
                 icons::declare(ui, marks, Id::new("i"), glyph, icon::SMALL, role::TEXT_2);

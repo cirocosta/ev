@@ -12,6 +12,7 @@ pub mod file;
 pub mod firehose;
 pub mod github_pulls;
 pub mod hub;
+pub mod journal;
 pub mod machine;
 pub mod memory;
 mod memory_connection;
@@ -68,7 +69,7 @@ pub use memory_connection::MemoryConnection;
 pub use notifications::{Entry as NotificationEntry, Notifications};
 pub use plan::{PlanDraft, PlanState};
 pub use projects::{Project, ProjectRepo, Projects};
-pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
+pub use query::ShellTranscript;
 pub use request::{
     Command, Fate, ForkImage, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer,
     MemoryEvent, MemoryRequest, OUTCOMES, Outcome, Refreshed, RequestError, RequestFailure,

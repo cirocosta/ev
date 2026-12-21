@@ -322,14 +322,14 @@ fn retry_after_unknown_volume_does_not_trust_a_matching_replacement() {
     rig.settle("workspace in progress", |desk| {
         desk.pending_setup_shown("Preparing workspace")
     });
-    rig.click_label("First message");
+    rig.cmd('l', code::L);
     rig.type_text("review volume");
     ledger.create_hold.store(false, Ordering::SeqCst);
     rig.settle("the create reply was lost", |desk| {
         desk.start_failure().is_some()
     });
     rig.click_label("Retry");
-    assert_review_draft(&mut rig, &ledger, "app review volume");
+    assert_review_draft(&mut rig, &ledger, "review volume");
 }
 
 #[test]
@@ -343,10 +343,10 @@ fn replaced_volume_start_keeps_draft_and_photo_local() {
     rig.settle("workspace in progress", |desk| {
         desk.pending_setup_shown("Preparing workspace")
     });
-    rig.click_label("First message");
+    rig.cmd('l', code::L);
     rig.type_text("review volume");
     ledger.create_hold.store(false, Ordering::SeqCst);
-    assert_review_draft(&mut rig, &ledger, "app review volume");
+    assert_review_draft(&mut rig, &ledger, "review volume");
 }
 
 #[test]
@@ -456,7 +456,7 @@ fn photo_added_during_goal_workspace_preparation_stays_local() {
     rig.settle("workspace is preparing", |desk| {
         desk.pending_setup_shown("Preparing workspace")
     });
-    rig.click_label("First message");
+    rig.cmd('l', code::L);
     let before = rig.desk().attachments_consumed();
     rig.queue_paste(None, Some(png(32, 32)));
     rig.pump();
@@ -464,41 +464,23 @@ fn photo_added_during_goal_workspace_preparation_stays_local() {
         desk.attachments_consumed() > before
     });
     ledger.create_hold.store(false, Ordering::SeqCst);
-    rig.settle("the goal and photo need review", |desk| {
-        desk.feed().is_some_and(|feed| {
-            feed.composer
-                .notice()
-                .is_some_and(|why| why.contains("Goals cannot include photos"))
-        })
+    rig.settle("the goal starts as it was entered", |_| {
+        ledger
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, command)| matches!(command, Command::Goal(_)))
     });
     let feed = rig.desk().feed().unwrap();
-    assert_eq!(feed.composer.field.text(), "review this");
-    assert_eq!(
-        feed.composer.aim(),
-        Some(ev_desk::chrome::composer::Aim::Goal)
-    );
+    assert_eq!(feed.composer.field.text(), "");
     assert_eq!(feed.composer.attach.chips().len(), 1);
     assert_eq!(feed.composer.attach.chips()[0].state, State::Local);
-    let key = rig.desk().active_key().unwrap().clone();
-    rig.desk().hub().request(
-        &key,
-        Command::Submit {
-            text: "marker".into(),
-            id: "goal-photo-barrier".into(),
-            mode: ev_live::SubmitMode::Queue,
-            attachments: Vec::new(),
-            take_control: false,
-        },
-    );
-    rig.settle("the command barrier arrives", |_| {
-        ledger.sent.lock().unwrap().iter().any(|(_, command)| {
-            matches!(command, Command::Submit { id, .. } if id == "goal-photo-barrier")
-        })
-    });
+    for _ in 0..5 {
+        rig.pump();
+    }
     assert!(ledger.uploads.lock().unwrap().is_empty());
-    assert!(
-        matches!(ledger.sent.lock().unwrap().as_slice(), [(_, Command::Submit { id, .. })] if id == "goal-photo-barrier")
-    );
+    assert_eq!(ledger.sent.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -656,7 +638,7 @@ fn pending_image_paste_burst_belongs_to_the_created_session() {
     rig.settle("workspace in progress", |desk| {
         desk.pending_setup_shown("Preparing workspace")
     });
-    rig.click_label("First message");
+    rig.cmd('l', code::L);
     let reads = rig.script.host().clipboard_image_reads;
     rig.queue_paste(None, Some(png(8, 8)));
     rig.queue_paste(None, Some(png(20, 12)));
@@ -668,12 +650,11 @@ fn pending_image_paste_burst_belongs_to_the_created_session() {
     assert!(rig.desk().home_chips().is_empty());
     local_only(&ledger);
     ledger.create_hold.store(false, Ordering::SeqCst);
-    rig.settle("first message submitted", |_| {
-        !submissions(&ledger).is_empty()
+    rig.settle("the message is submitted", |_| {
+        submissions(&ledger).len() == 1
     });
     let sent = submissions(&ledger);
-    assert_eq!(sent.len(), 1);
-    assert!(sent[0].1.contains("caption"));
+    assert_eq!(sent[0].1, "caption");
     assert_eq!(sent[0].3.len(), 2);
     assert_eq!(sent[0].3[0].name, "Screenshot 1");
     assert_eq!(sent[0].3[1].name, "Screenshot 2");
@@ -694,8 +675,7 @@ fn sourced_start_keeps_an_image_local_until_workspace_ready() {
         "generic progress renders without per-source milestones",
         |desk| desk.pending_setup_shown("Pulling inputs and composing the session volume"),
     );
-    assert!(rig.center_of("Not sent yet").is_some());
-    assert!(rig.center_of("Remove attachment").is_some());
+    assert!(rig.center_of("Remove").is_some());
     assert_eq!(ledger.uploads.lock().unwrap().as_slice(), []);
     assert_eq!(submissions(&ledger), []);
     ledger.create_hold.store(false, Ordering::SeqCst);
@@ -734,7 +714,7 @@ fn a_drop_on_pending_setup_does_not_go_to_home_in_the_other_pane() {
     rig.pump();
     assert!(rig.desk().home_shown());
     let composer = rig
-        .center_of("Not sent yet")
+        .center_of("Send a message, or / for commands")
         .expect("pending tab remains visible");
     let position = ev_draw::geom::Point::new(composer.x, composer.y - 200.0);
     // Resolve blank feed space from the presented bounds alone, even
@@ -761,7 +741,15 @@ fn a_drop_on_pending_setup_does_not_go_to_home_in_the_other_pane() {
         desk.attachments_consumed() > before
     });
     assert!(rig.center_of("missing.png").is_some());
-    assert!(rig.center_of(&failure).is_some());
+    // an Enter there takes no message with it, and says why
+    rig.click(composer.x, composer.y);
+    rig.enter(false);
+    let why = format!("missing.png: {failure}");
+    assert_eq!(
+        rig.desk().pending_composer().and_then(|c| c.notice()),
+        Some(&*why)
+    );
+    assert!(rig.center_of("Queued").is_none());
     assert!(rig.desk().home_chips().is_empty());
     local_only(&ledger);
 }
@@ -827,22 +815,19 @@ fn starting_with_held_upload() -> (Rig, Arc<Ledger>) {
 }
 
 #[test]
-fn text_edited_during_initial_upload_waits_for_send() {
+fn text_typed_during_initial_upload_is_not_part_of_its_message() {
     let (mut rig, ledger) = starting_with_held_upload();
     rig.cmd('l', code::L);
-    rig.type_text(" again");
+    rig.type_text("again");
     ledger.upload_hold.store(false, Ordering::SeqCst);
-    rig.settle("image uploaded", |d| {
-        d.feed().unwrap().composer.attach.ready().is_ok()
+    rig.settle("the first message is sent", |_| {
+        submissions(&ledger).len() == 1
     });
-    assert!(!rig.desk().feed().unwrap().composer.sending());
-    assert_eq!(submissions(&ledger), []);
-    rig.enter(false);
-    rig.settle("manual send entered", |_| submissions(&ledger).len() == 1);
     let sent = submissions(&ledger);
-    assert_eq!(sent[0].1, "look here again");
+    assert_eq!(sent[0].1, "look here");
     assert_eq!(sent[0].3.len(), 1);
     assert_eq!(sent[0].0, ledger.uploads.lock().unwrap()[0].0);
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "again");
     ledger.send_hold.store(false, Ordering::SeqCst);
 }
 
@@ -869,7 +854,7 @@ fn removing_initial_image_keeps_text_until_send() {
 }
 
 #[test]
-fn a_paste_in_the_upload_completion_frame_waits_for_send() {
+fn a_paste_in_the_upload_completion_frame_is_not_part_of_its_message() {
     let (mut rig, ledger) = starting_with_held_upload();
     rig.cmd('l', code::L);
     let chip = &rig.desk().feed().unwrap().composer.attach.chips()[0];
@@ -894,19 +879,14 @@ fn a_paste_in_the_upload_completion_frame_waits_for_send() {
     rig.script.host_mut().clipboard_image = Some(png(160, 80));
     rig.cmd('v', code::V);
     assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 2);
-    assert!(!rig.desk().feed().unwrap().composer.sending());
     ledger.upload_hold.store(false, Ordering::SeqCst);
-    rig.settle("both chips ready", |d| {
-        d.feed().unwrap().composer.attach.ready().is_ok()
+    rig.settle("the first message is sent", |_| {
+        submissions(&ledger).len() == 1
     });
-    assert_eq!(submissions(&ledger), []);
-    rig.enter(false);
-    rig.settle("manual send entered", |_| submissions(&ledger).len() == 1);
     let sent = submissions(&ledger);
     assert_eq!(sent[0].1, "look here");
-    assert_eq!(sent[0].3.len(), 2);
+    assert_eq!(sent[0].3.len(), 1);
     assert_eq!(sent[0].3[0].name, "Screenshot 1");
-    assert_eq!(sent[0].3[1].name, "Screenshot 2");
     ledger.send_hold.store(false, Ordering::SeqCst);
 }
 #[test]

@@ -1,44 +1,42 @@
-//! The sidebar's header: the "Sessions" title with "+ New" and "More",
-//! the search field, and the machine and project filters.
+//! The sidebar's header: where to go, then the list's own line.
 //!
 //! ```text
-//!  Sessions                 + New  More      <- 28 points tall
-//!  [ (o) Search sessions            ]       <- 28 points, the field edge
-//!  All machines v  All projects v           <- ghost menu buttons, 28
+//!  (+)  New session                         <- 32 points each
+//!  (o)  Assistant               Working
+//!  (o)  Assistant   xps                     <- one for each machine
+//!  ...  More
+//!
+//!  Sessions                      =   Q      <- filter and search
 //! ```
 //!
-//! Every text starts on the sidebar's text edge ([`side::TEXT`], 16) and
-//! every fill (a button's hover, the field's box) one chrome bleed outside
-//! it, so the block is padded by [`side::FILL`] and each box pads its own
-//! text by the bleed. Its rows are 4 apart and 8 above the list. The filters
-//! open menus as floating layers under their trigger (232 wide at most,
-//! 288 tall at most); choosing an item closes the menu and changes the
-//! filter. "+ New" opens Home; the pages "More" leads to that do not exist
-//! yet are drawn, and choosing them does nothing but close the menu
-//! (Settings opens the Settings page, "New in directory..." the directory
-//! page).
+//! Icons start on the sidebar's text edge ([`side::TEXT`], 16) and every
+//! fill (a row's hover, the field's box) one chrome bleed outside it, so the
+//! block is padded by [`side::FILL`] and each box pads its own text by the
+//! bleed. The filter and the search are icons until they are used: the
+//! search takes the whole line while it is open, and a filter in force is
+//! named where "Sessions" stood. Menus are floating layers under their
+//! trigger (232 wide at most).
 
 use ev_draw::color::Paint;
-use ev_ui::{Align, Anchor, Edges, Id, Side, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
+use ev_ui::{
+    Align, Anchor, Edges, Id, Role, Side, Sizing, Style, TextFieldState, TextFieldStyle, Ui,
+};
 
-use super::controls::{Button, IconButton, Kind, button, icon_button};
+use super::controls::{IconButton, icon_button};
 use super::popup::{self, Item, Popup};
 
 /// The widest a filter's menu gets.
 const MENU_WIDTH: f32 = 232.0;
 /// The tallest a filter's menu gets.
-const MENU_HEIGHT: f32 = 288.0;
+const MENU_HEIGHT: f32 = 400.0;
 use crate::icons::{self, Icon, Mark};
-use crate::theme::{Styles, bleed, height, icon, radius, role, side, space};
-use ev_draw::text::{ShapeCache, Shaper};
+use crate::theme::{Styles, height, icon, radius, role, side, slots, space};
 
 /// The menus the header opens.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Menu {
-    /// The machine filter.
-    Machine,
-    /// The project filter.
-    Project,
+    /// The machine and the project the list keeps.
+    Filter,
     /// The "More" menu.
     More,
 }
@@ -48,14 +46,21 @@ pub enum Menu {
 pub enum More {
     /// "New in directory...".
     Directory,
-    /// "Manage projects...": not built.
-    Projects,
     /// "Settings...".
     Settings,
-    /// "Connect machine...": not built.
-    Connect,
-    /// "Archives...": not built.
+    /// "Archive".
     Archives,
+}
+
+/// Whether the search field shows.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Searching {
+    #[default]
+    Closed,
+    /// Open, and not focused yet: its first frame.
+    Opening,
+    /// Open. An empty field that loses the keyboard closes.
+    Open,
 }
 
 /// The filters' state.
@@ -72,8 +77,10 @@ pub struct Filters {
     pub names: std::sync::Arc<[(std::sync::Arc<str>, std::sync::Arc<str>)]>,
     /// The menu open.
     pub menu: Option<Menu>,
-    /// Focus the search field in the next frame.
+    /// Open the search and focus its field in the next frame.
     pub focus: bool,
+    /// The search field stands in place of the list's name.
+    pub searching: Searching,
 }
 
 impl Filters {
@@ -130,8 +137,12 @@ pub fn same_selection(a: &ev_live::Filter, b: &ev_live::Filter) -> bool {
 pub struct Out {
     /// The query, the machine or the project changed.
     pub changed: bool,
-    /// "+ New".
+    /// "New session".
     pub new: bool,
+    /// The assistant clicked, by its place in the rows given.
+    pub assistant: Option<usize>,
+    /// The search field was put away with the keyboard in it.
+    pub closed: bool,
     /// An item of the "More" menu.
     pub more: Option<More>,
     /// "Machine page" of the machine filter: the page of the machine
@@ -153,12 +164,37 @@ pub struct Choices<'a> {
     pub projects: &'a [Choice],
 }
 
-const ITEMS: [(More, &str); 5] = [
+/// An assistant's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assistant {
+    pub machine: std::sync::Arc<str>,
+    /// Its name: "Assistant", or what a person called it.
+    pub title: std::sync::Arc<str>,
+    /// What it asks of the reader, and the ink.
+    pub state: Option<(&'static str, u8)>,
+    /// It said something the reader has not seen.
+    pub unread: bool,
+    /// Its tab is the one on screen.
+    pub active: bool,
+}
+
+impl Assistant {
+    /// What a screen reader says for the row.
+    pub fn spoken(&self) -> String {
+        let state = self.state.map_or("", |state| state.0);
+        let new = if self.unread { "New result" } else { "" };
+        [&self.title, &self.machine, state, new]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+const ITEMS: [(More, &str); 3] = [
     (More::Directory, "New in directory\u{2026}"),
-    (More::Projects, "Manage projects\u{2026}"),
+    (More::Archives, "Archive"),
     (More::Settings, "Settings\u{2026}"),
-    (More::Connect, "Connect machine\u{2026}"),
-    (More::Archives, "Archives\u{2026}"),
 ];
 
 /// The label of the chosen key, or `all`.
@@ -171,39 +207,16 @@ fn label_of<'a>(choices: &'a [Choice], chosen: Option<&'a String>, all: &'a str)
     })
 }
 
-/// What the header measures its filters' labels with, and the sidebar's
-/// width they share.
-pub struct Measure<'a> {
-    /// The window's shaper.
-    pub shaper: &'a dyn Shaper,
-    /// The shapes kept across frames: a label measured once is a lookup.
-    pub shapes: &'a ShapeCache,
-    /// The sidebar's width.
-    pub width: f32,
-}
-
-impl Measure<'_> {
-    /// The width a ghost menu button with `label` asks for: the label,
-    /// the chevron and its gap, and the bleed on both sides.
-    fn trigger(&self, styles: &Styles, label: &str) -> f32 {
-        let text = self
-            .shapes
-            .shape(self.shaper, label, &[crate::text::run(label, styles.ui)])
-            .width();
-        text + space::S4 + icon::SMALL + 2.0 * bleed::CHROME
-    }
-}
-
 /// Declares the block. `window` is the window's size, which bounds the
-/// menus. The two filters share a row while both labels fit; when they
-/// do not, they stack on two rows instead of cutting both.
+/// menus.
 pub fn header(
     ui: &mut Ui,
     styles: &Styles,
     filters: &mut Filters,
     choices: &Choices,
+    assistants: &[(Assistant, String)],
     marks: &mut Vec<Mark>,
-    (window, measure): ((f32, f32), &Measure),
+    window: (f32, f32),
 ) -> Out {
     let mut out = Out::default();
     let block = Style::column()
@@ -212,110 +225,202 @@ pub fn header(
             left: side::FILL,
             right: side::FILL,
             top: 0.0,
-            bottom: space::S8,
-        })
-        .gap(space::S4);
-    ui.container(Id::new("filters"), &block, |ui| {
-        title_row(ui, styles, filters, choices, &mut out, window, marks);
-        search(ui, styles, filters, marks, &mut out);
-        let both = {
-            let machine = label_of(choices.machines, filters.machine.as_ref(), "All machines");
-            let project = label_of(choices.projects, filters.project.as_ref(), "All projects");
-            measure.trigger(styles, machine) + space::S4 + measure.trigger(styles, project)
-        };
-        let chips = if both <= measure.width - 2.0 * side::FILL {
-            Style::row()
-        } else {
-            Style::column()
-        }
-        .size(Sizing::GROW, Sizing::FIT)
-        .gap(space::S4);
-        ui.container(Id::new("chips"), &chips, |ui| {
-            let machine = label_of(choices.machines, filters.machine.as_ref(), "All machines");
-            trigger(ui, styles, &mut filters.menu, Menu::Machine, machine, marks);
-            menu(
-                ui,
-                styles,
-                filters,
-                choices,
-                &mut out,
-                window,
-                Menu::Machine,
-            );
-            let project = label_of(choices.projects, filters.project.as_ref(), "All projects");
-            trigger(ui, styles, &mut filters.menu, Menu::Project, project, marks);
-            menu(
-                ui,
-                styles,
-                filters,
-                choices,
-                &mut out,
-                window,
-                Menu::Project,
-            );
+            bottom: space::S4,
         });
+    ui.container(Id::new("filters"), &block, |ui| {
+        let new = Row::new("New session", Icon::SquarePen);
+        out.new = row(ui, styles, marks, Id::new("new"), &new);
+        // one machine needs no name; with more, each row says whose it is
+        let named = assistants.len() > 1;
+        for (at, (assistant, spoken)) in assistants.iter().enumerate() {
+            let look = Row {
+                aside: if named { &assistant.machine } else { "" },
+                state: assistant.state,
+                strong: assistant.unread,
+                on: assistant.active,
+                spoken,
+                ..Row::new(&assistant.title, Icon::Assistant)
+            };
+            if row(
+                ui,
+                styles,
+                marks,
+                Id::new("assistant").with(at as u64),
+                &look,
+            ) {
+                out.assistant = Some(at);
+            }
+        }
+        let open = filters.menu == Some(Menu::More);
+        let more = Row {
+            hovered: open,
+            ..Row::new("More", Icon::Ellipsis)
+        };
+        if row(ui, styles, marks, trigger_id(Menu::More), &more) {
+            filters.menu = if open { None } else { Some(Menu::More) };
+        }
+        menu(ui, styles, filters, choices, &mut out, window, Menu::More);
+        ui.spacer(Sizing::GROW, Sizing::Fixed(space::S12));
+        list_line(ui, styles, filters, choices, marks, &mut out, window);
     });
     out
 }
 
-fn trigger_id(menu: Menu) -> Id {
-    match menu {
-        Menu::Machine => Id::new("trigger-machine"),
-        Menu::Project => Id::new("trigger-project"),
-        Menu::More => Id::new("trigger-more"),
+/// How one of the rows over the list looks.
+struct Row<'a> {
+    label: &'a str,
+    /// What a screen reader says.
+    spoken: &'a str,
+    icon: Icon,
+    /// A quiet word after the label.
+    aside: &'a str,
+    /// A word at the right, and its ink.
+    state: Option<(&'static str, u8)>,
+    strong: bool,
+    /// It is what the window shows.
+    on: bool,
+    /// Its menu is open: it looks as under the pointer.
+    hovered: bool,
+}
+
+impl<'a> Row<'a> {
+    fn new(label: &'a str, icon: Icon) -> Self {
+        Self {
+            label,
+            spoken: label,
+            icon,
+            aside: "",
+            state: None,
+            strong: false,
+            on: false,
+            hovered: false,
+        }
     }
 }
 
-/// "Sessions", "+ New" and "More": a heading on the text edge and two
-/// ghost buttons whose labels end on the right text edge.
-fn title_row(
+/// One row: an icon on the text edge, the label, and what stands at its
+/// right. Returns whether it was clicked.
+fn row(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, id: Id, look: &Row) -> bool {
+    let mut style = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::LIST))
+        .padding(Edges::xy(side::TEXT - side::FILL, 0.0))
+        .gap(space::S8)
+        .radius(radius::CONTROL)
+        .align(Align::Start, Align::Center);
+    if look.on || look.hovered {
+        style = style.fill(Paint::indexed(if look.on {
+            slots::SELECTED
+        } else {
+            ev_ui::slot::HOVER
+        }));
+    }
+    ui.clickable(id, Role::Button, look.spoken, &style, |ui, _| {
+        icons::declare(
+            ui,
+            marks,
+            Id::new("icon"),
+            look.icon,
+            icon::ROW,
+            role::TEXT_2,
+        );
+        let text = if look.strong {
+            &styles.ui_medium
+        } else {
+            &styles.ui
+        };
+        ui.label(Id::new("label"), look.label, text, false);
+        let aside = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("aside"), &aside, |ui| {
+            ui.label_truncated(Id::new("l"), look.aside, &styles.row_meta);
+        });
+        if let Some((word, ink)) = look.state {
+            let style = styles.row_meta.with_paint(Paint::indexed(ink));
+            ui.label(Id::new("state"), word, &style, false);
+        }
+    })
+    .clicked()
+}
+
+/// The list's own line: its name, or the filter in force, with the filter
+/// and the search at its right; the search field while it is open.
+fn list_line(
     ui: &mut Ui,
     styles: &Styles,
     filters: &mut Filters,
     choices: &Choices,
+    marks: &mut Vec<Mark>,
     out: &mut Out,
     window: (f32, f32),
-    marks: &mut Vec<Mark>,
 ) {
-    let row = Style::row()
+    if filters.focus && filters.searching == Searching::Closed {
+        filters.searching = Searching::Opening;
+    }
+    if filters.searching != Searching::Closed || !filters.field.is_empty() {
+        search(ui, styles, filters, marks, out);
+        return;
+    }
+    let line = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+        .padding(Edges {
+            left: side::TEXT - side::FILL,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        })
         .align(Align::Start, Align::Center);
-    ui.container(Id::new("title-row"), &row, |ui| {
-        let title = Style::row()
+    ui.container(Id::new("list-line"), &line, |ui| {
+        let kept = filters.project.is_some() || filters.machine.is_some();
+        let name = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges {
-                left: side::TEXT - side::FILL,
-                right: 0.0,
-                top: 0.0,
-                bottom: 0.0,
-            })
+            .gap(space::S8)
             .align(Align::Start, Align::Center);
-        ui.container(Id::new("title-box"), &title, |ui| {
-            ui.label_truncated(Id::new("title"), "Sessions", &styles.ui_strong);
+        ui.container(Id::new("name"), &name, |ui| {
+            if !kept {
+                ui.label_truncated(Id::new("l"), "Sessions", &styles.label);
+            }
+            // a filter in force stands where the name was
+            if filters.project.is_some() {
+                let project = label_of(choices.projects, filters.project.as_ref(), "");
+                ui.label_truncated(Id::new("project"), project, &styles.label);
+            }
+            if filters.machine.is_some() {
+                let machine = label_of(choices.machines, filters.machine.as_ref(), "");
+                ui.label_truncated(Id::new("machine"), machine, &styles.label);
+            }
         });
-        let new = Button::new(Kind::Ghost, "New")
-            .icon(Icon::Plus)
-            .small_icon()
-            .chrome();
-        out.new = button(ui, styles, Some(marks), Id::new("new"), new);
-        more_trigger(ui, styles, filters, out, choices, window);
+        let open = filters.menu == Some(Menu::Filter);
+        if icon_button(
+            ui,
+            marks,
+            trigger_id(Menu::Filter),
+            "Filter sessions",
+            Icon::ListFilter,
+            IconButton::CONTROL.on(open || kept),
+        ) {
+            filters.menu = if open { None } else { Some(Menu::Filter) };
+        }
+        menu(ui, styles, filters, choices, out, window, Menu::Filter);
+        if icon_button(
+            ui,
+            marks,
+            Id::new("open-search"),
+            "Search sessions",
+            Icon::Search,
+            IconButton::CONTROL,
+        ) {
+            filters.focus = true;
+            ui.request_frame();
+        }
     });
 }
 
-fn more_trigger(
-    ui: &mut Ui,
-    styles: &Styles,
-    filters: &mut Filters,
-    out: &mut Out,
-    choices: &Choices,
-    window: (f32, f32),
-) {
-    let open = filters.menu == Some(Menu::More);
-    let more = Button::new(Kind::Ghost, "More").chrome().on(open);
-    if button(ui, styles, None, trigger_id(Menu::More), more) {
-        filters.menu = if open { None } else { Some(Menu::More) };
+fn trigger_id(menu: Menu) -> Id {
+    match menu {
+        Menu::Filter => Id::new("trigger-filter"),
+        Menu::More => Id::new("trigger-more"),
     }
-    menu(ui, styles, filters, choices, out, window, Menu::More);
 }
 
 /// The search field, with its magnifier and a button that clears it: a
@@ -332,6 +437,13 @@ fn search(
     let background = ui.theme().background;
     let field_id = Id::within(ui.scoped(Id::new("search")), Id::new("search-field"));
     let focused = ui.focused() == Some(field_id);
+    if focused {
+        filters.searching = Searching::Open;
+    } else if filters.searching == Searching::Open && !filters.focus && filters.field.is_empty() {
+        // left with nothing typed: the list has its name again
+        filters.searching = Searching::Closed;
+        ui.request_frame();
+    }
     let (width, edge) = if focused {
         (super::controls::FOCUS_EDGE, role::TEXT_2)
     } else {
@@ -381,46 +493,32 @@ fn search(
         if field.changed {
             out.changed = true;
         }
-        if field.escaped && !filters.field.is_empty() {
-            filters.field.clear();
-            out.changed = true;
+        let mut close = false;
+        if field.escaped {
+            close = filters.field.is_empty();
+            if !close {
+                filters.field.clear();
+                out.changed = true;
+            }
         }
-        if !filters.field.is_empty()
-            && icon_button(
-                ui,
-                marks,
-                Id::new("clear"),
-                "Clear search",
-                Icon::X,
-                IconButton::INLINE,
-            )
-        {
+        if icon_button(
+            ui,
+            marks,
+            Id::new("clear"),
+            "Close search",
+            Icon::X,
+            IconButton::INLINE,
+        ) {
+            out.changed |= !filters.field.is_empty();
             filters.field.clear();
-            filters.focus = true;
-            out.changed = true;
+            close = true;
+        }
+        if close {
+            filters.searching = Searching::Closed;
+            out.closed = true;
+            ui.request_frame();
         }
     });
-}
-
-/// A filter's trigger: a ghost menu button, the chosen label cut to the
-/// room the row leaves and a 12-point chevron.
-fn trigger(
-    ui: &mut Ui,
-    styles: &Styles,
-    state: &mut Option<Menu>,
-    kind: Menu,
-    label: &str,
-    marks: &mut Vec<Mark>,
-) {
-    let open = *state == Some(kind);
-    let spec = Button::new(Kind::Ghost, label)
-        .chrome()
-        .menu()
-        .truncate()
-        .on(open);
-    if button(ui, styles, Some(marks), trigger_id(kind), spec) {
-        *state = if open { None } else { Some(kind) };
-    }
 }
 
 /// The open menu, a floating layer under its trigger. It is declared right
@@ -452,7 +550,12 @@ fn menu(
     let at = Anchor::Node {
         id: trigger,
         side: Side::Below,
-        align: Align::Start,
+        // the filter's trigger is by the sidebar's right edge
+        align: if kind == Menu::Filter {
+            Align::End
+        } else {
+            Align::Start
+        },
         offset: ev_draw::geom::Point::new(0.0, space::S4),
     };
     let mut chosen: Option<Pick> = None;
@@ -461,9 +564,9 @@ fn menu(
         at,
         &panel,
         |ui| match kind {
-            Menu::Machine => {
-                let all = filters.machine.is_none();
-                if item(ui, styles, 0, "All machines", all) {
+            Menu::Filter => {
+                Popup::MENU.section(ui, styles, Id::new("machines"), "Machine");
+                if item(ui, styles, 0, "All machines", filters.machine.is_none()) {
                     chosen = Some(Pick::Machine(None));
                 }
                 for (at, (key, label)) in choices.machines.iter().enumerate() {
@@ -472,34 +575,34 @@ fn menu(
                         chosen = Some(Pick::Machine(Some(key.clone())));
                     }
                 }
-                // the page of the machine the list is filtered to: an
-                // action, ruled off from the choices
-                if let Some(machine) = &filters.machine {
-                    let at = choices.machines.len() as u64 + 1;
-                    Popup::MENU.rule(ui, Id::new("rule"));
-                    if item(ui, styles, at, "Machine page", false) {
-                        chosen = Some(Pick::Page(machine.clone()));
-                    }
-                }
-            }
-            Menu::Project => {
-                let all = filters.project.is_none();
-                if item(ui, styles, 0, "All projects", all) {
+                Popup::MENU.rule(ui, Id::new("rule"));
+                Popup::MENU.section(ui, styles, Id::new("projects"), "Project");
+                // after every machine's place
+                let first = choices.machines.len() as u64 + 1;
+                if item(ui, styles, first, "All projects", filters.project.is_none()) {
                     chosen = Some(Pick::Project(None));
                 }
                 for (at, (key, label)) in choices.projects.iter().enumerate() {
                     let on = filters.project.as_ref() == Some(key);
-                    if item(ui, styles, at as u64 + 1, label, on) {
+                    if item(ui, styles, first + at as u64 + 1, label, on) {
                         chosen = Some(Pick::Project(Some(key.clone())));
                     }
                 }
-                // the page of the project the list is filtered to
-                if let Some(project) = &filters.project {
-                    let at = choices.projects.len() as u64 + 1;
-                    Popup::MENU.rule(ui, Id::new("rule"));
-                    if item(ui, styles, at, "Project page", false) {
-                        chosen = Some(Pick::ProjectPage(project.clone()));
-                    }
+                // the pages of what the list is filtered to: actions, ruled
+                // off from the choices
+                let last = first + choices.projects.len() as u64 + 1;
+                if filters.machine.is_some() || filters.project.is_some() {
+                    Popup::MENU.rule(ui, Id::new("pages"));
+                }
+                if let Some(machine) = &filters.machine
+                    && item(ui, styles, last, "Machine page", false)
+                {
+                    chosen = Some(Pick::Page(machine.clone()));
+                }
+                if let Some(project) = &filters.project
+                    && item(ui, styles, last + 1, "Project page", false)
+                {
+                    chosen = Some(Pick::ProjectPage(project.clone()));
                 }
             }
             Menu::More => {

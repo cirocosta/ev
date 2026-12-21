@@ -93,14 +93,13 @@ fn every_popup_has_the_one_look() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
     assert!(surfaces(&rig).is_empty(), "nothing floats at rest");
-    rig.click_label("All machines");
-    check(&rig, "the machine menu", 8.0);
+    rig.click_label("Filter sessions");
+    check(&rig, "the filter menu", 8.0);
     // a machine chosen: the menu offers its page, in the same rows
     rig.click_label("alpha");
-    rig.click_label("alpha");
+    rig.click_label("Filter sessions");
     assert!(rig.rect_of("Machine page").is_some(), "the page is offered");
-    check(&rig, "the machine menu with its page", 8.0);
-    rig.click_label("All machines");
+    check(&rig, "the filter menu with its page", 8.0);
     rig.click_label("All machines");
     rig.click_label("More");
     check(&rig, "More", 8.0);

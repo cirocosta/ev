@@ -32,6 +32,8 @@ impl Format {
 pub(crate) struct Model {
     pub(super) source: String,
     pub(super) rows: Vec<Row>,
+    /// What the preview shows of the file, in one line.
+    pub(super) says: String,
     pub(super) notice: Option<&'static str>,
 }
 
@@ -48,6 +50,8 @@ pub(super) struct Row {
     pub comma: bool,
     // The first row after the matching closer; stable indices within this model.
     pub end: Option<usize>,
+    /// How long a key or value is that the row draws only the start of.
+    pub size: Option<Box<str>>,
 }
 
 impl Row {
@@ -60,7 +64,30 @@ impl Row {
     }
 }
 
-pub(super) fn prepare(mut source: String, format: Format, cut: bool) -> Model {
+pub(super) fn prepare(source: String, format: Format, cut: bool) -> Model {
+    let mut model = parse(source, format, cut);
+    let source = &model.source;
+    for row in &mut model.rows {
+        let long = row.key.as_ref().map_or(0, ExactSizeIterator::len);
+        let long = long.max(row.text(source).len());
+        if long > super::MAX_ROW_BYTES {
+            row.size = Some(crate::feed::paint::fmt::bytes(long as u64).into());
+        }
+    }
+    model.says = match (model.notice, format) {
+        (Some(notice), _) => notice.into(),
+        (None, Format::Document) => String::new(),
+        (None, Format::Lines) => {
+            // a record is one line of the file: its closer is not another
+            let closes = |row: &Row| matches!(row.body, Body::Fixed("}" | "]"));
+            let records = model.rows.iter().filter(|r| r.depth == 0 && !closes(r));
+            crate::feed::paint::fmt::count(records.count() as u64, "record", "records")
+        }
+    };
+    model
+}
+
+fn parse(mut source: String, format: Format, cut: bool) -> Model {
     let mut model = Model::default();
     if cut || source.len() > MAX_BYTES {
         if format == Format::Document {
@@ -143,6 +170,7 @@ impl Problem {
             body: Body::Error(message),
             comma: false,
             end: None,
+            size: None,
         }
     }
 }
@@ -227,6 +255,7 @@ impl Writer<'_, '_> {
             body,
             comma: false,
             end: None,
+            size: None,
         });
         Ok(i)
     }

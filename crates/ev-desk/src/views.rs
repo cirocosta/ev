@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ev_live::SessionKey;
 
-use crate::chrome::prompt;
+use crate::chrome::transcript;
 use crate::file_tabs::FileTab;
 use crate::term_tabs::TermTab;
 use crate::timeline::TimelineView;
@@ -31,8 +31,8 @@ pub enum Body {
     Files(Box<FilesView>),
     /// The facts and sections of the session that owns the view.
     Details,
-    /// What the model was given for one turn of the owner's session.
-    Prompt(Box<prompt::Page>),
+    /// The owner's session's journal, and what each request had of it.
+    Transcript(Box<transcript::Page>),
     /// Git review of a worktree or pinned commit.
     Review(Box<crate::review::Review>),
     /// Where the owner's session's time went.
@@ -89,7 +89,7 @@ impl View {
             Body::Browser(tab) => &tab.title,
             Body::Files(view) => &view.label,
             Body::Details => "Details",
-            Body::Prompt(_) => "Prompt",
+            Body::Transcript(_) => "Transcript",
             Body::Review(review) => &review.label,
             Body::Timeline(_) => "Timeline",
         }
@@ -189,6 +189,14 @@ impl Views {
         match &self.get(serial)?.body {
             Body::File(tab) if tab.mode.shows_preview() => tab.preview.as_deref(),
             Body::Preview(tab) => tab.preview.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn review_mut(&mut self, serial: u64) -> Option<&mut crate::review::Review> {
+        let view = self.list.iter_mut().find(|view| view.serial == serial)?;
+        match &mut view.body {
+            Body::Review(review) => Some(review),
             _ => None,
         }
     }
@@ -330,27 +338,40 @@ impl Views {
         }
     }
 
-    /// The serial of the Prompt view of `owner`.
-    pub fn find_prompt(&self, owner: &SessionKey) -> Option<u64> {
+    /// The serial of the Transcript view of `owner`.
+    pub fn find_transcript(&self, owner: &SessionKey) -> Option<u64> {
         self.of(owner)
-            .find(|view| matches!(view.body, Body::Prompt(_)))
+            .find(|view| matches!(view.body, Body::Transcript(_)))
             .map(|view| view.serial)
     }
 
-    /// The Prompt view's page, to read.
-    pub fn prompt(&self) -> Option<&prompt::Page> {
+    /// The Transcript view's page, to read.
+    pub fn transcript(&self) -> Option<&transcript::Page> {
         self.list.iter().find_map(|view| match &view.body {
-            Body::Prompt(page) => Some(&**page),
+            Body::Transcript(page) => Some(&**page),
             _ => None,
         })
     }
 
-    /// The Prompt page of `owner`, to change.
-    pub fn prompt_of_mut(&mut self, owner: &SessionKey) -> Option<&mut prompt::Page> {
+    /// The Transcript page of `owner`, to change.
+    pub fn transcript_of_mut(&mut self, owner: &SessionKey) -> Option<&mut transcript::Page> {
         self.list.iter_mut().find_map(|view| match &mut view.body {
-            Body::Prompt(page) if view.owner == *owner => Some(&mut **page),
+            Body::Transcript(page) if view.owner == *owner => Some(&mut **page),
             _ => None,
         })
+    }
+
+    /// The Transcript page of view `serial`, to change.
+    pub(crate) fn transcript_at_mut(&mut self, serial: u64) -> Option<&mut transcript::Page> {
+        match &mut self
+            .list
+            .iter_mut()
+            .find(|view| view.serial == serial)?
+            .body
+        {
+            Body::Transcript(page) => Some(&mut **page),
+            _ => None,
+        }
     }
 
     /// Whether the Details view of `owner` is on screen.

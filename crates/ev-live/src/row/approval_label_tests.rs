@@ -80,6 +80,7 @@ fn missing_or_wrong_named_origin_keeps_raw_label_even_with_an_equal_prior_call_i
             turn: &turn,
             key: 1,
             cwd: "/w",
+            machine: "",
         };
         let mut pieces = Vec::new();
         build(

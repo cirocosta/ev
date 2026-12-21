@@ -262,6 +262,7 @@ pub struct Desk {
     pub(crate) dir_taken: u64,
     /// The machines the filter menu lists, rebuilt with the directory.
     pub(crate) side_machines: Vec<Choice>,
+    pub(crate) assistants: crate::assistant_ops::Assistants,
     /// The projects the filter menu lists.
     pub(crate) side_projects: Vec<Choice>,
     /// The generation of the project catalog last given to the menus.
@@ -798,6 +799,7 @@ impl Desk {
             hub_rows: HubRows::default(),
             dir_taken: 0,
             side_machines: Vec::new(),
+            assistants: crate::assistant_ops::Assistants::default(),
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
             projects_taken: 0,
             catalog_failed: Vec::new(),
@@ -1337,6 +1339,7 @@ impl Desk {
     /// Brings every snapshot the window shows up to date.
     fn sync(&mut self, ui: &mut Ui) {
         self.sync_directory();
+        self.sync_assistants();
         self.sync_projects();
         self.sync_archives();
         self.sync_machine_page();
@@ -1885,7 +1888,14 @@ impl Desk {
         if out.new {
             self.open_home();
         }
-        if out.changed || out.more.is_some() || out.new || paged {
+        if let Some(at) = out.assistant {
+            self.open_assistant(at);
+        }
+        if out.closed {
+            // the field took the keyboard with it
+            self.focus_selected();
+        }
+        if out.changed || out.more.is_some() || out.new || out.closed || paged {
             self.again = true;
         }
     }
@@ -1897,7 +1907,6 @@ impl Desk {
             match act {
                 Act::Back => self.go_back(),
                 Act::Forward => self.go_forward(),
-                Act::Home => self.open_home(),
                 Act::ToggleSidebar => self.toggle_sidebar(),
                 Act::ToggleInbox => self.toggle_inbox(),
             }
@@ -2312,6 +2321,7 @@ impl App for Desk {
         note(self.views.terms_want_frame(), "terminal");
         note(self.preview_ready(), "preview");
         note(self.timeline_wants_frame(), "timeline");
+        note(self.transcript_wants_frame(), "transcript");
         note(self.draft_wants_frame(), "draft");
         for tab in self.tabs.iter() {
             if let Some(why) = self.session_wake(tab) {

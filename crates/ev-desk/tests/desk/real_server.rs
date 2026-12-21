@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Endpoint};
-use ev_live::row::{NoteKind, RowBody};
+use ev_live::row::{NoteKind, RowBody, SetupState};
 use ev_live::{
     Batch, ClientConfig, ClientSource, Config, Folder, Hub, SessionKey, SessionSnap, Signal,
     Source, Status, Wakes,
@@ -1197,7 +1197,12 @@ async fn relay(
         head.push(byte[0]);
     }
     let events = head.starts_with(b"GET ") && head.windows(8).any(|w| w == b"/events?");
-    let discard = head.starts_with(b"POST /v1/volume-sessions ")
+    let discard = [
+        &b"POST /v1/volume-sessions "[..],
+        b"POST /v1/volume-sessions?",
+    ]
+    .iter()
+    .any(|route| head.starts_with(route))
         && drop_volume_result.swap(false, Ordering::SeqCst);
     let gate = {
         let mut waiting = file_gate.lock().unwrap();
@@ -1752,18 +1757,26 @@ fn check_repository_mention(socket: &Path, client: &Client, spec: &str, branch: 
         } else {
             "Git operation failed"
         };
+        // the session is recorded before its sources: the failure is its own
+        let failure = |desk: &mut ev_desk::app::Desk| {
+            let rows = &desk.feed()?.snapshot().rows;
+            rows.iter().find_map(|row| match &*row.body {
+                RowBody::Setup(line) => line.error.as_deref().map(str::to_owned),
+                _ => None,
+            })
+        };
         rig.settle("Desk shows the Git preparation error", |desk| {
-            desk.start_failure().is_some()
+            failure(desk).is_some()
         });
-        let error = rig.desk().start_failure().unwrap();
+        let error = failure(rig.desk()).unwrap();
         assert!(error.contains(expected), "{error}");
-        assert_eq!(rig.desk().start_message(), Some(draft));
-        assert!(rig.desk().active_key().is_none());
-        assert_eq!(
-            client.list().unwrap().len(),
-            before.len(),
-            "no fallback session"
-        );
+        assert_eq!(rig.desk().start_failure(), None);
+        assert_eq!(client.list().unwrap().len(), before.len() + 1);
+        let snap = rig.desk().feed().unwrap().snapshot().clone();
+        assert_eq!(snap.totals.turns, 0, "the message waits for its sources");
+        assert!(snap.rows.iter().any(|row| {
+            matches!(&*row.body, RowBody::Text(block) if block.text.contains(draft))
+        }));
         return;
     };
     rig.settle("the prepared session is open", |desk| {
@@ -1774,6 +1787,12 @@ fn check_repository_mention(socket: &Path, client: &Client, spec: &str, branch: 
                 .is_some_and(|feed| feed.snapshot().status == Status::Live)
     });
     let key = rig.desk().active_key().unwrap().clone();
+    rig.settle("the sources are the workspace", |desk| {
+        let rows = &desk.feed().unwrap().snapshot().rows;
+        rows.iter().any(
+            |row| matches!(&*row.body, RowBody::Setup(line) if line.state == SetupState::Ready),
+        )
+    });
     let session = client.session(&key.id).expect("prepared session");
     let checkout = Path::new(&session.cwd).join("widget");
     assert_eq!(session.volume.unwrap().inputs[0].branch, branch);
@@ -1850,7 +1869,7 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
             .count()
     };
     assert_eq!(inputs(), 0, "no input while the create result is unknown");
-    rig.enter(false);
+    rig.click_label("Retry");
     rig.settle(
         "the lost result leaves the first draft for review",
         |desk| {

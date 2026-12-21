@@ -217,7 +217,7 @@ fn a_headers_label_says_what_ran_in_one_sentence() {
 }
 
 #[test]
-fn a_header_counts_failures_changes_and_the_time_from_first_start_to_last_end() {
+fn a_header_counts_failures_and_the_time_from_first_start_to_last_end() {
     let mut j = Journal::new(json!({}));
     open_turn(&mut j);
     j.call(
@@ -241,13 +241,15 @@ fn a_header_counts_failures_changes_and_the_time_from_first_start_to_last_end() 
     let head = &heads(&mut rig)[0];
     assert_eq!(
         head.texts[0].text,
-        "Edited a file, ran a command",
+        "Made an edit, ran a command",
         "{}",
         head.line()
     );
-    for part in ["1 call failed", "+5", "-2", "10s"] {
+    for part in ["1 call failed", "10s"] {
         assert!(head.has(part), "{part:?}: {}", head.line());
     }
+    // the turn's files say what changed once it is over
+    assert!(!head.has("+5"), "{}", head.line());
     let failed = head.text("1 call failed").expect("failures");
     assert_eq!(failed.ink, Some(ev_desk::theme::slots::FAILED));
 }

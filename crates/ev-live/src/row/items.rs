@@ -44,6 +44,7 @@ pub struct Cx<'a> {
     pub turn: &'a Turn,
     pub key: u64,
     pub cwd: &'a str,
+    pub machine: &'a str,
 }
 
 /// An item's rows and what the layout needs to know of it.
@@ -97,7 +98,7 @@ pub fn model_id(turn_key: u64, call: usize) -> RowId {
     )
 }
 
-fn piece(key: u64, depth: u8, fold: Fold, body: RowBody) -> Piece {
+pub(super) fn piece(key: u64, depth: u8, fold: Fold, body: RowBody) -> Piece {
     Piece {
         key,
         depth,
@@ -270,6 +271,26 @@ pub(super) fn preamble(cx: &Cx<'_>, at: usize) -> Preamble {
     }
 }
 
+/// The rows of a user message: its text, then its images.
+pub(super) fn message(text: &str, attachments: &[ev_protocol::Attachment], out: &mut Vec<Piece>) {
+    if text.contains('\n') {
+        text_pieces(blocks::plain(text, Role::User).blocks, 0, 0, out);
+    } else if let Some(block) = blocks::plain_line(text, Role::User) {
+        out.push(piece(0, 0, Fold::None, RowBody::Text(block)));
+    }
+    detail::attachments(attachments, 0, out);
+}
+
+/// A settled workspace line opens to its paths and times.
+pub(super) fn setup_fold(line: &RowBody) -> Fold {
+    match line {
+        RowBody::Setup(line) if line.sources.as_ref().is_some_and(|s| !s.detail.is_empty()) => {
+            Fold::Closed
+        }
+        _ => Fold::None,
+    }
+}
+
 /// The rows of item `at`, appended to `out` (the caller keeps one list for
 /// the items it builds, so that none makes its own). `call` is the next
 /// model call an answer will meet, kept by a caller that walks the items
@@ -296,13 +317,7 @@ pub fn build(
             ..
         } => {
             let id = RowId::of(Kind::User, *seq);
-            if text.contains('\n') {
-                text_pieces(blocks::plain(text, Role::User).blocks, 0, 0, out);
-            } else if let Some(block) = blocks::plain_line(text, Role::User) {
-                out.push(piece(0, 0, Fold::None, RowBody::Text(block)));
-            }
-            // the images follow the message's text.
-            detail::attachments(attachments, 0, out);
+            message(text, attachments, out);
             if cx.transcript.voice.contains_key(input) {
                 out.push(piece(
                     u64::MAX,
@@ -317,6 +332,11 @@ pub fn build(
                         "",
                     )),
                 ));
+            }
+            if let Some(line) =
+                super::setup::under(cx.transcript, (cx.entry, at), &turn.items, cx.machine)
+            {
+                out.push(piece(u64::MAX - 1, 0, setup_fold(&line), line));
             }
             let mut built = Built::new(id, Class::Barrier, out, start);
             built.user = !built.pieces.is_empty();

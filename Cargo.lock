@@ -1251,6 +1251,7 @@ dependencies = [
 name = "ev-desk"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "chrono",
  "dispatch2",
  "ev-client",
@@ -1396,12 +1397,14 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "async-channel",
+ "bytes",
  "chrono",
  "ev-client",
  "ev-gauge",
  "ev-live",
  "ev-protocol",
  "futures-util",
+ "memchr",
  "parking_lot",
  "pulldown-cmark",
  "rustc-hash",

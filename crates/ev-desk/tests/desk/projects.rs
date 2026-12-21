@@ -45,7 +45,7 @@ fn the_project_menu_lists_the_servers_projects_and_choosing_one_filters() {
     let (mut rig, _server) = projects_rig(&[("p2", "Billing"), ("p1", "Atlas")], Listed::In("p1"));
     catalog_arrived(&mut rig, 2);
     rig.settle("the session is listed", |desk| desk.sidebar().len() == 1);
-    rig.click_label("All projects");
+    rig.click_label("Filter sessions");
     let atlas = rig.rect_of("Atlas").expect("the menu lists Atlas");
     assert!(rig.rect_of("Billing").is_some() && rig.rect_of("Unassigned").is_some());
     rig.click(atlas.0 + 10.0, atlas.1 + atlas.3 / 2.0);
@@ -54,7 +54,7 @@ fn the_project_menu_lists_the_servers_projects_and_choosing_one_filters() {
         desk.sidebar().len() == 1
     });
     // the other project holds none of the sessions
-    rig.click_label("Atlas");
+    rig.click_label("Filter sessions");
     let billing = rig.rect_of("Billing").expect("the menu");
     rig.click(billing.0 + 10.0, billing.1 + billing.3 / 2.0);
     rig.settle("the list is empty", |desk| desk.sidebar().is_empty());

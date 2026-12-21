@@ -620,7 +620,7 @@ fn history(
                             })
                             .clicked()
                         {
-                            open = Some(super::OpenReview::Worktree(side));
+                            open = Some(super::OpenReview::Worktree(side, None));
                         }
                     }
                 }

@@ -97,7 +97,8 @@ pub const CATALOG: &[Entry] = &[
     app("app.palette", "Open Palette", "cmd-k"),
     app("app.files", "Open File", "cmd-p"),
     unbound("app.focus_composer", "Focus Message Box"),
-    unbound("app.turn_prompt", "Show Turn Prompt"),
+    unbound("app.turn_prompt", "Show Turn Context"),
+    unbound("app.transcript", "Show Transcript"),
     app("app.move_tab_left", "Move Tab Left", "alt-cmd-shift-left"),
     app(
         "app.move_tab_right",
@@ -228,7 +229,7 @@ mod tests {
                 assert!(keys.insert(chord), "{default} is bound twice");
             }
         }
-        assert_eq!(CATALOG.len(), 37);
+        assert_eq!(CATALOG.len(), 38);
     }
 
     #[test]

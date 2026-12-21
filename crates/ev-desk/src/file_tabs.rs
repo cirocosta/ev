@@ -1057,9 +1057,10 @@ impl Desk {
                 }
                 if *tab.host.phase() == Phase::Ready {
                     if json_format.is_some() && tab.host.editor().files.discard.is_none() {
-                        toggle_json = json_preview::toggle(ui, &styles, tab.json.is_some());
+                        let shown = tab.json.as_deref().map(|view| (view, revision));
+                        toggle_json = json_preview::toggle(ui, &styles, shown);
                         if let Some(view) = &mut tab.json {
-                            view.show(ui, &styles, revision);
+                            view.show(ui, (&styles, marks), revision);
                             return;
                         }
                     }

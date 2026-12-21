@@ -51,10 +51,10 @@ fn home(width: f32) -> Rig {
 
 const PICKERS: [&str; 3] = ["synthetic", "medium", "Permissions: ask"];
 
-/// The right edge of the card's inside: the box pads its field by 4.
+/// The right edge of the card's inside, where its field ends.
 fn edge(rig: &Rig) -> f32 {
     let b = message_box(rig);
-    b.x + b.w + 4.0
+    b.x + b.w
 }
 
 /// In the card the line is above the field, and the pickers and Start
@@ -121,8 +121,8 @@ fn with_less_room_the_hint_gives_way_and_the_controls_keep_a_row() {
 #[test]
 fn at_the_narrowest_each_control_takes_a_row_and_start_sits_at_the_right() {
     // the pickers still fit side by side, Start under them
-    let rig = home(760.0);
-    nothing_past_the_edge(&rig, 760.0);
+    let rig = home(736.0);
+    nothing_past_the_edge(&rig, 736.0);
     let (picker, line, start) = (
         rect(&rig, "synthetic"),
         rect(&rig, "Change machine"),

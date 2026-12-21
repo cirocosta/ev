@@ -678,7 +678,7 @@ pub mod size {
     pub const FEED_MIN: f32 = 520.0;
     /// The sidebar's width when no record says otherwise: it also decides
     /// where the navigation controls sit (old `layout.rs`).
-    pub const INLINE_NAVIGATION: f32 = 272.0;
+    pub const INLINE_NAVIGATION: f32 = 216.0;
     /// Space left and right of the reading column: the old
     /// `READING_INSET`, which the feed's column and the composer's both
     /// measure from.
@@ -737,8 +737,6 @@ pub struct Styles {
     pub control: TextStyle,
     /// Muted controls: 12 points.
     pub control_muted: TextStyle,
-    /// The "Home" button: the `ui` role, muted.
-    pub nav: TextStyle,
     /// A turn header's title: 12 points, medium, muted.
     pub turn_title: TextStyle,
     /// The change totals: 12 points, monospace.
@@ -807,7 +805,6 @@ impl Styles {
             row_meta: Type::CAPTION.style(shaper, slots::FAINT),
             control: style(regular, 12.0, scale::line(12.0), slot::TEXT),
             control_muted: style(regular, 12.0, scale::line(12.0), slot::TEXT_DIM),
-            nav: Type::UI.style(shaper, slot::TEXT_DIM),
             turn_title: style(medium, 12.0, scale::line(12.0), slot::TEXT_DIM),
             mono_small: style(mono, 12.0, scale::line(12.0), slots::FAINT),
             badge: Type::CAPTION.weight(600).style(shaper, slots::ON_ATTENTION),

@@ -13,6 +13,7 @@
 pub mod app;
 mod archives;
 mod archives_ops;
+mod assistant_ops;
 mod attach_ops;
 pub use attach_ops::Step;
 #[cfg(feature = "probe")]
@@ -131,6 +132,7 @@ pub mod text;
 pub mod theme;
 pub mod timeline;
 mod timeline_ops;
+mod transcript_ops;
 #[cfg(target_os = "macos")]
 pub mod window;
 pub mod wiring;

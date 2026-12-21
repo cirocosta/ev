@@ -88,8 +88,8 @@ fn escape_from_the_palette_returns_focus_to_its_chrome_invoker() {
         .handler()
         .geometry()
         .iter()
-        .find(|node| node.label() == "Home" && node.role() == ev_ui::Role::Button)
-        .expect("Home button")
+        .find(|node| node.label() == "New session" && node.role() == ev_ui::Role::Button)
+        .expect("New session")
         .id();
     rig.desk().set_script(Box::new(FocusHome(Some(home))));
     rig.nudge();
@@ -145,10 +145,10 @@ fn the_palette_is_modal_and_a_click_outside_closes_it() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
     open(&mut rig);
-    // the scrim covers the toolbar too: a click on its Home button
-    // closes the palette and does not run Home
+    // the scrim covers the sidebar too: a click on "New session" closes
+    // the palette and does not run it
     let before = rig.desk().start_page();
-    rig.click_label("Home");
+    rig.click_label("New session");
     assert_eq!(rig.desk().start_page(), before, "input below is blocked");
     assert!(rig.desk().palette().is_none(), "the click closed it");
     // and a click on the window outside the panel closes it

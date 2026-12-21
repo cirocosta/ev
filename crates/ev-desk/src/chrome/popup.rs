@@ -163,15 +163,6 @@ pub fn backdrop(
     }
 }
 
-/// Right-hand text, either on one line or wrapped as a detail.
-#[derive(Copy, Clone, Debug)]
-pub enum Aside<'a> {
-    /// A single line, omitted when empty.
-    Text(&'a str),
-    /// A detail that wraps in its own column.
-    Wrapped(&'a str),
-}
-
 /// One row of a menu.
 #[derive(Copy, Clone, Debug)]
 pub struct Item<'a> {
@@ -179,7 +170,7 @@ pub struct Item<'a> {
     pub label: &'a str,
     /// What it says at the right: a shortcut or a detail, in the label
     /// role's faint ink. Empty for none.
-    pub aside: Aside<'a>,
+    pub aside: &'a str,
     /// It is the chosen one: a check at the right.
     pub checked: bool,
     /// It does something now: a disabled one is in the faint ink.
@@ -193,7 +184,7 @@ impl<'a> Item<'a> {
     pub fn new(label: &'a str) -> Self {
         Self {
             label,
-            aside: Aside::Text(""),
+            aside: "",
             checked: false,
             enabled: true,
             cursor: false,
@@ -204,9 +195,6 @@ impl<'a> Item<'a> {
 /// The check of a chosen row: a glyph of the font, since a floating layer
 /// paints above the icons.
 const CHECK: &str = "\u{2713}";
-
-/// The widest a prose aside gets before it wraps.
-const ASIDE_MAX: f32 = 240.0;
 
 /// Declares a menu row; returns whether it was clicked.
 pub fn item(ui: &mut Ui, styles: &Styles, popup: &Popup, id: Id, item: Item<'_>) -> bool {
@@ -225,17 +213,8 @@ pub fn item(ui: &mut Ui, styles: &Styles, popup: &Popup, id: Id, item: Item<'_>)
         ui.container(Id::new("text"), &room, |ui| {
             ui.label_truncated(Id::new("l"), item.label, &text);
         });
-        match item.aside {
-            Aside::Wrapped(detail) => {
-                let column = Style::row().size(Sizing::fit(0.0, ASIDE_MAX), Sizing::FIT);
-                ui.container(Id::new("aside"), &column, |ui| {
-                    ui.label(Id::new("k"), detail, &aside, true);
-                });
-            }
-            Aside::Text(text) if !text.is_empty() => {
-                ui.label(Id::new("k"), text, &aside, false);
-            }
-            Aside::Text(_) => {}
+        if !item.aside.is_empty() {
+            ui.label(Id::new("k"), item.aside, &aside, false);
         }
         if item.checked {
             ui.label(Id::new("check"), CHECK, &check, false);

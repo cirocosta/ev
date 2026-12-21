@@ -224,6 +224,9 @@ fn body(body: &RowBody, out: &mut String) {
                 super::model::SetupState::Failed => "failed",
             };
             let _ = write!(out, "[setup] {} ({}) {state}", s.cwd, s.branch);
+            if let Some(sources) = &s.sources {
+                let _ = write!(out, "  \"{}\"", sources.text);
+            }
             if let Some(error) = &s.error {
                 let _ = write!(out, "  {error}");
             }
@@ -543,6 +546,9 @@ fn body(body: &RowBody, out: &mut String) {
             }
             if let Some(error) = &e.error {
                 let _ = write!(out, "  error: {}", escape(error));
+            }
+            for file in e.edited.iter() {
+                let _ = write!(out, "  {} +{} -{}", file.shown, file.added, file.removed);
             }
         }
     }

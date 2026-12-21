@@ -219,9 +219,6 @@ impl Desk {
         let serial = tab.serial;
         let seq = at.or(tab.data.facts().fork_seq());
         let composer = &mut tab.data.composer;
-        if draft.is_some() {
-            composer.cancel_initial();
-        }
         if let Some(why) = refusal {
             composer.say(why);
             return;
@@ -229,7 +226,7 @@ impl Desk {
         let Some(dir) = directory else {
             return;
         };
-        if draft.is_some() && composer.sending() {
+        if draft.is_some() && (composer.sending() || composer.sends_behind()) {
             composer.say("Wait for the current send to finish before forking.");
             return;
         }
@@ -246,7 +243,8 @@ impl Desk {
             return;
         }
         let (attachments, images) = if draft.is_some() {
-            let attachments = match composer.attach.ready_for(&binding) {
+            let chips = composer.attach.ready_ids();
+            let attachments = match composer.attach.ready_of(&chips, &binding) {
                 Ok(attachments) => attachments,
                 Err(why) => {
                     composer.say(why);

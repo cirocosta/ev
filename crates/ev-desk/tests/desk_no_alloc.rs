@@ -750,35 +750,6 @@ fn steady(rig: &mut Rig, name: &str) -> u64 {
     worst
 }
 
-fn click_prompt(rig: &mut Rig) {
-    use ev_desk::feed::hit::Hit;
-    use ev_live::RowBody;
-    use ev_ui::Click;
-    use ev_ui::surface::SurfaceHit;
-    let (index, id) = {
-        let rows = rig.desk().feed().expect("feed").snapshot().rows.clone();
-        let at = (0..rows.len())
-            .find(|&i| {
-                rows.get(i)
-                    .is_some_and(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
-            })
-            .expect("a turn end, whose line holds Prompt");
-        (at, rows.get(at).expect("row").id.0)
-    };
-    let click = Click {
-        hit: SurfaceHit {
-            index,
-            id,
-            present: true,
-            hit: Some(Hit::Prompt.id()),
-            local: ev_draw::geom::Point::default(),
-        },
-        double: false,
-    };
-    rig.desk().feed_click(&click);
-    rig.nudge();
-}
-
 fn slash(text: &str) -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.cmd('l', ev_host::code::L);
@@ -1090,14 +1061,19 @@ fn draft_editor_closed() -> Rig {
     rig
 }
 
-fn prompt_page() -> Rig {
-    // the whole first turn: Prompt is on its last line
-    let mut rig = warmed(Rig::with_journal_at(&head("idle", 17), NOW_MS));
-    click_prompt(&mut rig);
-    // the page's blocks come from the data plane
-    rig.settle("the page has its blocks", |desk| desk.prompt_loaded());
+/// The Transcript over a conversation whose requests were recorded.
+fn transcript_page() -> Rig {
+    let (staged, key) = ev_desk::staged::prompted();
+    let mut setup = ev_desk::app::Setup::new(std::sync::Arc::new(staged));
+    setup.clock = std::sync::Arc::new(|| NOW_MS);
+    setup.open = vec![key.clone()];
+    let firehose = std::sync::Arc::new(ev_live::Firehose::new(calm()));
+    let mut rig = warmed(Rig::with_setup(setup, firehose));
+    rig.desk().open_transcript(&key, None);
+    rig.settle("the page has its lines", |desk| desk.transcript_loaded());
+    rig.click_label("Context");
     rig.pump();
-    assert!(rig.center_of("System instructions").is_some());
+    assert!(rig.center_of("Instructions").is_some());
     rig
 }
 
@@ -1506,8 +1482,7 @@ macro_rules! states {
 /// rows follow is the one sent, and a steady frame builds no other.
 fn sidebar_searched() -> Rig {
     let mut rig = rig();
-    let field = rig.center_of("Search sessions").expect("the search field");
-    rig.click(field.x, field.y);
+    rig.click_label("Search sessions");
     rig.type_text("fix");
     for _ in 0..30 {
         rig.nudge();
@@ -1573,7 +1548,7 @@ states! {
     a_goal_mode_footer_allocates_nothing => goal_mode();
     a_ready_plan_line_allocates_nothing => plan_line("v1");
     a_changed_plan_line_allocates_nothing => plan_line("v2");
-    the_prompt_page_allocates_nothing => prompt_page();
+    the_transcript_page_allocates_nothing => transcript_page();
     the_second_question_allocates_nothing => second_question();
     the_palette_with_an_empty_query_allocates_nothing => palette("");
     the_palette_with_a_typed_query_allocates_nothing => palette("toggle");

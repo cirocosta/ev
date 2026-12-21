@@ -235,9 +235,16 @@ impl Attachments {
     }
 
     pub(crate) fn start_uploads(&mut self, binding: &SubmitBinding) -> Vec<Work> {
+        let all = self.ready_ids();
+        self.start_uploads_of(&all, binding)
+    }
+
+    /// Starts the uploads of the chips `ids`; the rest stay on this machine.
+    pub(crate) fn start_uploads_of(&mut self, ids: &[u64], binding: &SubmitBinding) -> Vec<Work> {
         self.local = false;
         self.chips
             .iter_mut()
+            .filter(|chip| ids.contains(&chip.id))
             .filter_map(|chip| {
                 // A Home worker can finish after the composer has moved to the tab.
                 if chip.state == State::Preparing && chip.owner.is_none() {
@@ -706,9 +713,15 @@ impl Attachments {
         Err(why.into())
     }
 
-    pub(crate) fn ready_for(&mut self, owner: &SubmitBinding) -> Result<Vec<Attachment>, String> {
-        let attachments = self.ready()?;
-        for chip in &mut self.chips {
+    /// The attachments of chips `ids`, all of `owner`, or why they cannot
+    /// go yet.
+    pub(crate) fn ready_of(
+        &mut self,
+        ids: &[u64],
+        owner: &SubmitBinding,
+    ) -> Result<Vec<Attachment>, String> {
+        let attachments = Self::ready_among(self.chips.iter().filter(|c| ids.contains(&c.id)))?;
+        for chip in self.chips.iter_mut().filter(|c| ids.contains(&c.id)) {
             if let Err(error) = Self::verify_owner(chip, owner) {
                 if matches!(chip.state, State::Failed(_)) {
                     self.saved_revision += 1;
@@ -845,9 +858,22 @@ impl Attachments {
 
     /// The attachments of the next message, or why it cannot go yet, in
     /// the old viewer's words (`attaching.rs:246`).
+    /// Why a message cannot take the chips `ids`: one failed, and only the
+    /// reader can say what to do about it.
+    pub(crate) fn refused(&self, ids: &[u64]) -> Option<String> {
+        self.chips.iter().find_map(|chip| match &chip.state {
+            State::Failed(why) if ids.contains(&chip.id) => Some(format!("{}: {why}", chip.name)),
+            _ => None,
+        })
+    }
+
     pub fn ready(&self) -> Result<Vec<Attachment>, String> {
+        Self::ready_among(self.chips.iter())
+    }
+
+    fn ready_among<'a>(chips: impl Iterator<Item = &'a Chip>) -> Result<Vec<Attachment>, String> {
         let mut ready = Vec::new();
-        for chip in &self.chips {
+        for chip in chips {
             match &chip.state {
                 State::Ready(attachment) => ready.push(attachment.clone()),
                 State::Failed(why) => {

@@ -61,19 +61,19 @@ fn cmd_w_closes_the_details_view_and_shows_its_owner() {
 }
 
 #[test]
-fn cmd_w_closes_the_prompt_view_and_shows_its_owner() {
+fn cmd_w_closes_the_transcript_and_shows_its_owner() {
     let mut rig = two();
     let owner = rig.desk().active_key().cloned().expect("a");
-    rig.desk().open_prompt(&owner, 0);
+    rig.desk().open_transcript(&owner, None);
     rig.nudge();
     assert!(
         rig.desk()
             .views()
             .shown
             .and_then(|s| rig.desk().views().get(s))
-            .is_some_and(|v| matches!(v.body, Body::Prompt(_)))
+            .is_some_and(|v| matches!(v.body, Body::Transcript(_)))
     );
-    check(&mut rig, &owner, "Prompt");
+    check(&mut rig, &owner, "Transcript");
 }
 
 #[test]

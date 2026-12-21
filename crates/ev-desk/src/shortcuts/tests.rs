@@ -41,6 +41,7 @@ const DOCUMENTED: &[(&str, &str)] = &[
     ("app.timeline", ""),
     ("app.focus_composer", ""),
     ("app.turn_prompt", ""),
+    ("app.transcript", ""),
     ("composer.edit", "Ctrl-G"),
 ];
 

@@ -1,0 +1,686 @@
+//! The Transcript view: a turn's Context control opens it on what that
+//! turn's first request had, and its lines are the journal's.
+
+use crate::common;
+
+use common::Rig;
+use ev_desk::chrome::transcript::{Lens, Page};
+use ev_desk::feed::hit::Hit;
+use ev_live::RowBody;
+use ev_ui::Click;
+use ev_ui::surface::SurfaceHit;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+
+fn journal() -> String {
+    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
+    // the whole first turn: its Context control is on its last line
+    named(&text.lines().take(17).collect::<Vec<_>>().join("\n"))
+}
+
+/// The journal with what every session of today records: its identity, and
+/// the request behind each reply.
+fn named(journal: &str) -> String {
+    journal
+        .replacen(
+            r#""type":"session","session":{"#,
+            r#""type":"session","session":{"incarnation":"life","#,
+            1,
+        )
+        .replace(
+            r#""role":"assistant","#,
+            r#""role":"assistant","call":{"start":"2026-10-18T10:00:00Z","model":"m","usage":{"input_tokens":100,"output_tokens":5}},"#,
+        )
+}
+
+fn click_context(rig: &mut Rig) {
+    // record-backed fixtures return before their journal has arrived.
+    rig.settle("the Context control's turn end", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .any(|row| matches!(&*row.body, RowBody::TurnEnd(_)))
+        })
+    });
+    let (index, id) = {
+        let feed = rig.desk().feed().expect("feed");
+        let rows = feed.snapshot().rows.clone();
+        let at = (0..rows.len())
+            .find(|&i| {
+                rows.get(i)
+                    .is_some_and(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
+            })
+            .expect("a turn end");
+        (at, rows.get(at).expect("row").id.0)
+    };
+    let click = Click {
+        hit: SurfaceHit {
+            index,
+            id,
+            present: true,
+            hit: Some(Hit::Context.id()),
+            local: ev_draw::geom::Point::default(),
+        },
+        double: false,
+    };
+    rig.desk().feed_click(&click);
+    rig.nudge();
+}
+
+/// Pumps until a node with `label` is on screen.
+fn await_label(rig: &mut Rig, label: &str) {
+    let started = std::time::Instant::now();
+    while rig.center_of(label).is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the window never showed {label:?}"
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Waits until the page has the whole journal, and gives the frame it shows.
+fn read(rig: &mut Rig) {
+    rig.settle("the page has every line", |desk| desk.transcript_loaded());
+    rig.nudge();
+}
+
+fn page(rig: &mut Rig) -> &Page {
+    rig.desk().views().transcript().expect("a Transcript page")
+}
+
+/// The turn whose request the page shows.
+fn turn_shown(rig: &mut Rig) -> Option<u32> {
+    let page = page(rig);
+    Some(page.journal().requests()[page.request()?].turn)
+}
+
+#[test]
+fn the_context_control_opens_what_the_turns_first_request_had() {
+    let mut rig = Rig::with_journal(&journal());
+    assert!(rig.center_of("Transcript").is_none(), "no view before");
+    click_context(&mut rig);
+    await_label(&mut rig, "Transcript");
+    read(&mut rig);
+    assert_eq!(page(&mut rig).lens(), Lens::Context);
+    assert_eq!(turn_shown(&mut rig), Some(1));
+    for label in ["Request 1 of 4", "Conversation", "You"] {
+        assert!(rig.center_of(label).is_some(), "{label:?} shows");
+    }
+}
+
+#[test]
+fn a_session_with_no_identity_says_why_there_are_no_lines() {
+    let mut rig = Rig::with_journal(&journal().replacen(r#""incarnation":"life","#, "", 1));
+    let key = rig.desk().active_key().cloned().expect("the session");
+    rig.desk().open_transcript(&key, None);
+    await_label(
+        &mut rig,
+        "Could not read the journal: an earlier version of ev recorded this session",
+    );
+}
+
+#[test]
+fn asking_again_retargets_the_one_view_and_closing_the_conversation_closes_it() {
+    let mut rig = Rig::with_journal(&journal());
+    click_context(&mut rig);
+    read(&mut rig);
+    let shown = rig
+        .desk()
+        .views()
+        .shown
+        .expect("the Transcript is on screen");
+    // back to the conversation, and the control again: the same view
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    click_context(&mut rig);
+    read(&mut rig);
+    assert_eq!(rig.desk().views().shown, Some(shown));
+    assert_eq!(rig.desk().views().len(), 1, "one Transcript per session");
+    // it is the session's own: it goes with the conversation
+    rig.desk().close_tab(0);
+    rig.pump();
+    assert!(rig.desk().views().is_empty());
+}
+
+#[test]
+fn the_keyboard_walks_the_lines_and_the_requests_and_goes_back() {
+    use ev_host::{Key, Modifiers, code};
+    let mut rig = Rig::with_journal(&journal());
+    let key = rig.desk().active_key().cloned().expect("the session");
+    rig.desk().open_transcript(&key, None);
+    rig.nudge();
+    read(&mut rig);
+    let last = page(&mut rig).journal().last_seq();
+    assert_eq!(page(&mut rig).lens(), Lens::Journal);
+    assert_eq!(page(&mut rig).picked(), Some(last), "the newest line first");
+    assert_eq!(page(&mut rig).request(), Some(3), "and the last request");
+    let press = |rig: &mut Rig, key, code| {
+        rig.key(key, Modifiers::NONE, code);
+        rig.nudge();
+    };
+    press(&mut rig, Key::Up, code::ARROW_UP);
+    assert_eq!(page(&mut rig).picked(), Some(last - 1));
+    press(&mut rig, Key::Home, code::HOME);
+    assert_eq!(page(&mut rig).picked(), Some(1));
+    press(&mut rig, Key::End, code::END);
+    assert_eq!(page(&mut rig).picked(), Some(last));
+    for request in [2, 1, 0, 0] {
+        press(&mut rig, Key::Left, code::ARROW_LEFT);
+        assert_eq!(page(&mut rig).request(), Some(request));
+    }
+    press(&mut rig, Key::Right, code::ARROW_RIGHT);
+    assert_eq!(page(&mut rig).request(), Some(1));
+    press(&mut rig, Key::Escape, code::ESCAPE);
+    assert!(rig.desk().views().shown.is_none(), "back to the feed");
+    assert_eq!(rig.desk().views().len(), 1, "the view stays open");
+}
+
+#[test]
+fn what_the_server_records_next_joins_an_open_page() {
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    let key = rig.desk().active_key().cloned().expect("the session");
+    rig.desk().open_transcript(&key, None);
+    rig.nudge();
+    read(&mut rig);
+    let last = page(&mut rig).journal().last_seq();
+    bus.append(&format!(
+        r#"{{"seq":{},"time":"2026-10-18T10:20:00Z","type":"input","input":{{"id":"late","text":"one more thing","mode":"queue"}}}}"#,
+        last + 1
+    ));
+    rig.settle("the new line is on the page", |desk| {
+        desk.views()
+            .transcript()
+            .is_some_and(|page| page.journal().last_seq() == last + 1)
+    });
+    // the reader's line stays: a new one does not pull the page to it
+    assert_eq!(page(&mut rig).picked(), Some(last));
+}
+
+#[test]
+fn a_line_shows_its_row_in_the_conversation() {
+    let mut rig = Rig::with_journal(&journal());
+    click_context(&mut rig);
+    read(&mut rig);
+    rig.click_label("You");
+    rig.nudge();
+    rig.click_label("Show in conversation");
+    rig.settle("the conversation shows", |desk| {
+        desk.views().shown.is_none()
+    });
+    // the turn's own lines have no row, and the page offers none
+    let key = rig.desk().active_key().cloned().expect("the session");
+    rig.desk().open_transcript(&key, None);
+    rig.nudge();
+    read(&mut rig);
+    rig.click_label("Journal");
+    rig.nudge();
+    assert_eq!(page(&mut rig).picked(), Some(17), "the end of a turn");
+    assert!(rig.center_of("Show in conversation").is_none());
+}
+
+#[test]
+fn restart_selects_the_restorable_tab_after_the_transcript() {
+    use ev_desk::views::Body;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    click_context(&mut rig);
+    let prompt = rig.desk().views().shown.unwrap();
+    rig.desk().open_file("/tmp/after-prompt.txt", 0);
+    rig.nudge();
+    rig.desk().show_view(prompt);
+    rig.nudge();
+    rig.desk().shutdown();
+    drop(rig);
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    let desk = rig.desk();
+    assert!(matches!(
+        desk.views()
+            .shown
+            .and_then(|id| desk.views().get(id))
+            .map(|view| &view.body),
+        Some(Body::File(_))
+    ));
+    assert!(
+        !desk
+            .views()
+            .iter()
+            .any(|view| matches!(view.body, Body::Transcript(_)))
+    );
+    desk.shutdown();
+}
+
+#[test]
+fn restart_selects_the_transcripts_owner_when_no_restorable_tab_follows() {
+    use ev_host::{Key, Modifiers, code};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    rig.desk().open_details_view();
+    rig.nudge();
+    rig.key(
+        Key::Left,
+        Modifiers::META | Modifiers::ALT | Modifiers::SHIFT,
+        code::ARROW_LEFT,
+    );
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    click_context(&mut rig);
+    rig.desk().shutdown();
+    drop(rig);
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    assert!(rig.desk().views().shown.is_none());
+    assert_eq!(rig.desk().tabs().len(), 1);
+    rig.desk().shutdown();
+}
+
+#[test]
+fn restart_of_a_transcript_only_pane_focuses_its_owner_without_duplicating_it() {
+    use ev_host::{Key, Modifiers, code};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    click_context(&mut rig);
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    rig.desk().shutdown();
+    drop(rig);
+    let (mut rig, _bus) = Rig::with_records(&journal(), dir.path());
+    assert_eq!(rig.desk().tabs().len(), 1);
+    assert!(rig.desk().views().is_empty());
+    assert!(
+        rig.desk()
+            .panes()
+            .panes()
+            .iter()
+            .all(|pane| pane.tabs().len() <= 1)
+    );
+    assert_eq!(rig.desk().panes().selected().count(), 1);
+    rig.desk().shutdown();
+}
+
+#[test]
+fn the_context_control_of_a_later_turn_opens_that_turns_context() {
+    let text = std::fs::read_to_string(format!("{FIXTURES}/multiturn.jsonl")).expect("fixture");
+    let mut rig = Rig::with_journal(&named(&text));
+    rig.settle("three turn ends", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .filter(|row| matches!(&*row.body, RowBody::TurnEnd(_)))
+                .count()
+                == 3
+        })
+    });
+    let (index, id, turn) = {
+        let rows = rig.desk().feed().expect("feed").snapshot().rows.clone();
+        let at = (0..rows.len())
+            .rev()
+            .find(|&i| {
+                rows.get(i)
+                    .is_some_and(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
+            })
+            .expect("the last turn end");
+        let RowBody::TurnEnd(end) = &*rows.get(at).expect("row").body else {
+            unreachable!()
+        };
+        // the end names the third turn's own row, wherever it is above
+        let third = rows
+            .iter()
+            .filter(|r| matches!(&*r.body, RowBody::Turn(_)))
+            .nth(2)
+            .expect("a third turn");
+        assert_eq!(end.turn, third.id);
+        (at, rows.get(at).expect("row").id.0, end.turn)
+    };
+    rig.desk().feed_click(&Click {
+        hit: SurfaceHit {
+            index,
+            id,
+            present: true,
+            hit: Some(Hit::Context.id()),
+            local: ev_draw::geom::Point::default(),
+        },
+        double: false,
+    });
+    rig.nudge();
+    read(&mut rig);
+    assert_eq!(turn_shown(&mut rig), Some(3), "{turn:?}");
+}
+
+#[test]
+fn a_running_turns_prompt_carries_its_context_and_collapse_actions() {
+    use common::screen::{self, rows_where};
+    use ev_host::{Event, Pointer, PointerKind};
+
+    // the first nine records: the turn runs, it has no end yet
+    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
+    let running = text.lines().take(9).collect::<Vec<_>>().join("\n");
+    let mut rig = Rig::with_journal(&named(&running));
+    rig.settle("the prompt is in", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot().rows.iter().any(|row| {
+                matches!(&*row.body, RowBody::Text(b) if b.role == ev_live::row::model::Role::User)
+            })
+        })
+    });
+    let turn = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)))[0];
+    let prompt = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Text(t) if t.role == ev_live::row::model::Role::User),
+    )[0];
+    assert_eq!(
+        rows_where(&mut rig, |b| matches!(b, RowBody::TurnEnd(_))),
+        []
+    );
+    let hover = |rig: &mut Rig| {
+        let rect = screen::row(rig, prompt.1)
+            .expect("the prompt on screen")
+            .rect;
+        let at = (rect.x + rect.w - 40.0, rect.y + rect.h / 2.0);
+        rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
+        rig.pump();
+        rig.pump();
+    };
+    hover(&mut rig);
+    rig.click_label("Collapse turn");
+    rig.nudge();
+    let open = |rig: &mut Rig| rig.desk().feed().unwrap().fold_open(turn.0);
+    assert_eq!(open(&mut rig), Some(false), "the turn folds to its line");
+    // the folded line opens it again
+    let line = screen::row(&mut rig, turn.1).expect("the folded turn").rect;
+    rig.click(line.x + line.w / 2.0, line.y + line.h - 9.0);
+    rig.nudge();
+    assert_eq!(open(&mut rig), Some(true));
+    hover(&mut rig);
+    rig.click_label("Context");
+    rig.nudge();
+    read(&mut rig);
+    assert_eq!(page(&mut rig).lens(), Lens::Context);
+}
+
+#[test]
+fn the_show_turn_context_command_opens_the_latest_turns_context() {
+    let mut rig = Rig::with_journal(&journal());
+    rig.settle("the turn is shown", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .any(|row| matches!(&*row.body, RowBody::TurnEnd(_)))
+        })
+    });
+    // the keyboard's way to it: no hover, no click
+    rig.desk().run(ev_desk::keys::Action::TurnContext);
+    read(&mut rig);
+    assert_eq!(page(&mut rig).lens(), Lens::Context);
+    // the fixture has two turns: the latest is the second
+    assert_eq!(turn_shown(&mut rig), Some(2));
+}
+
+#[test]
+fn a_turn_with_no_prompt_bubble_keeps_context_on_its_end_line() {
+    // a turn the reader typed nothing for: no bubble carries its controls
+    let journal = [
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}"#,
+        r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#,
+        r#"{"seq":3,"time":"2026-10-18T10:00:32Z","type":"message","message":{"role":"assistant","text":"Tests pass."}}"#,
+        r#"{"seq":4,"time":"2026-10-18T10:00:32Z","type":"turn.end","turn_end":{"id":"t1","status":"done","usage":{"input_tokens":100,"output_tokens":10}}}"#,
+    ]
+    .join("\n");
+    let mut rig = Rig::with_journal(&named(&journal));
+    click_context(&mut rig);
+    read(&mut rig);
+    assert_eq!(page(&mut rig).lens(), Lens::Context);
+    let end = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .snapshot()
+        .rows
+        .iter()
+        .find_map(|row| match &*row.body {
+            RowBody::TurnEnd(end) => Some(end.prompt_here),
+            _ => None,
+        });
+    assert_eq!(end, Some(true));
+}
+
+#[test]
+fn a_prompt_sent_while_its_turn_runs_acts_on_that_turn() {
+    use common::screen::{self, rows_where};
+    use ev_host::{Event, Pointer, PointerKind};
+
+    // the turn runs, and a second prompt steers it
+    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
+    let mut running = text.lines().take(9).collect::<Vec<_>>().join("\n");
+    running.push_str(concat!(
+        "\n",
+        r#"{"seq":10,"time":"2026-10-18T10:00:33Z","type":"input","input":{"id":"i2","text":"also check the docs","mode":"steer"}}"#,
+        "\n",
+        r#"{"seq":11,"time":"2026-10-18T10:00:33Z","type":"message","message":{"role":"user","text":"also check the docs","input":"i2"}}"#,
+    ));
+    let mut rig = Rig::with_journal(&running);
+    let users = |rig: &mut Rig| {
+        rows_where(
+            rig,
+            |b| matches!(b, RowBody::Text(t) if t.role == ev_live::row::model::Role::User),
+        )
+    };
+    rig.settle("both prompts are in", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .filter(|row| matches!(&*row.body, RowBody::Text(b) if b.role == ev_live::row::model::Role::User))
+                .count()
+                == 2
+        })
+    });
+    let turn = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)))[0];
+    let steered = users(&mut rig)[1];
+    let rect = screen::row(&mut rig, steered.1)
+        .expect("the steered prompt on screen")
+        .rect;
+    let at = (rect.x + rect.w - 40.0, rect.y + rect.h / 2.0);
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
+    rig.pump();
+    rig.pump();
+    rig.click_label("Collapse turn");
+    rig.nudge();
+    assert_eq!(
+        rig.desk().feed().unwrap().fold_open(turn.0),
+        Some(false),
+        "the steered prompt's Collapse folds its turn"
+    );
+}
+
+/// Two requests in one turn, with a prompt, two tools and two skills: a
+/// reply that calls a tool, and the answer.
+fn two_requests() -> String {
+    [
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","incarnation":"life","cwd":"/w","settings":{"provider":"codex","model":"m","permissions":"full-access"},"skills":[{"name":"release","path":"/s/release/SKILL.md"},{"name":"triage","path":"/s/triage/SKILL.md"}]}}"#,
+        r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i","text":"count them","mode":"queue"}}"#,
+        r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"count them","input":"i"}}"#,
+        r#"{"seq":5,"time":"2026-10-18T10:00:00Z","type":"prompt","prompt":{"turn":"t","scope":"system","instructions":"be brief","tools":[{"name":"shell","description":"Run a command"},{"name":"read","description":"Read a file"}]}}"#,
+        r#"{"seq":6,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"assistant","text":"Counting now.","tool_calls":[{"id":"c","name":"shell","arguments":{"command":"ls | wc -l"}}],"call":{"start":"2026-10-18T10:00:00Z","model":"m","record_end":1,"usage":{"input_tokens":100,"output_tokens":5}}}}"#,
+        r#"{"seq":7,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"tool","tool_call_id":"c","text":"212"}}"#,
+        r#"{"seq":8,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"assistant","text":"212 files.","call":{"start":"2026-10-18T10:00:01Z","model":"m","record_end":3,"usage":{"input_tokens":120,"output_tokens":4}}}}"#,
+        r#"{"seq":9,"time":"2026-10-18T10:00:00Z","type":"turn.end","turn_end":{"id":"t","status":"done","usage":{"input_tokens":220,"output_tokens":9}}}"#,
+    ]
+    .join("\n")
+}
+
+fn transcript(journal: &str, turn: Option<u32>) -> Rig {
+    let mut rig = Rig::with_journal(journal);
+    let key = rig.desk().active_key().cloned().expect("the session");
+    rig.desk().open_transcript(&key, turn);
+    rig.nudge();
+    read(&mut rig);
+    rig.nudge();
+    rig
+}
+
+fn shows(rig: &Rig, label: &str) -> bool {
+    rig.center_of(label).is_some()
+}
+
+fn right(rig: &mut Rig) {
+    use ev_host::{Key, Modifiers, code};
+    rig.key(Key::Right, Modifiers::NONE, code::ARROW_RIGHT);
+    rig.nudge();
+}
+
+fn escape(rig: &mut Rig) {
+    use ev_host::{Key, Modifiers, code};
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.nudge();
+}
+
+#[test]
+fn the_context_lists_each_tool_and_says_what_was_sent_in_plain_words() {
+    let mut rig = transcript(&two_requests(), Some(1));
+    for label in [
+        "System prompt",
+        "shell",
+        "read",
+        "Skill files not loaded (2)",
+        "Sizes are bytes of text; token counts come from the provider.",
+        "Sent as the system prompt and tool definitions.",
+    ] {
+        assert!(shows(&rig, label), "{label:?} shows");
+    }
+    let (_, facts) = page(&mut rig).told();
+    assert!(facts.contains("8 B sent"), "{facts}");
+    assert!(facts.contains("B recorded line"), "{facts}");
+    rig.click_label("Skill files not loaded (2)");
+    rig.nudge();
+    let (place, facts) = page(&mut rig).told();
+    assert_eq!(
+        place,
+        "Not loaded: release, triage. Their names and descriptions are in the system prompt."
+    );
+    assert!(!facts.contains("B sent"), "{facts}");
+}
+
+#[test]
+fn a_step_to_another_request_selects_its_first_new_row() {
+    let mut rig = transcript(&two_requests(), Some(1));
+    assert_eq!(page(&mut rig).picked(), Some(5), "all of the first is new");
+    right(&mut rig);
+    assert_eq!(page(&mut rig).picked(), Some(6), "the reply it had not");
+    assert_eq!(page(&mut rig).told().0, "Sent as message 2 of 3.");
+}
+
+#[test]
+fn a_row_the_reader_chose_stays_through_a_step() {
+    let mut rig = transcript(&two_requests(), Some(1));
+    rig.click_label("You");
+    rig.nudge();
+    right(&mut rig);
+    assert_eq!(page(&mut rig).request(), Some(1));
+    assert_eq!(page(&mut rig).picked(), Some(4));
+}
+
+#[test]
+fn the_journal_says_what_each_line_was_to_the_request() {
+    let rig = transcript(&two_requests(), None);
+    for label in [
+        "Request 2: 4 of 9 lines sent, 1 partly",
+        "sent as line 4",
+        "partly sent",
+        "reply to #2",
+        "Sent",
+        "Not sent",
+    ] {
+        assert!(shows(&rig, label), "{label:?} shows");
+    }
+}
+
+#[test]
+fn find_filters_the_journal_and_escape_clears_then_closes() {
+    use ev_host::code;
+    let mut rig = transcript(&two_requests(), Some(1));
+    // from the context, find goes to the journal
+    rig.cmd('f', code::F);
+    rig.nudge();
+    assert_eq!(page(&mut rig).lens(), Lens::Journal);
+    assert!(rig.desk().views().shown.is_some(), "not the chat's search");
+    rig.type_text("WC -L");
+    rig.nudge();
+    assert_eq!(page(&mut rig).picked(), Some(6), "the one match, any case");
+    assert!(shows(&rig, "1 of 1"));
+    assert!(!shows(&rig, "turn.end"));
+    rig.type_text(" nothing");
+    rig.nudge();
+    assert!(shows(&rig, "No matches"));
+    assert!(shows(&rig, "No lines match \"WC -L nothing\"."));
+    assert!(shows(&rig, "Not sent"), "the filters stay");
+    escape(&mut rig);
+    assert_eq!(page(&mut rig).searched(), Some(""), "emptied first");
+    assert_eq!(page(&mut rig).picked(), Some(6), "the line it was on");
+    escape(&mut rig);
+    assert_eq!(page(&mut rig).searched(), None, "then closed");
+    assert!(rig.desk().views().shown.is_some());
+    escape(&mut rig);
+    assert!(rig.desk().views().shown.is_none(), "then back to the feed");
+}
+
+#[test]
+fn enter_in_find_steps_through_the_matches_around_the_ends() {
+    use ev_host::{Key, Modifiers, code};
+    let mut rig = transcript(&two_requests(), None);
+    rig.cmd('f', code::F);
+    rig.nudge();
+    rig.type_text("212");
+    rig.nudge();
+    assert_eq!(page(&mut rig).picked(), Some(7));
+    for (modifiers, at) in [
+        (Modifiers::NONE, 8),
+        (Modifiers::NONE, 7),
+        (Modifiers::SHIFT, 8),
+    ] {
+        rig.key(Key::Enter, modifiers, code::RETURN);
+        rig.nudge();
+        assert_eq!(page(&mut rig).picked(), Some(at));
+    }
+}
+
+#[test]
+fn under_the_list_the_line_is_no_taller_than_it_needs() {
+    let mut rig = transcript(&two_requests(), None);
+    rig.send(ev_host::Event::Resized {
+        size: (620.0, 720.0),
+        scale: 2.0,
+    });
+    for _ in 0..3 {
+        rig.nudge();
+    }
+    let (_, top, _, tall) = rig.rect_of("Lines").expect("the list");
+    let rest = 720.0 - top;
+    assert!(tall > rest * 0.6, "the list has {tall} of {rest}");
+}
+
+#[test]
+fn a_request_bar_is_a_target_that_says_what_it_is_under_the_pointer() {
+    use ev_host::{Event, Pointer, PointerKind};
+    let mut rig = Rig::with_journal(&journal());
+    click_context(&mut rig);
+    read(&mut rig);
+    rig.nudge();
+    let label = "Request 2 \u{b7} 100 input tokens";
+    let (x, y, w, h) = rig.rect_of(label).expect("the second bar");
+    assert!(w >= 12.0 && h >= 24.0, "{w} by {h}");
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (x + w / 2.0, y + h / 2.0),
+    )));
+    rig.nudge();
+    assert!(shows(&rig, "Request 2 \u{b7} 100 input tokens"));
+}

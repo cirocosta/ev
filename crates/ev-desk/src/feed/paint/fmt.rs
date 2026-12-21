@@ -10,6 +10,11 @@ pub fn duration(ms: u64) -> String {
     if secs < 10 {
         return format!("{}.{}s", secs, (ms % 1000) / 100);
     }
+    seconds(secs)
+}
+
+/// A time that is still running, in whole seconds: `4s`, `2m 5s`.
+pub fn seconds(secs: u64) -> String {
     if secs < 60 {
         return format!("{secs}s");
     }

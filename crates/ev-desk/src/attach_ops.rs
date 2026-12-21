@@ -215,7 +215,7 @@ impl Desk {
                     return;
                 }
                 let owner = pending.owner;
-                let (work, skipped) = pending.images.drop_files(paths);
+                let (work, skipped) = pending.composer.attach.drop_files(paths);
                 for work in work {
                     self.local_attachment_work(owner, work);
                 }
@@ -247,7 +247,7 @@ impl Desk {
         if owner != self.home_owner {
             if let Some(pending) = self.pending_starts.values_mut().find(|p| p.owner == owner) {
                 if let Step::Prepared(answer) = step {
-                    let reply = pending.images.prepared(ticket, answer);
+                    let reply = pending.composer.attach.prepared(ticket, answer);
                     if let Some((chip, icon)) = reply.icon {
                         let _ = self.pictures.store().insert_rgba(
                             icon_key(chip),
@@ -457,7 +457,7 @@ impl Desk {
     /// Takes the thumbnails of the chips that went out of the image store.
     pub(crate) fn forget_icons(&mut self) {
         for pending in self.pending_starts.values_mut() {
-            for chip in pending.images.take_gone() {
+            for chip in pending.composer.attach.take_gone() {
                 self.pictures.store().remove(icon_key(chip));
             }
         }
@@ -682,57 +682,41 @@ impl Desk {
         if !self.home_visible() {
             return;
         }
-        for thumb in &self.home_thumbs {
-            let Some(rect) = cx.rect(thumb.node) else {
-                continue;
-            };
-            let clip = rect.intersect(cx.clip(thumb.node).unwrap_or_default());
-            if clip.is_empty() {
-                continue;
-            }
-            let slot = cx.frame().slot(ev_draw::frame::Slot::new(
-                ev_draw::geom::Point::default(),
-                clip,
-                1.0,
-            ));
-            cx.frame().image(
-                ev_draw::image::ImageDraw::new(rect, icon_key(thumb.chip))
-                    .radius(crate::chrome::chips::THUMB_RADIUS)
-                    .opacity(if thumb.dim { 0.45 } else { 1.0 }),
-                slot,
-            );
-        }
+        paint_thumbs(cx, &self.home_thumbs);
     }
 
     /// Draws the thumbnails of the active session's chips into the
     /// nodes the frame reserved, dimmed while a chip prepares or uploads.
     pub(crate) fn paint_chips_at(&mut self, cx: &mut ev_ui::PaintCx, tab_index: usize) {
-        use ev_draw::frame::Slot;
-        use ev_draw::geom::Point;
-        use ev_draw::image::ImageDraw;
         if self.covered() {
             return;
         }
-        let Some(tab) = self.tabs.get(tab_index) else {
-            return;
+        if let Some(tab) = self.tabs.get(tab_index) {
+            paint_thumbs(cx, &tab.data.composer.thumbs);
+        }
+    }
+}
+
+/// Draws the thumbnails of chips into the nodes the frame reserved,
+/// dimmed while a chip prepares or uploads.
+pub(crate) fn paint_thumbs(cx: &mut ev_ui::PaintCx, thumbs: &[crate::chrome::chips::Thumb]) {
+    use ev_draw::image::ImageDraw;
+    for thumb in thumbs {
+        let Some(rect) = cx.rect(thumb.node) else {
+            continue;
         };
-        let thumbs = &tab.data.composer.thumbs;
-        if thumbs.is_empty() {
-            return;
+        let clip = rect.intersect(cx.clip(thumb.node).unwrap_or_default());
+        if clip.is_empty() {
+            continue;
         }
-        for thumb in thumbs {
-            let Some(rect) = cx.rect(thumb.node) else {
-                continue;
-            };
-            let clip = rect.intersect(cx.clip(thumb.node).unwrap_or_default());
-            if clip.is_empty() {
-                continue;
-            }
-            let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));
-            let draw = ImageDraw::new(rect, icon_key(thumb.chip))
-                .radius(crate::chrome::chips::THUMB_RADIUS)
-                .opacity(if thumb.dim { 0.45 } else { 1.0 });
-            cx.frame().image(draw, slot);
-        }
+        let slot = cx.frame().slot(ev_draw::frame::Slot::new(
+            ev_draw::geom::Point::default(),
+            clip,
+            1.0,
+        ));
+        let draw = ImageDraw::new(rect, icon_key(thumb.chip))
+            .radius(crate::chrome::chips::THUMB_RADIUS)
+            .opacity(if thumb.dim { 0.45 } else { 1.0 });
+        cx.frame().image(draw, slot);
     }
 }

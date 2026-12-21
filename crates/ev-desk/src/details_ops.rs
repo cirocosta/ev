@@ -185,7 +185,7 @@ impl Desk {
             self.refresh_label(serial, key);
         }
         if std::mem::take(&mut out.instructions) {
-            self.open_instructions(key);
+            self.open_transcript(key, None);
         }
         if let Some(child) = out.child.take()
             && let Some(origin) = self.resource_origin(crate::panes::Resource::View(serial))
@@ -468,23 +468,6 @@ impl Desk {
             );
         }
         self.again = true;
-    }
-
-    /// Opens the prompt inspector on the sources of the session's first
-    /// turn, as the old viewer's "Inspect loaded context and prompt".
-    fn open_instructions(&mut self, key: &SessionKey) {
-        let turn = self.tabs.active_tab().and_then(|tab| {
-            tab.data
-                .facts()
-                .rows
-                .iter()
-                .find(|r| matches!(&*r.body, ev_live::RowBody::Turn(_)))
-                .map(|r| r.id.0)
-        });
-        match turn {
-            Some(turn) => self.open_prompt(key, turn),
-            None => self.notify("No turn has run yet: no prompt to inspect".to_owned()),
-        }
     }
 
     /// Closes the editor of a save the server accepted, and shows why one

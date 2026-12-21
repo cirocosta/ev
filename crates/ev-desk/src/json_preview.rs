@@ -9,10 +9,12 @@ use ev_draw::color::Paint;
 use ev_edit::buffer::Snapshot;
 use ev_edit::doc::Document;
 use ev_host::Waker;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui};
 
+use crate::chrome::controls::{self, Button, Kind};
 use crate::chrome::page_shell::typed;
-use crate::theme::{Styles, Type, role};
+use crate::icons::{self, Icon, Mark};
+use crate::theme::{Styles, Type, height, icon, role, space};
 
 pub(crate) use model::Format;
 use model::{Body, MAX_BYTES, Model, Row};
@@ -71,7 +73,7 @@ impl Worker {
             move || {
                 std::panic::catch_unwind(|| prepare_snapshot(snapshot, suffix, format, cut))
                     .unwrap_or_else(|_| Model {
-                        notice: Some("Could not prepare JSON preview. The full text is in Edit."),
+                        says: "Could not prepare JSON preview. The full text is in Edit.".into(),
                         ..Model::default()
                     })
             },
@@ -109,7 +111,7 @@ fn jsonl_snapshot_cut_inside_a_utf8_character_keeps_only_complete_records() {
     let model = prepare_snapshot(Some(Snapshot::from_text(&source)), "", Format::Lines, true);
     assert_eq!(model.source, "true\n");
     assert_eq!(model.rows.len(), 1);
-    assert!(model.notice.unwrap().contains("2.5 MiB"));
+    assert!(model.says.contains("2.5 MiB"), "{}", model.says);
 }
 
 #[derive(Default)]
@@ -148,13 +150,14 @@ impl View {
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub(crate) fn show(&mut self, ui: &mut Ui, styles: &Styles, revision: Revision) {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        (styles, marks): (&Styles, &mut Vec<Mark>),
+        revision: Revision,
+    ) {
         if !self.current(revision) {
-            notice(ui, styles, "Preparing JSON preview…");
             return;
-        }
-        if let Some(message) = self.model.notice {
-            notice(ui, styles, message);
         }
         if self.visible.is_empty() {
             return;
@@ -173,9 +176,10 @@ impl View {
             .min(self.visible.len());
         let mut toggle = None;
         ui.scroll(scroll, &Style::column().grow(), |ui| {
+            ui.spacer(Sizing::Fixed(0.0), Sizing::Fixed(TOP));
             skip(ui, start);
             for &i in &self.visible[start..end] {
-                if row(ui, styles, &self.model, i, self.folded[i]) {
+                if row(ui, (styles, &mut *marks), &self.model, i, self.folded[i]) {
                     toggle = Some(i);
                 }
             }
@@ -195,7 +199,11 @@ impl View {
     }
 }
 
-const HEIGHT: f32 = 24.0;
+const HEIGHT: f32 = height::SMALL;
+/// Above the first row.
+const TOP: f32 = space::S8;
+/// The most of a key or a value that a row draws. The rest is in Edit, and
+/// the row says how long it is.
 const MAX_ROW_BYTES: usize = 512;
 
 #[allow(clippy::cast_precision_loss)] // row count is capped at 10,000
@@ -205,81 +213,70 @@ fn skip(ui: &mut Ui, n: usize) {
     }
 }
 
-fn notice(ui: &mut Ui, styles: &Styles, message: &str) {
-    ui.label(
-        Id::new("json-notice"),
-        message,
-        &typed(styles, Type::UI, role::TEXT_2),
-        true,
-    );
-}
+/// The gutter a chevron sits in. A row that does not fold keeps it empty,
+/// so the keys of one level line up.
+const GUTTER: f32 = space::S16;
+/// How far each level is in from the one that holds it.
+const INDENT: f32 = space::S16;
 
-fn row(ui: &mut Ui, styles: &Styles, model: &Model, i: usize, folded: bool) -> bool {
+fn row(
+    ui: &mut Ui,
+    (styles, marks): (&Styles, &mut Vec<Mark>),
+    model: &Model,
+    i: usize,
+    folded: bool,
+) -> bool {
     let row = &model.rows[i];
     let id = Id::new("json-row").with(i as u64);
     let style = Style::row()
-        .height(Sizing::Fixed(HEIGHT))
+        .size(Sizing::GROW, Sizing::Fixed(HEIGHT))
         .padding(Edges {
-            left: 8.0 + f32::from(row.depth) * 12.0,
+            left: space::S8 + f32::from(row.depth) * INDENT,
+            right: space::S12,
             ..Edges::default()
         })
         .align(Align::Start, Align::Center)
         .clip();
-    if row.end.is_some() {
-        let (action, icon) = if folded {
-            ("Expand", "▸")
-        } else {
-            ("Collapse", "▾")
-        };
-        let label = if row.text(&model.source) == "{" {
-            if folded {
-                "Expand object"
-            } else {
-                "Collapse object"
-            }
-        } else if folded {
-            "Expand array"
-        } else {
-            "Collapse array"
-        };
-        ui.control(id, Role::Button, label, &style, |ui, state| {
-            let ink = if state.focused {
-                role::BLUE
-            } else {
-                role::TEXT_2
-            };
-            ui.label(
-                Id::new(action),
-                icon,
-                &typed(styles, Type::MONO, ink),
-                false,
-            );
-            row_text(ui, styles, model, row, folded);
-        })
-        .clicked
-    } else {
+    if row.end.is_none() {
         ui.container(id, &style, |ui| {
-            ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(0.0));
+            ui.spacer(Sizing::Fixed(GUTTER), Sizing::Fixed(0.0));
             row_text(ui, styles, model, row, false);
         });
-        false
+        return false;
     }
+    let label = match (row.text(&model.source), folded) {
+        ("{", true) => "Expand object",
+        ("{", false) => "Collapse object",
+        (_, true) => "Expand array",
+        (_, false) => "Collapse array",
+    };
+    ui.control(id, Role::Button, label, &style, |ui, state| {
+        let ink = if state.focused {
+            role::BLUE
+        } else {
+            role::TEXT_3
+        };
+        let chevron = if folded {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        };
+        icons::declare(ui, marks, Id::new("fold"), chevron, icon::SMALL, ink);
+        ui.spacer(Sizing::Fixed(GUTTER - icon::SMALL), Sizing::Fixed(0.0));
+        row_text(ui, styles, model, row, folded);
+    })
+    .clicked
 }
 
 fn row_text(ui: &mut Ui, styles: &Styles, model: &Model, row: &Row, folded: bool) {
-    let key = row.key.as_ref().map(|span| &model.source[span.clone()]);
-    let text = row.text(&model.source);
     let label = |ui: &mut Ui, id, text, ink| {
         ui.label(Id::new(id), text, &typed(styles, Type::MONO, ink), false);
     };
-    if text.len() + key.map_or(0, str::len) > MAX_ROW_BYTES {
-        label(ui, "long", "Overlong row — see Edit", role::TEXT_2);
-        return;
-    }
-    if let Some(key) = key {
-        label(ui, "key", key, role::BLUE);
+    if let Some(span) = &row.key {
+        label(ui, "key", head(&model.source[span.clone()]), role::BLUE);
         label(ui, "colon", ": ", role::TEXT);
     }
+    let text = row.text(&model.source);
     let ink = match (&row.body, text.as_bytes().first()) {
         (Body::Error(_), _) => role::DANGER,
         (Body::Token(_), Some(b'"')) => role::SUCCESS,
@@ -289,38 +286,67 @@ fn row_text(ui: &mut Ui, styles: &Styles, model: &Model, row: &Row, folded: bool
     };
     let (text, comma) = if let Some(end) = row.end.filter(|_| folded) {
         (
-            if text == "{" { "{…}" } else { "[…]" },
+            if text == "{" {
+                "{\u{2026}}"
+            } else {
+                "[\u{2026}]"
+            },
             model.rows[end - 1].comma,
         )
     } else {
         (text, row.comma)
     };
-    label(ui, "value", text, ink);
+    // the pane's edge cuts a value with an ellipsis, never in silence
+    let ink = typed(styles, Type::MONO, ink);
+    ui.label_truncating(Id::new("value"), head(text), &ink, Truncate::End);
     if comma {
         label(ui, "comma", ",", role::TEXT);
     }
+    if let Some(size) = &row.size {
+        ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(0.0));
+        let faint = typed(styles, Type::UI, role::TEXT_3);
+        ui.label(Id::new("size"), size, &faint, false);
+    }
 }
 
-pub(crate) fn toggle(ui: &mut Ui, styles: &Styles, preview: bool) -> bool {
-    let toolbar = Style::row()
-        .padding(Edges::xy(8.0, 4.0))
-        .fill(Paint::indexed(role::BG_SIDE));
+/// The start of `text` that a row draws.
+fn head(text: &str) -> &str {
+    &text[..text.floor_char_boundary(MAX_ROW_BYTES)]
+}
+
+/// Declares the bar above the file: what the preview shows of it, and the
+/// way to the other view. Returns whether that was clicked.
+pub(crate) fn toggle(ui: &mut Ui, styles: &Styles, shown: Option<(&View, Revision)>) -> bool {
+    let bar = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
+        .padding(Edges {
+            left: space::S12,
+            right: space::S8,
+            ..Edges::default()
+        })
+        .gap(space::S8)
+        .align(Align::Start, Align::Center);
     let mut clicked = false;
-    ui.container(Id::new("json-toolbar"), &toolbar, |ui| {
-        clicked = crate::chrome::start::button(
-            ui,
-            styles,
-            Id::new("json-toggle"),
-            if preview { "Edit" } else { "Preview" },
-            false,
-        );
-        if preview {
-            ui.label_truncated(
-                Id::new("json-policy"),
-                "Long rows may be clipped; see Edit for full text.",
-                &typed(styles, Type::UI, role::TEXT_2),
-            );
-        }
+    ui.container(Id::new("json-toolbar"), &bar, |ui| {
+        let says = match shown {
+            None => "",
+            Some((view, revision)) if !view.current(revision) => "Preparing JSON preview\u{2026}",
+            Some((view, _)) => &view.model.says,
+        };
+        let quiet = typed(styles, Type::UI, role::TEXT_2);
+        let room = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("json-says"), &room, |ui| {
+            ui.label_truncated(Id::new("t"), says, &quiet);
+        });
+        let name = if shown.is_some() { "Edit" } else { "Preview" };
+        let look = Button::new(Kind::Secondary, name);
+        clicked = controls::button(ui, styles, None, Id::new("json-toggle"), look);
     });
+    let line = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(1.0))
+        .fill(Paint::indexed(role::LINE));
+    ui.container(Id::new("json-line"), &line, |_| {});
     clicked
 }

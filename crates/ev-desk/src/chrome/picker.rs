@@ -279,8 +279,7 @@ pub fn show(
 /// A picker's trigger, quiet in the composer's footer: its value in the
 /// second ink with a small chevron, the fill only under the pointer or
 /// while its menu is open. The effort leads with the brain; full access
-/// is in the danger ink with an alert mark, a warning that is not color
-/// alone. The accessible name stays the whole label.
+/// says so in the danger ink. The accessible name stays the whole label.
 fn trigger(
     ui: &mut Ui,
     styles: &Styles,
@@ -295,9 +294,7 @@ fn trigger(
     let id = trigger_id(which);
     let scoped = ui.scoped(id);
     let (shown, lead, ink) = match (which, label) {
-        (Which::Permission, "Permissions: full-access") => {
-            ("Full access", Some(Icon::CircleAlert), role::DANGER)
-        }
+        (Which::Permission, "Permissions: full-access") => ("Full access", None, role::DANGER),
         (Which::Permission, "Permissions: ask") => ("Ask first", None, role::TEXT_2),
         (Which::Permission, "Permissions: read-only") => ("Read-only", None, role::TEXT_2),
         (Which::Effort, _) => (label, Some(Icon::Brain), role::TEXT_2),
@@ -438,11 +435,14 @@ fn model_rows(ui: &mut Ui, styles: &Styles, models: &Models, facts: &Facts, out:
             .iter()
             .find(|(name, _)| *name == provider.name)
             .map(|(_, why)| why.as_str());
+        if let Some(why) = blocked {
+            reason(ui, styles, Id::new("why").with(row), why);
+        }
         for model in &provider.models {
             row += 1;
-            if let Some(why) = blocked {
-                // listed, so the reader learns why, and not offered
-                refused(ui, styles, row, model, why);
+            if blocked.is_some() {
+                // listed, so the reader learns what is missing, and not offered
+                refused(ui, styles, row, model);
                 continue;
             }
             let on = provider.name == current_provider && model == current_model;
@@ -493,7 +493,7 @@ fn permission_rows(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) -
     for (at, (mode, what)) in PERMISSIONS.iter().enumerate() {
         // the mode, what it allows at the right, a check on the current one
         let row = Item {
-            aside: popup::Aside::Text(what),
+            aside: what,
             checked: *mode == current,
             ..Item::new(mode)
         };
@@ -511,11 +511,40 @@ fn permission_rows(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) -
     chosen
 }
 
-/// A row of a menu that cannot be picked: the model and why, on one row,
-/// both in the faint ink.
-fn refused(ui: &mut Ui, styles: &Styles, at: u64, label: &str, why: &str) {
+/// Why no model of a provider can run, once, under the provider's name.
+fn reason(ui: &mut Ui, styles: &Styles, id: Id, why: &str) {
+    let popup = &Popup::MENU;
+    let line = Style::column()
+        .size(Sizing::fit(0.0, metrics::REASON_MAX), Sizing::FIT)
+        .padding(Edges {
+            left: popup.inset,
+            right: popup.inset,
+            top: 0.0,
+            bottom: space::S4,
+        });
+    let text = styles
+        .small
+        .with_paint(ev_draw::color::Paint::indexed(crate::theme::role::TEXT_2));
+    ui.group(id, Role::Group, why, &line, |ui| {
+        ui.label(Id::new("l"), brief(why), &text, true);
+    });
+}
+
+/// The server's reason in a menu's words. It names routes and variables,
+/// which the provider's page in Settings explains.
+fn brief(why: &str) -> &str {
+    if why.contains("has no API key") {
+        "No API key. Add one in Settings."
+    } else if why.starts_with("use claude auth status") {
+        "Login not confirmed. Check it with claude auth status."
+    } else {
+        why
+    }
+}
+
+/// A row of a menu that cannot be picked, in the faint ink.
+fn refused(ui: &mut Ui, styles: &Styles, at: u64, label: &str) {
     let row = Item {
-        aside: popup::Aside::Wrapped(why),
         enabled: false,
         ..Item::new(label)
     };

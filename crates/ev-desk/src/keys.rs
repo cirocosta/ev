@@ -63,8 +63,10 @@ pub enum Action {
     /// Move the keyboard to the message box.
     FocusComposer,
     /// Open what the model received for the latest turn of the session
-    /// on screen: the keyboard's way to a prompt's Prompt button.
-    TurnPrompt,
+    /// on screen: the keyboard's way to a prompt's Context button.
+    TurnContext,
+    /// Open the journal of the session on screen.
+    Transcript,
     /// Fold or unfold every group of activity in every conversation.
     ToggleCompact,
     /// Start or end Live Voice in the selected session.
@@ -144,7 +146,7 @@ impl Action {
 
 /// What each catalog command does: every ID of the catalog is here, and a
 /// test keeps it so. A command whose feature is not built says so.
-const COMMANDS: [(&str, Action); 36] = [
+const COMMANDS: [(&str, Action); 37] = [
     ("app.quit", Action::Quit),
     ("app.settings", Action::Settings),
     ("app.next", Action::NextNeeding),
@@ -165,7 +167,8 @@ const COMMANDS: [(&str, Action); 36] = [
     ("app.palette", Action::Palette),
     ("app.files", Action::Files),
     ("app.focus_composer", Action::FocusComposer),
-    ("app.turn_prompt", Action::TurnPrompt),
+    ("app.turn_prompt", Action::TurnContext),
+    ("app.transcript", Action::Transcript),
     (
         "app.move_tab_left",
         Action::Pane(PaneAction::ReorderPrevious),

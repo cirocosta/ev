@@ -173,14 +173,14 @@ fn store() -> Store {
 #[test]
 fn the_machine_filter_opens_the_page_of_its_machine_with_its_memory() {
     let (mut rig, _server) = memory_rig::rig(store());
-    until(&mut rig, "the machine is listed", |rig| {
-        labelled(rig, "All machines")
+    rig.settle("the machine is listed", |desk| {
+        !desk.sidebar().snapshot().machines.is_empty()
     });
     // the filter offers the page once it is set to a machine
-    click(&mut rig, "All machines");
+    click(&mut rig, "Filter sessions");
     assert!(!labelled(&rig, "Machine page"), "no machine chosen yet");
     click(&mut rig, "alpha");
-    click(&mut rig, "alpha");
+    click(&mut rig, "Filter sessions");
     click(&mut rig, "Machine page");
     assert_eq!(rig.desk().machine_page(), Some("alpha"));
     rig.settle("the page's memory is listed", |desk| desk.memory_listed());

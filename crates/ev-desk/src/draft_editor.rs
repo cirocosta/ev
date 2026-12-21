@@ -190,9 +190,6 @@ impl Desk {
         let post: Poster = Arc::new(move |ticket, answer| {
             inbox.push(Mail::Draft(serial, ticket, answer), &waker);
         });
-        // Taking over the editing surface is not an instruction to send a
-        // handed-off draft later. An already submitted request stays owned.
-        composer.cancel_initial();
         let mut host = Host::new(DraftAdapter::default(), Id::new("draft-editor"), env, post);
         host.editor_mut().use_draft_words();
         host.start();

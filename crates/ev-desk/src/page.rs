@@ -31,6 +31,7 @@ use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::{self as tabs, MenuButton};
 use crate::chrome::{empty, side, toolbar};
 use crate::feed::copy::{FeedClipboard, FeedCopy, row_text};
+use crate::feed::paint::note;
 use crate::icons::{FloatMarks, Icon, Mark};
 use crate::pane_ops::{pane_scope, resource_scope};
 use crate::panes::{PaneId, Resource};
@@ -210,7 +211,6 @@ impl Desk {
         let mut acts = std::mem::take(&mut self.toolbar_acts);
         let mut marks = std::mem::take(&mut self.marks);
         let mut side_out = side::Out::default();
-        let mut footer = false;
         let mut panel_out = crate::inbox::Out::default();
         ui.container(Id::new("side"), &outer, |ui| {
             let inner = Style::column().size(Sizing::GROW, Sizing::GROW);
@@ -227,18 +227,14 @@ impl Desk {
                     machines: &self.side_machines,
                     projects: &self.side_projects,
                 };
-                let measure = side::Measure {
-                    shaper: &*self.cx.shaper,
-                    shapes: &self.cx.shapes,
-                    width: self.sidebar_width,
-                };
                 side_out = side::header(
                     ui,
                     &self.styles,
                     &mut self.filters,
                     &choices,
+                    &self.assistants.rows,
                     &mut marks,
-                    ((window.w, window.h), &measure),
+                    (window.w, window.h),
                 );
                 // the keyboard moves a cursor over the rows before the surface
                 // takes the arrow keys to scroll
@@ -261,19 +257,11 @@ impl Desk {
                     .filter(|_| response.response.secondary_clicked())
                     .map(|hit| hit.index);
                 focused = response.response.focused();
-                let under = self.sidebar.view().layout().is_some_and(|l| {
-                    ui.rect(Id::new("sidebar-list"))
-                        .is_some_and(|r| l.content_height - l.scroll > r.h + 0.5)
-                });
-                footer = archive_footer(ui, &self.styles, under);
             });
         });
         self.marks = marks;
         self.toolbar_acts = acts;
         self.notices.bell = panel_out.bell.or(self.notices.bell);
-        if footer {
-            self.open_archives();
-        }
         self.notices.out = panel_out;
         self.side_outcome(side_out);
         // the order of the rows holds still while the pointer is on the
@@ -608,6 +596,7 @@ impl Desk {
         let mut feed_node = None;
         let mut keys = FeedKeys::default();
         let mut turn_act = None;
+        let mut setup_act = None;
         let mut fork_at = None;
         let command = self
             .tabs
@@ -620,7 +609,9 @@ impl Desk {
                 if focus_feed {
                     ui.focus(Id::new("feed"));
                 }
-                let response = tab.data.view().declare(ui);
+                tab.data.tick_setup(ui);
+                let response = tab.data.shown_view().declare(ui);
+                setup_act = tab.data.setup_actions(ui, &self.styles);
                 if let Some((order, text)) = response.selection_copy {
                     clipboard.offer(order, FeedCopy::Text(text));
                 }
@@ -762,13 +753,22 @@ impl Desk {
         let Some(index) = self.tabs.find_serial(serial) else {
             return;
         };
+        match setup_act {
+            Some(note::SetupAct::Retry) => self.retry_sources(index),
+            Some(note::SetupAct::Edit) => {
+                // Home takes the window: this tab is no longer the page
+                self.edit_sources(index);
+                return;
+            }
+            None => {}
+        }
         if let Some(head) = fork_at {
             self.fork_message(index, head);
         }
         match turn_act {
-            Some((message::TurnAct::Prompt, _, turn)) => {
+            Some((message::TurnAct::Context, _, turn)) => {
                 if let Some(key) = self.tabs.get(index).map(|tab| tab.key.clone()) {
-                    self.open_prompt(&key, turn);
+                    self.open_context(&key, turn);
                 }
             }
             Some((message::TurnAct::Collapse, at, _)) => {
@@ -964,12 +964,19 @@ impl Desk {
             && tab
                 .data
                 .composer
-                .submit_initial(self.wiring.hub(), &tab.key, &snap)
+                .submit_held(self.wiring.hub(), &tab.key, &snap)
         {
             // the first message is a send: its answer is followed, as
             // after a send from the composer
             tab.data.follow_latest();
             self.again = true;
+        }
+        if let Some(tab) = self.tabs.get_mut(index)
+            && let Some(opening) = tab.data.composer.take_announced()
+        {
+            self.wiring
+                .hub()
+                .show_opening(&tab.key, opening.0.as_deref());
         }
     }
 
@@ -1054,6 +1061,7 @@ impl Desk {
                     Resource::Page(serial) => {
                         if let Some(pending) = self.pending_starts.get_mut(&serial) {
                             pending.paint(cx);
+                            crate::attach_ops::paint_thumbs(cx, &pending.composer.thumbs);
                         }
                     }
                     Resource::Session(serial) => {
@@ -1077,6 +1085,10 @@ impl Desk {
                                 } else {
                                     held
                                 };
+                                if tab.data.paint_stand_in(cx) {
+                                    self.paint_chips_at(cx, index);
+                                    continue;
+                                }
                                 tab.data.fence_rasters();
                                 tab.data.paint_panned(
                                     cx,
@@ -1228,45 +1240,6 @@ fn side_notices(ui: &mut Ui, styles: &crate::theme::Styles, sidebar: &crate::sid
             ui.label(Id::new("words"), words, &styles.label, false);
         });
     }
-}
-
-/// The "Archive" footer: a control-tall row in the `label` role, its text
-/// on the sidebar's text edge. A hairline shows above it only while rows
-/// lie under it (`under`), as a scroll edge; at rest the tone is enough.
-/// A click opens the Archives page; returns whether it was clicked.
-fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles, under: bool) -> bool {
-    use crate::theme::{height, radius, role, side, space};
-    let mut clicked = false;
-    let outer = Style::column().size(Sizing::GROW, Sizing::FIT);
-    ui.container(Id::new("archive-footer"), &outer, |ui| {
-        let mut line = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
-        if under {
-            line = line.fill(Paint::indexed(role::LINE));
-        }
-        ui.container(Id::new("line"), &line, |_| {});
-        let pad = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(side::FILL, space::S4));
-        ui.container(Id::new("pad"), &pad, |ui| {
-            let row = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-                .padding(Edges::xy(side::TEXT - side::FILL, 0.0))
-                .radius(radius::CONTROL)
-                .align(Align::Start, Align::Center);
-            clicked = ui
-                .clickable(
-                    Id::new("archive"),
-                    Role::Button,
-                    "Archive",
-                    &row,
-                    |ui, _| {
-                        ui.label(Id::new("l"), "Archive", &styles.label, false);
-                    },
-                )
-                .clicked();
-        });
-    });
-    clicked
 }
 
 /// What the reader did with the keyboard or the wheel over the feed in

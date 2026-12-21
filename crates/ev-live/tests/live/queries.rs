@@ -1,13 +1,14 @@
-//! Questions a snapshot cannot hold: the whole prompt of a turn, asked of
+//! Questions a snapshot cannot hold: the row of a journal line, asked of
 //! a followed session through the hub and answered on the runtime.
 
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use ev_live::row::model::Role;
 use ev_live::{
     Batch, BoxFuture, Config, DirectoryUpdate, Hub, RequestError, RowBody, RowId, SessionKey,
-    Signal, Source, Status, TurnPrompt, Wakes,
+    Signal, Source, Status, Wakes,
 };
 use ev_protocol::Event;
 use serde_json::{Value, json};
@@ -103,18 +104,10 @@ fn live(hub: &Hub, key: &SessionKey) -> Arc<ev_live::SessionSnap> {
     slot.load()
 }
 
-fn turn_rows(snap: &ev_live::SessionSnap) -> Vec<RowId> {
-    snap.rows
-        .iter()
-        .filter(|r| matches!(&*r.body, RowBody::Turn(_)))
-        .map(|r| r.id)
-        .collect()
-}
-
-fn ask(hub: &Hub, key: &SessionKey, row: RowId) -> (Result<TurnPrompt, RequestError>, String) {
+fn ask(hub: &Hub, key: &SessionKey, seq: u64) -> (Result<Option<RowId>, RequestError>, String) {
     let (tx, rx) = mpsc::channel();
     let caller = std::thread::current().id();
-    hub.turn_prompt(key, row, move |answer| {
+    hub.row_of_line(key, seq, move |answer| {
         let name = std::thread::current().name().unwrap_or_default().to_owned();
         assert_ne!(std::thread::current().id(), caller, "never the caller's");
         let _ = tx.send((answer, name));
@@ -123,39 +116,36 @@ fn ask(hub: &Hub, key: &SessionKey, row: RowId) -> (Result<TurnPrompt, RequestEr
 }
 
 #[test]
-fn a_turns_prompt_is_whole_and_comes_from_the_runtime() {
+fn a_journal_line_names_the_row_that_shows_it() {
     let hub = hub(journal());
     let key = SessionKey::new("m", "s");
     let snap = live(&hub, &key);
-    let turns = turn_rows(&snap);
-    assert_eq!(turns.len(), 2);
-
-    let (answer, thread) = ask(&hub, &key, turns[0]);
-    assert_eq!(thread, "ev-live", "computed on the runtime");
-    let prompt = answer.expect("the first turn's prompt");
-    assert_eq!(prompt.number, 1);
-    assert!(
-        prompt.prompt.starts_with("first line\nxxx"),
-        "{:?}",
-        prompt.prompt
-    );
-    assert_eq!(prompt.prompt.len(), "first line\n".len() + 300, "not cut");
-    assert_eq!(prompt.steered, ["and also this"]);
-    assert_eq!(prompt.revisions.len(), 1);
-    assert_eq!(&*prompt.revisions[0].instructions, "Be brief.\nUse tools.");
-    assert!(prompt.revisions[0].tools.contains("\"shell\""));
-    assert!(prompt.sources.starts_with("Instruction files"));
-
-    // cannot reconstruct it.
-    let (answer, _) = ask(&hub, &key, turns[1]);
-    let second = answer.expect("the second turn answers too");
-    assert_eq!(second.number, 2);
-    // an unchanged prompt is recorded once, by the turn before: the
-    // second turn's range opens with that record.
-    assert_eq!(second.revisions.len(), 1);
-    assert_eq!(second.revisions[0].seq, 3);
-    assert_eq!(second.prompt, "second");
-    assert_eq!(second.steered, Vec::<String>::new());
+    let row = |seq| {
+        let (answer, thread) = ask(&hub, &key, seq);
+        assert_eq!(thread, "ev-live", "computed on the runtime");
+        answer.expect("an open session answers")
+    };
+    let body = |id: Option<RowId>| {
+        let id = id.expect("a row");
+        snap.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| Arc::clone(&r.body))
+            .expect("the row is in the feed")
+    };
+    for (seq, text) in [(4, "first line"), (6, "and also this"), (9, "second")] {
+        let body = body(row(seq));
+        let RowBody::Text(user) = &*body else {
+            panic!("line {seq} is not a message's row");
+        };
+        assert_eq!(user.role, Role::User, "line {seq}");
+        assert!(user.text.starts_with(text), "line {seq}: {:?}", user.text);
+    }
+    assert!(!matches!(&*body(row(5)), RowBody::Text(t) if t.role == Role::User));
+    // the prompt, a turn's own lines, and a line that is not there yet
+    for seq in [3, 7, 40] {
+        assert_eq!(row(seq), None, "line {seq}");
+    }
     hub.shutdown();
 }
 
@@ -163,20 +153,12 @@ fn a_turns_prompt_is_whole_and_comes_from_the_runtime() {
 fn a_question_that_cannot_be_answered_says_why() {
     let hub = hub(journal());
     let key = SessionKey::new("m", "s");
-    let snap = live(&hub, &key);
-    let row = snap
-        .rows
-        .iter()
-        .find(|r| !matches!(&*r.body, RowBody::Turn(_)))
-        .map(|r| r.id)
-        .expect("a row that is not a turn");
-    let (answer, _) = ask(&hub, &key, row);
-    assert_eq!(answer.unwrap_err().to_string(), "that row is not a turn");
-    let (answer, _) = ask(&hub, &SessionKey::new("m", "other"), row);
+    live(&hub, &key);
+    let (answer, _) = ask(&hub, &SessionKey::new("m", "other"), 4);
     assert_eq!(answer.unwrap_err().to_string(), "the session is not open");
     // a follow that goes away answers too, from the runtime.
     hub.close(&key);
-    let (answer, _) = ask(&hub, &key, row);
+    let (answer, _) = ask(&hub, &key, 4);
     assert!(answer.is_err());
     hub.shutdown();
 }

@@ -730,7 +730,7 @@ fn the_facts_say_where_the_session_stands() {
         "Permissions: ask",
         "This session used no memory yet.",
         "Instructions",
-        "Inspect loaded context and prompt",
+        "Inspect transcript and context",
     ] {
         assert!(labelled(&rig, label), "{label}");
     }
@@ -750,7 +750,7 @@ fn a_section_header_folds_and_opens_its_body() {
         "A named session",
         &[("hi", "hello")],
     )));
-    let body = "Inspect loaded context and prompt";
+    let body = "Inspect transcript and context";
     assert!(labelled(&rig, body), "Instructions starts open");
     let header = node_from(&rig, "Instructions", 272.0).expect("the header");
     click_at(&mut rig, header);

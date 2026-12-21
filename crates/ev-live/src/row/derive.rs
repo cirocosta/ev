@@ -70,6 +70,9 @@ pub(crate) struct EntryIndex {
     /// its row is written once per derive.
     pub(super) edit_run: Option<entries::EditRun>,
     pub(super) edit_run_dirty: bool,
+    /// The message this client starts the session with, until the journal
+    /// has it.
+    pub(crate) opening: Option<std::sync::Arc<str>>,
 }
 
 impl EntryIndex {
@@ -115,9 +118,25 @@ impl EntryIndex {
     pub(crate) fn reset(&mut self) {
         *self = Self {
             clock: self.clock,
+            opening: self.opening.take(),
             all: true,
             ..Self::default()
         };
+    }
+
+    /// Shows `text` as the message the session starts with, or no longer.
+    pub(crate) fn announce(&mut self, text: Option<std::sync::Arc<str>>) {
+        self.opening = text;
+        if self
+            .entries
+            .first()
+            .is_some_and(|e| e.kind == EntryKind::Setup)
+        {
+            self.pending.push(Touched {
+                entry: 0,
+                item: None,
+            });
+        }
     }
 
     /// The streamed text was replaced, not extended.
@@ -138,13 +157,6 @@ impl EntryIndex {
             let item = entry.turn.items.get(entry.turn.last_user? as usize)?;
             rows.get(entry.start + item.off as usize).map(|row| row.id)
         })
-    }
-
-    /// The transcript entry of the turn whose head row is `head`.
-    pub(crate) fn turn_of(&self, head: RowId) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|e| e.kind == EntryKind::Turn && RowId::of(Kind::TurnStart, e.key) == head)
     }
 
     /// Where the call whose `Tool` row is `row` is: its entry and item.
@@ -330,6 +342,31 @@ impl Deriver<'_> {
         self.rows.range(range).cloned().collect()
     }
 
+    /// The rows of a session's sources before its first turn: the message
+    /// that waits for them and the line under it. The first turn has both.
+    fn setup_rows(&mut self, setup: &ev_protocol::Setup, old: &[Row]) -> Vec<Row> {
+        let mut out = Vec::new();
+        if super::setup::carried(self.transcript) {
+            self.index.opening = None;
+            return out;
+        }
+        // as deep as in the turn, so neither moves when it starts
+        let mut pieces = Vec::new();
+        if let Some(input) = super::setup::opening(self.transcript) {
+            super::items::message(&input.text, &input.attachments, &mut pieces);
+            self.index.opening = None;
+        } else if let Some(text) = &self.index.opening {
+            // the same rows the recorded message gets, so it does not move
+            super::items::message(text, &[], &mut pieces);
+        }
+        let line = super::setup::line(setup, self.machine);
+        let fold = super::items::setup_fold(&line);
+        pieces.push(super::items::piece(u64::MAX - 1, 0, fold, line));
+        let id = RowId::of(Kind::Setup, 0);
+        super::layout::materialize(&mut self.index.clock, id, 1, pieces, old, &mut out);
+        out
+    }
+
     /// Derives entry `at`, which has no rows yet, after the last entry.
     fn derive_entry(&mut self, at: usize) {
         let transcript = self.transcript;
@@ -351,6 +388,10 @@ impl Deriver<'_> {
                 let (new, st) = self.layout_turn(at, entry.key, turn, None);
                 rows = new;
                 entry.turn = st;
+            }
+            Entry::Setup(setup) if !setup.sources.is_empty() => {
+                entry.kind = EntryKind::Setup;
+                rows = self.setup_rows(setup, &[]);
             }
             other => {
                 entry.kind = EntryKind::of(other);
@@ -451,6 +492,16 @@ impl Deriver<'_> {
             self.replace_entry(entry);
             return;
         }
+        if let Entry::Setup(setup) = current
+            && !setup.sources.is_empty()
+        {
+            let rows = &self.index.entries[entry];
+            let range = rows.start..rows.start + rows.len;
+            let old = self.rows_of(range.clone());
+            let new = self.setup_rows(setup, &old);
+            self.replace(entry, range, new);
+            return;
+        }
         let Entry::Turn(turn) = current else {
             let cwd = &transcript.state.session.cwd;
             let body = entries::entry_body(transcript, entry, cwd, self.index.edit_run.as_ref());
@@ -481,7 +532,11 @@ impl Deriver<'_> {
         let (key, tail, end) = (rows.key, rows.turn.tail, rows.start + rows.len);
         let id = RowId::of(Kind::TurnEnd, key);
         let bubble = rows.turn.last_user.is_some();
-        match (entries::turn_end(turn, key, self.machine, bubble), tail) {
+        let cwd = &transcript.state.session.cwd;
+        match (
+            entries::turn_end(turn, key, self.machine, cwd, bubble),
+            tail,
+        ) {
             (Some(body), 1) => {
                 if self.rows.get(end - 1).is_some_and(|old| *old.body == body) {
                     return;

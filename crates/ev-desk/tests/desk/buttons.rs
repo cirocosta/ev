@@ -263,14 +263,14 @@ fn edges(rig: &Rig, paint: Paint) -> Vec<f32> {
 }
 
 #[test]
-fn the_composer_edge_steps_from_line_strong_to_text_2_when_it_has_focus() {
+fn the_composer_edge_steps_one_tone_when_it_has_focus() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
     let key = rig.desk().sidebar().key_at(0).expect("a session");
     rig.desk().open_session(&key);
     rig.ready();
-    let resting = Paint::indexed(role::LINE_STRONG);
-    let focused = Paint::indexed(role::TEXT_2);
+    let resting = Paint::indexed(role::LINE);
+    let focused = Paint::indexed(role::LINE_STRONG);
     let label = [
         "Send a message, or / for commands",
         "Steer the running turn, or / for commands",
@@ -279,23 +279,22 @@ fn the_composer_edge_steps_from_line_strong_to_text_2_when_it_has_focus() {
     .find(|l| rig.rect_of(l).is_some())
     .expect("the composer's field");
     let at = node(&rig, label);
+    // the window has other edges of that tone, which stay
+    let strong = edges(&rig, focused).len();
     // a session opens with the keyboard in its box: the focused edge, no ring
-    assert!(edges(&rig, focused).iter().any(|w| near(*w, 1.5)), "focus");
+    assert!(strong > 0, "focus");
     assert!(rings(&rig).is_empty(), "and no ring");
     // a click on the feed takes the keyboard away: the resting edge
     rig.click(at.x + at.w / 2.0, at.y - 200.0);
     rig.pump();
     assert!(edges(&rig, resting).iter().any(|w| near(*w, 1.0)), "rest");
     assert!(
-        edges(&rig, focused).is_empty(),
+        edges(&rig, focused).len() < strong,
         "no focused edge once the keyboard left"
     );
     // a click in the box gives it back
     rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
     rig.pump();
-    assert!(
-        edges(&rig, focused).iter().any(|w| near(*w, 1.5)),
-        "focus again"
-    );
+    assert_eq!(edges(&rig, focused).len(), strong, "focus again");
     assert!(rings(&rig).is_empty(), "and no ring");
 }

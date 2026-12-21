@@ -1343,7 +1343,7 @@ fn a_group_counts_failures_changes_and_elapsed_time() {
         Some(10_500),
         "from the first start to the last end"
     );
-    assert_eq!(head.label.as_ref(), "Edited a file, ran a command");
+    assert_eq!(head.label.as_ref(), "Made an edit, ran a command");
     assert_eq!(head.tally.as_ref(), "");
 }
 
@@ -1868,7 +1868,7 @@ fn a_group_of_many_kinds_names_two_and_sums_the_rest_with_its_skips() {
     // skipped call summed
     assert_eq!(
         head.label.as_ref(),
-        "Ran 2 commands, read a file, 3 other calls"
+        "Made an edit, ran 2 commands, 3 other calls"
     );
     assert_eq!(head.tally.as_ref(), "", "no tests ran");
 }

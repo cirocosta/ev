@@ -38,7 +38,9 @@ pub enum Icon {
     ChevronDown,
     /// The find bar's previous match.
     ChevronUp,
-    /// The breadcrumb's separator.
+    /// The step back of a stepper.
+    ChevronLeft,
+    /// The breadcrumb's separator; a stepper's step on.
     ChevronRight,
     /// Clears a search, closes a tab.
     X,
@@ -110,9 +112,17 @@ pub enum Icon {
     Minus,
     /// The drawing tool that marks an ellipse.
     Ellipse,
+    /// Three lines, each shorter: what narrows a list.
+    ListFilter,
+    /// Three dots: more.
+    Ellipsis,
+    /// A pen on a page: something new to write.
+    SquarePen,
+    /// A round face: the assistant.
+    Assistant,
 }
 
-const SOURCES: [(Icon, &str); 44] = [
+const SOURCES: [(Icon, &str); 49] = [
     (Icon::Mic, include_str!("../assets/icons/mic.svg")),
     (
         Icon::PanelLeft,
@@ -132,6 +142,10 @@ const SOURCES: [(Icon, &str); 44] = [
     (
         Icon::ChevronUp,
         include_str!("../assets/icons/chevron-up.svg"),
+    ),
+    (
+        Icon::ChevronLeft,
+        include_str!("../assets/icons/chevron-left.svg"),
     ),
     (
         Icon::ChevronRight,
@@ -211,6 +225,19 @@ const SOURCES: [(Icon, &str); 44] = [
     ),
     (Icon::Minus, include_str!("../assets/icons/minus.svg")),
     (Icon::Ellipse, include_str!("../assets/icons/ellipse.svg")),
+    (
+        Icon::ListFilter,
+        include_str!("../assets/icons/list-filter.svg"),
+    ),
+    (Icon::Ellipsis, include_str!("../assets/icons/ellipsis.svg")),
+    (
+        Icon::SquarePen,
+        include_str!("../assets/icons/square-pen.svg"),
+    ),
+    (
+        Icon::Assistant,
+        include_str!("../assets/icons/assistant.svg"),
+    ),
 ];
 
 /// The pseudo font the atlas keys icons by: no text uses it.

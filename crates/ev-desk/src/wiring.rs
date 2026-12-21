@@ -120,9 +120,10 @@ pub enum Mail {
     /// The models and efforts a machine's server offers, for the pickers
     /// of the composers of its sessions.
     Models(String, Arc<ev_live::Models>),
-    /// The answer to a request for a turn's prompt: the session, the
-    /// turn's row, the prompt or why there is none.
-    Prompt(SessionKey, u64, Result<Arc<ev_live::TurnPrompt>, String>),
+    /// Lines of a session's journal, for its Transcript page.
+    Journal(Box<crate::transcript_ops::Read>),
+    /// The row that shows a journal line, for a page that asked to go to it.
+    JournalRow(SessionKey, u64, Result<Option<ev_live::RowId>, String>),
     /// What a copy of a shell call puts on the clipboard, or why it
     /// cannot be made.
     ShellCopy(ev_ui::ClipboardRequest, ShellCopy),
@@ -145,9 +146,19 @@ pub enum Mail {
     /// The server's answer to a request to start a session: the request's
     /// id, the session or why not.
     Created(String, Result<ev_live::CreatedSession, RequestError>),
+    /// Whether a machine's server has an assistant.
+    HasAssistant(Arc<str>, bool),
+    /// The machine's assistant, and whether a reader waits for it to open.
+    Assistant(
+        Arc<str>,
+        bool,
+        Result<ev_live::CreatedSession, RequestError>,
+    ),
     /// The saved payload read for this tab's one restore request.
     DraftRead(u64, std::io::Result<String>),
     StartProgress(u64, String),
+    /// A session could not be asked to prepare its sources again.
+    SourcesRetry(crate::app::NoticeHost, String),
     HomeDirectories(u64, crate::directory_picker::Reply),
     /// The endpoint of a cached Home listing moved.
     HomeRouteMoved,

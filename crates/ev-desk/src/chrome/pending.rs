@@ -61,8 +61,18 @@ fn key(id: &str) -> u64 {
     })
 }
 
-/// Declares the lines of `waiting`; returns the id of the input whose
-/// remove button was clicked.
+/// The message whose remove button was clicked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removed {
+    /// An input of the server's queue, by its id.
+    Recorded(String),
+    /// One this viewer still holds, by its place.
+    Held(usize),
+}
+
+/// Declares the lines of `waiting`, then those of the messages the
+/// composer holds until the session takes them. The message the feed
+/// already shows has no line.
 // one line's nodes, top to bottom
 #[allow(clippy::too_many_lines)]
 pub fn show(
@@ -71,17 +81,35 @@ pub fn show(
     waiting: &[PendingInput],
     running: bool,
     marks: &mut Vec<Mark>,
-) -> Option<String> {
-    if waiting.is_empty() {
+) -> Option<Removed> {
+    if waiting.iter().all(|input| input.opening) && composer.held_messages().next().is_none() {
         return None;
     }
+    // drawn as a recorded one is: it waits its turn the same way
+    let held: Vec<_> = composer
+        .held_messages()
+        .map(|(at, text)| PendingInput {
+            id: format!("held-{at}").into(),
+            text: if text.is_empty() { "Images" } else { text }.into(),
+            mode: SubmitMode::Queue,
+            from_voice: false,
+            mine: true,
+            recorded: true,
+            removing: false,
+            uncertain: false,
+            opening: false,
+        })
+        .collect();
+    let places: Vec<_> = composer.held_messages().map(|(at, _)| at).collect();
+    let recorded = waiting.iter().filter(|input| !input.opening);
     let caption = ui.theme().caption;
     let label_ink = caption.with_paint(Paint::indexed(role::TEXT));
     let elsewhere = composer.other_controller().is_some();
     let list = Style::column().size(Sizing::GROW, Sizing::FIT);
     let mut removed = None;
     ui.container(Id::new("waiting"), &list, |ui| {
-        for input in waiting {
+        let lines = recorded.map(|input| (input, None));
+        for (input, place) in lines.chain(held.iter().zip(places.iter().copied().map(Some))) {
             let n = key(&input.id);
             let line = Style::row()
                 .size(Sizing::GROW, Sizing::Fixed(ROW))
@@ -125,11 +153,14 @@ pub fn show(
                     ui.label_truncated(Id::new("t"), first, &caption);
                 });
                 ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
-                let refused = refusal(input, elsewhere);
+                let refused = refusal(input, elsewhere && place.is_none());
                 let look = IconButton::INLINE.enabled(refused.is_none());
                 let name = refused.unwrap_or("Remove pending input");
                 if icon_button(ui, marks, Id::new("remove").with(n), name, Icon::X, look) {
-                    removed = Some(input.id.to_string());
+                    removed = Some(match place {
+                        Some(at) => Removed::Held(at),
+                        None => Removed::Recorded(input.id.to_string()),
+                    });
                 }
             });
         }
@@ -151,6 +182,7 @@ mod tests {
             recorded,
             removing,
             uncertain: false,
+            opening: false,
         }
     }
 

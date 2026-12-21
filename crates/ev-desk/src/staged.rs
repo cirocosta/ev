@@ -22,6 +22,9 @@ pub const MESSAGES_ID: &str = "0123456789abcdef0123456789abcdef";
 pub struct Staged {
     updates: Vec<DirectoryUpdate>,
     journals: HashMap<String, Vec<ev_protocol::Event>>,
+    /// The lines of those journals as a server has them, for a page that
+    /// shows them to the letter.
+    recorded: HashMap<String, Vec<serde_json::Value>>,
     /// The client that controls every session, as the live frame says.
     controller: String,
     /// The blobs the sessions keep, by reference.
@@ -46,6 +49,8 @@ pub struct Staged {
     /// a dedicated missing-session world returns this on every attempt.
     missing_reason: Option<Arc<str>>,
     home_folders: usize,
+    /// The assistants of the machines that have one.
+    assistants: Vec<SessionKey>,
     #[cfg(all(test, target_os = "macos"))]
     fork: Option<CaptureFork>,
 }
@@ -65,6 +70,7 @@ impl Staged {
         Self {
             updates,
             journals,
+            recorded: HashMap::new(),
             controller: String::new(),
             blobs: HashMap::new(),
             notices: None,
@@ -75,6 +81,7 @@ impl Staged {
             approval_requests: false,
             missing_reason: None,
             home_folders: 0,
+            assistants: Vec::new(),
             #[cfg(all(test, target_os = "macos"))]
             fork: None,
         }
@@ -138,6 +145,13 @@ impl Staged {
         self
     }
 
+    /// The same source whose machines have these assistants.
+    #[must_use]
+    pub fn with_assistants(mut self, assistants: Vec<SessionKey>) -> Self {
+        self.assistants = assistants;
+        self
+    }
+
     /// The same source keeping `blobs` (reference, bytes).
     #[must_use]
     pub fn with_blobs(mut self, blobs: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
@@ -164,6 +178,26 @@ pub(crate) fn home_folders(folders: usize) -> Staged {
 }
 
 impl Source for Staged {
+    fn has_assistant(&self, machine: Arc<str>) -> BoxFuture<'static, bool> {
+        let has = self.assistants.iter().any(|key| key.machine == machine);
+        Box::pin(async move { has })
+    }
+
+    fn assistant(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<ev_live::CreatedSession, ev_live::RequestError>> {
+        let key = self.assistants.iter().find(|key| key.machine == machine);
+        let key = key.cloned();
+        Box::pin(async move {
+            key.map(|key| ev_live::CreatedSession {
+                key,
+                incarnation: None,
+            })
+            .ok_or_else(|| ev_live::RequestError::new("no assistant"))
+        })
+    }
+
     fn host_directories(
         &self,
         machine: Arc<str>,
@@ -331,7 +365,12 @@ impl Source for Staged {
                 cancel.cancelled().await;
                 return;
             };
-            let mut signals = vec![Signal::Connected];
+            let (origin, _retire) = ev_live::DirectoryRoute::staged();
+            let mut signals = vec![
+                Signal::Connected,
+                Signal::FollowOrigin(Arc::new(origin)),
+                Signal::Lineage("staged".into()),
+            ];
             signals.extend(events.into_iter().map(|e| Signal::Event(Box::new(e))));
             let live = serde_json::from_value(json!({
                 "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
@@ -341,6 +380,40 @@ impl Source for Staged {
             let _ = out.send(ev_live::Batch::now(signals)).await;
             cancel.cancelled().await;
         })
+    }
+
+    fn transcript_route(
+        &self,
+        _machine: &str,
+        origin: &ev_live::DirectoryRoute,
+    ) -> Option<ev_live::DirectoryRoute> {
+        Some(origin.clone())
+    }
+
+    fn records(
+        &self,
+        session: SessionKey,
+        _expected: String,
+        _route: ev_live::DirectoryRoute,
+        after: u64,
+    ) -> BoxFuture<'static, Result<bytes::Bytes, ev_live::RequestError>> {
+        if let Some(lines) = self.recorded.get(&*session.id) {
+            let at = usize::try_from(after).unwrap_or(usize::MAX);
+            let page: Vec<u8> = lines
+                .iter()
+                .skip(at)
+                .flat_map(|line| format!("{line}\n").into_bytes())
+                .collect();
+            return Box::pin(async { Ok(page.into()) });
+        }
+        let mut lines = Vec::new();
+        for event in self.journals.get(&*session.id).into_iter().flatten() {
+            if event.seq > after {
+                serde_json::to_writer(&mut lines, event).expect("a staged event");
+                lines.push(b'\n');
+            }
+        }
+        Box::pin(async { Ok(lines.into()) })
     }
 
     fn list_dir(
@@ -865,6 +938,33 @@ pub fn roster() -> Staged {
     Staged::new(vec![alpha, beta, lost], HashMap::new())
 }
 
+/// The roster on machines that have an assistant: alpha's works, beta's
+/// was never opened.
+pub fn assistants() -> Staged {
+    let now = crate::showcase::NOW_MS;
+    let mut world = roster();
+    let mut open = summary(
+        "alpha",
+        "a0000001",
+        "Assistant",
+        SessionStatus::Running,
+        now - 20_000,
+    );
+    open.extra = Some(Arc::new(ev_live::Extra {
+        assistant: true,
+        ..ev_live::Extra::default()
+    }));
+    if let Some(DirectoryUpdate::Listing { sessions, .. }) = world.updates.first_mut() {
+        sessions.push(open);
+    }
+    // both machines answer
+    world.updates.truncate(2);
+    world.with_assistants(vec![
+        SessionKey::new("alpha", "a0000001"),
+        SessionKey::new("beta", "a0000002"),
+    ])
+}
+
 /// The id of the session of the approval worlds.
 pub const ASK_ID: &str = "fedcba9876543210fedcba9876543210";
 
@@ -1136,7 +1236,7 @@ pub fn waiting() -> (Staged, SessionKey) {
 fn running_with(controller: &str, queued: &[(&str, &str, &str)]) -> (Staged, SessionKey) {
     let mut lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-            "id": RUNNING_ID, "cwd": "/work/deploy", "title": "Check the rollback path",
+            "id": RUNNING_ID, "incarnation": "staged", "cwd": "/work/deploy", "title": "Check the rollback path",
             "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
         json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
         json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
@@ -1235,7 +1335,7 @@ pub fn tabled() -> (Staged, SessionKey) {
 pub fn closed() -> (Staged, SessionKey) {
     let lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-            "id": RUNNING_ID, "cwd": "/work/deploy", "title": "Check the rollback path",
+            "id": RUNNING_ID, "incarnation": "staged", "cwd": "/work/deploy", "title": "Check the rollback path",
             "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
         json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
         json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
@@ -1251,31 +1351,163 @@ pub fn closed() -> (Staged, SessionKey) {
     )
 }
 
-/// A finished turn whose prompt was recorded twice (it changed during the
-/// turn), with a steered message.
+/// A session of two turns whose requests have instructions, tools, skills
+/// and a growing conversation: what the Transcript page shows.
+#[allow(clippy::too_many_lines)] // one conversation, line by line
 pub fn prompted() -> (Staged, SessionKey) {
-    let lines = vec![
-        json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-            "id": RUNNING_ID, "cwd": "/work/deploy", "title": "Check the rollback path",
-            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
-        json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
-        json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
-        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"prompt","prompt":{"turn":"t0","scope":"system",
-            "instructions":"You are ev, a coding agent.\nWork in the session's workspace.\nAsk before you run anything that changes state.",
-            "tools":[{"name":"shell","description":"Run a command","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}]}}),
-        json!({"seq":5,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Check that the rollback path restores the previous image.","input":"i0"}}),
-        json!({"seq":6,"time":"2026-10-18T10:00:05Z","type":"message","message":{"role":"user","text":"Also look at the retry path."}}),
-        json!({"seq":7,"time":"2026-10-18T10:00:06Z","type":"prompt","prompt":{"turn":"t0","scope":"system",
-            "instructions":"You are ev, a coding agent.\nWork in the session's workspace.\nAsk before you run anything that changes state.\nThe reader asked to look at the retry path too.",
-            "tools":[{"name":"shell","description":"Run a command","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}]}}),
-        json!({"seq":8,"time":"2026-10-18T10:00:08Z","type":"message","message":{"role":"assistant","text":"The rollback path restores the previous image."}}),
-        json!({"seq":9,"time":"2026-10-18T10:00:09Z","type":"turn.end","turn_end":{"id":"t0","status":"done","usage":{"input_tokens":100,"output_tokens":10}}}),
-    ];
-    single(
-        (RUNNING_ID.to_owned(), lines_to_events(lines)),
+    let mut lines = Vec::new();
+    let mut add = |kind: &str, body: serde_json::Value| {
+        let seq = lines.len() + 1;
+        let mut line = json!({"seq":seq,"time":format!("2026-10-18T10:{:02}:{:02}Z", seq / 6, seq * 10 % 60),"type":kind});
+        line[kind.replace('.', "_")] = body;
+        lines.push(line);
+    };
+    let reply = |text: &str, call: serde_json::Value, end: u64, usage: (u64, u64, u64)| {
+        let mut message = json!({"role":"assistant","text":text,"call":{
+            "start":"2026-10-18T10:00:00Z","model":"gpt-6.1-sol","record_end":end,
+            "usage":{"input_tokens":usage.0,"cached_input_tokens":usage.1,"output_tokens":usage.2}}});
+        if !call.is_null() {
+            message["tool_calls"] = json!([call]);
+        }
+        message
+    };
+    let shell = |id: &str, command: &str| json!({"id":id,"name":"shell","arguments":{"action":"run","command":command}});
+    let result = |id: &str, text: &str| json!({"role":"tool","tool_call_id":id,"text":text});
+    let tool = |name: &str, about: &str| {
+        json!({"name":name,"description":about,"parameters":{"type":"object",
+            "properties":{"command":{"type":"string","description":"What to run"}},"required":["command"]}})
+    };
+    add(
+        "session",
+        json!({"id":RUNNING_ID,"incarnation":"staged","cwd":"/work/deploy",
+            "title":"Check the rollback path",
+            "settings":{"provider":"codex","model":"gpt-6.1-sol","effort":"high","permissions":"full-access"},
+            "instruction_sources":[{"path":"/work/deploy/AGENTS.md","text":"Run the tests before you finish."}],
+            "skills":[
+                {"name":"release","path":"/home/me/.ev/skills/release/SKILL.md","description":"Cut a release"},
+                {"name":"triage-issues","path":"/home/me/.ev/skills/triage-issues/SKILL.md","description":"Sort new issues"}]}),
+    );
+    add(
+        "input",
+        json!({"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}),
+    );
+    add("turn.start", json!({"id":"t0"}));
+    add(
+        "message",
+        json!({"role":"user","text":"Check that the rollback path restores the previous image.","input":"i0"}),
+    );
+    add(
+        "prompt",
+        json!({"turn":"t0","scope":"system",
+            "instructions":"You are ev, a coding agent.\nWork in the session's workspace.\n\n# Project instructions\n\nRun the tests before you finish.\n\n# Skills\n\n- release: Cut a release\n- triage-issues: Sort new issues",
+            "tools":[tool("shell", "Run a command"), tool("read_file", "Read a file"), tool("edit_file", "Change a file")]}),
+    );
+    add(
+        "message",
+        reply(
+            "I'll find where the rollback picks its image.",
+            shell("c1", "rg -n previous_image deploy/"),
+            1,
+            (4_212, 0, 58),
+        ),
+    );
+    add(
+        "message",
+        result(
+            "c1",
+            "deploy/rollback.rs:41:    let image = state.previous_image()?;\ndeploy/state.rs:88:    pub fn previous_image(&self) -> Result<Image> {",
+        ),
+    );
+    add(
+        "message",
+        reply(
+            "",
+            shell("c2", "sed -n 70,120p deploy/state.rs"),
+            3,
+            (4_371, 4_096, 41),
+        ),
+    );
+    add(
+        "message",
+        result(
+            "c2",
+            "    pub fn previous_image(&self) -> Result<Image> {\n        self.history.iter().rev().nth(1).cloned().ok_or(Error::NoHistory)\n    }",
+        ),
+    );
+    add(
+        "message",
+        reply(
+            "The history keeps the order of deployment, so the second entry from the end is the previous image. I'll run the test that covers it.",
+            shell("c3", "cargo test rollback"),
+            5,
+            (4_702, 4_352, 96),
+        ),
+    );
+    add(
+        "message",
+        result(
+            "c3",
+            "test rollback::restores_the_previous_image ... ok\n\ntest result: ok. 1 passed; 0 failed",
+        ),
+    );
+    add(
+        "message",
+        reply(
+            "The rollback path restores the previous image: `previous_image` takes the entry before the current one, and `restores_the_previous_image` passes.",
+            serde_json::Value::Null,
+            7,
+            (5_016, 4_608, 64),
+        ),
+    );
+    add(
+        "turn.end",
+        json!({"id":"t0","status":"done","usage":{"input_tokens":18_301,"output_tokens":259}}),
+    );
+    add(
+        "input",
+        json!({"id":"i1","text":"What if there was only one deployment?","mode":"queue"}),
+    );
+    add("turn.start", json!({"id":"t1"}));
+    add(
+        "message",
+        json!({"role":"user","text":"What if there was only one deployment?","input":"i1"}),
+    );
+    add(
+        "message",
+        reply(
+            "",
+            shell("c4", "rg -n NoHistory deploy/"),
+            9,
+            (5_148, 4_864, 33),
+        ),
+    );
+    add(
+        "message",
+        result(
+            "c4",
+            "deploy/state.rs:12:    NoHistory,\ndeploy/rollback.rs:44:        Err(Error::NoHistory) => return Ok(Outcome::NothingToRestore),",
+        ),
+    );
+    add(
+        "message",
+        reply(
+            "Then `previous_image` returns `NoHistory`, and the rollback ends with `NothingToRestore`. Nothing is changed.",
+            serde_json::Value::Null,
+            11,
+            (5_290, 5_120, 47),
+        ),
+    );
+    add(
+        "turn.end",
+        json!({"id":"t1","status":"done","usage":{"input_tokens":10_438,"output_tokens":80}}),
+    );
+    let (mut source, key) = single(
+        (RUNNING_ID.to_owned(), lines_to_events(lines.clone())),
         "Check the rollback path",
         SessionStatus::Idle,
-    )
+    );
+    source.recorded.insert(RUNNING_ID.to_owned(), lines);
+    (source, key)
 }
 
 /// A session that waits for the answers to two questions: options with
@@ -1447,7 +1679,7 @@ pub fn remembering(empty: bool) -> (Staged, SessionKey) {
     };
     let lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-            "id": RUNNING_ID, "cwd": "/work/deploy", "title": "Check the rollback path",
+            "id": RUNNING_ID, "incarnation": "staged", "cwd": "/work/deploy", "title": "Check the rollback path",
             "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
         json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
         json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
@@ -1949,13 +2181,16 @@ mod missing_tests {
             assert!(run.as_mut().poll(&mut cx).is_pending());
             let batch = received.try_recv().expect("initial batch");
             if known {
-                assert_eq!(batch.signals.len(), 3);
+                assert_eq!(batch.signals.len(), 5);
                 assert_eq!(batch.signals[0], Signal::Connected);
+                // whose journal it is, for the page that reads its lines
+                assert!(matches!(&batch.signals[1], Signal::FollowOrigin(_)));
+                assert!(matches!(&batch.signals[2], Signal::Lineage(_)));
                 assert!(
-                    matches!(&batch.signals[1], Signal::Event(e) if e.kind == "session" && e.seq == 1)
+                    matches!(&batch.signals[3], Signal::Event(e) if e.kind == "session" && e.seq == 1)
                 );
                 assert!(
-                    matches!(&batch.signals[2], Signal::Event(e) if e.kind == "live" && e.live.is_some())
+                    matches!(&batch.signals[4], Signal::Event(e) if e.kind == "live" && e.live.is_some())
                 );
             } else {
                 assert_eq!(batch.signals, [Signal::Missing]);

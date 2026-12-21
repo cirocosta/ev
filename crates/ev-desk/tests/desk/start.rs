@@ -372,9 +372,9 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
     });
     // another source and other words: only the original can be retried
     assert!(rig.center_of("Edit sources").is_none());
-    rig.click_label("First message");
+    rig.cmd('l', code::L);
     rig.type_text(" @https://acme.atlassian.net/browse/APP-42 updated message");
-    rig.click_label("All machines");
+    rig.click_label("Filter sessions");
     rig.click_label("beta");
     assert!(rig.center_of("Start").is_none());
     rig.click_label("Retry");
@@ -393,32 +393,188 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
 }
 
 #[test]
-fn sourced_start_shows_progress_and_keeps_an_editable_unsent_draft() {
+fn sourced_start_shows_its_message_and_progress_and_queues_a_follow_up() {
     let (mut rig, ledger) = rig();
     ledger.live.store(true, Ordering::SeqCst);
     ledger.hold.store(true, Ordering::SeqCst);
-    rig.type_text("@code=git:https://github.com/acme/app.git#main ");
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review it");
     rig.click_label("Start");
     rig.settle("the pending conversation owns the request", |_| {
         !ledger.volumes.lock().unwrap().is_empty()
     });
-    rig.settle("regular feed paints setup and progress", |desk| {
-        desk.pending_setup_shown("Preparing workspace")
+    rig.settle("the feed shows the message and what happens", |desk| {
+        desk.pending_setup_shown("app review it")
             && desk.pending_setup_shown("Resolving Git source code")
     });
-    assert!(rig.center_of("Not sent yet").is_some());
     assert!(rig.center_of("What would you like to do?").is_none());
-    rig.click_label("First message");
-    rig.cmd('e', code::E);
-    rig.type_text("review the checkout");
+    let boxed = |rig: &mut Rig| {
+        let composer = rig.desk().pending_composer().expect("the pending page");
+        composer.field.text().to_owned()
+    };
+    assert_eq!(boxed(&mut rig), "", "the box is empty for a follow-up");
+    rig.type_text("then run the tests");
+    rig.enter(false);
+    assert_eq!(boxed(&mut rig), "");
+    assert!(rig.center_of("Queued").is_some());
+    rig.type_text("not entered");
     assert_eq!(ledger.sent.lock().unwrap().as_slice(), []);
     ledger.hold.store(false, Ordering::SeqCst);
-    rig.settle("the edited draft is sent after readiness", |_| {
-        ledger.sent.lock().unwrap().iter().any(|(_, command)| {
-            matches!(command, Command::PlanQueue { expected_planning: false, text, .. } if text.contains("review the checkout"))
-        })
+    rig.settle("both messages are sent in order", |_| {
+        sent(&ledger).len() == 2
     });
-    assert!(rig.center_of("Not sent yet").is_none());
+    let texts: Vec<_> = sent(&ledger)
+        .into_iter()
+        .map(|command| match command {
+            Command::PlanQueue { text, .. } => text,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, ["app review it", "then run the tests"]);
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "not entered"
+    );
+}
+
+/// One key press as the window gets it: text while a field takes input,
+/// and a `bare` key while macOS knows of none, as between two pages.
+fn press_letter(rig: &mut Rig, letter: char, bare: bool) {
+    let event = if bare {
+        let mut key = ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char(letter));
+        key.text = Some(letter.into());
+        Event::Key(key)
+    } else {
+        Event::Text(
+            ev_host::TextEvent::Commit(letter.into()),
+            ev_host::Time::default(),
+        )
+    };
+    rig.send(event);
+}
+
+/// Typing does not stop for Start: every letter pressed while Home, the
+/// session's first page and its tab take over from each other is in the
+/// follow-up, in order.
+#[test]
+fn letters_typed_while_the_pages_change_make_the_follow_up() {
+    // how many letters come with Enter, before the next frame
+    for (ahead, bare) in [(0, false), (1, false), (3, false), (0, true), (3, true)] {
+        let (mut rig, ledger) = rig();
+        ledger.live.store(true, Ordering::SeqCst);
+        ledger.hold.store(true, Ordering::SeqCst);
+        rig.type_text("@code=git:https://github.com/acme/app.git#main review it");
+        rig.send(Event::Key(
+            ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Enter).with_code(code::RETURN),
+        ));
+        let mut typed = String::new();
+        let mut letters = ('a'..='z').cycle();
+        for _ in 0..ahead {
+            typed.push(letters.next().unwrap());
+            press_letter(&mut rig, typed.chars().last().unwrap(), bare);
+        }
+        // a letter in every frame, over both handoffs
+        for at in 0..400 {
+            rig.frame_once();
+            let letter = letters.next().unwrap();
+            press_letter(&mut rig, letter, bare);
+            typed.push(letter);
+            if at == 20 {
+                assert!(rig.desk().pending_setup_shown("app review it"));
+                ledger.hold.store(false, Ordering::SeqCst);
+            }
+            if at > 40 && rig.desk().feed().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        rig.pump();
+        let feed = rig.desk().feed().expect("the session's tab");
+        assert_eq!(
+            feed.composer.field.text(),
+            typed,
+            "{ahead} ahead, bare: {bare}"
+        );
+    }
+}
+
+/// The message shows in every frame after Start, also when the session
+/// takes the page over at once.
+#[test]
+fn the_page_start_opens_is_never_blank() {
+    for at_once in [false, true] {
+        let (mut rig, ledger) = rig();
+        ledger.hold.store(!at_once, Ordering::SeqCst);
+        rig.type_text("@code=git:https://github.com/acme/app.git#main review it");
+        rig.send(Event::Key(
+            ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::Enter).with_code(code::RETURN),
+        ));
+        let (width, height) = Rig::window_size();
+        // the conversation, without the sidebar and the box
+        let feed = ev_draw::geom::Rect::new(300.0, 40.0, width - 300.0, height - 200.0);
+        for frame in 0..12 {
+            rig.frame_once();
+            let home = rig.rect_of("What would you like to do?").is_some();
+            let inked = common::ink::glyphs_in(&rig, feed).len();
+            assert!(
+                home || inked > 0,
+                "at once: {at_once}, frame {frame} is blank"
+            );
+            // the server's answer is there before the next frame
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rig.send(Event::Visibility(true));
+        }
+        assert_eq!(rig.desk().feed().is_some(), at_once);
+    }
+}
+
+#[test]
+fn a_follow_up_removed_while_the_session_is_made_returns_to_the_box() {
+    let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review it");
+    rig.click_label("Start");
+    rig.settle("the create is asked", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    rig.type_text("a second thought");
+    rig.enter(false);
+    rig.click_label("Remove pending input");
+    assert!(rig.center_of("Queued").is_none());
+    assert_eq!(
+        rig.desk().pending_composer().unwrap().field.text(),
+        "a second thought"
+    );
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the first message is sent", |_| !sent(&ledger).is_empty());
+    for _ in 0..5 {
+        rig.pump();
+    }
+    assert_eq!(sent(&ledger).len(), 1);
+}
+
+/// Start fixes the first message. What is typed while the workspace is
+/// prepared was never sent, so it must not travel with it.
+#[test]
+fn text_typed_after_start_is_not_part_of_the_first_message() {
+    let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main count the files");
+    rig.click_label("Start");
+    rig.settle("the create is asked", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    rig.type_text("asdsadada");
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the first message is sent", |_| {
+        !ledger.sent.lock().unwrap().is_empty()
+    });
+    let commands = sent(&ledger);
+    assert!(
+        matches!(&commands[..], [Command::PlanQueue { text, .. }] if text.ends_with("count the files")),
+        "{commands:?}"
+    );
 }
 
 #[test]
@@ -655,7 +811,7 @@ fn an_off_layout_saved_draft_stops_handoff_after_relaunch() {
         desk.feed().unwrap().composer.field.text() == "saved session draft"
     });
     assert_eq!(gate.started(), 1);
-    rig.click_label("Preparing session");
+    rig.click_label("app pending draft");
     assert!(
         rig.desk()
             .start_message()
@@ -1041,12 +1197,12 @@ fn home_message_waits_for_the_follow_to_go_live() {
         rig.pump();
     }
     assert_eq!(sent(&ledger), []);
-    assert_eq!(
-        rig.desk().feed().unwrap().composer.field.text(),
-        "first message"
-    );
+    // Start took it: the box is free, and leaving would keep the words
+    let composer = &rig.desk().feed().unwrap().composer;
+    assert_eq!(composer.field.text(), "");
+    assert_eq!(composer.unsent_text(), "first message");
     ledger.live.store(true, Ordering::SeqCst);
-    rig.settle("the live follow sends the draft", |_| {
+    rig.settle("the live follow sends the message", |_| {
         !sent(&ledger).is_empty()
     });
     assert!(
@@ -1055,62 +1211,42 @@ fn home_message_waits_for_the_follow_to_go_live() {
 }
 
 #[test]
-fn an_edit_in_the_first_live_frame_cancels_automatic_plan_and_goal() {
+fn text_typed_in_the_first_live_frame_is_not_part_of_the_plan_or_goal() {
     for command in ["plan", "goal"] {
-        for edit in [false, true] {
-            let (mut rig, ledger) = rig();
-            rig.type_text(&format!("/{command} original"));
-            rig.enter(false);
-            rig.settle("the new session opens", |desk| desk.active_key().is_some());
-            rig.cmd('l', code::L);
-            let slot = rig.desk().feed().unwrap().slot().clone();
-            let before = slot.generation();
-            if edit {
-                rig.queue_paste(Some(" amended"), None);
-            }
-            ledger.live.store(true, Ordering::SeqCst);
-            common::connection_display::Harness::published(&slot, before, |snap| {
-                snap.status == ev_live::Status::Live
-            });
+        let (mut rig, ledger) = rig();
+        rig.type_text(&format!("/{command} original"));
+        rig.enter(false);
+        rig.settle("the new session opens", |desk| desk.active_key().is_some());
+        rig.cmd('l', code::L);
+        let slot = rig.desk().feed().unwrap().slot().clone();
+        let before = slot.generation();
+        rig.queue_paste(Some("amended"), None);
+        ledger.live.store(true, Ordering::SeqCst);
+        common::connection_display::Harness::published(&slot, before, |snap| {
+            snap.status == ev_live::Status::Live
+        });
+        rig.pump();
+        rig.settle("what Start took is sent", |_| {
+            sent(&ledger).iter().any(|sent| {
+                matches!(
+                    (command, sent),
+                    ("plan", Command::Planning { enabled: true }) | ("goal", Command::Goal(_))
+                )
+            })
+        });
+        for _ in 0..5 {
             rig.pump();
-            if edit {
-                assert_eq!(
-                    rig.desk().feed().unwrap().composer.field.text(),
-                    "original amended"
-                );
-                let key = rig.desk().active_key().unwrap().clone();
-                rig.desk().hub().request(
-                    &key,
-                    Command::Submit {
-                        text: "marker".into(),
-                        id: "start-frame-barrier".into(),
-                        mode: ev_live::SubmitMode::Queue,
-                        attachments: Vec::new(),
-                        take_control: false,
-                    },
-                );
-                rig.settle("the command barrier arrives", |_| {
-                    sent(&ledger).iter().any(|command| {
-                        matches!(command, Command::Submit { id, .. } if id == "start-frame-barrier")
-                    })
-                });
-                assert!(
-                    matches!(sent(&ledger).as_slice(), [Command::Submit { id, .. }] if id == "start-frame-barrier"),
-                    "{command}: {:?}",
-                    sent(&ledger)
-                );
-            } else {
-                rig.settle("the unchanged setup is sent", |_| {
-                    sent(&ledger).iter().any(|sent| {
-                        matches!(
-                            (command, sent),
-                            ("plan", Command::Planning { enabled: true })
-                                | ("goal", Command::Goal(_))
-                        )
-                    })
-                });
-            }
         }
+        assert_eq!(
+            rig.desk().feed().unwrap().composer.field.text(),
+            "amended",
+            "{command}"
+        );
+        assert!(
+            !format!("{:?}", sent(&ledger)).contains("amended"),
+            "{command}: {:?}",
+            sent(&ledger)
+        );
     }
 }
 
@@ -1263,9 +1399,9 @@ fn the_directory_page_checks_the_path_picks_the_machine_and_starts_there() {
 #[test]
 fn start_without_a_project_asks_for_a_general_session_and_escape_leaves_a_page() {
     let (mut rig, ledger) = rig();
-    // New in the sidebar's header is Home
+    // New session in the sidebar's header is Home
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    rig.click_label("New");
+    rig.click_label("New session");
     assert_eq!(page(&mut rig), Some("home"));
     // More > New in directory... is the directory page
     rig.click_label("More");
@@ -1318,7 +1454,7 @@ fn a_directory_session_being_prepared_owns_its_composer_notice() {
 #[test]
 fn a_new_session_runs_on_the_machine_the_sidebar_filters_to() {
     let (mut rig, ledger) = rig();
-    rig.click_label("All machines");
+    rig.click_label("Filter sessions");
     rig.click_label("beta");
     rig.cmd('n', code::N);
     rig.type_text("go");
@@ -1914,7 +2050,7 @@ fn start_takes_a_last_reference_that_nothing_follows() {
 }
 
 #[test]
-fn a_source_typed_while_the_session_is_made_stays_words_of_the_message() {
+fn a_source_typed_while_the_session_is_made_stays_words_of_the_draft() {
     let (mut rig, ledger) = rig();
     ledger.live.store(true, Ordering::SeqCst);
     rig.type_text("@acme/app ");
@@ -1923,13 +2059,14 @@ fn a_source_typed_while_the_session_is_made_stays_words_of_the_message() {
     rig.settle("the create is asked", |_| {
         !ledger.volumes.lock().unwrap().is_empty()
     });
-    // the request is fixed: what is typed now is the first message
+    // the request is fixed: what is typed now adds no source to it
     rig.type_text("compare with @acme/lib please");
     assert_eq!(
-        rig.desk().start_message(),
-        Some("app compare with @acme/lib please"),
+        rig.desk().pending_composer().unwrap().field.text(),
+        "compare with @acme/lib please",
         "no pill while the session is made"
     );
+    rig.enter(false);
     ledger.hold.store(false, Ordering::SeqCst);
     rig.settle("the first message is sent", |_| {
         !ledger.sent.lock().unwrap().is_empty()
@@ -1946,7 +2083,7 @@ fn a_source_typed_while_the_session_is_made_stays_words_of_the_message() {
     let sent = ledger.sent.lock().unwrap();
     assert!(
         matches!(&sent[..], [(_, Command::PlanQueue { expected_planning: false, text, .. })]
-            if text == "app compare with @acme/lib please"),
+            if text == "compare with @acme/lib please"),
         "{sent:?}"
     );
 }
@@ -2067,7 +2204,7 @@ fn an_arrow_up_into_a_pill_does_not_open_its_editor() {
     // a click inside the pill still opens it: the pill has no node of
     // its own, so walk clicks along the first line until one lands on it
     let (x, y, _, _) = rig
-        .rect_of("Send a message. Type @ to add context")
+        .rect_of("Describe a task or ask a question")
         .expect("the message field");
     let opened = (0_u16..120).any(|step| {
         rig.click(x + 2.0 * f32::from(step), y + 12.0);

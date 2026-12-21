@@ -1,0 +1,1233 @@
+//! The Transcript view: a session's journal line by line, and what each
+//! model request had of it.
+//!
+//! Two lists of one selection. **Context** is one request, as an ordered
+//! list of what it had, then what it could have had and did not. **Journal**
+//! is every line, with what it is to that request. The selected line shows
+//! beside the list, or under it in a narrow pane, as words or as JSON. The
+//! lines are the journal's own bytes, and what a request had comes from the
+//! server's fold ([`ev_live::journal`]): the page works nothing out itself.
+
+mod detail;
+mod rows;
+
+use std::fmt::Write as _;
+
+use ev_draw::color::Paint;
+use ev_draw::geom::Point;
+use ev_host::{Event, Key, KeyState, Modifiers};
+use ev_live::SessionKey;
+use ev_live::journal::{self, Journal, JournalPage, JournalReader, Mark, bytes_text, grouped};
+use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, TextFieldState, Ui};
+
+use super::controls::{self, Button, IconButton, Kind, button, segmented};
+use super::page_shell::typed;
+use super::popup::Popup;
+use super::search;
+use crate::icons::{FloatMarks, Icon, Mark as IconMark};
+use crate::theme::{Styles, Type, height, role, space};
+use rows::{ROW, Row};
+
+/// A pane this wide has the line beside the list.
+const WIDE: f32 = 860.0;
+/// The page's text edge.
+const EDGE: f32 = space::S16;
+/// The strip of requests: a bar for each, or for a few that follow each
+/// other when there are more than fit. The target is wider than the bar.
+const BAR: f32 = 8.0;
+const TARGET: f32 = 12.0;
+const BARS: f32 = height::SMALL;
+
+/// Which of the two lists shows.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Lens {
+    Context,
+    Journal,
+}
+
+/// Which lines the Journal shows.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Filter {
+    All,
+    Sent,
+    NotSent,
+}
+
+/// Where the page's contents are.
+pub enum Load {
+    /// The first page is out, or more follow.
+    Reading,
+    Ready,
+    /// The data plane said why there is nothing, or no more.
+    Failed(String),
+}
+
+/// The line that shows, and which part of it.
+type Picked = (u64, Option<usize>);
+
+/// What the lists were made from.
+#[derive(Clone, PartialEq)]
+struct Made {
+    lens: Lens,
+    filter: Filter,
+    request: Option<usize>,
+    lines: usize,
+    requests: usize,
+    query: String,
+}
+
+/// The journal's find field, while it shows.
+#[derive(Default)]
+struct Find {
+    field: TextFieldState,
+    /// The field takes the keyboard when it next shows.
+    focus: bool,
+}
+
+/// The selected line's words, made when it is selected.
+#[derive(Default)]
+struct Detail {
+    made: Option<(Picked, bool, bool, Option<usize>, Lens, usize)>,
+    /// How many lines the text had room for.
+    lines: u32,
+    title: String,
+    kind: String,
+    facts: String,
+    place: String,
+    mark: Option<Mark>,
+    sealed: bool,
+    /// The conversation has a row for the line.
+    told: bool,
+    /// Its text is prose, not output or data.
+    prose: bool,
+    text: String,
+    field: TextFieldState,
+}
+
+/// The page of one session.
+// independent facts of the view, not a state machine
+#[allow(clippy::struct_excessive_bools)]
+pub struct Page {
+    pub session: SessionKey,
+    pub load: Load,
+    journal: Journal,
+    /// Away while a page of lines is read.
+    reader: Option<Box<JournalReader>>,
+    /// The incarnation the lines are of.
+    pub(crate) incarnation: Option<String>,
+    /// Names the reads of this journal: the answer to another is dropped.
+    pub(crate) epoch: u64,
+    /// The snapshot's line that a read last ended at.
+    ended_at: u64,
+    lens: Lens,
+    filter: Filter,
+    request: Option<usize>,
+    /// The turn the page was opened on, until its request is known.
+    turn: Option<u32>,
+    /// The request shown is the last one, and stays it.
+    follow: bool,
+    picked: Option<Picked>,
+    /// The reader chose the line, or the page has shown it whole: until
+    /// then the best line to open on is not known.
+    held: bool,
+    /// The reader picked the line: a step to another request keeps it.
+    chose: bool,
+    /// The reader went to another request and its rows are not made yet.
+    stepped: bool,
+    find: Option<Find>,
+    /// The find field's words, in lower case.
+    query: String,
+    /// The height the list had, to keep the pick in it when it changes.
+    viewport: f32,
+    raw: bool,
+    whole: bool,
+    made: Option<Made>,
+    rows: Vec<Row>,
+    /// "Request 3: 6 of 20 lines sent".
+    count: String,
+    bars: Bars,
+    /// "2 of 5" while the find field has words, and what an empty list
+    /// says: written again in place, so that a steady frame allocates
+    /// nothing.
+    matched: String,
+    none: String,
+    /// "Request 2 of 18", and what it cost.
+    head: (String, String),
+    /// The list takes the keyboard when it shows.
+    grab: bool,
+    /// Scroll so that the selected row shows.
+    reveal: bool,
+    detail: Detail,
+}
+
+/// The bars of the request strip.
+#[derive(Default)]
+struct Bars {
+    /// The requests and how many share a bar when these were made.
+    made: Option<(u64, usize, usize)>,
+    all: Vec<Bar>,
+    /// The most input a request had.
+    most: i64,
+}
+
+struct Bar {
+    first: usize,
+    input: i64,
+    words: String,
+}
+
+/// What the reader did in the page this frame.
+#[derive(Default)]
+pub struct Out {
+    /// Show this journal line in the conversation.
+    pub show: Option<u64>,
+    /// Put this on the clipboard, after the event that asked for it.
+    pub copy: Option<(String, usize)>,
+    /// Read again after a failure.
+    pub retry: bool,
+    /// Go back to the conversation.
+    pub leave: bool,
+    /// The first mark the page declared and the node that clips them.
+    pub marks: Option<(usize, Id)>,
+}
+
+impl Page {
+    /// The page of `session` with no line read. `turn` opens it on the
+    /// context of that turn's first request; none, on the journal.
+    pub fn new(session: SessionKey, turn: Option<u32>) -> Self {
+        Self {
+            session,
+            load: Load::Reading,
+            journal: Journal::default(),
+            reader: Some(Box::default()),
+            incarnation: None,
+            epoch: 0,
+            ended_at: 0,
+            lens: if turn.is_some() {
+                Lens::Context
+            } else {
+                Lens::Journal
+            },
+            filter: Filter::All,
+            request: None,
+            turn,
+            follow: turn.is_none(),
+            picked: None,
+            held: false,
+            chose: false,
+            stepped: false,
+            find: None,
+            query: String::new(),
+            viewport: 0.0,
+            raw: false,
+            whole: false,
+            made: None,
+            rows: Vec::new(),
+            count: String::new(),
+            bars: Bars::default(),
+            matched: String::new(),
+            none: String::new(),
+            head: (String::new(), String::new()),
+            grab: false,
+            reveal: false,
+            detail: Detail::default(),
+        }
+    }
+
+    /// Shows the context of turn `turn`, or the journal, on lines the page
+    /// already has.
+    pub fn open(&mut self, turn: Option<u32>) {
+        self.lens = if turn.is_some() {
+            Lens::Context
+        } else {
+            Lens::Journal
+        };
+        self.follow = turn.is_none();
+        self.turn = turn;
+        self.picked = None;
+        self.held = false;
+        self.chose = false;
+        self.drop_find();
+        self.made = None;
+        self.settle();
+    }
+
+    /// There is nothing to read, and why.
+    pub(crate) fn refuse(&mut self, why: &str) {
+        self.load = Load::Failed(why.into());
+    }
+
+    /// Forgets every line: they are of another incarnation, or a read
+    /// failed and starts over.
+    pub(crate) fn restart(&mut self) {
+        self.epoch += 1;
+        self.journal = Journal::default();
+        self.reader = Some(Box::default());
+        self.load = Load::Reading;
+        self.ended_at = 0;
+        self.request = None;
+        self.picked = None;
+        self.held = false;
+        self.chose = false;
+        self.made = None;
+        self.detail = Detail::default();
+    }
+
+    /// Opens the journal's find field, or gives it the keyboard again.
+    pub(crate) fn search(&mut self) {
+        self.lens = Lens::Journal;
+        let find = self.find.get_or_insert_default();
+        find.focus = true;
+        let end = find.field.text().len();
+        find.field.select(0, end);
+    }
+
+    /// What the find field holds, while it shows.
+    pub fn searched(&self) -> Option<&str> {
+        self.find.as_ref().map(|find| find.field.text())
+    }
+
+    fn drop_find(&mut self) {
+        self.find = None;
+        self.query.clear();
+    }
+
+    /// Escape in the find field or the list: it empties the field, then
+    /// closes it. Returns false when there is no field.
+    fn escape(&mut self) -> bool {
+        let Some(find) = &mut self.find else {
+            return false;
+        };
+        if find.field.text().is_empty() {
+            self.drop_find();
+            self.grab = true;
+        } else {
+            find.field.set_text("");
+            find.focus = true;
+            self.query.clear();
+        }
+        self.reveal = true;
+        true
+    }
+
+    /// The reader, when the session, at line `seq`, has lines the page has
+    /// not read and none are on their way.
+    pub(crate) fn take_reader(&mut self, seq: u64) -> Option<Box<JournalReader>> {
+        if !self.behind(seq) {
+            return None;
+        }
+        self.reader.take()
+    }
+
+    /// Whether the session, at line `seq`, has lines to read.
+    pub(crate) fn behind(&self, seq: u64) -> bool {
+        self.reader.is_some()
+            && !matches!(self.load, Load::Failed(_))
+            && self.journal.last_seq().max(self.ended_at) < seq
+    }
+
+    /// Takes a page of lines that was read while the session was at `seq`.
+    pub(crate) fn read(
+        &mut self,
+        reader: Box<JournalReader>,
+        page: Result<JournalPage, String>,
+        seq: u64,
+    ) {
+        self.reader = Some(reader);
+        match page {
+            Ok(page) => {
+                if page.is_empty() {
+                    self.ended_at = seq;
+                }
+                self.journal.extend(page);
+                if self.ended_at >= seq || self.journal.last_seq() >= seq {
+                    self.load = Load::Ready;
+                }
+                self.settle();
+            }
+            Err(why) => self.load = Load::Failed(why),
+        }
+    }
+
+    pub fn journal(&self) -> &Journal {
+        &self.journal
+    }
+
+    pub fn lens(&self) -> Lens {
+        self.lens
+    }
+
+    /// The request the lists are of, from 0.
+    pub fn request(&self) -> Option<usize> {
+        self.request
+    }
+
+    /// The line that shows beside the list.
+    pub fn picked(&self) -> Option<u64> {
+        self.picked.map(|(seq, _)| seq)
+    }
+
+    /// Where the selected line is in the request, and its time and sizes,
+    /// in the words that show.
+    pub fn told(&self) -> (&str, &str) {
+        (&self.detail.place, &self.detail.facts)
+    }
+
+    /// Picks the request and the line that show, from what is known now.
+    fn settle(&mut self) {
+        if let Some(turn) = self.turn {
+            let whole = matches!(self.load, Load::Ready);
+            let known = self
+                .journal
+                .first_of_turn(turn)
+                .filter(|&at| whole || self.journal.requests()[at].turn == turn);
+            if known.is_some() {
+                self.request = known;
+                self.turn = None;
+                self.reveal = true;
+            }
+        } else if self.follow || self.request.is_none() {
+            self.request = self.journal.requests().len().checked_sub(1);
+        }
+    }
+
+    /// Shows request `at`.
+    fn choose(&mut self, at: usize) {
+        self.stepped = self.request != Some(at);
+        self.request = Some(at);
+        self.turn = None;
+        self.follow = at + 1 == self.journal.requests().len();
+    }
+
+    /// Makes the rows and the words above them, when what they are made
+    /// from changed.
+    fn make(&mut self) {
+        let made = Made {
+            lens: self.lens,
+            filter: self.filter,
+            request: self.request,
+            lines: self.journal.lines().len(),
+            requests: self.journal.requests().len(),
+            query: self.query.clone(),
+        };
+        if self.made.as_ref() == Some(&made) {
+            return;
+        }
+        let request = self.request.and_then(|at| self.journal.requests().get(at));
+        self.rows = match self.lens {
+            Lens::Context => self
+                .request
+                .map(|at| rows::context(&self.journal, at))
+                .unwrap_or_default(),
+            Lens::Journal => {
+                let (rows, count) = self.journal_rows();
+                self.count = count;
+                rows
+            }
+        };
+        self.head = match (self.request, request) {
+            (Some(at), Some(request)) => (
+                format!("Request {} of {}", at + 1, self.journal.requests().len()),
+                rows::cost(&self.journal, at, request),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        // the pick stays while its line is in the list; a step to another
+        // request moves a pick that the reader did not make
+        let stepped = std::mem::take(&mut self.stepped);
+        let stays = self.held && (self.chose || !stepped);
+        let listed = self
+            .picked
+            .is_some_and(|picked| self.rows.iter().any(|row| row.is(picked)));
+        // a list with nothing in it keeps the pick for when it has again
+        if (!stays || !listed) && !self.rows.is_empty() {
+            let same = self
+                .picked
+                .filter(|_| stays)
+                .and_then(|(seq, _)| self.rows.iter().find_map(|row| row.of(seq)));
+            self.chose &= same.is_some();
+            let new = || {
+                self.rows
+                    .iter()
+                    .find(|row| row.is_new())
+                    .and_then(Row::pick)
+            };
+            let first = || self.rows.iter().find_map(Row::pick);
+            let last = || self.rows.iter().rev().find_map(Row::pick);
+            self.picked = same.or_else(|| match self.lens {
+                Lens::Context => new().or_else(first),
+                Lens::Journal if !self.query.is_empty() => first(),
+                Lens::Journal if stepped => new().or_else(last),
+                Lens::Journal => last(),
+            });
+            self.reveal = true;
+        }
+        self.held |= matches!(self.load, Load::Ready);
+        self.made = Some(made);
+    }
+
+    /// The journal's lines that the filter and the search keep, and the
+    /// count of those the request had.
+    fn journal_rows(&self) -> (Vec<Row>, String) {
+        let request = self.request.and_then(|at| self.journal.requests().get(at));
+        let keep = |mark: Option<Mark>| {
+            let sent = matches!(mark, Some(Mark::Sent | Mark::Part));
+            match self.filter {
+                Filter::All => true,
+                Filter::Sent => sent,
+                Filter::NotSent => !sent,
+            }
+        };
+        let before = self
+            .request
+            .and_then(|at| at.checked_sub(1))
+            .and_then(|at| self.journal.requests().get(at));
+        let (mut sent, mut partly) = (0_u64, 0_u64);
+        let mut rows = Vec::new();
+        for line in self.journal.lines() {
+            let mark = request.map(|request| self.journal.mark(line, request));
+            sent += u64::from(mark == Some(Mark::Sent));
+            partly += u64::from(mark == Some(Mark::Part));
+            if keep(mark) && (self.query.is_empty() || line.matches(&self.query)) {
+                let status = self
+                    .request
+                    .map(|at| self.journal.status(line, at))
+                    .unwrap_or_default();
+                let new = mark == Some(Mark::Sent)
+                    && before.is_none_or(|before| self.journal.mark(line, before) != Mark::Sent);
+                rows.push(rows::line(line, mark, status, new));
+            }
+        }
+        let total = grouped(self.journal.lines().len() as u64);
+        let count = match self.request {
+            Some(at) => {
+                let mut words = format!(
+                    "Request {}: {} of {total} lines sent",
+                    at + 1,
+                    grouped(sent)
+                );
+                if partly > 0 {
+                    // writing to a string cannot fail
+                    let _ = write!(words, ", {} partly", grouped(partly));
+                }
+                words
+            }
+            None => format!("{total} lines"),
+        };
+        (rows, count)
+    }
+
+    /// Makes the selected line's words, when it or the request changed.
+    fn describe(&mut self) {
+        let Some(picked) = self.picked else {
+            self.detail = Detail::default();
+            return;
+        };
+        // a later line can change the sentence: a queued input is delivered
+        let lines = self.journal.lines().len();
+        let made = (picked, self.raw, self.whole, self.request, self.lens, lines);
+        if self.detail.made == Some(made) {
+            return;
+        }
+        let Some(line) = self.journal.line(picked.0) else {
+            return;
+        };
+        let request = self.request.and_then(|at| self.journal.requests().get(at));
+        let old = self.detail.made;
+        self.detail.mark = request.map(|request| self.journal.mark(line, request));
+        self.detail.told = matches!(
+            line.role,
+            journal::Role::Record
+                | journal::Role::Input
+                | journal::Role::Shell
+                | journal::Role::Checkpoint
+        );
+        let tool = picked
+            .1
+            .and_then(|part| line.parts.get(part))
+            .is_some_and(|part| &*part.label == "Tool call");
+        self.detail.prose =
+            !self.raw && !tool && matches!(&*line.kind, "message user" | "message assistant");
+        self.detail.title = format!("Line {}", line.seq);
+        self.detail.kind = line.kind.to_string();
+        // the context's rows with no part are what the request did not have
+        let absent = self
+            .request
+            .filter(|_| self.lens == Lens::Context && picked.1.is_none())
+            .and_then(|at| {
+                let mut absent = self.journal.absent(at).into_iter();
+                absent.find(|absent| absent.seq == picked.0)
+            });
+        let sent: u64 = self
+            .request
+            .filter(|_| absent.is_none() && self.detail.mark == Some(Mark::Sent))
+            .map_or(0, |at| {
+                self.journal
+                    .items(at)
+                    .iter()
+                    .filter(|item| {
+                        item.seq == line.seq && picked.1.is_none_or(|part| part == item.part)
+                    })
+                    .filter_map(|item| line.parts.get(item.part))
+                    .map(|part| u64::from(part.bytes))
+                    .sum()
+            });
+        let mut facts = vec![crate::zone::local(line.time, "%H:%M:%S").clone()];
+        if sent > 0 {
+            facts.push(format!("{} sent", bytes_text(sent)));
+        }
+        facts.push(format!(
+            "{} recorded line",
+            bytes_text(line.text.len() as u64)
+        ));
+        self.detail.facts = facts.join(" \u{b7} ");
+        self.detail.place = match absent {
+            Some(absent) => absent.note,
+            None => self
+                .request
+                .map_or_else(String::new, |at| self.journal.place(line, at)),
+        };
+        if old.is_none_or(|old| (old.0, old.1, old.2) != (picked, self.raw, self.whole)) {
+            self.detail.sealed = line.sealed();
+            self.detail.text = if self.raw {
+                line.json(self.whole)
+            } else {
+                line.readable(picked.1)
+            };
+            self.detail.field = TextFieldState::new();
+            self.detail.field.set_text(&self.detail.text);
+            self.detail.field.select(0, 0);
+        }
+        self.detail.made = Some(made);
+    }
+
+    /// Moves the pick by `by` rows that can be picked.
+    fn step(&mut self, by: isize) {
+        let at = self
+            .picked
+            .and_then(|picked| self.rows.iter().position(|row| row.is(picked)));
+        let mut last = at;
+        let mut next = at.unwrap_or(0);
+        let mut left = by.unsigned_abs();
+        while left > 0 {
+            let Some(to) = next.checked_add_signed(by.signum()) else {
+                break;
+            };
+            let Some(row) = self.rows.get(to) else {
+                break;
+            };
+            next = to;
+            if row.pick().is_some() {
+                last = Some(to);
+                left -= 1;
+            }
+        }
+        if let Some(pick) = last.and_then(|at| self.rows[at].pick()) {
+            self.picked = Some(pick);
+            self.held = true;
+            self.chose = true;
+            self.reveal = true;
+        }
+    }
+
+    /// Goes to the next match, or the one before, around the ends.
+    fn jump(&mut self, forward: bool) {
+        let picks: Vec<Picked> = self.rows.iter().filter_map(Row::pick).collect();
+        let Some(last) = picks.len().checked_sub(1) else {
+            return;
+        };
+        let at = picks.iter().position(|&pick| Some(pick) == self.picked);
+        let to = match (at, forward) {
+            (Some(at), true) if at < last => at + 1,
+            (Some(at), false) if at > 0 => at - 1,
+            (_, true) => 0,
+            (_, false) => last,
+        };
+        self.picked = picks.get(to).copied();
+        self.held = true;
+        self.chose = true;
+        self.reveal = true;
+    }
+
+    /// Writes how many lines the find field's words are in.
+    fn count_matches(&mut self) {
+        self.matched.clear();
+        if self.query.is_empty() {
+            return;
+        }
+        let mut picks = self.rows.iter().filter_map(Row::pick);
+        let total = picks.clone().count();
+        let _ = if total == 0 {
+            self.matched.write_str("No matches")
+        } else {
+            match picks.position(|pick| Some(pick) == self.picked) {
+                Some(at) => write!(self.matched, "{} of {total}", at + 1),
+                None => write!(self.matched, "{total}"),
+            }
+        };
+    }
+
+    /// Makes the strip's bars again when a request was added or the
+    /// number that share a bar changed.
+    fn draw_bars(&mut self, each: usize) {
+        let requests = self.journal.requests();
+        let last = requests.last().map_or(0, |r| r.usage.input_tokens);
+        let made = Some((last.unsigned_abs(), requests.len(), each));
+        if self.bars.made == made {
+            return;
+        }
+        let input = |request: &ev_live::journal::ModelRequest| request.usage.input_tokens;
+        self.bars = Bars {
+            made,
+            most: requests.iter().map(input).max().unwrap_or(0).max(1),
+            all: requests
+                .chunks(each)
+                .enumerate()
+                .map(|(at, some)| {
+                    let first = at * each;
+                    let input = some.iter().map(input).max().unwrap_or(0);
+                    let tokens = grouped(input.unsigned_abs());
+                    let words = if some.len() > 1 {
+                        let last = first + some.len();
+                        format!(
+                            "Requests {}-{last} \u{b7} up to {tokens} input tokens",
+                            first + 1
+                        )
+                    } else {
+                        format!("Request {} \u{b7} {tokens} input tokens", first + 1)
+                    };
+                    Bar {
+                        first,
+                        input,
+                        words,
+                    }
+                })
+                .collect(),
+        };
+    }
+}
+
+/// Declares the page, `width` wide; `grab` gives the list the keyboard.
+pub fn show(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<IconMark>,
+    floats: &mut FloatMarks,
+    page: &mut Page,
+    width: f32,
+    grab: bool,
+) -> Out {
+    let mut out = Out {
+        marks: Some((marks.len(), ui.scoped(Id::new("transcript-page")))),
+        ..Out::default()
+    };
+    page.grab |= grab;
+    page.make();
+    let shell = Style::column().size(Sizing::GROW, Sizing::GROW);
+    ui.container(Id::new("transcript-page"), &shell, |ui| {
+        header(ui, styles, marks, page, width);
+        // what the header chose shows in this frame
+        page.make();
+        rule(ui, "head-line", true);
+        // a filter or a search with nothing in it keeps its controls
+        let lines = page.lens == Lens::Journal && !page.journal.lines().is_empty();
+        if page.rows.is_empty() && !lines {
+            empty(ui, styles, page, &mut out);
+            return;
+        }
+        let wide = width >= WIDE;
+        let body = if wide { Style::row() } else { Style::column() };
+        ui.container(
+            Id::new("transcript-body"),
+            &body.size(Sizing::GROW, Sizing::GROW),
+            |ui| {
+                // under the list the line is as tall as it needs, to half
+                let cap = (!wide).then(|| {
+                    let room = ui
+                        .rect(Id::new("transcript-body"))
+                        .map_or(400.0, |rect| rect.h);
+                    (room * 0.5).floor()
+                });
+                let side_width = if wide { (width * 0.46).floor() } else { width };
+                let side = if wide {
+                    Style::column().size(Sizing::Fixed(side_width), Sizing::GROW)
+                } else {
+                    Style::column().size(Sizing::GROW, Sizing::GROW)
+                };
+                ui.container(Id::new("transcript-side"), &side, |ui| {
+                    if page.lens == Lens::Journal {
+                        filters(ui, styles, page);
+                        page.make();
+                    }
+                    let room = Style::column().size(Sizing::GROW, Sizing::GROW);
+                    ui.container(Id::new("found"), &room, |ui| {
+                        // the find bar floats in a strip of its own
+                        if page.find.is_some() {
+                            let strip = Sizing::Fixed(search::REVEAL_INSET);
+                            ui.spacer(Sizing::Fixed(0.0), strip);
+                        }
+                        list(ui, styles, page, &mut out);
+                    });
+                    // the bar is clipped by all under the filters, so that
+                    // its shadow has room
+                    find(ui, styles, floats, page, side_width);
+                    page.make();
+                });
+                if page.rows.iter().all(|row| row.pick().is_none()) {
+                    return;
+                }
+                rule(ui, "side-line", !wide);
+                page.describe();
+                detail::show(ui, styles, marks, page, cap, &mut out);
+            },
+        );
+    });
+    out
+}
+
+/// A line between two parts of the page.
+fn rule(ui: &mut Ui, id: &'static str, across: bool) {
+    let style = Style::row().fill(Paint::indexed(role::LINE));
+    let style = if across {
+        style.size(Sizing::GROW, Sizing::Fixed(1.0))
+    } else {
+        style.size(Sizing::Fixed(1.0), Sizing::GROW)
+    };
+    ui.container(Id::new(id), &style, |_| {});
+}
+
+/// The two lists, the request and what it cost.
+fn header(ui: &mut Ui, styles: &Styles, marks: &mut Vec<IconMark>, page: &mut Page, width: f32) {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+        .gap(space::S4)
+        .align(Align::Start, Align::Center);
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges {
+            // the first segment's words are on the text edge
+            left: EDGE - space::S12,
+            right: EDGE,
+            top: space::S8,
+            bottom: space::S8,
+        })
+        .gap(space::S4);
+    ui.container(Id::new("transcript-head"), &column, |ui| {
+        ui.container(Id::new("controls"), &row, |ui| {
+            let on = usize::from(page.lens == Lens::Journal);
+            if let Some(at) = segmented(ui, styles, Id::new("lens"), &["Context", "Journal"], on) {
+                page.lens = if at == 0 {
+                    page.drop_find();
+                    Lens::Context
+                } else {
+                    Lens::Journal
+                };
+                page.reveal = true;
+            }
+            ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
+            let Some(at) = page.request else {
+                return;
+            };
+            let last = page.journal.requests().len() - 1;
+            let step = |ui: &mut Ui, marks: &mut Vec<IconMark>, id, label, icon, enabled| {
+                let look = IconButton::CONTROL.enabled(enabled);
+                controls::icon_button(ui, marks, Id::new(id), label, icon, look)
+            };
+            if step(
+                ui,
+                marks,
+                "previous",
+                "Previous request",
+                Icon::ChevronLeft,
+                at > 0,
+            ) {
+                page.choose(at - 1);
+            }
+            let text = typed(styles, Type::UI, role::TEXT);
+            ui.label(Id::new("request"), &page.head.0, &text, false);
+            if step(
+                ui,
+                marks,
+                "next",
+                "Next request",
+                Icon::ChevronRight,
+                at < last,
+            ) {
+                page.choose(at + 1);
+            }
+        });
+        if !page.head.1.is_empty() {
+            let line = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(BARS))
+                .padding(Edges {
+                    left: space::S12,
+                    ..Edges::default()
+                })
+                .gap(space::S16)
+                .align(Align::Start, Align::Center);
+            let mut tip = None;
+            ui.container(Id::new("cost"), &line, |ui| {
+                let words = Style::row().size(Sizing::GROW, Sizing::FIT);
+                ui.container(Id::new("words"), &words, |ui| {
+                    ui.label_truncated(
+                        Id::new("t"),
+                        &page.head.1,
+                        &typed(styles, Type::LABEL, role::TEXT_2),
+                    );
+                });
+                tip = strip(ui, page, width * 0.4);
+            });
+            if let Some(bar) = tip.and_then(|at| page.bars.all.get(at)) {
+                bar_tip(ui, styles, &bar.words);
+            }
+        }
+    });
+}
+
+/// How much each request had, as bars to choose one by. Two requests are
+/// told apart without it.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn strip(ui: &mut Ui, page: &mut Page, room: f32) -> Option<usize> {
+    let requests = page.journal.requests().len();
+    if requests < 3 {
+        return None;
+    }
+    let room = (room / TARGET).floor().max(1.0) as usize;
+    let each = requests.div_ceil(room);
+    page.draw_bars(each);
+    let most = page.bars.most;
+    let style = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(BARS))
+        .align(Align::Start, Align::End);
+    let mut chosen = None;
+    let mut tip = None;
+    ui.container(Id::new("request-strip"), &style, |ui| {
+        for (at, bar) in page.bars.all.iter().enumerate() {
+            let on = page.request.is_some_and(|request| request / each == at);
+            let id = Id::new("bar").with(at as u64);
+            let hovered = ui.hovered() == Some(ui.scoped(id));
+            let look = Style::column()
+                .size(Sizing::Fixed(TARGET), Sizing::Fixed(BARS))
+                .align(Align::End, Align::Center);
+            let clicked = ui
+                .control(id, Role::Button, &bar.words, &look, |ui, _| {
+                    let tall = (bar.input as f32 / most as f32 * BARS).max(4.0);
+                    let ink = if on {
+                        role::BLUE
+                    } else if hovered {
+                        role::TEXT_2
+                    } else {
+                        role::LINE_STRONG
+                    };
+                    let fill = Style::row()
+                        .size(Sizing::Fixed(BAR), Sizing::Fixed(tall))
+                        .radius(2.0)
+                        .fill(Paint::indexed(ink));
+                    ui.container(Id::new("b"), &fill, |_| {});
+                })
+                .clicked();
+            if clicked {
+                chosen = Some(bar.first);
+            }
+            if hovered {
+                tip = Some(at);
+            }
+        }
+    });
+    if let Some(at) = chosen {
+        page.choose(at);
+    }
+    tip
+}
+
+/// What the bar under the pointer is, hung from the end of the cost line:
+/// a float wider than its node cannot end where the node does.
+fn bar_tip(ui: &mut Ui, styles: &Styles, words: &str) {
+    let under = Anchor::Node {
+        id: Id::new("cost"),
+        side: Side::Below,
+        align: Align::End,
+        offset: Point::new(0.0, space::S4),
+    };
+    ui.floating(Id::new("request-tip"), under, &Popup::MENU.panel(), |ui| {
+        let pad = Style::row()
+            .size(Sizing::FIT, Sizing::FIT)
+            .padding(Edges::xy(space::S8, space::S4));
+        ui.container(Id::new("words"), &pad, |ui| {
+            let text = typed(styles, Type::LABEL, role::TEXT);
+            ui.label(Id::new("t"), words, &text, false);
+        });
+    });
+}
+
+/// Which lines of the journal show, and how many the request had.
+fn filters(ui: &mut Ui, styles: &Styles, page: &mut Page) {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
+        .padding(Edges {
+            left: EDGE - space::S12,
+            right: EDGE,
+            ..Edges::default()
+        })
+        .gap(space::S8)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("filters"), &row, |ui| {
+        let on = match page.filter {
+            Filter::All => 0,
+            Filter::Sent => 1,
+            Filter::NotSent => 2,
+        };
+        if page.request.is_some()
+            && let Some(at) = segmented(
+                ui,
+                styles,
+                Id::new("filter"),
+                &["All", "Sent", "Not sent"],
+                on,
+            )
+        {
+            page.filter = [Filter::All, Filter::Sent, Filter::NotSent][at];
+            page.reveal = true;
+        }
+        let end = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::End, Align::Center);
+        ui.container(Id::new("count"), &end, |ui| {
+            ui.label_truncated(
+                Id::new("t"),
+                &page.count,
+                &typed(styles, Type::LABEL, role::TEXT_2),
+            );
+        });
+    });
+}
+
+/// The journal's find field, over the list.
+fn find(ui: &mut Ui, styles: &Styles, floats: &mut FloatMarks, page: &mut Page, width: f32) {
+    if page.find.is_none() {
+        return;
+    }
+    page.count_matches();
+    let any = page.rows.iter().any(|row| row.pick().is_some());
+    let focus = ui.focus_requests_allowed();
+    let Some(find) = &mut page.find else {
+        return;
+    };
+    let input = search::Input {
+        field: &mut find.field,
+        count: &page.matched,
+        any,
+        focus: focus && std::mem::take(&mut find.focus),
+    };
+    let out = search::bar(
+        ui,
+        styles,
+        input,
+        floats,
+        (Id::new("found"), width),
+        0.0,
+        "Search the journal",
+    );
+    if out.changed {
+        page.query = find.field.text().to_lowercase();
+        page.reveal = true;
+        ui.request_frame();
+    }
+    if out.next || out.submitted || out.previous {
+        page.jump(!out.previous);
+        ui.request_frame();
+    }
+    if out.escaped {
+        page.escape();
+        ui.request_frame();
+    } else if out.close {
+        page.drop_find();
+        page.grab = true;
+        page.reveal = true;
+        ui.request_frame();
+    }
+}
+
+/// The rows in view, and the keys that move among them.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn list(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
+    let node = Id::new("transcript-rows");
+    let holder = Id::new("transcript-list");
+    if std::mem::take(&mut page.grab) {
+        ui.focus(holder);
+    }
+    let look = Style::column().size(Sizing::GROW, Sizing::GROW);
+    let mut clicked = None;
+    ui.control(holder, Role::List, "Lines", &look, |ui, _| {
+        let viewport = ui.rect(node).map_or(ui.input().size.h, |rect| rect.h);
+        if viewport.to_bits() != page.viewport.to_bits() {
+            page.viewport = viewport;
+            page.reveal = true;
+        }
+        let most = (page.rows.len() as f32 * ROW + 2.0 * space::S8 - viewport).max(0.0);
+        let mut y = ui.scroll_offset_of(node).min(most);
+        if std::mem::take(&mut page.reveal)
+            && let Some(at) = page
+                .picked
+                .and_then(|picked| page.rows.iter().position(|row| row.is(picked)))
+        {
+            let top = at as f32 * ROW;
+            let low = (top + ROW + 2.0 * space::S8 - viewport).max(0.0);
+            // a scroll ends on a row's edge, so that the first one is whole
+            let to = if y > top {
+                if at == 0 { 0.0 } else { space::S8 + top }
+            } else if y < low {
+                (space::S8 + ((low - space::S8) / ROW).ceil() * ROW).min(space::S8 + top)
+            } else {
+                y
+            };
+            if to.to_bits() != y.to_bits() {
+                y = to.min(most);
+                ui.set_scroll_offset(node, y);
+            }
+        }
+        let start = ((y / ROW) as usize).saturating_sub(4).min(page.rows.len());
+        let end = (((y + viewport) / ROW).ceil() as usize + 4).min(page.rows.len());
+        let skip = |ui: &mut Ui, rows: usize| {
+            if rows > 0 {
+                ui.spacer(Sizing::Fixed(0.0), Sizing::Fixed(rows as f32 * ROW));
+            }
+        };
+        let column = Style::column()
+            .grow()
+            .padding(Edges::xy(space::S8, space::S8));
+        if page.rows.is_empty() {
+            page.none.clear();
+            let _ = match page.find.as_ref().map(|find| find.field.text()) {
+                Some(typed) if !page.query.is_empty() => {
+                    write!(page.none, "No lines match \"{typed}\".")
+                }
+                _ => page.none.write_str("No lines under this filter."),
+            };
+        }
+        ui.scroll(node, &column, |ui| {
+            if page.rows.is_empty() {
+                let pad = Style::row()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .padding(Edges::xy(space::S8, space::S8));
+                ui.container(Id::new("none"), &pad, |ui| {
+                    let quiet = typed(styles, Type::UI, role::TEXT_2);
+                    ui.label(Id::new("t"), &page.none, &quiet, true);
+                });
+            }
+            skip(ui, start);
+            for (at, row) in page.rows[start..end].iter().enumerate() {
+                let on = page.picked.is_some_and(|picked| row.is(picked));
+                if rows::show(ui, styles, row, start + at, on) {
+                    clicked = row.pick();
+                }
+            }
+            skip(ui, page.rows.len() - end);
+        });
+    });
+    if clicked.is_some() {
+        page.picked = clicked;
+        page.held = true;
+        page.chose = true;
+        ui.focus(holder);
+        ui.request_frame();
+    }
+    keys(ui, page, ui.scoped(holder), out);
+}
+
+fn keys(ui: &mut Ui, page: &mut Page, node: Id, out: &mut Out) {
+    let mut steps = 0_isize;
+    let mut requests = 0_isize;
+    for event in ui.events().filter(|e| e.target == Some(node)) {
+        let Event::Key(key) = &event.event else {
+            continue;
+        };
+        if event.consumed() || key.state != KeyState::Down || key.modifiers != Modifiers::NONE {
+            continue;
+        }
+        match key.key {
+            Key::Up => steps -= 1,
+            Key::Down => steps += 1,
+            Key::PageUp => steps -= 12,
+            Key::PageDown => steps += 12,
+            Key::Home => steps = isize::MIN + 1,
+            Key::End => steps = isize::MAX,
+            Key::Left => requests -= 1,
+            Key::Right => requests += 1,
+            Key::Escape => out.leave = !page.escape(),
+            _ => continue,
+        }
+        event.consume();
+    }
+    if steps != 0 {
+        page.step(steps);
+        ui.request_frame();
+    }
+    if requests != 0
+        && let Some(to) = page.request.and_then(|at| at.checked_add_signed(requests))
+        && to < page.journal.requests().len()
+    {
+        page.choose(to);
+        ui.request_frame();
+    }
+}
+
+/// What stands in for the lists while there is nothing in them.
+fn empty(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::GROW)
+        .padding(Edges::all(space::S24))
+        .gap(space::S8)
+        .align(Align::Center, Align::Center);
+    ui.container(Id::new("transcript-empty"), &column, |ui| {
+        let quiet = typed(styles, Type::UI, role::TEXT_2);
+        let say = |ui: &mut Ui, words: &str| {
+            let room = Style::column().size(Sizing::fit(0.0, 420.0), Sizing::FIT);
+            ui.container(Id::new("words"), &room, |ui| {
+                ui.label(Id::new("t"), words, &quiet, true);
+            });
+        };
+        match &page.load {
+            Load::Failed(why) => {
+                let words = format!("Could not read the journal: {why}");
+                say(ui, &words);
+                out.retry = button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new("retry"),
+                    Button::new(Kind::Secondary, "Retry"),
+                );
+            }
+            Load::Reading => say(ui, "Reading the journal\u{2026}"),
+            Load::Ready if page.lens == Lens::Context && page.journal.hosted() => say(
+                ui,
+                "Claude Code builds its own requests, so ev cannot say what was in them. The Journal has every line ev recorded.",
+            ),
+            // a reply names its request since ev records them
+            Load::Ready
+                if page.lens == Lens::Context
+                    && page
+                        .journal
+                        .lines()
+                        .iter()
+                        .any(|line| line.kind.ends_with("assistant")) =>
+            {
+                say(
+                    ui,
+                    "An earlier version of ev recorded these replies without their requests. The Journal has every line.",
+                );
+            }
+            Load::Ready if page.lens == Lens::Context => say(ui, "No reply from the model yet."),
+            Load::Ready => say(ui, "No lines."),
+        }
+    });
+}

@@ -50,6 +50,8 @@ pub struct Outcome {
     pub submitted: bool,
     /// Esc in the field or the close button.
     pub close: bool,
+    /// It was Esc.
+    pub escaped: bool,
 }
 
 /// The field: a control tall, the field's edges, no fill of its own on
@@ -169,6 +171,7 @@ pub fn bar(
             out.changed = typed.changed;
             out.submitted = typed.submitted;
             out.close = typed.escaped;
+            out.escaped = typed.escaped;
             // the field leaves Shift-Enter alone on one line
             for e in ui.events() {
                 if let Event::Key(k) = &e.event

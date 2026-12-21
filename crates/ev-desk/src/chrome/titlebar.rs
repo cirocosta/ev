@@ -123,17 +123,14 @@ fn one_of<'a>(
     selected: Option<Resource>,
 ) -> Option<One<'a>> {
     match entry {
-        Resource::Page(serial) => {
-            let page = pages.kind(serial)?;
-            Some(One {
-                id: Id::new("page-tab").with(serial),
-                label: page.label(),
-                lead: Lead::None,
-                selected: selected == Some(entry),
-                entry,
-                middle: false,
-            })
-        }
+        Resource::Page(serial) => Some(One {
+            id: Id::new("page-tab").with(serial),
+            label: pages.title(serial)?,
+            lead: Lead::None,
+            selected: selected == Some(entry),
+            entry,
+            middle: false,
+        }),
         Resource::Session(serial) => {
             let tab = tabs.get(tabs.find_serial(serial)?)?;
             Some(One {
@@ -177,7 +174,7 @@ fn one_of<'a>(
                 Body::Files(_)
                 | Body::Preview(_)
                 | Body::Details
-                | Body::Prompt(_)
+                | Body::Transcript(_)
                 | Body::Review(_)
                 | Body::Browser(_)
                 | Body::Timeline(_) => One {

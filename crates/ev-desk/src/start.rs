@@ -21,10 +21,10 @@ use std::sync::Arc;
 use ev_client::{Create, VolumeSessionCreate};
 use ev_live::{Models, RequestError, SessionKey};
 use ev_ui::surface::{Change, Surface};
-use ev_ui::{Id, PaintCx, Style, SurfaceView, TextFieldState, Ui};
+use ev_ui::{Id, PaintCx, SurfaceView, TextFieldState, Ui};
 
 use crate::app::{Desk, Notice, NoticeHost};
-use crate::chrome::composer::{Aim, conversation_column, conversation_field, conversation_frame};
+use crate::chrome::composer::{self, Aim, Composer, conversation_column, conversation_frame};
 use crate::chrome::empty;
 use crate::chrome::mentions::{Line, PickerView};
 use crate::chrome::picker::{self, Staged, Which};
@@ -32,7 +32,7 @@ use crate::chrome::start::{self, DirectoryFacts, NO_SERVER};
 use crate::directory_picker::{self, Browser, Query, Rows, Shown};
 use crate::feed::{
     model::{FeedList, Folds},
-    paint::FeedPrepare,
+    paint::{FeedPrepare, note},
 };
 use crate::mention::{self, Catalog, Entry, Kind as MentionKind, Mention, Pick};
 use crate::wiring::Mail;
@@ -101,18 +101,31 @@ impl StartRequest {
     }
 }
 
+/// The page of a session with sources from Start until the server has
+/// recorded it. It reads as the session will: the message sent, the line
+/// that says what happens, and the session's own composer, which moves
+/// into the session's tab with what was typed since.
 pub(crate) struct PendingStart {
+    /// Home as Start left it: the request, and what Edit sources reopens.
     draft: Start,
-    pub(crate) images: crate::chrome::attach::Attachments,
+    pub(crate) composer: Composer,
     pub(crate) owner: u64,
-    steps: Vec<String>,
+    /// What the server said it does now.
+    step: Option<String>,
     confirm_discard: bool,
     deferred_answer: Option<Result<ev_live::CreatedSession, RequestError>>,
     route: Option<ev_live::DirectoryRoute>,
     feed: SurfaceView<FeedList, FeedPrepare>,
+    /// When the attempt under way began.
+    since: ev_protocol::Time,
+    ticked: Option<ev_host::Time>,
+    actions: note::SetupActions,
     rows: usize,
     revision: u32,
 }
+
+/// The most the first frame of a started session's page gives its rows.
+const FIRST_ROWS: std::time::Duration = std::time::Duration::from_millis(8);
 
 impl PendingStart {
     pub(crate) fn confirming_discard(&self) -> bool {
@@ -120,56 +133,29 @@ impl PendingStart {
     }
 
     pub(crate) fn has_local_work(&self) -> bool {
-        self.draft.has_local_work(!self.images.is_empty())
+        self.composer.has_local_work() || self.draft.aim.is_some()
     }
 
     fn refresh_feed(&mut self) {
-        use ev_live::row::model::{NoteKind, NoteRow, SetupLine, SetupState};
-        use ev_live::{Fold, Row, RowBody, RowId, Tree};
         let prep = self.draft.prep.as_ref().expect("create request");
-        self.revision = self.revision.wrapping_add(1);
-        let (mut rows, mut len) = (Tree::new(), 1usize);
-        rows.push(Row {
-            id: RowId(1),
-            rev: self.revision,
-            depth: 0,
-            fold: Fold::None,
-            body: Arc::new(RowBody::Setup(SetupLine {
-                cwd: "".into(),
-                repository: "".into(),
-                branch: "".into(),
-                state: if prep.failed.is_some() {
-                    SetupState::Failed
-                } else {
-                    SetupState::Pending
-                },
-                error: prep.failed.as_ref().map(|_| "see details below".into()),
-            })),
-        });
-        let mut push = |kind, text: &str| {
-            len += 1;
-            rows.push(Row {
-                id: RowId(len as u64),
-                rev: self.revision,
-                depth: 0,
-                fold: Fold::None,
-                body: Arc::new(RowBody::Note(NoteRow {
-                    kind,
-                    text: text.into(),
-                    detail: "".into(),
-                    lines: (0, 0),
-                })),
-            });
+        let StartRequest::Volume(create) = &prep.create else {
+            unreachable!()
         };
-        push(NoteKind::Diagram, &prep.status);
-        for step in &self.steps {
-            push(NoteKind::Diagram, step);
-        }
-        if let Some(error) = &prep.failed {
-            push(NoteKind::Error, error);
+        self.revision = self.revision.wrapping_add(64);
+        let rows = ev_live::row::setup::requested(
+            &self.draft.first_message(),
+            &create.inputs,
+            (self.step.as_deref(), prep.failed.as_deref()),
+            self.since,
+            self.revision,
+        );
+        let len = rows.len();
+        let mut tree = ev_live::Tree::new();
+        for row in rows {
+            tree.push(row);
         }
         self.feed.surface_mut().set_rows(
-            FeedList::new(rows, Arc::new(Folds::default())),
+            FeedList::new(tree, Arc::new(Folds::default())),
             &[Change {
                 old: 0..self.rows,
                 new: 0..len,
@@ -179,8 +165,22 @@ impl PendingStart {
     }
 
     pub(crate) fn paint(&mut self, cx: &mut PaintCx) {
-        self.feed.paint(cx);
+        paint_opening(&mut self.feed, cx);
+        if self.actions.track(self.feed.surface()) {
+            cx.request_frame();
+        }
     }
+}
+
+/// Paints the page a session starts on. It opens with its two rows drawn:
+/// opening it took the time that a frame leaves for them.
+pub(crate) fn paint_opening(feed: &mut SurfaceView<FeedList, FeedPrepare>, cx: &mut PaintCx) {
+    if feed.layout().is_none()
+        && let Some(rect) = feed.visible_rect(cx)
+    {
+        feed.surface_mut().layout_in(cx, rect, FIRST_ROWS);
+    }
+    feed.paint(cx);
 }
 
 /// The page that replaces the conversation.
@@ -201,6 +201,13 @@ pub(crate) struct Start {
     pub errant: String,
     pub focus: bool,
     pub prep: Option<Prep>,
+    /// The box as Start sent it, and the message that made. What was typed
+    /// since is another draft.
+    sent: Option<(String, String)>,
+    /// The box's field in the frame on screen, and what was typed after the
+    /// Enter that this frame acts on.
+    field: Option<ev_ui::Id>,
+    after: String,
     /// Home's mentions, in the order taken.
     pub mentions: Vec<Mention>,
     /// The machine a directory mention was named on: the directory is
@@ -320,6 +327,25 @@ struct LineKey {
 }
 
 impl Start {
+    /// What Start sends as the session's first message.
+    fn first_message(&self) -> String {
+        let draft = self.message.text();
+        if self.refs.only_pills(&self.message) {
+            String::new()
+        } else if draft.trim_start().starts_with('!') {
+            // Preserve indentation; only a literal first character triggers shell mode.
+            draft.to_owned()
+        } else {
+            draft.trim().to_owned()
+        }
+    }
+
+    /// The first words of the message, for the tab.
+    fn title(&self) -> Option<&str> {
+        let line = self.message.text().trim().lines().next()?;
+        (!self.refs.only_pills(&self.message)).then_some(line)
+    }
+
     fn has_local_work(&self, images: bool) -> bool {
         images
             || (!self.message.text().trim().is_empty() && !self.refs.only_pills(&self.message))
@@ -374,6 +400,9 @@ impl Start {
             errant: String::new(),
             focus: true,
             prep: None,
+            sent: None,
+            field: None,
+            after: String::new(),
             mentions: Vec::new(),
             pinned: None,
             rev: 0,
@@ -789,17 +818,28 @@ impl Desk {
                     .row_at(shown.index)
                     .is_some_and(|row| match row.body() {
                         ev_live::RowBody::Setup(setup) => {
-                            label
-                                == if setup.error.is_some() {
-                                    "Workspace failed"
-                                } else {
-                                    "Preparing workspace"
-                                }
+                            let says = setup.sources.as_ref().map_or("", |s| &*s.text);
+                            label == says
+                                || label
+                                    == if setup.error.is_some() {
+                                        "Workspace failed"
+                                    } else {
+                                        "Preparing workspace"
+                                    }
                         }
-                        ev_live::RowBody::Note(note) => note.text.as_ref() == label,
+                        ev_live::RowBody::Text(block) => &*block.text == label,
                         _ => false,
                     })
             })
+    }
+
+    /// The composer of the pending start on screen.
+    #[cfg(any(test, feature = "probe"))]
+    pub fn pending_composer(&self) -> Option<&Composer> {
+        let Some(crate::panes::Resource::Page(serial)) = self.command_resource() else {
+            return None;
+        };
+        self.pending_starts.get(&serial).map(|p| &p.composer)
     }
 
     fn selected_start(&self) -> Option<&Start> {
@@ -1703,8 +1743,8 @@ impl Desk {
             self.home_semantics.retire();
         }
         let start = self.start.get_or_insert_with(|| Start::new(kind));
-        // the box keeps its words and takes more while the server works:
-        // what it holds when the session opens is the first message
+        // sent: words typed from here on are the next message
+        start.sent = Some((start.message.text().to_owned(), start.first_message()));
         start.prep = Some(prep);
         start.retry = false;
         start.picker = None;
@@ -1741,12 +1781,25 @@ impl Desk {
         });
         let mut feed = SurfaceView::new(Id::new("feed"), Surface::new(prepare, &self.cx.pool));
         feed.set_describe(|row: &crate::feed::FeedRow| match row.body() {
-            ev_live::RowBody::Setup(setup) if setup.error.is_some() => "Workspace failed".into(),
-            ev_live::RowBody::Setup(_) => "Preparing workspace".into(),
-            ev_live::RowBody::Note(note) => note.text.to_string(),
+            ev_live::RowBody::Setup(setup) => {
+                let says = setup.sources.as_ref().map_or("", |s| &*s.text);
+                match &setup.error {
+                    Some(error) => format!("{says}: {error}"),
+                    None => says.to_owned(),
+                }
+            }
+            ev_live::RowBody::Text(block) => block.text.to_string(),
             _ => String::new(),
         });
+        let images = std::mem::replace(
+            &mut self.home_images,
+            crate::chrome::attach::Attachments::local(),
+        );
+        let mut composer = Composer::default();
+        composer.start_with(&draft.first_message(), images, true);
+        composer.focus();
         let (serial, _) = self.pages.open(Page::Pending);
+        self.pages.title_pending(serial, draft.title());
         let resource = Resource::Page(serial);
         if let Some(home) = self.pages.close(Page::Home) {
             self.panes.replace(Resource::Page(home), resource);
@@ -1757,16 +1810,16 @@ impl Desk {
             serial,
             PendingStart {
                 draft,
-                images: std::mem::replace(
-                    &mut self.home_images,
-                    crate::chrome::attach::Attachments::local(),
-                ),
+                composer,
                 owner: std::mem::replace(&mut self.home_owner, crate::attach_ops::home_owner()),
-                steps: Vec::new(),
+                step: None,
                 confirm_discard: false,
                 deferred_answer: None,
                 route,
                 feed,
+                since: chrono::Local::now().fixed_offset(),
+                ticked: None,
+                actions: note::SetupActions::default(),
                 rows: 0,
                 revision: 0,
             },
@@ -1793,7 +1846,7 @@ impl Desk {
 
     fn discard_pending_start(&mut self, serial: u64) {
         if let Some(mut pending) = self.pending_starts.remove(&serial) {
-            self.drop_pending_chips(&mut pending.images);
+            self.drop_pending_chips(&mut pending.composer.attach);
         }
         self.pages.close_pending(serial);
         self.panes.remove(crate::panes::Resource::Page(serial));
@@ -1809,7 +1862,8 @@ impl Desk {
             unreachable!()
         };
         prep.failed = None;
-        pending.steps.clear();
+        pending.step = None;
+        pending.since = chrono::Local::now().fixed_offset();
         let id = prep.id.clone();
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let (updates, wake) = (Arc::clone(&inbox), waker.clone());
@@ -1836,13 +1890,7 @@ impl Desk {
 
     pub(crate) fn start_progress(&mut self, serial: u64, step: String) {
         if let Some(pending) = self.pending_starts.get_mut(&serial) {
-            if pending.steps.last() == Some(&step) {
-                return;
-            }
-            if pending.steps.len() == 8 {
-                pending.steps.remove(0);
-            }
-            pending.steps.push(step);
+            pending.step = Some(step);
             pending.refresh_feed();
             self.again = true;
         }
@@ -1923,16 +1971,32 @@ impl Desk {
                     self.again = true;
                     return;
                 }
-                let pending = self.pending_starts.remove(&serial).expect("pending start");
+                let mut pending = self.pending_starts.remove(&serial).expect("pending start");
                 self.pages.close_pending(serial);
                 if let Some(route) = route {
                     self.restored.pin_start_route(&key, route);
                 }
                 self.open_started(&key, Some(crate::panes::Resource::Page(serial)));
+                self.remember_sources(&pending.draft);
                 if has_draft {
-                    self.finish_first_draft(&key, &pending.draft, pending.images, incarnation);
-                } else {
-                    self.remember_sources(&pending.draft);
+                    pending
+                        .composer
+                        .session_made(incarnation, pending.draft.aim);
+                    self.move_composer(&key, pending.composer);
+                }
+                if let Some(at) = self.tabs.find(&key)
+                    && let Some(tab) = self.tabs.get_mut(at)
+                {
+                    tab.data.stand_in(pending.feed, pending.draft.title());
+                    self.workbench.hand_over(
+                        crate::panes::Resource::Page(serial),
+                        crate::panes::Resource::Session(tab.serial),
+                    );
+                    // before the session's first rows, which take the place
+                    // of the ones on screen
+                    if let Some(opening) = tab.data.composer.take_announced() {
+                        self.wiring.hub().show_opening(&key, opening.0.as_deref());
+                    }
                 }
             }
             Err(error) => {
@@ -1950,7 +2014,7 @@ impl Desk {
                         "Setup may still be running or may need to resume. Retry uses the same session ID. {error}"
                     )
                 } else {
-                    format!("Could not start the session: {error}")
+                    error.to_string()
                 });
                 self.pending_starts.get_mut(&serial).unwrap().refresh_feed();
             }
@@ -1979,7 +2043,7 @@ impl Desk {
         } else if keep {
             let pending = self.pending_starts.get_mut(&serial).expect("pending start");
             pending.confirm_discard = false;
-            pending.draft.focus = true;
+            pending.composer.focus();
             if let Some(answer) = pending.deferred_answer.take() {
                 self.pending_created(serial, answer);
             }
@@ -1991,101 +2055,170 @@ impl Desk {
         let Some(pending) = self.pending_starts.get_mut(&serial) else {
             return;
         };
+        if pending
+            .draft
+            .prep
+            .as_ref()
+            .is_some_and(|p| p.failed.is_none())
+        {
+            let now = ui.frame_time().now;
+            if pending
+                .ticked
+                .is_none_or(|last| now >= last + crate::feed::view::TICK)
+            {
+                pending.ticked = Some(now);
+                pending.refresh_feed();
+            }
+            ui.request_frame_at(now + crate::feed::view::TICK);
+        }
         pending.feed.declare(ui);
         if pending.confirm_discard {
             self.confirm_pending_discard(ui, serial);
             return;
         }
+        let StartRequest::Volume(create) = &pending.draft.prep.as_ref().expect("request").create
+        else {
+            unreachable!()
+        };
+        let settings = &create.settings;
+        pending
+            .composer
+            .set_settings(&settings.provider, &settings.model, &settings.effort);
+        let view = composer::View {
+            mode: composer::Mode::Compose,
+            machine: None,
+            question: None,
+            running: false,
+            shell_running: false,
+            closed: false,
+            pending: 0,
+            waiting: &[],
+            keys: &self.keys,
+            plan: None,
+            planning_pending: None,
+            open_turn: None,
+            voice: false,
+        };
+        let box_was = pending.composer.field.text().to_owned();
+        let out = composer::show(
+            ui,
+            &self.styles,
+            &mut pending.composer,
+            &view,
+            &mut self.marks,
+            None,
+        );
         let prep = pending.draft.prep.as_ref().expect("create request");
-        let mut retry = false;
-        let mut edit = false;
-        let mut remove = None;
-        let mut preparations = Vec::new();
-        let field_id = Id::new("message-field");
-        let field = conversation_field(ui);
-        ui.container(Id::new("composer"), &conversation_frame(), |ui| {
-            ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
-                ui.label(
-                    Id::new("pending-label"),
-                    "Not sent yet",
-                    &self.styles.small,
-                    false,
-                );
-                if prep.failed.is_some() {
-                    ui.container(Id::new("setup-actions"), &Style::row().gap(8.0), |ui| {
-                        retry = start::button(ui, &self.styles, Id::new("retry"), "Retry", true);
-                        if !prep.uncertain {
-                            edit = start::button(
-                                ui,
-                                &self.styles,
-                                Id::new("edit-sources"),
-                                "Edit sources",
-                                false,
-                            );
-                        }
-                    });
-                }
-                for chip in pending.images.chips() {
-                    ui.container(
-                        Id::new("attachment").with(chip.id),
-                        &Style::row().gap(8.0),
-                        |ui| {
-                            ui.label(Id::new("name"), &chip.name, &self.styles.small, true);
-                            let detail = match &chip.state {
-                                crate::chrome::attach::State::Failed(why) => why,
-                                _ => &chip.detail,
-                            };
-                            ui.label(Id::new("detail"), detail, &self.styles.small, true);
-                            if start::button(
-                                ui,
-                                &self.styles,
-                                Id::new("remove"),
-                                "Remove attachment",
-                                false,
-                            ) {
-                                remove = Some(chip.id);
-                            }
-                        },
-                    );
-                }
-                if ui.focus_requests_allowed() && std::mem::take(&mut pending.draft.focus) {
-                    ui.focus(field_id);
-                }
-                let full = ui.scoped(field_id);
-                ui.accept_pasted_image(full);
-                pending.draft.refs.follow_edits(&pending.draft.message);
-                pending.draft.refs.paint_marks(&mut pending.draft.message);
-                let mut pills = pending.draft.refs.keys(&pending.draft.message);
-                let response = ui.text_field_with_hook(
-                    field_id,
-                    &mut pending.draft.message,
-                    "First message",
-                    &field,
-                    &mut pills,
-                );
-                let asked = std::mem::take(&mut pills.asked);
-                pending.draft.refs.asked(&asked);
-                pending.draft.refs.follow_edits(&pending.draft.message);
-                preparations.extend(
-                    ui.drain_pasted_images_for(full)
-                        .map(|image| pending.images.paste(image)),
-                );
-                retry |= response.submitted && prep.failed.is_some();
-            });
-        });
-        if let Some(id) = remove {
-            pending.images.remove(id);
+        // an answer that was lost leaves only the same request to send
+        let act = pending
+            .actions
+            .declare(ui, &self.styles, Id::new("feed"), !prep.uncertain);
+        self.pending_outcome(serial, &out, &box_was);
+        match act {
+            Some(note::SetupAct::Retry) => self.send_pending_start(serial),
+            Some(note::SetupAct::Edit) => self.edit_pending_sources(serial),
+            None => {}
         }
+    }
+
+    /// Carries out what the reader did in the composer of a session that
+    /// does not exist yet: messages wait, and commands say why they cannot.
+    fn pending_outcome(&mut self, serial: u64, out: &composer::Outcome, box_was: &str) {
+        const LATER: &str = "Commands work once the session is ready; your draft is kept.";
+        let pending = self.pending_starts.get_mut(&serial).expect("pending start");
+        let composer = &mut pending.composer;
         let owner = pending.owner;
-        for work in preparations {
+        let work: Vec<_> = out
+            .pasted
+            .iter()
+            .map(|image| composer.attach.paste(image.clone()))
+            .collect();
+        if let Some(id) = out.chips.remove {
+            composer.attach.remove(id);
+        }
+        if out.submitted.is_some() || out.shell.is_some() {
+            composer.hold_message();
+        }
+        if out.aim.is_some() || out.command.is_some() || out.fork.is_some() {
+            composer.set_aim(None);
+            composer.set_box(box_was);
+            composer.say(LATER);
+        }
+        self.again |= *out != composer::Outcome::default();
+        for work in work {
             self.local_attachment_work(owner, work);
         }
-        if retry {
-            self.send_pending_start(serial);
+    }
+
+    /// The composer of a started session's page becomes its tab's.
+    fn move_composer(&mut self, key: &SessionKey, composer: Composer) {
+        if let Some(at) = self.tabs.find(key)
+            && let Some(tab) = self.tabs.get_mut(at)
+        {
+            tab.data.composer = composer;
+            tab.data.composer.focus();
         }
-        if edit {
-            self.edit_pending_sources(serial);
+        self.again = true;
+    }
+
+    /// Asks the server to prepare a session's sources again.
+    pub(crate) fn retry_sources(&mut self, tab_index: usize) {
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        let host = NoticeHost::Resource(crate::panes::Resource::Session(tab.serial));
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        self.wiring.hub().retry_workspace(&tab.key, move |answer| {
+            if let Err(error) = answer {
+                let why = format!("Could not retry: {error}");
+                inbox.push(Mail::SourcesRetry(host, why), &waker);
+            }
+        });
+    }
+
+    /// Opens Home with the sources and the message of a session whose
+    /// sources failed. The session stays as it is: its request fixed them.
+    pub(crate) fn edit_sources(&mut self, tab_index: usize) {
+        if self.start.is_some() {
+            self.notify("Close the other New session tab before editing these sources.".into());
+            return;
         }
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        let rows = &tab.data.snapshot().rows;
+        let sources = rows.iter().take(64).find_map(|row| match &*row.body {
+            ev_live::RowBody::Setup(line) if line.sources.is_some() => {
+                Some(line.repository.clone())
+            }
+            _ => None,
+        });
+        let message = tab
+            .data
+            .message(0)
+            .map_or_else(String::new, |(range, role)| {
+                tab.data.message_source(range, role)
+            });
+        let Some(sources) = sources else {
+            return;
+        };
+        // the pills are written as the reader would type them; the message
+        // may name them already, as Start leaves their words in it
+        let missing: Vec<_> = sources
+            .split(", ")
+            .map(|source| format!("@{source}"))
+            .filter(|source| !message.contains(source.as_str()))
+            .collect();
+        let text = format!("{} {message}", missing.join(" "));
+        self.open_home();
+        if let Some(start) = &mut self.start {
+            start.message.set_text(text.trim());
+            start.refs.reset(&start.message);
+            let all = 0..start.message.text().len();
+            start.refs.lift(&mut start.message, all, &|_| false);
+            start.focus = true;
+        }
+        self.again = true;
     }
 
     fn edit_pending_sources(&mut self, serial: u64) {
@@ -2095,11 +2228,13 @@ impl Desk {
             return;
         }
         let mut pending = self.pending_starts.remove(&serial).expect("pending start");
-        pending.draft.prep = None;
-        pending.draft.focus = true;
-        self.start = Some(pending.draft);
+        self.home_images = std::mem::replace(
+            &mut pending.composer.attach,
+            crate::chrome::attach::Attachments::local(),
+        );
+        let later = pending.composer.later_text();
+        self.reopen_home(pending.draft, &later);
         self.home_owner = pending.owner;
-        self.home_images = pending.images;
         self.pages.close_pending(serial);
         let (home, _) = self.pages.open(Page::Home);
         self.panes
@@ -2107,6 +2242,20 @@ impl Desk {
         self.derive_selection();
         self.tabs_changed();
         self.leave_page();
+    }
+
+    /// Home as Start left it, with what was typed since after it.
+    fn reopen_home(&mut self, mut draft: Start, later: &str) {
+        draft.prep = None;
+        draft.sent = None;
+        draft.focus = true;
+        if !later.is_empty() {
+            let end = draft.message.text().len();
+            draft.message.select(end, end);
+            draft.message.insert(&format!("\n{later}"));
+            draft.refs.follow_edits(&draft.message);
+        }
+        self.start = Some(draft);
     }
 
     /// Sends the request of the page's session.
@@ -2241,23 +2390,19 @@ impl Desk {
         if started.kind == Kind::Home {
             self.remember_sources(started);
         }
-        let draft = started.message.text();
-        let text = if started.refs.only_pills(&started.message) {
-            ""
-        } else if draft.trim_start().starts_with('!') {
-            // Preserve indentation; only a literal first character triggers shell mode.
-            draft
-        } else {
-            draft.trim()
+        let now = started.message.text();
+        // typed after Start: the next message, not more of this one
+        let (first, later) = match &started.sent {
+            Some((sent, first)) => {
+                let later = now.strip_prefix(sent.as_str()).unwrap_or(now);
+                (first.clone(), later.trim_start())
+            }
+            None => (started.first_message(), ""),
         };
-        if let Some(at) = self.tabs.find(key)
-            && let Some(tab) = self.tabs.get_mut(at)
-        {
-            tab.data
-                .composer
-                .start_draft(text, images, incarnation, started.aim);
-        }
-        self.again = true;
+        let mut composer = Composer::new(later);
+        composer.start_with(&first, images, false);
+        composer.session_made(incarnation, started.aim);
+        self.move_composer(key, composer);
     }
 
     /// Begins the handed-off setup only for the session the create reply named.
@@ -2283,10 +2428,7 @@ impl Desk {
                 composer.planning_request(request, true);
             }
             Some(Aim::Goal) => {
-                let text = composer.field.text().to_owned();
-                composer.cancel_initial();
-                composer.set_box(&format!("/goal {text}"));
-                composer.dismiss();
+                let text = composer.take_objective().unwrap_or_default();
                 let request = hub.request_submit(
                     key,
                     ev_live::Command::Goal(ev_live::GoalCommand::set(
@@ -2296,12 +2438,14 @@ impl Desk {
                     )),
                     binding.clone(),
                 );
-                composer.aim_request(request, "change the goal", Aim::Goal);
+                composer.goal_request(request, &text);
             }
             None => {}
         }
         let key = key.clone();
-        for work in composer.attach.start_uploads(&binding) {
+        // only what was entered: an image still above the box goes nowhere
+        let chips = composer.held_chips();
+        for work in composer.attach.start_uploads_of(&chips, &binding) {
             self.attach_start_bound(&key, work, binding.clone());
         }
         self.again = true;
@@ -2528,7 +2672,15 @@ impl Desk {
                     start: out.start_rect,
                 });
         }
-        self.home_action(start, &out, start.can_retry())
+        let did = self.home_action(start, &out, start.can_retry());
+        start.field = out.field;
+        if matches!(did, HomeDid::Send) {
+            start.after = std::mem::take(&mut out.after);
+        } else if !out.after.is_empty() {
+            start.message.insert(&out.after);
+            self.again = true;
+        }
+        did
     }
 
     /// Keeps the folder rows this frame painted, under `route`, for the keys
@@ -2775,8 +2927,15 @@ impl Desk {
             match self.declare_home(ui, &mut start) {
                 HomeDid::Nothing => {}
                 HomeDid::Send => {
+                    let (field, after) = (start.field, std::mem::take(&mut start.after));
                     self.start = Some(start);
                     self.begin_home();
+                    // the page that took over continues what is being typed
+                    if let Some(start) = &mut self.start {
+                        start.message.insert(&after);
+                    } else if let Some(pending) = self.pending_starts.values_mut().last() {
+                        pending.composer.continue_field(field, &after);
+                    }
                     return;
                 }
                 HomeDid::Retry => {

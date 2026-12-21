@@ -76,7 +76,8 @@ impl RowMenu {
 /// archived, "Retry archive cleanup" for an archived one whose
 /// workspace is still to be cleaned up, and nothing for one that is
 /// done (`144c5067:crates/ev-view/src/root/card.rs:984`). Archiving a
-/// closed session would write a review it never had.
+/// closed session would write a review it never had. An assistant that is
+/// open is not archived: it does not end.
 pub fn archive_label(summary: &ev_live::Summary) -> Option<&'static str> {
     let closed = summary.status == ev_live::SessionStatus::Closed;
     let pending = summary
@@ -85,6 +86,7 @@ pub fn archive_label(summary: &ev_live::Summary) -> Option<&'static str> {
         .and_then(|e| e.archive.as_ref())
         .is_some_and(|a| a.cleanup_pending);
     match (closed, pending) {
+        (false, _) if summary.is_assistant() => None,
         (false, _) => Some("Archive"),
         (true, true) => Some("Retry archive cleanup"),
         (true, false) => None,

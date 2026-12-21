@@ -8,9 +8,10 @@
 //! a click unfolds it. The end is a quiet line: "Worked for 2m 5s", the
 //! tokens and the cost, then the error of a failed turn in the failure
 //! color, cut to the line as the old viewer cuts it; for a connection
-//! without an API key, a button to its settings. What the model received
+//! without an API key, a button to its settings. The files the turn
+//! changed are over it, in a card (see `edited`). What the model received
 //! opens from the prompt's own controls; a turn with no prompt bubble
-//! keeps "Prompt" at the end line's right.
+//! keeps "Context" at the end line's right.
 
 use std::fmt::Write as _;
 
@@ -18,7 +19,7 @@ use ev_draw::geom::{Point, Rect};
 use ev_live::row::{TurnEndRow, TurnHead, TurnState};
 use ev_ui::slot;
 
-use super::{Canvas, LABEL, LEVEL, fmt, lined, lines_guess, tint};
+use super::{Canvas, LABEL, LEVEL, edited, fmt, lined, lines_guess, tint};
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::theme::slots;
@@ -83,7 +84,7 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
 /// The end of a turn.
 pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     let st = c.st;
-    let mut top = 0.0;
+    let mut top = edited::card(c, &end.edited);
     let (x, right) = (c.left, c.right());
     // recovery guidance wraps in full, with its action below it
     // (`144c5067:crates/ev-view/src/session/credentials.rs:30-64`).
@@ -112,9 +113,9 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         // (`144c5067:crates/ev-view/src/session/credentials.rs:65`).
         top = rect.y + rect.h + ACTION_GAP;
     }
-    // a turn with no prompt bubble keeps its Prompt here, at the right;
+    // a turn with no prompt bubble keeps its Context here, at the right;
     // its room is taken first
-    let prompt = end.prompt_here.then(|| c.width("Prompt", st.small));
+    let prompt = end.prompt_here.then(|| c.width("Context", st.small));
     let prompt_x = prompt.map_or(right, |w| right - w);
     let right = prompt.map_or(right, |_| prompt_x - GAP);
     let label = c.fit(&end.label, st.small, (right - x).max(0.0));
@@ -147,10 +148,10 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         c.label(&shown, st.error, at, top);
     }
     if let Some(width) = prompt {
-        c.label("Prompt", st.small, prompt_x, top);
+        c.label("Context", st.small, prompt_x, top);
         c.hit(
             Rect::new(prompt_x - 4.0, top, width + 4.0, END_LINE),
-            Hit::Prompt,
+            Hit::Context,
         );
     }
     top + END_LINE
@@ -164,7 +165,8 @@ const ACTION_GAP: f32 = crate::theme::space::S8;
 
 /// The end's height includes recovery guidance, its action and summary.
 pub fn estimate_end(end: &TurnEndRow, width: f32) -> f32 {
-    if let Some(connection) = &end.missing_key {
+    let card = edited::height(end.edited.len());
+    card + if let Some(connection) = &end.missing_key {
         // count the heading's pieces without allocating in the estimate.
         (lines_guess("No API key for connection ", width, 7.2)
             + lines_guess(connection, width, 7.2))

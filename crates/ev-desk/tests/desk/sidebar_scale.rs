@@ -18,6 +18,7 @@ use ev_draw::atlas::Atlas;
 use ev_draw::chunk::ChunkBuilder;
 use ev_draw::geom::{Rect, Scale};
 use ev_draw::text::{FixedShaper, ShapeCache};
+use ev_host::{Key, Modifiers, code};
 use ev_ui::Role;
 use ev_ui::surface::{Prepare, PrepareCx};
 
@@ -111,62 +112,70 @@ fn parent(rig: &Rig, role: Role, label: &str) -> Rect {
 }
 
 #[test]
-fn the_header_shares_the_rows_edges_and_its_rows_are_4_apart() {
+fn the_header_shares_the_rows_edges() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
     let width = rig.desk().sidebar_width();
-    // text on the text edge: the heading and the first filter's label
+    // the rows: 32 tall, one under the other, their fill where the cards'
+    // are and their label after a 16-point icon on the text edge
+    let new = node(&rig, Role::Button, "New session");
+    let more = node(&rig, Role::Button, "More");
+    for r in [new, more] {
+        assert!(near(r.h, 32.0), "{r:?}");
+        assert!(near(r.x, FILL) && near(r.x + r.w, width - FILL), "{r:?}");
+    }
+    assert!(near(more.y, new.y + new.h), "{new:?} {more:?}");
+    let label = node(&rig, Role::Label, "More");
+    assert!(near(label.x, TEXT + 16.0 + 8.0), "{label:?}");
+    // the list's own line: its name on the text edge, two icon buttons
+    // that end with the cards
     let heading = node(&rig, Role::Label, "Sessions");
     assert!(near(heading.x, TEXT), "{heading:?}");
-    let machines = node(&rig, Role::Button, "All machines");
-    assert!(near(machines.x, FILL), "{machines:?}");
-    let machines_text = node(&rig, Role::Label, "All machines");
-    assert!(near(machines_text.x, TEXT), "{machines_text:?}");
-    // the field's box on the fill edges, its text after a 16-point icon
+    let filter = node(&rig, Role::Button, "Filter sessions");
+    let search = node(&rig, Role::Button, "Search sessions");
+    assert!(near(filter.x + filter.w, search.x), "{filter:?} {search:?}");
+    assert!(near(search.x + search.w, width - FILL), "{search:?}");
+    // the field takes that line, and moves nothing under it
+    rig.click_label("Search sessions");
+    rig.nudge();
     let field = parent(&rig, Role::TextField, "Search sessions");
     assert!(
-        near(field.x, FILL) && near(field.x + field.w, width - FILL) && near(field.h, 28.0),
+        near(field.x, FILL) && near(field.x + field.w, width - FILL),
+        "{field:?}"
+    );
+    assert!(
+        near(field.y, search.y) && near(field.h, search.h),
         "{field:?}"
     );
     let text = node(&rig, Role::TextField, "Search sessions");
     assert!(near(text.x, TEXT + 16.0 + 8.0), "{text:?}");
-    // the buttons at the right end where the rows' cards end
-    for (role, label) in [
-        (Role::Button, "More"),
-        (Role::Button, "Notification center"),
-    ] {
-        let r = node(&rig, role, label);
-        assert!(near(r.x + r.w, width - FILL), "{label}: {r:?}");
-    }
-    let more = node(&rig, Role::Label, "More");
-    assert!(near(more.x + more.w, width - TEXT), "{more:?}");
-    // three control-tall rows, 4 apart
-    let new = node(&rig, Role::Button, "New");
-    let rows = [new, field, machines];
-    for r in rows {
-        assert!(near(r.h, 28.0), "{r:?}");
-    }
-    for pair in rows.windows(2) {
-        assert!(near(pair[1].y - (pair[0].y + pair[0].h), 4.0), "{pair:?}");
-    }
 }
 
 #[test]
-fn the_filters_stack_when_both_labels_do_not_fit_beside_each_other() {
+fn an_empty_search_goes_when_the_reader_leaves_it() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
-    let machines = node(&rig, Role::Button, "All machines");
-    let projects = node(&rig, Role::Button, "All projects");
-    assert!(near(machines.y, projects.y), "one row at 272");
-    rig.desk().set_sidebar_width(200.0);
+    let has_field = |rig: &Rig| {
+        let geometry = rig.script.handler().geometry();
+        geometry
+            .iter()
+            .any(|n| n.role() == Role::TextField && n.label() == "Search sessions")
+    };
+    rig.click_label("Search sessions");
     rig.nudge();
-    let machines = node(&rig, Role::Button, "All machines");
-    let projects = node(&rig, Role::Button, "All projects");
-    // two rows, 4 apart, both on the fill edge
-    assert!(
-        near(projects.y, machines.y + machines.h + 4.0)
-            && near(machines.x, FILL)
-            && near(projects.x, FILL),
-        "{machines:?} {projects:?}"
-    );
+    assert!(has_field(&rig));
+    // words keep it, and Escape takes the words, then the field
+    rig.type_text("zz");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(has_field(&rig), "Escape cleared the words");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.nudge();
+    assert!(!has_field(&rig), "and then closed the field");
+    // a click elsewhere closes an empty one
+    rig.click_label("Search sessions");
+    rig.nudge();
+    rig.cmd('l', code::L);
+    rig.nudge();
+    rig.nudge();
+    assert!(!has_field(&rig), "the keyboard went elsewhere");
 }

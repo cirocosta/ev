@@ -623,6 +623,8 @@ pub struct Fixture {
     pub stall: Arc<std::sync::atomic::AtomicBool>,
     /// Events the server records after the replay: `Bus::append` fills it.
     pub later: Arc<std::sync::Mutex<Vec<ev_live::Signal>>>,
+    /// The lines of those events, which the journal also has.
+    appended: Arc<std::sync::Mutex<Vec<u8>>>,
     /// The blobs the session keeps, by reference; a blob not in it yet is
     /// waited for.
     pub blobs: Blobs,
@@ -700,6 +702,7 @@ impl Fixture {
             plan_receipt: Arc::clone(&self.plan_receipt),
             plan_queue_error: Arc::clone(&self.plan_queue_error),
             later: Arc::clone(&self.later),
+            appended: Arc::clone(&self.appended),
             blobs: Arc::clone(&self.blobs),
             facts: Arc::clone(&self.facts),
             host: Arc::clone(&self.host),
@@ -736,6 +739,7 @@ impl Fixture {
             hold: Arc::default(),
             stall: Arc::default(),
             later: Arc::default(),
+            appended: Arc::default(),
             blobs: Arc::default(),
             children: std::collections::HashMap::new(),
             facts: Arc::default(),
@@ -805,6 +809,39 @@ macro_rules! forward_fixture_commands {
 pub(crate) use forward_fixture_commands;
 
 impl ev_live::Source for Fixture {
+    fn transcript_route(
+        &self,
+        _machine: &str,
+        origin: &ev_live::DirectoryRoute,
+    ) -> Option<ev_live::DirectoryRoute> {
+        Some(origin.clone())
+    }
+
+    fn records(
+        &self,
+        session: SessionKey,
+        _expected: String,
+        _route: ev_live::DirectoryRoute,
+        after: u64,
+    ) -> ev_live::BoxFuture<'static, Result<bytes::Bytes, ev_live::RequestError>> {
+        let mut lines = Vec::new();
+        let child = self.children.get(&*session.id);
+        for event in child.unwrap_or(&self.events) {
+            serde_json::to_writer(&mut lines, event).expect("an event");
+            lines.push(b'\n');
+        }
+        if child.is_none() {
+            lines.extend_from_slice(&self.appended.lock().unwrap());
+        }
+        // one line a page, so that every test pages
+        let next = lines.split_inclusive(|&byte| byte == b'\n').find(|line| {
+            let event: serde_json::Value = serde_json::from_slice(line).expect("an event");
+            event["seq"].as_u64().is_some_and(|seq| seq > after)
+        });
+        let page = bytes::Bytes::copy_from_slice(next.unwrap_or_default());
+        Box::pin(async { Ok(page) })
+    }
+
     fn fork(
         &self,
         source: SessionKey,
@@ -1264,6 +1301,7 @@ pub struct Bus {
     plan_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::Accepted>>>,
     plan_queue_error: Arc<std::sync::Mutex<Option<ev_live::RequestError>>>,
     pub later: Arc<std::sync::Mutex<Vec<ev_live::Signal>>>,
+    appended: Arc<std::sync::Mutex<Vec<u8>>>,
     pub blobs: Blobs,
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
@@ -1467,6 +1505,11 @@ impl Bus {
             ev_live::Signal::Event(Box::new(serde_json::from_str(line).expect("an event")))
         });
         self.later.lock().expect("later").extend(events);
+        let mut appended = self.appended.lock().expect("appended");
+        for line in lines.lines() {
+            appended.extend_from_slice(line.as_bytes());
+            appended.push(b'\n');
+        }
     }
 
     /// Publish a new live route for the same listed session.

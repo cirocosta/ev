@@ -115,6 +115,7 @@ impl Atlas {
                 recorded,
                 removing: false,
                 uncertain: false,
+                opening: false,
             })
             .collect();
         Self {

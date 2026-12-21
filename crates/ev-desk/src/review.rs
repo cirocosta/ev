@@ -164,7 +164,8 @@ impl WorktreeSide {
 
 enum OpenReview {
     Commit(OpenCommit),
-    Worktree(WorktreeSide),
+    /// A side of the worktree, at a file of it when one is named.
+    Worktree(WorktreeSide, Option<String>),
     Pull(OpenPull),
 }
 
@@ -254,6 +255,21 @@ impl<'de> serde::Deserialize<'de> for PullTarget {
             Raw::Named { number, repository } => Self { number, repository },
         })
     }
+}
+
+/// Where `path` is in `files`, whose names start at the root of the
+/// checkout: a path from a session names the same file in full.
+fn place(files: &[File], path: &str) -> Option<usize> {
+    let named = |file: &File| !file.unreadable_path && file.path == path;
+    files.iter().position(named).or_else(|| {
+        files.iter().position(|file| {
+            !file.unreadable_path
+                && path.starts_with('/')
+                && path
+                    .strip_suffix(&*file.path)
+                    .is_some_and(|root| root.ends_with('/'))
+        })
+    })
 }
 
 /// Two names are the same GitHub repository when their owner and name agree
@@ -834,7 +850,13 @@ impl Review {
         self.invalidate();
         self.clear_patch(None);
         self.patch.groups = groups;
+        let files: Vec<File> = files;
+        let asked = self.initial_file.take();
+        let asked = asked.and_then(|path| place(&files, &path));
         self.patch.set_files(files);
+        if let Some(index) = asked {
+            self.pick_file(index);
+        }
         self.diff_dirty = true;
         self.reset_diff = true;
     }
@@ -940,9 +962,7 @@ impl Review {
             }
             (Received::Answer(Answer::Files(files)), Operation::Files { .. }) => {
                 if let Some(path) = self.initial_file.take()
-                    && let Some(index) = files
-                        .iter()
-                        .position(|file| !file.unreadable_path && file.path == path)
+                    && let Some(index) = place(&files, &path)
                 {
                     self.patch.selected = index;
                     self.patch.jump = Some(index);
@@ -1121,6 +1141,19 @@ impl Review {
         }
     }
 
+    /// Turns to `path` of the changed files, now or once they are known.
+    fn read_file(&mut self, path: String) {
+        match self
+            .patch
+            .files
+            .as_deref()
+            .and_then(|files| place(files, &path))
+        {
+            Some(index) => self.pick_file(index),
+            None => self.initial_file = Some(path),
+        }
+    }
+
     fn pick_file(&mut self, index: usize) {
         self.patch.selected = index;
         self.patch.jump = Some(index);
@@ -1245,6 +1278,29 @@ impl Desk {
         }
     }
 
+    /// Opens what is not staged where `owner` works, at `path` when one is
+    /// named. False when that directory is not one Git can read from here.
+    pub(crate) fn open_worktree_review(
+        &mut self,
+        origin: PaneId,
+        owner: &SessionKey,
+        path: Option<&str>,
+    ) -> bool {
+        let Some(root) = self.repository_review_root(owner) else {
+            return false;
+        };
+        self.open_review(
+            origin,
+            Arc::clone(&owner.machine),
+            root,
+            Some(OpenReview::Worktree(
+                WorktreeSide::Unstaged,
+                path.map(str::to_owned),
+            )),
+        );
+        true
+    }
+
     pub(crate) fn repository_review_root(&self, owner: &SessionKey) -> Option<String> {
         let session = self.tabs.get(self.tabs.find(owner)?)?;
         let facts = &session.data.facts().facts;
@@ -1279,7 +1335,7 @@ impl Desk {
             _ => None,
         };
         let worktree = match &open {
-            Some(OpenReview::Worktree(side)) => Some(*side),
+            Some(OpenReview::Worktree(side, _)) => Some(*side),
             _ => None,
         };
         let pull = match &open {
@@ -1314,6 +1370,10 @@ impl Desk {
                 })
                 .map(|view| view.serial)
         };
+        let file = match &open {
+            Some(OpenReview::Worktree(_, file)) => file.clone(),
+            _ => None,
+        };
         let serial = existing.unwrap_or_else(|| {
             let owner = SessionKey::new(&machine, "");
             let mut review = Review::new(&self.cx, machine, root, commit);
@@ -1322,7 +1382,7 @@ impl Desk {
                     review.initial_file = open.file;
                     review.patch.split = open.split;
                 }
-                Some(OpenReview::Worktree(side)) => review.set_worktree(side),
+                Some(OpenReview::Worktree(side, _)) => review.set_worktree(side),
                 Some(OpenReview::Pull(open)) => {
                     review.set_pull(open.target(), open.scope, open.title, open.monitor);
                 }
@@ -1330,6 +1390,11 @@ impl Desk {
             }
             self.push_view_in(origin, &owner, Body::Review(Box::new(review)))
         });
+        if let Some(file) = file
+            && let Some(review) = self.views.review_mut(serial)
+        {
+            review.read_file(file);
+        }
         self.show_view(serial);
     }
 

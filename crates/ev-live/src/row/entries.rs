@@ -5,14 +5,12 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use ev_protocol::{
-    EndReason, Entry, Fact, Item, Note, Query, Recall, Setup, State, Transcript, Turn,
-};
+use ev_protocol::{EndReason, Entry, Fact, Item, Note, Query, Recall, State, Transcript, Turn};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::model::{
     AsyncQuestionRow, MemoryFact, MemoryRow, NoteKind, NoteRow, QueryOption, QueryRow, RowBody,
-    SetupLine, SetupState, TurnEndRow, TurnHead, TurnState,
+    TurnEndRow, TurnHead, TurnState,
 };
 use super::tools;
 use super::{Fold, Piece, hints};
@@ -369,7 +367,13 @@ pub(super) fn end_state(status: &str) -> TurnState {
 /// The end row of a turn that ended. `bubble` says a user message of the
 /// turn has rows, whose controls carry the turn's Prompt; without one the
 /// end row carries it.
-pub fn turn_end(turn: &Turn, key: u64, machine: &Arc<str>, bubble: bool) -> Option<RowBody> {
+pub fn turn_end(
+    turn: &Turn,
+    key: u64,
+    machine: &Arc<str>,
+    cwd: &str,
+    bubble: bool,
+) -> Option<RowBody> {
     let (time, end) = turn.end.as_ref()?;
     let worked = (*time - turn.start).num_milliseconds();
     let missing = (end.reason == EndReason::Credentials && !end.connection.is_empty())
@@ -387,6 +391,7 @@ pub fn turn_end(turn: &Turn, key: u64, machine: &Arc<str>, bubble: bool) -> Opti
     let error = (!end.error.is_empty() && end.reason != EndReason::Compaction && missing.is_none())
         .then_some(end.error.as_str());
     Some(RowBody::TurnEnd(TurnEndRow {
+        edited: super::edited::files(turn, cwd),
         turn: super::RowId::of(super::Kind::TurnStart, key),
         state: end_state(&end.status),
         label,
@@ -517,7 +522,7 @@ fn viewer(client: &str) -> bool {
 
 pub fn plain_entry(entry: &Entry, cwd: &str, state: &State) -> Option<RowBody> {
     match entry {
-        Entry::Setup(setup) => Some(setup_line(setup)),
+        Entry::Setup(setup) => Some(super::setup::line(setup, "")),
         Entry::Note(Note::AsyncQuestion { id }) => async_question(state, id),
         Entry::Turn(_) => None,
         Entry::Note(n) => Some(RowBody::Note(note_row(n, None, cwd))),
@@ -542,25 +547,6 @@ pub(super) fn async_question(state: &State, id: &str) -> Option<RowBody> {
         attempt: card.attempt.as_deref().map(Into::into),
         delivery_uncertain: card.delivery_uncertain,
     }))
-}
-
-pub(super) fn setup_line(setup: &Setup) -> RowBody {
-    RowBody::Setup(SetupLine {
-        cwd: setup.path.as_str().into(),
-        repository: setup.repository.as_str().into(),
-        branch: setup.branch.as_str().into(),
-        state: if setup.failed {
-            SetupState::Failed
-        } else if setup.end.is_some() {
-            SetupState::Ready
-        } else {
-            SetupState::Pending
-        },
-        error: setup
-            .error
-            .as_ref()
-            .map(|e| format!("{}: {}", e.phase, e.message).into()),
-    })
 }
 
 #[cfg(test)]

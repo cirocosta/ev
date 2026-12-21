@@ -151,7 +151,7 @@ pub struct Out {
     pub(crate) rename_return: Option<Origin>,
     /// A change of the goal.
     pub(crate) goal: Option<Result<(GoalAct, GoalWitness), &'static str>>,
-    /// "Inspect loaded context and prompt" was chosen.
+    /// "Inspect transcript and context" was chosen.
     pub instructions: bool,
     /// The AI title and summary should be made again.
     pub refresh: bool,

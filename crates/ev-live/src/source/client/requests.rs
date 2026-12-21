@@ -681,6 +681,37 @@ pub(super) async fn create_session(
     })
 }
 
+pub(super) async fn has_assistant(inner: Arc<Inner>, machine: Arc<str>) -> bool {
+    let Some(routed) = inner.registry.routed(&machine) else {
+        return false;
+    };
+    routed
+        .capabilities()
+        .await
+        .is_ok_and(|capabilities| capabilities.assistant)
+}
+
+pub(super) async fn assistant(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+) -> Result<crate::CreatedSession, RequestError> {
+    // asking again answers the same session, so a lost answer is retried
+    // like any read
+    let info = transport_of(&inner, &machine)
+        .await?
+        .assistant()
+        .await
+        .map_err(|error| failure(&error, true, false))?;
+    inner.wake_listings();
+    Ok(crate::CreatedSession {
+        key: SessionKey {
+            machine,
+            id: info.id.as_str().into(),
+        },
+        incarnation: info.incarnation,
+    })
+}
+
 pub(super) async fn create_volume_session(
     inner: Arc<Inner>,
     machine: Arc<str>,
@@ -713,7 +744,7 @@ pub(super) async fn create_volume_session(
             client.ok_or_else(moved)?
         };
         client
-            .create_volume_session(&create, |step| {
+            .create_volume_session_early(&create, |step| {
                 if let Some(step) = step {
                     progress(step);
                 }
@@ -741,6 +772,18 @@ pub(super) async fn create_volume_session(
         },
         incarnation: info.incarnation,
     })
+}
+
+/// Asking twice is safe: the server leaves an attempt in progress alone.
+pub(super) async fn retry_workspace(
+    inner: Arc<Inner>,
+    session: SessionKey,
+) -> Result<(), RequestError> {
+    let client = client_of(&inner, &session.machine).await?;
+    tokio::task::spawn_blocking(move || client.retry_workspace(&session.id))
+        .await
+        .map_err(|_| RequestError::new("the retry did not return a result"))?
+        .map_err(|error| failure(&error, false, false))
 }
 
 fn volume_failure(error: &Error) -> RequestError {
@@ -1046,6 +1089,21 @@ pub(super) async fn transcript(
 ) -> Result<String, RequestError> {
     let transport = session_transport(&inner, &session.machine, Some(&route)).await?;
     let answer = transport.transcript(&session.id, &expected).await;
+    if !route.is_current() {
+        return Err(RequestError::new(crate::source::START_ROUTE_LOST));
+    }
+    answer.map_err(|error| RequestError::new(&client_error_text(&error)))
+}
+
+pub(super) async fn records(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    expected: String,
+    route: crate::DirectoryRoute,
+    after: u64,
+) -> Result<bytes::Bytes, RequestError> {
+    let transport = session_transport(&inner, &session.machine, Some(&route)).await?;
+    let answer = transport.records(&session.id, &expected, after).await;
     if !route.is_current() {
         return Err(RequestError::new(crate::source::START_ROUTE_LOST));
     }

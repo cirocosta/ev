@@ -41,10 +41,10 @@ fn the_project_filter_opens_the_project_page_with_its_repository_s_memory() {
             .any(|(_, n)| n == PROJECT_NAME)
     });
     rig.pump();
-    rig.click_label("All projects");
+    rig.click_label("Filter sessions");
     assert!(!says(&rig, "Project page"), "no project chosen, no page");
     rig.click_label(PROJECT_NAME);
-    rig.click_label(PROJECT_NAME);
+    rig.click_label("Filter sessions");
     rig.click_label("Project page");
     assert_eq!(rig.desk().project_page(), Some(PROJECT_ID));
     rig.settle("the repository's memory is listed", |desk| {

@@ -4,21 +4,20 @@
 //!
 //! ```text
 //!  sidebar (272)
-//!  o o o  <- ->  Home      [=]  (bell)
+//!  o o o  <- ->            [=]  (bell)
 //! ```
 //!
 //! It has the navigation controls 80 points from the left edge (below
 //! the traffic lights), the sidebar toggle and the bell at the right end.
-//! While the sidebar is hidden the toggle is the strip's. Home opens the
-//! start page. A press on the row's own background moves the window (see
+//! While the sidebar is hidden the toggle is the strip's. A press on the row's own background moves the window (see
 //! `Desk::event`).
 
 use ev_draw::color::Paint;
-use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Anchor, Edges, Id, Sizing, Style, Ui};
 
 use super::controls::{IconButton, icon_button};
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, Type, bleed, height, radius, role, side, size, space};
+use crate::theme::{Styles, Type, height, role, side, size, space};
 
 /// What the reader did in the toolbar.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -27,8 +26,6 @@ pub enum Act {
     Back,
     /// The forward arrow.
     Forward,
-    /// "Home".
-    Home,
     /// The sidebar's toggle.
     ToggleSidebar,
     /// The bell: opens or closes the notification panel.
@@ -63,15 +60,8 @@ pub fn inline_navigation(sidebar_width: f32) -> bool {
     sidebar_width >= size::INLINE_NAVIGATION
 }
 
-/// Back, forward and Home: two icon buttons and a text one, each a
-/// control tall, 4 apart.
-fn navigation(
-    ui: &mut Ui,
-    styles: &Styles,
-    facts: &Facts,
-    marks: &mut Vec<Mark>,
-    out: &mut Vec<Act>,
-) {
+/// Back and forward: two icon buttons, 4 apart.
+fn navigation(ui: &mut Ui, facts: &Facts, marks: &mut Vec<Mark>, out: &mut Vec<Act>) {
     let row = Style::row()
         .gap(space::S4)
         .align(Align::Start, Align::Center);
@@ -97,21 +87,6 @@ fn navigation(
             forward,
         ) {
             out.push(Act::Forward);
-        }
-        // Home opens the start page, as Cmd-N does; its word is in the
-        // second ink, as the arrows beside it are
-        let home = Style::row()
-            .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
-            .padding(Edges::xy(bleed::CHROME, 0.0))
-            .radius(radius::CONTROL)
-            .align(Align::Center, Align::Center);
-        if ui
-            .clickable(Id::new("home"), Role::Button, "Home", &home, |ui, _| {
-                ui.label(Id::new("l"), "Home", &styles.nav, false);
-            })
-            .clicked()
-        {
-            out.push(Act::Home);
         }
     });
 }
@@ -182,7 +157,7 @@ pub fn sidebar_bar(
         .align(Align::Start, Align::Center);
     ui.container(Id::new("side-bar"), &bar, |ui| {
         if inline {
-            navigation(ui, styles, facts, marks, out);
+            navigation(ui, facts, marks, out);
         }
         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         if icon_button(
@@ -204,7 +179,7 @@ pub fn sidebar_bar(
             .size(Sizing::GROW, Sizing::FIT)
             .padding(Edges::xy(side::FILL, space::S4));
         ui.container(Id::new("side-nav"), &row, |ui| {
-            navigation(ui, styles, facts, marks, out);
+            navigation(ui, facts, marks, out);
         });
     }
 }
@@ -215,9 +190,9 @@ mod tests {
 
     #[test]
     fn navigation_is_inline_from_the_old_default_width() {
-        assert!(inline_navigation(272.0));
+        assert!(inline_navigation(216.0));
         assert!(inline_navigation(300.0));
-        assert!(!inline_navigation(271.0));
+        assert!(!inline_navigation(215.0));
         assert!(!inline_navigation(200.0));
     }
 }

@@ -51,10 +51,11 @@ fn holding_at_the_diff_edge_scrolls_past_the_commit_intro() {
         .find(|clip| clip.y > y_before && clip.h > 80.0)
         .expect("part of the diff is below the introduction");
     let line = Type::MONO.line + space::S4;
+    // the first line of code: below the file's title and the skipped lines
     let x = patch.x + 126.0;
     let pointer = |kind, y| Event::Pointer(Pointer::new(kind, (x, y)).with_button(Button::Left));
 
-    rig.send(pointer(PointerKind::Down, patch.y + 2.5 * line + space::S8));
+    rig.send(pointer(PointerKind::Down, patch.y + 64.0 + 0.5 * line));
     rig.pump();
     let edge = patch.y + patch.h + 24.0;
     rig.send(pointer(PointerKind::Moved, edge));
@@ -575,10 +576,16 @@ fn history_opens_worktree_rows_in_the_stacked_reader() {
     let (_, head, _, _) = rig.rect_of("desk: open commits as tabs").unwrap();
     assert!(unstaged < staged && staged < head);
 
+    // uncommitted work is selected first: a click on its row opens it
     rig.click_label("Unstaged changes");
     assert!(rig.rect_of("Jump to file").is_some());
     assert!(rig.rect_of("View more").is_none());
     rig.click_label("Back to Changes");
+    rig.click_label("Staged changes");
+    assert!(
+        rig.rect_of("Jump to file").is_none(),
+        "selected, not opened"
+    );
     rig.click_label("Staged changes");
     assert!(rig.rect_of("Jump to file").is_some());
     assert!(rig.rect_of("Copy full commit SHA c4a2b75").is_none());
@@ -616,6 +623,7 @@ fn history_scrolls_the_body_and_file_rows_in_one_inspector() {
     rig.resize(1400.0, 420.0);
     rig.click_label("Changes");
     rig.click_label("History");
+    rig.click_label("desk: open commits as tabs");
     let short = "desk: compare two refs";
     let list = rig.rect_of(short).unwrap();
     let action = rig.rect_of("Open as tab").unwrap();

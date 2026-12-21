@@ -37,6 +37,7 @@ impl Deriver<'_> {
             turn,
             key,
             cwd: &transcript.state.session.cwd,
+            machine: self.machine,
         };
         let mut st = TurnRows {
             items: Vec::with_capacity(turn.items.len()),
@@ -162,7 +163,9 @@ impl Deriver<'_> {
             item.head = is_head;
         }
         st.rows = (rows.len() - 1) as u32;
-        if let Some(body) = entries::turn_end(turn, key, self.machine, st.last_user.is_some()) {
+        let cwd = &self.transcript.state.session.cwd;
+        if let Some(body) = entries::turn_end(turn, key, self.machine, cwd, st.last_user.is_some())
+        {
             let id = RowId::of(Kind::TurnEnd, key);
             let old_end = old
                 .and_then(|(old_rows, _)| old_rows.last())
@@ -291,6 +294,7 @@ impl Deriver<'_> {
             turn,
             key,
             cwd: &transcript.state.session.cwd,
+            machine: self.machine,
         };
         self.replay_pending_note(st, &mut range, &cx);
         for i in range {
@@ -534,6 +538,7 @@ impl Deriver<'_> {
             turn,
             key,
             cwd: &transcript.state.session.cwd,
+            machine: self.machine,
         };
         let start = self.index.entries[entry].start;
         let (off, len, head) = {

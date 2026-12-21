@@ -776,6 +776,11 @@ impl Desk {
     /// attempt that another client's control refused arms the session:
     /// archiving it again takes control.
     pub fn archive(&mut self, key: &SessionKey) {
+        let snap = self.wiring.directory().load();
+        if snap.assistants.iter().any(|summary| summary.key == *key) {
+            self.notify("The assistant is one lasting conversation: it cannot be archived.".into());
+            return;
+        }
         // the server removes the workspace under an open file: refuse while
         // a file of the session or of a subagent under it has unsaved edits
         // or a save in flight, as a delete does

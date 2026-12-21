@@ -342,6 +342,17 @@ impl Source for ClientSource {
         ))
     }
 
+    fn has_assistant(&self, machine: Arc<str>) -> BoxFuture<'static, bool> {
+        Box::pin(requests::has_assistant(Arc::clone(&self.inner), machine))
+    }
+
+    fn assistant(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<crate::CreatedSession, RequestError>> {
+        Box::pin(requests::assistant(Arc::clone(&self.inner), machine))
+    }
+
     fn create_volume_session(
         &self,
         machine: Arc<str>,
@@ -355,6 +366,10 @@ impl Source for ClientSource {
             None,
             progress,
         ))
+    }
+
+    fn retry_workspace(&self, session: SessionKey) -> BoxFuture<'static, Result<(), RequestError>> {
+        Box::pin(requests::retry_workspace(Arc::clone(&self.inner), session))
     }
 
     fn create_routed_volume_session(
@@ -694,6 +709,22 @@ impl Source for ClientSource {
             session,
             expected,
             route,
+        ))
+    }
+
+    fn records(
+        &self,
+        session: SessionKey,
+        expected: String,
+        route: crate::DirectoryRoute,
+        after: u64,
+    ) -> BoxFuture<'static, Result<bytes::Bytes, RequestError>> {
+        Box::pin(requests::records(
+            Arc::clone(&self.inner),
+            session,
+            expected,
+            route,
+            after,
         ))
     }
 

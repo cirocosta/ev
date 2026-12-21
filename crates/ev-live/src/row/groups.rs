@@ -47,7 +47,7 @@ fn noun_index(name: &str) -> u8 {
 const NOUN_WORDS: [(&str, &str); NOUNS] = [
     ("ran a command", "ran {} commands"),
     ("read a file", "read {} files"),
-    ("edited a file", "edited {} files"),
+    ("made an edit", "made {} edits"),
     ("looked up machines", "looked up machines {} times"),
     ("searched once", "searched {} times"),
     ("used an agent", "used {} agents"),
@@ -61,6 +61,10 @@ const NOUN_WORDS: [(&str, &str); NOUNS] = [
     ("updated the plan", "updated the plan {} times"),
     ("used a tool", "used {} tools"),
 ];
+
+/// Which kinds a long run names, lowest first, in the order of
+/// [`NOUN_WORDS`].
+const RANK: [u8; NOUNS] = [1, 4, 0, 6, 5, 2, 3, 6, 6, 3, 6, 6, 3, 7, 5];
 
 /// What one item adds to its group.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -249,7 +253,8 @@ impl Agg {
     /// One sentence for the run, in the iOS app's `ToolSummary` words:
     /// "Ran 3 commands, read 2 files", or "2 thoughts" for a run with no
     /// calls. Past three kinds the rest are summed: "Ran 3 commands, read
-    /// 2 files, 4 other calls". Unlike iOS, "and thought" ends a run that
+    /// 2 files, 4 other calls", with the kinds that matter most first (see
+    /// [`RANK`]). Unlike iOS, "and thought" ends a run that
     /// also thought, so the thinking it holds is not hidden.
     fn label(&self) -> String {
         if self.calls == 0 {
@@ -271,7 +276,15 @@ impl Agg {
             add(memory_words(""), self.other - self.other_skipped);
             add(SKIPPED, self.other_skipped);
         } else {
-            for &n in &self.order {
+            // when not every kind has room, what changed the work comes
+            // before what only looked at it, and the plan after both
+            let mut order = [0; NOUNS];
+            let order = &mut order[..self.order.len()];
+            order.copy_from_slice(&self.order);
+            if self.order.len() + usize::from(self.skipped > 0) > PARTS {
+                order.sort_by_key(|&n| RANK[n as usize]);
+            }
+            for &n in &*order {
                 add(NOUN_WORDS[n as usize], self.nouns[n as usize]);
             }
             add(SKIPPED, self.skipped);

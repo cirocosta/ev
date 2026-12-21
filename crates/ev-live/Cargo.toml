@@ -21,10 +21,13 @@ probe = []
 # waits on the publisher (a Mutex<Arc> would make the UI wait on it).
 arc-swap = "1"
 async-channel.workspace = true
+# a journal line shares the buffer of the page it came in
+bytes = "1"
 chrono.workspace = true
 ev-client.workspace = true
 ev-gauge = { workspace = true, optional = true }
 ev-protocol.workspace = true
+memchr = "2"
 parking_lot = "0.12"
 pulldown-cmark.workspace = true
 rustc-hash = "2.1"

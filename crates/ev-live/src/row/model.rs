@@ -113,6 +113,18 @@ pub struct SetupLine {
     pub branch: Arc<str>,
     pub state: SetupState,
     pub error: Option<Arc<str>>,
+    /// What a session with sources says instead of its directory.
+    pub sources: Option<SourcesLine>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SourcesLine {
+    /// `Fetching main from GitHub`, then `ev · main @ bdcfcb7 · machine`.
+    pub text: Arc<str>,
+    /// The lines a settled one opens to.
+    pub detail: Arc<str>,
+    /// When the attempt under way began.
+    pub since: ev_protocol::Time,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -866,8 +878,22 @@ pub struct NoteRow {
     pub lines: (u64, u64),
 }
 
+/// A file a turn changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditedFile {
+    /// As the call named it.
+    pub path: Arc<str>,
+    /// Under the session's directory, relative to it.
+    pub shown: Arc<str>,
+    /// The lines it gained and lost over the whole turn.
+    pub added: u64,
+    pub removed: u64,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct TurnEndRow {
+    /// The files its calls changed, each once.
+    pub edited: Arc<[EditedFile]>,
     /// The turn's own row: what a Prompt control opens.
     pub turn: super::RowId,
     pub state: TurnState,

@@ -30,7 +30,7 @@
 //! which are unreachable ([`MachineStatus`]).
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -296,6 +296,8 @@ pub struct Extra {
     /// project starts with: its managed workspace's, else the origin of
     /// its checkout. Only a session with a project has one.
     pub repository: Option<Arc<str>>,
+    /// The session is its machine's assistant.
+    pub assistant: bool,
 }
 
 /// What a listing says of an archived session: whether its summary was
@@ -411,6 +413,11 @@ impl Summary {
         }
     }
 
+    /// Whether this is its machine's assistant.
+    pub fn is_assistant(&self) -> bool {
+        self.extra.as_ref().is_some_and(|extra| extra.assistant)
+    }
+
     /// Whether every field a source sets is equal; `depth` is the
     /// directory's.
     fn same_fields(&self, other: &Self) -> bool {
@@ -462,6 +469,7 @@ impl Extra {
             }),
             archive: ArchiveLine::of(info, strings),
             repository: repository_of(info).map(|r| strings.intern(r)),
+            assistant: info.assistant.is_some(),
         };
         (extra != Self::default()).then(|| Arc::new(extra))
     }
@@ -561,6 +569,9 @@ pub struct DirectorySnap {
     /// The machines heard from, by name. Shared between snapshots while
     /// unchanged.
     pub machines: Arc<[MachineSnap]>,
+    /// The assistant of each machine that has started one, by machine
+    /// name. Shared between snapshots while unchanged.
+    pub assistants: Arc<[Arc<Summary>]>,
     /// Counts the snapshots built, so a reader can tell two apart.
     pub generation: u64,
     /// The row regions that turn the rows of snapshot `prev_generation`
@@ -591,6 +602,7 @@ impl DirectorySnap {
             waiting: 0,
             total: 0,
             machines: Arc::from([]),
+            assistants: Arc::from([]),
             generation: 0,
             changes: Arc::from([]),
             prev_generation: 0,
@@ -663,6 +675,10 @@ pub struct Directory {
     children: FxHashMap<SessionKey, FxHashSet<SessionKey>>,
     machines: BTreeMap<Arc<str>, MachineEntry>,
     machines_snap: Option<Arc<[MachineSnap]>>,
+    /// The sessions that are an assistant, with those an assistant closed
+    /// when it went on in the next.
+    assistants: BTreeSet<SessionKey>,
+    assistants_snap: Option<Arc<[Arc<Summary>]>>,
     /// Members of parent cycles, and the member of each at which it is
     /// broken (a root).
     cycles: FxHashSet<SessionKey>,
@@ -761,6 +777,14 @@ impl Directory {
                 })
                 .collect()
         }));
+        let assistants = Arc::clone(self.assistants_snap.get_or_insert_with(|| {
+            self.assistants
+                .iter()
+                .filter_map(|key| self.by_key.get(key))
+                .filter(|entry| entry.summary.status != SessionStatus::Closed)
+                .map(|entry| Arc::clone(&entry.summary))
+                .collect()
+        }));
         Arc::new(DirectorySnap {
             rows: self.rows.clone(),
             shown: self.view.clone(),
@@ -776,6 +800,7 @@ impl Directory {
             waiting: self.waiting,
             total: u32::try_from(self.by_key.len()).unwrap_or(u32::MAX),
             machines,
+            assistants,
             generation: self.generation,
             changes,
             prev_generation,
@@ -980,6 +1005,10 @@ impl Directory {
             )
             .map(|entry| entry.summary);
         self.index_put(&summary);
+        if summary.is_assistant() {
+            self.assistants.insert(summary.key.clone());
+            self.assistants_snap = None;
+        }
         if let Some(old) = &old {
             self.count(old.status, false);
             // a status change does not move the link: skip the sets.
@@ -1008,6 +1037,9 @@ impl Directory {
         self.touch_children(key);
         let entry = self.by_key.remove(key)?;
         self.index_remove(key);
+        if self.assistants.remove(key) {
+            self.assistants_snap = None;
+        }
         self.touch(&entry.summary);
         self.count(entry.summary.status, false);
         self.child_of(entry.summary.parent.as_ref(), key, false);

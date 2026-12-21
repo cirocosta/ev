@@ -158,13 +158,22 @@ impl Desk {
                     tab.data.show_row(turn.0);
                 }
             }
-            Hit::Prompt => {
-                // "Prompt" ends a turn's last line, which names its turn
+            Hit::Context => {
+                // "Context" ends a turn's last line, which names its turn
                 if let RowBody::TurnEnd(end) = &*row.body {
                     let key = tab.key.clone();
-                    self.open_prompt(&key, end.turn.0);
+                    self.open_context(&key, end.turn.0);
                 }
             }
+            Hit::Edited(at) => {
+                if let RowBody::TurnEnd(end) = &*row.body
+                    && let Some(file) = end.edited.get(at as usize)
+                {
+                    let path = file.path.to_string();
+                    self.review_edits(tab_index, Some(&path));
+                }
+            }
+            Hit::ReviewEdits => self.review_edits(tab_index, None),
             Hit::Composer => self.resume_question_at(tab_index, click, &row),
             Hit::Card(act) => {
                 if click.hit.present {
@@ -173,6 +182,30 @@ impl Desk {
             }
         }
         self.again = true;
+    }
+
+    /// Opens the diff of the uncommitted changes where the session works,
+    /// at `path` when one is named. A session whose files this window
+    /// cannot read with Git opens the file itself.
+    fn review_edits(&mut self, tab_index: usize, path: Option<&str>) {
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        let key = tab.key.clone();
+        let origin = self.resource_origin(crate::panes::Resource::Session(tab.serial));
+        if let Some((origin, _)) = origin
+            && self.open_worktree_review(origin, &key, path)
+        {
+            return;
+        }
+        match path {
+            Some(path) => self.open_file_as_at(tab_index, path, 0, true),
+            None => {
+                self.notify(
+                    "The changes of this session are not in a Git checkout here".to_owned(),
+                );
+            }
+        }
     }
 
     fn recover_credential_at(&mut self, tab_index: usize, click: &Click, row: &ev_live::Row) {
@@ -418,6 +451,7 @@ impl Desk {
         let card = replying.as_deref().filter(|_| snap.question.is_none());
         let question = snap.question.as_deref().or(card);
         let mut card_reply = None;
+        let preparing = tab.data.preparing();
         let composer = &mut tab.data.composer;
         let plan_start_ready = out.aim != Some(composer::Aim::Plan)
             || out.submitted.is_none()
@@ -433,6 +467,8 @@ impl Desk {
             } else if let Some(binding) = &presented {
                 let blocked = if snap.closed {
                     Some(composer::CLOSED)
+                } else if preparing {
+                    Some("The workspace is not ready yet. Your command is kept.")
                 } else if snap
                     .facts
                     .planning
@@ -482,7 +518,20 @@ impl Desk {
         } else {
             !composer.shell_draft()
                 && out.submitted.is_some_and(|queue| {
-                    composer.cancel_initial();
+                    if composer.sends_behind() {
+                        composer.hold_message();
+                        // an image added before the session was made is
+                        // still here; earlier than that, the handoff
+                        // uploads what is held
+                        if let Some(binding) = &presented
+                            && !composer.starting()
+                        {
+                            let chips = composer.held_chips();
+                            let work = composer.attach.start_uploads_of(&chips, binding);
+                            start_uploads = Some((binding.clone(), work));
+                        }
+                        return true;
+                    }
                     if !queue && composer.planning_request_waiting() {
                         composer.stage_planning_send();
                         return false;
@@ -525,7 +574,6 @@ impl Desk {
                         .iter()
                         .any(|chip| matches!(chip.state, crate::chrome::attach::State::Local))
                     {
-                        composer.cancel_initial();
                         start_uploads =
                             Some((binding.clone(), composer.attach.start_uploads(binding)));
                         composer.say("Uploading photos. Press Enter again when they are ready.");
@@ -718,29 +766,6 @@ impl Desk {
         }
     }
 
-    /// Whether the Prompt page has its blocks.
-    pub fn prompt_loaded(&self) -> bool {
-        self.views
-            .prompt()
-            .is_some_and(|page| matches!(page.load, crate::chrome::prompt::Load::Ready { .. }))
-    }
-
-    /// Opens the Prompt view of `key` on the turn whose head row is
-    /// `turn`, and asks the data plane for its whole prompt.
-    pub fn open_prompt(&mut self, key: &SessionKey, turn: u64) {
-        use std::sync::Arc;
-        self.open_prompt_view(key, crate::chrome::prompt::Page::loading(key.clone(), turn));
-        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        let reply = key.clone();
-        self.wiring
-            .hub()
-            .turn_prompt(key, ev_live::RowId(turn), move |answer| {
-                let answer = answer.map(Arc::new).map_err(|e| e.to_string());
-                inbox.push(crate::wiring::Mail::Prompt(reply, turn, answer), &waker);
-            });
-        self.again = true;
-    }
-
     /// Begins a search in the active feed (Cmd-F), or selects the query
     /// of the one that shows. The keyboard goes back where it is now
     /// when the search closes: a view that covers the conversation (a
@@ -752,6 +777,15 @@ impl Desk {
             view.presentation.start();
             self.restore_focus = false;
             self.restore_to = None;
+            self.again = true;
+            return;
+        }
+        // a Transcript searches its journal
+        if let Some(crate::panes::Resource::View(serial)) = self.command_resource()
+            && !self.covered()
+            && let Some(page) = self.views.transcript_at_mut(serial)
+        {
+            page.search();
             self.again = true;
             return;
         }
@@ -988,7 +1022,7 @@ impl Desk {
         };
         for tab in self.tabs.iter_mut() {
             if let Some(text) = tab.data.composer.changed_draft() {
-                persist.draft(&tab.key, text);
+                persist.draft(&tab.key, &text);
             }
             if let Some(chips) = tab.data.composer.changed_chips() {
                 persist.chips(&tab.key, chips);

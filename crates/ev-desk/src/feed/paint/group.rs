@@ -5,7 +5,8 @@
 //! of a call's verb. While the group runs, the last call's hint or
 //! a running mark follows it. How many calls failed is in the failure
 //! color, and at
-//! the right the lines added and removed and the time it took. The items
+//! the right, while it runs, the lines added and removed, and the time
+//! it took. The items
 //! under the header are separate rows, nested one level deeper. A click
 //! anywhere on the header toggles the fold.
 
@@ -58,12 +59,19 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     if show_failed {
         room -= failed_width;
     }
+    // the counts of each edit add up while the run goes on. once it is
+    // over the turn's own list says what changed, each line once
+    let (added, removed) = if head.running {
+        (head.added, head.removed)
+    } else {
+        (0, 0)
+    };
     let mut changes_width = 0.0;
-    if head.added > 0 {
-        changes_width += c.width(&format!("+{}", head.added), st.faint) + space::S12;
+    if added > 0 {
+        changes_width += c.width(&format!("+{added}"), st.faint) + space::S12;
     }
-    if head.removed > 0 {
-        changes_width += c.width(&format!("-{}", head.removed), st.faint) + space::S4;
+    if removed > 0 {
+        changes_width += c.width(&format!("-{removed}"), st.faint) + space::S4;
     }
     let show_changes = changes_width <= room;
     if show_changes {
@@ -77,7 +85,7 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         ("", slots::FAINT),
         if show_timing { &timing } else { "" },
         if show_changes {
-            (head.added, head.removed)
+            (added, removed)
         } else {
             (0, 0)
         },

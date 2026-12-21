@@ -150,6 +150,9 @@ pub struct PendingInput {
     /// row stays, not recorded, until the events say what became of it
     /// or the same input is sent again.
     pub uncertain: bool,
+    /// The feed already shows it, as the message the session was started
+    /// with.
+    pub opening: bool,
 }
 
 /// Lines of an input a [`PendingInput`] keeps.
@@ -196,6 +199,9 @@ pub(crate) enum Local {
     Release,
     /// A child the follow watches published a snapshot.
     ChildChanged(SessionKey),
+    /// The message this client starts the session with, before the journal
+    /// has it, or that it will not be sent after all.
+    Opening(Option<Arc<str>>),
 }
 
 /// An input this client sent.
@@ -907,6 +913,11 @@ impl Folder {
                 }
             }
             Local::Ask(question) => question(self),
+            Local::Opening(text) => {
+                self.index.announce(text);
+                self.pending.news = true;
+                self.pending.rows = true;
+            }
             Local::Inline { call, open } => self.inline_child(call, open),
             Local::WatchCalls(on) => self.watch_calls(on),
             Local::WatchEdits(on) => self.watch_edits(on),
@@ -914,17 +925,6 @@ impl Folder {
             // the follow task reads the child's slot itself.
             Local::ChildChanged(_) => {}
         }
-    }
-
-    /// The instructions and the prompt of the turn whose head row is
-    /// `head`.
-    ///
-    /// # Errors
-    /// When `head` is not a turn of this session's rows, or the rows are
-    /// those of a session being replayed after a reset.
-    pub fn turn_prompt(&self, head: RowId) -> Result<crate::query::TurnPrompt, RequestError> {
-        let entry = self.entry_of_turn(head)?;
-        crate::query::turn_prompt(&self.transcript, entry)
     }
 
     /// Where a fork from the message one of whose rows is `row` cuts the
@@ -956,6 +956,25 @@ impl Folder {
                 .ok_or_else(not),
             _ => Err(not()),
         }
+    }
+
+    /// The row that shows journal line `seq`, when one does.
+    ///
+    /// # Errors
+    /// When the rows are those of a session being replayed after a reset.
+    pub fn row_of_line(&self, seq: u64) -> Result<Option<RowId>, RequestError> {
+        if self.stale {
+            return Err(RequestError::new("the session is replaying"));
+        }
+        let Some((entry, item)) = self.transcript.source(seq) else {
+            return Ok(None);
+        };
+        Ok(self
+            .index
+            .rows_of(entry, Some(item))
+            .filter(|rows| !rows.is_empty())
+            .and_then(|rows| self.rows.get(rows.start))
+            .map(|row| row.id))
     }
 
     /// The command and output of the shell call whose `Tool` row is
@@ -1067,16 +1086,6 @@ impl Folder {
             .collect())
     }
 
-    /// The transcript entry of the turn whose head row is `head`.
-    fn entry_of_turn(&self, head: RowId) -> Result<usize, RequestError> {
-        if self.stale {
-            return Err(RequestError::new("the session is replaying"));
-        }
-        self.index
-            .turn_of(head)
-            .ok_or_else(|| RequestError::new("that row is not a turn"))
-    }
-
     /// The inputs that have not run yet, shared with `prev` while equal.
     fn pending_inputs(&mut self, prev: Option<&Arc<[PendingInput]>>) -> Arc<[PendingInput]> {
         let state = &self.transcript.state;
@@ -1091,6 +1100,7 @@ impl Folder {
                 .filter(|p| p.is_empty())
                 .map_or_else(|| Arc::from([]), Arc::clone);
         }
+        let opening = crate::row::setup::opening(&self.transcript).map(|input| &input.id);
         let mut list: Vec<PendingInput> = state
             .queue()
             .iter()
@@ -1103,8 +1113,12 @@ impl Folder {
                 recorded: true,
                 removing: self.removing.iter().any(|id| **id == *input.id),
                 uncertain: false,
+                opening: opening == Some(&input.id),
             })
             .collect();
+        // the feed shows the first one this client sent before the journal
+        // has it, when it was announced as the session's opening message
+        let mut announced = list.is_empty() && self.index.opening.is_some();
         for own in &self.own {
             if !state.seen(&own.id) {
                 list.push(PendingInput {
@@ -1116,6 +1130,7 @@ impl Folder {
                     recorded: false,
                     removing: false,
                     uncertain: own.uncertain,
+                    opening: std::mem::take(&mut announced),
                 });
             }
         }
@@ -1325,7 +1340,7 @@ impl Folder {
                     .turns()
                     .next_back()
                     .is_some_and(|turn| turn.end.is_none() && turn.is_human_shell()),
-            title: self.title.clone().unwrap_or_else(|| "".into()),
+            title: self.title.clone().unwrap_or_else(|| self.opening_title()),
             events: self.events,
             lag,
             derive: Duration::ZERO,
@@ -1444,6 +1459,15 @@ fn mode_of(mode: &str) -> SubmitMode {
 /// The title of a session: its first prompt, as the server titles it.
 /// Asked on every snapshot until there is one, so only turns are walked,
 /// not the notes between them.
+impl Folder {
+    /// The title of a session whose first message waits for its sources.
+    fn opening_title(&self) -> Arc<str> {
+        let queued = crate::row::setup::opening(&self.transcript).map(|input| &*input.text);
+        let text = queued.or(self.index.opening.as_deref());
+        text.map_or_else(|| "".into(), |text| ev_protocol::title(text).into())
+    }
+}
+
 fn first_prompt(transcript: &Transcript) -> Option<Arc<str>> {
     transcript.indexed_turns().find_map(|turn| {
         turn.items.iter().find_map(|item| match item {

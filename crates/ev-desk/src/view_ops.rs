@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use ev_live::SessionKey;
-use ev_ui::{Id, Sizing, Style, Ui};
+use ev_ui::{Id, Ui};
 
 use crate::app::Desk;
 use crate::chrome::details::{self, Context};
@@ -116,33 +116,6 @@ impl Desk {
         self.show_view(serial);
     }
 
-    /// Opens the Prompt view of `session` on `page`, replacing the turn
-    /// it showed, and shows it.
-    pub(crate) fn open_prompt_view(
-        &mut self,
-        session: &SessionKey,
-        page: crate::chrome::prompt::Page,
-    ) {
-        let serial = if let Some(serial) = self.views.find_prompt(session) {
-            if let Some(old) = self.views.prompt_of_mut(session) {
-                *old = page;
-            }
-            serial
-        } else {
-            let origin = self
-                .tabs
-                .find(session)
-                .and_then(|at| self.tabs.get(at))
-                .and_then(|tab| {
-                    self.panes
-                        .placement(crate::panes::Resource::Session(tab.serial))
-                })
-                .unwrap_or(self.panes.command());
-            self.push_view_in(origin, session, Body::Prompt(Box::new(page)))
-        };
-        self.show_view(serial);
-    }
-
     /// Puts the view `serial` on screen, over its owner's conversation.
     pub fn show_view(&mut self, serial: u64) {
         let Some(kind) = self.views.get(serial).map(|view| &view.body) else {
@@ -153,7 +126,7 @@ impl Desk {
             Body::Terminal(_) => return self.show_terminal(serial),
             Body::Files(_)
             | Body::Details
-            | Body::Prompt(_)
+            | Body::Transcript(_)
             | Body::Review(_)
             | Body::Browser(_)
             | Body::Preview(_)
@@ -250,7 +223,7 @@ impl Desk {
         }
     }
 
-    /// The Details, Prompt and Files views that go with `session`'s
+    /// The Details, Transcript and Files views that go with `session`'s
     /// conversation when it closes: the first two are the session's own;
     /// Files, file tabs, and previews are the folder's and stay.
     pub(crate) fn close_session_views(&mut self, session: &SessionKey) {
@@ -260,7 +233,7 @@ impl Desk {
             .filter(|view| {
                 matches!(
                     view.body,
-                    Body::Details | Body::Prompt(_) | Body::Timeline(_) | Body::Browser(_)
+                    Body::Details | Body::Transcript(_) | Body::Timeline(_) | Body::Browser(_)
                 )
             })
             .map(|view| view.serial)
@@ -276,7 +249,7 @@ impl Desk {
         match self.views.get(serial).map(|view| &view.body) {
             Some(Body::Files(_)) => self.files_page(ui, serial),
             Some(Body::Details) => self.details_page(ui, serial),
-            Some(Body::Prompt(_)) => self.prompt_page(ui, serial),
+            Some(Body::Transcript(_)) => self.transcript_page(ui, serial),
             Some(Body::Timeline(_)) => self.timeline_page(ui, serial),
             Some(Body::Browser(_)) => self.browser_page(ui, serial),
             _ => {}
@@ -380,22 +353,6 @@ impl Desk {
         self.details_out(ui, serial, &key, &snap, &mut out);
     }
 
-    fn prompt_page(&mut self, ui: &mut Ui, serial: u64) {
-        let Some(key) = self.views.get(serial).map(|view| view.owner.clone()) else {
-            return;
-        };
-        let styles = &self.styles;
-        let Some(page) = self.views.prompt_of_mut(&key) else {
-            return;
-        };
-        ui.scope(Id::new("view").with(serial), |ui| {
-            let column = Style::column().size(Sizing::GROW, Sizing::GROW);
-            ui.container(Id::new("prompt-page"), &column, |ui| {
-                crate::chrome::prompt::show(ui, styles, page);
-            });
-        });
-    }
-
     /// Whether a view can be opened now: a conversation is open and no
     /// page covers it.
     pub(crate) fn can_open_view(&self) -> bool {
@@ -465,6 +422,11 @@ impl Desk {
             Item {
                 label: "Timeline",
                 key: key("app.timeline"),
+                enabled,
+            },
+            Item {
+                label: "Transcript",
+                key: key("app.transcript"),
                 enabled,
             },
             Item {
@@ -575,11 +537,15 @@ impl Desk {
             return;
         }
         #[cfg(target_os = "macos")]
-        if choice == 5 && ev_host::native_browser_available() {
+        if choice == 6 && ev_host::native_browser_available() {
             self.open_browser_in(origin, owner, ev_host::BROWSER_BLANK_URL);
             return;
         }
         if choice == 4 {
+            self.open_transcript(owner, None);
+            return;
+        }
+        if choice == 5 {
             self.open_terminal_in(origin, owner, false);
             return;
         }

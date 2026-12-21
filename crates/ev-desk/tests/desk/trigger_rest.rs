@@ -4,10 +4,10 @@ use crate::common::{Rig, calm};
 use ev_draw::color::{Paint, Rgba};
 
 #[test]
-fn the_all_machines_trigger_has_no_fill_until_the_pointer_is_over_it() {
+fn the_filter_has_no_fill_until_the_pointer_is_over_it() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
-    let (x, y, w, h) = rig.rect_of("All machines").expect("the trigger");
+    let (x, y, w, h) = rig.rect_of("Filter sessions").expect("the trigger");
     let filled = |rig: &Rig| {
         rig.script
             .handler()

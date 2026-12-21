@@ -102,8 +102,8 @@ impl DirectoryRoute {
         while self.is_current() && self.changed.changed().await.is_ok() {}
     }
 
-    /// A route and the call that retires it, for a source in a test.
-    #[cfg(feature = "probe")]
+    /// A route and the call that retires it, for a source that has no
+    /// connection of its own.
     pub fn staged() -> (Self, impl Fn() + Send + Sync + 'static) {
         let current = Arc::new(AtomicBool::new(true));
         let (changed, receiver) = tokio::sync::watch::channel(0);
@@ -486,6 +486,23 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source starts no sessions")) })
     }
 
+    /// Whether the machine's server has an assistant. An answer that did
+    /// not come is no.
+    fn has_assistant(&self, machine: Arc<str>) -> BoxFuture<'static, bool> {
+        let _ = machine;
+        Box::pin(async { false })
+    }
+
+    /// The machine's assistant: its one lasting session, which the server
+    /// creates on first use.
+    fn assistant(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<CreatedSession, RequestError>> {
+        let _ = machine;
+        Box::pin(async { Err(RequestError::new("this source has no assistant")) })
+    }
+
     /// Starts a session with prepared volume inputs, or answers an exact retry.
     fn create_volume_session(
         &self,
@@ -499,6 +516,12 @@ pub trait Source: Send + Sync + 'static {
                 "this source cannot prepare volume sessions",
             ))
         })
+    }
+
+    /// Prepares the sources of `session` again after one failed.
+    fn retry_workspace(&self, session: SessionKey) -> BoxFuture<'static, Result<(), RequestError>> {
+        let _ = session;
+        Box::pin(async { Err(RequestError::new("this source prepares no workspaces")) })
     }
 
     /// Starts a volume on a route already resolved by a read.
@@ -778,6 +801,19 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<String, RequestError>> {
         let _ = (session, expected, route);
         Box::pin(async { Err(RequestError::new("this source does not read transcripts")) })
+    }
+
+    /// Read the journal lines after `after` of a frozen incarnation on its
+    /// bound registration, or refuse. No lines are the journal's end.
+    fn records(
+        &self,
+        session: SessionKey,
+        expected: String,
+        route: DirectoryRoute,
+        after: u64,
+    ) -> BoxFuture<'static, Result<bytes::Bytes, RequestError>> {
+        let _ = (session, expected, route, after);
+        Box::pin(async { Err(RequestError::new("this source does not read journals")) })
     }
 
     /// The text of one file of `session`'s workspace (`path` is relative

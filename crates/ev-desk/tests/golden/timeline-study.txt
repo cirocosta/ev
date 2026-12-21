@@ -3,7 +3,7 @@ synthetic-ti  Investigate the timeline renderer and improve range selection. Syn
 
 v [turn] Turn 1  done  10:00:00  "Investigate the timeline renderer and improve range selection. Synthetic replay; nothing is executed."
     [user p] Investigate the timeline renderer and improve range selection. Synthetic replay; nothing is executed.
-  v [group] Ran a program, read 2 files, 3 other calls  1 call failed  +8 -4  28s
+  v [group] Made an edit, ran a command, 4 other calls  1 call failed  +8 -4  28s
     > [tool] Ran program (let source (call "read_file" {"path":"src/timeline.rs"}) build (call "shell" {"command":"cargo test -p timeline-study"}) edit (call "edit_file" {"path":"src/timeline.rs"}) [source build edit])  12s  1 lines
     > [tool] Read ./src/timeline.rs:1  3.0s  1 lines
     > [tool] Ran cargo test -p timeline-study -- --nocapture  2.0s  3 lines  [Failed · exit 101]  (failed: exit 101)
@@ -12,10 +12,10 @@ v [turn] Turn 1  done  10:00:00  "Investigate the timeline renderer and improve 
     > [tool] Read ./src/flame.rs  4.0s  1 lines
     > [tool] Searched Axis|Frame|Span in ./src  8.0s  1 lines
     [ans p] The synthetic build is still running. I will continue after a short pause.
-    [end] done  Worked for 42s  36.0k in / 1.2k out
+    [end] done  Worked for 42s  36.0k in / 1.2k out  src/timeline.rs +1 -1
 v [turn] Turn 2  done  10:04:42  "Inspect the build result, repair the regression, and rerun verification."
     [user p] Inspect the build result, repair the regression, and rerun verification.
-  v [group] Ran 2 commands, edited a file  12 tests, 1 failed  1 call failed  +12 -6  19s  (running)
+  v [group] Ran 2 commands, made an edit  12 tests, 1 failed  1 call failed  +12 -6  19s  (running)
     v [tool] Checked command poll sh-build  2.0s  2 lines  12 tests, 1 failed  (failed: exit 101)
       v [tests] Ran 12 tests, 1 failed  (cargo)
         v [test-file] timeline-study  12 tests, 1 failed
@@ -25,4 +25,4 @@ v [turn] Turn 2  done  10:04:42  "Inspect the build result, repair the regressio
         [diff] 2 lines +1 -1  0/0-axis position  0/0+absolute timestamp
     > [tool] Started cargo test -p timeline-study -- --nocapture  1 lines  [Running when last observed]  (background)
     [ans p] Verification is running when last observed. The selected range is now stored in real time.
-    [end] done  Worked for 31s  48.0k in / 1.6k out
+    [end] done  Worked for 31s  48.0k in / 1.6k out  src/flame.rs +12 -6

@@ -235,7 +235,7 @@ impl Desk {
         let draft = tab.data.composer.changed_draft();
         if let Some(persist) = &self.persist {
             if let Some(text) = draft {
-                persist.draft(&tab.key, text);
+                persist.draft(&tab.key, &text);
             }
             if let Some(chips) = tab.data.composer.changed_chips() {
                 persist.chips(&tab.key, chips);
@@ -245,7 +245,7 @@ impl Desk {
             .remember_folds(&tab.key, &tab.data, self.compact);
         self.restored.leave(
             &tab.key,
-            tab.data.composer.field.text(),
+            &tab.data.composer.unsent_text(),
             tab.data.composer.draft_unavailable,
             tab.data.composer.attach.saved(),
         );
@@ -337,6 +337,10 @@ impl Desk {
         let Some(found) = snap.find(key).filter(|f| f.shown.is_none()) else {
             return;
         };
+        // an assistant is over the list, whatever the filters keep
+        if found.summary.is_assistant() {
+            return;
+        }
         let why = &found.hiding;
         if why.machine {
             self.filters.machine = None;
@@ -519,8 +523,18 @@ impl Desk {
             if !feed {
                 tab.data.retire_rasters();
             }
+            // an open Transcript follows its session though the feed is hidden
+            let journal = !covered
+                && self.views.iter().any(|view| {
+                    matches!(view.body, crate::views::Body::Transcript(_))
+                        && view.owner == tab.key
+                        && workbench.is_visible(crate::panes::Resource::View(view.serial))
+                });
             tab.data.set_watched(
-                feed || facts || tab.data.untitled() || voice.key.as_ref() == Some(&tab.key),
+                feed || facts
+                    || journal
+                    || tab.data.untitled()
+                    || voice.key.as_ref() == Some(&tab.key),
             );
         }
         self.views.sync_term_watches(|serial| {
@@ -620,7 +634,12 @@ impl Desk {
             Action::NextNeeding => self.open_next_needing(),
             Action::ToggleFiles => self.toggle_files(),
             Action::ToggleFilePreview => self.switch_preview_tab(),
-            Action::TurnPrompt => {
+            Action::Transcript => {
+                if let Some(owner) = self.active_key().cloned() {
+                    self.open_transcript(&owner, None);
+                }
+            }
+            Action::TurnContext => {
                 // the latest turn of the conversation on screen
                 let latest = self
                     .tabs
@@ -635,7 +654,7 @@ impl Desk {
                         Some((tab.key.clone(), turn.id.0))
                     });
                 if let Some((key, turn)) = latest {
-                    self.open_prompt(&key, turn);
+                    self.open_context(&key, turn);
                 }
             }
             Action::FocusComposer => {
@@ -1005,8 +1024,13 @@ impl Desk {
                         self.created(&id, answer);
                     }
                 }
+                Mail::HasAssistant(machine, has) => self.has_assistant(&machine, has),
+                Mail::Assistant(machine, open, answer) => {
+                    self.assistant_answer(&machine, open, answer);
+                }
                 Mail::DraftRead(serial, result) => self.draft_read_answer(serial, result),
                 Mail::StartProgress(serial, step) => self.start_progress(serial, step),
+                Mail::SourcesRetry(host, why) => self.notify_at(host, why),
                 Mail::HomeDirectories(ticket, answer) => self.home_directories(ticket, answer),
                 Mail::HomeRouteMoved => self.again = true,
                 Mail::Models(machine, models) => {
@@ -1083,17 +1107,8 @@ impl Desk {
                     self.git_status(&key, &path, answer);
                     self.files_consumed.1 += 1;
                 }
-                Mail::Prompt(key, turn, answer) => {
-                    if let Some(page) = self.views.prompt_of_mut(&key)
-                        && page.turn == turn
-                    {
-                        match &answer {
-                            Ok(prompt) => page.set(Ok(prompt)),
-                            Err(why) => page.set(Err(why)),
-                        }
-                    }
-                    self.again = true;
-                }
+                Mail::Journal(read) => self.journal_read(*read),
+                Mail::JournalRow(key, seq, row) => self.journal_row(&key, seq, row),
                 Mail::Noticed(ask, answer) => self.noticed(&ask, &answer),
                 Mail::Document(serial, ticket, answer) => {
                     if self.document_answer(ui, serial, ticket, answer) {

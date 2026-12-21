@@ -106,7 +106,7 @@ impl Gallery {
                 self.repo.root.clone(),
                 match &open {
                     super::OpenReview::Commit(open) => Some(open.id.clone()),
-                    super::OpenReview::Worktree(_) | super::OpenReview::Pull(_) => None,
+                    super::OpenReview::Worktree(..) | super::OpenReview::Pull(_) => None,
                 },
             );
             match open {
@@ -114,7 +114,7 @@ impl Gallery {
                     view.initial_file = open.file;
                     view.patch.split = open.split;
                 }
-                super::OpenReview::Worktree(side) => view.set_worktree(side),
+                super::OpenReview::Worktree(side, _) => view.set_worktree(side),
                 super::OpenReview::Pull(open) => {
                     view.set_pull(open.target(), open.scope, open.title, open.monitor);
                 }

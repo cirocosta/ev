@@ -26,7 +26,6 @@ pub mod picker;
 pub mod plan;
 pub mod popup;
 pub mod project;
-pub mod prompt;
 pub(crate) mod refs;
 pub mod rowmenu;
 pub mod search;
@@ -39,6 +38,7 @@ pub mod tabmenu;
 pub mod timeline;
 pub mod titlebar;
 pub mod toolbar;
+pub mod transcript;
 pub mod viewmenu;
 
 use ev_live::{SessionSnap, Status};

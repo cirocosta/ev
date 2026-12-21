@@ -71,6 +71,7 @@ mod retire;
 mod rows;
 mod server_defaults;
 mod session;
+mod setup;
 mod shell_preview;
 mod sidebar;
 mod slot_race;

@@ -7,7 +7,7 @@
 //! Fork starts a conversation from the message, as `/fork` does from the
 //! latest one: after an answer, or after a prompt's turn. A prompt
 //! also carries its turn's actions, since an open turn has no header:
-//! Prompt opens what the model received, and Collapse folds the turn to
+//! Context opens what the model received, and Collapse folds the turn to
 //! its line. Both work while the turn runs.
 
 use ev_draw::geom::{Point, Rect};
@@ -42,7 +42,7 @@ pub fn fork_clicked(ui: &Ui, head: u64) -> bool {
 /// What a prompt's turn actions asked for.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TurnAct {
-    Prompt,
+    Context,
     Collapse,
 }
 
@@ -53,7 +53,7 @@ pub fn turn_act(ui: &Ui, head: u64) -> Option<TurnAct> {
     let collapse = ui.last_click_order(Id::within(scope, Id::new("collapse").with(head)));
     match (prompt, collapse) {
         (Some(p), Some(c)) if c > p => Some(TurnAct::Collapse),
-        (Some(_), _) => Some(TurnAct::Prompt),
+        (Some(_), _) => Some(TurnAct::Context),
         (None, Some(_)) => Some(TurnAct::Collapse),
         (None, None) => None,
     }
@@ -164,7 +164,7 @@ pub fn controls(
                 ui,
                 marks.marks(),
                 Id::new("prompt").with(head),
-                "Prompt",
+                "Context",
                 Icon::MessageSquareText,
                 ACTION,
             );

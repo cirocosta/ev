@@ -345,9 +345,9 @@ fn restored_picks_wait_for_the_models_through_a_permission_edit_and_a_start() {
     for _ in 0..20 {
         rig.pump();
     }
-    assert!(!rig.desk().start_lists_in(), "the models are held");
     // Home shows what Start would send: the server's default model
-    assert!(rig.center_of("gpt-a").is_some(), "the default shows");
+    rig.until_shown("gpt-a");
+    assert!(!rig.desk().start_lists_in(), "the models are held");
     assert!(rig.center_of("gpt-b").is_none(), "not the unchecked pick");
     // a permission edit while the models are held keeps the model unchecked
     rig.click_label("Permissions: ask");
@@ -384,13 +384,8 @@ fn a_restored_model_shows_once_the_models_confirm_it() {
         ..calm()
     }));
     let mut rig = Rig::with_setup(setup, firehose);
-    for _ in 0..20 {
-        rig.pump();
-    }
-    assert!(
-        rig.center_of("gpt-a").is_some(),
-        "the default while checking"
-    );
+    // the default while checking
+    rig.until_shown("gpt-a");
     ledger.hold_models.store(false, Ordering::SeqCst);
     rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
     rig.pump();
@@ -419,7 +414,7 @@ fn after_a_pick_and_on_cmd_l_the_keyboard_is_in_homes_message_box() {
 }
 
 #[test]
-fn a_long_reason_a_model_cannot_run_wraps_inside_the_menu() {
+fn a_reason_a_provider_cannot_run_is_said_once_above_its_models() {
     const WHY: &str = "connection claude has no API key; save one in the viewer's \
                        settings or with PUT /v1/providers/claude/credentials, or set \
                        CLAUDE_KEY in the server's environment";
@@ -449,20 +444,16 @@ fn a_long_reason_a_model_cannot_run_wraps_inside_the_menu() {
     let (mut rig, _ledger) = rig_with(ledger);
     rig.settle("the reasons arrived", |desk| desk.start_lists_in());
     rig.click_label("gpt-a");
-    rig.until_shown(WHY);
-    let (x, _, w, h) = rig.rect_of(WHY).expect("the reason");
-    let (width, _) = Rig::window_size();
-    // before, the one-line reason widened the menu to the window's edge
-    assert!(w <= 240.0, "the reason wraps: {w} wide");
-    assert!(h > 20.0, "on more than one line: {h} tall");
-    assert!(x + w < width, "inside the window: {x} + {w} of {width}");
-    // the row grows with it instead of letting it spill into the next row
-    let (_, row_y, _, row_h) = rig.rect_of("opus").expect("the row");
-    let (_, y, ..) = rig.rect_of(WHY).expect("the reason");
-    assert!(
-        y >= row_y && y + h <= row_y + row_h + 0.5,
-        "the reason {y}+{h} is inside its row {row_y}+{row_h}"
-    );
+    // the server's words name routes and variables; the menu's do not
+    let says = "No API key. Add one in Settings.";
+    rig.until_shown(says);
+    assert!(rig.center_of("save one in the viewer").is_none());
+    let (x, y, w, h) = rig.rect_of(says).expect("the reason");
+    assert!(x + w < Rig::window_size().0, "inside the window: {x} + {w}");
+    // under the provider's name, above its models, in the way of neither
+    let (_, model, ..) = rig.rect_of("opus").expect("the model");
+    let (_, name, _, tall) = rig.rect_of("Claude").expect("the provider");
+    assert!(name + tall <= y && y + h <= model, "{name} {y} {model}");
 }
 
 #[test]
@@ -567,7 +558,7 @@ fn nothing_picked_leaves_every_setting_to_the_server() {
 }
 
 #[test]
-fn while_the_server_prepares_the_box_keeps_taking_keys_and_its_words_go_out() {
+fn words_typed_while_the_server_prepares_are_not_part_of_the_first_message() {
     let (mut rig, ledger) = rig();
     ledger.hold.store(true, Ordering::SeqCst);
     rig.type_text("fix the build");
@@ -586,9 +577,10 @@ fn while_the_server_prepares_the_box_keeps_taking_keys_and_its_words_go_out() {
     ledger.hold.store(false, Ordering::SeqCst);
     rig.settle("the session opens", |desk| desk.active_key().is_some());
     assert_eq!(created(&ledger).len(), 1, "one request");
+    assert_eq!(first_message(&mut rig, &ledger), "fix the build");
     assert_eq!(
-        first_message(&mut rig, &ledger),
-        "fix the build and run the tests"
+        rig.desk().feed().unwrap().composer.field.text().trim(),
+        "and run the tests"
     );
 }
 

@@ -187,9 +187,9 @@ fn an_open_menu_panel_or_picker_rests() {
     assert_rests(&mut rig, "the row menu open");
     escape(&mut rig);
 
-    rig.click_label("All machines");
+    rig.click_label("Filter sessions");
     pointer_away(&mut rig);
-    assert_rests(&mut rig, "the machine menu open");
+    assert_rests(&mut rig, "the filter menu open");
     escape(&mut rig);
 
     rig.cmd('k', code::K);

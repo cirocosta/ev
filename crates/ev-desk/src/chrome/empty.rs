@@ -22,7 +22,7 @@ use super::{composer, mentions, metrics};
 use crate::directory_picker::{self, Browser, Query, RowKey, Rows, Shown, View};
 use crate::icons::{self, Icon, Mark};
 use crate::mention::{self, Kind, Mention};
-use crate::theme::{Styles, Type, height, role, scale, slots, space};
+use crate::theme::{Styles, Type, bleed, height, role, scale, slots, space};
 
 /// What the page needs to know.
 #[derive(Copy, Clone, Debug)]
@@ -150,6 +150,11 @@ pub(crate) struct HomeOut {
     pub images: super::chips::Out,
     /// `/plan` or `/goal` left the text and became the box's mode.
     pub aim: Option<composer::Aim>,
+    /// Text typed after the Enter of this frame: it is not part of the
+    /// message that Enter sent.
+    pub after: String,
+    /// The field, whose keys the next page takes over.
+    pub field: Option<Id>,
     /// Backspace in the empty box left its mode.
     pub leave_aim: bool,
     /// Where the message box and Start were in the frame on screen, for
@@ -159,7 +164,7 @@ pub(crate) struct HomeOut {
 }
 
 /// The placeholder of Home's box.
-pub const PLACEHOLDER: &str = "Send a message. Type @ to add context";
+pub const PLACEHOLDER: &str = "Describe a task or ask a question";
 
 /// The message field is the last row of Home. The session context, controls
 /// and feedback share the space above it, scrolling if they exceed its height.
@@ -190,9 +195,10 @@ pub(crate) fn home(
                 Sizing::grow_between(0.0, scale::READING_MEASURE + 2.0 * scale::READING_INSET),
                 Sizing::GROW,
             )
+            // the card is where a session's box is: Start moves nothing
             .padding(Edges {
-                left: scale::READING_INSET,
-                right: scale::READING_INSET,
+                left: scale::READING_INSET - bleed::READING,
+                right: scale::READING_INSET - bleed::READING,
                 top: metrics::TOP,
                 bottom: metrics::BOTTOM,
             })
@@ -204,7 +210,6 @@ pub(crate) fn home(
                 .gap(space::S8);
             ui.scroll(Id::new("context"), &auxiliary, |ui| {
                 let heading = TextStyle {
-                    font: styles.fonts.bold,
                     size: Type::DISPLAY.size,
                     line_height: Type::DISPLAY.line,
                     ..styles.body
@@ -467,10 +472,7 @@ fn footer(
         ui.container(Id::new("row"), &row, |ui| {
             // a broken reference says so even where the hint has no room
             if layout == Fit::Full || broken > 0 {
-                let words = Style::row()
-                    .size(Sizing::GROW, Sizing::FIT)
-                    .padding(Edges::xy(space::S4, 0.0))
-                    .clip();
+                let words = Style::row().size(Sizing::GROW, Sizing::FIT).clip();
                 ui.container(Id::new("hint"), &words, |ui| {
                     ui.label_truncated(Id::new("l"), hint, &hint_style);
                 });
@@ -814,7 +816,7 @@ fn message_box(
         });
     let style = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(space::S4, space::S4))
+        .padding(Edges::xy(0.0, space::S4))
         .align(Align::Start, Align::Start);
     ui.group(id, Role::Group, "New session message", &style, |ui| {
         if ui.focus_requests_allowed() && std::mem::take(focus) {
@@ -845,6 +847,10 @@ fn message_box(
             ui.accept_pasted_image(full);
         }
         let id = Id::new("message-field");
+        out.field = Some(full);
+        if !facts.locked && facts.picker.is_none() && message.composition().is_none() {
+            out.after = typed_after_enter(ui, full);
+        }
         let mut held_send = false;
         // sources typed with @ become pills; the pills' keys go first, so a
         // pill is one unit and a source token's strip has its keys. edits
@@ -957,6 +963,33 @@ fn message_box(
         out.escaped = response.escaped && !out.keys.dismiss;
         out.changed = response.changed;
     });
+}
+
+/// Takes the text that arrived for `field` after a plain Enter in the same
+/// frame, which the field would add to the message the Enter sends.
+fn typed_after_enter(ui: &Ui, field: Id) -> String {
+    let mut after = String::new();
+    let mut entered = false;
+    for event in ui.events().filter(|e| e.target == Some(field)) {
+        match &event.event {
+            _ if event.consumed() => {}
+            Event::Key(key)
+                if key.key == Key::Enter
+                    && key.state == ev_host::KeyState::Down
+                    && key.modifiers == ev_host::Modifiers::NONE =>
+            {
+                entered = true;
+            }
+            typed if entered => {
+                if let Some(text) = composer::typed(typed) {
+                    after.push_str(text);
+                    event.consume();
+                }
+            }
+            _ => {}
+        }
+    }
+    after
 }
 
 /// The card: "Ready when you are", or the first-session words.

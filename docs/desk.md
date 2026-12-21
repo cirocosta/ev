@@ -481,7 +481,8 @@ in the focused pane, and Cmd-9 selects its last tab.
 | Toggle Compact | none | `app.compact` |
 | Toggle Timeline | none | `app.timeline` |
 | Focus Message Box | none | `app.focus_composer` |
-| Show Turn Prompt | none | `app.turn_prompt` |
+| Show Turn Context | none | `app.turn_prompt` |
+| Show Transcript | none | `app.transcript` |
 
 For contributors, see [Architecture](architecture.md), the
 [Desk smoke script](../scripts/desk-smoke.sh), and the

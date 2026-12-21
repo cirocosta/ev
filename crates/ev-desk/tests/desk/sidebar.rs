@@ -912,8 +912,7 @@ fn the_search_box_filters_in_the_hub_and_nests_the_matches() {
     )]);
     assert_eq!(ids(&mut rig), ["a@0", "c@1", "b@0"]);
     // "title of c" is the title of the child: it nests alone, as a root
-    let field = rig.center_of("Search sessions").expect("the search field");
-    rig.click(field.x, field.y);
+    rig.click_label("Search sessions");
     rig.type_text("of c");
     rig.settle("the hub filtered", |desk| desk.sidebar().len() == 1);
     assert_eq!(ids(&mut rig), ["c@0"]);

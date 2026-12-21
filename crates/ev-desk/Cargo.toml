@@ -25,6 +25,8 @@ probe = ["ev-live/probe", "ev-ui/probe"]
 
 [dependencies]
 chrono.workspace = true
+# the staged worlds answer with the bytes of a journal.
+bytes = "1"
 ev-client.workspace = true
 ev-draw.workspace = true
 # the editor of the file tabs; the composer's draft editor will reuse it.

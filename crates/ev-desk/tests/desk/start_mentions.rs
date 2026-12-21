@@ -318,11 +318,11 @@ fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
     );
     // the sidebar filters to beta and to a project: the line follows
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    rig.click_label("All machines");
+    rig.click_label("Filter sessions");
     rig.click_label("beta");
-    rig.click_label("All projects");
+    rig.click_label("Filter sessions");
     rig.click_label("Website");
-    rig.click_label("New");
+    rig.click_label("New session");
     assert_eq!(rig.desk().start_page(), Some("home"));
     assert_eq!(line(&mut rig), ["Runs on beta", "Website", "+ directory"]);
     rig.type_text("ship it");
@@ -1439,7 +1439,7 @@ fn tab_takes_a_picker_row_while_a_repository_mention_hides_directories() {
     let before = focused(&rig);
     assert_eq!(
         before.as_deref(),
-        Some("Send a message. Type @ to add context"),
+        Some("Describe a task or ask a question"),
         "the message box kept the keyboard"
     );
     key(&mut rig, Key::Tab, code::TAB);

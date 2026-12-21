@@ -56,6 +56,7 @@
 pub(crate) mod decision;
 pub(crate) mod gallery;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -146,6 +147,15 @@ fn stack(failed: &str, now: &str) -> String {
         failed.to_owned()
     } else {
         format!("{failed}\n{now}")
+    }
+}
+
+/// `first` and `then` on lines of their own; either may be empty.
+fn join(first: &str, then: &str) -> String {
+    match (first.trim().is_empty(), then.trim().is_empty()) {
+        (_, true) => first.to_owned(),
+        (true, _) => then.to_owned(),
+        _ => format!("{first}\n{then}"),
     }
 }
 
@@ -323,9 +333,25 @@ struct Sent {
     draft_revision: u64,
     step: SendStep,
     recovering: bool,
+    /// It was sent from `held`, not from the box, which stays the
+    /// reader's next draft.
+    detached: bool,
     /// The picks the send carried: an acceptance clears them unless the
     /// reader picked again meanwhile.
     staged: Staged,
+}
+
+/// The text an event types. Between two pages macOS knows of no field, and
+/// a letter arrives as a key press.
+pub(super) fn typed(event: &Event) -> Option<&str> {
+    match event {
+        Event::Text(ev_host::TextEvent::Commit(text), _) => Some(text),
+        Event::Key(key) if key.state == ev_host::KeyState::Down => key
+            .text
+            .as_deref()
+            .filter(|text| !text.chars().any(char::is_control)),
+        _ => None,
+    }
 }
 
 /// What the box offers while its text is a slash command: the chips,
@@ -355,13 +381,26 @@ struct SlashSent {
     /// The mode of the box the request carries out: its answer ends it.
     aim: Option<Aim>,
     planning: Option<bool>,
+    /// What goes back to the box when the request fails.
+    held: Option<String>,
 }
 
 struct StartGuard {
     incarnation: Option<String>,
     aim: Option<Aim>,
-    revision: (u64, u64),
 }
+
+/// A message the reader sent that waits for the session, or for the
+/// message before it. It is not the draft: the box is free for the next.
+struct Held {
+    text: String,
+    /// The chips it carries, which stay above the box until they are sent.
+    chips: Vec<u64>,
+}
+
+/// The message a session opens with until its journal has it; none stops
+/// showing one.
+pub(crate) struct Opening(pub(crate) Option<String>);
 
 /// One session's composer.
 // independent facts of one box, not a state machine
@@ -377,8 +416,15 @@ pub struct Composer {
     retry: Option<Draft>,
     forget_input_confirm: bool,
     input_uncertain: bool,
-    /// The draft handed off from Start, authorized to send once its images upload.
-    initial_draft: Option<(u64, u64)>,
+    /// What Start and the Enters after it sent, in order.
+    held: std::collections::VecDeque<Held>,
+    /// The feed shows the first held message: the box does not list it.
+    held_shown: bool,
+    /// What the feed is to show as the session's opening message, or that
+    /// it is to stop.
+    announce: Option<Opening>,
+    /// Counts the changes of the messages that are not in the box.
+    held_revision: u64,
     start_guard: Option<StartGuard>,
     start_binding: Option<SubmitBinding>,
     /// The images above the box.
@@ -424,8 +470,13 @@ pub struct Composer {
     stopping: Option<RequestId>,
     /// Focus the field in the next frame.
     focus: bool,
-    /// The revision of the field the records last saw.
-    saved: u64,
+    /// The field that shows this message, as the last frame declared it:
+    /// when the message moves to another page's box, what was typed for the
+    /// old one in between comes along.
+    shown_by: Option<Id>,
+    /// The revisions of the field and of the held messages the records
+    /// last saw.
+    saved: (u64, u64),
     /// The node of the field in the last frame that declared it.
     pub field_id: Option<Id>,
     voice_choices: slash::VoiceChoices,
@@ -620,7 +671,7 @@ impl Composer {
     pub fn new(draft: &str) -> Self {
         let mut composer = Self::default();
         composer.field.set_text(draft);
-        composer.saved = composer.field.revision();
+        composer.saved = (composer.field.revision(), 0);
         composer
     }
 
@@ -677,6 +728,28 @@ impl Composer {
             .then(|| self.attach.saved())
     }
 
+    /// Continues what was typed into `field`, which this composer replaces.
+    pub(crate) fn continue_field(&mut self, field: Option<Id>, text: &str) {
+        self.shown_by = field;
+        self.field.insert(text);
+    }
+
+    /// The field is `now`: the text that arrived for the one before it, in
+    /// the frame that has only the new one, goes into the box.
+    fn follow_field(&mut self, ui: &Ui, now: Id) {
+        let Some(before) = self.shown_by.replace(now).filter(|id| *id != now) else {
+            return;
+        };
+        for event in ui.events().filter(|e| e.target == Some(before)) {
+            if let Some(text) = typed(&event.event)
+                && !event.consumed()
+            {
+                self.field.insert(text);
+                event.consume();
+            }
+        }
+    }
+
     /// Asks for keyboard focus in the next frame.
     pub fn focus(&mut self) {
         self.focus = true;
@@ -691,20 +764,36 @@ impl Composer {
 
     pub(crate) fn restore_draft_text(&mut self, text: &str) {
         self.field.set_text(text);
-        self.saved = self.field.revision();
+        self.saved = (self.field.revision(), self.held_revision);
         self.draft_unavailable = false;
     }
 
     /// The text to record as the draft, when it changed since the last
     /// call.
-    pub fn changed_draft(&mut self) -> Option<&str> {
-        let revision = self.field.revision();
+    pub fn changed_draft(&mut self) -> Option<Cow<'_, str>> {
+        let revision = (self.field.revision(), self.held_revision);
         if revision == std::mem::replace(&mut self.saved, revision) {
             None
         } else {
             self.draft_unavailable = false;
-            Some(self.field.text())
+            Some(self.unsent_text())
         }
+    }
+
+    /// Everything the server has not taken yet: the held messages, then
+    /// the box. A viewer that ends now offers it as the draft.
+    pub fn unsent_text(&self) -> Cow<'_, str> {
+        let sent = self.sent.as_ref().filter(|sent| sent.detached);
+        if sent.is_none() && self.held.is_empty() {
+            return Cow::Borrowed(self.field.text());
+        }
+        let texts = sent
+            .map(|sent| &sent.draft.text)
+            .into_iter()
+            .chain(self.held.iter().map(|held| &held.text));
+        let mut out = texts.fold(String::new(), |out, text| join(&out, text));
+        out = join(&out, self.field.text());
+        Cow::Owned(out)
     }
 
     /// The chips the box offers now: `None` when its text is not a slash
@@ -789,6 +878,7 @@ impl Composer {
             || !self.field.text().trim().is_empty()
             || self.form.has_local_work()
             || !self.attach.is_empty()
+            || !self.held.is_empty()
             || self.start_guard.is_some()
             || self.sending()
     }
@@ -860,35 +950,152 @@ impl Composer {
         }
     }
 
-    pub(crate) fn cancel_initial(&mut self) {
-        self.initial_draft = None;
+    /// Takes back every message that was not sent: the reader reviews
+    /// them in the box.
+    pub(crate) fn return_held(&mut self) {
         self.start_guard = None;
         self.start_binding = None;
+        let texts = self.held.drain(..).map(|held| held.text);
+        let text = texts.fold(String::new(), |out, text| join(&out, &text));
+        if !text.is_empty() {
+            let text = join(&text, self.field.text());
+            self.field.set_text(&text);
+        }
+        self.held_changed();
+        self.announce = Some(Opening(None));
     }
 
-    pub(crate) fn start_draft(
-        &mut self,
-        text: &str,
-        images: Attachments,
-        incarnation: Option<String>,
-        aim: Option<Aim>,
-    ) {
-        self.field.set_text(text);
+    fn held_changed(&mut self) {
+        self.held_revision += 1;
+        self.held_shown &= !self.held.is_empty();
+    }
+
+    /// Holds `text` with every image above the box as the first message of
+    /// a session that is being made. `shown`: the feed shows it.
+    pub(crate) fn start_with(&mut self, text: &str, images: Attachments, shown: bool) {
         self.attach = images;
-        // Photos can arrive while the workspace is being prepared.
-        if aim == Some(Aim::Goal) && !self.attach.is_empty() {
-            self.cancel_initial();
+        if shell_source(text).is_some() {
+            // a command runs only on an Enter in the session itself
+            self.field.set_text(text);
+            return;
+        }
+        let chips = self.attach.ready_ids();
+        if text.is_empty() && chips.is_empty() {
+            return;
+        }
+        self.held.push_back(Held {
+            text: text.to_owned(),
+            chips,
+        });
+        self.held_shown = shown && !text.is_empty();
+        if self.held_shown {
+            self.announce = Some(Opening(Some(text.to_owned())));
+        }
+        self.held_revision += 1;
+    }
+
+    /// The session exists: what is held may go once it is live and is the
+    /// one the create reply named.
+    pub(crate) fn session_made(&mut self, incarnation: Option<String>, aim: Option<Aim>) {
+        // photos can arrive while the session is made
+        let photos = self.held.front().is_some_and(|held| !held.chips.is_empty());
+        if aim == Some(Aim::Goal) && photos {
+            self.return_held();
             self.set_aim(aim);
             self.say(GOAL_ATTACHMENTS);
             return;
         }
-        let revision = self.draft_revision();
-        self.initial_draft = (!text.is_empty() || !self.attach.is_empty()).then_some(revision);
-        self.start_guard = Some(StartGuard {
-            incarnation,
-            aim,
-            revision,
+        if !self.held.is_empty() || aim.is_some() || !self.attach.is_empty() {
+            self.start_guard = Some(StartGuard { incarnation, aim });
+        }
+    }
+
+    /// The session was just made and is not known to be the live one yet.
+    pub(crate) fn starting(&self) -> bool {
+        self.start_guard.is_some()
+    }
+
+    /// Whether an Enter now goes behind messages that wait to be sent.
+    pub(crate) fn sends_behind(&self) -> bool {
+        self.retry.is_none()
+            && (!self.held.is_empty() || self.sent.as_ref().is_some_and(|sent| sent.detached))
+    }
+
+    /// The images of the messages that wait to be sent.
+    pub(crate) fn held_chips(&self) -> Vec<u64> {
+        let held = self.held.iter().flat_map(|held| &held.chips);
+        held.copied().collect()
+    }
+
+    /// Holds the box's message behind those that wait and empties the box.
+    pub(crate) fn hold_message(&mut self) {
+        if self.shell_draft() {
+            self.say("Shell commands run once the session is ready; your draft is kept.");
+            return;
+        }
+        let text = self.field.text().trim().to_owned();
+        let chips = self.free_chips();
+        if text.is_empty() && chips.is_empty() {
+            return;
+        }
+        if let Some(why) = self.attach.refused(&chips) {
+            self.notice = Some(why);
+            return;
+        }
+        self.held.push_back(Held { text, chips });
+        self.field.set_text("");
+        self.dismiss();
+        self.held_revision += 1;
+    }
+
+    /// The images above the box that no message has taken.
+    fn free_chips(&self) -> Vec<u64> {
+        let sent = self.sent.as_ref().filter(|sent| sent.detached);
+        let mut ids = self.attach.ready_ids();
+        ids.retain(|id| {
+            !self.held.iter().any(|held| held.chips.contains(id))
+                && !sent.is_some_and(|sent| sent.chips.contains(id))
         });
+        ids
+    }
+
+    /// The held messages the feed does not show, and whether each is the
+    /// next to go.
+    pub(crate) fn held_messages(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.held
+            .iter()
+            .enumerate()
+            .skip(usize::from(self.held_shown))
+            .map(|(at, held)| (at, held.text.as_str()))
+    }
+
+    /// What was written after the first message, held or in the box.
+    pub(crate) fn later_text(&self) -> String {
+        let held = self.held.iter().skip(1).map(|held| &held.text);
+        let text = held.fold(String::new(), |out, text| join(&out, text));
+        join(&text, self.field.text())
+    }
+
+    /// Puts a held message back in the box, before what it holds.
+    pub(crate) fn unhold(&mut self, at: usize) {
+        if let Some(held) = self.held.remove(at) {
+            let text = join(&held.text, self.field.text());
+            self.set_box(&text);
+            self.held_changed();
+        }
+    }
+
+    /// The first held message as a goal's objective.
+    pub(crate) fn take_objective(&mut self) -> Option<String> {
+        let held = self.held.pop_front()?;
+        self.held_shown = false;
+        self.held_revision += 1;
+        Some(held.text)
+    }
+
+    /// What the feed is to show as the opening message, once it changes.
+    pub(crate) fn take_announced(&mut self) -> Option<Opening> {
+        self.announce.take()
     }
 
     pub(crate) fn start_setup(
@@ -898,12 +1105,8 @@ impl Composer {
         session: &SessionKey,
     ) -> Option<(Option<Aim>, SubmitBinding)> {
         let guard = self.start_guard.as_ref()?;
-        if guard.revision != self.draft_revision() {
-            self.cancel_initial();
-            return None;
-        }
         let Some(expected) = guard.incarnation.as_deref().filter(|id| !id.is_empty()) else {
-            self.cancel_initial();
+            self.return_held();
             self.say("Could not confirm the created session. Review the draft and photos before sending.");
             return None;
         };
@@ -913,18 +1116,26 @@ impl Composer {
         }
         let binding = hub.submit_binding(session);
         if !binding.matches_live_incarnation(expected) {
-            self.cancel_initial();
+            self.return_held();
             self.say("The session changed. Review the draft and photos before sending.");
             return None;
         }
         if snap.closed || (!snap.controller.ours && !snap.controller.client.is_empty()) {
-            self.cancel_initial();
+            self.return_held();
             self.say(
                 "The session is closed or controlled elsewhere. Review the draft before sending.",
             );
             return None;
         }
         let aim = guard.aim;
+        let chips = self.attach.ready_ids();
+        if let Some(held) = self.held.front()
+            && !held.chips.iter().all(|id| chips.contains(id))
+        {
+            // the reader took an image out: nothing goes up unasked
+            self.return_held();
+            return None;
+        }
         self.start_guard = None;
         self.start_binding = Some(binding.clone());
         Some((aim, binding))
@@ -934,8 +1145,9 @@ impl Composer {
         (self.field.revision(), self.attach.content_revision())
     }
 
-    /// Attempts the first send after the presented composer has handled this frame's edits.
-    pub(crate) fn submit_initial(
+    /// Sends the first held message once the session is live, the one
+    /// before it was accepted and its images are up.
+    pub(crate) fn submit_held(
         &mut self,
         hub: &Hub,
         session: &SessionKey,
@@ -944,44 +1156,69 @@ impl Composer {
         if self.start_guard.is_some()
             || self.planning_request_waiting()
             || self.planning_unconfirmed
+            || self.sent.is_some()
+            || self.slash_sent.is_some()
+            || self.retry.is_some()
+            || snap.status != ev_live::Status::Live
         {
             return false;
         }
-        let Some(draft) = self.initial_draft else {
+        let Some(held) = self.held.front() else {
+            self.start_binding = None;
             return false;
         };
-        if draft != self.draft_revision() {
-            self.cancel_initial();
+        let mut waits = false;
+        for id in &held.chips {
+            use super::attach::State;
+            match self.attach.chips().iter().find(|chip| chip.id == *id) {
+                Some(chip) if matches!(chip.state, State::Ready(_)) => {}
+                Some(chip) if !matches!(chip.state, State::Failed(_)) => waits = true,
+                // the reader took an image out, or it needs one: the
+                // message is a draft again
+                _ => {
+                    self.return_held();
+                    return false;
+                }
+            }
+        }
+        if waits {
             return false;
         }
-        if snap.status != ev_live::Status::Live {
-            return false;
-        }
-        if self.draft.is_some()
-            || !self
-                .attach
-                .chips()
-                .iter()
-                .all(|chip| matches!(chip.state, super::attach::State::Ready(_)))
-        {
-            return false;
-        }
-        // a handed-off draft must never execute a command without an explicit Enter
-        if self.shell_draft() {
-            self.cancel_initial();
-            return false;
-        }
-        if let Some(original) = &self.start_binding
-            && !original.same_owner(&hub.submit_binding(session))
-        {
-            self.cancel_initial();
+        let binding = self
+            .start_binding
+            .clone()
+            .unwrap_or_else(|| hub.submit_binding(session));
+        if !binding.same_owner(&hub.submit_binding(session)) {
+            self.return_held();
             self.say("The session changed. Review the draft and photos before sending.");
+            return false;
+        }
+        if snap.closed || self.other.is_some() {
+            self.return_held();
+            self.say(
+                "The session is closed or controlled elsewhere. Review the draft before sending.",
+            );
             return false;
         }
         let Some(mode) = self.queue_mode(snap) else {
             return false;
         };
-        self.submit_message(hub, session, (mode, snap.closed), false, None);
+        let attachments = match self.attach.ready_of(&held.chips, &binding) {
+            Ok(attachments) => attachments,
+            Err(why) => {
+                self.return_held();
+                self.notice = Some(why);
+                return false;
+            }
+        };
+        let held = self.held.pop_front().expect("the first held message");
+        self.held_shown = false;
+        self.send(hub, session, (mode, held.text, attachments), binding, false);
+        if let Some(sent) = &mut self.sent {
+            sent.chips = held.chips;
+            sent.detached = true;
+        }
+        self.held_revision += 1;
         true
     }
 
@@ -997,7 +1234,10 @@ impl Composer {
         pasted_image: bool,
         binding: SubmitBinding,
     ) -> bool {
-        self.cancel_initial();
+        if self.sends_behind() {
+            self.say("Shell commands run once your messages are sent; your draft is kept.");
+            return false;
+        }
         if self.has_uncertain_input_retry() {
             self.say("This draft may already be sent. Restore it and choose Retry, or forget its retry before sending a new command.");
             return false;
@@ -1117,29 +1357,27 @@ impl Composer {
             self.say("This draft may already be sent. Restore it and choose Retry, or forget its retry before sending a new message.");
             return false;
         }
-        // an explicit attempt owns subsequent Send, including a control confirmation
-        self.initial_draft = None;
         if self.shell_confirm.take().is_some() {
             self.confirm = None;
         }
         let text = self.field.text().trim_end().to_owned();
-        if (text.trim().is_empty() && self.attach.is_empty()) || self.sent.is_some() {
+        let chips = self.free_chips();
+        if (text.trim().is_empty() && chips.is_empty()) || self.sent.is_some() {
             return false;
         }
         // an image that is not ready holds the message back, and says which
         // A direct composer action carries the presentation the reader
         // confirmed. A retry or automatic handoff cannot request takeover.
         let explicit_action = presented.is_some();
-        let binding = self.start_binding.take().unwrap_or_else(|| {
-            self.retry
-                .as_ref()
-                .filter(|draft| draft.text == text)
-                .map_or_else(
-                    || presented.unwrap_or_else(|| hub.submit_binding(session)),
-                    |draft| draft.binding.clone(),
-                )
-        });
-        let attachments = match self.attach.ready_for(&binding) {
+        let binding = self
+            .retry
+            .as_ref()
+            .filter(|draft| draft.text == text)
+            .map_or_else(
+                || presented.unwrap_or_else(|| hub.submit_binding(session)),
+                |draft| draft.binding.clone(),
+            );
+        let attachments = match self.attach.ready_of(&chips, &binding) {
             Ok(attachments) => attachments,
             Err(why) => {
                 self.notice = Some(why);
@@ -1195,7 +1433,7 @@ impl Composer {
             },
         };
         let shell = draft.is_shell();
-        let chips = self.attach.ready_ids();
+        let chips = self.free_chips();
         if shell && self.other.is_none() && self.refused_by.is_some() {
             self.loose
                 .push(hub.request_submit(session, Command::Claim, draft.binding.clone()));
@@ -1231,6 +1469,7 @@ impl Composer {
             draft_revision: self.field.revision(),
             step,
             recovering,
+            detached: false,
             staged: self.staged.clone(),
         });
     }
@@ -1482,6 +1721,7 @@ impl Composer {
             done: None,
             aim: None,
             planning: None,
+            held: None,
         });
     }
 
@@ -1496,6 +1736,16 @@ impl Composer {
                 sent.text.clear();
             }
             sent.aim = Some(aim);
+        }
+    }
+
+    /// Follows the goal Start asked for: its objective is not in the box,
+    /// and goes there if the server refuses it.
+    pub fn goal_request(&mut self, request: RequestId, objective: &str) {
+        self.aim_request(request, "change the goal", Aim::Goal);
+        if let Some(sent) = &mut self.slash_sent {
+            sent.text.clear();
+            sent.held = Some(format!("/goal {objective}"));
         }
     }
 
@@ -1602,6 +1852,10 @@ impl Composer {
         } else {
             send_failure(&sent, fate)
         });
+        if sent.detached {
+            self.held_revision += 1;
+            self.announce = Some(Opening(None));
+        }
         if !sent.draft.is_shell() {
             let merged = stack(&sent.draft.text, self.field.text());
             if merged != self.field.text() {
@@ -1618,7 +1872,10 @@ impl Composer {
     /// more or changed model while the request was in flight.
     fn accept_send(&mut self, sent: &Sent) {
         let draft = self.field.text();
-        if sent.draft.is_shell() {
+        if sent.detached {
+            // the box never held it
+            self.held_revision += 1;
+        } else if sent.draft.is_shell() {
             if self.field.revision() == sent.draft_revision && draft == sent.draft.text {
                 self.field.set_text("");
             }
@@ -1957,6 +2214,7 @@ impl Composer {
                     return;
                 };
                 self.planning_unconfirmed |= sent.aim == Some(Aim::Plan);
+                self.return_objective(sent.held.as_deref());
                 self.error = Some(format!(
                     "Could not confirm the request to {}: {error}. It may have been \
                      applied; your text is still in the box. Check the session before \
@@ -1969,6 +2227,7 @@ impl Composer {
                 let Some(sent) = self.slash_sent.take() else {
                     return;
                 };
+                self.return_objective(sent.held.as_deref());
                 self.error = Some(match classify(error) {
                     Failure::Control => {
                         format!("Could not {}: another client took control first", sent.what)
@@ -1984,11 +2243,20 @@ impl Composer {
                     return;
                 };
                 self.planning_unconfirmed |= sent.aim == Some(Aim::Plan);
+                self.return_objective(sent.held.as_deref());
                 self.error = Some(format!(
                     "The result of trying to {} is unknown. Your text is still in the box.",
                     sent.what
                 ));
             }
+        }
+    }
+
+    fn return_objective(&mut self, held: Option<&str>) {
+        if let Some(held) = held {
+            let text = join(held, self.field.text());
+            self.field.set_text(&text);
+            self.announce = Some(Opening(None));
         }
     }
 
@@ -2441,7 +2709,8 @@ pub(crate) fn show(
                 {
                     out.steer = Some(turn.clone());
                 }
-                if view.pending > 0 && composer.sending() {
+                let own = composer.sent.as_ref().is_none_or(|sent| !sent.detached);
+                if view.pending > 0 && composer.sending() && own {
                     ui.container(Id::new("sending-box"), &line, |ui| {
                         let text = if composer
                             .sent
@@ -2455,7 +2724,14 @@ pub(crate) fn show(
                         ui.label(Id::new("sending"), text, &informs, false);
                     });
                 }
-                out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
+                match pending::show(ui, composer, view.waiting, view.running, marks) {
+                    Some(pending::Removed::Recorded(id)) => out.discard = Some(id),
+                    Some(pending::Removed::Held(at)) => {
+                        composer.unhold(at);
+                        out.redraw = true;
+                    }
+                    None => {}
+                }
                 let locked = composer
                     .sent
                     .as_ref()
@@ -2607,6 +2883,7 @@ pub(crate) fn show(
                 ui.focus(Id::new("field"));
             }
             let id = Id::new("field");
+            composer.follow_field(ui, field_id);
             let mut picked = false;
             let mut shell = None;
             let mut revision = composer.field.revision();
@@ -2985,8 +3262,10 @@ pub fn field_style(ui: &Ui) -> TextFieldStyle {
     style.padding = Edges::all(bleed::READING);
     style.fill = Some(Paint::indexed(role::BG_RAISED));
     controls::field_edge(&mut style);
-    // change the contrast, not the weight: the focused composer stays quiet.
-    style.focus_border = Some((controls::EDGE, Paint::indexed(role::TEXT_2)));
+    // the box has the keyboard nearly always, and its caret says so: the
+    // edge steps one tone, not to the ink of a form's focused field
+    style.border = Some((controls::EDGE, Paint::indexed(role::LINE)));
+    style.focus_border = Some((controls::EDGE, Paint::indexed(role::LINE_STRONG)));
     let prose = TextStyle {
         size: Type::PROSE.size,
         line_height: Type::PROSE.line,
@@ -2995,7 +3274,7 @@ pub fn field_style(ui: &Ui) -> TextFieldStyle {
     };
     style.text = prose;
     style.caret = Paint::indexed(role::TEXT);
-    style.placeholder = prose.with_paint(Paint::indexed(role::TEXT_2));
+    style.placeholder = prose.with_paint(Paint::indexed(role::TEXT_3));
     style
 }
 

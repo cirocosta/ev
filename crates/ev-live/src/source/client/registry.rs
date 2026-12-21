@@ -101,6 +101,7 @@ pub(super) struct Routed {
 pub(super) struct Capabilities {
     pub(super) session_inputs: Result<(), ev_client::Error>,
     pub(super) file_read: bool,
+    pub(super) assistant: bool,
 }
 
 impl Routed {
@@ -108,13 +109,13 @@ impl Routed {
         self.capabilities
             .get_or_try_init(|| async {
                 let info = self.transport.info().await?;
+                let has = |name: &str| {
+                    info.api == ev_protocol::API && info.capabilities.iter().any(|cap| cap == name)
+                };
                 Ok(Capabilities {
                     session_inputs: info.require_session_inputs(),
-                    file_read: info.api == ev_protocol::API
-                        && info
-                            .capabilities
-                            .iter()
-                            .any(|cap| cap == ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
+                    file_read: has(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
+                    assistant: has(ev_protocol::ASSISTANT_CAPABILITY),
                 })
             })
             .await
@@ -769,6 +770,7 @@ mod tests {
             .set(super::Capabilities {
                 session_inputs: Ok(()),
                 file_read: true,
+                assistant: false,
             })
             .unwrap();
         assert!(initial.capabilities().await.unwrap().file_read);
@@ -788,6 +790,7 @@ mod tests {
             .set(super::Capabilities {
                 session_inputs: Ok(()),
                 file_read: true,
+                assistant: false,
             })
             .unwrap();
         assert!(retried.capabilities().await.unwrap().file_read);

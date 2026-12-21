@@ -43,9 +43,13 @@ pub enum Hit {
     Fit,
     /// "Approve" (`true`) or "Deny" (`false`) on an approval that waits.
     Decide(bool),
-    /// "Prompt" at a turn's end line, for a turn with no prompt bubble to
-    /// carry the button: opens the Prompt view of that turn.
-    Prompt,
+    /// "Context" at a turn's end line, for a turn with no prompt bubble to
+    /// carry the button: opens the Transcript of that turn.
+    Context,
+    /// The file at this index of the files a turn changed: opens its diff.
+    Edited(u32),
+    /// "Review changes" over those files.
+    ReviewEdits,
     /// Jumps to the turn that received a delegated voice input.
     VoiceTurn,
     /// A control of a nonblocking question card.
@@ -103,12 +107,14 @@ impl Hit {
             Self::Preview(index) => (9, u64::from(index)),
             Self::Source => (10, 0),
             Self::Decide(approved) => (12, u64::from(approved)),
-            Self::Prompt => (13, 0),
+            Self::Context => (13, 0),
             Self::VoiceTurn => (18, 0),
             Self::Fit => (15, 0),
             Self::ExpandSvg => (17, 0),
             Self::Card(act) => (21, act as u64),
             Self::WorkspaceRaster => (22, 0),
+            Self::Edited(index) => (23, u64::from(index)),
+            Self::ReviewEdits => (24, 0),
         };
         LINK | (kind << KIND_SHIFT) | payload
     }
@@ -131,12 +137,14 @@ impl Hit {
             9 => Self::Preview(u32::try_from(payload).ok()?),
             10 => Self::Source,
             12 => Self::Decide(payload != 0),
-            13 => Self::Prompt,
+            13 => Self::Context,
             18 if payload == 0 => Self::VoiceTurn,
             15 => Self::Fit,
             17 if payload == 0 => Self::ExpandSvg,
             21 => Self::Card(*CardAct::ALL.get(usize::try_from(payload).ok()?)?),
             22 if payload == 0 => Self::WorkspaceRaster,
+            23 => Self::Edited(u32::try_from(payload).ok()?),
+            24 if payload == 0 => Self::ReviewEdits,
             _ => return None,
         })
     }
@@ -163,11 +171,14 @@ mod tests {
             Hit::Source,
             Hit::Decide(false),
             Hit::Decide(true),
-            Hit::Prompt,
+            Hit::Context,
             Hit::VoiceTurn,
             Hit::Fit,
             Hit::ExpandSvg,
             Hit::WorkspaceRaster,
+            Hit::Edited(0),
+            Hit::Edited(4),
+            Hit::ReviewEdits,
             Hit::Card(CardAct::Reply),
             Hit::Card(CardAct::Later),
             Hit::Card(CardAct::Show),
@@ -196,10 +207,12 @@ mod tests {
             Hit::Source,
             Hit::Decide(false),
             Hit::Decide(true),
-            Hit::Prompt,
+            Hit::Context,
             Hit::VoiceTurn,
             Hit::Fit,
             Hit::ExpandSvg,
+            Hit::Edited(0),
+            Hit::ReviewEdits,
         ]
         .map(Hit::id)
         .to_vec();

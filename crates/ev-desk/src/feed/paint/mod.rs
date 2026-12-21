@@ -33,6 +33,7 @@
 pub mod ask;
 pub mod attach;
 pub mod detail;
+pub mod edited;
 pub mod find;
 pub mod fmt;
 pub mod group;
@@ -42,7 +43,7 @@ pub mod shell;
 pub mod table;
 pub mod text;
 pub mod tool;
-pub mod turn;
+mod turn;
 pub mod visual;
 
 use std::borrow::Cow;
@@ -105,7 +106,7 @@ fn activity_path(st: &Styles) -> TextStyle {
 /// a paragraph does to read as separate. A row
 /// paints below this gap, which is part of its height.
 pub fn gap_above(row: &FeedRow) -> f32 {
-    use crate::theme::space::{S4, S8, S12, S16, S24, S32};
+    use crate::theme::space::{S4, S8, S12, S16, S24, S32, S48};
     let before = row.before();
     let one_message = matches!(before, Before::Block | Before::Item | Before::Table);
     match row.body() {
@@ -124,12 +125,18 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             _ => S16,
         },
         RowBody::Text(b) if b.role == ev_live::row::model::Role::User => {
-            if before == Before::User {
-                0.0
-            } else {
-                S24
+            match before {
+                Before::User => 0.0,
+                // the message of a session with no turn yet: as low as its
+                // turn's header will put it
+                Before::Other if row.nesting() > 0 => S48,
+                _ => S24,
             }
         }
+        RowBody::Setup(line) if line.sources.is_some() => match before {
+            Before::Other => S48,
+            _ => S12,
+        },
         RowBody::Text(b) if b.role == ev_live::row::model::Role::Answer => match b.kind {
             BlockKind::ListItem { .. } if before == Before::Item => S4,
             // later chunks of a code block and later rows of a table
@@ -706,7 +713,7 @@ impl FeedPrepare {
             RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown, st),
             RowBody::MemoryFact(f) => note::estimate_fact(f, w),
             RowBody::Note(n) => note::estimate_note(n, w),
-            RowBody::Setup(_) => note::ESTIMATE_SETUP,
+            RowBody::Setup(setup) => note::estimate_setup(row, setup, w),
             RowBody::Originals(_) => shell::HEIGHT,
             RowBody::Attachments(a) => attach::estimate(a, w),
             RowBody::Memory(_) | RowBody::Thinking(_) => note::HEAD,

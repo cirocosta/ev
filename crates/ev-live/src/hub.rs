@@ -37,7 +37,7 @@ use crate::file::{FileReadError, SaveError};
 use crate::machine::MachineWatch;
 use crate::pace::Pace;
 use crate::providers::{ProviderError, ProviderRequest, Providers};
-use crate::query::{ShellTranscript, TurnPrompt};
+use crate::query::ShellTranscript;
 use crate::request::{
     self, Command, ForkRequest, Forked, Image, MemoryAnswer, MemoryEvent, MemoryRequest, Note,
     Queued, Refreshed, RequestError, RequestId, Requests, SubmitMode, UploadError,
@@ -1212,6 +1212,22 @@ impl Hub {
         });
     }
 
+    /// Asks whether `machine` has an assistant.
+    pub fn has_assistant(&self, machine: &str, done: impl FnOnce(bool) + Send + 'static) {
+        let asked = self.inner.source.has_assistant(machine.into());
+        self.inner.handle.spawn(async move { done(asked.await) });
+    }
+
+    /// Asks `machine` for its assistant, which it creates on first use.
+    pub fn assistant(
+        &self,
+        machine: &str,
+        done: impl FnOnce(Result<crate::CreatedSession, RequestError>) + Send + 'static,
+    ) {
+        let asked = self.inner.source.assistant(machine.into());
+        self.inner.handle.spawn(async move { done(asked.await) });
+    }
+
     /// Captures the current registration for a volume launch and its retries.
     pub fn volume_start_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
         self.inner.source.directory_route(machine)
@@ -1227,7 +1243,29 @@ impl Hub {
         self.inner.source.registered_route(machine)
     }
 
-    /// Prepares a session on `machine` and completes only once the volume is ready.
+    /// Shows `text` in the feed of `session` as the message it starts with
+    /// until the journal has it, or takes it back. The session must be open.
+    pub fn show_opening(&self, session: &SessionKey, text: Option<&str>) {
+        let follows = self.inner.follows.lock();
+        if let Some(entry) = follows.by_key.get(session).filter(|e| e.opened > 0) {
+            let _ = entry.locals.send(Local::Opening(text.map(Into::into)));
+        }
+    }
+
+    /// Prepares the sources of `session` again and calls `done` once the
+    /// server took the request; the session's events say how it goes.
+    pub fn retry_workspace(
+        &self,
+        session: &SessionKey,
+        done: impl FnOnce(Result<(), RequestError>) + Send + 'static,
+    ) {
+        let answer = self.inner.source.retry_workspace(session.clone());
+        self.inner.handle.spawn(async move { done(answer.await) });
+    }
+
+    /// Starts a session from sources on `machine`. It completes once the
+    /// server recorded the session, while the sources are still prepared; a
+    /// server that records it last completes only when it is ready.
     pub fn create_volume_session(
         &self,
         machine: &str,
@@ -2174,6 +2212,55 @@ impl Hub {
         run_file(&self.inner, FileClass::Interactive, None, future, done);
     }
 
+    /// Reads the journal lines that follow the ones `reader` has, over the
+    /// bound registration, and folds them off the caller's thread. `done`
+    /// gets the reader back, with what the page adds: nothing at the end.
+    pub fn journal(
+        &self,
+        session: &SessionKey,
+        expected: String,
+        route: crate::DirectoryRoute,
+        mut reader: Box<crate::journal::JournalReader>,
+        done: impl FnOnce(
+            Box<crate::journal::JournalReader>,
+            Result<crate::journal::JournalPage, RequestError>,
+        ) + Send
+        + 'static,
+    ) {
+        let page = self
+            .inner
+            .source
+            .records(session.clone(), expected, route, reader.after());
+        self.inner.handle.spawn(async move {
+            match page.await {
+                Ok(bytes) => {
+                    tokio::task::spawn_blocking(move || {
+                        let page = reader.read(&bytes);
+                        done(reader, Ok(page));
+                    });
+                }
+                Err(error) => done(reader, Err(error)),
+            }
+        });
+    }
+
+    /// The row of the feed that shows journal line `seq` of `session`:
+    /// see [`Folder::row_of_line`].
+    ///
+    /// It returns at once. The follow task of the session computes the
+    /// answer from its transcript and calls `done` on a runtime thread,
+    /// never on the caller's, with `Err` when the session is not open or
+    /// the follow ended. The answer is as old as the moment the follow task
+    /// ran it.
+    pub fn row_of_line(
+        &self,
+        session: &SessionKey,
+        seq: u64,
+        done: impl FnOnce(Result<Option<RowId>, RequestError>) + Send + 'static,
+    ) {
+        self.ask(session, move |folder| folder.row_of_line(seq), done);
+    }
+
     /// The path of the file that holds `session`'s journal on its
     /// machine, for the details panel's "Started" line. `done` runs on a
     /// runtime thread. A session that runs in a pod has its journal on
@@ -2188,29 +2275,9 @@ impl Hub {
         self.inner.handle.spawn(async move { done(future.await) });
     }
 
-    /// The instructions and the prompt `session` gave the model in the
-    /// turn whose head row is `turn_row` (the `Turn` row), whole: the
-    /// recorded revisions of the system prompt with the tool definitions,
-    /// the instruction files and skills, and the user messages in full.
-    /// `TurnHead::prompt` holds only the first line.
-    ///
-    /// It returns at once. The follow task of the session computes the
-    /// answer from its transcript and calls `done` on a runtime thread,
-    /// never on the caller's, with `Err` when the session is not open, the
-    /// row is not a turn, or the follow ended. The answer is a copy that
-    /// is as new as the moment the follow task ran it.
-    pub fn turn_prompt(
-        &self,
-        session: &SessionKey,
-        turn_row: RowId,
-        done: impl FnOnce(Result<TurnPrompt, RequestError>) + Send + 'static,
-    ) {
-        self.ask(session, move |folder| folder.turn_prompt(turn_row), done);
-    }
-
     /// Where a fork from the message one of whose rows is `row` cuts
     /// `session` (see [`Folder::fork_point`]). It answers as
-    /// [`Hub::turn_prompt`] does: at once, `done` on a runtime thread.
+    /// [`Hub::row_of_line`] does: at once, `done` on a runtime thread.
     pub fn fork_point(
         &self,
         session: &SessionKey,
@@ -2248,7 +2315,7 @@ impl Hub {
     /// [`Call::at`](crate::summary::Call::at)): the details panel reads a
     /// call's hint from its row only when it shows the call, so the
     /// summary makes no text. Each is found in O(1); `None` marks a call
-    /// the feed shows by another row. It follows [`Hub::turn_prompt`]:
+    /// the feed shows by another row. It follows [`Hub::row_of_line`]:
     /// it returns at once and `done` runs on the runtime.
     pub fn call_rows(
         &self,
@@ -2264,7 +2331,7 @@ impl Hub {
     /// original arguments**), whole where the rows cut: see
     /// [`ShellTranscript`]. `tool_row` is the `Tool` row of the call, also
     /// one under **Original observations**. The call and its answer follow
-    /// [`Hub::turn_prompt`]: it returns at once and `done` runs on the
+    /// [`Hub::row_of_line`]: it returns at once and `done` runs on the
     /// runtime.
     pub fn shell_transcript(
         &self,

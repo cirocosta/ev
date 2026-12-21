@@ -318,7 +318,7 @@ fn an_open_turn_has_no_header_and_a_folded_one_shows_its_prompt_and_state() {
     // as in the iOS app: the prompt's bubble starts an open turn
     let open = bench.paint(&row, 780.0, 1.0);
     assert!(open.texts().is_empty(), "{:?}", open.texts());
-    assert!(!open.can_hit(Hit::Fold) && !open.can_hit(Hit::Prompt));
+    assert!(!open.can_hit(Hit::Fold) && !open.can_hit(Hit::Context));
     assert!(content(&row, &open) < 1.01);
     let RowBody::Turn(head) = row.body() else {
         unreachable!()
@@ -355,7 +355,7 @@ fn a_shell_turn_header_has_no_model_prompt_control() {
     );
     let painted = bench.paint(&row, 780.0, 1.0);
     assert!(painted.has_text("Shell"));
-    assert!(!painted.can_hit(Hit::Prompt));
+    assert!(!painted.can_hit(Hit::Context));
     assert!(painted.can_hit(Hit::Fold));
 }
 
@@ -1410,8 +1410,8 @@ fn a_turn_end_has_no_prompt_control_the_prompts_bar_has_it() {
     let bench = Bench::new();
     let row = find(|r| matches!(r.body(), RowBody::TurnEnd(_)));
     let painted = bench.paint(&row, 780.0, 1.0);
-    assert!(!painted.has_text("Prompt"), "{:?}", painted.texts());
-    assert!(!painted.can_hit(Hit::Prompt));
+    assert!(!painted.has_text("Context"), "{:?}", painted.texts());
+    assert!(!painted.can_hit(Hit::Context));
 }
 
 #[test]

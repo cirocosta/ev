@@ -19,6 +19,7 @@ fn ink_in(rig: &Rig, label: &str) -> Vec<Paint> {
 fn the_sidebar_search_placeholder_is_the_second_ink() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
+    rig.click_label("Search sessions");
     let ink = ink_in(&rig, "Search sessions");
     assert!(!ink.is_empty(), "the placeholder is drawn");
     assert!(
@@ -28,16 +29,15 @@ fn the_sidebar_search_placeholder_is_the_second_ink() {
 }
 
 #[test]
-fn the_composer_placeholder_is_the_second_ink() {
+fn the_composer_placeholder_is_the_third_ink() {
     // a static idle turn keeps the moving firehose's feed text out of the
     // rectangle sampled for the field's paint.
     let rig = Rig::with_journal(&journal(&[("hello", "hi")]));
     let ink = ink_in(&rig, "Send a message, or / for commands");
-    assert!(!ink.is_empty(), "the placeholder is drawn");
-    assert!(
-        ink.iter().all(|p| *p == Paint::indexed(role::TEXT_2)),
-        "{ink:?}"
-    );
+    // the box also holds the microphone, in the second ink
+    let words = |p: &&Paint| **p == Paint::indexed(role::TEXT_3);
+    assert!(ink.iter().filter(words).count() + 1 >= ink.len(), "{ink:?}");
+    assert!(ink.len() > 20, "the placeholder is drawn");
 }
 
 /// Resolve emitted glyph paint over the fixture's opaque surface. These

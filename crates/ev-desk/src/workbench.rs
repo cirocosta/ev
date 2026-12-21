@@ -121,6 +121,19 @@ impl Workbench {
         self.visible_resources.contains(&resource)
     }
 
+    /// `to` took the place of `from` after the frame was declared: this
+    /// frame paints it there.
+    pub(crate) fn hand_over(&mut self, from: Resource, to: Resource) {
+        if self.visible_resources.remove(&from) {
+            self.visible_resources.insert(to);
+            for shown in &mut self.visible {
+                if *shown == from {
+                    *shown = to;
+                }
+            }
+        }
+    }
+
     pub(crate) fn reveal_command(&mut self, pane: PaneId) {
         self.reveal = Some(pane);
     }

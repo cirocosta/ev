@@ -60,8 +60,6 @@ fn the_sidebar_half_of_the_toolbar_has_the_old_metrics() {
     );
     let forward = node(&rig, "Forward (Cmd-])").expect("forward");
     assert!(near(forward.x, 80.0 + 28.0 + 4.0), "{forward:?}");
-    let home = node(&rig, "Home").expect("home");
-    assert!(near(home.x, 144.0), "{home:?}");
     // the toggle and the bell are 28 square, 4 apart, the bell's box
     // ending 8 from the sidebar's edge, where the rows' cards end
     let toggle = node(&rig, "Toggle Sidebar").expect("toggle");
@@ -81,7 +79,7 @@ fn the_sidebar_half_of_the_toolbar_has_the_old_metrics() {
 fn a_narrow_sidebar_moves_the_navigation_below_the_bar() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
-    rig.desk().set_sidebar_width(240.0);
+    rig.desk().set_sidebar_width(208.0);
     rig.nudge();
     let back = node(&rig, "Back (Cmd-[)").expect("back");
     assert!(back.y >= 36.0, "below the 36-point row: {back:?}");
@@ -89,7 +87,7 @@ fn a_narrow_sidebar_moves_the_navigation_below_the_bar() {
     assert!(near(back.x, 8.0), "{back:?}");
     // the toggle stays as far from the edge
     let toggle = node(&rig, "Toggle Sidebar").expect("toggle");
-    assert!(near(toggle.x, 240.0 - 68.0), "{toggle:?}");
+    assert!(near(toggle.x, 208.0 - 68.0), "{toggle:?}");
 }
 
 #[test]
@@ -172,23 +170,24 @@ fn the_selected_row_is_a_rounded_card_in_from_both_edges() {
 }
 
 #[test]
-fn the_search_field_and_the_machine_menu_filter_the_list() {
+fn the_search_field_and_the_filter_menu_filter_the_list() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
     let all = rig.desk().sidebar().len();
     assert!(all > 3);
-    // the field is 28 tall inside the filters block
+    // the field takes the place of the list's name
+    rig.click_label("Search sessions");
     let field = node(&rig, "Search sessions").expect("the field");
     rig.click(field.x + 20.0, field.y + field.h / 2.0);
     rig.type_text("zzzz-nothing-matches");
     rig.settle("the filter answers", |d| d.sidebar().is_empty());
     // clearing the field brings the list back
-    let clear = node(&rig, "Clear search").expect("the clear button");
+    let clear = node(&rig, "Close search").expect("the clear button");
     assert!(near(clear.w, 20.0), "{clear:?}");
     rig.click(clear.x + clear.w / 2.0, clear.y + clear.h / 2.0);
     rig.settle("the list is back", |d| d.sidebar().len() == all);
     // the machine menu opens as a float and a choice filters
-    let trigger = node(&rig, "All machines").expect("the trigger");
+    let trigger = node(&rig, "Filter sessions").expect("the trigger");
     assert!(near(trigger.h, 28.0), "{trigger:?}");
     rig.click(trigger.x + 10.0, trigger.y + 10.0);
     // the menu lists "All machines" and each machine, a popup's row tall

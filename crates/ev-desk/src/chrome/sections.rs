@@ -1,5 +1,5 @@
 //! The collapsible sections of the Details tab, below the session's
-//! facts: Goal, Summary, Plan, Instructions, Memory, Activity, Linked
+//! facts: Goal, Summary, Plan, Instructions, Memory, Linked
 //! sessions, Tools, Files and Skills, in the old inspector's order and
 //! with its defaults (Linked sessions, Tools, Files and Skills start
 //! folded). The fold state lives in memory, per session, as the old one.
@@ -10,9 +10,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ev_draw::color::Paint;
 use ev_host::Waker;
-use ev_live::summary::{Activity, Touch};
+use ev_live::summary::Touch;
 use ev_live::{Hub, SessionKey, SessionSnap};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -356,7 +355,6 @@ struct Rows {
     next: String,
     plan_progress: String,
     instructions: String,
-    percent: String,
     tools_count: String,
     tools: Vec<ToolRow>,
     /// The calls the tools list, to read their rows.
@@ -403,16 +401,6 @@ pub fn workspace_path(path: &str, cwd: &str) -> String {
         },
         _ => tilde(path),
     }
-}
-
-/// The share of `part` in `total`, in whole percent.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)] // a percentage
-fn percent(part: i64, total: i64) -> u32 {
-    (part as f32 / total.max(1) as f32 * 100.0).round() as u32
 }
 
 /// The label of a goal's standing and its ink.
@@ -492,18 +480,6 @@ impl Rows {
         if facts_part(|o, n| o.instruction_sources != n.instruction_sources) {
             any = true;
             self.instructions = count(facts.instruction_sources as usize);
-        }
-        if summary_part(|o, n| o.bar.model_ms != n.bar.model_ms || o.bar.tools_ms != n.bar.tools_ms)
-        {
-            any = true;
-            let bar = &summary.bar;
-            let total = bar.model_ms + bar.tools_ms;
-            self.percent = format!(
-                "Model {}% \u{b7} tools {}% \u{b7} {}",
-                percent(bar.model_ms, total),
-                percent(bar.tools_ms, total),
-                duration(total)
-            );
         }
         if self.calls != calls.1
             || summary_part(|o, n| {
@@ -792,7 +768,7 @@ pub(super) fn show(
                 .size(Sizing::GROW, Sizing::Fixed(24.0))
                 .radius(6.0)
                 .align(Align::Start, Align::Center);
-            let text = "Inspect loaded context and prompt";
+            let text = "Inspect transcript and context";
             ui.container(
                 Id::new("inspect-row"),
                 &Style::row().size(Sizing::GROW, Sizing::FIT),
@@ -828,7 +804,7 @@ pub(super) fn show(
         jump,
         moves,
     };
-    later(ui, look, marks, closed, rows, (snap, calls), out);
+    later(ui, look, marks, closed, rows, calls, out);
 }
 
 /// What the tools' calls change in the tab's state.
@@ -838,22 +814,16 @@ struct CallsState<'a> {
     moves: &'a mut u64,
 }
 
-/// The sections after Memory: Activity, Linked sessions, Tools, Files
-/// and Skills.
+/// The sections after Memory: Linked sessions, Tools, Files and Skills.
 fn later(
     ui: &mut Ui,
     look: &Look,
     marks: &mut Vec<Mark>,
     closed: &mut FxHashSet<&'static str>,
     rows: &Rows,
-    (snap, mut calls): (&SessionSnap, CallsState),
+    mut calls: CallsState,
     out: &mut Out,
 ) {
-    if !snap.summary.bar.segments.is_empty() {
-        section(ui, look, marks, closed, "Activity", "", |ui, _| {
-            activity(ui, look, snap, rows);
-        });
-    }
     if !rows.children.is_empty() {
         section(
             ui,
@@ -1366,41 +1336,6 @@ fn met_at(facts: &ev_live::SessionFacts, id: &str) -> Option<u64> {
         .copied()
         .flatten()
         .map(|row| row.0)
-}
-
-/// The bar of where the time went and its note: the neutral tones of the
-/// rest of the window, `fill_3` for the track, the model's time in
-/// `text_2` and the tools' in `text_3` (no hue: it is not news).
-fn activity(ui: &mut Ui, look: &Look, snap: &SessionSnap, rows: &Rows) {
-    let column = Style::column()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges {
-            top: crate::theme::space::S4,
-            ..Edges::default()
-        })
-        .gap(crate::theme::space::S8);
-    ui.container(Id::new("activity"), &column, |ui| {
-        // a thin bar: a pill as tall as the smallest step
-        let thin = crate::theme::space::S4;
-        let bar = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(thin))
-            .radius(thin / 2.0)
-            .clip()
-            .fill(Paint::indexed(crate::theme::role::FILL_3));
-        ui.container(Id::new("bar"), &bar, |ui| {
-            for (at, (kind, share)) in snap.summary.bar.segments.iter().enumerate() {
-                let paint = match kind {
-                    Activity::Model => crate::theme::role::TEXT_2,
-                    Activity::Tools => crate::theme::role::TEXT_3,
-                };
-                let part = Style::row()
-                    .size(Sizing::grow(*share), Sizing::GROW)
-                    .fill(Paint::indexed(paint));
-                ui.container(Id::new("s").with(at as u64), &part, |_| {});
-            }
-        });
-        ui.label(Id::new("note"), &rows.percent, &look.small, false);
-    });
 }
 
 /// The subagents this session started; a click opens one.

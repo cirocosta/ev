@@ -5,13 +5,17 @@ use std::fmt::Write as _;
 
 use ev_draw::geom::{Point, Rect};
 use ev_live::row::{
-    MemoryFact, MemoryRow, NoteKind, NoteRow, SetupLine, SetupState, ThinkingHead, ThinkingState,
+    MemoryFact, MemoryRow, NoteKind, NoteRow, SetupLine, SetupState, SourcesLine, ThinkingHead,
+    ThinkingState,
 };
-use ev_ui::slot;
+use ev_ui::surface::{Prepare, RowList, Surface};
+use ev_ui::{Align, Anchor, Id, Style, Ui, slot};
 
-use super::{Canvas, LABEL, LEVEL, lines_guess, tint};
+use super::{Canvas, LABEL, LEVEL, fmt, lined, lines_guess, tint};
+use crate::chrome::start::button;
 use crate::feed::hit::Hit;
-use crate::theme::{slots, space};
+use crate::feed::model::FeedRow;
+use crate::theme::{Styles, height, slots, space};
 
 /// The workspace line's height.
 pub const ESTIMATE_SETUP: f32 = LABEL;
@@ -143,8 +147,147 @@ pub fn memory_fact(c: &mut Canvas, fact: &MemoryFact) -> f32 {
     used.max(LABEL)
 }
 
+/// Between the lines of a failure and its actions.
+const SETUP_GAP: f32 = space::S8;
+
+/// The region a failed line keeps for its actions: the window's controls
+/// float over it, so the keyboard reaches them.
+const ACTIONS: u64 = 2;
+
+/// What a failed workspace line offers, over the room its row paints.
+#[derive(Default)]
+pub(crate) struct SetupActions(Option<Rect>);
+
+impl SetupActions {
+    /// Takes the room from the rows just painted, never from a height that
+    /// was estimated: the actions would show for a frame somewhere else.
+    /// Returns whether it changed.
+    pub(crate) fn track<L: RowList, P: Prepare<Row = L::Row>>(
+        &mut self,
+        surface: &Surface<L, P>,
+    ) -> bool {
+        let area = surface.shown_viewport();
+        let room = surface.shown_rows().find_map(|shown| {
+            let local = shown.chunk?.hit_rect(ACTIONS)?;
+            let (x, y) = (shown.rect.x + local.x, shown.rect.y + local.y);
+            let inside = y >= area.y && y + local.h <= area.y + area.h;
+            inside.then(|| Rect::new(x, y, local.w, local.h))
+        });
+        std::mem::replace(&mut self.0, room) != room
+    }
+
+    /// Declares the actions. `edit`: the sources may be changed.
+    pub(crate) fn declare(
+        &self,
+        ui: &mut Ui,
+        styles: &Styles,
+        feed: Id,
+        edit: bool,
+    ) -> Option<SetupAct> {
+        let (room, area) = (self.0?, ui.rect(feed)?);
+        let anchor = Anchor::Inside {
+            id: feed,
+            x: Align::Start,
+            y: Align::Start,
+            offset: Point::new(room.x - area.x, room.y - area.y),
+        };
+        let mut act = None;
+        let line = Style::row().gap(SETUP_GAP);
+        ui.floating_control(Id::new("setup-actions"), anchor, feed, &line, |ui| {
+            if button(ui, styles, Id::new("retry"), "Retry", true) {
+                act = Some(SetupAct::Retry);
+            }
+            if edit && button(ui, styles, Id::new("edit-sources"), "Edit sources", false) {
+                act = Some(SetupAct::Edit);
+            }
+        });
+        act
+    }
+}
+
+/// What the reader chose on a failed workspace line.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SetupAct {
+    Retry,
+    Edit,
+}
+
+/// The workspace line's height, whole for a failure or an open line.
+pub fn estimate_setup(row: &FeedRow, s: &SetupLine, width: f32) -> f32 {
+    let Some(sources) = &s.sources else {
+        return ESTIMATE_SETUP;
+    };
+    let more = match (s.state, &s.error) {
+        (SetupState::Failed, error) => {
+            let error = error.as_deref().unwrap_or_default();
+            lines_guess(error, width, 6.4) * LABEL + 2.0 * SETUP_GAP + height::CONTROL
+        }
+        (SetupState::Ready, _) if row.open() => lines_guess(&sources.detail, width, 7.2) * LABEL,
+        _ => 0.0,
+    };
+    LABEL + more
+}
+
+/// What the sources of a session come to: the step under way and how long
+/// it has taken, what the session works on, or why it cannot yet.
+fn sources(c: &mut Canvas, s: &SetupLine, line: &SourcesLine) -> f32 {
+    let st = c.st;
+    let (x, w) = (c.left, c.w);
+    match s.state {
+        SetupState::Pending => {
+            // the server's clock began it: one ahead of this machine's
+            // reads as no time yet
+            let since = chrono::Utc::now().signed_duration_since(line.since);
+            let secs = u64::try_from(since.num_seconds()).unwrap_or(0);
+            // a step that is over at once shows no clock
+            let time = if secs == 0 {
+                String::new()
+            } else {
+                format!(" \u{b7} {}", fmt::seconds(secs))
+            };
+            let room = c.width(&time, st.small);
+            let shown = c.fit(&line.text, st.small, w - room);
+            let end = x + c.label(&shown, st.small, x, 0.0);
+            c.label(&time, tint(st.small, slots::FAINT), end, 0.0);
+            LABEL
+        }
+        SetupState::Ready => {
+            let shown = c.fit(&line.text, st.small, w - LEVEL);
+            let end = c.label(&shown, st.small, x, 0.0);
+            if !c.row.foldable() {
+                return LABEL;
+            }
+            c.gutter_chevron(c.row.open(), x + end, (0.0, LABEL));
+            c.hit(
+                Rect::new(x - 4.0, -2.0, end + LEVEL + 4.0, LABEL + 4.0),
+                Hit::Fold,
+            );
+            if !c.row.open() {
+                return LABEL;
+            }
+            let ink = lined(st.mono_small, LABEL);
+            LABEL + c.put(&line.detail, ink, Point::new(x, LABEL), Some(w))
+        }
+        SetupState::Failed => {
+            let shown = c.fit(&line.text, st.error, w);
+            c.label(&shown, st.error, x, 0.0);
+            let mut y = LABEL;
+            if let Some(error) = s.error.as_deref().filter(|e| !e.is_empty()) {
+                y += c.put(error, lined(st.small, LABEL), Point::new(x, y), Some(w));
+            }
+            y += SETUP_GAP;
+            let room = Rect::new(x, y, w, height::CONTROL);
+            c.cx.builder.hit(room, ACTIONS);
+            y + height::CONTROL + SETUP_GAP
+        }
+    }
+}
+
 /// The workspace line before the first turn.
 pub fn setup(c: &mut Canvas, s: &SetupLine) -> f32 {
+    if let Some(line) = &s.sources {
+        return sources(c, s, line);
+    }
     let st = c.st;
     let (x, w) = (c.left, c.w);
     let (text, style) = match s.state {

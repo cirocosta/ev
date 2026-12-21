@@ -177,7 +177,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
                     .iter()
                     .find(|t| {
                         t.shaped.source().is_some_and(|s| {
-                            if prefix == "Read" {
+                            if matches!(prefix, "Read" | "Ran") {
                                 s == prefix
                             } else {
                                 s.starts_with(prefix)
@@ -191,7 +191,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     let near = |actual: f32, expected: f32| {
         assert!((actual - expected).abs() < 0.51, "{actual} != {expected}");
     };
-    let (group, head) = text("Read a file,");
+    let (group, head) = text("Ran a command,");
     let (plan, title) = text("Use the existing archive worker");
     let (_, count) = text("1/3");
     let (_, path) = text("./crates/archive-worker/");

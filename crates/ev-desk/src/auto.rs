@@ -52,7 +52,11 @@ mod pending_workspace_capture;
 mod profiler_capture;
 mod recovery;
 #[cfg(all(test, target_os = "macos"))]
+mod sidebar_capture;
+#[cfg(all(test, target_os = "macos"))]
 mod tab_strip_capture;
+#[cfg(all(test, target_os = "macos"))]
+mod transcript_capture;
 mod waits;
 
 use crate::app::{Desk, Setup};
@@ -2919,7 +2923,7 @@ impl Auto {
                         .map(|r| (key, r.id.0))
                 });
                 if let Some((key, id)) = turn {
-                    desk.open_prompt(&key, id);
+                    desk.open_context(&key, id);
                 }
             }
             Pose::QuestionFirst | Pose::QuestionSecond => {

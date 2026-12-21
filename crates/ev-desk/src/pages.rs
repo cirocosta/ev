@@ -23,8 +23,7 @@ impl Page {
     /// The words of the page's tab.
     pub fn label(self) -> &'static str {
         match self {
-            Page::Home => "New session",
-            Page::Pending => "Preparing session",
+            Page::Home | Page::Pending => "New session",
             Page::Settings => "Settings",
         }
     }
@@ -36,7 +35,8 @@ pub struct Pages {
     serial: u64,
     home: Option<u64>,
     settings: Option<u64>,
-    pending: std::collections::BTreeSet<u64>,
+    /// The words of each, which are those of the message it was sent.
+    pending: std::collections::BTreeMap<u64, Option<String>>,
 }
 
 impl Pages {
@@ -44,7 +44,7 @@ impl Pages {
     pub fn kind(&self, serial: u64) -> Option<Page> {
         if self.home == Some(serial) {
             Some(Page::Home)
-        } else if self.pending.contains(&serial) {
+        } else if self.pending.contains_key(&serial) {
             Some(Page::Pending)
         } else if self.settings == Some(serial) {
             Some(Page::Settings)
@@ -73,11 +73,27 @@ impl Pages {
         match page {
             Page::Home => self.home = Some(serial),
             Page::Pending => {
-                self.pending.insert(serial);
+                self.pending.insert(serial, None);
             }
             Page::Settings => self.settings = Some(serial),
         }
         (serial, true)
+    }
+
+    /// Titles a session that is being made by its message.
+    pub fn title_pending(&mut self, serial: u64, title: Option<&str>) {
+        if let Some(kept) = self.pending.get_mut(&serial) {
+            *kept = title.map(str::to_owned);
+        }
+    }
+
+    /// The words of the tab of page `serial`.
+    pub fn title(&self, serial: u64) -> Option<&str> {
+        let label = self.kind(serial)?.label();
+        Some(match self.pending.get(&serial) {
+            Some(Some(title)) => title,
+            _ => label,
+        })
     }
 
     pub fn close_pending(&mut self, serial: u64) {

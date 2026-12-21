@@ -227,6 +227,12 @@ pub struct FeedTab {
     /// The generation the replay's rule left waiting for more rows: sync
     /// does nothing more until the slot moves past it.
     waited: Option<u64>,
+    /// The rows of the page the session was started on, until the
+    /// session's own arrive.
+    stand_in: Option<SurfaceView<FeedList, FeedPrepare>>,
+    setup_actions: super::paint::note::SetupActions,
+    /// When the line of a workspace being prepared last took its time.
+    ticked: Option<ev_host::Time>,
     /// The session's newest snapshot while the one shown stands in for
     /// rows a worker builds (a warm open): its facts are the session's.
     facts: Option<Arc<SessionSnap>>,
@@ -239,6 +245,11 @@ pub struct FeedTab {
     #[cfg(feature = "probe")]
     gate: Option<catch_up::CatchGate>,
 }
+
+/// How often the line of a workspace being prepared takes the time.
+pub(crate) const TICK: std::time::Duration = std::time::Duration::from_millis(250);
+/// The line follows the first message: no further down than its rows.
+const SETUP_WITHIN: usize = 64;
 
 /// A message the pointer is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -351,6 +362,9 @@ impl FeedTab {
             judged: FxHashMap::default(),
             watched: false,
             label: String::new(),
+            stand_in: None,
+            setup_actions: super::paint::note::SetupActions::default(),
+            ticked: None,
             composer: Composer::restored(
                 &restore.draft,
                 &restore.attachments,
@@ -841,6 +855,7 @@ impl FeedTab {
         // answers that were laid out may be taller than their preview
         let headers_changed = self.code_headers.track(self.view.surface(), view);
         let pan_changed = self.track_diagram_headers(scale);
+        let actions_changed = self.setup_actions.track(self.view.surface());
         let layout_width = self.view.surface().shown_viewport().w;
         self.judge_answers(if layout_width > 0.0 {
             layout_width
@@ -849,6 +864,7 @@ impl FeedTab {
         }) || changed
             || headers_changed
             || pan_changed
+            || actions_changed
     }
 
     /// Declares code headers and returns the latest block copy request.
@@ -1147,7 +1163,7 @@ impl FeedTab {
             if self.label != title {
                 title.clone_into(&mut self.label);
             }
-        } else {
+        } else if self.stand_in.is_none() {
             let id = short(&self.key.id);
             if self.label.strip_prefix("Session ") != Some(id) {
                 self.label.clear();
@@ -1155,6 +1171,97 @@ impl FeedTab {
                 self.label.push_str(id);
             }
         }
+    }
+
+    /// Shows `view`, the page the session was started on, under `title`
+    /// until the session's own rows arrive.
+    pub(crate) fn stand_in(
+        &mut self,
+        view: SurfaceView<FeedList, FeedPrepare>,
+        title: Option<&str>,
+    ) {
+        if !self.arriving() {
+            return;
+        }
+        if let Some(title) = title {
+            title.clone_into(&mut self.label);
+        }
+        self.stand_in = Some(view);
+    }
+
+    /// The session's journal has not shown anything yet.
+    fn arriving(&self) -> bool {
+        self.snap.rows.is_empty()
+            && matches!(self.snap.status, Status::Connecting | Status::Replaying)
+    }
+
+    /// The feed on screen: the session's, or what stands in for it.
+    pub(crate) fn shown_view(&mut self) -> &mut SurfaceView<FeedList, FeedPrepare> {
+        if self.stand_in.is_some() && !self.arriving() {
+            self.stand_in = None;
+        }
+        self.stand_in.as_mut().unwrap_or(&mut self.view)
+    }
+
+    /// Paints what stands in for the feed, if anything does.
+    pub(crate) fn paint_stand_in(&mut self, cx: &mut ev_ui::PaintCx) -> bool {
+        let Some(view) = &mut self.stand_in else {
+            return false;
+        };
+        crate::start::paint_opening(view, cx);
+        // it says what the session does: an Enter acts on what is shown
+        self.presented = Some(Arc::clone(&self.snap));
+        true
+    }
+
+    /// The row of the line of the session's sources, when it says `state`.
+    fn setup_in(&self, state: ev_live::row::SetupState) -> Option<usize> {
+        self.list.rows().iter().take(SETUP_WITHIN).position(|row| {
+            matches!(&*row.body, RowBody::Setup(line)
+                if line.sources.is_some() && line.state == state)
+        })
+    }
+
+    /// The session's sources are not its workspace yet.
+    pub(crate) fn preparing(&self) -> bool {
+        use ev_live::row::SetupState::{Failed, Pending};
+        self.snap.totals.turns == 0
+            && (self.setup_in(Pending).is_some() || self.setup_in(Failed).is_some())
+    }
+
+    /// What a line of sources that failed offers.
+    pub(crate) fn setup_actions(
+        &self,
+        ui: &mut Ui,
+        styles: &Styles,
+    ) -> Option<super::paint::note::SetupAct> {
+        if self.snap.totals.turns > 0 || self.snap.closed {
+            return None;
+        }
+        self.setup_actions
+            .declare(ui, styles, Id::new("feed"), true)
+    }
+
+    /// While the session's sources are prepared, has their line take the
+    /// time again and asks for the frame after it.
+    pub(crate) fn tick_setup(&mut self, ui: &mut Ui) {
+        if self.snap.totals.turns > 0 || self.snap.closed {
+            return;
+        }
+        let Some(at) = self.setup_in(ev_live::row::SetupState::Pending) else {
+            return;
+        };
+        let now = ui.frame_time().now;
+        if self.ticked.is_none_or(|last| now >= last + TICK) {
+            self.ticked = Some(now);
+            if let Some(row) = self.list.rows().get(at) {
+                self.list = self.list.with_bumped(&[row.id.0]);
+                self.view
+                    .surface_mut()
+                    .set_rows(self.list.clone(), &[one(at)]);
+            }
+        }
+        ui.request_frame_at(now + TICK);
     }
 
     /// The title of the tab, whole.
