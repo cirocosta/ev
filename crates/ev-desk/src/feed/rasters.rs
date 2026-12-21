@@ -173,35 +173,14 @@ impl Rasters {
         }
     }
 
-    pub(super) fn sync(
+    fn advance_pending(
         &self,
-        mut targets: impl Iterator<Item = Target>,
-        (session, root, epoch): (&SessionKey, &Arc<str>, u64),
-        (loader, route): (&DocumentImages, Option<&ev_live::DirectoryRoute>),
+        entries: &mut [Entry],
+        session: &SessionKey,
         waker: &ev_host::Waker,
-    ) -> Vec<u64> {
-        let targets: [Option<Target>; LIMIT] = std::array::from_fn(|_| targets.next());
-        self.paths.lock().finish_scan();
-        let mut changed = Vec::new();
-        let mut entries = self.entries.lock();
-        let mut at = 0;
-        while at < entries.len() {
-            let entry = &entries[at];
-            if entry.epoch == epoch
-                && &entry.root == root
-                && targets
-                    .iter()
-                    .flatten()
-                    .any(|t| t.row == entry.target.row && t.url == entry.target.url)
-            {
-                at += 1;
-            } else {
-                let entry = entries.swap_remove(at);
-                changed.push(entry.target.row);
-                self.retire(entry);
-            }
-        }
-        for entry in entries.iter_mut() {
+        changed: &mut Vec<u64>,
+    ) {
+        for entry in entries {
             let bytes = match &mut entry.state {
                 State::Reading(_, reply) => match reply.try_recv() {
                     Ok(Ok(bytes)) => Some(bytes),
@@ -245,6 +224,37 @@ impl Rasters {
                 }
             }
         }
+    }
+
+    pub(super) fn sync(
+        &self,
+        mut targets: impl Iterator<Item = Target>,
+        (session, root, epoch): (&SessionKey, &Arc<str>, u64),
+        (loader, route): (&DocumentImages, Option<&ev_live::DirectoryRoute>),
+        waker: &ev_host::Waker,
+    ) -> Vec<u64> {
+        let targets: [Option<Target>; LIMIT] = std::array::from_fn(|_| targets.next());
+        self.paths.lock().finish_scan();
+        let mut changed = Vec::new();
+        let mut entries = self.entries.lock();
+        let mut at = 0;
+        while at < entries.len() {
+            let entry = &entries[at];
+            if entry.epoch == epoch
+                && &entry.root == root
+                && targets
+                    .iter()
+                    .flatten()
+                    .any(|t| t.row == entry.target.row && t.url == entry.target.url)
+            {
+                at += 1;
+            } else {
+                let entry = entries.swap_remove(at);
+                changed.push(entry.target.row);
+                self.retire(entry);
+            }
+        }
+        self.advance_pending(&mut entries, session, waker, &mut changed);
         let mut available = PENDING.saturating_sub(
             entries
                 .iter()
@@ -382,7 +392,7 @@ mod tests {
         );
         let sync_unchanged = |urls: &[Arc<str>]| {
             WORK_HERE.with(|work| work.set((0, 0)));
-            assert!(sync(urls).is_empty());
+            assert_eq!(sync(urls), Vec::<u64>::new());
             assert_eq!(rasters.entries.lock().len(), LIMIT);
             assert_eq!(rasters.paths.lock().rejected.len(), REJECTED_LIMIT);
             WORK_HERE.with(std::cell::Cell::get)

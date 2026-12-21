@@ -558,6 +558,23 @@ fn phone_pairing_uses_only_the_selected_machines_route() {
     assert!(ssh.seen_where("GET", "/v1/pairing").is_empty());
 }
 
+fn read_pinned_image(
+    images: &ev_live::DocumentImages,
+    request: &DocumentImageRequest,
+    route: ev_live::DirectoryRoute,
+) -> Result<Arc<[u8]>, RequestError> {
+    let (send, receive) = std::sync::mpsc::channel();
+    images.try_load_on(
+        request.clone(),
+        Some(route),
+        CancellationToken::new(),
+        move |answer| {
+            let _ = send.send(answer);
+        },
+    );
+    receive.recv_timeout(WAIT).unwrap()
+}
+
 #[test]
 fn document_images_refuse_unverified_or_obsolete_routes() {
     let alpha = FakeServer::start("alpha");
@@ -631,18 +648,7 @@ fn document_images_refuse_unverified_or_obsolete_routes() {
     );
 
     let pin = || rig.hub.document_image_route("ssh:beta").unwrap();
-    let read_pinned = |route| {
-        let (send, receive) = std::sync::mpsc::channel();
-        images.try_load_on(
-            request.clone(),
-            Some(route),
-            CancellationToken::new(),
-            move |answer| {
-                let _ = send.send(answer);
-            },
-        );
-        receive.recv_timeout(WAIT).unwrap()
-    };
+    let read_pinned = |route| read_pinned_image(&images, &request, route);
     let old_registration = pin();
     new.set_image(&session, path, Some(root), b"stale bytes");
     let mut held = new.hold_next_image(&session, path);

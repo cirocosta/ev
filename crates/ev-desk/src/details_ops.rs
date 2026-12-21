@@ -293,10 +293,10 @@ impl Desk {
                 continue;
             };
             if pane != self.panes.command()
-                || !self
+                || self
                     .details
                     .get(&reply.key)
-                    .is_some_and(|d| d.transcript_ticket == reply.ticket)
+                    .is_none_or(|d| d.transcript_ticket != reply.ticket)
                 || !self.transcript_owner_is_current(&reply.key, &reply.witness)
                 || !reply.registration.is_current()
                 || self
