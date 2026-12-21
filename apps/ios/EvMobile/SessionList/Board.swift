@@ -250,8 +250,8 @@ struct Board: View {
         }
     }
 
-    private func page(_ ref: SessionRef, client: EvClient, initial: SessionInfo?) -> some View {
-        SessionView(sessions: model, client: client, id: ref.id, initial: initial, recovers: true)
+    private func page(_ ref: SessionRef, client: EvClient, initial: SessionInfo?, draft: String = "") -> some View {
+        SessionView(sessions: model, client: client, id: ref.id, initial: initial, recovers: true, draft: draft)
             .onAppear { opened(ref) }
             .onDisappear { closed(ref) }
     }
@@ -291,8 +291,8 @@ struct Board: View {
             SessionsView(model: model, scope: scope, new: { path.append(Route.new(scope)) })
         case let .assistant(server):
             on(server) { client in
-                AssistantPage(client: client, known: model.assistantSessions[server]) { session in
-                    page(SessionRef(server: server, id: session.id), client: client, initial: session)
+                AssistantPage(client: client, known: model.assistantSessions[server]) { session, draft in
+                    page(SessionRef(server: server, id: session.id), client: client, initial: session, draft: draft)
                 }
             }
         case let .new(scope):

@@ -50,8 +50,10 @@ struct SessionView: View {
         sessions: SessionsModel, client: EvClient, id: String, initial: SessionInfo?, first: String? = nil,
         firstID: String? = nil,
         firstAttachments: [Attachment] = [], planning: Bool = false, live: Bool = false, recovers: Bool = false,
-        firstIncarnation: String? = nil, firstPlanningReceipt: SessionModel.PlanningReceipt? = nil
+        firstIncarnation: String? = nil, firstPlanningReceipt: SessionModel.PlanningReceipt? = nil,
+        draft: String = ""
     ) {
+        _draft = State(initialValue: draft)
         self.sessions = sessions
         let model = SessionModel(
             client: client, id: id, info: initial, first: first, firstID: firstID,
@@ -163,6 +165,10 @@ struct SessionView: View {
         }
         .modifier(AskedOpen(model: model, answering: $answering))
         .modifier(GoalDetailsSheet(model: model))
+        .modifier(FollowsChapters(
+            model: model, draft: $draft,
+            free: attachments.isEmpty && uploads == 0 && answering == nil && !live.isOn
+        ))
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }
         .environment(\.forkFrom) { [generation = model.inputLifeGeneration] seq in
@@ -312,6 +318,7 @@ extension SessionView {
                         Text("Row \(n): plain text, as tall as a line or two of an answer.")
                     }
                 } else {
+                    EarlierChapter(model: model)
                     ForEach(model.lines) { line in
                         if Space.kind(of: line) == .message {
                             FeedLineRow(line: line, model: model).modifier(mark(line.id == recorded))

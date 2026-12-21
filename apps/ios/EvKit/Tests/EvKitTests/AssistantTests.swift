@@ -13,6 +13,9 @@ private func decoded(_ json: String) throws -> SessionInfo {
     #expect(try decoded(#"{"id":"a","assistant":{"chapter":2,"title":"Dot"},\#(asked)}"#).displayTitle == "Dot")
     let renamed = #"{"id":"a","assistant":{"chapter":2,"title":"Dot"},"meta":{"title":{"text":"Ada"}},\#(asked)}"#
     #expect(try decoded(renamed).displayTitle == "Ada")
+    let removed = #"{"id":"a","assistant":{"chapter":2,"title":"Dot"},"meta":{"title_revision":7},\#(asked)}"#
+    #expect(try decoded(removed).displayTitle == "Assistant")
+    #expect(try decoded(#"{"id":"b","assistant":{"chapter":2,"previous":"a"}}"#).assistant?.previous == "a")
     #expect(try decoded(#"{"id":"a",\#(asked)}"#).displayTitle == "Disk space on xps")
 }
 

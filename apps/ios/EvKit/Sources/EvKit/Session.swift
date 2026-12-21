@@ -70,12 +70,15 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public struct Assistant: Decodable, Hashable, Sendable {
         /// What a person called it in a chapter before this one.
         public var title: String
+        /// The session of the chapter before this one.
+        public var previous: String?
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             title = c.lenient(.title, "")
+            previous = c.lenient(.previous, nil)
         }
 
-        enum CodingKeys: String, CodingKey { case title }
+        enum CodingKeys: String, CodingKey { case title, previous }
     }
 
     public struct Meta: Decodable, Hashable, Sendable {
@@ -242,8 +245,10 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// A person's title, else the label's, else the start of the first input.
     public var displayTitle: String {
         if let assistant {
-            // by its name, not by what it was last asked: it goes on.
-            let names = [meta?.title ?? "", assistant.title].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            // by its name, not by what it was last asked: it goes on. a
+            // name set or removed here replaces an earlier chapter's.
+            let kept = (meta?.titleRevision ?? 0) > 0 ? "" : assistant.title
+            let names = [meta?.title ?? "", kept].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             return names.first { !$0.isEmpty } ?? "Assistant"
         }
         for t in [meta?.title, label?.title, title] {

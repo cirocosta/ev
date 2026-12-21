@@ -80,6 +80,8 @@ struct AssistantRow: View {
             VStack(alignment: .leading, spacing: Space.tight) {
                 line {
                     Text(session?.displayTitle ?? "Assistant")
+                        // one with a name of its own is still said to be one.
+                        .accessibilityLabel(spokenTitle)
                         .font(.headline)
                         .foregroundStyle(Theme.ink)
                         .lineLimit(1)
@@ -112,6 +114,11 @@ struct AssistantRow: View {
                     .lineLimit(stacked ? 2 : 1, reservesSpace: true)
             }
         }
+    }
+
+    private var spokenTitle: String {
+        let title = assistant.session?.displayTitle ?? "Assistant"
+        return title == "Assistant" ? title : "\(title), assistant"
     }
 
     private var preview: String {
@@ -148,21 +155,29 @@ struct AssistantMark: View {
 }
 
 /// Opens a machine's assistant: asks the server which session it goes on
-/// in, since a long conversation moves to a new one, then shows that.
+/// in, since a long conversation moves to a new one, then shows that. The
+/// open page asks again when its session closes, which is how a chapter ends,
+/// and moves on with what is typed.
 struct AssistantPage<Page: View>: View {
     let client: EvClient
     /// The session the lists have for it, shown when the server does not
     /// answer: its page says how the connection fares.
     let known: SessionInfo?
-    @ViewBuilder let page: (SessionInfo) -> Page
+    @ViewBuilder let page: (SessionInfo, _ draft: String) -> Page
     @State private var session: SessionInfo?
+    /// What was typed on the page of the chapter before.
+    @State private var draft = ""
     @State private var failure: ErrorText?
     @State private var attempt = 0
 
     var body: some View {
         Group {
             if let session {
-                page(session).id(session.id)
+                page(session, draft).id(session.id)
+                    .environment(\.nextChapter, NextChapter(ask: client.assistant) { next, typed in
+                        draft = typed
+                        self.session = next
+                    })
             } else if let failure {
                 ContentUnavailableView {
                     Label("Can’t open the assistant", systemImage: "wifi.exclamationmark")
@@ -191,6 +206,78 @@ struct AssistantPage<Page: View>: View {
                 session = known
                 failure = ErrorText(error)
             }
+        }
+    }
+}
+
+/// How the page of an assistant's session goes on in the next one; nil on
+/// the page of any other session.
+struct NextChapter {
+    /// The server's word on which session the conversation is in.
+    let ask: @MainActor () async throws -> SessionInfo
+    /// Shows that session, with the text typed so far.
+    let go: @MainActor (SessionInfo, _ draft: String) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var nextChapter: NextChapter?
+}
+
+/// Asks for the next chapter once this one is closed, as another device's
+/// request can do. It goes there when nothing on the page belongs to this
+/// session alone. A page nobody else moved stays, with the answer that is
+/// being read on it.
+struct FollowsChapters: ViewModifier {
+    let model: SessionModel
+    @Binding var draft: String
+    /// Nothing but text is in the composer, and nothing is open over it.
+    let free: Bool
+    @Environment(\.nextChapter) private var chapters
+    @Environment(\.scenePhase) private var scene
+    @State private var next: SessionInfo?
+
+    private struct Ask: Equatable {
+        let closed: Bool
+        let front: Bool
+    }
+
+    func body(content: Content) -> some View {
+        let ready = free && model.outgoing.isEmpty && !model.state.isRunning
+        content
+            // back in front, it asks again: a request may have failed.
+            .task(id: Ask(closed: model.info?.status == "closed", front: scene == .active)) {
+                guard model.info?.status == "closed", let chapters,
+                      let answer = try? await chapters.ask(), answer.id != model.id else { return }
+                next = answer
+            }
+            // decided here and not where the answer lands: that task holds the
+            // composer as it was when it asked.
+            .onChange(of: ready && next != nil) { _, goes in
+                guard goes, let next else { return }
+                chapters?.go(next, draft)
+            }
+    }
+}
+
+/// The way back to the chapter before, above an assistant's first message.
+struct EarlierChapter: View {
+    let model: SessionModel
+    @Environment(\.openSession) private var openSession
+    @Environment(\.sessionServer) private var server
+
+    var body: some View {
+        if let previous = model.info?.assistant?.previous, let server, let openSession {
+            Button {
+                openSession(SessionRef(server: server, id: previous))
+            } label: {
+                Label("Earlier messages", systemImage: "clock.arrow.circlepath")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.inkDim)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens where this conversation was before")
         }
     }
 }
