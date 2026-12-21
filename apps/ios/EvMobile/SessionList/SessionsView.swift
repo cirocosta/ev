@@ -119,7 +119,7 @@ struct SessionsView: View {
             settled = true
             model.holdingOrder = false
         }
-        .sensoryFeedback(.warning, trigger: waiting) { old, new in new > old }
+        .sensoryFeedback(.warning, trigger: model.waiting) { old, new in new > old }
         .overlay {
             ScopePlaceholder(model: model, scope: scope, title: title, query: search, hasMatches: hasMatches, new: new)
         }
@@ -185,10 +185,6 @@ struct SessionsView: View {
                 }
             }
         }
-    }
-
-    private var waiting: Int {
-        (model.sessions + model.assistantSessions.values).count(where: \.needsAttention)
     }
 
     /// A row's Archive, from its swipe, full swipe or menu: a turn already

@@ -293,6 +293,12 @@ final class SessionsModel {
         sessions.filter(\.needsAttention)
     }
 
+    /// How many wait on the person, the assistants with them: their rows
+    /// are apart, but what they ask is not.
+    var waiting: Int {
+        (sessions + assistantSessions.values).count(where: \.needsAttention)
+    }
+
     var running: [SessionInfo] {
         sessions.filter(\.isAtWork)
     }

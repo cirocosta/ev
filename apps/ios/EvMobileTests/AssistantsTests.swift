@@ -56,10 +56,29 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     #expect(model.count(in: .machine(hosts[0])) == 1)
     // one that waits on the person is still said to.
     #expect(model.subtitle(for: .all) == "1 needs you")
+    #expect(model.waiting == 1)
     #expect(model.name(of: hosts[1]) == "xps")
     // a link to it finds it.
     #expect(model.session(SessionRef(server: hosts[0], id: "now"))?.assistant != nil)
 
     model.reconcile([])
     #expect(model.assistantSessions.isEmpty)
+}
+
+/// A machine that has only its assistant says how that stands.
+@MainActor @Test func anAssistantAloneIsSpokenOf() async throws {
+    let host = try #require(URL(string: "http://mini.test:7448"))
+    let lists = Lists()
+    let model = SessionsModel(
+        clients: [EvClient(endpoint: Endpoint(baseURL: host, token: ""))], fetch: lists.fetch
+    )
+    let task = Task { await model.refresh() }
+    await lists.settle(requests: 1)
+    var fetched = SessionsModel.Fetched(projects: [:])
+    fetched.info = try info("mini", ["assistant-v1"])
+    fetched.sessions = try rows(#"[{"id":"now","status":"approval","assistant":{"chapter":1}}]"#)
+    lists.answer(0, with: fetched)
+    await task.value
+    #expect(model.count(in: .machine(host)) == 0)
+    #expect(model.subtitle(for: .machine(host)) == "1 needs you")
 }

@@ -73,7 +73,8 @@ extension SessionsModel {
     /// read. A machine that stopped answering shows its last rows, and
     /// says that rather than "All quiet" (#1544).
     func subtitle(for scope: Scope) -> String {
-        guard count(in: scope) > 0 else { return "" }
+        // an assistant somebody opened is something to speak of too.
+        guard count(in: scope) > 0 || assistants(in: scope).contains(where: { $0.session != nil }) else { return "" }
         if case let .machine(url) = scope, let machine = machines.first(where: { $0.id == url }),
            machine.error != nil
         {
@@ -172,7 +173,11 @@ struct ScopePlaceholder: View {
             }
         case let .empty(aside)?:
             ContentUnavailableView {
-                Label("No sessions here", systemImage: "bubble.left.and.text.bubble.right")
+                Label(
+                    // its machine's assistant is above, and it is a session.
+                    model.assistants(in: scope).isEmpty ? "No sessions here" : "No other sessions",
+                    systemImage: "bubble.left.and.text.bubble.right"
+                )
             } description: {
                 // the palette's quiet text, not the system's gray.
                 Text(emptyDescription).foregroundStyle(Theme.inkDim)

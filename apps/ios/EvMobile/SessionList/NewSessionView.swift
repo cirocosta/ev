@@ -137,11 +137,11 @@ struct NewSessionView: View {
                         open(result)
                     }
                 }
-            } else if !model.attention.isEmpty {
+            } else if model.waiting > 0 {
                 // a toolbar draws only the symbol, so the count is a badge.
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(needsYou(model.attention.count), systemImage: "hand.raised.fill", action: showSessions)
-                        .badge(model.attention.count)
+                    Button(needsYou(model.waiting), systemImage: "hand.raised.fill", action: showSessions)
+                        .badge(model.waiting)
                         .tint(Theme.waiting)
                 }
             }
