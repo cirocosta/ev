@@ -2409,3 +2409,44 @@ fn a_reader_element_of_a_started_draft_cannot_start_the_next() {
     );
     assert_eq!(rig.desk().start_message(), Some("second task"));
 }
+
+/// Fails the setup of a Start after `later` was entered behind it, then
+/// takes Edit sources back to Home.
+fn edit_sources_after(start: &str, later: &str) -> String {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::new("repository not found"));
+    rig.type_text(start);
+    rig.click_label("Start");
+    rig.settle("the create is asked", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    if !later.is_empty() {
+        rig.type_text(later);
+        rig.enter(false);
+    }
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("setup failed", |desk| desk.start_failure().is_some());
+    rig.click_label("Edit sources");
+    rig.desk().start_message().expect("Home's box").to_owned()
+}
+
+/// A source alone is no message: the first one held is the reader's.
+#[test]
+fn edit_sources_keeps_the_message_entered_after_a_source_only_start() {
+    let message = edit_sources_after(
+        "@code=git:https://github.com/acme/app.git#main",
+        "then run the tests",
+    );
+    assert!(message.contains("then run the tests"), "{message:?}");
+}
+
+#[test]
+fn edit_sources_shows_a_shell_first_message_once() {
+    let message = edit_sources_after("!ls @code=git:https://github.com/acme/app.git#main", "");
+    assert_eq!(message.matches("!ls").count(), 1, "{message:?}");
+}

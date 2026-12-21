@@ -1123,11 +1123,19 @@ impl Composer {
             .map(|(at, held)| (at, held.text.as_str()))
     }
 
-    /// What was written after the first message, held or in the box.
-    pub(crate) fn later_text(&self) -> String {
-        let held = self.held.iter().skip(1).map(|held| &held.text);
-        let text = held.fold(String::new(), |out, text| join(&out, text));
-        join(&text, self.field.text())
+    /// What was written after Start's message `first`, held or in the box.
+    pub(crate) fn later_text(&self, first: &str) -> String {
+        // only a message the feed shows is Start's: a source alone holds none
+        let later = self.held.iter().skip(usize::from(self.held_shown));
+        let text = later.fold(String::new(), |out, held| join(&out, &held.text));
+        let mut typed = self.field.text();
+        // a command is not held: it waits in the box, where Home has it too
+        if shell_source(first).is_some()
+            && let Some(rest) = typed.strip_prefix(first)
+        {
+            typed = rest.trim_start();
+        }
+        join(&text, typed)
     }
 
     /// Puts a held message back in the box, before what it holds.

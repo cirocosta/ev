@@ -2232,7 +2232,7 @@ impl Desk {
             &mut pending.composer.attach,
             crate::chrome::attach::Attachments::local(),
         );
-        let later = pending.composer.later_text();
+        let later = pending.composer.later_text(&pending.draft.first_message());
         self.reopen_home(pending.draft, &later);
         self.home_owner = pending.owner;
         self.pages.close_pending(serial);
