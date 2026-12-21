@@ -62,10 +62,7 @@ impl Desk {
             return true;
         };
 
-        let existing = self.views.list.iter().find_map(|view| {
-            matches!(&view.body, Body::Browser(browser) if browser.source_file() == Some(source))
-                .then_some(view.serial)
-        });
+        let existing = self.html_preview_for(source);
         let live = self
             .native_browsers
             .open
@@ -98,6 +95,13 @@ impl Desk {
             inbox.push(Mail::HtmlPreview(serial, html), &waker)
         });
         true
+    }
+
+    pub(crate) fn html_preview_for(&self, source: u64) -> Option<u64> {
+        self.views.list.iter().find_map(|view| {
+            matches!(&view.body, Body::Browser(browser) if browser.source_file() == Some(source))
+                .then_some(view.serial)
+        })
     }
 
     pub(crate) fn html_preview_source(&self, serial: u64) -> Option<u64> {

@@ -846,6 +846,11 @@ impl Desk {
             self.views.list.retain(|view| view.serial != serial);
             self.again = true;
             self.forget_view(serial, owner.as_ref());
+            // Remove the source first so closing a focused snapshot cannot
+            // select it again. A late reply still drains its worker slot.
+            if let Some(preview) = self.html_preview_for(serial) {
+                self.close_view(preview);
+            }
             self.tabs_changed();
         }
     }
