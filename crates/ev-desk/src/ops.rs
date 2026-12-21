@@ -329,9 +329,9 @@ impl Desk {
 
     /// Makes the sidebar list the session being opened: it clears only the
     /// filters that exclude it (the machine, the project, the search, each
-    /// judged alone, as the old viewer's `reveal` does) and opens the
-    /// branches that hide it. A closed session is archived, not listed,
-    /// whatever the filters say.
+    /// judged alone, as the old viewer's `reveal` does). A session another
+    /// one started is listed by the row of that one. A closed session is
+    /// archived, not listed, whatever the filters say.
     pub(crate) fn reveal(&mut self, key: &SessionKey) {
         let snap = Arc::clone(self.sidebar.snapshot());
         let Some(found) = snap.find(key).filter(|f| f.shown.is_none()) else {
@@ -350,12 +350,6 @@ impl Desk {
         }
         if why.query {
             self.filters.field.clear();
-        }
-        if !why.closed {
-            for parent in &why.ancestors {
-                self.wiring.hub().fold_children(parent, false);
-                self.wiring.hub().expand_children(parent, true);
-            }
         }
         self.filter_dirty = true;
         self.again = true;
@@ -718,9 +712,7 @@ impl Desk {
                 continue;
             };
             let mark = row.mark();
-            if row.more.is_none()
-                && matches!(mark, Mark::Approval | Mark::Question | Mark::NewResult)
-            {
+            if matches!(mark, Mark::Approval | Mark::Question | Mark::NewResult) {
                 let rank = match mark {
                     Mark::Approval => 0,
                     Mark::Question => 1,
@@ -733,7 +725,12 @@ impl Desk {
         let current = self.tabs.active_tab().map(|t| t.key.clone());
         let at = current
             .as_ref()
-            .and_then(|key| waiting.iter().position(|(_, _, k)| k == key));
+            .map(|key| self.sidebar.row_id_of(key))
+            .and_then(|id| {
+                waiting
+                    .iter()
+                    .position(|(_, _, k)| crate::sidebar::row_id(k) == id)
+            });
         let pick = match at {
             Some(i) => waiting.get(i + 1).or_else(|| waiting.first()),
             None => waiting.first(),

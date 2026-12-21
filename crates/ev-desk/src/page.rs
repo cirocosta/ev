@@ -1178,8 +1178,8 @@ impl Desk {
     }
 
     /// A card of `paint` behind the row `id`, when it is in view: one
-    /// chrome bleed outside the row's text on both sides, at the row's own
-    /// indent, with the control corner.
+    /// chrome bleed outside the row's text on both sides, with the control
+    /// corner.
     fn paint_card(&mut self, cx: &mut PaintCx, id: u64, paint: Paint) {
         let Some(list) = self.sidebar.view().rect(cx) else {
             return;
@@ -1191,12 +1191,10 @@ impl Desk {
         if clip.w <= 0.0 || clip.h <= 0.0 {
             return;
         }
-        let depth = self.visible_depth(id);
-        let left = crate::sidebar::card_left(depth, row.w);
         let card = ev_draw::geom::Rect::new(
-            row.x + left,
+            row.x + crate::sidebar::PAD,
             row.y,
-            (row.w - left - crate::sidebar::PAD).max(0.0),
+            (row.w - 2.0 * crate::sidebar::PAD).max(0.0),
             row.h,
         );
         let slot = cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0));
@@ -1204,17 +1202,6 @@ impl Desk {
             Instance::quad(card, paint).radius(crate::theme::radius::CONTROL),
             slot,
         );
-    }
-
-    /// The depth of the row `id` among the rows in view.
-    fn visible_depth(&mut self, id: u64) -> u8 {
-        let Some(range) = self.sidebar.view().layout().map(|l| l.rows_in_view.clone()) else {
-            return 0;
-        };
-        range
-            .filter_map(|at| self.sidebar.row(at))
-            .find(|row| ev_ui::surface::Row::id(row) == id)
-            .map_or(0, |row| row.depth)
     }
 }
 
@@ -1225,7 +1212,10 @@ fn side_notices(ui: &mut Ui, styles: &crate::theme::Styles, sidebar: &crate::sid
     use crate::theme::{side, space};
     for (at, (name, why)) in sidebar.lost().iter().enumerate() {
         let row = Style::column()
-            .size(Sizing::GROW, Sizing::Fixed(crate::sidebar::ROW))
+            .size(
+                Sizing::GROW,
+                Sizing::Fixed(crate::theme::height::SESSION_ROW),
+            )
             .padding(Edges::xy(side::TEXT, space::S8));
         ui.container(Id::new("lost").with(at as u64), &row, |ui| {
             ui.label_truncated(Id::new("name"), name, &styles.ui);

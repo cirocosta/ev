@@ -1,10 +1,9 @@
-//! The sidebar's scale. Every row of a 40-session directory with nested
-//! children: a row's text starts on the sidebar's text edge (16) plus one
-//! 16-point step a level and nowhere else, its right-aligned words end 16
-//! from the right edge, a session's row is 48 tall and a "View more" row
-//! 32, each estimated to the point. The header above the rows: its text,
-//! icons and buttons share the same two edges (text at 16, fills at 8 from
-//! either side) and its rows are 4 apart.
+//! The sidebar's scale. Every row of a 40-session directory: its title
+//! starts on the sidebar's text edge (16), its right-aligned words end 16
+//! from the right edge, and it is one 32-point line, estimated to the
+//! point. The header above the rows: its text, icons and buttons share the
+//! same two edges (text at 16, fills at 8 from either side) and its rows
+//! are 4 apart.
 
 use crate::common;
 
@@ -24,14 +23,13 @@ use ev_ui::surface::{Prepare, PrepareCx};
 
 const TEXT: f32 = 16.0;
 const FILL: f32 = 8.0;
-const STEP: f32 = 16.0;
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.51
 }
 
 #[test]
-fn every_row_starts_on_its_levels_edge_ends_16_in_and_is_48_tall() {
+fn every_row_starts_on_the_text_edge_ends_16_in_and_is_32_tall() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
     let width = rig.desk().sidebar_width();
@@ -43,7 +41,7 @@ fn every_row_starts_on_its_levels_edge_ends_16_in_and_is_48_tall() {
         Arc::new(ShapeCache::new(1 << 24)),
     );
     let side = rig.desk().sidebar();
-    let (mut sessions, mut deeper, mut off) = (0, 0, Vec::new());
+    let (mut sessions, mut off) = (0, Vec::new());
     for at in 0..side.len() {
         let Some(row) = side.row(at) else { continue };
         let mut builder = ChunkBuilder::new();
@@ -57,25 +55,19 @@ fn every_row_starts_on_its_levels_edge_ends_16_in_and_is_48_tall() {
         };
         let prepared = prepare.prepare(&row, &mut cx);
         let estimate = prepare.estimate(&row, width);
-        let tall = if row.more.is_some() { 32.0 } else { 48.0 };
-        if !near(prepared.height, tall) || (prepared.height - estimate).abs() > 0.01 {
+        if !near(prepared.height, 32.0) || (prepared.height - estimate).abs() > 0.01 {
             off.push(format!(
                 "row {at}: painted {}, estimated {estimate}",
                 prepared.height
             ));
         }
-        let level = TEXT + STEP * f32::from(row.depth.min(6));
+        sessions += 1;
         let texts = prepared.chunk.texts();
         let left = texts.iter().map(|t| t.origin.x).fold(f32::MAX, f32::min);
-        if !near(left, level) {
-            off.push(format!("row {at} at depth {}: text at {left}", row.depth));
+        if !near(left, TEXT) {
+            off.push(format!("row {at}: text at {left}"));
         }
-        if row.more.is_some() {
-            continue;
-        }
-        sessions += 1;
-        deeper += usize::from(row.depth > 0);
-        // the age and the state word end on the right text edge
+        // the age or the state word ends on the right text edge
         let right = texts
             .iter()
             .map(|t| t.origin.x + t.lines.size.w)
@@ -84,10 +76,7 @@ fn every_row_starts_on_its_levels_edge_ends_16_in_and_is_48_tall() {
             off.push(format!("row {at}: text ends at {right}"));
         }
     }
-    assert!(
-        sessions > 20 && deeper > 2,
-        "{sessions} rows, {deeper} nested"
-    );
+    assert!(sessions >= 10, "{sessions} rows");
     assert_eq!(off, Vec::<String>::new());
 }
 

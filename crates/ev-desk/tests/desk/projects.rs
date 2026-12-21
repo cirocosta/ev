@@ -6,7 +6,6 @@ use crate::common;
 use crate::inbox_rig;
 
 use common::Rig;
-use ev_desk::app::Desk;
 use inbox_rig::{Listed, projects_rig};
 
 fn catalog_arrived(rig: &mut Rig, names: usize) {
@@ -17,27 +16,27 @@ fn catalog_arrived(rig: &mut Rig, names: usize) {
 }
 
 #[test]
-fn the_sidebar_renders_the_project_and_its_new_name_after_a_catalog_update() {
+fn the_sidebar_names_the_project_and_its_new_name_after_a_catalog_update() {
     let (mut rig, _server) = projects_rig(&[("p1", "Atlas")], Listed::In("p1"));
     catalog_arrived(&mut rig, 1);
-    let detail = |desk: &mut Desk| {
-        let row = desk.sidebar().view().surface().shown_rows().next()?;
-        let text = row.chunk?.texts().last()?;
-        Some(
-            text.shaped
-                .glyphs()
-                .iter()
-                .filter_map(|glyph| char::from_u32(glyph.glyph))
-                .collect::<String>(),
-        )
+    rig.settle("the session is listed", |desk| desk.sidebar().len() == 1);
+    // the row paints no project: the list's label says it
+    rig.desk().sidebar().focus();
+    rig.nudge();
+    let says = |rig: &Rig, project: &str| {
+        let want = format!(", alpha, {project}, ");
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.role() == ev_ui::Role::List && node.label().contains(&want))
     };
-    rig.settle("the sidebar row painted", |desk| detail(desk).is_some());
-    assert_eq!(detail(rig.desk()).as_deref(), Some("Atlas \u{b7} alpha"));
+    assert!(says(&rig, "Atlas"));
 
     rig.desk()
         .set_projects(vec![("p1".to_owned(), "Cedar".to_owned())]);
     rig.nudge();
-    assert_eq!(detail(rig.desk()).as_deref(), Some("Cedar \u{b7} alpha"));
+    assert!(says(&rig, "Cedar"));
 }
 
 #[test]

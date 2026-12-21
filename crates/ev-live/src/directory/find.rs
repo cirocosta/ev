@@ -9,17 +9,14 @@
 //! many sessions or a full sort. Snapshots share it like the rows.
 //!
 //! [`DirectorySnap::find`] reads the session in O(log n), walks its few
-//! ancestors, and finds the row in `shown` with a search over trees
-//! (`SidebarRow::order_against`, which reads the tree's root only) plus a
-//! look at the rows of the session's own tree in view. While a filter
-//! rebuilds the rows whole (a search, a project or a machine) the trees
-//! of the view are not those of the sessions' ancestry, so the rows are
-//! searched in order instead: the filtered view holds only what matched.
+//! ancestors, and finds the row of the one at the top with a binary
+//! search of `shown`, which is in sibling order whatever the filter.
 
 use std::sync::Arc;
 
 use crate::tree::Tree;
 
+use super::sidebar::Hider;
 use super::{Directory, DirectorySnap, SessionKey, SessionStatus, Summary};
 
 /// Where a session is, as a snapshot has it.
@@ -27,16 +24,15 @@ use super::{Directory, DirectorySnap, SessionKey, SessionStatus, Summary};
 pub struct Found {
     /// The session as the directory holds it.
     pub summary: Arc<Summary>,
-    /// The index of its row in [`DirectorySnap::shown`], when the sidebar
-    /// lists it.
+    /// The index in [`DirectorySnap::shown`] of the row that stands for
+    /// it, the row of the session at the top of its tree, when listed.
     pub shown: Option<usize>,
-    /// What keeps it out of the rows; empty when it is listed.
+    /// What keeps that row out; empty when it is listed.
     pub hiding: Hiding,
 }
 
-/// What keeps a session out of the sidebar's rows. Each cause is judged
-/// alone, as the old viewer clears only the scopes that exclude a
-/// session it reveals.
+/// What keeps a session's row out of the sidebar. Each cause is judged
+/// alone, so that a reveal clears only the scopes that exclude it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 // independent causes, not a state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -45,17 +41,14 @@ pub struct Hiding {
     pub machine: bool,
     /// The project menu names another project.
     pub project: bool,
-    /// A word of the search is not in its title, machine or project.
+    /// A word of the search is in no session of its tree.
     pub query: bool,
     /// The sidebar leaves out closed sessions and what they started, and
     /// this one, or one above it, is closed. No filter the reader can
     /// clear shows it.
     pub closed: bool,
-    /// When the row is out for no other cause, or the filters may be
-    /// cleared and leave it out still: the ancestors, nearest first,
-    /// whose fold or preview limit may hide it. Opening them (`Hub::
-    /// fold_children` false, `Hub::expand_children` true) shows it.
-    pub ancestors: Vec<SessionKey>,
+    /// The top session is the machine's assistant, which is never listed.
+    pub assistant: bool,
 }
 
 impl Hiding {
@@ -72,81 +65,85 @@ impl DirectorySnap {
         self.index.get(at).filter(|s| s.key == *key)
     }
 
-    /// Where the session `key` is and what hides it, or `None` for a
-    /// session the directory does not hold. It costs O(log n), the
-    /// session's ancestors, and the rows of its own tree in view.
-    pub fn find(&self, key: &SessionKey) -> Option<Found> {
-        let summary = Arc::clone(self.session(key)?);
-        // the session's ancestors, nearest first: as many levels as its
-        // depth says (a cut member of a cycle is a root)
-        let mut above: Vec<Arc<Summary>> = Vec::new();
-        let mut at = Arc::clone(&summary);
+    /// The session at the top of the tree of `summary`: itself for a top
+    /// session.
+    pub fn top<'a>(&'a self, summary: &'a Arc<Summary>) -> &'a Arc<Summary> {
+        // as many levels as its depth says (a cut member of a cycle is a
+        // root)
+        let mut at = summary;
         for _ in 0..summary.depth {
             let Some(parent) = at.parent.as_ref().and_then(|key| self.session(key)) else {
                 break;
             };
-            above.push(Arc::clone(parent));
-            at = Arc::clone(parent);
+            at = parent;
         }
+        at
+    }
+
+    /// The index in `shown` of the row of the top session `top`.
+    pub fn row_of(&self, top: &Summary) -> Option<usize> {
+        let at = self
+            .shown
+            .partition_point(|row| row.order_against(top).is_lt());
+        self.shown
+            .get(at)
+            .is_some_and(|row| row.summary.key == top.key)
+            .then_some(at)
+    }
+
+    /// Where the session `key` is and what hides it, or `None` for a
+    /// session the directory does not hold. It costs O(log n) and the
+    /// session's ancestors; a session a search leaves out costs a walk of
+    /// the rows too.
+    pub fn find(&self, key: &SessionKey) -> Option<Found> {
+        let summary = Arc::clone(self.session(key)?);
+        let top = self.top(&summary);
         let filter = &*self.filter;
-        let project = above.last().unwrap_or(&summary).project.clone();
-        let words = filter.words();
-        let project = project.as_deref();
-        let closed = filter.hide_closed
-            && (summary.status == SessionStatus::Closed
-                || above.iter().any(|s| s.status == SessionStatus::Closed));
+        let mut closed = false;
+        if filter.hide_closed {
+            let mut at = &summary;
+            for _ in 0..=summary.depth {
+                closed |= at.status == SessionStatus::Closed;
+                let Some(parent) = at.parent.as_ref().and_then(|key| self.session(key)) else {
+                    break;
+                };
+                at = parent;
+            }
+        }
+        let shown = self.row_of(top);
+        let project = top.project.as_deref();
         let mut hiding = Hiding {
-            machine: filter.machine_excludes(&summary),
-            project: filter.project_excludes(project),
-            query: filter.query_excludes(&summary, project, &words),
             closed,
-            ancestors: Vec::new(),
+            assistant: top.is_assistant(),
+            ..Hiding::default()
         };
-        let listed = if hiding.closed || hiding.filtered() {
-            None
-        } else {
-            self.row_of(&summary, &above, project, &words)
-        };
-        if listed.is_none() {
-            hiding.ancestors = above.iter().map(|s| s.key.clone()).collect();
+        if shown.is_none() && !top.is_assistant() {
+            hiding.machine = filter.machine_excludes(top);
+            hiding.project = filter.project_excludes(project);
+            let words = filter.words();
+            // nothing to clear for a top session that is closed and hidden
+            let archived = filter.hide_closed && top.status == SessionStatus::Closed;
+            hiding.query = !(words.is_empty() || archived || self.tree_matches(top, &words));
         }
         Some(Found {
             summary,
-            shown: listed,
+            shown,
             hiding,
         })
     }
 
-    /// The index in `shown` of the row of `summary`, whose ancestors are
-    /// `above`.
-    fn row_of(
-        &self,
-        summary: &Arc<Summary>,
-        above: &[Arc<Summary>],
-        project: Option<&str>,
-        words: &[String],
-    ) -> Option<usize> {
-        let filter = &*self.filter;
-        if !filter.incremental() {
-            // the view nests what matched: its trees are not the
-            // sessions' own
-            return self
-                .shown
-                .iter()
-                .position(|row| row.session().is_some_and(|s| s.key == summary.key));
-        }
-        // the outermost session of the chain the view lists: the root of
-        // the ancestry, which every session of an incremental view has
-        let top = above.last().unwrap_or(summary);
-        debug_assert!(filter.matches(top, project, words));
-        let from = self
-            .shown
-            .partition_point(|row| row.order_against(top).is_lt());
-        self.shown
-            .range(from..self.shown.len())
-            .take_while(|row| row.root.key == top.key)
-            .position(|row| row.session().is_some_and(|s| s.key == summary.key))
-            .map(|at| from + at)
+    /// Whether the search keeps the tree of `top` for one of its sessions.
+    /// What is closed and hidden cannot be what matches.
+    fn tree_matches(&self, top: &Arc<Summary>, words: &[String]) -> bool {
+        let project = top.project.as_deref();
+        let mut hider = Hider::default();
+        self.rows
+            .iter()
+            .skip_while(|s| s.key != top.key)
+            .enumerate()
+            .take_while(|(at, s)| *at == 0 || s.depth > 0)
+            .filter(|(_, s)| !(self.filter.hide_closed && hider.hides(s)))
+            .any(|(_, s)| !self.filter.query_excludes(s, project, words))
     }
 }
 

@@ -46,9 +46,7 @@ mod sidebar;
 mod tests;
 
 pub use find::{Found, Hiding};
-pub use sidebar::{
-    Attention, FILTERED_EVERY, Filter, Hidden, PREVIEW, ProjectFilter, SidebarBody, SidebarRow,
-};
+pub use sidebar::{Attention, Descendants, Filter, ProjectFilter, SidebarRow};
 
 /// A session on a machine. The strings are interned so the many keys of
 /// one machine share storage and compare by pointer first.
@@ -549,9 +547,8 @@ pub enum DirectoryUpdate {
 pub struct DirectorySnap {
     /// Every session, in path order, whatever the filter: the full list.
     pub rows: Tree<Arc<Summary>>,
-    /// The rows the sidebar shows: the sessions the filter keeps, nested,
-    /// each parent limited to its first three children with a "View
-    /// more" row. See [`SidebarRow`].
+    /// The rows the sidebar shows: the top sessions the filter keeps.
+    /// See [`SidebarRow`].
     pub shown: Tree<SidebarRow>,
     /// The regions that turn the `shown` of snapshot `prev_generation`
     /// into these: as `changes` is for `rows`. Read it through
@@ -561,8 +558,6 @@ pub struct DirectorySnap {
     pub shown_full: bool,
     /// The filter `shown` follows.
     pub filter: Arc<Filter>,
-    /// How many sessions the filter keeps; `total` when it keeps all.
-    pub matched: u32,
     pub running: u32,
     pub waiting: u32,
     pub total: u32,
@@ -597,7 +592,6 @@ impl DirectorySnap {
             shown_changes: Arc::from([]),
             shown_full: false,
             filter: Arc::default(),
-            matched: 0,
             running: 0,
             waiting: 0,
             total: 0,
@@ -694,28 +688,18 @@ pub struct Directory {
     reorders: u32,
     /// The sidebar's rows, kept beside `rows`; see `sidebar`.
     view: Tree<SidebarRow>,
-    /// The trees in `view` by their top session, as `view` has them: the
-    /// summary each tree was built under, to find it again.
+    /// The rows in `view` by their session, as `view` has them: the
+    /// summary each was placed under, to find it again.
     view_roots: FxHashMap<SessionKey, Arc<Summary>>,
-    /// How many sessions each tree in `view` shows, kept only while the
-    /// filter hides closed sessions: a tree's count is not its rows,
-    /// which leave out the children past the preview.
-    kept_by_root: FxHashMap<SessionKey, u32>,
     /// Top sessions whose trees changed since `view` was brought up to
     /// date.
     dirty: FxHashSet<SessionKey>,
     /// `view` must be built whole.
     view_all: bool,
-    /// The parents whose children were all asked for.
-    expanded: FxHashSet<SessionKey>,
-    /// The parents whose children the reader folded.
-    folded: FxHashSet<SessionKey>,
     /// Every session by key, in key order: what `DirectorySnap::find`
     /// reads. It follows `by_key`; see `find`.
     index: find::KeyIndex,
     filter: Arc<Filter>,
-    /// Sessions the filter keeps (not kept up while it keeps all).
-    kept: u32,
     changed_view: Vec<Change>,
     /// A change left the rows out of step with the map; the batch ends
     /// with a full sort.
@@ -791,11 +775,6 @@ impl Directory {
             shown_changes,
             shown_full,
             filter: Arc::clone(&self.filter),
-            matched: if self.filter.is_empty() {
-                u32::try_from(self.by_key.len()).unwrap_or(u32::MAX)
-            } else {
-                self.kept
-            },
             running: self.running,
             waiting: self.waiting,
             total: u32::try_from(self.by_key.len()).unwrap_or(u32::MAX),

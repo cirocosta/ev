@@ -14,6 +14,7 @@ use std::time::Duration;
 use common::listed::{Listed, summary};
 use common::{Rig, calm};
 use ev_desk::app::Setup;
+use ev_desk::record::Seen;
 use ev_desk::sidebar::row_id;
 use ev_live::{DirectoryUpdate, Firehose, Params, SessionKey, Status, SummaryChange};
 
@@ -27,7 +28,7 @@ struct Window {
     clock: Arc<AtomicI64>,
 }
 
-/// Three idle sessions, the second with two children shown under it, and
+/// Three idle sessions, the second of which started two more, and
 /// "d" last; `open` names the session whose tab shows.
 fn window(open: Option<&str>) -> Window {
     let sessions = vec![
@@ -42,6 +43,9 @@ fn window(open: Option<&str>) -> Window {
     let clock = Arc::new(AtomicI64::new(NOW));
     let mut setup = Setup::new(Arc::new(source));
     setup.restored.sidebar_open = true;
+    // nothing is a new result: the rows say their ages
+    setup.restored.seen =
+        Seen::new(chrono::DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z").expect("a date"));
     let read = Arc::clone(&clock);
     setup.clock = Arc::new(move || read.load(Ordering::SeqCst));
     setup.open = open
@@ -54,7 +58,7 @@ fn window(open: Option<&str>) -> Window {
     }));
     let mut rig = Rig::with_setup(setup, firehose);
     rig.settle("the listing, drawn", |desk| {
-        desk.sidebar().len() == 5
+        desk.sidebar().len() == 3
             && desk.feed().is_none_or(|f| {
                 matches!(f.snapshot().status, Status::Live)
                     && f.view()

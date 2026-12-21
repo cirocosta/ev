@@ -36,10 +36,6 @@ impl Query {
         }
     }
 
-    fn hides_parent(self) -> bool {
-        !matches!(self, Self::Empty)
-    }
-
     fn drops_match(self) -> bool {
         matches!(self, Self::DropsMatch)
     }
@@ -57,10 +53,9 @@ fn publish(directory: &mut Directory, filter: Filter) -> Arc<DirectorySnap> {
 }
 
 fn assert_counts(snapshot: &DirectorySnap, query: Query, renamed: bool) {
-    let expected =
-        ROWS - u32::from(query.hides_parent()) - u32::from(renamed && query.drops_match());
+    // the child has no row; its parent keeps one
+    let expected = ROWS - 1 - u32::from(renamed && query.drops_match());
     assert_eq!(snapshot.total, ROWS);
-    assert_eq!(snapshot.matched, expected);
     assert_eq!(snapshot.shown.len(), expected as usize);
 }
 
@@ -71,44 +66,34 @@ fn note_changes(
     query: Query,
     listing: &[Summary],
 ) {
-    let first = usize::from(query.hides_parent());
-    let child = CHILD - first;
     for snapshot in [before, after] {
-        let shown = snapshot.shown.get(child).expect("retained child row");
-        assert_eq!(shown.session().expect("session").key, listing[CHILD].key);
-        assert_eq!(shown.project.as_deref(), listing[0].project.as_deref());
+        let shown = snapshot.shown.get(0).expect("retained parent row");
+        assert_eq!(shown.summary.key, listing[0].key);
+        assert_eq!(shown.descendants.count, 1);
     }
+    let rows = listing
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != CHILD);
     assert!(
         before
             .shown
             .iter()
-            .zip(listing.iter().skip(first))
-            .all(|(row, expected)| {
-                row.session()
-                    .is_some_and(|summary| summary.key == expected.key)
-            })
+            .zip(rows.clone())
+            .all(|(row, (_, expected))| row.summary.key == expected.key)
     );
-    let expected = listing
-        .iter()
-        .enumerate()
-        .skip(first)
-        .filter(|(index, _)| !query.drops_match() || *index != PROJECT_MATCH);
+    let expected = rows.filter(|(index, _)| !query.drops_match() || *index != PROJECT_MATCH);
     assert!(
         after
             .shown
             .iter()
             .zip(expected)
-            .all(|(row, (_, expected))| {
-                row.session()
-                    .is_some_and(|summary| summary.key == expected.key)
-            })
+            .all(|(row, (_, expected))| row.summary.key == expected.key)
     );
 
     // This is the same range calculation Sidebar::apply uses under the
     // fixed clock, single machine and unchanged search selection.
-    let list = |snap: &DirectorySnap| {
-        SidebarList::new(snap.shown.clone(), NOW_MS, false).with_searching(query.hides_parent())
-    };
+    let list = |snap: &DirectorySnap| SidebarList::new(snap.shown.clone(), NOW_MS, None);
     let mut changes = Vec::new();
     diff(&list(before), &list(after), &mut changes);
     let mut cursors = (0, 0);
@@ -130,13 +115,13 @@ fn note_changes(
         assert!(
             changes
                 .iter()
-                .any(|change| change.old.contains(&(PROJECT_MATCH - first)))
+                .any(|change| change.old.contains(&(PROJECT_MATCH - 1)))
         );
     }
     run.note("directory_rows", f64::from(ROWS));
     run.note("catalog_entries", f64::from(PROJECTS));
-    run.note("old_shown", f64::from(before.matched));
-    run.note("new_shown", f64::from(after.matched));
+    run.note("old_shown", before.shown.len() as f64);
+    run.note("new_shown", after.shown.len() as f64);
     run.note("ranges", changes.len() as f64);
     run.note("old_rows_in_ranges", old_rows as f64);
     run.note("new_rows_in_ranges", new_rows as f64);
@@ -153,7 +138,7 @@ fn reenter(
     pool: &Pool,
     last: &Summary,
     names: &Catalog,
-    child: u64,
+    parent: u64,
     anchor: Anchor,
 ) {
     let far = row_id(&last.key);
@@ -173,17 +158,17 @@ fn reenter(
             .view()
             .surface()
             .shown_rows()
-            .all(|row| row.id != child)
+            .all(|row| row.id != parent)
     );
     sidebar.view().surface_mut().scroll_to(anchor);
-    settle_label(sidebar, pool, child, LABELS[1]);
+    settle_label(sidebar, pool, parent, LABELS[1]);
 }
 
 pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
     let cx = context();
     let catalogs = LABELS.map(catalog);
     let mut listing = listing::<false>(ROWS, &catalogs[0], "Review Atlas");
-    listing[0].title = "Hidden parent".into();
+    listing[0].title = "Parent".into();
     listing[CHILD].parent = Some(listing[0].key.clone());
     listing[CHILD].project = None;
     listing[PROJECT_MATCH].title = "Review project-only match".into();
@@ -210,7 +195,7 @@ pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
     let mut directory = Directory::new();
     directory.relist(&Arc::from(MACHINE), &listing);
     let mut sidebar = Sidebar::new(&cx, Styles::new(&*cx.shaper), NOW_MS);
-    let child = row_id(&listing[CHILD].key);
+    let parent = row_id(&listing[0].key);
     let project_match = row_id(&listing[PROJECT_MATCH].key);
     let shows_match = |sidebar: &mut Sidebar| {
         sidebar
@@ -219,7 +204,7 @@ pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
             .shown_rows()
             .any(|row| row.id == project_match)
     };
-    let top = row_id(&listing[usize::from(query.hides_parent())].key);
+    let top = row_id(&listing[0].key);
     let anchor = Anchor::Row {
         id: top,
         offset: 0.0,
@@ -232,9 +217,9 @@ pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
         assert_counts(&before, query, false);
         sidebar.apply(Arc::clone(&before), before.generation, &hub);
         sidebar.set_project_names(Arc::clone(&catalogs[0]));
-        settle_label(&mut sidebar, &cx.pool, child, LABELS[0]);
+        settle_label(&mut sidebar, &cx.pool, parent, LABELS[0]);
         sidebar.set_project_names(Arc::clone(&catalogs[1]));
-        settle_label(&mut sidebar, &cx.pool, child, LABELS[1]);
+        settle_label(&mut sidebar, &cx.pool, parent, LABELS[1]);
         assert!(shows_match(&mut sidebar));
 
         let filter = filters[1].clone();
@@ -250,7 +235,7 @@ pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
         }
         assert_eq!(sidebar.seen(), after.generation);
         assert_eq!(sidebar.len(), after.shown.len());
-        settle_label(&mut sidebar, &cx.pool, child, LABELS[1]);
+        settle_label(&mut sidebar, &cx.pool, parent, LABELS[1]);
         assert_eq!(sidebar.view().surface().anchor(), anchor);
         assert_eq!(shows_match(&mut sidebar), !query.drops_match());
 
@@ -261,7 +246,7 @@ pub(in crate::perf) fn run(run: &mut Run, query: Query, stage: Stage) {
                 &cx.pool,
                 listing.last().expect("tail"),
                 &catalogs[1],
-                child,
+                parent,
                 anchor,
             );
         }

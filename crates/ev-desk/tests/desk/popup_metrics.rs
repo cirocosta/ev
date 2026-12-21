@@ -107,7 +107,7 @@ fn every_popup_has_the_one_look() {
     rig.click_label("Open view");
     check(&rig, "the view menu", 8.0);
     escape(&mut rig);
-    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    let y = common::side_rows::row_y(&rig, 0);
     right_click(&mut rig, 120.0, y);
     check(&rig, "the row menu", 8.0);
     escape(&mut rig);

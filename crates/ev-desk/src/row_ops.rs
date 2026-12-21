@@ -14,7 +14,7 @@ impl Desk {
             self.row_menu = self
                 .sidebar
                 .row(index)
-                .and_then(|row| crate::chrome::rowmenu::RowMenu::of(&row, at));
+                .map(|row| crate::chrome::rowmenu::RowMenu::of(&row, at));
             let origin = (self.panes.command(), self.command_resource());
             if let Some(menu) = self.row_menu.as_mut() {
                 menu.origin = Some(origin);

@@ -224,16 +224,13 @@ fn a_finished_turn_is_a_new_result_until_the_reader_opens_the_session() {
 
 #[test]
 fn a_subagents_result_is_never_new() {
-    let mut child = summary("alpha", "child", SessionStatus::Idle, JUNE);
-    child.parent = Some(SessionKey::new("alpha", "parent"));
+    // the parent was last changed before the record began
+    let parent = summary("alpha", "parent", SessionStatus::Idle, 1_700_000_000_000);
     let (mut rig, _later) = rig(vec![listing(
         "alpha",
-        vec![
-            summary("alpha", "parent", SessionStatus::Running, SEPTEMBER),
-            child,
-        ],
+        vec![parent, child_of("parent", "child", JUNE)],
     )]);
-    assert_eq!(mark_of(&mut rig, "child"), Mark::Quiet);
+    assert_eq!(mark_of(&mut rig, "parent"), Mark::Quiet);
 }
 
 fn pointer(rig: &mut Rig, x: f32, y: f32) {
@@ -371,10 +368,7 @@ fn ids(rig: &mut Rig) -> Vec<String> {
     let side = rig.desk().sidebar();
     (0..side.len())
         .filter_map(|at| side.row(at))
-        .map(|row| match &row.more {
-            Some(more) => more.label(),
-            None => format!("{}@{}", row.summary.key.id, row.depth),
-        })
+        .map(|row| row.summary.key.id.to_string())
         .collect()
 }
 
@@ -393,72 +387,9 @@ fn a_closed_session_and_what_it_started_are_not_listed() {
     )]);
     // the old sidebar archives a closed session with its subagents
     rig.settle("the listing", |desk| !desk.sidebar().is_empty());
-    assert_eq!(ids(&mut rig), ["open@0", "kid@1"]);
+    assert_eq!(ids(&mut rig), ["open"]);
     // the full list still holds all four: only the shown rows are filtered
     assert_eq!(rig.desk().sidebar().snapshot().rows.len(), 4);
-}
-
-#[test]
-fn children_nest_three_deep_with_a_view_more_row_that_the_keyboard_opens() {
-    let mut sessions = vec![summary("alpha", "p", SessionStatus::Idle, SEPTEMBER)];
-    for n in 1..=5 {
-        sessions.push(child_of("p", &format!("k{n}"), SEPTEMBER - n));
-    }
-    sessions.push(failed_child("k4", "grandchild"));
-    let (mut rig, later) = rig(vec![listing("alpha", sessions)]);
-    assert_eq!(
-        ids(&mut rig),
-        ["p@0", "k1@1", "k2@1", "k3@1", "View more (2)"]
-    );
-    assert!(
-        sidebar_ink(&mut rig, 0)
-            .iter()
-            .any(|(text, _)| text == "1 child failed")
-    );
-    // Down to the "View more" row and Enter: the hub shows the rest
-    rig.desk().sidebar().focus();
-    rig.nudge();
-    for _ in 0..4 {
-        rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
-    }
-    assert_eq!(rig.desk().sidebar().cursor(), Some(4));
-    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
-    rig.settle("the rest of the children", |desk| desk.sidebar().len() == 8);
-    assert_eq!(
-        ids(&mut rig),
-        [
-            "p@0",
-            "k1@1",
-            "k2@1",
-            "k3@1",
-            "k4@1",
-            "grandchild@2",
-            "k5@1",
-            "View less"
-        ]
-    );
-    assert_eq!(rig.desk().active_key(), None, "it opened no session");
-    assert_eq!(mark_of(&mut rig, "grandchild"), Mark::Failed);
-    assert!(
-        !sidebar_ink(&mut rig, 0)
-            .iter()
-            .any(|(text, _)| text.contains("failed"))
-    );
-    let mut retried = failed_child("k4", "grandchild");
-    retried.last_turn.as_mut().expect("turn").end = ev_live::TurnEnd::Done;
-    retried.updated_ms += 1;
-    upsert(&later, retried);
-    rig.settle("successful retry", |desk| {
-        desk.sidebar()
-            .row(5)
-            .is_some_and(|row| row.mark() == Mark::Quiet)
-    });
-    // and the same row folds them again
-    for _ in 0..3 {
-        rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
-    }
-    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
-    rig.settle("the preview again", |desk| desk.sidebar().len() == 5);
 }
 
 fn failed_child(parent: &str, id: &str) -> Summary {
@@ -501,234 +432,121 @@ fn sidebar_ink(rig: &mut Rig, index: usize) -> Vec<(String, Option<u8>)> {
         .collect()
 }
 
-fn click_fold(rig: &mut Rig) {
-    click_fold_at(rig, 0);
+/// The list's accessible label with the keyboard on its first row.
+fn cursor_label(rig: &mut Rig) -> String {
+    rig.desk().sidebar().focus();
+    rig.nudge();
+    rig.script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|node| node.role() == ev_ui::Role::List && node.rect().x < 1.0)
+        .expect("the sidebar's list")
+        .label()
+        .to_owned()
 }
 
-fn click_fold_at(rig: &mut Rig, index: usize) {
-    let row = rig
-        .desk()
+/// What the row at `index` painted: each text with where it starts and ends.
+fn spans(rig: &mut Rig, index: usize) -> Vec<(String, f32, f32)> {
+    rig.desk()
         .sidebar()
         .view()
         .surface()
         .shown_rows()
         .find(|row| row.index == index)
-        .expect("parent");
-    let hit = row
-        .chunk
-        .expect("prepared parent")
-        .hit_rect(ev_desk::sidebar::FOLD)
-        .expect("fold control");
-    let (x, y) = (
-        row.rect.x + hit.x + hit.w / 2.0,
-        row.rect.y + hit.y + hit.h / 2.0,
-    );
-    rig.click(x, y);
+        .and_then(|row| row.chunk)
+        .expect("prepared sidebar row")
+        .texts()
+        .iter()
+        .map(|t| {
+            let word = t
+                .shaped
+                .glyphs()
+                .iter()
+                .filter_map(|g| char::from_u32(g.glyph))
+                .collect();
+            (word, t.origin.x, t.origin.x + t.shaped.width())
+        })
+        .collect()
 }
 
 #[test]
-fn a_folded_failure_is_muted_and_only_the_revealed_child_is_red() {
-    let mut parent = summary("alpha", "p", SessionStatus::Idle, 0);
-    parent.title = "".into();
-    parent.last_turn = Some(ev_live::LastTurn {
-        time_ms: 0,
-        end: ev_live::TurnEnd::Done,
-        error: None,
-    });
+fn a_narrow_sidebar_drops_the_machines_name_and_keeps_the_state_word() {
+    let title = "A title far longer than any sidebar can hold on its one line";
+    let mut ask = summary("beta", "b1", SessionStatus::Approval, SEPTEMBER);
+    ask.title = title.into();
+    let mut here = summary("local", "a1", SessionStatus::Running, SEPTEMBER);
+    here.title = title.into();
+    let (mut rig, _) = rig(vec![
+        listing("beta", vec![ask]),
+        listing("local", vec![here]),
+    ]);
+    let words = |rig: &mut Rig, at| {
+        spans(rig, at)
+            .into_iter()
+            .map(|(word, _, _)| word)
+            .collect::<Vec<_>>()
+    };
+    rig.desk().set_sidebar_width(360.0);
+    rig.nudge();
+    assert_eq!(words(&mut rig, 0)[..2], ["Approval", "beta"]);
+    // the reader's own machine goes unnamed
+    assert_eq!(words(&mut rig, 1).len(), 2, "{:?}", words(&mut rig, 1));
+    rig.desk().set_sidebar_width(200.0);
+    rig.nudge();
+    let row = spans(&mut rig, 0);
+    assert_eq!(row.len(), 2, "no machine name: {row:?}");
+    let (word, title) = (&row[0], &row[1]);
+    assert_eq!(word.0, "Approval");
+    assert!((word.2 - (200.0 - 16.0)).abs() < 0.6, "{row:?}");
+    assert!(
+        (title.1 - 16.0).abs() < 0.6 && title.2 <= word.1 - 7.0,
+        "{row:?}"
+    );
+    assert!(
+        title.0.ends_with('\u{2026}') && title.2 - title.1 >= 80.0,
+        "{row:?}"
+    );
+    assert!(
+        cursor_label(&mut rig).contains(", Approval, beta, Unassigned, "),
+        "the facts stay said"
+    );
+}
+
+#[test]
+fn a_failure_below_is_said_and_never_painted() {
+    let parent = summary("alpha", "p", SessionStatus::Idle, 0);
     let (mut rig, _) = rig(vec![listing(
         "alpha",
         vec![parent, failed_child("p", "bad")],
     )]);
-    rig.desk().set_sidebar_width(200.0);
-    rig.nudge();
-    click_fold(&mut rig);
-    rig.settle("folded", |desk| desk.sidebar().len() == 1);
-    let danger = Some(ev_desk::theme::role::DANGER);
     let painted = sidebar_ink(&mut rig, 0);
-    assert!(painted.iter().all(|(_, ink)| *ink != danger), "{painted:?}");
-    assert_eq!(mark_of(&mut rig, "p"), Mark::Quiet);
     assert!(
-        painted.contains(&(
-            "1 child failed".to_owned(),
-            Some(ev_desk::theme::role::TEXT_2)
-        )),
+        painted.iter().all(|(text, _)| !text.contains("fail")),
         "{painted:?}"
     );
-    rig.desk().sidebar().focus();
-    rig.nudge();
-    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
-    let geometry = rig.script.handler().geometry();
-    assert!(
-        geometry.iter().any(|node| node.role() == ev_ui::Role::List
-            && node.label() == "No input yet: 1 child failed")
-    );
-    click_fold(&mut rig);
-    rig.settle("unfolded", |desk| desk.sidebar().len() == 2);
-    assert!(
-        !sidebar_ink(&mut rig, 0)
-            .iter()
-            .any(|(text, _)| text.contains("failed"))
-    );
-    assert!(sidebar_ink(&mut rig, 1).contains(&("Failed".to_owned(), danger)));
+    assert_eq!(mark_of(&mut rig, "p"), Mark::Quiet);
+    assert!(cursor_label(&mut rig).starts_with("title of p, 1 child failed, alpha, Unassigned, "));
 }
 
 #[test]
-fn a_deep_fold_keeps_both_title_and_plural_failure_cue_at_minimum_width() {
-    for count in [2, 99] {
-        let mut sessions = vec![summary("alpha", "root", SessionStatus::Idle, SEPTEMBER)];
-        let mut parent = "root".to_owned();
-        for depth in 1..=6 {
-            let id = format!("depth-{depth}");
-            let mut child = child_of(&parent, &id, SEPTEMBER);
-            child.title = "Fix".into();
-            sessions.push(child);
-            parent = id;
-        }
-        sessions.extend((0..count).map(|i| failed_child(&parent, &format!("bad-{i}"))));
-        let (mut rig, _) = rig(vec![listing("alpha", sessions)]);
-        rig.desk().set_sidebar_width(200.0);
-        rig.nudge();
-        click_fold_at(&mut rig, 6);
-        rig.settle("deep fold", |desk| desk.sidebar().len() == 7);
-        assert_eq!(rig.desk().sidebar().row(6).unwrap().hidden.failed, count);
-        let row = rig
-            .desk()
-            .sidebar()
-            .view()
-            .surface()
-            .shown_rows()
-            .find(|r| r.index == 6)
-            .unwrap();
-        let fold = row
-            .chunk
-            .as_ref()
-            .unwrap()
-            .hit_rect(ev_desk::sidebar::FOLD)
-            .unwrap();
-        assert_eq!(row.rect.w, 200.0);
-        let texts = row
-            .chunk
-            .unwrap()
-            .texts()
-            .iter()
-            .map(|t| {
-                let word: String = t
-                    .shaped
-                    .glyphs()
-                    .iter()
-                    .filter_map(|g| char::from_u32(g.glyph))
-                    .collect();
-                (word, t.origin, t.shaped.width())
-            })
-            .collect::<Vec<_>>();
-        let (title_at, title_w) = texts.iter().find(|(s, _, _)| s == "Fix").map_or_else(
-            || panic!("owning title missing: {texts:?}"),
-            |(_, at, w)| (*at, *w),
-        );
-        assert!(
-            title_at.x >= ev_desk::sidebar::card_left(6, row.rect.w)
-                && title_at.x + title_w <= fold.x
-        );
-        let (cue_at, cue_w) = texts
-            .iter()
-            .find(|(s, _, _)| s.starts_with(&count.to_string()) && s.ends_with("failed"))
-            .map_or_else(
-                || panic!("failure cue missing: {texts:?}"),
-                |(_, at, w)| (*at, *w),
-            );
-        assert!(cue_at.x >= 0.0 && cue_at.x + cue_w <= row.rect.w);
-        assert!(cue_at.y > title_at.y + 10.0 || cue_at.x >= title_at.x + title_w);
-    }
-}
-
-#[test]
-fn large_folded_counts_stay_inside_their_lanes() {
-    for failures in [998, 999, 9_999, 10_000] {
-        let updated = NOW - 19 * 7 * 24 * 60 * 60 * 1000;
-        let mut sessions = vec![summary("alpha", "root", SessionStatus::Idle, updated)];
-        let mut parent = "root".to_owned();
-        for depth in 1..=6 {
-            let id = format!("depth-{depth}");
-            let mut child = child_of(&parent, &id, updated);
-            child.title = "Fix".into();
-            sessions.push(child);
-            parent = id;
-        }
-        sessions.last_mut().unwrap().last_turn = failed_child("unused", "bad").last_turn;
-        let mut ask = child_of(&parent, "ask", updated);
-        ask.status = SessionStatus::Approval;
-        sessions.push(ask);
-        sessions.extend((0..failures).map(|i| failed_child(&parent, &format!("bad-{i}"))));
-        let (mut rig, _) = rig(vec![listing("alpha", sessions)]);
-        rig.desk().set_sidebar_width(200.0);
-        rig.nudge();
-        click_fold_at(&mut rig, 6);
-        rig.settle("deep fold", |desk| desk.sidebar().len() == 7);
-        assert_eq!(rig.desk().sidebar().row(6).unwrap().hidden.failed, failures);
-        for width in [200.0, 205.0, 240.0] {
-            rig.desk().set_sidebar_width(width);
-            rig.nudge();
-            let row = rig
-                .desk()
-                .sidebar()
-                .view()
-                .surface()
-                .shown_rows()
-                .find(|row| row.index == 6)
-                .unwrap();
-            let chunk = row.chunk.unwrap();
-            let texts: Vec<_> = chunk
-                .texts()
-                .iter()
-                .map(|t| {
-                    let text: String = t
-                        .shaped
-                        .glyphs()
-                        .iter()
-                        .filter_map(|g| char::from_u32(g.glyph))
-                        .collect();
-                    (text, t.origin.x, t.origin.x + t.shaped.width())
-                })
-                .collect();
-            let find = |pick: &dyn Fn(&str) -> bool| {
-                texts
-                    .iter()
-                    .find(|(s, _, _)| pick(s))
-                    .unwrap_or_else(|| panic!("{texts:?}"))
-            };
-            let age = find(&|s| s == "19w");
-            let count = find(&|s| s == (failures + 1).to_string());
-            let cue = find(&|s| s.ends_with("failed") && s != "failed");
-            assert!(count.1 >= 0.0 && count.2 <= age.1, "{width}: {texts:?}");
-            assert!(cue.1 >= 0.0 && cue.2 <= width, "{width}: {texts:?}");
-        }
-    }
-}
-
-#[test]
-fn a_failed_parent_still_shows_its_own_failure_with_a_hidden_approval() {
+fn a_failed_parent_with_a_waiting_child_says_both_and_shows_the_approval() {
     let mut parent = failed_child("unused", "p");
     parent.parent = None;
     let mut ask = child_of("p", "ask", SEPTEMBER - 1);
     ask.status = SessionStatus::Approval;
     let (mut rig, _) = rig(vec![listing("alpha", vec![parent, ask])]);
-    rig.desk().set_sidebar_width(200.0);
-    rig.nudge();
-    click_fold(&mut rig);
-    rig.settle("folded", |desk| desk.sidebar().len() == 1);
     let ink = sidebar_ink(&mut rig, 0);
     assert!(
         ink.contains(&("Approval".into(), Some(ev_desk::theme::role::ACCENT))),
         "{ink:?}"
     );
-    assert!(
-        ink.contains(&("Failed".into(), Some(ev_desk::theme::role::DANGER))),
-        "{ink:?}"
-    );
+    assert!(ink.iter().all(|(text, _)| text != "Failed"), "{ink:?}");
+    assert!(cursor_label(&mut rig).starts_with("title of p, Approval, Failed, alpha, "),);
 }
 
 #[test]
-fn a_hidden_retry_invalidates_the_parent_chunk_without_changing_its_id() {
+fn a_retry_below_changes_the_parents_revision_without_changing_its_id() {
     use ev_ui::surface::Row;
     let parent = summary("alpha", "p", SessionStatus::Idle, SEPTEMBER);
     let mut ask = child_of("p", "ask", SEPTEMBER - 1);
@@ -739,15 +557,10 @@ fn a_hidden_retry_invalidates_the_parent_chunk_without_changing_its_id() {
         "alpha",
         vec![parent, ask, failed.clone(), other],
     )]);
-    click_fold(&mut rig);
-    rig.settle("folded", |desk| desk.sidebar().len() == 2);
     // keep both pointer and keyboard in the list while the update arrives
+    pointer(&mut rig, 100.0, 300.0);
     let before = rig.desk().sidebar().row(0).expect("parent");
-    let old_paint = sidebar_ink(&mut rig, 0);
-    assert!(
-        old_paint.iter().any(|(text, _)| text == "1 child failed"),
-        "{old_paint:?}"
-    );
+    assert_eq!(before.descendants.failed, 1);
     assert_eq!(before.mark(), Mark::Approval);
     failed.last_turn.as_mut().expect("turn").end = ev_live::TurnEnd::Done;
     failed.updated_ms += 1;
@@ -765,8 +578,9 @@ fn a_hidden_retry_invalidates_the_parent_chunk_without_changing_its_id() {
     assert_eq!(rig.desk().sidebar().snapshot().generation, generation);
     let after = rig.desk().sidebar().row(0).expect("parent");
     assert_eq!(after.id(), before.id());
-    assert_eq!(after.hidden.count, before.hidden.count);
-    assert_eq!(after.hidden.strongest, before.hidden.strongest);
+    assert_eq!(after.descendants.count, before.descendants.count);
+    assert_eq!(after.descendants.strongest, before.descendants.strongest);
+    assert_eq!(after.descendants.failed, 0);
     assert_eq!(after.mark(), Mark::Approval);
     assert_ne!(after.rev(), before.rev());
     let painted = sidebar_ink(&mut rig, 0);
@@ -774,14 +588,10 @@ fn a_hidden_retry_invalidates_the_parent_chunk_without_changing_its_id() {
         painted.iter().any(|(text, _)| text == "Approval"),
         "{painted:?}"
     );
-    assert!(
-        !painted.iter().any(|(text, _)| text.contains("failed")),
-        "{painted:?}"
-    );
 }
 
 #[test]
-fn scrolling_a_held_sidebar_refreshes_hidden_failures_without_a_publication() {
+fn scrolling_a_held_sidebar_refreshes_what_is_below_without_a_publication() {
     let mut sessions = vec![summary("alpha", "near", SessionStatus::Idle, SEPTEMBER)];
     sessions.extend((0..150).map(|i| {
         summary(
@@ -797,7 +607,7 @@ fn scrolling_a_held_sidebar_refreshes_hidden_failures_without_a_publication() {
         sessions.push(failed_child(parent, &format!("{parent}-bad")));
     }
     let (mut rig, later) = rig(vec![listing("alpha", sessions)]);
-    let far = rig.desk().sidebar().len() - 5;
+    let far = rig.desk().sidebar().len() - 1;
     assert_eq!(
         rig.desk()
             .sidebar()
@@ -809,7 +619,7 @@ fn scrolling_a_held_sidebar_refreshes_hidden_failures_without_a_publication() {
             .as_ref(),
         "far"
     );
-    assert_eq!(rig.desk().sidebar().row(far).unwrap().hidden.failed, 1);
+    assert_eq!(rig.desk().sidebar().row(far).unwrap().descendants.failed, 1);
     pointer(&mut rig, 100.0, 300.0);
     let held = rig.desk().sidebar().snapshot().generation;
     for parent in ["near", "far"] {
@@ -823,12 +633,12 @@ fn scrolling_a_held_sidebar_refreshes_hidden_failures_without_a_publication() {
             let next = desk.hub().directory().load();
             next.shown
                 .get(far)
-                .is_some_and(|row| row.hidden.failed == 0)
-                && desk.sidebar().row(0).unwrap().hidden.failed == 0
+                .is_some_and(|row| row.descendants.failed == 0)
+                && desk.sidebar().row(0).unwrap().descendants.failed == 0
         },
     );
     assert_eq!(rig.desk().sidebar().snapshot().generation, held);
-    assert_eq!(rig.desk().sidebar().row(far).unwrap().hidden.failed, 1);
+    assert_eq!(rig.desk().sidebar().row(far).unwrap().descendants.failed, 1);
     let published = rig.desk().hub().directory().generation();
     let id = ev_ui::surface::Row::id(&rig.desk().sidebar().row(far).unwrap());
     rig.desk()
@@ -839,7 +649,7 @@ fn scrolling_a_held_sidebar_refreshes_hidden_failures_without_a_publication() {
     rig.nudge();
     // Wait for the worker's wake, with no more input or publications.
     rig.settle("the newly visible row refreshed", |desk| {
-        desk.sidebar().row(far).unwrap().hidden.failed == 0
+        desk.sidebar().row(far).unwrap().descendants.failed == 0
             && desk
                 .sidebar()
                 .view()
@@ -848,60 +658,11 @@ fn scrolling_a_held_sidebar_refreshes_hidden_failures_without_a_publication() {
     });
     assert_eq!(rig.desk().hub().directory().generation(), published);
     assert_eq!(rig.desk().sidebar().snapshot().generation, held);
-    assert_eq!(rig.desk().sidebar().row(far).unwrap().hidden.failed, 0);
+    assert_eq!(rig.desk().sidebar().row(far).unwrap().descendants.failed, 0);
 }
 
 #[test]
-fn a_held_preview_counts_its_own_hidden_members_not_the_next_previews() {
-    let p = summary("alpha", "p", SessionStatus::Idle, SEPTEMBER);
-    let mut visible_bad = failed_child("p", "visible");
-    visible_bad.updated_ms += 1;
-    let mut hidden_bad = failed_child("p", "hidden");
-    let (mut rig, later) = rig(vec![listing(
-        "alpha",
-        vec![
-            p,
-            child_of("p", "a", SEPTEMBER),
-            child_of("p", "b", SEPTEMBER - 1),
-            visible_bad,
-            hidden_bad.clone(),
-        ],
-    )]);
-    let held = ids(&mut rig);
-    assert!(held.iter().any(|id| id == "visible@1"), "{held:?}");
-    assert_eq!(rig.desk().sidebar().row(0).unwrap().hidden.failed, 1);
-    pointer(&mut rig, 100.0, 300.0);
-    hidden_bad.status = SessionStatus::Running;
-    let generation = rig.desk().sidebar().snapshot().generation;
-    upsert(&later, hidden_bad);
-    rig.settle("new preview computed while held", |desk| {
-        let slot = desk.hub().directory();
-        slot.load().generation > generation && desk.held_directory_seen() >= slot.generation()
-    });
-    assert_eq!(ids(&mut rig), held);
-    assert_eq!(rig.desk().sidebar().row(0).unwrap().hidden.failed, 0);
-    assert_eq!(
-        rig.desk()
-            .hub()
-            .directory()
-            .load()
-            .shown
-            .get(0)
-            .unwrap()
-            .hidden
-            .failed,
-        1
-    );
-    pointer(&mut rig, 900.0, 300.0);
-    rig.settle("the preview reorders after release", |desk| {
-        desk.sidebar().snapshot().generation > generation
-    });
-    assert!(ids(&mut rig).iter().any(|id| id == "hidden@1"));
-    assert_eq!(rig.desk().sidebar().row(0).unwrap().hidden.failed, 1);
-}
-
-#[test]
-fn the_search_box_filters_in_the_hub_and_nests_the_matches() {
+fn the_search_box_filters_in_the_hub_and_finds_a_parent_by_its_childs_title() {
     let (mut rig, _later) = rig(vec![listing(
         "alpha",
         vec![
@@ -910,13 +671,12 @@ fn the_search_box_filters_in_the_hub_and_nests_the_matches() {
             child_of("a", "c", SEPTEMBER - 2),
         ],
     )]);
-    assert_eq!(ids(&mut rig), ["a@0", "c@1", "b@0"]);
-    // "title of c" is the title of the child: it nests alone, as a root
+    assert_eq!(ids(&mut rig), ["a", "b"]);
+    // "title of c" is the title of the child: its parent keeps the row
     rig.click_label("Search sessions");
     rig.type_text("of c");
     rig.settle("the hub filtered", |desk| desk.sidebar().len() == 1);
-    assert_eq!(ids(&mut rig), ["c@0"]);
-    assert_eq!(rig.desk().sidebar().snapshot().matched, 1);
+    assert_eq!(ids(&mut rig), ["a"]);
 }
 
 /// A window over a source that lists nothing yet.
@@ -1047,7 +807,7 @@ fn sidebar_rename_cancel_returns_to_the_existing_composer_draft() {
     let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
     rig.ready();
     rig.type_text("kept draft");
-    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    let y = common::side_rows::row_y(&rig, 0);
     right_click(&mut rig, 120.0, y);
     rig.click_label("Rename\u{2026}");
     assert!(rig.center_of("Name this session").is_some());
@@ -1083,7 +843,7 @@ fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
     });
     let (mut rig, _later) = rig(vec![listing("alpha", vec![with_cwd, finished])]);
     // the first row ("mine", newer) has a new result
-    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    let y = common::side_rows::row_y(&rig, 0);
     right_click(&mut rig, 120.0, y);
     for label in [
         "Open",
@@ -1102,22 +862,22 @@ fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
     );
     // marking it read clears the mark
     assert_eq!(mark_of(&mut rig, "mine"), Mark::NewResult);
-    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    let y = common::side_rows::row_y(&rig, 0);
     right_click(&mut rig, 120.0, y);
     rig.click_label("Mark as Read");
     assert_eq!(mark_of(&mut rig, "mine"), Mark::Quiet);
     // and as unread brings it back
-    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    let y = common::side_rows::row_y(&rig, 0);
     right_click(&mut rig, 120.0, y);
     assert!(rig.center_of("Mark as Read").is_none());
     rig.click_label("Mark as Unread");
     assert_eq!(mark_of(&mut rig, "mine"), Mark::NewResult);
     // a session with no directory dims that item; Open opens the session
-    let y = common::side_rows::row_line_y(&rig, 1, 0);
+    let y = common::side_rows::row_y(&rig, 1);
     right_click(&mut rig, 120.0, y);
     rig.click_label("Copy Session ID");
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("old"));
-    let y = common::side_rows::row_line_y(&rig, 1, 0);
+    let y = common::side_rows::row_y(&rig, 1);
     right_click(&mut rig, 120.0, y);
     rig.click_label("Open");
     assert_eq!(
@@ -1125,7 +885,7 @@ fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
         Some(&SessionKey::new("alpha", "old"))
     );
     // Escape closes a menu without a pick
-    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    let y = common::side_rows::row_y(&rig, 0);
     right_click(&mut rig, 120.0, y);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(rig.center_of("Open").is_none());
@@ -1345,7 +1105,7 @@ fn pane_origins_sidebar_open_uses_the_captured_pane_and_rejects_a_closed_origin(
         rig.nudge();
         rig.desk().open_session(&a);
         rig.nudge();
-        let y = common::side_rows::row_line_y(&rig, 0, 0);
+        let y = common::side_rows::row_y(&rig, 0);
         right_click(&mut rig, 120.0, y);
         assert!(rig.center_of("Open").is_some());
         rig.key(

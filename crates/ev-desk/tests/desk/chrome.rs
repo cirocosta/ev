@@ -147,7 +147,7 @@ fn the_tab_strip_shows_for_one_tab_too() {
 fn the_selected_row_is_a_rounded_card_in_from_both_edges() {
     let rig = rig_with_session();
     // the card is a transient instance: 8 points in on both sides of the
-    // 272-point list (one chrome bleed outside the text at 16), 48 tall, a
+    // 272-point list (one chrome bleed outside the text at 16), 32 tall, a
     // corner of 6, in the selected fill
     let card = rig
         .script
@@ -159,12 +159,12 @@ fn the_selected_row_is_a_rounded_card_in_from_both_edges() {
         .find(|i| {
             i.fill_paint() == Paint::indexed(ev_desk::theme::slots::SELECTED)
                 && near(i.corner_radius(), 6.0)
-                && near(i.rect().h, 48.0)
+                && near(i.rect().h, 32.0)
         })
         .expect("the selected card");
     let r = card.rect();
     assert!(
-        near(r.x, 8.0) && near(r.w, 256.0) && near(r.h, 48.0),
+        near(r.x, 8.0) && near(r.w, 256.0) && near(r.h, 32.0),
         "{r:?}"
     );
 }

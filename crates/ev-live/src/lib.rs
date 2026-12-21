@@ -46,10 +46,9 @@ pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
 pub use changes::{ChangesSnap, ChangesWatch, NetAnswer, NetFile, StepsAnswer, StepsFile};
 pub use defaults::ServerDefaults;
 pub use directory::{
-    ApprovalLine, ArchiveLine, Attention, Directory, DirectorySnap, DirectoryUpdate, Extra,
-    FILTERED_EVERY, Filter, Hidden, Interner, LabelLine, LastTurn, MachineSnap, MachineStatus,
-    PREVIEW, PlanLine, ProjectFilter, SessionKey, SessionStatus, SidebarBody, SidebarRow, Summary,
-    SummaryChange, TurnEnd,
+    ApprovalLine, ArchiveLine, Attention, Descendants, Directory, DirectorySnap, DirectoryUpdate,
+    Extra, Filter, Interner, LabelLine, LastTurn, MachineSnap, MachineStatus, PlanLine,
+    ProjectFilter, SessionKey, SessionStatus, SidebarRow, Summary, SummaryChange, TurnEnd,
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use file::{

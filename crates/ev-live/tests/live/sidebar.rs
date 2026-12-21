@@ -1,6 +1,6 @@
 //! The directory as the sidebar needs it, through a real hub and the
-//! production source: the facts a row holds, the nested rows with their
-//! "View more", and a filter computed on the runtime.
+//! production source: the facts a row holds, one row for each top
+//! session, and a filter computed on the runtime.
 
 use crate::fake_server;
 
@@ -8,8 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ev_live::{
-    ClientConfig, ClientSource, Config, DirectorySnap, Filter, Hub, SidebarBody, Slot, Source,
-    TurnEnd, Wakes,
+    ClientConfig, ClientSource, Config, DirectorySnap, Filter, Hub, Slot, Source, TurnEnd, Wakes,
 };
 use fake_server::FakeServer;
 use serde_json::{Value, json};
@@ -56,25 +55,7 @@ fn millis(time: &str) -> i64 {
 fn rows(snap: &DirectorySnap) -> Vec<String> {
     snap.shown
         .iter()
-        .map(|row| match &row.body {
-            SidebarBody::Session { summary, children } => {
-                format!(
-                    "{}{} {children}",
-                    " ".repeat(row.depth.into()),
-                    summary.key.id
-                )
-            }
-            SidebarBody::More {
-                parent,
-                hidden,
-                expanded,
-            } => format!(
-                "{}{} {} {hidden}",
-                " ".repeat(row.depth.into()),
-                if *expanded { "less" } else { "more" },
-                parent.id
-            ),
-        })
+        .map(|row| format!("{} {}", row.summary.key.id, row.descendants.count))
         .collect()
 }
 
@@ -156,53 +137,29 @@ fn parent_and_children(n: usize) -> Vec<Value> {
 }
 
 #[test]
-fn view_more_is_asked_of_the_hub_and_answered_in_the_rows() {
-    let (_server, hub, directory) = rig(&parent_and_children(5));
-    assert_eq!(
-        rows(&directory.load()),
-        ["p 5", " c0 0", " c1 0", " c2 0", " more p 2"]
-    );
-    let parent = ev_live::SessionKey::new("local", "p");
-    hub.expand_children(&parent, true);
-    wait_for("all children", || directory.load().shown.len() == 7);
-    assert_eq!(rows(&directory.load()).last().unwrap(), " less p 2");
-    hub.expand_children(&parent, false);
-    wait_for("the preview again", || directory.load().shown.len() == 5);
-    hub.shutdown();
-}
-
-#[test]
-fn a_fold_is_asked_of_the_hub_and_answered_in_the_rows() {
-    let (_server, hub, directory) = rig(&parent_and_children(5));
-    let parent = ev_live::SessionKey::new("local", "p");
-    hub.fold_children(&parent, true);
-    wait_for("the fold", || directory.load().shown.len() == 1);
-    let snap = directory.load();
-    let row = snap.shown.get(0).expect("the parent");
-    assert!(row.folded);
-    assert_eq!(row.hidden.count, 5, "all the children are left out");
-    hub.fold_children(&parent, false);
-    wait_for("the children again", || directory.load().shown.len() == 5);
-    assert!(!directory.load().shown.get(0).expect("p").folded);
-    hub.shutdown();
-}
-
-#[test]
 fn a_filter_is_computed_on_the_runtime_and_replaced_by_the_next() {
-    let (_server, hub, directory) = rig(&parent_and_children(5));
-    let caller = std::thread::current().id();
+    let mut sessions = parent_and_children(5);
+    let mut helper = fake_server::session("h", "assistant", "idle", "2026-10-18T10:00:59Z");
+    helper["assistant"] = json!({"chapter": 1});
+    sessions.push(helper);
+    let (_server, hub, directory) = rig(&sessions);
+    assert_eq!(rows(&directory.load()), ["p 5"]);
+    hub.set_directory_filter(Filter {
+        query: "no such".into(),
+        ..Filter::default()
+    });
+    wait_for("nothing matches", || directory.load().shown.is_empty());
     hub.set_directory_filter(Filter {
         query: "CHILD 3".into(),
         ..Filter::default()
     });
-    wait_for("the filtered rows", || directory.load().matched == 1);
-    assert_eq!(rows(&directory.load()), ["c3 0"]);
+    wait_for("the parent of the match", || {
+        directory.load().shown.len() == 1
+    });
+    assert_eq!(rows(&directory.load()), ["p 5"]);
     assert_eq!(directory.load().filter.query, "CHILD 3");
     // the full list is not filtered.
-    assert_eq!(directory.load().rows.len(), 6);
-    assert_eq!(directory.load().total, 6);
-    let _ = caller;
-    hub.set_directory_filter(Filter::default());
-    wait_for("every session again", || directory.load().shown.len() == 5);
+    assert_eq!(directory.load().rows.len(), 7);
+    assert_eq!(directory.load().total, 7);
     hub.shutdown();
 }

@@ -44,11 +44,8 @@ pub struct RowMenu {
 }
 
 impl RowMenu {
-    /// The menu of `row`, opened at `at`; none for a "View more" row.
-    pub fn of(row: &SidebarRow, at: Point) -> Option<Self> {
-        if row.more.is_some() {
-            return None;
-        }
+    /// The menu of `row`, opened at `at`.
+    pub fn of(row: &SidebarRow, at: Point) -> Self {
         let summary = &row.summary;
         let toggle = if summary.parent.is_some() {
             None
@@ -59,7 +56,7 @@ impl RowMenu {
         } else {
             None
         };
-        Some(Self {
+        Self {
             key: summary.key.clone(),
             origin: None,
             open: false,
@@ -68,7 +65,7 @@ impl RowMenu {
             toggle,
             archive: archive_label(summary),
             at,
-        })
+        }
     }
 }
 

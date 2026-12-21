@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use common::{Rig, calm};
 use ev_desk::app::{Desk, Setup};
 use ev_desk::record::Seen;
-use ev_host::{Event, Pointer, PointerKind};
 use ev_live::{
     DirectoryUpdate, Firehose, Params, SessionKey, SessionStatus, Source, Summary, SummaryChange,
 };
@@ -138,7 +137,6 @@ fn ids(rig: &mut Rig) -> Vec<String> {
     let side = rig.desk().sidebar();
     (0..side.len())
         .filter_map(|at| side.row(at))
-        .filter(|row| row.more.is_none())
         .map(|row| row.summary.key.id.to_string())
         .collect()
 }
@@ -165,58 +163,41 @@ fn a_project_word_in_the_search_matches_the_sessions_of_that_project() {
 }
 
 #[test]
-fn a_search_result_shows_the_project_of_its_hidden_parent() {
+fn a_search_result_names_the_project_of_the_parent_it_stands_on() {
     let (mut rig, later) = rig(vec![
         summary("parent", None, Some("p1")),
         summary("worker", Some("parent"), None),
     ]);
     rig.settle("the project catalog", |desk| projects_ready(desk));
     search(&mut rig, "worker");
-
-    let worker = ev_desk::sidebar::row_id(&SessionKey::new("alpha", "worker"));
-    let painted = |desk: &mut Desk| {
-        let row = desk
-            .sidebar()
-            .view()
-            .surface()
-            .shown_rows()
-            .find(|row| row.id == worker)?;
-        let detail = row
-            .chunk?
-            .texts()
-            .last()?
-            .shaped
-            .glyphs()
-            .iter()
-            .filter_map(|glyph| char::from_u32(glyph.glyph))
-            .collect::<String>();
-        Some((row.rect, detail))
-    };
-    rig.settle("only the worker paints", |desk| {
-        let sidebar = desk.sidebar();
-        sidebar.snapshot().filter.query == "worker"
-            && sidebar.len() == 1
-            && painted(desk).is_some_and(|(_, detail)| detail == "Atlas \u{b7} alpha")
+    rig.settle("the search keeps the parent", |desk| {
+        desk.sidebar().snapshot().filter.query == "worker" && desk.sidebar().len() == 1
     });
-    let (row, detail) = painted(rig.desk()).expect("worker row");
-    assert_eq!(detail, "Atlas \u{b7} alpha");
-
-    // hovering holds the row order while the parent changes projects.
-    rig.send(Event::Pointer(Pointer::new(
-        PointerKind::Moved,
-        (row.x + row.w / 2.0, row.y + row.h / 2.0),
-    )));
-    rig.pump();
+    assert_eq!(ids(&mut rig), ["parent"]);
+    // the keyboard on the list holds the row order, and says the row
+    rig.desk().sidebar().focus();
+    rig.nudge();
+    let says = |rig: &Rig, project: &str| {
+        let want = format!(", alpha, {project}, ");
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.role() == ev_ui::Role::List && node.label().contains(&want))
+    };
+    assert!(says(&rig, "Atlas"));
     later
         .lock()
         .expect("later")
         .push(DirectoryUpdate::Changes(vec![SummaryChange::Upsert(
             summary("parent", None, Some("p2")),
         )]));
-    rig.settle("the worker label follows its parent's project", |desk| {
-        painted(desk).is_some_and(|(_, detail)| detail == "Cedar \u{b7} alpha")
-    });
-    assert_eq!(ids(&mut rig), ["worker"]);
+    let start = std::time::Instant::now();
+    while !says(&rig, "Cedar") {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        rig.nudge();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 #[test]
@@ -241,34 +222,34 @@ fn opening_a_session_the_search_hides_clears_the_search_and_a_matching_one_keeps
 }
 
 #[test]
-fn opening_a_session_past_the_preview_or_under_a_fold_lists_it() {
-    let mut all = vec![summary("p", None, None)];
-    all.extend(["c1", "c2", "c3", "c4"].map(|id| summary(id, Some("p"), None)));
-    let (mut rig, _later) = rig(all);
-    rig.settle("the preview", |desk| desk.sidebar().len() == 5);
-    let hidden = SessionKey::new("alpha", "c4");
-    assert!(
-        !ids(&mut rig).contains(&"c4".to_owned()),
-        "past the preview"
-    );
-    rig.desk().open_session(&hidden);
+fn opening_a_subsession_clears_only_a_search_that_hides_its_parent() {
+    let (mut rig, _later) = rig(vec![
+        summary("p", None, None),
+        summary("kid", Some("p"), None),
+        summary("other", None, None),
+    ]);
+    rig.settle("both parents", |desk| desk.sidebar().len() == 2);
+    search(&mut rig, "of kid");
+    rig.settle("the parent of the match", |desk| desk.sidebar().len() == 1);
+    // its parent is listed: nothing to clear
+    rig.desk().open_session(&SessionKey::new("alpha", "kid"));
     rig.nudge();
-    rig.settle("the branch opens", |desk| {
-        desk.sidebar()
-            .snapshot()
-            .find(&hidden)
-            .is_some_and(|f| f.shown.is_some())
-    });
-    // folded: the same
-    let parent = SessionKey::new("alpha", "p");
-    rig.desk().hub().fold_children(&parent, true);
-    rig.settle("folded", |desk| desk.sidebar().len() == 1);
-    rig.desk().open_session(&hidden);
+    assert_eq!(ids(&mut rig), ["p"]);
+    assert_eq!(rig.desk().sidebar().snapshot().filter.query, "of kid");
+    rig.click_label("Close search");
+    rig.settle("cleared", |desk| desk.sidebar().len() == 2);
+    search(&mut rig, "of other");
+    rig.settle("the other alone", |desk| desk.sidebar().len() == 1);
+    rig.desk().open_session(&SessionKey::new("alpha", "p"));
     rig.nudge();
-    rig.settle("unfolded", |desk| {
-        desk.sidebar()
-            .snapshot()
-            .find(&hidden)
-            .is_some_and(|f| f.shown.is_some())
+    rig.settle("the search is cleared", |desk| desk.sidebar().len() == 2);
+    rig.desk().open_session(&SessionKey::new("alpha", "other"));
+    rig.nudge();
+    search(&mut rig, "of other");
+    rig.settle("the other alone again", |desk| desk.sidebar().len() == 1);
+    rig.desk().open_session(&SessionKey::new("alpha", "kid"));
+    rig.nudge();
+    rig.settle("its parent is listed again", |desk| {
+        desk.sidebar().len() == 2
     });
 }

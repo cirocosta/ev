@@ -188,12 +188,10 @@ fn next_session_needing_you_walks_the_sessions_that_wait_and_wraps() {
     let mut waiting = Vec::new();
     for at in 0..rows {
         let row = rig.desk().sidebar().row(at).expect("row");
-        if row.more.is_none()
-            && matches!(
-                row.mark(),
-                Mark::Approval | Mark::Question | Mark::NewResult
-            )
-        {
+        if matches!(
+            row.mark(),
+            Mark::Approval | Mark::Question | Mark::NewResult
+        ) {
             waiting.push(row.summary.key.clone());
         }
     }

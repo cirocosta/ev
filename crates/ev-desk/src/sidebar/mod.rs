@@ -1,9 +1,9 @@
 //! The sidebar: a surface over the directory's `shown` rows, which the
-//! hub builds: every session on every machine in the directory's order
-//! (attention first, then running, then recency), children nested under
-//! their parents with a "View more" row past the third, and the search
+//! hub builds: every top session on every machine in the directory's
+//! order (attention first, then running, then recency), with the search
 //! and the machine and project menus applied on the hub's runtime
-//! (`Hub::set_directory_filter`).
+//! (`Hub::set_directory_filter`). Sessions that another one started have
+//! no row; they are reached from its conversation.
 //!
 //! The directory changes all the time, so each new snapshot reaches the
 //! surface as `Tree::diff` changes: the surface is told only what moved.
@@ -15,17 +15,16 @@ mod model;
 mod paint;
 pub mod seen;
 
-use std::fmt::Write;
 use std::ops::Range;
 use std::sync::{Arc, mpsc};
 
 use ev_host::Waker;
-use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey, SidebarBody, Slot};
-use ev_ui::surface::{Change, RowList, Surface};
+use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey, Slot};
+use ev_ui::surface::{Change, Row, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView, Ui, ViewResponse};
 
-pub use model::{Fold, Mark, More, SidebarList, SidebarRow, age, diff, row_id};
-pub use paint::{FOLD, MORE_HEIGHT, PAD, PROJECT, ROW, STEP, SidebarPrepare, card_left, mark_word};
+pub use model::{Mark, SidebarList, SidebarRow, age, diff, row_id};
+pub use paint::{PAD, PROJECT, ROW, SidebarPrepare, mark_word};
 pub use seen::SeenIndex;
 #[doc(hidden)]
 pub use seen::copied as seen_copies;
@@ -65,15 +64,7 @@ struct HeldKey {
     range: Range<usize>,
 }
 
-// An obsolete answer must not own hidden membership: dropping its last
-// reference on the UI thread would walk every hidden key.
-struct HeldFacts {
-    summary: Arc<ev_live::Summary>,
-    project: Option<Arc<str>>,
-    failed: u32,
-}
-
-type HeldRows = Vec<(usize, HeldFacts)>;
+type HeldRows = Vec<(usize, ev_live::SidebarRow)>;
 
 #[derive(Default)]
 struct HeldRefresh {
@@ -103,23 +94,17 @@ impl HeldRefresh {
 
 #[derive(Default)]
 struct CursorLabel {
-    title: Option<Arc<str>>,
-    failed: u32,
+    /// The id and revision of the row `text` was written for.
+    row: Option<(u64, u32)>,
     text: String,
 }
 
 impl CursorLabel {
-    fn get(&mut self, title: &Arc<str>, failed: u32) -> &str {
-        if failed == 0 {
-            return "";
-        }
-        if self.failed != failed || self.title.as_ref() != Some(title) {
-            self.title = Some(Arc::clone(title));
-            self.failed = failed;
-            self.text.clear();
-            let title = model::display_title(title);
-            let child = if failed == 1 { "child" } else { "children" };
-            let _ = write!(self.text, "{title}: {failed} {child} failed");
+    fn get(&mut self, row: &SidebarRow) -> &str {
+        let at = (Row::id(row), Row::rev(row));
+        if self.row != Some(at) {
+            self.row = Some(at);
+            row.label(&mut self.text);
         }
         &self.text
     }
@@ -127,14 +112,15 @@ impl CursorLabel {
 
 /// What the sidebar says when no row shows: `Looking for ev servers`
 /// while no machine has answered, `No sessions yet` when the machines
-/// list none, `No matching sessions` when the filters keep none.
+/// list none the sidebar would show, `No matching sessions` when the
+/// reader's filters keep none.
 pub fn empty_words(snap: &DirectorySnap) -> Option<&'static str> {
     if !snap.shown.is_empty() {
         return None;
     }
     Some(if snap.machines.is_empty() {
         "Looking for ev servers"
-    } else if snap.total == 0 {
+    } else if snap.total == 0 || !snap.filter.narrows() {
         "No sessions yet"
     } else {
         "No matching sessions"
@@ -146,7 +132,7 @@ impl Sidebar {
     pub fn new(cx: &Context, styles: Styles, now_ms: i64) -> Self {
         let prepare = Arc::new(SidebarPrepare::new(styles, Arc::clone(&cx.shapes)));
         let snap = Arc::new(DirectorySnap::empty());
-        let list = SidebarList::new(snap.shown.clone(), now_ms, false);
+        let list = SidebarList::new(snap.shown.clone(), now_ms, None);
         let mut surface = Surface::new(prepare, &cx.pool);
         surface.set_rows(
             list.clone(),
@@ -190,16 +176,13 @@ impl Sidebar {
 
     /// Declares the list with the focused cursor's toolkit semantic label.
     pub(crate) fn declare(&mut self, ui: &mut Ui, focused: bool) -> ViewResponse {
-        let label = if focused {
-            self.cursor()
-                .and_then(|at| self.list.rows().get(at))
-                .and_then(|row| {
-                    row.session()
-                        .map(|summary| (&summary.title, row.hidden.failed))
-                })
-                .map_or("", |(title, failed)| self.cursor_label.get(title, failed))
-        } else {
-            ""
+        let row = self
+            .cursor()
+            .filter(|_| focused)
+            .and_then(|at| self.list.get(at));
+        let label = match &row {
+            Some(row) => self.cursor_label.get(row),
+            None => "",
         };
         self.view.declare_labeled(ui, label)
     }
@@ -214,25 +197,18 @@ impl Sidebar {
         &self.snap
     }
 
-    /// The session at `index`, for a click; none for a "View more" row.
+    /// The session at `index`, for a click.
     pub fn key_at(&self, index: usize) -> Option<SessionKey> {
         self.list.summary(index).map(|s| s.key.clone())
     }
 
-    /// What a click on the row at `index` folds or unfolds, when the
-    /// pointer is on the row's fold control: the session and whether it
-    /// folds. The control is the row's own hit region; any other click
-    /// opens the session.
-    pub fn fold_at(&self, index: usize) -> Option<(SessionKey, bool)> {
-        let hit = self.view.hover()?;
-        (hit.index == index && hit.present && hit.hit == Some(paint::FOLD))
-            .then(|| self.list.fold(index))
-            .flatten()
-    }
-
-    /// What the "View more" row at `index` asks, for a click.
-    pub fn more_at(&self, index: usize) -> Option<More> {
-        self.list.more(index)
+    /// The id of the row that stands for the session `key`: that of the
+    /// session at the top of its tree.
+    pub(crate) fn row_id_of(&self, key: &SessionKey) -> u64 {
+        match self.snap.session(key) {
+            Some(summary) => row_id(&self.snap.top(summary).key),
+            None => row_id(key),
+        }
     }
 
     /// Shows `next`, which the slot published at `generation`, and hands
@@ -243,7 +219,15 @@ impl Sidebar {
         if Arc::ptr_eq(&next, &self.snap) {
             return;
         }
-        let multi = next.machines.len() > 1;
+        // the machine the reader is on goes unnamed
+        let home = (next.machines.len() > 1)
+            .then(|| {
+                let local = next.machines.iter().find(|m| &*m.name == "local");
+                local
+                    .or_else(|| next.machines.first())
+                    .map(|m| Arc::clone(&m.name))
+            })
+            .flatten();
         self.lost.clear();
         self.lost
             .extend(next.machines.iter().filter_map(|m| match &m.status {
@@ -258,9 +242,8 @@ impl Sidebar {
             names.cloned().collect()
         };
         // ages move on their own clock (`retime`), not with snapshots
-        let mut list = SidebarList::new(next.shown.clone(), self.list.now_ms(), multi)
+        let mut list = SidebarList::new(next.shown.clone(), self.list.now_ms(), home)
             .with_marks(offline, Arc::clone(self.list.seen()))
-            .with_searching(next.filter.opens_branches())
             .with_lit(self.list.lit());
         list.project_names = Arc::clone(&self.list.project_names);
         diff(&self.list, &list, &mut self.changes);
@@ -327,10 +310,7 @@ impl Sidebar {
             let Some(row) = self.list.rows().get(index) else {
                 continue;
             };
-            let id = match &row.body {
-                SidebarBody::Session { summary, .. } => model::row_id(&summary.key),
-                SidebarBody::More { .. } => continue,
-            };
+            let id = row_id(&row.summary.key);
             if was.contains(&Some(id)) != ids.contains(&Some(id)) {
                 self.changes.push(Change {
                     old: index..index + 1,
@@ -503,14 +483,7 @@ impl Sidebar {
         let mut rows = self.list.rows().clone();
         self.changes.clear();
         for (index, facts) in updated {
-            let mut row = rows.get(index).expect("matching held projection").clone();
-            let SidebarBody::Session { summary, .. } = &mut row.body else {
-                unreachable!("held facts only update session rows");
-            };
-            *summary = facts.summary;
-            row.project = facts.project;
-            row.hidden.failed = facts.failed;
-            rows.set(index, row);
+            rows.set(index, facts);
             self.changes.push(Change {
                 old: index..index + 1,
                 new: index..index + 1,
@@ -560,7 +533,7 @@ fn project_rows(list: &SidebarList, project: &str) -> Option<Range<usize>> {
     const MAX_SPAN: usize = 64;
     let mut affected: Option<Range<usize>> = None;
     for (at, row) in list.rows().iter().enumerate() {
-        if row.project.as_deref() == Some(project) {
+        if row.summary.project.as_deref() == Some(project) {
             let span = affected.get_or_insert(at..at + 1);
             span.end = at + 1;
             if span.len() > MAX_SPAN {
@@ -572,46 +545,28 @@ fn project_rows(list: &SidebarList, project: &str) -> Option<Range<usize>> {
 }
 
 /// Refreshes facts for a held row without changing its membership or place.
-/// Walking its hidden members belongs on the worker, not on the UI thread.
-fn fresher(row: &ev_live::SidebarRow, next: &DirectorySnap) -> Option<HeldFacts> {
-    let SidebarBody::Session { summary, .. } = &row.body else {
-        return None;
-    };
-    let newer = next.session(&summary.key)?;
-    // the held row can outlive a change to its branch root's project.
-    let mut root = newer;
-    for _ in 0..newer.depth {
-        let Some(parent) = root.parent.as_ref().and_then(|key| next.session(key)) else {
-            break;
-        };
-        root = parent;
-    }
-    let failed = row.hidden_failures_in(next);
-    if (Arc::ptr_eq(newer, summary) || **newer == **summary)
-        && root.project == row.project
-        && failed == row.hidden.failed
-    {
-        return None;
-    }
-    Some(HeldFacts {
-        summary: Arc::clone(newer),
-        project: root.project.clone(),
-        failed,
-    })
+fn fresher(row: &ev_live::SidebarRow, next: &DirectorySnap) -> Option<ev_live::SidebarRow> {
+    let newer = next.session(&row.summary.key)?;
+    let fresh = next
+        .row_of(newer)
+        .and_then(|at| next.shown.get(at))
+        .cloned()
+        // the new rows leave it out: its own facts still show
+        .unwrap_or_else(|| ev_live::SidebarRow {
+            summary: Arc::clone(newer),
+            descendants: row.descendants,
+        });
+    (fresh.descendants != row.descendants || *fresh.summary != *row.summary).then_some(fresh)
 }
 
-/// Names a row for the layout dump: a session by its title, a "View
-/// more" row by its parent's.
+/// Names a row for the layout dump: a session by its title.
 fn describe(row: &SidebarRow) -> String {
-    match &row.more {
-        Some(_) => format!("view-more {}", row.summary.title),
-        None => format!("session {}", row.summary.title),
-    }
+    format!("session {}", row.summary.title)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CursorLabel, HeldKey, HeldRefresh};
+    use super::{CursorLabel, HeldKey, HeldRefresh, SidebarList};
     use ev_gauge::alloc::{installed, thread_counts};
     use std::hint::black_box;
     use std::sync::mpsc;
@@ -658,19 +613,42 @@ mod tests {
     }
 
     #[test]
-    fn a_warm_plural_cursor_label_does_not_allocate() {
+    fn the_cursor_label_says_all_the_row_knows_and_is_cheap_to_say_again() {
+        use ev_live::{Directory, SessionKey, SessionStatus, Summary};
+        use ev_ui::surface::RowList as _;
+
         assert!(installed());
+        let summary = |id: &str, parent: Option<&str>, status| Summary {
+            key: SessionKey::new("beta", id),
+            title: format!("title {id}").into(),
+            status,
+            updated_ms: 0,
+            parent: parent.map(|p| SessionKey::new("beta", p)),
+            depth: 0,
+            cwd: "".into(),
+            activity: "".into(),
+            last_turn: None,
+            project: None,
+            extra: None,
+        };
+        let mut directory = Directory::new();
+        directory.relist(
+            &"beta".into(),
+            &[
+                summary("p", None, SessionStatus::Idle),
+                summary("c", Some("p"), SessionStatus::Approval),
+            ],
+        );
+        let list = SidebarList::new(directory.snapshot().shown.clone(), 180_000, None);
+        let row = list.get(0).expect("the parent");
         let mut label = CursorLabel::default();
-        let title = "".into();
-        assert_eq!(label.get(&title, 2), "No input yet: 2 children failed");
+        assert_eq!(label.get(&row), "title p, Approval, beta, Unassigned, 3m");
         let before = thread_counts().0;
         for _ in 0..64 {
-            black_box(label.get(black_box(&title), black_box(2)));
+            black_box(label.get(black_box(&row)));
         }
         assert_eq!(thread_counts().0 - before, 0);
-        let title = "New title".into();
-        assert_eq!(label.get(&title, 2), "New title: 2 children failed");
-        assert_eq!(label.get(&title, 1), "New title: 1 child failed");
-        assert_eq!(label.get(&title, 0), "");
+        let later = list.with_now_ms(240_000).get(0).expect("the parent");
+        assert_eq!(label.get(&later), "title p, Approval, beta, Unassigned, 4m");
     }
 }

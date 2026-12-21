@@ -447,9 +447,6 @@ pub mod side {
     pub const TEXT: f32 = space::S16;
     /// Where its fills start and end: the text edge less the bleed.
     pub const FILL: f32 = TEXT - bleed::CHROME;
-    /// How far each level of a branch moves a row in: the indent step of
-    /// chrome trees.
-    pub const STEP: f32 = space::S16;
 }
 
 /// Control and row heights, in points.
@@ -464,7 +461,7 @@ pub mod height {
     pub const LIST: f32 = 32.0;
     /// The single tab strip and the sidebar's top row.
     pub const STRIP: f32 = 36.0;
-    /// A sidebar row: 8 + 18 + 14 + 8.
+    /// A two-line row: 8 + 18 + 14 + 8.
     pub const SESSION_ROW: f32 = 48.0;
     /// The status bar.
     pub const STATUS: f32 = 24.0;

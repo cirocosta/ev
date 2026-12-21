@@ -14,7 +14,7 @@ use ev_host::{Appearance, Waker};
 use ev_live::{Config, Directory, Hub, SessionKey, SessionStatus, Summary, Wakes};
 use ev_ui::{
     Context,
-    surface::{Anchor, Pool},
+    surface::{Anchor, Pool, Row},
 };
 
 use crate::{
@@ -66,21 +66,28 @@ fn context() -> Context {
     }
 }
 
+// the row shows no project: what proves a rename arrived is a row prepared
+// at its current revision whose facts name the new project
 fn settle_label(sidebar: &mut Sidebar, pool: &Pool, id: u64, label: &str) {
     let view = Rect::new(0.0, 0.0, 320.0, 720.0);
-    let expected = format!("{label} \u{b7} {MACHINE}");
-    let surface = sidebar.view().surface_mut();
+    let expected = format!(", {MACHINE}, {label}, ");
+    let mut facts = String::new();
     for _ in 0..16 {
+        let surface = sidebar.view().surface_mut();
         let layout = surface.layout(view, Scale(1.0), Duration::ZERO);
+        let shown = surface
+            .shown_rows()
+            .find(|row| row.id == id)
+            .map(|row| (row.index, row.prepared_revision));
         if !layout.needs_frame
             && layout.placeholders == 0
-            && surface
-                .shown_rows()
-                .find(|row| row.id == id)
-                .and_then(|row| row.chunk?.texts().last())
-                .is_some_and(|text| text.shaped.source() == Some(expected.as_str()))
+            && let Some((index, prepared)) = shown
+            && let Some(row) = sidebar.row(index)
         {
-            return;
+            row.label(&mut facts);
+            if prepared == Some(Row::rev(&row)) && facts.contains(&expected) {
+                return;
+            }
         }
         pool.run_pending(128);
     }
@@ -158,12 +165,11 @@ pub(super) fn run<const ROWS: u32, const DENSE: bool>(run: &mut Run) {
 
 #[cfg(test)]
 mod tests {
-    use ev_ui::surface::Row;
 
     use super::*;
 
     #[test]
-    fn rename_refreshes_a_prepared_child_outside_the_view() {
+    fn rename_refreshes_a_prepared_row_outside_the_view() {
         check_offscreen_rename(false);
     }
 
@@ -178,12 +184,10 @@ mod tests {
         let catalogs = LABELS.map(catalog);
         let mut listing = listing::<false>(256, &catalogs[0], "Review sample");
         let first = row_id(&listing[0].key);
-        let parent = listing[200].key.clone();
         listing[0].project = None;
         listing[200].project = Some(Arc::clone(&catalogs[0][0].0));
-        listing[201].parent = Some(parent);
-        listing[201].depth = 1;
-        let child = row_id(&listing[201].key);
+        listing[201].project = Some(Arc::clone(&catalogs[0][0].0));
+        let far = row_id(&listing[201].key);
         let unrelated = row_id(&listing[202].key);
         let hub = Hub::new(
             Arc::new(Staged::new(
@@ -198,12 +202,12 @@ mod tests {
         let snapshot = directory.snapshot();
         sidebar.apply(Arc::clone(&snapshot), snapshot.generation, &hub);
         sidebar.set_project_names(Arc::clone(&catalogs[0]));
-        let child_anchor = Anchor::Row {
-            id: child,
+        let far_anchor = Anchor::Row {
+            id: far,
             offset: 0.0,
         };
-        sidebar.view().surface_mut().scroll_to(child_anchor);
-        settle_label(&mut sidebar, &cx.pool, child, LABELS[0]);
+        sidebar.view().surface_mut().scroll_to(far_anchor);
+        settle_label(&mut sidebar, &cx.pool, far, LABELS[0]);
         let first_anchor = Anchor::Row {
             id: first,
             offset: 0.0,
@@ -219,22 +223,22 @@ mod tests {
                 .view()
                 .surface()
                 .shown_rows()
-                .any(|row| row.id == child)
+                .any(|row| row.id == far)
         );
         if retime {
             sidebar.retime(NOW_MS + 60_000);
         }
         sidebar.set_project_names(Arc::clone(&catalogs[1]));
         assert_eq!(sidebar.view().surface().anchor(), first_anchor);
-        sidebar.view().surface_mut().scroll_to(child_anchor);
-        settle_label(&mut sidebar, &cx.pool, child, LABELS[1]);
+        sidebar.view().surface_mut().scroll_to(far_anchor);
+        settle_label(&mut sidebar, &cx.pool, far, LABELS[1]);
         let (index, prepared) = sidebar
             .view()
             .surface()
             .shown_rows()
             .find(|row| row.id == unrelated)
             .map(|row| (row.index, row.prepared_revision))
-            .expect("unrelated row is visible below the child");
+            .expect("unrelated row is visible below the far row");
         assert_eq!(prepared, sidebar.row(index).map(|row| row.rev()));
         hub.shutdown();
     }

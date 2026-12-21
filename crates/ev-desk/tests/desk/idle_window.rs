@@ -50,7 +50,7 @@ fn window_of(journal: &str) -> (Rig, Bus) {
     }));
     let mut rig = Rig::with_setup(setup, firehose);
     rig.settle("the listing and the conversation, drawn", |desk| {
-        desk.sidebar().len() == 5
+        desk.sidebar().len() == 3
             && desk.feed().is_some_and(|f| {
                 matches!(f.snapshot().status, Status::Live)
                     && f.view()
@@ -178,7 +178,7 @@ fn an_open_menu_panel_or_picker_rests() {
     assert_rests(&mut rig, "the notification panel open");
     rig.click_label("Notification center");
 
-    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    let y = common::side_rows::row_y(&rig, 0);
     right_click(&mut rig, 120.0, y);
     assert!(
         rig.center_of("Copy Session ID").is_some(),

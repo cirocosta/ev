@@ -30,9 +30,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::directory::{
-    Directory, DirectorySnap, DirectoryUpdate, FILTERED_EVERY, Filter, SessionKey,
-};
+use crate::directory::{Directory, DirectorySnap, DirectoryUpdate, Filter, SessionKey};
 use crate::file::{FileReadError, SaveError};
 use crate::machine::MachineWatch;
 use crate::pace::Pace;
@@ -893,35 +891,11 @@ impl Hub {
         self.inner.directory.clone()
     }
 
-    /// Asks the directory for all the children of `parent` (`expanded`)
-    /// or for its first three again: the "View more" row of the sidebar.
-    /// The state lives in the directory task, which publishes the rows
-    /// again with the parent's tree rebuilt; nothing waits.
-    pub fn expand_children(&self, parent: &SessionKey, expanded: bool) {
-        let _ = self
-            .inner
-            .directory_control
-            .send(DirectoryControl::Expand(parent.clone(), expanded));
-    }
-
-    /// Folds the children of `parent` (`folded`) or shows them again, the
-    /// sidebar's fold control. A folded parent's row has no child rows;
-    /// its [`Hidden`](crate::Hidden) says what they would have shown. The
-    /// state lives in the directory task, like `expand_children`'s.
-    pub fn fold_children(&self, parent: &SessionKey, folded: bool) {
-        let _ = self
-            .inner
-            .directory_control
-            .send(DirectoryControl::Fold(parent.clone(), folded));
-    }
-
     /// Makes `filter` the one the directory's `shown` rows follow, the
     /// sidebar's search and its machine and project menus. The task
     /// computes the rows on the runtime and publishes them: 50,000
     /// sessions are never filtered on the UI thread. An empty filter
-    /// ([`Filter::default`]) shows every session. While a filter is set
-    /// the rows follow the directory's changes at most every
-    /// [`FILTERED_EVERY`].
+    /// ([`Filter::default`]) keeps every top session.
     pub fn set_directory_filter(&self, filter: Filter) {
         let _ = self
             .inner
@@ -3244,9 +3218,7 @@ async fn garbage_task(inner: Arc<Inner>) {
 
 /// What the UI asks of the directory task.
 enum DirectoryControl {
-    Expand(SessionKey, bool),
     Filter(Box<Filter>),
-    Fold(SessionKey, bool),
 }
 
 /// Owns the directory: applies what the source reports and publishes at
@@ -3266,15 +3238,8 @@ async fn directory_task(
             biased;
             () = cancel.cancelled() => return,
             Some(ask) = control.recv() => {
-                match ask {
-                    DirectoryControl::Expand(parent, expanded) => {
-                        directory.expand_children(&parent, expanded);
-                    }
-                    DirectoryControl::Fold(parent, folded) => {
-                        directory.fold_children(&parent, folded);
-                    }
-                    DirectoryControl::Filter(filter) => directory.set_filter(*filter),
-                }
+                let DirectoryControl::Filter(filter) = ask;
+                directory.set_filter(*filter);
                 // the reader asked and waits for it.
                 slot.publish(directory.snapshot());
                 pace.published(Instant::now());
@@ -3302,14 +3267,7 @@ async fn directory_task(
                 }
                 dirty = true;
                 let now = Instant::now();
-                // a filtered view is built whole, so it follows at a
-                // slower rate.
-                let wait = if directory.filtering() {
-                    interval.max(FILTERED_EVERY)
-                } else {
-                    interval
-                };
-                if pace.changed(now, wait, urgent) {
+                if pace.changed(now, interval, urgent) {
                     slot.publish(directory.snapshot());
                     pace.published(now);
                     dirty = false;

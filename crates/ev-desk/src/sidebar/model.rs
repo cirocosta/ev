@@ -2,26 +2,25 @@
 //! for a surface, and the changes between two directory snapshots as the
 //! surface's `Change`s.
 //!
-//! The hub builds the rows: nesting, the preview of three children with
-//! a "View more" row, and the filter. They are shared with the previous
-//! snapshot while the session did not change, so the diff compares
-//! pointers and costs what changed, not the number of sessions.
+//! The hub builds the rows, one for each top session, and filters them.
+//! They are shared with the previous snapshot while the session did not
+//! change, so the diff compares pointers and costs what changed, not the
+//! number of sessions.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ev_live::SidebarRow as Shown;
-use ev_live::{Attention, Hidden, SessionKey, SessionStatus, SidebarBody, Summary, Tree};
+use ev_live::{Attention, Descendants, SessionKey, SessionStatus, Summary, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHasher;
 
+use super::paint::{PROJECT, mark_word};
 use super::seen::SeenIndex;
 
 /// How long a relative time stays the same label: rows are painted again
 /// when the minute changes.
 const MINUTE_MS: i64 = 60_000;
-
-const MORE_ID: u64 = 0x9e37_79b9_7f4a_7c15;
 
 pub(super) fn display_title(title: &str) -> &str {
     if title.is_empty() {
@@ -73,59 +72,25 @@ fn pressing(mark: Mark) -> u8 {
 }
 
 /// The mark a row shows for its own and the most pressing mark of the
-/// descendants its branch leaves out (old `attention::shown`): hidden
-/// work does not outrank the row's own failed turn.
-pub fn shown(own: Mark, hidden: Mark) -> Mark {
-    match (own, hidden) {
+/// sessions it started (old `attention::shown`): their work does not
+/// outrank the row's own failed turn.
+pub fn shown(own: Mark, below: Mark) -> Mark {
+    match (own, below) {
         (Mark::Failed, Mark::Working) => own,
-        _ if pressing(hidden) < pressing(own) => hidden,
+        _ if pressing(below) < pressing(own) => below,
         _ => own,
     }
 }
 
-/// The mark of what a branch hides. It reads only state: a descendant is
-/// a subagent, whose result is never new, so no record of what the reader
-/// saw takes part.
-fn hidden_mark(hidden: &Hidden) -> Mark {
-    match hidden.strongest {
+/// The mark of what a session started. It reads only state: a descendant
+/// is a subagent, whose result is never new, so no record of what the
+/// reader saw takes part.
+fn below_mark(below: &Descendants) -> Mark {
+    match below.strongest {
         Attention::Approval => Mark::Approval,
         Attention::Question => Mark::Question,
         Attention::Running => Mark::Working,
         Attention::Quiet => Mark::Quiet,
-    }
-}
-
-/// The state of a row's fold control.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Fold {
-    /// No control: the row has no branch, or a search is open (it opens
-    /// every branch and ignores folds).
-    None,
-    /// The children show.
-    Open,
-    /// The reader folded the children.
-    Folded,
-}
-
-/// What a "View more" row asks of the hub when clicked.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct More {
-    /// The session whose children the row shows or hides.
-    pub parent: SessionKey,
-    /// Children not shown while collapsed.
-    pub hidden: u32,
-    /// All the children are shown: the row reads "View less".
-    pub expanded: bool,
-}
-
-impl More {
-    /// What the row says.
-    pub fn label(&self) -> String {
-        if self.expanded {
-            "View less".to_owned()
-        } else {
-            format!("View more ({})", self.hidden)
-        }
     }
 }
 
@@ -134,31 +99,19 @@ impl More {
 // independent facts of one row, not a state machine
 #[allow(clippy::struct_excessive_bools)]
 pub struct SidebarRow {
-    /// The session's summary. For a "View more" row it is a stand-in
-    /// that carries the parent's key and nothing else.
     pub summary: Arc<Summary>,
     pub(super) project_name: Option<Arc<str>>,
-    pub(super) project_assigned: bool,
-    /// How deep the row nests in this view: the filter changes it, so it
-    /// is not the summary's own depth.
-    pub depth: u8,
-    /// Set for a "View more (N)" row, which is not a session.
-    pub more: Option<More>,
     /// The session's machine cannot be listed: its row is dimmed.
     pub offline: bool,
     /// A turn finished since the reader looked.
     pub unread: bool,
     /// The time the row's age is measured to, in milliseconds.
     pub now_ms: i64,
-    /// More than one machine lists sessions: rows name theirs.
-    pub multi: bool,
-    /// What the branch below the row leaves out, folded or past the
-    /// preview.
-    pub hidden: Hidden,
-    /// How many sessions the row's branch holds, shown or not.
-    pub descendants: u32,
-    /// What the row's fold control shows.
-    pub fold: Fold,
+    /// The session is on another machine than the reader's own, and there
+    /// is more than one: the row names it.
+    pub elsewhere: bool,
+    /// What the sessions this one started add up to.
+    pub descendants: Descendants,
     /// The row sits on a card: it is the session on screen or the row the
     /// keyboard is on.
     pub lit: bool,
@@ -171,10 +124,10 @@ impl SidebarRow {
     /// machine is out of reach, then a new result. A subagent's result is
     /// never new: its parent says what it did.
     pub fn mark(&self) -> Mark {
-        shown(self.own_mark(), hidden_mark(&self.hidden))
+        shown(self.own_mark(), below_mark(&self.descendants))
     }
 
-    /// The mark of the session itself, without what its branch hides.
+    /// The mark of the session itself, without what it started.
     pub fn own_mark(&self) -> Mark {
         match self.summary.status {
             SessionStatus::Approval => Mark::Approval,
@@ -195,66 +148,72 @@ impl SidebarRow {
         }
     }
 
-    /// What the muted branch cue says, if any descendants currently failed.
-    pub(crate) fn failure_cue(&self) -> Option<std::borrow::Cow<'static, str>> {
-        match self.hidden.failed {
-            0 => None,
-            1 => Some("1 child failed".into()),
-            n => Some(format!("{n} children failed").into()),
+    /// The project as the row's facts name it.
+    fn project(&self) -> &str {
+        match &self.project_name {
+            Some(name) => name,
+            None if self.summary.project.is_some() => "Project unavailable",
+            None => PROJECT,
         }
     }
 
-    fn new(
-        (summary, depth, more): (Arc<Summary>, u8, Option<More>),
-        now_ms: i64,
-        multi: bool,
-        marks: (bool, bool, &[Option<u64>; 2]),
-        branch: (Hidden, u32, Fold),
-        (project_assigned, project_name): (bool, Option<Arc<str>>),
-    ) -> Self {
-        let (hidden, descendants, fold) = branch;
-        let (offline, unread, lit) = marks;
-        let id = match &more {
-            // a "View more" row is not its parent's row
-            Some(more) => row_id(&more.parent) ^ MORE_ID,
-            None => row_id(&summary.key),
+    /// Writes all the row knows into `out`: what a screen reader says,
+    /// which the one line on screen has no room for.
+    pub(crate) fn label(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        out.clear();
+        out.push_str(display_title(&self.summary.title));
+        let mark = self.mark();
+        // the row's own failure stays said under a louder word from below
+        let failed =
+            (mark != Mark::Failed && self.own_mark() == Mark::Failed).then_some(Mark::Failed);
+        for (word, _) in [Some(mark), failed]
+            .into_iter()
+            .flatten()
+            .filter_map(mark_word)
+        {
+            let _ = write!(out, ", {word}");
+        }
+        let _ = match self.descendants.failed {
+            0 => Ok(()),
+            1 => write!(out, ", 1 child failed"),
+            n => write!(out, ", {n} children failed"),
         };
+        let _ = write!(out, ", {}, {}, ", self.summary.key.machine, self.project());
+        let mut when = String::new();
+        age(self.now_ms, self.summary.updated_ms, &mut when);
+        out.push_str(&when);
+    }
+
+    fn new(
+        (summary, descendants): (Arc<Summary>, Descendants),
+        now_ms: i64,
+        (offline, unread, elsewhere, lit): (bool, bool, bool, &[Option<u64>; 2]),
+        project_name: Option<Arc<str>>,
+    ) -> Self {
+        let id = row_id(&summary.key);
         let lit = lit.contains(&Some(id));
         let mut hasher = FxHasher::default();
-        (depth, &more).hash(&mut hasher);
         summary.key.hash(&mut hasher);
-        (offline, unread, lit).hash(&mut hasher);
+        (offline, unread, elsewhere, lit).hash(&mut hasher);
         summary.status.hash(&mut hasher);
         summary.updated_ms.hash(&mut hasher);
         summary.title.hash(&mut hasher);
         summary.activity.hash(&mut hasher);
-        (project_assigned, &project_name).hash(&mut hasher);
+        (summary.project.is_some(), &project_name).hash(&mut hasher);
         (now_ms / MINUTE_MS).hash(&mut hasher);
-        multi.hash(&mut hasher);
-        (
-            hidden.count,
-            hidden.failed,
-            hidden.strongest,
-            descendants,
-            fold,
-        )
-            .hash(&mut hasher);
+        (descendants.count, descendants.failed, descendants.strongest).hash(&mut hasher);
         // the revision only has to differ when the content does: any
         // 32 bits of the hash do
         let rev = u32::try_from(hasher.finish() & u64::from(u32::MAX)).unwrap_or(0);
         Self {
             summary,
             project_name,
-            project_assigned,
-            depth,
-            more,
             offline,
             unread,
             now_ms,
-            multi,
-            hidden,
+            elsewhere,
             descendants,
-            fold,
             lit,
             id,
             rev,
@@ -272,7 +231,7 @@ impl Row for SidebarRow {
     }
 
     fn depth(&self) -> u8 {
-        self.depth
+        0
     }
 }
 
@@ -282,29 +241,28 @@ pub struct SidebarList {
     rows: Tree<Shown>,
     pub(super) project_names: super::ProjectNames,
     now_ms: i64,
-    multi: bool,
+    /// The reader's own machine, when there are others to name.
+    home: Option<Arc<str>>,
     /// The machines that cannot be listed.
     offline: Arc<[Arc<str>]>,
     /// What the reader has seen.
     seen: Arc<SeenIndex>,
-    /// A search or a project filter is open: it opens every branch.
-    searching: bool,
     /// The ids of the rows that sit on a card: the session on screen and
     /// the row the keyboard is on.
     lit: [Option<u64>; 2],
 }
 
 impl SidebarList {
-    /// A list over `rows`, with ages measured to `now_ms`.
-    pub fn new(rows: Tree<Shown>, now_ms: i64, multi: bool) -> Self {
+    /// A list over `rows`, with ages measured to `now_ms`; rows of other
+    /// machines than `home` name theirs.
+    pub fn new(rows: Tree<Shown>, now_ms: i64, home: Option<Arc<str>>) -> Self {
         Self {
             rows,
             project_names: Arc::default(),
             now_ms,
-            multi,
+            home,
             offline: Arc::from([]),
             seen: Arc::default(),
-            searching: false,
             lit: [None; 2],
         }
     }
@@ -323,16 +281,6 @@ impl SidebarList {
         self.lit
     }
 
-    /// The same rows, for a search that opens every branch (`searching`)
-    /// or for none.
-    #[must_use]
-    pub fn with_searching(&self, searching: bool) -> Self {
-        Self {
-            searching,
-            ..self.clone()
-        }
-    }
-
     /// The same list over `rows`, which hold the same sessions in the
     /// same order.
     #[must_use]
@@ -341,25 +289,6 @@ impl SidebarList {
             rows,
             ..self.clone()
         }
-    }
-
-    fn fold_of(&self, row: &Shown) -> Fold {
-        match (row.descendants > 0 && !self.searching, row.folded) {
-            (false, _) => Fold::None,
-            (true, false) => Fold::Open,
-            (true, true) => Fold::Folded,
-        }
-    }
-
-    /// The fold the row at `index` offers: its session and whether a
-    /// click folds it (`true`) or shows its children again. None for a
-    /// row without a branch, a "View more" row, and while a search is
-    /// open.
-    pub fn fold(&self, index: usize) -> Option<(SessionKey, bool)> {
-        let row = self.rows.get(index)?;
-        let summary = row.session()?;
-        let fold = self.fold_of(row);
-        (fold != Fold::None).then(|| (summary.key.clone(), fold == Fold::Open))
     }
 
     /// The same rows with other marks: which machines are out of reach,
@@ -384,31 +313,12 @@ impl SidebarList {
     }
 
     pub(super) fn id_at(&self, index: usize) -> Option<u64> {
-        Some(match &self.rows.get(index)?.body {
-            SidebarBody::Session { summary, .. } => row_id(&summary.key),
-            SidebarBody::More { parent, .. } => row_id(parent) ^ MORE_ID,
-        })
+        self.rows.get(index).map(|row| row_id(&row.summary.key))
     }
 
-    /// The session at `index`; none for a "View more" row.
+    /// The session at `index`.
     pub fn summary(&self, index: usize) -> Option<&Arc<Summary>> {
-        self.rows.get(index)?.session()
-    }
-
-    /// What the "View more" row at `index` asks; none for a session.
-    pub fn more(&self, index: usize) -> Option<More> {
-        match &self.rows.get(index)?.body {
-            SidebarBody::More {
-                parent,
-                hidden,
-                expanded,
-            } => Some(More {
-                parent: parent.clone(),
-                hidden: *hidden,
-                expanded: *expanded,
-            }),
-            SidebarBody::Session { .. } => None,
-        }
+        self.rows.get(index).map(|row| &row.summary)
     }
 
     /// The rows.
@@ -440,19 +350,16 @@ impl RowList for SidebarList {
 
     fn get(&self, index: usize) -> Option<SidebarRow> {
         let shown = self.rows.get(index)?;
-        let (summary, more) = match &shown.body {
-            SidebarBody::Session { summary, .. } => (Arc::clone(summary), None),
-            SidebarBody::More { .. } => {
-                let more = self.more(index)?;
-                (Arc::new(stand_in(&more.parent)), Some(more))
-            }
-        };
+        let summary = Arc::clone(&shown.summary);
         let offline = self.offline.iter().any(|m| **m == *summary.key.machine);
-        let unread = more.is_none()
-            && summary.status == SessionStatus::Idle
+        let elsewhere = self
+            .home
+            .as_ref()
+            .is_some_and(|home| *home != summary.key.machine);
+        let unread = summary.status == SessionStatus::Idle
             && summary.parent.is_none()
             && self.seen.unread(&summary.key, summary.updated_ms);
-        let project_name = shown.project.as_ref().and_then(|id| {
+        let project_name = summary.project.as_ref().and_then(|id| {
             let at = self
                 .project_names
                 .binary_search_by(|(key, _)| key.cmp(id))
@@ -460,31 +367,11 @@ impl RowList for SidebarList {
             Some(Arc::clone(&self.project_names[at].1))
         });
         Some(SidebarRow::new(
-            (summary, shown.depth, more),
+            (summary, shown.descendants),
             self.now_ms,
-            self.multi,
-            (offline, unread, &self.lit),
-            (shown.hidden, shown.descendants, self.fold_of(shown)),
-            (shown.project.is_some(), project_name),
+            (offline, unread, elsewhere, &self.lit),
+            project_name,
         ))
-    }
-}
-
-/// The summary a "View more" row carries: the parent's key and nothing
-/// else.
-fn stand_in(parent: &SessionKey) -> Summary {
-    Summary {
-        key: parent.clone(),
-        title: "".into(),
-        status: SessionStatus::Idle,
-        updated_ms: 0,
-        parent: None,
-        depth: 0,
-        cwd: "".into(),
-        activity: "".into(),
-        last_turn: None,
-        project: None,
-        extra: None,
     }
 }
 
@@ -493,10 +380,9 @@ fn stand_in(parent: &SessionKey) -> Summary {
 /// the two snapshots share.
 pub fn diff(old: &SidebarList, new: &SidebarList, out: &mut Vec<Change>) {
     out.clear();
-    if old.multi != new.multi
+    if old.home != new.home
         || old.now_ms / MINUTE_MS != new.now_ms / MINUTE_MS
         || old.offline != new.offline
-        || old.searching != new.searching
         || old.lit != new.lit
     {
         // every row's content depends on these: one change covers the lot
@@ -553,11 +439,11 @@ mod tests {
     }
 
     fn shown(directory: &mut Directory) -> SidebarList {
-        SidebarList::new(directory.snapshot().shown.clone(), 10_000_000, false)
+        SidebarList::new(directory.snapshot().shown.clone(), 10_000_000, None)
     }
 
     #[test]
-    fn a_row_shows_its_own_mark_or_the_more_pressing_one_it_hides() {
+    fn a_row_shows_its_own_mark_or_the_more_pressing_one_below_it() {
         use Mark::{Approval, Failed, NewResult, Offline, Question, Quiet, Working};
         assert_eq!(super::shown(Quiet, Approval), Approval);
         assert_eq!(super::shown(NewResult, Question), Question);
@@ -565,7 +451,7 @@ mod tests {
         assert_eq!(super::shown(Quiet, Working), Working);
         assert_eq!(super::shown(Quiet, Failed), Failed);
         assert_eq!(super::shown(Approval, Working), Approval);
-        // hidden work does not outrank the row's own failed turn
+        // work below does not outrank the row's own failed turn
         assert_eq!(super::shown(Failed, Working), Failed);
         assert_eq!(super::shown(Working, Failed), Working);
         // an unreachable machine outranks all but what waits for the reader
@@ -614,24 +500,6 @@ mod tests {
         let b = later.get(1).expect("row");
         assert_ne!(a.rev(), b.rev(), "the label may differ, so the rev does");
         assert_eq!(a.id(), b.id(), "the id is the session's");
-    }
-
-    #[test]
-    fn a_view_more_row_has_an_id_of_its_own_and_says_how_many_hide() {
-        let mut directory = Directory::new();
-        let mut all = vec![summary(0, SessionStatus::Idle, None)];
-        all.extend((1..=5).map(|n| summary(n, SessionStatus::Idle, Some(0))));
-        directory.relist(&"m".into(), &all);
-        let list = shown(&mut directory);
-        // the parent, its first three children, and the row
-        assert_eq!(list.len(), 5);
-        let row = list.get(4).expect("the view more row");
-        assert_eq!(row.depth, 1);
-        let more = row.more.clone().expect("a more row");
-        assert_eq!(more.label(), "View more (2)");
-        assert_eq!(more.parent, SessionKey::new("m", "s0"));
-        assert_ne!(row.id(), list.get(0).expect("parent").id());
-        assert!(list.summary(4).is_none() && list.more(4).is_some());
     }
 
     #[test]

@@ -40,7 +40,7 @@ use crate::persist::{Persist, Restored};
 use crate::pictures::{Fetch, Pictures};
 use crate::record::Compact;
 use crate::shortcuts::Focus;
-use crate::sidebar::{Sidebar, row_id};
+use crate::sidebar::Sidebar;
 use crate::tabs::Tabs;
 use crate::theme::{Palettes, Styles, height, make_theme, size};
 use crate::wiring::{Inbox, Mail, Wiring};
@@ -1562,18 +1562,8 @@ impl Desk {
 
     /// What a click on a sidebar row does.
     pub(crate) fn click_row(&mut self, index: usize) {
-        if let Some((parent, folded)) = self.sidebar.fold_at(index) {
-            // the fold control: the hub rebuilds the branch and publishes it
-            self.hub_rows.expand = Some(self.wiring.directory().generation());
-            self.wiring.hub().fold_children(&parent, folded);
-        } else if let Some(key) = self.sidebar.key_at(index) {
+        if let Some(key) = self.sidebar.key_at(index) {
             self.open_session(&key);
-        } else if let Some(more) = self.sidebar.more_at(index) {
-            // the hub rebuilds the parent's branch and publishes it
-            self.hub_rows.expand = Some(self.wiring.directory().generation());
-            self.wiring
-                .hub()
-                .expand_children(&more.parent, !more.expanded);
         }
     }
 
@@ -1646,9 +1636,12 @@ impl Desk {
         );
     }
 
-    /// The id the active session has in the sidebar.
+    /// The id of the sidebar's row for the active session, or for the one
+    /// that started it.
     pub(crate) fn active_row_id(&self) -> Option<u64> {
-        self.tabs.active_tab().map(|tab| row_id(&tab.key))
+        self.tabs
+            .active_tab()
+            .map(|tab| self.sidebar.row_id_of(&tab.key))
     }
 
     /// Applies what the user did in the tab bar.
@@ -1712,9 +1705,8 @@ impl Desk {
             && self.sidebar_open
             && self.window_active
             && !self.filter_dirty
-            && !self.hub_rows.waits
-            && self.hub_rows.expand.is_none_or(|at| generation <= at))
-        .then_some(generation)
+            && !self.hub_rows.waits)
+            .then_some(generation)
     }
 
     /// A scroll can expose stale rows without a directory wake. Ask with
@@ -1835,7 +1827,7 @@ impl Desk {
         // the rows for the filter the reader asked for arrive later, on
         // the hub's runtime: they are taken even while the order holds
         let generation = self.wiring.directory().generation();
-        asked |= self.hub_rows.waits || self.hub_rows.expand.is_some_and(|at| generation > at);
+        asked |= self.hub_rows.waits;
         if generation != self.dir_taken && (asked || !self.holds_order()) {
             let next = self.wiring.directory().load();
             self.dir_taken = generation;
@@ -1844,7 +1836,6 @@ impl Desk {
                 .sent
                 .as_ref()
                 .is_some_and(|sent| crate::chrome::side::same_selection(sent, &next.filter));
-            self.hub_rows.expand = self.hub_rows.expand.filter(|&at| generation <= at);
             self.texts.update(&next);
             if !Arc::ptr_eq(&next.machines, &self.sidebar.snapshot().machines) {
                 self.side_machines = machine_choices(&next);
@@ -1949,9 +1940,6 @@ pub(crate) struct HubRows {
     pub(crate) sent: Option<ev_live::Filter>,
     /// The rows of the filter last sent have not arrived.
     pub(crate) waits: bool,
-    /// The generation of the directory when the reader asked for more of
-    /// a branch: the first snapshot after it is the answer.
-    pub(crate) expand: Option<u64>,
 }
 
 /// The machines the filter menu lists: by name, "offline" beside those
