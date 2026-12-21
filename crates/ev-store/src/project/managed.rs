@@ -440,6 +440,10 @@ impl Provisioner {
         run_git(
             &cache,
             &[
+                // every object is checked once, as it enters the cache, so a
+                // checkout need not read the whole history again.
+                "-c",
+                "fetch.fsckObjects=true",
                 "fetch",
                 "--no-tags",
                 "--no-recurse-submodules",
@@ -857,8 +861,9 @@ async fn materialize(
             commit.to_owned(),
         ],
         vec![
+            // the fetch checked the objects themselves; this finds missing ones.
             "fsck".to_owned(),
-            "--full".to_owned(),
+            "--connectivity-only".to_owned(),
             "--no-reflogs".to_owned(),
         ],
     ] {
@@ -1408,6 +1413,106 @@ mod tests {
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
         String::from_utf8(output.stdout).unwrap().trim().into()
+    }
+
+    /// A repository on `main` whose only commit is `commit`'s bytes, given
+    /// its tree, written without Git's own checks.
+    fn literal_repository(path: &Path, commit: impl FnOnce(&str) -> String) -> String {
+        git(path, &["init", "-b", "main"], None);
+        let blob = git(path, &["hash-object", "-w", "--stdin"], Some(b"hi\n"));
+        let tree = format!("100644 blob {blob}\tREADME\n");
+        let tree = git(path, &["mktree"], Some(tree.as_bytes()));
+        let literal = [
+            "hash-object",
+            "-t",
+            "commit",
+            "--literally",
+            "-w",
+            "--stdin",
+        ];
+        let commit = git(path, &literal, Some(commit(&tree).as_bytes()));
+        git(path, &["update-ref", "refs/heads/main", &commit], None);
+        blob
+    }
+
+    fn private_directory() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .permissions(stdfs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_fetch_refuses_malformed_objects() {
+        let (source, state) = (private_directory(), private_directory());
+        literal_repository(source.path(), |tree| {
+            format!("tree {tree}\nauthor nobody\ncommitter nobody\n\nbad\n")
+        });
+        let provisioner = Provisioner::new(state.path()).unwrap();
+        let definition = Definition {
+            repository: source.path().to_str().unwrap().into(),
+            base_branch: "main".into(),
+        };
+        let fetched = provisioner
+            .resolve(&definition, &CancellationToken::new())
+            .await;
+        assert!(fetched.is_err(), "{fetched:?}");
+    }
+
+    #[tokio::test]
+    async fn a_checkout_refuses_a_cache_with_missing_objects() {
+        let (source, state) = (private_directory(), private_directory());
+        // the missing blob is in history only, so no checkout would read it.
+        let lost = literal_repository(source.path(), |tree| {
+            let who = "Fixture <fixture@example.invalid> 1700000000 +0000";
+            format!("tree {tree}\nauthor {who}\ncommitter {who}\n\nfirst\n")
+        });
+        let blob = git(
+            source.path(),
+            &["hash-object", "-w", "--stdin"],
+            Some(b"new\n"),
+        );
+        let tree = format!("100644 blob {blob}\tREADME\n");
+        let tree = git(source.path(), &["mktree"], Some(tree.as_bytes()));
+        let tip = git(
+            source.path(),
+            &["commit-tree", &tree, "-p", "main", "-m", "second"],
+            None,
+        );
+        git(
+            source.path(),
+            &["update-ref", "refs/heads/main", &tip],
+            None,
+        );
+        let provisioner = Provisioner::new(state.path().join("managed")).unwrap();
+        let volumes = Volumes::open(state.path().join("volumes")).unwrap();
+        let definition = Definition {
+            repository: source.path().to_str().unwrap().into(),
+            base_branch: "main".into(),
+        };
+        let cancellation = CancellationToken::new();
+        let commit = provisioner
+            .resolve(&definition, &cancellation)
+            .await
+            .unwrap();
+        let cache = provisioner.cache(&definition.endpoint_hash());
+        let object = cache.join("objects").join(&lost[..2]).join(&lost[2..]);
+        if !object.exists() {
+            for pack in stdfs::read_dir(cache.join("objects/pack")).unwrap() {
+                let pack = pack.unwrap().path();
+                if pack.extension().is_some_and(|kind| kind == "pack") {
+                    let moved = state.path().join("moved.pack");
+                    stdfs::rename(&pack, &moved).unwrap();
+                    let bytes = stdfs::read(&moved).unwrap();
+                    git(&cache, &["unpack-objects", "-q"], Some(&bytes));
+                }
+            }
+        }
+        stdfs::remove_file(&object).unwrap();
+        let version = provisioner
+            .version_volume(&volumes, &definition, &commit, &cancellation)
+            .await;
+        assert!(version.is_err(), "{version:?}");
     }
 
     #[tokio::test]
