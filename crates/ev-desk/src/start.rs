@@ -2676,6 +2676,11 @@ impl Desk {
                     start: out.start_rect,
                 });
         }
+        // Escape in the box with a menu still up closes the menu alone
+        if out.escaped && start.open.take().is_some() {
+            out.escaped = false;
+            self.again = true;
+        }
         let did = self.home_action(start, &out, start.can_retry());
         start.field = out.field;
         if matches!(did, HomeDid::Send) {

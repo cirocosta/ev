@@ -2509,3 +2509,17 @@ fn a_refused_first_message_returns_every_message_to_the_box() {
         "app review it\nthen run the tests\nnot entered"
     );
 }
+
+#[test]
+fn escape_on_home_closes_an_open_menu_before_the_page() {
+    let (mut rig, _ledger) = rig();
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.click_label("New session");
+    rig.click_label("Default permissions");
+    // Cmd-N on Home puts the keyboard back in the box, the menu still up
+    rig.cmd('n', code::N);
+    assert!(rig.center_of("read-only").is_some(), "the menu is open");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("read-only").is_none(), "the menu closed");
+    assert_eq!(page(&mut rig), Some("home"), "and the page stays");
+}
