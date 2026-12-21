@@ -17,6 +17,8 @@ pub struct Server {
     moved: AtomicBool,
     /// The status of the listed assistant.
     status: Mutex<Option<ev_live::SessionStatus>>,
+    /// Its title, when a person gave it one.
+    title: Mutex<Option<String>>,
     uploaded: Mutex<Vec<SessionKey>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
 }
@@ -47,11 +49,12 @@ impl Source for Assisted {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        let status = self.0.status.lock().unwrap().take();
+        let status = *self.0.status.lock().unwrap();
+        let title = self.0.title.lock().unwrap().clone();
         Box::pin(async move {
             let summary = ev_live::Summary {
                 key: SessionKey::new("alpha", &chapter(1)),
-                title: "Assistant".into(),
+                title: title.map_or_else(|| "Assistant".into(), Into::into),
                 status: status.unwrap_or(ev_live::SessionStatus::Idle),
                 updated_ms: 1,
                 parent: None,
@@ -182,4 +185,23 @@ fn the_next_chapter_takes_the_draft_and_its_images_with_it() {
                     if text == "half a thought" && attachments.len() == 1)
         })
     });
+}
+
+#[test]
+fn a_long_title_leaves_the_state_word_on_the_sidebar() {
+    let title = "Plan the migration of every billing service to the new cluster";
+    let server = Arc::new(Server::default());
+    *server.title.lock().unwrap() = Some(title.into());
+    *server.status.lock().unwrap() = Some(ev_live::SessionStatus::Approval);
+    let mut rig = rig(&server);
+    let row = format!("{title}, alpha, Approval");
+    let (x, _, width, _) = rig.rect_of(&row).expect("the assistant's row");
+    let (at, _, word, _) = rig.rect_of("Approval").expect("its state word");
+    assert!(word > 0.0, "the word has no room");
+    assert!(
+        at + word <= x + width,
+        "the word ends at {} in a row that ends at {}",
+        at + word,
+        x + width
+    );
 }

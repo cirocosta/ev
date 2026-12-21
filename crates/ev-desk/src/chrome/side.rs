@@ -328,12 +328,16 @@ fn row(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, id: Id, look: &Row) 
         } else {
             &styles.ui
         };
-        ui.label(Id::new("label"), look.label, text, false);
-        let aside = Style::row()
+        // a long name is cut here, so that the state word keeps its room
+        let name = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S8)
             .align(Align::Start, Align::Center);
-        ui.container(Id::new("aside"), &aside, |ui| {
-            ui.label_truncated(Id::new("l"), look.aside, &styles.row_meta);
+        ui.container(Id::new("name"), &name, |ui| {
+            ui.label_truncated(Id::new("label"), look.label, text);
+            if !look.aside.is_empty() {
+                ui.label_truncated(Id::new("aside"), look.aside, &styles.row_meta);
+            }
         });
         if let Some((word, ink)) = look.state {
             let style = styles.row_meta.with_paint(Paint::indexed(ink));
