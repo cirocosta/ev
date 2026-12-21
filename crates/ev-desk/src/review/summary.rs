@@ -1122,6 +1122,9 @@ fn branches(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, overview: &Over
     text(ui, styles, "base", base, Type::LABEL, role::TEXT_2, false);
 }
 
+/// The least height of the reviews' row: that of any other.
+const REVIEWS: f32 = height::LIST + space::S8;
+
 /// The padding of one row of the card.
 fn fact_row() -> Style {
     Style::row()
@@ -1138,7 +1141,7 @@ fn divider(ui: &mut Ui, id: &str) {
     ui.container(Id::new(id), &inset, |ui| rule(ui, "line", false));
 }
 
-fn fact(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, fact: &Fact) {
+fn fact(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, fact: &Fact, wrap: bool) {
     icons::declare(ui, marks, Id::new("i"), fact.icon, icon::ROW, fact.ink);
     ui.container(Id::new("words"), &filler(), |ui| {
         text(
@@ -1148,7 +1151,7 @@ fn fact(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, fact: &Fact) {
             &fact.words,
             Type::UI,
             fact.words_ink,
-            false,
+            wrap,
         );
     });
 }
@@ -1161,13 +1164,25 @@ fn facts(
     overview: &Overview,
     folds: &mut Folds,
 ) {
-    if overview.reviews.is_none() && overview.checks.is_none() && overview.labels.is_none() {
+    // most pull requests have no label, and that asks nothing of anyone
+    let labels = overview.labels.as_ref().filter(|l| !l.names.is_empty());
+    if overview.reviews.is_none() && overview.checks.is_none() && labels.is_none() {
         return;
     }
     ui.container(Id::new("facts"), &card(), |ui| {
         if let Some(reviews) = &overview.reviews {
-            ui.container(Id::new("reviews"), &fact_row(), |ui| {
-                fact(ui, styles, marks, reviews);
+            // the names of many reviewers take more than a line
+            let row = fact_row()
+                .size(
+                    Sizing::GROW,
+                    Sizing::Fit {
+                        min: REVIEWS,
+                        max: f32::MAX,
+                    },
+                )
+                .padding(Edges::xy(space::S12, space::S8));
+            ui.container(Id::new("reviews"), &row, |ui| {
+                fact(ui, styles, marks, reviews, true);
             });
         }
         if let Some(checks) = &overview.checks {
@@ -1176,8 +1191,7 @@ fn facts(
             }
             check_rows(ui, styles, marks, checks, folds);
         }
-        // most pull requests have none, and that asks nothing of anyone
-        if let Some(labels) = overview.labels.as_ref().filter(|l| !l.names.is_empty()) {
+        if let Some(labels) = labels {
             if overview.reviews.is_some() || overview.checks.is_some() {
                 divider(ui, "above-labels");
             }
@@ -1226,7 +1240,9 @@ fn check_rows(
     let opens = !checks.rows.is_empty() && (!single || url.is_some());
     let style = fact_row().radius(radius::CONTROL);
     if !opens {
-        ui.container(id, &style, |ui| fact(ui, styles, marks, &checks.line));
+        ui.container(id, &style, |ui| {
+            fact(ui, styles, marks, &checks.line, false);
+        });
         return;
     }
     let style = pressable(ui, id, style);
@@ -1239,7 +1255,7 @@ fn check_rows(
     };
     let clicked = ui
         .control(id, Role::Button, &checks.line.words, &style, |ui, _| {
-            fact(ui, styles, marks, &checks.line);
+            fact(ui, styles, marks, &checks.line, false);
             icons::declare(ui, marks, Id::new("open"), mark, icon::SMALL, role::TEXT_2);
         })
         .clicked();
