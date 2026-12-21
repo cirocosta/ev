@@ -10,6 +10,18 @@ public extension EvClient {
         return try Self.checkedSession(result, id: id)
     }
 
+    /// The server's assistant, made on first use. Asked for each time it is
+    /// opened: a long conversation goes on in a new session.
+    func assistant() async throws -> SessionInfo {
+        let session = try await send(
+            request("/v1/assistant", method: "PUT", body: Data("{}".utf8)), as: SessionInfo.self
+        )
+        guard session.assistant != nil else {
+            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another session")
+        }
+        return session
+    }
+
     /// Where a new session works on its machine.
     enum Place: Hashable, Sendable {
         /// A persistent folder the server allocates for the session.

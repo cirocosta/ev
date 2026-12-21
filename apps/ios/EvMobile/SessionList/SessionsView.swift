@@ -83,6 +83,10 @@ struct SessionsView: View {
                 .listRowBackground(Color.clear)
                 .errorDetail(failure, hint: "Dismisses this message")
             }
+            // before the sessions, which come and go: not what a search is for.
+            if !bulk.selecting, search.isEmpty {
+                Assistants(model: model, scope: scope)
+            }
             // live sessions get the weight Mail gives unread mail, without a dot.
             section("Needs you", shown.needs, clients: clients, prominent: true)
             section("Running", shown.running, clients: clients, prominent: true)
@@ -115,7 +119,7 @@ struct SessionsView: View {
             settled = true
             model.holdingOrder = false
         }
-        .sensoryFeedback(.warning, trigger: model.sessions.count(where: \.needsAttention)) { old, new in new > old }
+        .sensoryFeedback(.warning, trigger: waiting) { old, new in new > old }
         .overlay {
             ScopePlaceholder(model: model, scope: scope, title: title, query: search, hasMatches: hasMatches, new: new)
         }
@@ -181,6 +185,10 @@ struct SessionsView: View {
                 }
             }
         }
+    }
+
+    private var waiting: Int {
+        (model.sessions + model.assistantSessions.values).count(where: \.needsAttention)
     }
 
     /// A row's Archive, from its swipe, full swipe or menu: a turn already
@@ -441,6 +449,14 @@ struct SessionRow: View {
     }
 
     private var detail: String? {
+        session.detail
+    }
+}
+
+extension SessionInfo {
+    /// What a row says a session waits for, does, or stopped on.
+    var detail: String? {
+        let session = self
         if let a = session.approval {
             return "Wants to \(a.tool): \(a.effect)"
         }

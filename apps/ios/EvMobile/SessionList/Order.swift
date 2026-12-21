@@ -63,9 +63,18 @@ extension SessionsModel {
     }
 
     /// Whether the lists show a session: not one archived, closed, or
-    /// working for another.
+    /// working for another. An assistant has a row of its own.
     private nonisolated static func shows(_ s: SessionInfo) -> Bool {
+        open(s) && s.assistant == nil
+    }
+
+    private nonisolated static func open(_ s: SessionInfo) -> Bool {
         !s.archived && s.parent == nil && s.status != "closed"
+    }
+
+    /// The chapter of a machine's assistant that is open, among its sessions.
+    nonisolated static func assistant(in rows: [SessionInfo]?) -> SessionInfo? {
+        rows?.first { $0.assistant != nil && open($0) }
     }
 
     private nonisolated static func time(_ s: SessionInfo) -> Date {

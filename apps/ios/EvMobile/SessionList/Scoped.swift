@@ -82,7 +82,7 @@ extension SessionsModel {
         }
         var needs = 0
         var runs = 0
-        for session in sessions where session.within(scope) {
+        for session in sessions + assistantSessions.values where session.within(scope) {
             if session.needsAttention {
                 needs += 1
             } else if session.isAtWork {

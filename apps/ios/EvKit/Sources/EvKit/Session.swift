@@ -53,6 +53,9 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var projectID: String
     /// A chat in a server-allocated directory rather than a checkout.
     public var general: Bool
+    /// Set on a chapter of the server's assistant: the one conversation
+    /// each server keeps open.
+    public var assistant: Assistant?
     /// How the session's goal stands, as the server names it (`working`,
     /// `paused`, `blocked`, `complete`, ...); empty with no goal.
     public var goal: String
@@ -63,6 +66,17 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// list over several servers fills in.
     public var server: URL?
     public var machine = ""
+
+    public struct Assistant: Decodable, Hashable, Sendable {
+        /// What a person called it in a chapter before this one.
+        public var title: String
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = c.lenient(.title, "")
+        }
+
+        enum CodingKeys: String, CodingKey { case title }
+    }
 
     public struct Meta: Decodable, Hashable, Sendable {
         public var title: String?
@@ -180,6 +194,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         proposal = c.lenient(.proposal, Proposal?.none)?.version ?? ""
         projectID = c.lenient(.projectID, "")
         general = c.lenient(.general, false)
+        assistant = c.lenient(.assistant, nil)
         goal = c.lenient(.goal, Standing()).status ?? ""
         struct Volume: Decodable {
             struct Input: Decodable { var name: String }
@@ -219,13 +234,18 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
         case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
         case proposal
-        case general, volume, provisioning, ended, goal, incarnation
+        case general, assistant, volume, provisioning, ended, goal, incarnation
         case lastSeq = "last_seq"
         case projectID = "project_id"
     }
 
     /// A person's title, else the label's, else the start of the first input.
     public var displayTitle: String {
+        if let assistant {
+            // by its name, not by what it was last asked: it goes on.
+            let names = [meta?.title ?? "", assistant.title].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return names.first { !$0.isEmpty } ?? "Assistant"
+        }
         for t in [meta?.title, label?.title, title] {
             if let t, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return t
@@ -324,6 +344,11 @@ public struct ServerInfo: Decodable, Sendable {
     public var host: Host?
     /// What the server speaks beyond the API version.
     public var capabilities: [String]
+
+    /// Whether the server keeps an assistant.
+    public var hasAssistant: Bool {
+        capabilities.contains("assistant-v1")
+    }
 
     /// Whether guarded session writes are supported by this API version.
     public var supportsSessionInputs: Bool {

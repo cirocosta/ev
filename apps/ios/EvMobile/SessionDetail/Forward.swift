@@ -314,7 +314,11 @@ struct ForwardSheet: View {
     }
 
     private var targets: [SessionInfo] {
-        Forwarded.targets(among: sessions.sessions, from: forwarded.answer.session, matching: query)
+        // the assistants first, as the list has them.
+        Forwarded.targets(
+            among: sessions.assistants(in: .all).compactMap(\.session) + sessions.sessions,
+            from: forwarded.answer.session, matching: query
+        )
     }
 
     private func send(to session: SessionInfo) {

@@ -40,33 +40,10 @@ struct SessionMenu: View {
             if model.info != nil {
                 Button("Rename", systemImage: "pencil", action: rename)
             }
-            // as in the list: archiving destroys nothing, so it is not red.
-            Button("Archive", systemImage: "archivebox") {
-                // the session archived is the one the feed shows, not
-                // whatever the id names by the time metadata arrives.
-                let feed = model.transcript.incarnation
-                switch Self.archiveLife(feed: feed, replayed: model.replayed, info: model.info) {
-                case let .life(life):
-                    selectedLife = life
-                case let .refused(why):
-                    model.error = ErrorText(summary: why)
-                    Task { await model.refreshInfo() }
-                    return
-                }
-                // a turn already seen running is asked about at once; the
-                // server is asked again either way before anything stops.
-                if model.state.isRunning {
-                    agreedTurn = model.info?.turn
-                    movedOn = false
-                    confirming = true
-                } else {
-                    // a new attempt: an answer to an older question is not
-                    // consent to this one.
-                    agreedTurn = nil
-                    archive(stoppingTurn: false, turn: nil)
-                }
+            // an assistant is never put away.
+            if model.info?.assistant == nil {
+                archiveButton
             }
-            .disabled(archiving)
             // the turn shown when the menu was drawn: a later stream update
             // must not retarget the stop.
             if model.state.isRunning {
@@ -92,6 +69,36 @@ struct SessionMenu: View {
             },
             cancel: { agreedTurn = nil }
         ))
+    }
+
+    private var archiveButton: some View {
+        // as in the list: archiving destroys nothing, so it is not red.
+        Button("Archive", systemImage: "archivebox") {
+            // the session archived is the one the feed shows, not
+            // whatever the id names by the time metadata arrives.
+            let feed = model.transcript.incarnation
+            switch Self.archiveLife(feed: feed, replayed: model.replayed, info: model.info) {
+            case let .life(life):
+                selectedLife = life
+            case let .refused(why):
+                model.error = ErrorText(summary: why)
+                Task { await model.refreshInfo() }
+                return
+            }
+            // a turn already seen running is asked about at once; the
+            // server is asked again either way before anything stops.
+            if model.state.isRunning {
+                agreedTurn = model.info?.turn
+                movedOn = false
+                confirming = true
+            } else {
+                // a new attempt: an answer to an older question is not
+                // consent to this one.
+                agreedTurn = nil
+                archive(stoppingTurn: false, turn: nil)
+            }
+        }
+        .disabled(archiving)
     }
 
     /// How a confirmed stop of subagents archives: with the turn of the

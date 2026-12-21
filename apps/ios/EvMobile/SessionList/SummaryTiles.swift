@@ -9,12 +9,14 @@ struct SessionsSummary: View {
 
     var body: some View {
         let sessions = model.sessions
-        let needs = sessions.count(where: \.needsAttention)
-        let running = sessions.count(where: \.isAtWork)
+        // an assistant that waits or works counts too, though its row is apart.
+        let all = sessions + model.assistantSessions.values
+        let needs = all.count(where: \.needsAttention)
+        let running = all.count(where: \.isAtWork)
         Section("Sessions") {
             if needs > 0 {
                 Button {
-                    let attention = model.attention
+                    let attention = all.filter(\.needsAttention)
                     if attention.count == 1, let ref = attention.first?.ref {
                         open(ref)
                     } else {

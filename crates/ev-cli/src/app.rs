@@ -996,6 +996,10 @@ impl App {
     fn interactive(command: &str, input: &[String]) -> Result<()> {
         // one that reads no keys answers once, as ev ask does.
         if command == ASSISTANT && !terminal_available() {
+            keeps_directory(
+                command,
+                &Args::parse(input, &[], &["json", "stdin", "plan"])?,
+            )?;
             let id = ["--id", ASSISTANT].map(str::to_owned);
             return Self::ask(&[&id, input].concat());
         }
@@ -1024,6 +1028,7 @@ impl App {
                 )));
             }
             keeps_permissions(&args)?;
+            keeps_directory(command, &args)?;
             if !terminal_available() {
                 return Err(Error::Message("resume needs a terminal".into()));
             }
@@ -1532,6 +1537,16 @@ fn configure(
         result => {
             result?;
         }
+    }
+    Ok(())
+}
+
+/// Refuses `--cwd` for a session that has a directory: it would be ignored.
+fn keeps_directory(command: &str, args: &Args) -> Result<()> {
+    if args.has("cwd") {
+        return Err(Error::Usage(format!(
+            "the session keeps its own directory; ev {command} takes no --cwd"
+        )));
     }
     Ok(())
 }

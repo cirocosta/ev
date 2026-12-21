@@ -451,6 +451,7 @@ fn missing_terminal_is_a_plain_error() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one table of mistakes
 fn argument_mistakes_are_usage_errors_before_any_server() {
     let dir = tempfile::tempdir().unwrap();
     // a file where the state directory belongs keeps a regression from
@@ -470,6 +471,15 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         (
             &["assistant"],
             "without a terminal the assistant needs a prompt",
+        ),
+        // it would work somewhere else than asked.
+        (
+            &["assistant", "--cwd", "/tmp", "hi"],
+            "the session keeps its own directory; ev assistant takes no --cwd",
+        ),
+        (
+            &["resume", "--cwd", "/tmp", "x"],
+            "the session keeps its own directory; ev resume takes no --cwd",
         ),
         // a typo must not start a paid turn.
         (&["sessoins"], "did you mean ev sessions?"),

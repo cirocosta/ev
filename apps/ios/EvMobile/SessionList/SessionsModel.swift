@@ -7,6 +7,9 @@ final class SessionsModel {
     private(set) var machines: [Machine]
     @ObservationIgnored var pullDiscussions: [PullDiscussionKey: PullDiscussion] = [:]
     private(set) var sessions: [SessionInfo] = []
+    /// The open session of each machine's assistant, once it was used.
+    /// Kept out of `sessions`: it is one per machine, not one of many.
+    private(set) var assistantSessions: [URL: SessionInfo] = [:]
     /// How many of `sessions` each project has, by its name; a project
     /// with none is not in it. Counted once when the sessions change, not
     /// by each row of the library each time it is drawn, and published
@@ -113,7 +116,7 @@ final class SessionsModel {
     }
 
     func session(_ ref: SessionRef) -> SessionInfo? {
-        sessions.first { $0.ref == ref }
+        sessions.first { $0.ref == ref } ?? assistantSessions[ref.server].flatMap { $0.id == ref.id ? $0 : nil }
     }
 
     /// Polls every server at once and shows each answer as it arrives,
@@ -176,6 +179,10 @@ final class SessionsModel {
                 FrameMeter.note("list")
                 sessions = next
             }
+            let assistant = Self.assistant(in: snapshots[id])
+            if assistant != assistantSessions[id] {
+                assistantSessions[id] = assistant
+            }
             recount()
         }
         settleReach()
@@ -225,6 +232,7 @@ final class SessionsModel {
             // still on its way: the generation it carries is now too old.
             accepted[id] = started[id, default: 0]
             snapshots[id] = nil
+            assistantSessions[id] = nil
             tags[id] = nil
             labelled[id] = nil
             projectNames[id] = nil

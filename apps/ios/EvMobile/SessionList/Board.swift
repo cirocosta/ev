@@ -12,6 +12,8 @@ enum Scope: Hashable {
 /// Where a navigation goes.
 enum Route: Hashable {
     case sessions(Scope)
+    /// A machine's assistant.
+    case assistant(URL)
     /// The new session page, its defaults from where it was opened.
     case new(Scope)
     /// The new session page with an input and an optional starting draft.
@@ -21,7 +23,7 @@ enum Route: Hashable {
     /// it is, with its draft.
     var composes: Bool {
         switch self {
-        case .sessions: false
+        case .sessions, .assistant: false
         case .new, .prepared: true
         }
     }
@@ -33,7 +35,7 @@ enum Route: Hashable {
     func opening(pending: Launch.Opening) -> Launch.Opening {
         switch self {
         case .prepared: .typing
-        case .sessions, .new: pending
+        case .sessions, .assistant, .new: pending
         }
     }
 }
@@ -145,11 +147,7 @@ struct Board: View {
                 .navigationDestination(for: SessionRef.self) { ref in
                     on(ref.server) { client in
                         // a start the app ended before it sent: sent now (#1566).
-                        SessionView(
-                            sessions: model, client: client, id: ref.id, initial: model.session(ref), recovers: true
-                        )
-                        .onAppear { opened(ref) }
-                        .onDisappear { closed(ref) }
+                        page(ref, client: client, initial: model.session(ref))
                     }
                 }
         }
@@ -252,6 +250,12 @@ struct Board: View {
         }
     }
 
+    private func page(_ ref: SessionRef, client: EvClient, initial: SessionInfo?) -> some View {
+        SessionView(sessions: model, client: client, id: ref.id, initial: initial, recovers: true)
+            .onAppear { opened(ref) }
+            .onDisappear { closed(ref) }
+    }
+
     private func opened(_ ref: SessionRef) {
         model.sessionOpened()
         alerts.appeared(ref)
@@ -285,6 +289,12 @@ struct Board: View {
         switch route {
         case let .sessions(scope):
             SessionsView(model: model, scope: scope, new: { path.append(Route.new(scope)) })
+        case let .assistant(server):
+            on(server) { client in
+                AssistantPage(client: client, known: model.assistantSessions[server]) { session in
+                    page(SessionRef(server: server, id: session.id), client: client, initial: session)
+                }
+            }
         case let .new(scope):
             NewSessionView(
                 opening: $opening,
