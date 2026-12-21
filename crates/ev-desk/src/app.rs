@@ -1410,6 +1410,7 @@ impl Desk {
                 details.memory.leave();
             }
         }
+        self.send_held_behind();
         // the conversation shows first and the feed jumps in the frame
         // that declares it: its surface may not have been laid out yet
         if let Some((key, row)) = jump {

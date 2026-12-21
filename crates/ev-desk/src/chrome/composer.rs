@@ -1064,6 +1064,12 @@ impl Composer {
         next.attach.disown()
     }
 
+    /// Whether something entered waits only for its session to take it.
+    pub(crate) fn waits_to_send(&self) -> bool {
+        self.start_guard.is_some()
+            || (!self.held.is_empty() && self.sent.is_none() && self.retry.is_none())
+    }
+
     /// The session was just made and is not known to be the live one yet.
     pub(crate) fn starting(&self) -> bool {
         self.start_guard.is_some()

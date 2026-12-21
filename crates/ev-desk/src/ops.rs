@@ -528,6 +528,7 @@ impl Desk {
                 feed || facts
                     || journal
                     || tab.data.untitled()
+                    || tab.data.composer.waits_to_send()
                     || voice.key.as_ref() == Some(&tab.key),
             );
         }

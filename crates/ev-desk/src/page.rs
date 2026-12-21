@@ -959,24 +959,64 @@ impl Desk {
         if self.canvas.is_some() || self.tabs.get(index).is_none_or(|tab| tab.serial != serial) {
             return;
         }
+        self.send_held_at(index);
+    }
+
+    /// Goes on with what was entered for a new session: its setup, then the
+    /// next held message.
+    fn send_held_at(&mut self, index: usize) {
         self.start_setup_at(index);
-        if let Some(tab) = self.tabs.get_mut(index)
-            && tab
-                .data
-                .composer
-                .submit_held(self.wiring.hub(), &tab.key, &snap)
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let snap = std::sync::Arc::clone(tab.data.facts());
+        if tab
+            .data
+            .composer
+            .submit_held(self.wiring.hub(), &tab.key, &snap)
         {
             // the first message is a send: its answer is followed, as
             // after a send from the composer
             tab.data.follow_latest();
             self.again = true;
         }
-        if let Some(tab) = self.tabs.get_mut(index)
-            && let Some(opening) = tab.data.composer.take_announced()
-        {
+        if let Some(opening) = tab.data.composer.take_announced() {
             self.wiring
                 .hub()
                 .show_opening(&tab.key, opening.0.as_deref());
+        }
+    }
+
+    /// The same for the tabs that are not on screen: a message the reader
+    /// entered does not wait for them to look. Those on screen go on after
+    /// their composer took the frame's keys.
+    pub(crate) fn send_held_behind(&mut self) {
+        // a picture being marked may be one a held message waits for
+        if self.canvas.is_some() {
+            return;
+        }
+        for index in 0..self.tabs.len() {
+            let Some(serial) = self
+                .tabs
+                .get(index)
+                .filter(|tab| tab.data.composer.waits_to_send())
+                .map(|tab| tab.serial)
+            else {
+                continue;
+            };
+            if self.resource_visible(Resource::Session(serial)) {
+                continue;
+            }
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            tab.data.sync_facts(self.wiring.hub());
+            let snap = std::sync::Arc::clone(tab.data.facts());
+            let composer = &mut tab.data.composer;
+            composer.set_controller(&snap.controller.client, snap.controller.ours);
+            composer.set_settings(&snap.facts.provider, &snap.model, &snap.effort);
+            composer.reconcile_planning(&snap);
+            self.send_held_at(index);
         }
     }
 

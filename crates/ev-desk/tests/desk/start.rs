@@ -635,8 +635,11 @@ fn completing_a_pending_start_does_not_select_it_over_another_tab() {
     assert!(!rig.desk().pending_setup_shown("Preparing workspace"));
 }
 
+/// A start that ends behind another tab takes neither the screen nor the
+/// keyboard, and what the reader entered for it goes out all the same: a
+/// message must not wait unsaid for a look at its tab.
 #[test]
-fn background_start_keeps_its_handoff_until_presented() {
+fn a_background_start_sends_what_was_entered_and_takes_nothing() {
     let (mut rig, ledger) = rig();
     ledger.live.store(true, Ordering::SeqCst);
     ledger.hold.store(true, Ordering::SeqCst);
@@ -645,21 +648,38 @@ fn background_start_keeps_its_handoff_until_presented() {
     rig.settle("the create is in progress", |_| {
         !ledger.volumes.lock().unwrap().is_empty()
     });
+    rig.type_text("then run the tests");
+    rig.enter(false);
+    rig.type_text("not entered");
     let id = ledger.volumes.lock().unwrap()[0].1.id.clone();
     let other = SessionKey::new("alpha", "elsewhere");
     rig.desk().open_session(&other);
     rig.pump();
     ledger.hold.store(false, Ordering::SeqCst);
-    rig.settle("the new session opens in the background", |desk| {
-        desk.tabs().len() == 2
+    rig.settle("both go out from the background", |desk| {
+        desk.tabs().len() == 2 && sent(&ledger).len() == 2
     });
     assert_eq!(rig.desk().active_key(), Some(&other));
-    assert_eq!(ledger.sent.lock().unwrap().as_slice(), []);
+    rig.type_text("here");
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "here");
     let started = SessionKey::new("alpha", &id);
+    let texts: Vec<_> = ledger
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(key, command)| match command {
+            Command::PlanQueue { text, .. } if key == &started => text.clone(),
+            other => panic!("{other:?} to {key:?}"),
+        })
+        .collect();
+    assert_eq!(texts, ["app review the checkout", "then run the tests"]);
     rig.desk().open_session(&started);
-    rig.settle("the presented handoff sends", |_| ledger.sent.lock().unwrap().iter().any(|(key, command)| {
-        key == &started && matches!(command, Command::PlanQueue { text, expected_planning: false, .. } if text.contains("review the checkout"))
-    }));
+    rig.pump();
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "not entered"
+    );
 }
 
 #[test]

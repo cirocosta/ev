@@ -365,6 +365,8 @@ impl Desk {
             {
                 return Some("facts");
             }
+        } else if tab.data.composer.waits_to_send() && tab.data.unseen() {
+            return Some("held");
         } else if tab.data.watched() && tab.data.glance_stale() {
             return Some("glance");
         }

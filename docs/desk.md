@@ -104,8 +104,10 @@ the capture doesn't disappear if upstream access changes.
 
 The new conversation shows workspace preparation in the feed. Desk holds the
 first message until setup succeeds and confirms the session identity before
-sending or uploading its photos. If you edit the handed-off draft or Desk
-can't confirm the session, review and send manually. **Retry** reuses the
+sending or uploading its photos, and then sends it whether or not that tab
+is on screen. If you edit the handed-off draft or Desk can't confirm the
+session, review and send manually. If the server refuses a held message,
+it and those after it return to the box. **Retry** reuses the
 original create request and session identity. Closing Desk doesn't cancel
 accepted setup, but a first draft still waiting for setup isn't restored
 after restarting Desk.

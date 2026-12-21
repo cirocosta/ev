@@ -717,6 +717,13 @@ impl FeedTab {
         }
     }
 
+    /// Whether the slot holds a snapshot neither the rows nor the facts
+    /// were taken from.
+    pub(crate) fn unseen(&self) -> bool {
+        let generation = self.slot.generation();
+        generation != self.facts_seen && generation != self.seen
+    }
+
     pub(crate) fn facts_stale(&self, details: bool) -> bool {
         let generation = self.slot.generation();
         if generation == self.facts_seen || generation == self.seen {
