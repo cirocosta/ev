@@ -2843,3 +2843,35 @@ fn a_narrow_turn_end_cuts_its_words_to_the_column() {
         }
     }
 }
+
+/// The chip of inline code reaches one point past its glyphs: at two, it
+/// all but closed the space to the words beside it.
+#[test]
+fn an_inline_code_chip_leaves_the_space_beside_it() {
+    let rig = crate::common::Rig::with_journal(&crate::common::journal(&[(
+        "say",
+        "run `ab` then `abcdef` now",
+    )]));
+    let mut widths: Vec<f32> = rig
+        .script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .map(|(i, _)| i)
+        .filter(|i| {
+            i.glyph_slot().is_none()
+                && i.fill_paint()
+                    == ev_draw::color::Paint::indexed(ev_desk::theme::slots::CODE_TINT)
+                && (i.corner_radius() - 3.0).abs() < 0.1
+        })
+        .map(|i| i.rect().w)
+        .collect();
+    widths.sort_by(f32::total_cmp);
+    let [short, long] = widths[..] else {
+        panic!("two chips: {widths:?}");
+    };
+    // two glyphs and six, and the same reach on each side of both
+    let reach = (3.0 * short - long) / 4.0;
+    assert!((reach - 1.0).abs() < 0.05, "{reach}: {widths:?}");
+}

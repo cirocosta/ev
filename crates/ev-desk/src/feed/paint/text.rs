@@ -80,6 +80,10 @@ fn block_top(row: &FeedRow, user: bool) -> f32 {
 /// The height of the control that opens or closes a cut message.
 const CONTROL: f32 = 24.0;
 
+/// How far the chip of inline code reaches past its glyphs. The space
+/// beside it is under 4 points, so more closes it to the next word.
+const CHIP_REACH: f32 = 1.0;
+
 /// The style of a span over `base`.
 pub fn span_style(st: &Styles, base: TextStyle, style: SpanStyle) -> TextStyle {
     let mut s = base;
@@ -229,8 +233,8 @@ fn inline_in(
 
 /// The fill behind an inline code span, as the old viewer draws it: the
 /// text color at 7 percent, 1.3 times the font size tall, centered on the
-/// line, reaching 2 points past the glyphs on each side (the glyphs do
-/// not move), with 3 point corners.
+/// line, reaching [`CHIP_REACH`] past the glyphs on each side (the glyphs
+/// do not move), with 3 point corners.
 fn code_fill(
     c: &mut Canvas,
     placed: &Placed,
@@ -250,7 +254,12 @@ fn code_fill(
     let tall = size * 1.3;
     for rect in &rects {
         let middle = at.y + rect.y + rect.h / 2.0;
-        let fill = Rect::new(at.x + rect.x - 2.0, middle - tall / 2.0, rect.w + 4.0, tall);
+        let fill = Rect::new(
+            at.x + rect.x - CHIP_REACH,
+            middle - tall / 2.0,
+            rect.w + 2.0 * CHIP_REACH,
+            tall,
+        );
         c.quad_over(fill, slots::CODE_TINT, 3.0);
     }
 }
