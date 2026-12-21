@@ -1,0 +1,185 @@
+//! The assistants of the sidebar's header, through the window over a
+//! source whose server moves its assistant on to another session.
+
+use crate::common;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use common::{Rig, calm, png};
+use ev_desk::app::Setup;
+use ev_live::{Command, DirectoryUpdate, Firehose, Params, RequestError, SessionKey, Source};
+
+/// What the source was asked, and how it answers.
+#[derive(Default)]
+pub struct Server {
+    /// The assistant went on in its second session.
+    moved: AtomicBool,
+    /// The status of the listed assistant.
+    status: Mutex<Option<ev_live::SessionStatus>>,
+    uploaded: Mutex<Vec<SessionKey>>,
+    sent: Mutex<Vec<(SessionKey, Command)>>,
+}
+
+struct Assisted(Arc<Server>);
+
+fn chapter(at: u8) -> String {
+    format!("a000000{at}")
+}
+
+impl Source for Assisted {
+    fn follow(
+        &self,
+        session: SessionKey,
+        _after: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let life = format!("life-{}", session.id);
+            let _ = out.send(common::started_session(&session.id, &life)).await;
+            cancel.cancelled().await;
+        })
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        let status = self.0.status.lock().unwrap().take();
+        Box::pin(async move {
+            let summary = ev_live::Summary {
+                key: SessionKey::new("alpha", &chapter(1)),
+                title: "Assistant".into(),
+                status: status.unwrap_or(ev_live::SessionStatus::Idle),
+                updated_ms: 1,
+                parent: None,
+                depth: 0,
+                cwd: "".into(),
+                activity: "".into(),
+                last_turn: None,
+                project: None,
+                extra: Some(Arc::new(ev_live::Extra {
+                    assistant: true,
+                    ..ev_live::Extra::default()
+                })),
+            };
+            let _ = out
+                .send(DirectoryUpdate::Listing {
+                    machine: "alpha".into(),
+                    sessions: vec![summary],
+                })
+                .await;
+            cancel.cancelled().await;
+        })
+    }
+
+    common::record_bound_commands!();
+
+    fn request(
+        &self,
+        session: SessionKey,
+        command: Command,
+    ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
+        self.0.sent.lock().unwrap().push((session, command));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn upload(
+        &self,
+        session: SessionKey,
+        image: ev_live::Image,
+        _progress: Arc<dyn Fn(usize) + Send + Sync>,
+        _: ev_live::SubmitBinding,
+    ) -> ev_live::BoxFuture<'static, Result<ev_protocol::Attachment, ev_live::UploadError>> {
+        let mut uploaded = self.0.uploaded.lock().unwrap();
+        uploaded.push(session);
+        let attachment = ev_protocol::Attachment {
+            reference: format!("blob-{}", uploaded.len()),
+            name: String::new(),
+            mime: image.mime.clone(),
+            size: image.bytes.len() as u64,
+            width: 0,
+            height: 0,
+        };
+        Box::pin(async move { Ok(attachment) })
+    }
+
+    fn has_assistant(&self, _machine: Arc<str>) -> ev_live::BoxFuture<'static, bool> {
+        Box::pin(async { true })
+    }
+
+    fn assistant(
+        &self,
+        machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
+        let id = chapter(1 + u8::from(self.0.moved.load(Ordering::SeqCst)));
+        Box::pin(async move {
+            Ok(ev_live::CreatedSession {
+                key: SessionKey::new(&machine, &id),
+                incarnation: Some(format!("life-{id}")),
+            })
+        })
+    }
+}
+
+fn rig(server: &Arc<Server>) -> Rig {
+    let mut setup = Setup::new(Arc::new(Assisted(Arc::clone(server))));
+    setup.restored.sidebar_open = true;
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the machine says it has an assistant", |desk| {
+        desk.sidebar().snapshot().machines.len() == 1
+    });
+    for _ in 0..5 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    rig
+}
+
+#[test]
+fn the_next_chapter_takes_the_draft_and_its_images_with_it() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    let row = "Assistant, alpha";
+    rig.click_label(row);
+    rig.settle("the assistant is open", |desk| {
+        desk.tabs()
+            .active_tab()
+            .is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
+    });
+    rig.type_text("half a thought");
+    rig.queue_paste(None, Some(png(8, 8)));
+    rig.settle("the image is up", |desk| {
+        desk.feed()
+            .is_some_and(|tab| tab.composer.attach.ready().is_ok_and(|a| a.len() == 1))
+    });
+    server.moved.store(true, Ordering::SeqCst);
+    rig.click_label(row);
+    let next = SessionKey::new("alpha", &chapter(2));
+    rig.settle("the next chapter is on screen", |desk| {
+        desk.active_key() == Some(&next)
+    });
+    rig.settle("the image goes to the new session", |desk| {
+        desk.feed()
+            .is_some_and(|tab| tab.composer.attach.ready().is_ok_and(|a| a.len() == 1))
+            && server.uploaded.lock().unwrap().last() == Some(&next)
+    });
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "half a thought"
+    );
+    rig.enter(false);
+    rig.settle("it is sent to the new session with its image", |_| {
+        server.sent.lock().unwrap().iter().any(|(key, command)| {
+            key == &next
+                && matches!(command, Command::Submit { text, attachments, .. } | Command::PlanQueue { text, attachments, .. }
+                    if text == "half a thought" && attachments.len() == 1)
+        })
+    });
+}

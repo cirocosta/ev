@@ -69,6 +69,13 @@ impl Desk {
                 }
             }
         }
+        for summary in snap.assistants.iter() {
+            if let Some(at) = self.tabs.find(&summary.key)
+                && let Some(tab) = self.tabs.get_mut(at)
+            {
+                tab.data.composer.follows_chapters();
+            }
+        }
         let unnamed = Arc::clone(
             self.assistants
                 .unnamed
@@ -197,8 +204,8 @@ impl Desk {
             self.assistants.opening.retain(|name| name != machine);
         }
         self.again = true;
-        let key = match answer {
-            Ok(created) => created.key,
+        let (key, incarnation) = match answer {
+            Ok(created) => (created.key, created.incarnation),
             Err(error) => {
                 // unasked for, a failure is no news: the conversation that
                 // is open still works
@@ -222,11 +229,17 @@ impl Desk {
                     .session(&tab.key)
                     .is_some_and(|summary| summary.is_assistant())
         });
-        let Some(old) = old.map(|tab| Resource::Session(tab.serial)) else {
+        let Some((from, old)) = old.map(|tab| (tab.key.clone(), Resource::Session(tab.serial)))
+        else {
             return;
         };
+        // a box that cannot move yet keeps its tab: the next click asks again
+        if !self.box_can_move(&from, &key) {
+            return;
+        }
         let shown = self.command_resource() == Some(old);
         let new = self.ensure_tab(&key);
+        self.move_draft(&from, &key, incarnation);
         self.panes.replace(old, new);
         if shown {
             self.panes.select(new);
@@ -236,5 +249,35 @@ impl Desk {
         if shown {
             self.focus_selected();
         }
+    }
+
+    fn box_can_move(&self, from: &SessionKey, to: &SessionKey) -> bool {
+        let composer = |key| self.tabs.find(key).and_then(|at| self.tabs.get(at));
+        composer(from).is_some_and(|tab| tab.data.composer.can_hand_on())
+            && composer(to).is_none_or(|tab| !tab.data.composer.has_local_work())
+    }
+
+    /// The draft belongs to the conversation, not to one of its sessions.
+    fn move_draft(&mut self, from: &SessionKey, to: &SessionKey, incarnation: Option<String>) {
+        let Some(at) = self.tabs.find(from) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(at) else {
+            return;
+        };
+        let mut held = std::mem::take(&mut tab.data.composer);
+        let mut work = Vec::new();
+        if let Some(at) = self.tabs.find(to)
+            && let Some(tab) = self.tabs.get_mut(at)
+        {
+            work = held.hand_on(&mut tab.data.composer, incarnation);
+        }
+        if let Some(tab) = self.tabs.get_mut(at) {
+            tab.data.composer = held;
+        }
+        for work in work {
+            self.attach_start(to, work);
+        }
+        self.start_checks(to);
     }
 }

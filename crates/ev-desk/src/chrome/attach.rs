@@ -172,6 +172,9 @@ pub struct Attachments {
     /// Changes when a reader changes the draft's images, excluding work progress.
     content_revision: u64,
     local: bool,
+    /// The draft can move to another session, which has none of these
+    /// images: their pixels stay until the chips go.
+    keeps_pixels: bool,
 }
 
 /// The exact local chip version an annotation may replace.
@@ -247,13 +250,61 @@ impl Attachments {
             .filter(|chip| ids.contains(&chip.id))
             .filter_map(|chip| {
                 // A Home worker can finish after the composer has moved to the tab.
-                if chip.state == State::Preparing && chip.owner.is_none() {
+                if chip.state == State::Preparing
+                    && chip
+                        .owner
+                        .as_ref()
+                        .and_then(SubmitBinding::incarnation)
+                        .is_none()
+                {
                     chip.bind(binding.clone());
                 }
                 (chip.state == State::Local)
                     .then(|| chip.upload(chip.prepared.clone().expect("local pixels")))
             })
             .collect()
+    }
+
+    pub(crate) fn keep_pixels(&mut self) {
+        self.keeps_pixels = true;
+    }
+
+    /// Forgets the session that holds the images: the box moved to another.
+    /// Returns the work that reads again what has to be read.
+    pub(crate) fn disown(&mut self) -> Vec<Work> {
+        self.local = true;
+        self.restore_checked = None;
+        let mut work = Vec::new();
+        for chip in &mut self.chips {
+            // an answer for the old session must not land here
+            chip.ticket = ticket();
+            chip.owner = None;
+            chip.saved_incarnation = None;
+            if matches!(chip.state, State::Failed(_)) {
+                continue;
+            }
+            if chip.state == State::Checking {
+                self.checks.push(chip.id);
+            } else if let Some(prepared) = &chip.prepared {
+                chip.detail = fmt::bytes(prepared.bytes.len() as u64);
+                chip.state = State::Local;
+            } else if matches!(chip.source, Source::Lost) {
+                chip.fail(
+                    "This image stayed with the earlier session. Remove it and attach it again."
+                        .into(),
+                );
+            } else {
+                chip.state = State::Preparing;
+                "Preparing".clone_into(&mut chip.detail);
+                work.push(Work::Prepare {
+                    ticket: chip.ticket,
+                    source: chip.source.clone(),
+                    cancel: Arc::clone(&chip.cancel),
+                });
+            }
+        }
+        self.saved_revision += 1;
+        work
     }
 
     pub fn chips(&self) -> &[Chip] {
@@ -769,6 +820,7 @@ impl Attachments {
     /// box when it failed.
     pub fn uploaded(&mut self, ticket: u64, answer: Result<Attachment, UploadError>) -> Reply {
         let mut reply = Reply::default();
+        let keeps_pixels = self.keeps_pixels;
         let Some(chip) = self.by_ticket(ticket) else {
             return reply;
         };
@@ -778,7 +830,9 @@ impl Attachments {
                 attachment.name.clone_from(&chip.name);
                 chip.detail = fmt::bytes(attachment.size);
                 // A completed upload only needs the server reference and thumbnail.
-                chip.prepared = None;
+                if !keeps_pixels {
+                    chip.prepared = None;
+                }
                 chip.state = State::Ready(attachment);
             }
             Err(error) => {

@@ -2414,7 +2414,7 @@ impl Desk {
         let snap = Arc::clone(tab.data.facts());
         let hub = self.wiring.hub();
         let composer = &mut tab.data.composer;
-        let Some((aim, binding)) = composer.start_setup(&snap, hub, key) else {
+        let Some((aim, binding, chips)) = composer.start_setup(&snap, hub, key) else {
             return;
         };
         match aim {
@@ -2443,8 +2443,6 @@ impl Desk {
             None => {}
         }
         let key = key.clone();
-        // only what was entered: an image still above the box goes nowhere
-        let chips = composer.held_chips();
         for work in composer.attach.start_uploads_of(&chips, &binding) {
             self.attach_start_bound(&key, work, binding.clone());
         }

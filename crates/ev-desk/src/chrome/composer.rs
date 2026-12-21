@@ -388,6 +388,9 @@ struct SlashSent {
 struct StartGuard {
     incarnation: Option<String>,
     aim: Option<Aim>,
+    /// The box moved from another session: all its images go up, not only
+    /// those of held messages.
+    moved: bool,
 }
 
 /// A message the reader sent that waits for the session, or for the
@@ -1010,8 +1013,55 @@ impl Composer {
             return;
         }
         if !self.held.is_empty() || aim.is_some() || !self.attach.is_empty() {
-            self.start_guard = Some(StartGuard { incarnation, aim });
+            self.start_guard = Some(StartGuard {
+                incarnation,
+                aim,
+                moved: false,
+            });
         }
+    }
+
+    /// This is an assistant's box, whose draft follows its next chapter.
+    pub(crate) fn follows_chapters(&mut self) {
+        self.attach.keep_pixels();
+    }
+
+    /// Whether the draft can leave for another session: nothing in the box
+    /// waits for an answer only this session gets.
+    pub(crate) fn can_hand_on(&self) -> bool {
+        !self.sending()
+            && self.retry.is_none()
+            && self.slash_sent.is_none()
+            && self.start_guard.is_none()
+            && self.held.is_empty()
+    }
+
+    /// Moves the unsent draft into `next`, the empty box of the session the
+    /// conversation goes on in. Returns the image work to run there.
+    pub(crate) fn hand_on(
+        &mut self,
+        next: &mut Composer,
+        incarnation: Option<String>,
+    ) -> Vec<crate::chrome::attach::Work> {
+        std::mem::swap(&mut self.field, &mut next.field);
+        std::mem::swap(&mut self.attach, &mut next.attach);
+        std::mem::swap(&mut self.staged, &mut next.staged);
+        std::mem::swap(&mut self.draft, &mut next.draft);
+        std::mem::swap(&mut self.aim, &mut next.aim);
+        // revisions of two boxes can be equal: both records are written
+        for composer in [self, &mut *next] {
+            composer.saved = (u64::MAX, u64::MAX);
+            composer.saved_chips = u64::MAX;
+        }
+        if next.attach.is_empty() {
+            return Vec::new();
+        }
+        next.start_guard = Some(StartGuard {
+            incarnation,
+            aim: None,
+            moved: true,
+        });
+        next.attach.disown()
     }
 
     /// The session was just made and is not known to be the live one yet.
@@ -1107,7 +1157,7 @@ impl Composer {
         snap: &ev_live::SessionSnap,
         hub: &Hub,
         session: &SessionKey,
-    ) -> Option<(Option<Aim>, SubmitBinding)> {
+    ) -> Option<(Option<Aim>, SubmitBinding, Vec<u64>)> {
         let guard = self.start_guard.as_ref()?;
         let Some(expected) = guard.incarnation.as_deref().filter(|id| !id.is_empty()) else {
             self.return_held();
@@ -1131,7 +1181,7 @@ impl Composer {
             );
             return None;
         }
-        let aim = guard.aim;
+        let (aim, moved) = (guard.aim, guard.moved);
         let chips = self.attach.ready_ids();
         if let Some(held) = self.held.front()
             && !held.chips.iter().all(|id| chips.contains(id))
@@ -1142,7 +1192,10 @@ impl Composer {
         }
         self.start_guard = None;
         self.start_binding = Some(binding.clone());
-        Some((aim, binding))
+        // only what was entered: an image still above the box goes nowhere,
+        // unless the whole box moved here
+        let upload = if moved { chips } else { self.held_chips() };
+        Some((aim, binding, upload))
     }
 
     pub(crate) fn draft_revision(&self) -> (u64, u64) {
