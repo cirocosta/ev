@@ -154,8 +154,8 @@ current turn or proposal when presenting actions on those objects.
 | --- | --- |
 | `id`, `cwd` | The session id and its working directory. |
 | `incarnation` | A durable identity assigned at creation. Older journals can lack it. Use it to guard input and archive requests. |
-| `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a server-managed workspace is not ready), or `closed`. |
-| `provisioning` | Present for a managed workspace. `ready` says whether setup finished. Use the last attempt's `error.code` to classify a failure and `error.message` for detail. `pool_capacity` means no MicroVM slot was free. Retry the same creation request with the same ID once a slot frees up; successful setup clears the error. |
+| `status` | `idle`, `running`, `approval` (a tool call waits for a decision), `question` (the model waits for an answer), `provisioning` (a workspace is not ready), or `closed`. |
+| `provisioning` | Present for a managed or volume workspace. `ready` says whether setup finished. Use the last attempt's `error.code` to classify a failure and `error.message` for detail. `pool_capacity` means no MicroVM slot was free. Retry the same creation request with the same ID once a slot frees up; successful setup clears the error. A session [recorded before its sources](http-api-routes.md#volumes) queues input meanwhile; retry it with `POST /v1/sessions/{id}/workspace`. |
 | `title`, `meta` | The shown title, and the title and description that a person set. `meta.title_revision` and `meta.description_revision` are the `seq` of the record that last set or cleared each one, absent when none did. |
 | `provider`, `model`, `effort` | The settings that the next turn uses. |
 | `permissions` | The permission mode, fixed when the session started: `full-access`, `ask`, or `read-only`. Servers before this field leave it out. |
@@ -172,7 +172,7 @@ current turn or proposal when presenting actions on those objects.
 | `project_id`, `project_revision` | The work project of the session and the revision that `project.move` expects. |
 | `watchers`, `shells` | The number of open event streams and of running shells. |
 
-Other fields appear only when relevant, including `goal`, `plan`, `parent`, `fork`, `archive`, and `repo`. The [server fixture](../crates/ev-server/tests/fixtures/http-v9.json) checks creation and invalid inputs.
+Other fields appear only when relevant, including `goal`, `plan`, `parent`, `fork`, `archive`, `repo`, and `assistant` (see [the assistant](http-api-routes.md#assistant)). The [server fixture](../crates/ev-server/tests/fixtures/http-v9.json) checks creation and invalid inputs.
 
 ## Session control
 
