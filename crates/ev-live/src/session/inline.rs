@@ -8,9 +8,9 @@
 //! The child's rows keep their revisions and take new ids, so two
 //! sessions with equal ids, two children, or one child shown under two
 //! calls never collide: an id is a mix of the child's session, the id of
-//! the call's `Child` row, and the child's own id. Bodies are shared except
-//! when an attachment row first acquires its blob source. A body that names
-//! another row of the child (a link to a shell run) still holds its own id.
+//! the call's `Child` row, and the child's own id. Bodies are shared unless
+//! they need a source, a remapped delegation target, or an image fallback.
+//! A link to a shell run still holds the child's own row id.
 //!
 //! The published tree is kept, not built again: a change to the parent's
 //! rows is applied to it region by region, and a change to a child is the
@@ -39,7 +39,7 @@ use rustc_hash::FxHashMap;
 
 use super::{Folder, SessionSnap};
 use crate::directory::SessionKey;
-use crate::row::model::AttachmentsRow;
+use crate::row::model::{AttachmentsRow, BlockKind};
 use crate::row::{Kind, Row, RowBody, RowId, mix};
 use crate::tree::{Change, Tree};
 
@@ -119,6 +119,16 @@ impl Inline {
                             *target = remap(self.salt, *target);
                         }
                         Arc::new(RowBody::Note(inline))
+                    }
+                    RowBody::Text(block) if matches!(block.kind, BlockKind::Image { .. }) => {
+                        // The parent feed cannot resolve a path against the
+                        // child's workspace. Keep only the alt text here.
+                        let mut alt = block.clone();
+                        alt.kind = BlockKind::Paragraph;
+                        if alt.text.is_empty() {
+                            alt.text = Arc::from("Image");
+                        }
+                        Arc::new(RowBody::Text(alt))
                     }
                     RowBody::Attachments(attachments) if attachments.source.is_none() => {
                         Arc::new(RowBody::Attachments(AttachmentsRow {

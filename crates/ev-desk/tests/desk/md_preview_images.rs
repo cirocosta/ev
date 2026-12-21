@@ -396,8 +396,8 @@ fn files_picture_opens_without_its_conversation_tab() {
             rig.desk().preview().is_some(),
             "Files picture, restored={restored}"
         );
-        rig.settle("the Files picture draws", |desk| {
-            desk.preview_drawn().is_some()
+        rig.settle("the Files picture draws after its workspace read", |desk| {
+            !requests.lock().unwrap().is_empty() && desk.preview_drawn().is_some()
         });
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
@@ -530,6 +530,84 @@ fn feed_png_and_jpeg_paint_inline_and_open_without_another_read() {
             .iter()
             .all(|request| request.root == expected.root && request.session == expected.session)
     );
+}
+
+#[test]
+fn an_inlined_child_image_never_reads_the_parents_workspace() {
+    use ev_desk::feed::view::FeedTab;
+    use ev_live::RowBody;
+
+    // Both machines have /w/plot.png, with different contents.
+    let parent = "a".repeat(32);
+    let (root, child) = crate::inline::parent(&parent, "beta");
+    let key = SessionKey::new("beta", &child);
+    let child_journal = crate::inline::child_journal(&parent, "![Child plot](plot.png)");
+    let mut journal = common::Fixture::parse(&root);
+    journal
+        .children
+        .insert(child, common::Fixture::parse(&child_journal).events);
+    let (registration, _retire) = ev_live::DirectoryRoute::staged();
+    let requests = Requests::default();
+    let mut setup = Setup::new(Arc::new(ImageSource {
+        journal,
+        requests: Arc::clone(&requests),
+        held: Mutex::default(),
+        text: String::new(),
+        save: Mutex::default(),
+        registration: Some(Arc::new(Mutex::new((registration, 60)))),
+    }));
+    setup.open = vec![SessionKey::new("alpha", &parent)];
+    let mut rig = Rig::with_setup(setup, Arc::new(ev_live::Firehose::new(common::calm())));
+    rig.settle("parent journal is live", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().status == ev_live::Status::Live)
+    });
+    let (index, id) = common::screen::rows_where(&mut rig, |r| matches!(r, RowBody::Child(_)))[0];
+    let before = FeedTab::raster_work_here();
+    rig.desk().toggle_inline_child(index, id);
+    rig.settle("child plot spliced into the parent feed", |desk| {
+        desk.feed()
+            .unwrap()
+            .snapshot()
+            .rows
+            .iter()
+            .any(|r| matches!(&*r.body, RowBody::Text(b) if &*b.text == "Child plot"))
+    });
+    let (_, row) = common::screen::rows_where(
+        &mut rig,
+        |r| matches!(r, RowBody::Text(b) if &*b.text == "Child plot"),
+    )[0];
+    let shown = common::screen::painted(&mut rig, row);
+    assert_eq!(
+        FeedTab::raster_work_here(),
+        before,
+        "no parent path lookup or read"
+    );
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(shown.has("Child plot"));
+
+    rig.desk().open_session(&key);
+    rig.nudge();
+    assert_eq!(rig.desk().feed().unwrap().key(), &key);
+    rig.settle("the child's own tab shows the image from beta", |desk| {
+        desk.feed()
+            .unwrap()
+            .view()
+            .surface()
+            .shown_rows()
+            .any(|row| {
+                row.chunk.is_some_and(|chunk| {
+                    chunk
+                        .images()
+                        .iter()
+                        .any(|image| (image.rect.w - 100.0).abs() < 0.1)
+                })
+            })
+    });
+    let reads = requests.lock().unwrap();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].session, key);
+    assert_eq!(&*reads[0].path, "plot.png");
 }
 
 #[test]

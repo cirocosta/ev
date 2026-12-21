@@ -23,7 +23,7 @@ fn line(seq: u64, kind: &str, payload: &serde_json::Value) -> String {
 }
 
 /// A session that delegated a call.
-fn parent(id: &str, machine: &str) -> (String, String) {
+pub(super) fn parent(id: &str, machine: &str) -> (String, String) {
     let child = child_id(id, "call");
     let lines = [
         line(
@@ -58,7 +58,7 @@ fn parent(id: &str, machine: &str) -> (String, String) {
     (lines.join("\n"), child)
 }
 
-fn child_journal(parent: &str) -> String {
+pub(super) fn child_journal(parent: &str, answer: &str) -> String {
     let id = child_id(parent, "call");
     [
         line(
@@ -72,11 +72,7 @@ fn child_journal(parent: &str) -> String {
             "message",
             &json!({"role": "user", "text": "the child's task"}),
         ),
-        line(
-            4,
-            "message",
-            &json!({"role": "assistant", "text": "found it inside the child"}),
-        ),
+        line(4, "message", &json!({"role": "assistant", "text": answer})),
     ]
     .join("\n")
 }
@@ -111,7 +107,10 @@ fn child_row(rig: &mut Rig, nth: usize) -> (usize, u64) {
 #[test]
 fn a_click_on_a_child_row_opens_the_child_in_place_and_a_second_closes_it() {
     let (journal, _) = parent("fixture", "");
-    let children = [(child_id("fixture", "call"), child_journal("fixture"))];
+    let children = [(
+        child_id("fixture", "call"),
+        child_journal("fixture", "found it inside the child"),
+    )];
     let list: Vec<(&str, &str)> = children
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
