@@ -51,3 +51,15 @@ render. Scripts, external resources and page navigation are disabled.
 For an interactive or multi-file site, serve it and open its
 address in the normal browser tab. Where the native browser is unavailable,
 the source stays in the editor.
+
+## CSV and TSV
+
+For `.csv` and `.tsv`, **Open Preview** shows a read-only grid of the
+current draft. Use **Earlier columns** and **Later columns** to page
+through a wide table. The grid displays literal text and clips long
+values and oversized tables. Choose **Open Preview** again to edit the
+full text.
+
+The focused grid publishes visible cells to macOS accessibility with
+their row and column and the full decoded value. An empty field has an
+empty value. Missing fields in short rows have no accessibility element.

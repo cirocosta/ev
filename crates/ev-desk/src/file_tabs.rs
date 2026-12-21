@@ -721,6 +721,9 @@ impl Desk {
     pub(crate) fn show_file_editor(&mut self, serial: u64) {
         if let Some(tab) = self.views.file_mut(serial) {
             tab.toggle_json = tab.json.is_some();
+            if TableFormat::of(&tab.identity.path).is_some() {
+                self.set_file_mode(serial, FileMode::Edit);
+            }
         }
         self.show_file(serial);
     }
@@ -889,7 +892,7 @@ impl Desk {
         if TableFormat::of(&tab.identity.path).is_none() {
             return false;
         }
-        if *tab.host.phase() == Phase::Ready {
+        if *tab.host.phase() == Phase::Ready && tab.host.editor().files.discard.is_none() {
             let mode = match tab.next_mode.unwrap_or(tab.mode) {
                 FileMode::Preview => FileMode::Edit,
                 _ => FileMode::Preview,

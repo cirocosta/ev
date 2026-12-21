@@ -50,6 +50,29 @@ fn csv_preview_round_trips_the_same_dirty_editor_and_cursor() {
 }
 
 #[test]
+fn closing_a_table_draft_reveals_the_editor_and_cancels_pending_preview() {
+    let (mut rig, _) = with_file("report.csv", "Market,Change\n");
+    let serial = rig.desk().views().shown.unwrap();
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.type_text("New");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.preview_shortcut();
+    wait_cell(&mut rig, "NewMarket");
+    rig.cmd('w', code::W);
+    assert!(rig.center_of("Cancel").is_some());
+    rig.preview_shortcut();
+    rig.click_label("Cancel");
+    assert!(rig.desk().views().shown_file().unwrap().dirty());
+
+    let toggle = ev_desk::keys::Action::ToggleFilePreview.menu_id();
+    rig.script.command(ev_host::Command::Menu(toggle));
+    rig.desk().close_view(serial);
+    rig.nudge();
+    rig.click_label("Discard draft");
+    assert!(rig.desk().views().get(serial).is_none());
+}
+
+#[test]
 fn tsv_preview_uses_the_palette_and_pages_across_wide_records() {
     let keymap =
         ev_desk::shortcuts::Keymap::decode(Some(br#"{"app.file_preview":"cmd-shift-p"}"#)).unwrap();
