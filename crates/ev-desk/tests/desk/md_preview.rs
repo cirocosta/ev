@@ -1998,3 +1998,89 @@ fn html_preview_native_return_respects_rebinding_and_preserves_dirty_source() {
     let doc = tab.host.editor().document();
     assert_eq!((doc.text(), doc.cursor()), (draft, cursor));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn html_preview_closes_with_the_clean_source() {
+    let (mut rig, _) = with_file("report.html", "<h1>Report</h1>");
+    let source = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    let preview = rig.desk().views().shown.unwrap();
+    assert_ne!(source, preview);
+    rig.desk().close_view(source);
+    rig.nudge();
+    assert!(rig.desk().views().get(source).is_none());
+    assert!(rig.desk().views().get(preview).is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn html_preview_discard_retires_the_tab_but_keeps_the_worker_slot_until_reply() {
+    use ev_desk::wiring::Mail;
+    use ev_host::Host as _;
+
+    let (mut rig, bus) = with_file("report.html", "<h1>Report</h1>");
+    let source = rig.desk().views().shown.unwrap();
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.type_text("<!-- unsaved -->");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.desk().views().shown_file().unwrap().dirty());
+    rig.desk().run(ev_desk::keys::Action::ToggleFilePreview);
+    let preview = rig.desk().views().shown.unwrap();
+    assert_ne!(source, preview);
+
+    // Hold the answer outside the inbox while the draft is discarded.
+    let inbox = rig.desk().inbox().clone();
+    let waker = rig.script.host().waker();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let held = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut other = Vec::new();
+            loop {
+                inbox.wait_for_mail().await;
+                while let Some(reply) = inbox.pop() {
+                    if let Mail::HtmlPreview(serial, html) = &reply {
+                        assert_eq!(*serial, preview);
+                        assert!(html.contains("unsaved"));
+                        for mail in other {
+                            inbox.push(mail, &waker);
+                        }
+                        return reply;
+                    }
+                    other.push(reply);
+                }
+            }
+        })
+        .await
+        .expect("HTML reply")
+    });
+    rig.nudge();
+    rig.desk().close_view(source);
+    rig.nudge();
+    assert!(rig.desk().views().get(preview).is_some());
+    rig.click_label("Discard draft");
+    assert!(rig.desk().views().get(source).is_none());
+    assert!(rig.desk().views().get(preview).is_none());
+
+    rig.desk().open_file("report.html", 0);
+    rig.settle("reopened source", |_| bus.file_calls().len() == 2);
+    load(&mut rig, &bus, 1, "<h1>Saved</h1>");
+    let reopened = rig.desk().views().shown.unwrap();
+    assert_ne!(source, reopened);
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(reopened));
+    assert_eq!(
+        rig.desk().notice(),
+        Some("An HTML snapshot is still preparing.")
+    );
+    inbox.push(held, &waker);
+    rig.nudge();
+    assert!(rig.desk().views().get(preview).is_none());
+    rig.preview_shortcut();
+    assert_ne!(rig.desk().views().shown, Some(reopened));
+    rig.click_label("Back to source");
+    assert_eq!(rig.desk().views().shown, Some(reopened));
+}
