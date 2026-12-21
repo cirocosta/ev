@@ -527,6 +527,7 @@ fn history(
     let mut open = None;
     let mut picked = None;
     let side = rv.selected_side();
+    let unknown = rv.side_unknown();
     let body = Style::row().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("history-body"), &body, |ui| {
         let list = Style::column().size(Sizing::GROW, Sizing::GROW);
@@ -669,7 +670,7 @@ fn history(
                     let id = Id::within(Id::new("commit"), Id::new(&commit.id));
                     let pick = Id::new("pick");
                     let pick_id = Id::within(ui.scoped(id), pick);
-                    let selected = side.is_none() && rv.history.selected == index;
+                    let selected = !unknown && side.is_none() && rv.history.selected == index;
                     let row = selectable(ui, row, pick_id, selected);
                     ui.container(id, &row, |ui| {
                         let nav = Style::row()
@@ -800,6 +801,11 @@ fn history(
                 if let Some(asked) = side_inspector(ui, styles, rv, side, panel) {
                     open = Some(asked);
                 }
+            } else if unknown {
+                let waiting = Style::column().size(Sizing::Fixed(panel), Sizing::GROW);
+                ui.container(Id::new("uncommitted"), &waiting, |ui| {
+                    state(ui, styles, "Loading changed files…");
+                });
             } else if let Some(commit) = inspector(ui, rv, clipboard, panel) {
                 open = Some(super::OpenReview::Commit(commit));
             }

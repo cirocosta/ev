@@ -1825,3 +1825,45 @@ fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
         assert_eq!(rig.script.host().clipboard.as_deref(), Some("aae\u{301}z"));
     }
 }
+
+#[test]
+fn heads_files_wait_until_the_uncommitted_side_is_known() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.resize(1440.0, 950.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    let id = "a".repeat(40);
+    draw_reply(
+        &mut rig,
+        &bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".into(),
+            head: Some(id.clone()),
+            ..Repository::default()
+        }),
+    );
+    wait_for(&mut rig, &bus, 3);
+    draw_reply(
+        &mut rig,
+        &bus,
+        1,
+        Answer::History(History {
+            commits: vec![Commit {
+                id,
+                parents: Vec::new(),
+                author: "Alex".into(),
+                date: "2026-11-19T09:00:00Z".into(),
+                subject: "The last commit".into(),
+                message: String::new(),
+            }],
+            ..History::default()
+        }),
+    );
+    // the counts of the uncommitted files are still out
+    assert!(rig.center_of("The last commit").is_some());
+    assert!(rig.center_of("Root commit").is_none(), "not HEAD yet");
+    assert!(rig.center_of("Loading changed files…").is_some());
+    draw_reply(&mut rig, &bus, 2, unstaged_summary(0));
+    assert!(rig.center_of("Root commit").is_some(), "a clean tree");
+}

@@ -391,6 +391,8 @@ pub struct Review {
     reader: Option<Box<pinned::Reader>>,
     reader_generation: u64,
     worktree_rows: [usize; 3],
+    /// Whether the server said what is uncommitted yet.
+    worktree_counted: bool,
     worktree_summary_unavailable: bool,
     worktree_roster_unavailable: bool,
     worktree_total: usize,
@@ -491,6 +493,7 @@ impl Review {
             pinned: None,
             worktree: None,
             worktree_rows: [0; 3],
+            worktree_counted: false,
             worktree_summary_unavailable: false,
             worktree_roster_unavailable: false,
             worktree_total: 0,
@@ -606,10 +609,20 @@ impl Review {
         }
     }
 
+    /// Whether History does not know yet what stands before HEAD: showing
+    /// HEAD then would be replaced at once by the uncommitted files.
+    fn side_unknown(&self) -> bool {
+        !self.worktree_counted
+            && !self.worktree_summary_unavailable
+            && self.history.pick == Pick::Auto
+            && self.search.text().trim().is_empty()
+    }
+
     fn accept_uncommitted(&mut self, changes: &[WorktreeFile]) {
         let uncommitted = Uncommitted::new(changes);
         self.worktree_rows = WorktreeSide::ALL.map(|side| uncommitted.side(side).0.len());
         self.worktree_total = changes.len();
+        self.worktree_counted = true;
         self.worktree_summary_unavailable = false;
         self.uncommitted = Some(uncommitted);
     }
@@ -869,6 +882,7 @@ impl Review {
                 self.worktree_answer(now, answer);
             } else if let Ok(Received::Answer(Answer::WorktreeSummary(summary))) = answer {
                 self.worktree_rows = [summary.unstaged, summary.staged, summary.conflicted];
+                self.worktree_counted = true;
                 self.worktree_summary_unavailable = false;
                 // the counts may have moved past the files read before
                 self.uncommitted = None;
@@ -1302,6 +1316,7 @@ impl Review {
     fn reset_repository(&mut self) {
         self.initialized = false;
         self.worktree_rows = [0; 3];
+        self.worktree_counted = false;
         self.worktree_summary_unavailable = false;
         self.search.set_text("");
         self.search_after = None;
