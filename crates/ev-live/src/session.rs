@@ -1266,7 +1266,13 @@ impl Folder {
         self.derive_rows();
         self.pending.news = false;
         if self.title.is_none() {
-            self.title = first_prompt(&self.transcript);
+            let state = &self.transcript.state;
+            // the assistant is not about its first message.
+            self.title = if state.session.assistant.is_some() {
+                Some(state.title.as_str().into())
+            } else {
+                first_prompt(&self.transcript)
+            };
         }
         let running = matches!(
             self.transcript.entries.last(),
