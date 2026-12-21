@@ -121,7 +121,8 @@ async fn github_pull_discussion_checks_revision() {
     }
     for (number, reads, state) in [
         (3, 2, json!(true)),
-        (4, 1, Value::Null),
+        // asked once more without the facts, which might be at fault
+        (4, 2, Value::Null),
         (5, 10, Value::Null),
         (6, 1, Value::Null),
         (7, 1, Value::Null),
