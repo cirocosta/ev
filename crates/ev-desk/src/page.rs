@@ -27,7 +27,7 @@ use crate::app::{Desk, Notice, NoticeHost};
 use crate::chrome::composer::{self, Outcome, View, show};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
-use crate::chrome::statusbar::{StatusText, status_bar};
+use crate::chrome::statusbar::{StatusText, composer_notice, status_bar};
 use crate::chrome::titlebar::{self as tabs, MenuButton};
 use crate::chrome::{empty, side, toolbar};
 use crate::feed::copy::{FeedClipboard, FeedCopy, row_text};
@@ -35,7 +35,7 @@ use crate::feed::paint::note;
 use crate::icons::{FloatMarks, Icon, Mark};
 use crate::pane_ops::{pane_scope, resource_scope};
 use crate::panes::{PaneId, Resource};
-use crate::theme::{size, slots};
+use crate::theme::{size, slots, space};
 
 /// The jump-to-latest button's side, how far above the feed's end it
 /// floats, and its chevron's.
@@ -150,19 +150,23 @@ impl Desk {
                 }
                 self.main_column(ui);
             });
+            // a notice no page shows takes its own strip under them all:
+            // floating, it covered the page's header and its controls
+            if let Some(notice) = self.notice.as_ref().filter(|notice| !notice.presented) {
+                let strip = Style::column()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .padding(Edges::xy(0.0, space::S8));
+                ui.container(Id::new("window-notice"), &strip, |ui| {
+                    composer_notice(ui, &notice.text, &self.styles);
+                });
+            }
             // a ready surface can wake the driver without an app request.
             let woke = std::mem::replace(&mut self.woke, "driver");
             let trace = self.meter.line(ui, woke);
-            let notice = self
-                .notice
-                .as_ref()
-                .filter(|notice| !notice.presented)
-                .map(|n| n.text.as_str());
-            if trace.is_some() || notice.is_some() {
+            if trace.is_some() {
                 let text = StatusText {
                     total: &self.texts.status_total,
                     trace,
-                    notice,
                 };
                 status_bar(ui, &self.sidebar.snapshot().machines, &text);
             }
@@ -928,7 +932,7 @@ impl Desk {
                 &mut self.notice,
                 NoticeHost::Resource(Resource::Session(serial)),
             ) {
-                crate::chrome::statusbar::composer_notice(ui, text, styles);
+                composer_notice(ui, text, styles);
             }
             let slot = crate::draft_editor::Slot {
                 pane_height,

@@ -14,8 +14,6 @@ pub struct StatusText<'a> {
     pub total: &'a str,
     /// The frame counters, when tracing.
     pub trace: Option<&'a str>,
-    /// What a click could not do, for a few seconds.
-    pub notice: Option<&'a str>,
 }
 
 /// Above the navigation area, clear of the input. The decoration lets
@@ -29,13 +27,6 @@ pub fn status_bar(ui: &mut Ui, machines: &[MachineSnap], text: &StatusText) {
         .fill(surface)
         .padding(Edges::xy(space::S8, space::S4));
     ui.floating_decoration(Id::new("status"), at, &panel, |ui| {
-        if let Some(notice) = text.notice {
-            let scroll =
-                Style::column().size(Sizing::GROW, Sizing::fit(0.0, ui.input().size.h * 0.25));
-            ui.scroll(Id::new("window-notice"), &scroll, |ui| {
-                ui.label(Id::new("notice"), notice, &caption, true);
-            });
-        }
         let Some(trace) = text.trace else {
             return;
         };

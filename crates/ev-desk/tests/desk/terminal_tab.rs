@@ -305,6 +305,11 @@ fn a_terminal_needs_a_session() {
     let notice = rig.desk().notice().expect("a notice").to_owned();
     assert!(notice.starts_with("No session open"), "{notice}");
     assert_eq!(source.stats().starts, 0);
+    rig.pump();
+    // under the page, not over the header or anything else one can click
+    let (_, y, _, h) = rig.rect_of(&notice).expect("the notice on screen");
+    let (_, height) = common::Rig::window_size();
+    assert!(y + h > height - 24.0, "the notice is at {y}, {h} tall");
 }
 
 #[test]
