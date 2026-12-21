@@ -390,7 +390,7 @@ doesn't close the main workbench.
 
 ## Inspect the transcript and context
 
-**Context** on a message opens the **Transcript** page on what that turn's
+**Context** on your message opens the **Transcript** page on what that turn's
 first model request held. **Inspect transcript and context** in Details, or
 the **Show Transcript** action, opens the page on the journal.
 

@@ -6,6 +6,7 @@ a session without losing its state. Build ev using the [README](../README.md).
 | I want to… | Read |
 | --- | --- |
 | Use the desktop workspace, editor, or Git view | [Desk](desk.md) |
+| Keep one lasting conversation with a machine | [The assistant](#the-assistant) |
 | Pair a phone or work from iOS | [iOS](ios.md) |
 | Connect a server, configure providers, or run remote work | [Remote](remote.md) |
 | Understand tools, approvals, files, and shell execution | [Tools](tools.md) |
@@ -38,6 +39,10 @@ starts the server in the background if necessary. Closing the client
 does not stop the server or the session. Run `ev serve` for a foreground
 server, or see [Remote](remote.md) for server configuration.
 
+A session recorded before its sources, as Desk starts them, keeps its
+queued input across a server restart, and the server goes on with the
+preparation. A failed preparation waits for you to retry it.
+
 ### Choose permissions before starting
 
 | Mode | What happens |
@@ -69,6 +74,33 @@ providers without naming a model selects the new connection's default.
 For an existing session, `/provider [NAME [MODEL]]`, `/model [ID]`, and
 `/effort [LEVEL]` show the current value without an argument and set the
 next turn's value with one. They do not change a turn in flight.
+
+## The assistant
+
+Each server has one assistant: a conversation for the machine that never
+ends. It is created on first use.
+
+```sh
+ev assistant                          # open it in the terminal
+ev assistant "what is running?"       # open it and send a message
+ev assistant --remote xps             # another machine's assistant
+ev show --answer assistant            # read without taking control
+```
+
+Without a terminal, `ev assistant` needs a message and prints the answer,
+like `ev ask --id assistant`. The word `assistant` also works wherever a
+command takes a session ID. `last` never selects it.
+
+It differs from other sessions:
+
+- You cannot close or archive it.
+- It works in a private folder on the server, not in your project, and
+  reads its instructions and skills again each time the server loads it.
+- A journal has a size limit, so the server keeps the conversation in
+  chapters. When an idle chapter passes 48 MiB, the next request starts a
+  new session in the same folder, with the same name and settings. The old
+  chapter closes, stays readable, and can then be archived and deleted. The
+  new one can read it.
 
 ## Work in the terminal
 
