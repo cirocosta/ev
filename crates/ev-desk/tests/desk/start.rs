@@ -29,6 +29,8 @@ struct Ledger {
     volumes: Mutex<Vec<(String, VolumeSessionCreate)>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
     failures: Mutex<VecDeque<RequestError>>,
+    /// Errors for the next commands; empty: accept.
+    refusals: Mutex<VecDeque<RequestError>>,
     hold: AtomicBool,
     route: Mutex<Option<ev_live::DirectoryRoute>>,
     absent_route: Mutex<Option<ev_live::DirectoryRoute>>,
@@ -110,7 +112,8 @@ impl Source for Starter {
         command: Command,
     ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
         self.0.sent.lock().expect("sent").push((session, command));
-        Box::pin(async { Ok(()) })
+        let refusal = self.0.refusals.lock().expect("refusals").pop_front();
+        Box::pin(async { refusal.map_or(Ok(()), Err) })
     }
 
     fn request_planning(
@@ -2449,4 +2452,40 @@ fn edit_sources_keeps_the_message_entered_after_a_source_only_start() {
 fn edit_sources_shows_a_shell_first_message_once() {
     let message = edit_sources_after("!ls @code=git:https://github.com/acme/app.git#main", "");
     assert_eq!(message.matches("!ls").count(), 1, "{message:?}");
+}
+
+/// A message never goes without the one before it: when the server says no
+/// to the first, all of them are the reader's to review, in order.
+#[test]
+fn a_refused_first_message_returns_every_message_to_the_box() {
+    let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
+    ledger.hold.store(true, Ordering::SeqCst);
+    ledger
+        .refusals
+        .lock()
+        .unwrap()
+        .push_back(RequestError::new("message too large"));
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review it");
+    rig.click_label("Start");
+    rig.settle("the create is asked", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    rig.type_text("then run the tests");
+    rig.enter(false);
+    rig.type_text("not entered");
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the first message is refused", |desk| {
+        desk.feed()
+            .is_some_and(|tab| tab.composer.error().is_some())
+    });
+    for _ in 0..10 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(sent(&ledger).len(), 1, "{:?}", sent(&ledger));
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "app review it\nthen run the tests\nnot entered"
+    );
 }

@@ -1921,15 +1921,26 @@ impl Composer {
             self.held_revision += 1;
             self.announce = Some(Opening(None));
         }
+        // a refused message takes those behind it back with it: none of
+        // them may go without it
+        let returned = sent.detached && !input_unknown && !self.held.is_empty();
+        if returned {
+            self.return_held();
+        }
         if !sent.draft.is_shell() {
-            let merged = stack(&sent.draft.text, self.field.text());
+            let merged = if returned {
+                join(&sent.draft.text, self.field.text())
+            } else {
+                stack(&sent.draft.text, self.field.text())
+            };
             if merged != self.field.text() {
                 self.field.set_text(&merged);
             }
         }
-        self.retry = (self.input_uncertain
-            || !matches!(&sent.draft.mode, Send::PlanQueue { .. })
-            || !matches!(sent.step, SendStep::Submit))
+        self.retry = (!returned
+            && (self.input_uncertain
+                || !matches!(&sent.draft.mode, Send::PlanQueue { .. })
+                || !matches!(sent.step, SendStep::Submit)))
         .then_some(sent.draft);
     }
 
