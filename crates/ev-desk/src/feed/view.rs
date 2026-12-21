@@ -993,7 +993,42 @@ impl FeedTab {
             // on a row that is no message, or off the feed and the controls
             self.hovered = None;
         }
+        if over.is_some() || !hot {
+            self.point_at_end(over);
+        }
         self.hovered.as_ref()
+    }
+
+    /// Shows the line of a turn's end while the pointer (`over`) is on it
+    /// or on the answer above it. The row keeps its height either way.
+    fn point_at_end(&mut self, over: Option<usize>) {
+        let end = over.and_then(|at| {
+            let rows = self.list.rows();
+            let end = |at| {
+                let row = rows.get(at)?;
+                matches!(&*row.body, RowBody::TurnEnd(_)).then_some(row.id.0)
+            };
+            end(at).or_else(|| match self.message(at)? {
+                (range, Role::Answer) => end(range.end),
+                _ => None,
+            })
+        });
+        let before = self.list.pointed();
+        if before == end {
+            return;
+        }
+        let surface = self.view.surface();
+        let mut changes: Vec<_> = [before, end]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| surface.row_index(id))
+            .map(one)
+            .collect();
+        changes.sort_unstable_by_key(|change| change.new.start);
+        self.list = self.list.with_pointed(end);
+        self.view
+            .surface_mut()
+            .set_rows(self.list.clone(), &changes);
     }
 
     /// The message whose controls were declared before updating hover.

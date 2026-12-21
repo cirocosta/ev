@@ -2535,9 +2535,9 @@ fn the_gaps_of_a_turn_are_4_8_16_24_and_32() {
     let turn = find(|r| matches!(r.body(), RowBody::Turn(_)));
     check(
         &turn,
-        Before::Block,
-        24.0,
-        "above an open turn, which has no header",
+        Before::Card,
+        8.0,
+        "above an open turn, which has no header, after a turn's end",
     );
     check(
         &folded(&turn),

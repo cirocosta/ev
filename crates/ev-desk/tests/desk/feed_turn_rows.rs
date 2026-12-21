@@ -12,6 +12,7 @@ use common::Rig;
 use common::events::Journal;
 use common::screen::{self, painted, rows_where};
 use ev_desk::theme::role;
+use ev_host::{Event, Modifiers, Pointer, PointerKind};
 use ev_live::RowBody;
 use serde_json::json;
 
@@ -21,6 +22,45 @@ fn ends(rig: &mut Rig) -> Vec<u64> {
         .into_iter()
         .map(|(_, id)| id)
         .collect()
+}
+
+/// Moves the pointer into row `id`, `up` points above its lower edge.
+fn hover(rig: &mut Rig, id: u64, up: f32) {
+    let rect = painted(rig, id).rect;
+    rig.send(Event::Pointer(Pointer {
+        kind: PointerKind::Moved,
+        position: (rect.x + rect.w / 2.0, rect.y + rect.h - up),
+        button: None,
+        clicks: 0,
+        modifiers: Modifiers::NONE,
+        time: ev_host::Time::default(),
+    }));
+    rig.pump();
+}
+
+#[test]
+fn a_finished_turns_line_shows_while_the_pointer_is_on_its_answer() {
+    let mut j = Journal::new(json!({}));
+    let usage = json!({"status": "done", "usage": {"input_tokens": 10, "output_tokens": 2}});
+    j.turn(1, (0, 5), "one", "the first answer", usage.clone());
+    j.turn(2, (10, 17), "two", "the second answer", usage);
+    let mut rig = Rig::with_journal(&j.text());
+    let ends = ends(&mut rig);
+    let answers: Vec<u64> = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Text(t) if t.text.contains("answer")),
+    )
+    .into_iter()
+    .map(|(_, id)| id)
+    .collect();
+    let lines = |rig: &mut Rig| [0, 1].map(|n| painted(rig, ends[n]).has("Worked for"));
+    assert_eq!(lines(&mut rig), [false, false]);
+    hover(&mut rig, answers[0], 4.0);
+    assert_eq!(lines(&mut rig), [true, false]);
+    hover(&mut rig, answers[1], 4.0);
+    assert_eq!(lines(&mut rig), [false, true]);
+    hover(&mut rig, ends[1], 4.0);
+    assert_eq!(lines(&mut rig), [false, true]);
 }
 
 #[test]
@@ -45,6 +85,11 @@ fn a_turns_end_says_how_long_it_worked_its_tokens_its_cost_or_its_error() {
     assert_eq!(ends.len(), 2);
 
     let done = painted(&mut rig, ends[0]);
+    assert!(done.texts.is_empty(), "blank until pointed at: {done:?}");
+    hover(&mut rig, ends[0], 4.0);
+    let pointed = painted(&mut rig, ends[0]);
+    assert_eq!(pointed.rect.h, done.rect.h, "its room is always kept");
+    let done = pointed;
     assert_eq!(done.texts[0].text, "Worked for 2m 5s", "{}", done.line());
     let meta = done.text(" in ").expect("the tokens");
     // the old viewer's figures: four places under a dollar

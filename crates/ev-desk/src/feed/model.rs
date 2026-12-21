@@ -192,6 +192,7 @@ impl Before {
 /// hands the surface by one row on each side so a neighbor that changed
 /// prepares again.
 #[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent facts of one row
 pub struct FeedRow {
     row: LiveRow,
     open: bool,
@@ -213,6 +214,8 @@ pub struct FeedRow {
     source: bool,
     /// The child session of a `Child` row is open in place.
     inline: bool,
+    /// The pointer is on the turn this row ends.
+    pointed: bool,
     /// Where a finished file change starts in the new file: the first
     /// changed line of its diff, which follows the call. The old viewer
     /// shows it after the path.
@@ -277,6 +280,18 @@ impl FeedRow {
     /// What follows the row.
     pub fn next(&self) -> Next {
         self.next
+    }
+
+    /// The pointer is on the turn this row ends, so its line shows.
+    pub fn pointed(&self) -> bool {
+        self.pointed
+    }
+
+    /// The same row with the pointer on its turn, for painters' tests.
+    #[must_use]
+    pub fn with_pointer(mut self) -> Self {
+        self.pointed = true;
+        self
     }
 
     /// What answering the approval that waits asks of the reader.
@@ -349,6 +364,7 @@ impl FeedRow {
             found: None,
             note: None,
             action: Action::Ready,
+            pointed: false,
             wait_revision: 0,
             card: None,
             bump: 0,
@@ -528,7 +544,8 @@ impl Row for FeedRow {
         let rev = rev.wrapping_mul(0x1656_67B1)
             ^ self.bump.wrapping_mul(0x9E37_79B9)
             ^ (u32::from(self.source) << 7)
-            ^ (u32::from(self.inline) << 8);
+            ^ (u32::from(self.inline) << 8)
+            ^ (u32::from(self.pointed) << 9);
         let rev = match &self.found {
             Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
             None => rev,
@@ -591,6 +608,8 @@ pub struct FeedList {
     sources: Arc<FxHashSet<u64>>,
     /// The `Child` rows whose child session is open in place.
     inline: Arc<FxHashSet<u64>>,
+    /// The end of the turn the pointer is on.
+    pointed: Option<u64>,
     /// only exact root targets offer actions; note text is presentation.
     waits: Arc<Waits>,
     /// How many times a row fetch read the rows' storage, shared by the
@@ -613,6 +632,7 @@ impl FeedList {
             bumps: Arc::default(),
             sources: Arc::default(),
             inline: Arc::default(),
+            pointed: None,
             waits: Arc::default(),
             #[cfg(feature = "probe")]
             reads: Arc::default(),
@@ -648,6 +668,7 @@ impl FeedList {
             && Arc::ptr_eq(&self.bumps, &other.bumps)
             && Arc::ptr_eq(&self.sources, &other.sources)
             && Arc::ptr_eq(&self.inline, &other.inline)
+            && self.pointed == other.pointed
             && self.compact == other.compact
             && self.history_folded == other.history_folded
             && Arc::ptr_eq(&self.waits, &other.waits)
@@ -665,6 +686,20 @@ impl FeedList {
         let mut waits = (*self.waits).clone();
         waits.note = note;
         self.with_waits(waits).unwrap_or_else(|| self.clone())
+    }
+
+    /// The same rows with the pointer on the turn that `end` ends.
+    #[must_use]
+    pub(crate) fn with_pointed(&self, end: Option<u64>) -> Self {
+        Self {
+            pointed: end,
+            ..self.clone()
+        }
+    }
+
+    /// The end of the turn the pointer is on.
+    pub(crate) fn pointed(&self) -> Option<u64> {
+        self.pointed
     }
 
     /// the note associated with the current root approval.
@@ -892,6 +927,7 @@ impl FeedList {
             bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
             source: self.sources.contains(&row.id.0),
             inline: self.inline.contains(&row.id.0),
+            pointed: self.pointed == Some(row.id.0),
             edit_line: edit_line(row, after),
             row: row.clone(),
         })

@@ -110,8 +110,12 @@ pub fn gap_above(row: &FeedRow) -> f32 {
     let before = row.before();
     let one_message = matches!(before, Before::Block | Before::Item | Before::Table);
     match row.body() {
-        // an open turn has no header: only the space between two turns
-        RowBody::Turn(_) if row.open() => S24,
+        // an open turn has no header: only the space between two turns. The
+        // end above keeps a line's room, mostly blank, which adds to it
+        RowBody::Turn(_) if row.open() => match before {
+            Before::Other => S24,
+            _ => S8,
+        },
         RowBody::Turn(_) => {
             if before == Before::Other {
                 S24

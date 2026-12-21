@@ -70,6 +70,8 @@ fn every_row_starts_at_zero_24_or_48_from_the_columns_edge() {
             {
                 continue;
             }
+            // a turn's end is blank until the pointer is on its answer
+            let row = row.with_pointer();
             let mut builder = ChunkBuilder::new();
             let mut cx = PrepareCx {
                 builder: &mut builder,

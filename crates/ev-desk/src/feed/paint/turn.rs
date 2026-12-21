@@ -6,9 +6,11 @@
 //! chevron, the first line of its prompt and its start time (in the
 //! offset the event was recorded in, so a row paints the same anywhere);
 //! a click unfolds it. The end is a quiet line: "Worked for 2m 5s", the
-//! tokens and the cost, then the error of a failed turn in the failure
-//! color, cut to the line as the old viewer cuts it; for a connection
-//! without an API key, a button to its settings. The files the turn
+//! tokens and the cost. It shows while the pointer is on it or on the
+//! answer above it, and its room is always kept, so nothing moves. A
+//! failed turn always shows it, with the error in the failure color, cut
+//! to the line as the old viewer cuts it; for a connection without an
+//! API key, a button to its settings. The files the turn
 //! changed are over it, in a card (see `edited`). What the model received
 //! opens from the prompt's own controls; a turn with no prompt bubble
 //! keeps "Context" at the end line's right.
@@ -112,6 +114,10 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         // the recovery block also keeps the ordinary summary below it
         // (`144c5067:crates/ev-view/src/session/credentials.rs:65`).
         top = rect.y + rect.h + ACTION_GAP;
+    }
+    let failed = end.error.is_some() || end.missing_key.is_some();
+    if !failed && !c.row.pointed() {
+        return top + END_LINE;
     }
     // a turn with no prompt bubble keeps its Context here, at the right;
     // its room is taken first
