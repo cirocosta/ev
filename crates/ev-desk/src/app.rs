@@ -1340,6 +1340,7 @@ impl Desk {
     fn sync(&mut self, ui: &mut Ui) {
         self.sync_directory();
         self.sync_assistants();
+        self.sync_transcripts();
         self.sync_projects();
         self.sync_archives();
         self.sync_machine_page();

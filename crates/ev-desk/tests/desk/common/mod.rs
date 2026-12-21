@@ -611,6 +611,8 @@ pub struct Fixture {
     pub entered: Arc<std::sync::atomic::AtomicUsize>,
     /// Errors for the next commands, front first; empty: accept.
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
+    /// While set, reads of the journal fail with it.
+    pub unreadable: Arc<std::sync::Mutex<Option<String>>>,
     title_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::TitleEdit>>>,
     plan_receipt: Arc<std::sync::Mutex<Option<ev_protocol::command::Accepted>>>,
     plan_queue_error: Arc<std::sync::Mutex<Option<ev_live::RequestError>>>,
@@ -698,6 +700,7 @@ impl Fixture {
             commands: Arc::clone(&self.commands),
             entered: Arc::clone(&self.entered),
             refusals: Arc::clone(&self.refusals),
+            unreadable: Arc::clone(&self.unreadable),
             title_receipt: Arc::clone(&self.title_receipt),
             plan_receipt: Arc::clone(&self.plan_receipt),
             plan_queue_error: Arc::clone(&self.plan_queue_error),
@@ -732,6 +735,7 @@ impl Fixture {
             commands: Arc::default(),
             entered: Arc::default(),
             refusals: Arc::default(),
+            unreadable: Arc::default(),
             title_receipt: Arc::default(),
             plan_receipt: Arc::default(),
             plan_queue_error: Arc::default(),
@@ -824,6 +828,9 @@ impl ev_live::Source for Fixture {
         _route: ev_live::DirectoryRoute,
         after: u64,
     ) -> ev_live::BoxFuture<'static, Result<bytes::Bytes, ev_live::RequestError>> {
+        if let Some(why) = self.unreadable.lock().unwrap().clone() {
+            return Box::pin(async move { Err(ev_live::RequestError::new(&why)) });
+        }
         let mut lines = Vec::new();
         let child = self.children.get(&*session.id);
         for event in child.unwrap_or(&self.events) {
@@ -1317,6 +1324,7 @@ pub struct Bus {
     pub upload_refusals_named: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     /// See `Fixture::host`.
     pub host: Arc<std::sync::atomic::AtomicBool>,
+    pub unreadable: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Bus {
@@ -1542,6 +1550,25 @@ impl Bus {
             desk.feed()
                 .is_some_and(|f| f.facts().open_turn.as_deref() == Some("t2"))
         });
+    }
+
+    /// Drops the session's connection, or brings it back.
+    pub fn connection(&self, up: bool) {
+        let mut later = self.later.lock().expect("later");
+        if up {
+            let (origin, _) = ev_live::DirectoryRoute::staged();
+            later.push(ev_live::Signal::Connected);
+            later.push(ev_live::Signal::FollowOrigin(Arc::new(origin)));
+            later.push(ev_live::Signal::Lineage("fixture".into()));
+            later.push(ev_live::Signal::Event(Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
+                    "live": {"status": {"activity": ""}, "controller": "", "text": ""}}))
+                .expect("live"),
+            )));
+        } else {
+            later.push(ev_live::Signal::Lost("connection refused".into()));
+        }
     }
 
     /// The commands received so far.

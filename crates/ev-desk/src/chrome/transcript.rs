@@ -58,7 +58,8 @@ pub enum Load {
     /// The first page is out, or more follow.
     Reading,
     Ready,
-    /// The data plane said why there is nothing, or no more.
+    /// The data plane said why there is nothing, or no more: the sentence
+    /// the page shows, made once.
     Failed(String),
 }
 
@@ -119,6 +120,8 @@ pub struct Page {
     pub(crate) epoch: u64,
     /// The snapshot's line that a read last ended at.
     ended_at: u64,
+    /// The session's connection dropped since the last read that could work.
+    cut: bool,
     lens: Lens,
     filter: Filter,
     request: Option<usize>,
@@ -203,6 +206,7 @@ impl Page {
             incarnation: None,
             epoch: 0,
             ended_at: 0,
+            cut: false,
             lens: if turn.is_some() {
                 Lens::Context
             } else {
@@ -254,7 +258,28 @@ impl Page {
 
     /// There is nothing to read, and why.
     pub(crate) fn refuse(&mut self, why: &str) {
-        self.load = Load::Failed(why.into());
+        self.fail(why);
+    }
+
+    fn fail(&mut self, why: &str) {
+        self.load = Load::Failed(format!("Could not read the journal: {why}"));
+    }
+
+    /// Reads on after a failure, from the last line it has.
+    pub(crate) fn resume(&mut self) {
+        if matches!(self.load, Load::Failed(_)) {
+            self.load = Load::Reading;
+        }
+    }
+
+    /// Notes whether the session is reachable: a failure is tried again
+    /// once it is back.
+    pub(crate) fn reachable(&mut self, up: bool) {
+        if !up {
+            self.cut = true;
+        } else if std::mem::take(&mut self.cut) {
+            self.resume();
+        }
     }
 
     /// Forgets every line: they are of another incarnation, or a read
@@ -345,7 +370,7 @@ impl Page {
                 }
                 self.settle();
             }
-            Err(why) => self.load = Load::Failed(why),
+            Err(why) => self.fail(&why),
         }
     }
 
@@ -735,6 +760,7 @@ pub fn show(
             empty(ui, styles, page, &mut out);
             return;
         }
+        failed(ui, styles, page, &mut out);
         let wide = width >= WIDE;
         let body = if wide { Style::row() } else { Style::column() };
         ui.container(
@@ -783,6 +809,31 @@ pub fn show(
         );
     });
     out
+}
+
+/// Over lines that stay: why the page is not up to date, and Retry.
+fn failed(ui: &mut Ui, styles: &Styles, page: &Page, out: &mut Out) {
+    let Load::Failed(why) = &page.load else {
+        return;
+    };
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
+        .padding(Edges {
+            left: EDGE,
+            right: EDGE,
+            ..Edges::default()
+        })
+        .gap(space::S8)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("transcript-failed"), &row, |ui| {
+        let words = Style::row().size(Sizing::GROW, Sizing::FIT);
+        ui.container(Id::new("why"), &words, |ui| {
+            let quiet = typed(styles, Type::LABEL, role::TEXT_2);
+            ui.label_truncated(Id::new("t"), why, &quiet);
+        });
+        let retry = Button::new(Kind::Secondary, "Retry");
+        out.retry |= button(ui, styles, None, Id::new("retry"), retry);
+    });
 }
 
 /// A line between two parts of the page.
@@ -1197,8 +1248,7 @@ fn empty(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
         };
         match &page.load {
             Load::Failed(why) => {
-                let words = format!("Could not read the journal: {why}");
-                say(ui, &words);
+                say(ui, why);
                 out.retry = button(
                     ui,
                     styles,

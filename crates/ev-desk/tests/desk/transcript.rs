@@ -684,3 +684,52 @@ fn a_request_bar_is_a_target_that_says_what_it_is_under_the_pointer() {
     rig.nudge();
     assert!(shows(&rig, "Request 2 \u{b7} 100 input tokens"));
 }
+
+/// A page with its lines, whose next read fails.
+fn cut_page() -> (Rig, common::Bus, u64) {
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    let key = rig.desk().active_key().cloned().expect("the session");
+    rig.desk().open_transcript(&key, None);
+    rig.nudge();
+    read(&mut rig);
+    let last = page(&mut rig).journal().last_seq();
+    *bus.unreadable.lock().unwrap() = Some("the server went away".into());
+    bus.append(&format!(
+        r#"{{"seq":{},"time":"2026-10-18T10:20:00Z","type":"input","input":{{"id":"late","text":"one more thing","mode":"queue"}}}}"#,
+        last + 1
+    ));
+    (rig, bus, last)
+}
+
+fn has_line(rig: &mut Rig, seq: u64) {
+    rig.settle("the new line is on the page", |desk| {
+        desk.views()
+            .transcript()
+            .is_some_and(|page| page.journal().last_seq() == seq)
+    });
+}
+
+#[test]
+fn a_failed_read_of_a_page_with_lines_says_why_and_can_be_retried() {
+    let (mut rig, bus, last) = cut_page();
+    await_label(&mut rig, "Could not read the journal: the server went away");
+    *bus.unreadable.lock().unwrap() = None;
+    rig.click_label("Retry");
+    has_line(&mut rig, last + 1);
+    assert!(rig.center_of("Retry").is_none(), "nothing left to say");
+}
+
+#[test]
+fn a_failed_read_is_tried_again_when_the_session_reconnects() {
+    let (mut rig, bus, last) = cut_page();
+    await_label(&mut rig, "Could not read the journal: the server went away");
+    bus.connection(false);
+    rig.settle("the connection dropped", |desk| {
+        desk.tabs()
+            .active_tab()
+            .is_some_and(|tab| tab.data.slot().load().status != ev_live::Status::Live)
+    });
+    *bus.unreadable.lock().unwrap() = None;
+    bus.connection(true);
+    has_line(&mut rig, last + 1);
+}

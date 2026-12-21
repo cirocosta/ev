@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use ev_live::journal::{JournalPage, JournalReader};
-use ev_live::{RowBody, RowId, SessionKey};
+use ev_live::{MachineStatus, RowBody, RowId, SessionKey};
 use ev_ui::{Id, Ui};
 
 use crate::app::Desk;
@@ -94,6 +94,27 @@ impl Desk {
                         snap.transcript_owner().is_some() && page.behind(snap.seq)
                     })
         })
+    }
+
+    /// Reads a failed page again when its session's connection returns,
+    /// whether or not the page is on screen.
+    pub(crate) fn sync_transcripts(&mut self) {
+        let directory = self.wiring.directory().load();
+        for view in &mut self.views.list {
+            let Body::Transcript(page) = &mut view.body else {
+                continue;
+            };
+            let lost = directory.machines.iter().any(|machine| {
+                machine.name == view.owner.machine
+                    && matches!(machine.status, MachineStatus::Lost(_))
+            });
+            let live = self
+                .tabs
+                .find(&view.owner)
+                .and_then(|at| self.tabs.get(at))
+                .is_some_and(|tab| tab.data.slot().load().status == ev_live::Status::Live);
+            page.reachable(live && !lost);
+        }
     }
 
     /// Asks for the lines the page of `key` does not have yet. One read is
@@ -201,7 +222,7 @@ impl Desk {
         });
         crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
         if out.retry {
-            page.restart();
+            page.resume();
             self.again = true;
         }
         if let Some((text, order)) = out.copy {
