@@ -221,9 +221,9 @@ mod session_clipboard {
         let fixture = common::Fixture::parse(&journal_titled("A session", &[("hi", "hello")]));
         let bus = fixture.bus();
         let (asked, requests) = mpsc::channel();
-        let (captures, captured) = mpsc::channel();
+        let (captures, capture_rx) = mpsc::channel();
         let (reads, read) = mpsc::channel();
-        let (saves, saved) = mpsc::channel();
+        let (saves, save_rx) = mpsc::channel();
         let (heads, head) = mpsc::channel();
         let (origin, _) = DirectoryRoute::staged();
         let (registration, retire) = DirectoryRoute::staged();
@@ -248,9 +248,9 @@ mod session_clipboard {
             requests,
             Files {
                 bus,
-                captures: captured,
+                captures: capture_rx,
                 reads: read,
-                saves: saved,
+                saves: save_rx,
                 heads: head,
                 retire: Box::new(retire),
             },
@@ -569,10 +569,10 @@ mod session_clipboard {
         drop(later);
         let slot = rig.desk().feed().unwrap().slot().clone();
         let start = Instant::now();
-        while !slot
+        while slot
             .load()
             .transcript_owner()
-            .is_some_and(|(token, _)| token == "replacement-life")
+            .is_none_or(|(token, _)| token != "replacement-life")
         {
             assert!(start.elapsed() < Duration::from_secs(5), "no replacement");
             std::thread::sleep(Duration::from_millis(5));

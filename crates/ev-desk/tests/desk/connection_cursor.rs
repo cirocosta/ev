@@ -477,6 +477,40 @@ fn a_refused_cursor_keeps_old_paint_until_the_gated_zero_replay_replaces_it() {
     );
 }
 
+fn draws(desk: &mut ev_desk::app::Desk) -> Vec<(ev_draw::image::ImageKey, f32, f32)> {
+    desk.feed()
+        .unwrap()
+        .view()
+        .surface()
+        .shown_rows()
+        .flat_map(|row| {
+            row.chunk.into_iter().flat_map(move |chunk| {
+                chunk.images().iter().map(move |draw| {
+                    (
+                        draw.key,
+                        row.rect.x + draw.rect.x + draw.rect.w / 2.0,
+                        row.rect.y + draw.rect.y + draw.rect.h / 2.0,
+                    )
+                })
+            })
+        })
+        .collect()
+}
+
+fn assert_live_image_opens(rig: &mut Rig, x: f32, y: f32) {
+    rig.click(x, y);
+    assert!(
+        rig.desk().preview().is_some(),
+        "same point opens while live"
+    );
+    rig.key(
+        ev_host::Key::Escape,
+        ev_host::Modifiers::NONE,
+        ev_host::code::ESCAPE,
+    );
+    assert!(rig.desk().preview().is_none());
+}
+
 #[test]
 fn a_cursor_reset_retires_ready_and_held_workspace_rasters_before_replay() {
     const READY: &str = "ready.png";
@@ -504,41 +538,12 @@ fn a_cursor_reset_retires_ready_and_held_workspace_rasters_before_replay() {
     rig.settle("old image read entered its gate", |_| {
         held.entered.try_recv().is_ok()
     });
-    let draws = |desk: &mut ev_desk::app::Desk| -> Vec<_> {
-        desk.feed()
-            .unwrap()
-            .view()
-            .surface()
-            .shown_rows()
-            .flat_map(|row| {
-                row.chunk.into_iter().flat_map(move |chunk| {
-                    chunk.images().iter().map(move |draw| {
-                        (
-                            draw.key,
-                            row.rect.x + draw.rect.x + draw.rect.w / 2.0,
-                            row.rect.y + draw.rect.y + draw.rect.h / 2.0,
-                        )
-                    })
-                })
-            })
-            .collect()
-    };
     notifications.until(&mut rig, "ready raster painted beside held image", |desk| {
         prepared(desk) && draws(desk).len() == 1
     });
     let (key, x, y) = draws(rig.desk())[0];
     assert_eq!(rig.images.resolve(key).unwrap().size(), (60, 30));
-    rig.click(x, y);
-    assert!(
-        rig.desk().preview().is_some(),
-        "same point opens while live"
-    );
-    rig.key(
-        ev_host::Key::Escape,
-        ev_host::Modifiers::NONE,
-        ev_host::code::ESCAPE,
-    );
-    assert!(rig.desk().preview().is_none());
+    assert_live_image_opens(&mut rig, x, y);
 
     let slot = rig.desk().feed().unwrap().slot().clone();
     let epoch = slot.load().reset_epoch;
@@ -594,9 +599,12 @@ fn a_cursor_reset_retires_ready_and_held_workspace_rasters_before_replay() {
     });
     let markers = ["old-image-answer", "new-image-answer"];
     assert_eq!(painted_markers(&mut rig, &markers), [markers[1]]);
-    let drawn = draws(rig.desk());
-    assert_eq!(drawn.len(), 1);
-    assert_eq!(rig.images.resolve(drawn[0].0).unwrap().size(), (100, 40));
+    let replacement_draws = draws(rig.desk());
+    assert_eq!(replacement_draws.len(), 1);
+    assert_eq!(
+        rig.images.resolve(replacement_draws[0].0).unwrap().size(),
+        (100, 40)
+    );
     assert_eq!(server.seen_where("GET", &path).len(), 3);
     assert!(
         server

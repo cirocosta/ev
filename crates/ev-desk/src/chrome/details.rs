@@ -1326,7 +1326,7 @@ fn session_menu(
         .map(|at| (at, shown.chip.clone().filter(|w| w.serial == cx.serial)))
         // a hidden view retains state; do not reopen an absent menu
         .or_else(|| prior.filter(|_| ui.rect(menu).is_some() && !ui.pressed_outside(menu)));
-    *ui.state::<MenuState>(state) = next.clone();
+    ui.state::<MenuState>(state).clone_from(&next);
     let (at, witness) = next?;
     // an inactive split pane cannot grab keyboard focus for its menu
     let escape = ui.events().any(|event| {

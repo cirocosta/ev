@@ -92,7 +92,7 @@ impl Desk {
         // prepared; an abandoned request cannot create a second queued job.
         self.native_browsers.html_pending = Some(serial);
         self.wiring.hub().compute(prepare, move |html| {
-            inbox.push(Mail::HtmlPreview(serial, html), &waker)
+            inbox.push(Mail::HtmlPreview(serial, html), &waker);
         });
         true
     }
