@@ -14,6 +14,7 @@ or [iOS](ios.md) to use a phone.
 - [Edit and preview files](#edit-and-preview-files)
 - [Open a terminal](#open-a-terminal)
 - [Review a repository](#review-a-repository)
+- [Inspect the transcript and context](#inspect-the-transcript-and-context)
 - [Inspect a session and its timeline](#inspect-a-session-and-its-timeline)
 - [Talk to a session or dictate into an app](#talk-to-a-session-or-dictate-into-an-app)
 - [Organize the workbench](#organize-the-workbench)
@@ -235,6 +236,11 @@ The **Toggle Compact** action folds routine activity into
 expandable groups. Open a group to inspect commentary, tool calls, plans,
 and results. A running shell call in the feed is not an interactive terminal.
 
+A turn that edited files with the file tools ends with an **Edited files**
+card. Click a file to open its diff, or **Review changes** to see all. The
+line with the turn's duration and tokens shows while the pointer is on the
+answer or the line; a failed turn always shows it.
+
 Use **Cmd-F**, `/search`, or `/` while the feed has focus. Search is case
 sensitive and includes folded output, not diff or review rows. Enter/
 Shift-Enter navigate matches in the search field, and `n`/`N` do so in
@@ -381,6 +387,22 @@ checkout, expected owner/repository, and PR number. Repeating the same
 launch raises that monitor; **Refresh** rereads the PR. A monitor has no
 workbench persistence, settings writes, or dictation, and closing it
 doesn't close the main workbench.
+
+## Inspect the transcript and context
+
+**Context** on a message opens the **Transcript** page on what that turn's
+first model request held. **Inspect transcript and context** in Details, or
+the **Show Transcript** action, opens the page on the journal.
+
+- **Context** lists one request: instructions, tools, and conversation, each
+  with its size and share, then what was not in it. Sizes are bytes of text;
+  token counts come from the provider. Step through requests with the arrows.
+- **Journal** lists every recorded line and whether the request had it.
+  Filter by **All**, **Sent**, or **Not sent**, and use **Cmd-F** to find.
+
+Select a line to read it as **Readable** text or **JSON**, **Copy** it, or
+**Show in conversation**. Claude Code builds its own requests, so **Context**
+is empty for its sessions; the journal is still complete.
 
 ## Inspect a session and its timeline
 
