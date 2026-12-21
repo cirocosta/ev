@@ -70,10 +70,12 @@ field is `review`; for `question.async`, it is `async_question`.
 
 | Type | Meaning |
 | --- | --- |
-| `session` | First record: id, directory, settings, and what the session is (child, fork, volume, pod) |
+| `session` | First record: id, directory, settings, and what the session is (child, fork, volume, pod, assistant chapter) |
 | `workspace_base` | The source commit pinned for a managed workspace; no current code path writes it |
+| `workspace_sources` | The pinned sources of a session that was recorded before them |
 | `workspace_ready` | The session's volume is filled and any pod started; carries the instructions and skill catalog found there |
 | `workspace_error` | Preparing the volume failed |
+| `workspace_retry` | Preparation began again; clears the error |
 | `pod.restart` | The pod was gone and the server started another from the session's volume |
 | `project.association` | The session moved to another work project |
 | `settings` | Provider, model, or effort changes from the next turn on |
@@ -119,7 +121,10 @@ a result after. A record on its own does not prove that a separate input
 or external operation ran.
 
 The normal limit is 64 MiB; finalization records have 1.25 MiB of headroom,
-so a full session can settle open work. Sync uses `File::sync_all` on
+so a full session can settle open work. The
+[assistant](sessions.md#the-assistant) outlives the limit as a chain of
+sessions. Each header's `assistant` object gives the `chapter`, the
+`previous` session, and an inherited `title`. Sync uses `File::sync_all` on
 Linux and plain `fsync`, not `F_FULLFSYNC`, on macOS; do not promise
 survival of acknowledged writes across power loss. An ordinary tool edit
 uses a temporary file and rename, without syncing the file or directory.
@@ -204,7 +209,8 @@ process is doing it any more. After a restart, recovery appends:
 | A tool call with no result | A failed tool `message`: `the turn was interrupted before a result was recorded; the outcome is unknown, check the state` |
 | A pending approval or question | A `decision` that declines, or an `answer` with a reason |
 | An open turn | `turn.end` with status `interrupted` and the error `the server restarted during this turn` |
-| Ordinary queued input that no turn took | `discard` with `the server restarted before this input ran`. A human shell command has its own unstarted reason. |
+| Queued input of a session recorded before its sources that has had no turn | Nothing; the input waits and preparation goes on unless it had failed |
+| Other ordinary queued input that no turn took | `discard` with `the server restarted before this input ran`. A human shell command has its own unstarted reason. |
 | A queued nonblocking reply that no turn took | `question.async` with kind `interrupted`; the saved attempt can be resumed explicitly |
 | A goal with status `working` | `goal` with action `pause` and `The server restarted; inspect the current state before resuming` |
 
@@ -228,7 +234,7 @@ mutations cannot repair it.
 | --- | --- |
 | HTTP | Bounded blocking pool (256 handlers); streams and routes marked async run on Tokio. |
 | Turns | One worker thread per active turn; parallel reads use its scoped threads. |
-| Maintenance | `ev-background` unloads idle sessions, resumes bug reports and runs model-backed labels, memory consolidation and goal audits. Constructing a Manager does not start it. Peer memory sync has its own thread when enabled. |
+| Maintenance | `ev-background` resumes unfinished source preparations, unloads idle sessions, resumes bug reports and runs model-backed labels, memory consolidation and goal audits. Constructing a Manager does not start it. Peer memory sync has its own thread when enabled. |
 | Shell and stdio MCP | Shell output and exit have separate waiting threads; stdio MCP has one reader. These are not the turn or UI threads. |
 | Remote tools | The session owner keeps the journal and provider calls; the worker operates on its assigned workspace. The latest successful workspace checkpoint is a recovery point, not a per-record transaction with the journal. |
 
