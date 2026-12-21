@@ -265,7 +265,7 @@ impl Keys {
         let preview_key = keymap
             .binding("app.file_preview")
             .and_then(|binding| binding.chord)
-            .map(preview_key);
+            .and_then(preview_key);
         Self {
             keymap,
             fixed,
@@ -493,12 +493,17 @@ impl Keys {
         };
         Some(Shortcut {
             key,
-            modifiers: host_modifiers(chord.modifiers),
+            modifiers: host_modifiers(chord.modifiers)?,
         })
     }
 }
 
-fn host_modifiers(m: ChordModifiers) -> Modifiers {
+fn host_modifiers(m: ChordModifiers) -> Option<Modifiers> {
+    // The host cannot represent Fn. Dropping it would steal a different
+    // shortcut, such as Cmd-C for a preview bound to Fn-Cmd-C.
+    if m.function {
+        return None;
+    }
     let mut modifiers = Modifiers::NONE;
     for (on, flag) in [
         (m.cmd, Modifiers::META),
@@ -510,10 +515,10 @@ fn host_modifiers(m: ChordModifiers) -> Modifiers {
             modifiers |= flag;
         }
     }
-    modifiers
+    Some(modifiers)
 }
 
-fn preview_key(chord: Chord) -> ev_host::BrowserPreviewKey {
+fn preview_key(chord: Chord) -> Option<ev_host::BrowserPreviewKey> {
     let (key, physical) = match chord.key {
         ChordKey::Char(c) => (
             Key::char(c),
@@ -541,11 +546,11 @@ fn preview_key(chord: Chord) -> ev_host::BrowserPreviewKey {
             None,
         ),
     };
-    ev_host::BrowserPreviewKey {
+    Some(ev_host::BrowserPreviewKey {
         key,
-        modifiers: host_modifiers(chord.modifiers),
+        modifiers: host_modifiers(chord.modifiers)?,
         physical,
-    }
+    })
 }
 
 /// The table's view of a key press from the host.
@@ -771,6 +776,14 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn an_fn_preview_binding_does_not_take_over_copy() {
+        let map = Keymap::decode(Some(br#"{"app.file_preview":"fn-cmd-c"}"#)).unwrap();
+        let keys = Keys::new(map);
+        assert!(keys.preview_key().is_none());
+        assert!(keys.shortcut(Action::ToggleFilePreview).is_none());
     }
 
     #[test]
