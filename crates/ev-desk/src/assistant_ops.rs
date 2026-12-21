@@ -9,6 +9,7 @@
 //! so does the end of a turn in an open tab.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use ev_live::{CreatedSession, MachineStatus, RequestError, SessionKey, SessionStatus, Summary};
 
@@ -24,7 +25,9 @@ pub(crate) struct Assistants {
     /// The machines that answered that they have one, by name.
     machines: Vec<Arc<str>>,
     /// The connected machines that were asked.
-    asked: Vec<Arc<str>>,
+    asked: Vec<Asked>,
+    /// Numbers the requests: an answer to an earlier one is dropped.
+    asks: u64,
     /// The machines whose assistant was clicked and is on its way.
     opening: Vec<Arc<str>>,
     /// The assistants whose turn ran in the snapshot last read.
@@ -36,6 +39,21 @@ pub(crate) struct Assistants {
     /// The name of one nobody opened yet, shared so that a frame makes none.
     unnamed: Option<Arc<str>>,
 }
+
+/// One machine's request for its capabilities.
+struct Asked {
+    machine: Arc<str>,
+    ask: u64,
+    /// The requests that failed so far.
+    failed: u32,
+}
+
+/// The wait before asking again doubles from here.
+const FIRST_AGAIN: Duration = Duration::from_secs(1);
+
+/// Past this many failures the machine is left alone until it connects
+/// again: about a quarter of an hour, and no wakeups after it.
+const GIVE_UP: u32 = 10;
 
 /// What a row says of its session, in the words of the sessions' rows.
 fn state(status: SessionStatus) -> Option<(&'static str, u8)> {
@@ -132,24 +150,53 @@ impl Desk {
                 .iter()
                 .any(|m| m.name == *name && m.status == MachineStatus::Connected)
         };
-        self.assistants.asked.retain(connected);
+        self.assistants
+            .asked
+            .retain(|asked| connected(&asked.machine));
         self.assistants
             .machines
             .retain(|name| machines.iter().any(|m| m.name == *name));
         for machine in machines {
-            if !connected(&machine.name) || self.assistants.asked.contains(&machine.name) {
+            let mut asked = self.assistants.asked.iter();
+            if !connected(&machine.name) || asked.any(|a| a.machine == machine.name) {
                 continue;
             }
-            self.assistants.asked.push(Arc::clone(&machine.name));
-            let (inbox, waker) = (self.inbox.clone(), self.cx.waker.clone());
-            let name = Arc::clone(&machine.name);
-            self.wiring.hub().has_assistant(&machine.name, move |has| {
-                inbox.push(Mail::HasAssistant(name, has), &waker);
+            self.assistants.asks += 1;
+            let ask = self.assistants.asks;
+            self.assistants.asked.push(Asked {
+                machine: Arc::clone(&machine.name),
+                ask,
+                failed: 0,
             });
+            self.ask_capability(&machine.name, ask, Duration::ZERO);
         }
     }
 
-    pub(crate) fn has_assistant(&mut self, machine: &Arc<str>, has: bool) {
+    fn ask_capability(&self, machine: &Arc<str>, ask: u64, after: Duration) {
+        let (inbox, waker) = (self.inbox.clone(), self.cx.waker.clone());
+        let name = Arc::clone(machine);
+        self.wiring.hub().has_assistant(machine, after, move |has| {
+            inbox.push(Mail::HasAssistant(name, ask, has), &waker);
+        });
+    }
+
+    pub(crate) fn has_assistant(
+        &mut self,
+        machine: &Arc<str>,
+        ask: u64,
+        has: Result<bool, RequestError>,
+    ) {
+        let Some(asked) = self.assistants.asked.iter_mut().find(|a| a.ask == ask) else {
+            return;
+        };
+        let Some(has) = has.ok() else {
+            asked.failed += 1;
+            if asked.failed < GIVE_UP {
+                let after = FIRST_AGAIN * (1 << (asked.failed - 1));
+                self.ask_capability(machine, ask, after);
+            }
+            return;
+        };
         self.assistants.machines.retain(|name| name != machine);
         if has {
             // this machine's first, then by name, as the menus list them

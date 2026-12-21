@@ -19,6 +19,8 @@ pub struct Server {
     status: Mutex<Option<ev_live::SessionStatus>>,
     /// Its title, when a person gave it one.
     title: Mutex<Option<String>>,
+    /// How many requests for the capabilities fail first.
+    failing: std::sync::atomic::AtomicUsize,
     uploaded: Mutex<Vec<SessionKey>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
 }
@@ -109,8 +111,24 @@ impl Source for Assisted {
         Box::pin(async move { Ok(attachment) })
     }
 
-    fn has_assistant(&self, _machine: Arc<str>) -> ev_live::BoxFuture<'static, bool> {
-        Box::pin(async { true })
+    fn has_assistant(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<bool, RequestError>> {
+        let failed = self
+            .0
+            .failing
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        Box::pin(async move {
+            if failed {
+                Err(RequestError::new("connection reset"))
+            } else {
+                Ok(true)
+            }
+        })
     }
 
     fn assistant(
@@ -193,7 +211,7 @@ fn a_long_title_leaves_the_state_word_on_the_sidebar() {
     let server = Arc::new(Server::default());
     *server.title.lock().unwrap() = Some(title.into());
     *server.status.lock().unwrap() = Some(ev_live::SessionStatus::Approval);
-    let mut rig = rig(&server);
+    let rig = rig(&server);
     let row = format!("{title}, alpha, Approval");
     let (x, _, width, _) = rig.rect_of(&row).expect("the assistant's row");
     let (at, _, word, _) = rig.rect_of("Approval").expect("its state word");
@@ -223,4 +241,26 @@ fn next_needing_you_goes_to_an_assistant_that_waits() {
             "{status:?}"
         );
     }
+}
+
+/// A request that failed is not the server saying it has no assistant.
+#[test]
+fn a_failed_capability_request_is_asked_again() {
+    let server = Arc::new(Server::default());
+    server.failing.store(2, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    assert!(rig.rect_of("Assistant, alpha").is_none(), "no answer yet");
+    let started = std::time::Instant::now();
+    while rig.rect_of("Assistant, alpha").is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "never asked again"
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(1),
+        "a delay"
+    );
 }

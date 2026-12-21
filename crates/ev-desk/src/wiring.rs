@@ -147,7 +147,7 @@ pub enum Mail {
     /// id, the session or why not.
     Created(String, Result<ev_live::CreatedSession, RequestError>),
     /// Whether a machine's server has an assistant.
-    HasAssistant(Arc<str>, bool),
+    HasAssistant(Arc<str>, u64, Result<bool, RequestError>),
     /// The machine's assistant, and whether a reader waits for it to open.
     Assistant(
         Arc<str>,

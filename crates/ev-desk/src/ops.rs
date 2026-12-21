@@ -1038,7 +1038,7 @@ impl Desk {
                         self.created(&id, answer);
                     }
                 }
-                Mail::HasAssistant(machine, has) => self.has_assistant(&machine, has),
+                Mail::HasAssistant(machine, ask, has) => self.has_assistant(&machine, ask, has),
                 Mail::Assistant(machine, open, answer) => {
                     self.assistant_answer(&machine, open, answer);
                 }

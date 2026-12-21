@@ -487,10 +487,10 @@ pub trait Source: Send + Sync + 'static {
     }
 
     /// Whether the machine's server has an assistant. An answer that did
-    /// not come is no.
-    fn has_assistant(&self, machine: Arc<str>) -> BoxFuture<'static, bool> {
+    /// not come is an error, not no.
+    fn has_assistant(&self, machine: Arc<str>) -> BoxFuture<'static, Result<bool, RequestError>> {
         let _ = machine;
-        Box::pin(async { false })
+        Box::pin(async { Ok(false) })
     }
 
     /// The machine's assistant: its one lasting session, which the server
