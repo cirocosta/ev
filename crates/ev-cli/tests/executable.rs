@@ -473,6 +473,10 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         ),
         // a typo must not start a paid turn.
         (&["sessoins"], "did you mean ev sessions?"),
+        (&["ls"], "did you mean ev sessions?"),
+        (&["models"], "did you mean ev help flags?"),
+        (&["archive", "assistant"], "did you mean ev close?"),
+        (&["logs", "last"], "did you mean ev show?"),
         (&["--model", "m", "session"], "did you mean ev sessions?"),
         (&["clsoe", "abc123"], "did you mean ev close?"),
         (&["resmue", "last"], "did you mean ev resume?"),

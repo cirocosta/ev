@@ -386,7 +386,17 @@ impl App {
             },
         )?;
         if reference == ASSISTANT {
-            let session = assistant(&client)?;
+            // asking for it can start its next chapter, which has nothing
+            // to read yet: a reader takes the chapter that is open.
+            let open = if matches!(mode, LocalServer::StartIfMissing) {
+                let listed = client.list()?.into_iter();
+                listed
+                    .filter(|session| session.assistant.is_some())
+                    .find(|session| session.status != "closed")
+            } else {
+                None
+            };
+            let session = open.map_or_else(|| assistant(&client), Ok)?;
             return Ok((client, session, remote.to_owned()));
         }
         let cwd = if reference == "last" {
@@ -2474,6 +2484,18 @@ fn misspelled(words: &[String]) -> Option<String> {
 /// The command a word is, or is likely a typo of: behind the same first
 /// letter, its letters in another order, or one missing from a long command.
 fn near_command(word: &str) -> Option<&'static str> {
+    // what other tools call these.
+    let known = match word {
+        "ls" | "list" | "ps" | "status" => Some("sessions"),
+        "archive" | "delete" | "kill" | "rm" => Some("close"),
+        "attach" => Some("resume"),
+        "cat" | "logs" => Some("show"),
+        "models" => Some("help flags"),
+        _ => None,
+    };
+    if known.is_some() {
+        return known;
+    }
     let sorted = |text: &str| {
         let mut letters = text.as_bytes().to_vec();
         letters.sort_unstable();
