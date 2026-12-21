@@ -170,6 +170,33 @@ fn opening_a_source_line_and_refusing_quit_both_reveal_the_json_editor() {
 }
 
 #[test]
+fn a_preview_key_without_a_menu_equivalent_preserves_queued_text() {
+    let keymap =
+        ev_desk::shortcuts::Keymap::decode(Some(br#"{"app.file_preview":"ctrl-f8"}"#)).unwrap();
+    let (mut rig, bus) = Rig::with_keys(
+        &super::common::journal_titled("JSON", &[("hi", "hello")]),
+        ev_desk::keys::Keys::new(keymap),
+    );
+    rig.desk().open_file("fixture.json", 0);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    load(&mut rig, &bus, 0, "0\n");
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.send(Event::Text(
+        ev_host::TextEvent::Commit("1".into()),
+        ev_host::Time::default(),
+    ));
+    rig.key(Key::F(8), Modifiers::CTRL, 0);
+
+    assert!(rig.center_of("Edit").is_some());
+    let tab = rig.desk().views().shown_file().unwrap();
+    assert_eq!(tab.host.editor().document().text(), "10\n");
+    wait_label(&mut rig, "10");
+    rig.key(Key::F(8), Modifiers::CTRL, 0);
+    assert!(rig.desk().views().shown_file().unwrap().dirty());
+    assert!(rig.center_of("Preview").is_some());
+}
+
+#[test]
 fn json_preview_honors_remapped_shortcut_and_palette_command() {
     let keymap =
         ev_desk::shortcuts::Keymap::decode(Some(br#"{"app.file_preview":"cmd-shift-p"}"#)).unwrap();

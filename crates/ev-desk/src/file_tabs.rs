@@ -897,12 +897,10 @@ impl Desk {
         width: f32,
         clipboard: &mut crate::feed::copy::FeedClipboard,
     ) {
-        // the key is the window's even while the editor has the keyboard
-        if self.command_resource() == Some(crate::panes::Resource::View(serial))
-            && self.take_preview_key(ui)
-        {
-            self.open_preview_tab(serial);
-        }
+        // Consume the shortcut before the editor can treat it as paste.
+        // Let the editor apply queued text before switching to the preview.
+        let preview_key =
+            self.command_resource() == Some(Resource::View(serial)) && self.take_preview_key(ui);
         #[cfg(feature = "probe")]
         let companion = self.preview_companion(serial).is_some();
         self.apply_file_mode(serial);
@@ -1056,6 +1054,8 @@ impl Desk {
         if closed {
             self.views.file_closing.push((serial, false));
             self.again = true;
+        } else if preview_key {
+            self.open_preview_tab(serial);
         }
         #[cfg(feature = "probe")]
         if let Some(mode) = picked {
