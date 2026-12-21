@@ -12,6 +12,9 @@ enum Frame<T> {
     Progress {
         #[serde(default)]
         message: String,
+        /// The session, from a start that asked for it before its result.
+        #[serde(default = "Option::default")]
+        session: Option<T>,
     },
     Ping,
     /// The refusal an HTTP response would have carried, had the stream
@@ -61,7 +64,8 @@ impl Client {
     }
 }
 
-/// Reads frames until the result, which `ready` checks. `id` names the
+/// Reads frames until the result, or the session that an early start
+/// answers with, which `ready` checks. `id` names the
 /// attempt in errors so it can be retried.
 pub(crate) fn read_stream<T: serde::de::DeserializeOwned, R>(
     mut body: impl BufRead,
@@ -82,7 +86,11 @@ pub(crate) fn read_stream<T: serde::de::DeserializeOwned, R>(
         }
         let frame = serde_json::from_slice(&line).map_err(|e| Error::Decode(e.to_string()))?;
         let message = match frame {
-            Frame::Progress { message } => Some(message),
+            Frame::Progress {
+                session: session @ Some(_),
+                ..
+            } => return ready(session, id),
+            Frame::Progress { message, .. } => Some(message),
             Frame::Ping => None,
             Frame::Error {
                 message,

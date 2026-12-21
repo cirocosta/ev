@@ -711,6 +711,7 @@ impl Manager {
         // a terminal result can survive a crash before its follower opens
         // the delivery turn; reload does not start followers for those children.
         session.start_turn();
+        self.resume_preparation(session);
         Ok(())
     }
     /// The loaded session `id`. The map's lock is released before this
@@ -1444,6 +1445,8 @@ struct Inner {
     cascading: bool,
     resource_cleanup: ResourceCleanup,
     saving: bool,
+    /// Stops the workspace preparation in progress, which holds `saving`.
+    preparing: Option<tokio_util::sync::CancellationToken>,
     broken: Option<SessionError>,
     /// A refused opening has no worker, even if its prefix needs repair.
     opening_refusal: Option<SessionError>,
@@ -1471,6 +1474,17 @@ impl Inner {
     /// Whether the session is closing, stopping or closed, and so refuses new work.
     fn ending(&self) -> bool {
         self.closing || self.stopping || self.state.closed
+    }
+    /// A close or shutdown waits for `saving`, and a fetch can take minutes.
+    fn cancel_preparation(&self) {
+        if let Some(preparing) = &self.preparing {
+            preparing.cancel();
+        }
+    }
+    /// The session was recorded before its sources, and what was queued for
+    /// it has not started: neither a restart nor a failed source drops it.
+    fn awaits_first_turn(&self) -> bool {
+        self.state.prepares_sources() && self.state.turn.is_none() && self.state.ended.is_none()
     }
 }
 pub struct Session {
@@ -1722,6 +1736,7 @@ impl Session {
                 cascading: false,
                 resource_cleanup: ResourceCleanup::Pending,
                 saving: false,
+                preparing: None,
                 broken: None,
                 opening_refusal: None,
                 partial: String::new(),
@@ -2522,7 +2537,12 @@ impl Session {
         if let Some(expected) = expected {
             self.check_incarnation(expected)?;
         }
-        self.verify_workspace()?;
+        // the mode only shapes the first turn, which waits for the sources.
+        let preparing =
+            |owner: &Inner| owner.state.prepares_sources() && owner.state.workspace_pending();
+        if !preparing(&lock(&self.inner)) {
+            self.verify_workspace()?;
+        }
         let mut owner = lock(&self.inner);
         input::check_incarnation(&owner, expected, "session_incarnation_mismatch")?;
         self.action(&owner, client)?;
@@ -2541,7 +2561,7 @@ impl Session {
                 "wait for the accepted implementation to start",
             ));
         }
-        if owner.saving {
+        if owner.saving && !preparing(&owner) {
             return Err(SessionError::conflict(
                 "wait for the file save before changing Plan mode",
             ));
@@ -2562,6 +2582,7 @@ impl Session {
         let mut owner = lock(&self.inner);
         owner.stopping = true;
         self.observer_cancel.set();
+        owner.cancel_preparation();
         self.cancel_work(&owner);
         owner = self.wait_work_settled(owner);
         self.end_subscriptions(&owner);
@@ -3010,6 +3031,9 @@ impl Session {
             )?;
         }
         self.recover_voice(owner)?;
+        if owner.awaits_first_turn() {
+            return Ok(());
+        }
         if !owner.state.closed {
             self.discard_interrupted(owner, "the server restarted before this input ran")?;
         }

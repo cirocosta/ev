@@ -265,6 +265,14 @@ impl State {
             }),
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
+            crate::TYPE_WORKSPACE_SOURCES => {
+                if let (Some(volume), Some(sources)) =
+                    (&mut self.session.volume, &e.workspace_sources)
+                {
+                    volume.inputs.clone_from(&sources.inputs);
+                }
+                Ok(())
+            }
             "project.association" => self.check_project_association(e).map(|()| {
                 let change = e
                     .project_association

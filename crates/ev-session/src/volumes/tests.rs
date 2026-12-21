@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Config, fs, new_id};
 
+mod early;
 mod github_issues;
 mod jira;
 
@@ -742,6 +743,7 @@ fn historical_root_requests_finish_and_retry_without_resetting_files() {
         let volume = SessionVolume {
             handle,
             request_hash: request.identity_hash(false).unwrap(),
+            requested: Vec::new(),
             inputs: resolved,
         };
         fixture.manager.create_raw(json!({"id":id,"cwd":path,"settings":fixture.manager.project_settings(&request.settings).unwrap(),"volume":volume}), Vec::new()).unwrap();
@@ -1452,6 +1454,7 @@ fn a_recorded_pull_request_input_finishes_without_github() {
     let volume = SessionVolume {
         handle,
         request_hash: request.identity_hash(false).unwrap(),
+        requested: Vec::new(),
         inputs: resolved,
     };
     let settings = fixture.manager.project_settings(&request.settings).unwrap();

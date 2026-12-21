@@ -194,6 +194,7 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         file_edit: None,
         shell_lifecycle: None,
         workspace_base: None,
+        workspace_sources: None,
         workspace_ready: None,
         workspace_error: None,
         input: None,

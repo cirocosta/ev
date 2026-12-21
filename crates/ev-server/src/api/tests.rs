@@ -2463,6 +2463,7 @@ async fn prepared_stream_serializes_session_error_code_as_text() {
         &app,
         json!({"id":"a".repeat(32),"inputs":[{"name":"invalid/path","volume":"a".repeat(32)}]}),
         Vec::new(),
+        false,
     )
     .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -4834,8 +4835,12 @@ async fn volume_start_joins_at_capacity_and_shutdown_drains_the_queue() {
     // observer from another trust context cannot see this job's state.
     let mut remote = app.clone();
     remote.trusted = false;
-    let mismatch =
-        crate::stream::volumes(&remote, json!({"id":id}), remote.environment(Vec::new()));
+    let mismatch = crate::stream::volumes(
+        &remote,
+        json!({"id":id}),
+        remote.environment(Vec::new()),
+        false,
+    );
     assert!(matches!(mismatch, Err(error) if error.status == StatusCode::CONFLICT));
     let busy = post(app.clone(), json!({"id":"f".repeat(32)})).await;
     assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);

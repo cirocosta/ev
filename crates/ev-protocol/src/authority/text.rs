@@ -140,6 +140,7 @@ fn decodes_alike(e: &Event) -> bool {
         file_edit,
         shell_lifecycle,
         workspace_base,
+        workspace_sources,
         workspace_ready,
         workspace_error,
         input: _,
@@ -181,6 +182,7 @@ fn decodes_alike(e: &Event) -> bool {
         && file_edit.is_none()
         && shell_lifecycle.is_none()
         && workspace_base.is_none()
+        && workspace_sources.is_none()
         && workspace_ready.is_none()
         && workspace_error.is_none()
         && mail.is_none()

@@ -101,6 +101,9 @@ impl Session {
             || owner.ending()
             || owner.cascading
             || owner.saving
+            // the authority would refuse the turn, and a refused opening
+            // discards the queue.
+            || owner.state.workspace_pending()
             || owner.broken.is_some()
             || (owner.state.queue().is_empty() && !Self::has_delegation_result(owner))
             || owner.state.view.compaction_paused.is_some()

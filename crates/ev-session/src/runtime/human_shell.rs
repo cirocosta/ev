@@ -109,10 +109,11 @@ impl Session {
         self.run_human_shell(&mut owner, turn, call)
     }
 
-    fn check_human_shell_ready(owner: &Inner) -> Result<()> {
+    pub(crate) fn check_human_shell_ready(owner: &Inner) -> Result<()> {
         if owner.state.turn.is_some()
             || owner.cancel.is_some()
             || owner.saving
+            || owner.state.workspace_pending()
             || owner.forwarding
             || !owner.state.queue().is_empty()
             || Self::has_delegation_result(owner)

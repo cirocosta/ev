@@ -993,6 +993,24 @@ impl AuthoritativeState {
     pub fn workspace_pending(&self) -> bool {
         self.workspace.as_ref().is_some_and(|w| !flag(w, "ready"))
     }
+    /// Whether the session was recorded before its sources were resolved.
+    #[must_use]
+    pub fn prepares_sources(&self) -> bool {
+        !list(&self.session["volume"], "requested").is_empty()
+    }
+    /// Whether such a session's sources have been resolved.
+    #[must_use]
+    pub fn sources_resolved(&self) -> bool {
+        !list(&self.session["volume"], "inputs").is_empty()
+    }
+    /// Why the last attempt to prepare the workspace failed.
+    #[must_use]
+    pub fn workspace_error(&self) -> Option<&Value> {
+        self.workspace
+            .as_ref()
+            .map(|w| &w["error"])
+            .filter(|error| error.is_object())
+    }
     /// The managed workspace's recipe, or empty before one is recorded.
     #[must_use]
     pub fn recipe_key(&self) -> &str {
@@ -1082,6 +1100,12 @@ impl AuthoritativeState {
             "codemode.result" => self.check_codemode_result(e),
             "workspace_base" | "workspace_ready" | "workspace_error" => {
                 self.check_workspace(raw, e)
+            }
+            crate::TYPE_WORKSPACE_SOURCES => self.check_workspace_sources(payload(raw, &e.kind)?),
+            crate::TYPE_WORKSPACE_RETRY
+                if !self.workspace_pending() || self.workspace_error().is_none() =>
+            {
+                Err("only a failed workspace preparation is retried".into())
             }
             "turn.start" if self.view.compaction_paused.is_some() => {
                 Err("compaction recovery awaits new human input".into())
@@ -1173,8 +1197,10 @@ impl AuthoritativeState {
         if self.delete.is_some() {
             return Err("session deletion is in progress".into());
         }
-        if self.workspace.as_ref().is_some_and(|w| !flag(w, "ready"))
-            && matches!(e.kind.as_str(), "input" | "turn.start")
+        // a session recorded before its sources queues what it is told
+        // meanwhile; only its first turn waits for them.
+        if self.workspace_pending()
+            && (e.kind == "turn.start" || e.kind == "input" && !self.prepares_sources())
         {
             return Err(
                 "workspace provisioning incomplete; retry creation before submitting input".into(),
@@ -1228,6 +1254,9 @@ impl AuthoritativeState {
             {
                 return Err("workspace readiness does not match the session volume".into());
             }
+            if self.prepares_sources() && !self.sources_resolved() {
+                return Err("workspace readiness requires resolved sources".into());
+            }
             return Ok(());
         }
         match e.kind.as_str() {
@@ -1272,6 +1301,26 @@ impl AuthoritativeState {
                     return Err("workspace error requires a bounded safe phase and message".into());
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// The sources resolve once, as asked: a retry after this record must
+    /// not follow a newer version.
+    fn check_workspace_sources(&self, p: &Value) -> Result<()> {
+        if !self.workspace_pending() || !self.prepares_sources() || self.sources_resolved() {
+            return Err("sources resolve once, while the workspace is prepared".into());
+        }
+        let inputs = list(p, "inputs");
+        check_inputs(inputs)?;
+        let requested = list(&self.session["volume"], "requested");
+        if inputs.len() != requested.len()
+            || inputs
+                .iter()
+                .zip(requested)
+                .any(|(input, asked)| text(input, "name") != text(asked, "name"))
+        {
+            return Err("resolved sources do not match the requested ones".into());
         }
         Ok(())
     }
@@ -1625,6 +1674,12 @@ impl AuthoritativeState {
                 w["commit"] = raw["workspace_base"]["commit"].clone();
                 w["recipe_key"] = raw["workspace_base"]["recipe_key"].clone();
                 w["error"] = Value::Null;
+            }
+            crate::TYPE_WORKSPACE_SOURCES => {
+                self.session["volume"]["inputs"] = raw["workspace_sources"]["inputs"].clone();
+            }
+            crate::TYPE_WORKSPACE_RETRY => {
+                self.workspace.as_mut().expect("validated managed intent")["error"] = Value::Null;
             }
             "workspace_ready" => self.retain_workspace_ready(raw, e),
             "workspace_error" => {
@@ -2501,7 +2556,43 @@ fn check_volume(s: &Value) -> Result<()> {
     {
         return Err("volume sessions discover instructions once their volume is ready".into());
     }
-    let inputs = list(v, "inputs");
+    let requested = list(v, "requested");
+    if !requested.is_empty() {
+        if !list(v, "inputs").is_empty() || present(s, "pod") {
+            return Err("requested sources resolve after the session, outside a pod".into());
+        }
+        return check_requested(requested);
+    }
+    check_inputs(list(v, "inputs"))
+}
+
+/// Sources as asked for: named apart, one place each. The server checks
+/// the rest before it records them.
+fn check_requested(requested: &[Value]) -> Result<()> {
+    let mut names = std::collections::HashSet::new();
+    for input in requested {
+        crate::VolumeInput::deserialize(input)
+            .map_err(|error| format!("invalid requested source: {error}"))?;
+        let name = text(input, "name");
+        let places = [
+            "repository",
+            "volume",
+            "directory",
+            "pull_request",
+            "jira",
+            "github_issue",
+        ]
+        .iter()
+        .filter(|key| !text(input, key).is_empty())
+        .count();
+        if !crate::valid_input_name(name, false) || !names.insert(name) || places != 1 {
+            return Err("requested sources have unique names and one place each".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_inputs(inputs: &[Value]) -> Result<()> {
     let mut names = std::collections::HashSet::new();
     for input in inputs {
         crate::VolumeInput::deserialize(input)

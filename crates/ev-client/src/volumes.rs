@@ -173,10 +173,42 @@ impl Client {
     pub fn create_volume_session(
         &self,
         request: &VolumeSessionCreate,
+        progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
+    ) -> Result<SessionInfo, Error> {
+        self.start_volume_session(VOLUME_SESSIONS, request, progress, ready)
+    }
+
+    /// As [`Client::create_volume_session`], but answers with the session as
+    /// soon as the server recorded it. It queues input while its sources are
+    /// prepared, and its journal says how that goes. A server that records
+    /// it last answers when it is ready.
+    pub fn create_volume_session_early(
+        &self,
+        request: &VolumeSessionCreate,
+        progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
+    ) -> Result<SessionInfo, Error> {
+        self.start_volume_session(
+            &format!("{VOLUME_SESSIONS}?early=true"),
+            request,
+            progress,
+            recorded,
+        )
+    }
+
+    /// Prepares the workspace of `session` again after it failed.
+    pub fn retry_workspace(&self, session: &str) -> Result<(), Error> {
+        self.post_again(&format!("/v1/sessions/{}/workspace", escape(session)), b"")
+    }
+
+    fn start_volume_session(
+        &self,
+        path: &str,
+        request: &VolumeSessionCreate,
         mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
+        ready: fn(Option<Box<SessionInfo>>, &str) -> Result<SessionInfo, Error>,
     ) -> Result<SessionInfo, Error> {
         let request_bytes = encode(request)?;
-        let info = self.post_stream(VOLUME_SESSIONS, &request_bytes, ATTEMPT)
+        let info = self.post_stream(path, &request_bytes, ATTEMPT)
             .and_then(|body| read_stream(body, &request.id, &mut progress, ready)).map_err(|mut error| {
             if let Error::Refused { text, .. } = &mut error {
                 if text.contains("unknown field `jira`")
@@ -197,14 +229,20 @@ impl Client {
     }
 }
 
+fn recorded(info: Option<Box<SessionInfo>>, id: &str) -> Result<SessionInfo, Error> {
+    info.filter(|info| info.id == id && info.volume.is_some())
+        .map(|info| *info)
+        .ok_or_else(|| Error::Decode("invalid volume session result".into()))
+}
+
 fn ready(info: Option<Box<SessionInfo>>, id: &str) -> Result<SessionInfo, Error> {
-    info.filter(|info| {
-        info.id == id
-            && info.volume.is_some()
-            && info.provisioning.as_ref().is_some_and(|p| p.ready)
+    recorded(info, id).and_then(|info| {
+        if info.provisioning.as_ref().is_some_and(|p| p.ready) {
+            Ok(info)
+        } else {
+            Err(Error::Decode("invalid volume session result".into()))
+        }
     })
-    .map(|info| *info)
-    .ok_or_else(|| Error::Decode("invalid volume session result".into()))
 }
 
 #[cfg(test)]

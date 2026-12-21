@@ -281,7 +281,10 @@ fn start_session(call: &Call) -> Reply {
         ));
     }
     let environment = request_environment(app, &mut request)?;
-    crate::stream::volumes(app, request, environment)
+    // answered with the session as soon as it is recorded; without this a
+    // failed source leaves no session, which released clients rely on.
+    let early = call.query("early") == "true";
+    crate::stream::volumes(app, request, environment, early)
 }
 
 /// Whether a volume input copies the server's own files: a directory, or

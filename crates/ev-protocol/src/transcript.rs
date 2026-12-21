@@ -201,10 +201,49 @@ pub enum Entry {
     Note(Note),
 }
 
+fn describe_sources(inputs: &[crate::VolumeInput]) -> String {
+    let describe = |input: &crate::VolumeInput| {
+        if !input.jira.is_empty() {
+            format!("{}=jira:{}", input.name, input.jira)
+        } else if !input.github_issue.is_empty() {
+            format!("{}=github-issue:{}", input.name, input.github_issue)
+        } else if !input.directory.is_empty() {
+            format!("{}=dir:{}", input.name, input.directory)
+        } else if !input.repository.is_empty() {
+            format!("{}=git:{}#{}", input.name, input.repository, input.branch)
+                .trim_end_matches('#')
+                .to_owned()
+        } else if !input.pull_request.is_empty() {
+            format!("{}=github-pr:{}", input.name, input.pull_request)
+        } else {
+            format!("{}=volume:{}/{}", input.name, input.volume, input.path)
+                .trim_end_matches('/')
+                .to_owned()
+        }
+    };
+    inputs.iter().map(describe).collect::<Vec<_>>().join(", ")
+}
+
+fn source_versions(inputs: &[crate::VolumeInput]) -> String {
+    inputs
+        .iter()
+        .filter_map(|input| {
+            let revision = if input.jira.is_empty() && input.github_issue.is_empty() {
+                &input.commit
+            } else {
+                &input.volume
+            };
+            (!revision.is_empty()).then(|| format!("{}@{revision}", input.name))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The session's workspace setup, derived only from persisted events.
 /// An end without failure means ready; an absent end means pending.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
+    /// When the attempt in progress, or the last one, began.
     pub start: Time,
     pub end: Option<Time>,
     pub repository: String,
@@ -212,6 +251,10 @@ pub struct Setup {
     pub path: String,
     pub branch: String,
     pub commit: String,
+    /// A volume session's sources: as asked for until `resolved`, then
+    /// pinned to their versions.
+    pub sources: Vec<crate::VolumeInput>,
+    pub resolved: Option<Time>,
     /// Metadata captured at readiness; never rediscovered by the viewer.
     pub skills: Vec<crate::Skill>,
     pub instructions: String,
@@ -712,6 +755,16 @@ impl Transcript {
         }
     }
 
+    /// A viewer shows a session's first message with its sources until the
+    /// first turn holds it, so what moves the message changes that entry.
+    fn touch_opening(&mut self) {
+        if self.turn_count() <= 1
+            && matches!(self.entries.first(), Some(Entry::Setup(s)) if !s.sources.is_empty())
+        {
+            self.changes.mark_neutral(0, None);
+        }
+    }
+
     fn input_evidence(&mut self, seq: u64) {
         // an owned event has moved its input into the state queue already.
         let Some(input) = self.state.queue().last() else {
@@ -828,8 +881,11 @@ impl Transcript {
             crate::TYPE_SESSION => self.start_setup(e),
             crate::TYPE_WORKSPACE_BASE
             | crate::TYPE_WORKSPACE_READY
+            | crate::TYPE_WORKSPACE_SOURCES
+            | crate::TYPE_WORKSPACE_RETRY
             | crate::TYPE_WORKSPACE_ERROR => self.update_setup(e),
             TYPE_INPUT => {
+                self.touch_opening();
                 self.input_evidence(e.seq);
                 self.resume(e.time);
             }
@@ -839,7 +895,10 @@ impl Transcript {
                 }
             }
             crate::async_question::EVENT => self.async_question(e),
-            TYPE_TURN_START => return Rest::TurnStart,
+            TYPE_TURN_START => {
+                self.touch_opening();
+                return Rest::TurnStart;
+            }
             TYPE_MESSAGE => {
                 if let Some(answer) = e.message.as_ref().and_then(|m| m.async_answer.as_ref()) {
                     self.touch_async_question(&answer.question);
@@ -873,6 +932,7 @@ impl Transcript {
                 return Rest::TurnEnd(transition);
             }
             TYPE_DISCARD => {
+                self.touch_opening();
                 if let Some(answer) = e
                     .discard
                     .as_ref()
@@ -1252,40 +1312,13 @@ impl Transcript {
             return;
         };
         if let Some(volume) = &session.volume {
-            // a volume session's inputs, resolved before it was recorded.
-            let describe = |input: &crate::VolumeInput| {
-                if !input.jira.is_empty() {
-                    format!("{}=jira:{}", input.name, input.jira)
-                } else if !input.github_issue.is_empty() {
-                    format!("{}=github-issue:{}", input.name, input.github_issue)
-                } else if !input.directory.is_empty() {
-                    format!("{}=dir:{}", input.name, input.directory)
-                } else if input.repository.is_empty() {
-                    format!("{}=volume:{}/{}", input.name, input.volume, input.path)
-                        .trim_end_matches('/')
-                        .to_owned()
-                } else {
-                    format!("{}=git:{}#{}", input.name, input.repository, input.branch)
-                }
+            let early = !volume.requested.is_empty();
+            let sources = if early {
+                &volume.requested
+            } else {
+                &volume.inputs
             };
-            let commits = volume
-                .inputs
-                .iter()
-                .filter_map(|input| {
-                    let revision = if input.jira.is_empty() && input.github_issue.is_empty() {
-                        &input.commit
-                    } else {
-                        &input.volume
-                    };
-                    (!revision.is_empty()).then(|| format!("{}@{revision}", input.name))
-                })
-                .collect::<Vec<_>>();
-            let mut inputs = volume
-                .inputs
-                .iter()
-                .map(describe)
-                .collect::<Vec<_>>()
-                .join(", ");
+            let mut inputs = describe_sources(sources);
             if let Some(pod) = &session.pod {
                 if !inputs.is_empty() {
                     inputs.push(' ');
@@ -1293,6 +1326,7 @@ impl Transcript {
                 let _ =
                     std::fmt::Write::write_fmt(&mut inputs, format_args!("in {}", pod.describe()));
             }
+            let commits = source_versions(&volume.inputs);
             self.changes.mark(self.entries.len(), None);
             self.entries.push(Entry::Setup(Box::new(Setup {
                 start: e.time,
@@ -1305,11 +1339,13 @@ impl Transcript {
                 } else {
                     format!("ev/task/{}", session.id)
                 },
-                commit: if volume.inputs.is_empty() {
+                commit: if sources.is_empty() {
                     "no inputs".into()
                 } else {
-                    commits.join(", ")
+                    commits
                 },
+                sources: sources.clone(),
+                resolved: (!early).then_some(e.time),
                 skills: Vec::new(),
                 instructions: String::new(),
                 instruction_sources: Vec::new(),
@@ -1330,6 +1366,8 @@ impl Transcript {
             path: workspace.path.clone(),
             branch: workspace.branch.clone(),
             commit: String::new(),
+            sources: Vec::new(),
+            resolved: None,
             skills: Vec::new(),
             instructions: String::new(),
             instruction_sources: Vec::new(),
@@ -1366,6 +1404,23 @@ impl Transcript {
                     setup.failed = false;
                     setup.error = None;
                 }
+            }
+            crate::TYPE_WORKSPACE_SOURCES => {
+                if let Some(sources) = &e.workspace_sources {
+                    setup.repository = describe_sources(&sources.inputs);
+                    setup.commit = source_versions(&sources.inputs);
+                    if !setup.commit.is_empty() {
+                        setup.branch = format!("ev/task/{}", self.state.session.id);
+                    }
+                    setup.sources.clone_from(&sources.inputs);
+                    setup.resolved = Some(e.time);
+                }
+            }
+            crate::TYPE_WORKSPACE_RETRY => {
+                setup.start = e.time;
+                setup.end = None;
+                setup.failed = false;
+                setup.error = None;
             }
             crate::TYPE_WORKSPACE_ERROR if e.workspace_error.is_some() => {
                 setup.end = Some(e.time);
@@ -1642,6 +1697,7 @@ impl Transcript {
                     attachments: m.attachments,
                 });
                 self.changes.mark(entry, Some(turn.items.len() - 1));
+                self.touch_opening();
             }
             ROLE_TOOL => {
                 source_item = attach_result(turn, entry, &mut self.shells, seq, time, m);

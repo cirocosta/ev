@@ -2745,3 +2745,82 @@ fn reclaim_fence_is_private_and_cannot_be_replaced_or_deleted() {
     }
     assert!(s.apply(&event(&s, "delete", "delete", json!({}))).is_err());
 }
+
+/// The header, sources and records of a session made before its sources.
+fn early_session() -> (AuthoritativeState, Value, Value) {
+    let id = "a".repeat(32);
+    let volume = "b".repeat(32);
+    let cwd = format!("/state/volumes/live/{volume}/data");
+    let mut s = AuthoritativeState::default();
+    apply(
+        &mut s,
+        "session",
+        "session",
+        json!({"id":id,"cwd":cwd,"volume":{"handle":volume,"request_hash":"c".repeat(64),
+            "requested":[{"name":"app","repository":"https://example.com/app.git"}],"inputs":[]}}),
+    );
+    let sources = json!({"inputs":[{"name":"app","repository":"https://example.com/app.git",
+        "branch":"main","commit":"d".repeat(40)}]});
+    (s, sources, json!({"id":id,"path":cwd}))
+}
+
+#[test]
+fn an_early_session_queues_input_but_runs_no_turn_before_its_sources() {
+    let (mut s, sources, ready) = early_session();
+    let refused = |s: &AuthoritativeState, kind: &str, key: &str, p: &Value| {
+        assert!(
+            s.clone().apply(&event(s, kind, key, p.clone())).is_err(),
+            "accepted {kind}"
+        );
+    };
+    apply(
+        &mut s,
+        "input",
+        "input",
+        json!({"id":"in","mode":"queue","text":"run"}),
+    );
+    assert_eq!(s.queue().len(), 1);
+    assert!(!s.runnable());
+    refused(&s, "turn.start", "turn_start", &json!({"id":"t"}));
+    refused(&s, "workspace_ready", "workspace_ready", &ready);
+    // a source that was not asked for, or none.
+    let mut other = sources.clone();
+    other["inputs"][0]["name"] = json!("other");
+    refused(&s, "workspace_sources", "workspace_sources", &other);
+    refused(
+        &s,
+        "workspace_sources",
+        "workspace_sources",
+        &json!({"inputs":[]}),
+    );
+    apply(
+        &mut s,
+        "workspace_sources",
+        "workspace_sources",
+        sources.clone(),
+    );
+    assert_eq!(s.session["volume"]["inputs"], sources["inputs"]);
+    let view = s.view.session.volume.as_ref().unwrap();
+    assert_eq!(view.inputs[0].commit, "d".repeat(40));
+    // a retry never follows a newer commit.
+    refused(&s, "workspace_sources", "workspace_sources", &sources);
+    refused(&s, "turn.start", "turn_start", &json!({"id":"t"}));
+    apply(&mut s, "workspace_ready", "workspace_ready", ready);
+    apply(&mut s, "turn.start", "turn_start", json!({"id":"t"}));
+}
+
+#[test]
+fn a_retry_clears_the_recorded_failure() {
+    let (mut s, ..) = early_session();
+    let retry = event(&s, "workspace_retry", "workspace_retry", json!({}));
+    assert!(s.clone().apply(&retry).is_err(), "nothing failed");
+    apply(
+        &mut s,
+        "workspace_error",
+        "workspace_error",
+        json!({"phase":"sources","message":"no such branch"}),
+    );
+    assert!(s.workspace_error().is_some());
+    apply(&mut s, "workspace_retry", "workspace_retry", json!({}));
+    assert!(s.workspace_error().is_none() && s.workspace_pending());
+}

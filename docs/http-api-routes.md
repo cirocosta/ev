@@ -386,6 +386,9 @@ A volume is a server-owned session directory. Its handle is 32 or 64 lowercase h
 | `GET /v1/volumes/{handle}/archive` | client | The volume as a tar stream (`application/x-tar`). A failure after the first byte aborts the response. |
 | `POST /v1/volumes/pull` | local | Copies a volume from another machine's server. Body: `machine`, `volume`. Streams progress; the limit is one hour. |
 | `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `project_id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. An explicit `pod.image` takes precedence over the best-effort checkout image in `pod.image_hint`. Streams progress; the limit is 20 minutes. |
+| `POST /v1/sessions/{id}/workspace` | client | Prepares the sources of a session again after one failed. Returns once the attempt is recorded; the session's events report it. An attempt in progress is left alone. |
+
+With `?early=true`, a session with sources from the network is recorded before they are resolved. One `progress` frame then also carries `session`, the recorded session. It queues input at once and runs its first turn when the sources are ready. If a source fails, the session and its queue stay. A pod session is always recorded last.
 
 Omit `branch` to use the remote default. Preparation records the resolved branch and commit. An input that supplies `commit` must name a branch.
 

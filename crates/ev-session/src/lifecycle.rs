@@ -1596,6 +1596,7 @@ impl Session {
         owner.closing = true;
         owner.stopping = true;
         self.observer_cancel.set();
+        owner.cancel_preparation();
         self.cancel_work(&owner);
         owner = self.wait_work_settled(owner);
         if archiving {
@@ -1952,6 +1953,8 @@ fn fork_events(
                 | "workspace_base"
                 | "workspace_ready"
                 | "workspace_error"
+                | ev_protocol::TYPE_WORKSPACE_SOURCES
+                | ev_protocol::TYPE_WORKSPACE_RETRY
                 | ev_protocol::TYPE_POD_RESTART
                 | "close"
                 | "delete"

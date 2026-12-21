@@ -381,6 +381,7 @@ fn recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live() {
     let volume = SessionVolume {
         handle,
         request_hash: request.identity_hash(false).unwrap(),
+        requested: Vec::new(),
         inputs: resolved,
     };
     // Leave the session where an interruption after admission would.
@@ -435,4 +436,35 @@ fn recorded_mixed_inputs_survive_restart_offline_and_keep_capture_live() {
     fixture.close(&session);
     fixture.manager.delete(&id).unwrap();
     fixture.manager.destroy_volume(&capture).unwrap();
+}
+
+#[test]
+fn a_session_recorded_before_its_capture_retains_it() {
+    let fixture = Fixture::new();
+    let http = Http::start(route);
+    configure(&fixture, &http);
+    let id = new_id();
+    let request = json!({"id":id,"inputs":inputs(&http),
+        "settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
+    let session = fixture
+        .manager
+        .create_volumes_early(
+            request,
+            Vec::new(),
+            false,
+            &CancellationToken::new(),
+            &|_| {},
+            &|_| {},
+        )
+        .unwrap();
+    let recorded = lock(&session.inner).journal.records(0).next().unwrap();
+    assert_eq!(recorded["session"]["volume"]["inputs"], json!([]));
+    let capture = header(&session).inputs[0].volume.clone();
+    let refused = |fixture: &Fixture| {
+        let error = fixture.manager.destroy_volume(&capture).unwrap_err();
+        assert!(error.message.contains("retains this Jira"), "{error}");
+    };
+    refused(&fixture);
+    fixture.close(&session);
+    refused(&fixture);
 }

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::os::unix::fs::OpenOptionsExt as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Serialize, Deserialize)]
@@ -84,12 +85,63 @@ impl Request {
     }
 }
 
+/// Bounds one attempt. A start's job gives up a minute later, so what this
+/// attempt ran into is recorded first.
+const PREPARATION_LIMIT: Duration = Duration::from_mins(19);
+
+/// One run of a session's preparation. It holds `saving`, which keeps other
+/// work out, and lets go of it even if the run panics: a close waits for it.
+struct Attempt {
+    session: Arc<Session>,
+    cancel: CancellationToken,
+}
+
+impl Attempt {
+    fn begin(
+        session: &Arc<Session>,
+        owner: &mut crate::Inner,
+        cancellation: &CancellationToken,
+    ) -> Result<Self> {
+        if owner.state.closed || owner.stopping {
+            return Err(SessionError::closed());
+        }
+        if owner.state.prepares_sources() && owner.state.workspace_error().is_some() {
+            session.append(
+                owner,
+                ev_protocol::TYPE_WORKSPACE_RETRY,
+                "",
+                Value::Null,
+                AppendClass::Normal,
+            )?;
+        }
+        let cancel = cancellation.child_token();
+        owner.saving = true;
+        owner.preparing = Some(cancel.clone());
+        Ok(Self {
+            session: session.clone(),
+            cancel,
+        })
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        let mut owner = lock(&self.session.inner);
+        owner.saving = false;
+        owner.preparing = None;
+        self.session.changed.notify_all();
+    }
+}
+
 fn before_volume_journal(mut error: SessionError) -> SessionError {
     if error.code == ErrorCode::Unavailable {
         error.code = ErrorCode::SourceUnavailable;
     }
     error
 }
+
+/// Hears of a session once its journal exists.
+type Recorded<'a> = &'a dyn Fn(&Arc<Session>);
 
 impl Manager {
     /// Canonical typed intent for matching observers of an in-flight start.
@@ -106,7 +158,6 @@ impl Manager {
     /// Create a session from inputs; `progress` hears each slow step. With
     /// `listed_only`, as for a network caller, a pod must run in a pool
     /// that the server's settings list.
-    #[allow(clippy::too_many_lines)] // keep admission, retry identity and placement in order.
     pub fn create_volumes(
         &self,
         raw: Value,
@@ -114,6 +165,42 @@ impl Manager {
         listed_only: bool,
         cancellation: &CancellationToken,
         progress: &(dyn Fn(&str) + Sync),
+    ) -> Result<Arc<Session>> {
+        self.create_volumes_with(raw, environment, listed_only, cancellation, progress, None)
+    }
+
+    /// As [`Manager::create_volumes`], but the session is recorded, and
+    /// `recorded` hears of it, before sources that need the network are
+    /// resolved. It queues input meanwhile and keeps it if a source fails.
+    /// A pod session is still recorded last: its placement needs the inputs.
+    pub fn create_volumes_early(
+        &self,
+        raw: Value,
+        environment: Vec<String>,
+        listed_only: bool,
+        cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
+        recorded: Recorded<'_>,
+    ) -> Result<Arc<Session>> {
+        self.create_volumes_with(
+            raw,
+            environment,
+            listed_only,
+            cancellation,
+            progress,
+            Some(recorded),
+        )
+    }
+
+    #[allow(clippy::too_many_lines)] // keep admission, retry identity and placement in order.
+    fn create_volumes_with(
+        &self,
+        raw: Value,
+        environment: Vec<String>,
+        listed_only: bool,
+        cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
+        recorded: Option<Recorded<'_>>,
     ) -> Result<Arc<Session>> {
         let request: Request = serde_json::from_value(raw)?;
         validate_id(&request.id)?;
@@ -138,12 +225,28 @@ impl Manager {
         let session = if let Some(session) = existing {
             session
         } else {
+            let early = recorded.is_some()
+                && request.pod.is_none()
+                && request.inputs.iter().any(needs_network);
             let (inputs, pod) = (|| {
                 let named = named?;
                 // reject placement before input or cluster discovery can have effects.
                 if let Some(id) = &request.project_id {
                     let catalog = self.work_projects()?;
                     catalog.admit_active(id).map_err(dirty_as_conflict)?;
+                }
+                if early {
+                    check_requests(&request.inputs)?;
+                    // what is on this server is checked now: a path that is
+                    // wrong should not leave a failed session behind.
+                    let local: Vec<_> = request
+                        .inputs
+                        .iter()
+                        .filter(|input| !needs_network(input))
+                        .cloned()
+                        .collect();
+                    self.resolve_inputs(&local, cancellation, &|_| {})?;
+                    return Ok((Vec::new(), None));
                 }
                 let inputs = self.resolve_inputs(&request.inputs, cancellation, progress)?;
                 // reach the cluster before anything is copied or recorded, and
@@ -189,6 +292,11 @@ impl Manager {
                 let volume = SessionVolume {
                     handle,
                     request_hash: hash,
+                    requested: if early {
+                        request.inputs.clone()
+                    } else {
+                        Vec::new()
+                    },
                     inputs,
                 };
                 let mut description =
@@ -228,9 +336,34 @@ impl Manager {
                 self.create_raw_locked(description, environment)?
             }
         };
+        if let Some(recorded) = recorded
+            && lock(&session.inner).state.prepares_sources()
         {
+            recorded(&session);
+        }
+        self.prepare(&session, cancellation, progress)
+            .map(|()| session)
+            .map_err(|mut error| {
+                // The recorded start can be resumed even if a composition step
+                // failed with a code such as invalid or conflict.
+                error.code = ErrorCode::Unavailable;
+                error
+            })
+    }
+
+    /// Prepare the workspace of a recorded session, or wait for the attempt
+    /// in progress and take its outcome.
+    fn prepare(
+        &self,
+        session: &Arc<Session>,
+        cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
+    ) -> Result<()> {
+        let attempt = {
             let mut owner = lock(&session.inner);
+            let mut joined = false;
             while owner.saving {
+                joined |= owner.preparing.is_some();
                 if cancellation.is_cancelled() {
                     return Err(SessionError::unavailable("volume composition cancelled"));
                 }
@@ -240,23 +373,96 @@ impl Manager {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .0;
             }
-            if owner.state.closed || owner.stopping {
-                return Err(SessionError::closed());
+            if joined && let Some(error) = owner.state.workspace_error() {
+                return Err(SessionError::unavailable(text(error, "message")));
             }
-            owner.saving = true;
+            Attempt::begin(session, &mut owner, cancellation)?
+        };
+        self.run_attempt(attempt, progress)
+    }
+
+    fn run_attempt(&self, attempt: Attempt, progress: &(dyn Fn(&str) + Sync)) -> Result<()> {
+        let session = attempt.session.clone();
+        let result = if lock(&session.inner).state.prepares_sources() {
+            // a resumed or retried attempt has no job to bound it.
+            let timed_out = AtomicBool::new(false);
+            let (done, running) = std::sync::mpsc::channel::<()>();
+            std::thread::scope(|scope| {
+                let (cancel, timed_out) = (&attempt.cancel, &timed_out);
+                scope.spawn(move || {
+                    if running.recv_timeout(PREPARATION_LIMIT)
+                        == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
+                        timed_out.store(true, Ordering::Release);
+                        cancel.cancel();
+                    }
+                });
+                let _done = done;
+                self.compose(&session, cancel, timed_out, progress)
+            })
+        } else {
+            self.compose(&session, &attempt.cancel, &AtomicBool::new(true), progress)
+        };
+        drop(attempt);
+        if result.is_ok() {
+            session.start_turn();
         }
-        let result = self.compose(&session, cancellation, progress);
-        {
+        result
+    }
+
+    /// Go on with a preparation that a stopped server left unfinished. One
+    /// that failed waits for a person to retry it.
+    pub(crate) fn resume_preparation(&self, session: &Arc<Session>) {
+        let unfinished = {
+            let owner = lock(&session.inner);
+            owner.state.prepares_sources()
+                && owner.state.workspace_pending()
+                && owner.state.workspace_error().is_none()
+                && !owner.ending()
+        };
+        if !unfinished {
+            return;
+        }
+        let (manager, session) = (self.clone(), session.clone());
+        // the caller may hold the operation fence, which resolving takes.
+        std::thread::spawn(move || {
+            let attempt = {
+                let mut owner = lock(&session.inner);
+                if owner.saving || owner.state.workspace_error().is_some() {
+                    return;
+                }
+                Attempt::begin(&session, &mut owner, &CancellationToken::new())
+            };
+            if let Ok(attempt) = attempt {
+                let _ = manager.run_attempt(attempt, &|_| {});
+            }
+        });
+    }
+
+    /// Try a failed preparation again. Returns once the attempt is recorded;
+    /// the journal says how it goes. One already in progress is left alone.
+    pub fn retry_preparation(&self, id: &str) -> Result<()> {
+        let session = self.get(id)?;
+        let attempt = {
             let mut owner = lock(&session.inner);
-            owner.saving = false;
-            session.changed.notify_all();
-        }
-        result.map(|()| session).map_err(|mut error| {
-            // The recorded start can be resumed even if a composition step
-            // failed with a code such as invalid or conflict.
-            error.code = ErrorCode::Unavailable;
-            error
-        })
+            if !owner.state.prepares_sources() {
+                return Err(SessionError::conflict(
+                    "only a session recorded before its sources retries them",
+                ));
+            }
+            if owner.state.workspace_ready() || owner.preparing.is_some() {
+                return Ok(());
+            }
+            if owner.saving {
+                return Err(SessionError::conflict("the session is busy; retry"));
+            }
+            Attempt::begin(&session, &mut owner, &CancellationToken::new())?
+        };
+        let manager = self.clone();
+        std::thread::spawn(move || {
+            let _ = manager.run_attempt(attempt, &|_| {});
+        });
+        Ok(())
     }
 
     /// Inspect only the first event; replaying a journal can run recovery.
@@ -304,78 +510,14 @@ impl Manager {
 
     /// Pull every resource version the request names, like pulling images
     /// before running a container.
-    #[allow(clippy::too_many_lines)] // keep input validation beside source resolution.
+    #[allow(clippy::too_many_lines)] // one arm per kind of source, in order.
     fn resolve_inputs(
         &self,
         requests: &[VolumeInput],
         cancellation: &CancellationToken,
         progress: &(dyn Fn(&str) + Sync),
     ) -> Result<Vec<VolumeInput>> {
-        let mut names = std::collections::HashSet::new();
-        for request in requests {
-            // recorded root inputs still replay and retry, but new inputs
-            // always leave the outer workspace owned by the session.
-            if !valid_input_name(&request.name, false) || !names.insert(request.name.as_str()) {
-                return Err(SessionError::invalid(
-                    "inputs need unique named subdirectories: 1-64 ASCII letters, digits, dots, underscores or dashes, starting with a letter or digit",
-                ));
-            }
-            if request.repository.is_empty() {
-                if !request.branch.is_empty() || !request.commit.is_empty() {
-                    return Err(SessionError::invalid(
-                        "only Git inputs accept a branch or commit",
-                    ));
-                }
-            } else {
-                if request.branch.is_empty() && request.commit.is_empty() {
-                    Definition::validate_repository(&request.repository)
-                        .map_err(dirty_as_conflict)?;
-                } else {
-                    Definition {
-                        repository: request.repository.clone(),
-                        base_branch: request.branch.clone(),
-                    }
-                    .validate_source()
-                    .map_err(dirty_as_conflict)?;
-                }
-                if !request.commit.is_empty() && !ev_protocol::is_lower_hex(&request.commit, 40) {
-                    return Err(SessionError::invalid(
-                        "a Git commit is a full 40-character lowercase hexadecimal ID",
-                    ));
-                }
-            }
-            if request.volume.is_empty() && !request.path.is_empty() {
-                return Err(SessionError::invalid("only volume inputs accept a path"));
-            }
-            let sources = [
-                &request.repository,
-                &request.volume,
-                &request.directory,
-                &request.pull_request,
-                &request.jira,
-                &request.github_issue,
-            ]
-            .iter()
-            .filter(|source| !source.is_empty())
-            .count();
-            if sources != 1 {
-                return Err(SessionError::invalid(
-                    "an input names one Git repository, volume, directory, pull request, GitHub issue or Jira issue",
-                ));
-            }
-            if !request.jira.is_empty() && ev_protocol::jira_issue_url(&request.jira).is_none() {
-                return Err(SessionError::invalid(
-                    "expected a Jira input with only an issue browse URL",
-                ));
-            }
-            if !request.github_issue.is_empty()
-                && ev_protocol::github_issue_url(&request.github_issue).is_none()
-            {
-                return Err(SessionError::invalid(
-                    "expected a GitHub issue input with only an issue URL",
-                ));
-            }
-        }
+        check_requests(requests)?;
         let provisioner = self.provisioner()?;
         let volumes = self.volume_store()?;
         let github = requests
@@ -577,31 +719,94 @@ impl Manager {
         Ok(None)
     }
 
-    fn compose(
+    /// Resolve the sources of a session recorded before them. They are
+    /// recorded only once every version is sealed on this server: a commit
+    /// recorded earlier could be gone from its branch when a retry looks.
+    fn resolve_recorded(
         &self,
         session: &Session,
         cancellation: &CancellationToken,
         progress: &(dyn Fn(&str) + Sync),
     ) -> Result<()> {
-        let (description, ready) = {
+        let requested = {
             let owner = lock(&session.inner);
-            (owner.state.session.clone(), owner.state.workspace_ready())
+            if !owner.state.prepares_sources() || owner.state.sources_resolved() {
+                return Ok(());
+            }
+            owner.state.session["volume"]["requested"].clone()
+        };
+        let requested: Vec<VolumeInput> = serde_json::from_value(requested)?;
+        let inputs = self.resolve_inputs(&requested, cancellation, progress)?;
+        // as for a header that names its inputs, a capture must not be
+        // removed between this check and the record that retains it.
+        let _operation = self.operation();
+        self.check_issue_captures(&inputs)?;
+        let mut owner = lock(&session.inner);
+        if cancellation.is_cancelled() {
+            return Err(SessionError::unavailable("workspace preparation cancelled"));
+        }
+        session.append(
+            &mut owner,
+            ev_protocol::TYPE_WORKSPACE_SOURCES,
+            "workspace_sources",
+            json!(ev_protocol::WorkspaceSources { inputs }),
+            AppendClass::Normal,
+        )
+    }
+
+    fn compose(
+        &self,
+        session: &Session,
+        cancellation: &CancellationToken,
+        timed_out: &AtomicBool,
+        progress: &(dyn Fn(&str) + Sync),
+    ) -> Result<()> {
+        let (description, ready, early) = {
+            let owner = lock(&session.inner);
+            (
+                owner.state.session.clone(),
+                owner.state.workspace_ready(),
+                owner.state.prepares_sources(),
+            )
         };
         if ready {
             return self.verify_volume(&description);
         }
-        let result = self.fill(session, &description, cancellation, progress);
+        let result = self
+            .resolve_recorded(session, cancellation, progress)
+            .and_then(|()| {
+                let description = lock(&session.inner).state.session.clone();
+                self.fill(session, &description, cancellation, progress)
+            })
+            .map_err(|error| {
+                if early && timed_out.load(Ordering::Acquire) {
+                    return SessionError::unavailable("preparing the workspace took too long");
+                }
+                error
+            });
         if let Err(error) = &result {
+            // a stopping server leaves no failure, so the next one goes on.
+            let interrupted =
+                early && cancellation.is_cancelled() && !timed_out.load(Ordering::Acquire);
             let mut owner = lock(&session.inner);
-            if owner.broken.is_none() {
-                let mut message = format!("Volume composition failed: {error}");
+            if owner.broken.is_none() && !interrupted {
+                let mut message = if early {
+                    error.to_string()
+                } else {
+                    format!("Volume composition failed: {error}")
+                };
                 message.truncate(message.floor_char_boundary(1000));
+                let phase = if early && !owner.state.sources_resolved() {
+                    "sources"
+                } else {
+                    "composing"
+                };
                 session.append(
                     &mut owner,
                     "workspace_error",
                     "workspace_error",
                     serde_json::to_value(ev_protocol::WorkspaceError {
-                        phase: "composing".into(),
+                        phase: phase.into(),
                         message,
                         code: error
                             .reason
@@ -946,15 +1151,26 @@ impl Manager {
                     source.label()
                 ))
             })?;
-            if header["session"]["volume"]["inputs"]
-                .as_array()
-                .is_some_and(|inputs| {
-                    inputs.iter().any(|input| {
-                        !text(input, source.field()).is_empty()
-                            && text(input, "volume") == volume.handle
-                    })
+            let sources = if requests_source(&header, source) {
+                match later_sources(&entry.path())? {
+                    LaterSources::Resolved(inputs) => inputs,
+                    LaterSources::Never => Value::Null,
+                    LaterSources::Preparing => {
+                        return Err(SessionError::conflict(format!(
+                            "session {id} is preparing a {} source; retry when it is ready",
+                            source.label()
+                        )));
+                    }
+                }
+            } else {
+                header["session"]["volume"]["inputs"].clone()
+            };
+            if sources.as_array().is_some_and(|inputs| {
+                inputs.iter().any(|input| {
+                    !text(input, source.field()).is_empty()
+                        && text(input, "volume") == volume.handle
                 })
-            {
+            }) {
                 return Err(SessionError::conflict(format!(
                     "session {id} retains this {} capture; delete the session first",
                     source.label()
@@ -1095,6 +1311,123 @@ fn creation_matches_session(
         && binding.handle == text(&info["volume"], "handle")
         && binding.path.as_os_str() == text(info, "cwd")
         && binding.path.as_os_str() == text(ready, "path")
+}
+
+/// Check the shape of the sources asked for, before anything is acquired.
+fn check_requests(requests: &[VolumeInput]) -> Result<()> {
+    let mut names = std::collections::HashSet::new();
+    for request in requests {
+        // recorded root inputs still replay and retry, but new inputs
+        // always leave the outer workspace owned by the session.
+        if !valid_input_name(&request.name, false) || !names.insert(request.name.as_str()) {
+            return Err(SessionError::invalid(
+                "inputs need unique named subdirectories: 1-64 ASCII letters, digits, dots, underscores or dashes, starting with a letter or digit",
+            ));
+        }
+        if request.repository.is_empty() {
+            if !request.branch.is_empty() || !request.commit.is_empty() {
+                return Err(SessionError::invalid(
+                    "only Git inputs accept a branch or commit",
+                ));
+            }
+        } else {
+            if request.branch.is_empty() && request.commit.is_empty() {
+                Definition::validate_repository(&request.repository).map_err(dirty_as_conflict)?;
+            } else {
+                Definition {
+                    repository: request.repository.clone(),
+                    base_branch: request.branch.clone(),
+                }
+                .validate_source()
+                .map_err(dirty_as_conflict)?;
+            }
+            if !request.commit.is_empty() && !ev_protocol::is_lower_hex(&request.commit, 40) {
+                return Err(SessionError::invalid(
+                    "a Git commit is a full 40-character lowercase hexadecimal ID",
+                ));
+            }
+        }
+        if request.volume.is_empty() && !request.path.is_empty() {
+            return Err(SessionError::invalid("only volume inputs accept a path"));
+        }
+        let sources = [
+            &request.repository,
+            &request.volume,
+            &request.directory,
+            &request.pull_request,
+            &request.jira,
+            &request.github_issue,
+        ]
+        .iter()
+        .filter(|source| !source.is_empty())
+        .count();
+        if sources != 1 {
+            return Err(SessionError::invalid(
+                "an input names one Git repository, volume, directory, pull request, GitHub issue or Jira issue",
+            ));
+        }
+        if !request.jira.is_empty() && ev_protocol::jira_issue_url(&request.jira).is_none() {
+            return Err(SessionError::invalid(
+                "expected a Jira input with only an issue browse URL",
+            ));
+        }
+        if !request.github_issue.is_empty()
+            && ev_protocol::github_issue_url(&request.github_issue).is_none()
+        {
+            return Err(SessionError::invalid(
+                "expected a GitHub issue input with only an issue URL",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A source that is not already on this server.
+fn needs_network(input: &VolumeInput) -> bool {
+    input.volume.is_empty() && input.directory.is_empty()
+}
+
+/// Whether the session of `header` was recorded before a `source` of its own.
+fn requests_source(header: &Value, source: IssueSource) -> bool {
+    header["session"]["volume"]["requested"]
+        .as_array()
+        .is_some_and(|inputs| {
+            inputs
+                .iter()
+                .any(|input| !text(input, source.field()).is_empty())
+        })
+}
+
+/// What a session recorded before its sources says of them later.
+enum LaterSources {
+    Resolved(Value),
+    Preparing,
+    /// It closed first.
+    Never,
+}
+
+/// Queued input of any size can precede the record, so this reads until it.
+fn later_sources(path: &Path) -> Result<LaterSources> {
+    let mut last = LaterSources::Preparing;
+    for line in BufReader::new(fs::File::open(path)?).lines() {
+        let line = line?;
+        if !line.contains("\"workspace_sources\"") && !line.contains("\"close\"") {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            break;
+        };
+        match text(&event, "type") {
+            ev_protocol::TYPE_WORKSPACE_SOURCES => {
+                return Ok(LaterSources::Resolved(
+                    event["workspace_sources"]["inputs"].clone(),
+                ));
+            }
+            "close" => last = LaterSources::Never,
+            _ => {}
+        }
+    }
+    Ok(last)
 }
 
 pub(super) fn passive_volume_header(path: &Path) -> Option<(Value, fs::Metadata)> {

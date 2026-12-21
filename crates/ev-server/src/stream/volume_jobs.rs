@@ -31,11 +31,21 @@ struct Intent {
 }
 
 trait Work:
-    FnOnce(&CancellationToken, &(dyn Fn(&str) + Sync)) -> Result<Value, ServerError> + Send + 'static
+    FnOnce(
+        &CancellationToken,
+        &(dyn Fn(&str) + Sync),
+        &dyn Fn(&Value),
+    ) -> Result<Value, ServerError>
+    + Send
+    + 'static
 {
 }
 impl<T> Work for T where
-    T: FnOnce(&CancellationToken, &(dyn Fn(&str) + Sync)) -> Result<Value, ServerError>
+    T: FnOnce(
+            &CancellationToken,
+            &(dyn Fn(&str) + Sync),
+            &dyn Fn(&Value),
+        ) -> Result<Value, ServerError>
         + Send
         + 'static
 {
@@ -45,10 +55,22 @@ impl<T> Work for T where
 struct State {
     steps: VecDeque<(usize, Bytes)>,
     next: usize,
+    /// The session, once a start that asked for it early recorded it. Kept
+    /// apart from the steps, which drop their oldest.
+    recorded: Option<Bytes>,
     terminal: Option<Bytes>,
 }
 
 impl State {
+    /// A progress frame that also carries the session: a client that does
+    /// not know the field reads on to the result.
+    fn recorded(&mut self, session: &Value) {
+        self.recorded =
+            line(&json!({"type":"progress","message":"Session recorded","session":session}))
+                .ok()
+                .map(Into::into);
+    }
+
     fn progress(&mut self, message: &str) {
         let message = &message[..message.floor_char_boundary(1024)];
         if let Ok(frame) = line(&json!({"type":"progress","message":message})) {
@@ -84,6 +106,7 @@ pub(crate) fn start(
     app: &App,
     raw: Value,
     environment: Vec<String>,
+    early: bool,
 ) -> Result<Response, ServerError> {
     let (id, request) = ev_session::Manager::volume_launch_intent(raw)?;
     let launch = request.clone();
@@ -99,15 +122,29 @@ pub(crate) fn start(
         listed_only,
         environment: effective_environment,
     };
-    register(app, id, job, DEADLINE, move |cancel, progress| {
+    register(app, id, job, DEADLINE, move |cancel, progress, recorded| {
         let permissions = launch["settings"]["permissions"]
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        manager
-            .create_volumes(launch, environment, listed_only, cancel, progress)?
-            .created(&permissions)
-            .map_err(Into::into)
+        let session = if early {
+            manager.create_volumes_early(
+                launch,
+                environment,
+                listed_only,
+                cancel,
+                progress,
+                &|session| {
+                    // a refusal here comes again with the result.
+                    if let Ok(info) = session.created(&permissions) {
+                        recorded(&info);
+                    }
+                },
+            )
+        } else {
+            manager.create_volumes(launch, environment, listed_only, cancel, progress)
+        };
+        session?.created(&permissions).map_err(Into::into)
     })
 }
 
@@ -184,7 +221,8 @@ async fn run(
         let _permit = permit;
         let progress = |message: &str| updates.send_modify(|state| state.progress(message));
         progress("Preparing workspace inputs");
-        work(&worker_cancel, &progress)
+        let recorded = |session: &Value| updates.send_modify(|state| state.recorded(session));
+        work(&worker_cancel, &progress, &recorded)
     });
     tokio::select! {
         result = &mut worker => result?,
@@ -200,9 +238,10 @@ fn observe(mut updates: watch::Receiver<State>) -> Response {
     let (sender, receiver) = mpsc::channel(8);
     tokio::spawn(async move {
         let mut cursor = 0;
+        let mut told = false;
         let mut ping = heartbeat(&mut ev_protocol::Jitter::new());
         loop {
-            let (steps, terminal) = {
+            let (steps, recorded, terminal) = {
                 let state = updates.borrow_and_update();
                 (
                     state
@@ -211,6 +250,7 @@ fn observe(mut updates: watch::Receiver<State>) -> Response {
                         .filter(|(seq, _)| *seq >= cursor)
                         .cloned()
                         .collect::<Vec<_>>(),
+                    state.recorded.clone().filter(|_| !told),
                     state.terminal.clone(),
                 )
             };
@@ -219,6 +259,12 @@ fn observe(mut updates: watch::Receiver<State>) -> Response {
                     return;
                 }
                 cursor = seq + 1;
+            }
+            if let Some(frame) = recorded {
+                if !send_bytes(&sender, frame).await {
+                    return;
+                }
+                told = true;
             }
             if let Some(frame) = terminal {
                 send_bytes(&sender, frame).await;
@@ -281,7 +327,9 @@ mod tests {
                 id.clone(),
                 intent(),
                 WAIT,
-                move |cancel: &CancellationToken, progress: &(dyn Fn(&str) + Sync)| {
+                move |cancel: &CancellationToken,
+                      progress: &(dyn Fn(&str) + Sync),
+                      _: &dyn Fn(&Value)| {
                     if before_journal {
                         cancel.cancel();
                     }
@@ -313,8 +361,34 @@ mod tests {
         }
         std::fs::remove_file(&source).unwrap();
         std::fs::rename(&moved, &source).unwrap();
-        let retried = start(&app, request, Vec::new()).unwrap();
+        let retried = start(&app, request, Vec::new(), false).unwrap();
         assert_eq!(frames(retried).await.last().unwrap()["type"], "result");
+    }
+
+    #[tokio::test]
+    async fn an_early_start_answers_the_session_before_its_sources() {
+        let (root, app) = crate::api::tests::fixture(true);
+        // an unreachable source: the session exists all the same.
+        let missing = format!("file://{}", root.path().join("missing").display());
+        let id = "d".repeat(32);
+        let request = json!({"id":id,"inputs":[{"name":"app","repository":missing,"branch":"main"}],
+            "settings":{"provider":"codex","model":"test-model"}});
+        for early in [true, false] {
+            let received = frames(start(&app, request.clone(), Vec::new(), early).unwrap()).await;
+            let sessions: Vec<_> = received
+                .iter()
+                .filter(|frame| frame["session"].is_object())
+                .collect();
+            assert_eq!(sessions.len(), usize::from(early), "{received:?}");
+            for frame in sessions {
+                assert_eq!(frame["type"], "progress");
+                assert_eq!(frame["session"]["id"], id.as_str());
+                assert_eq!(frame["session"]["provisioning"]["ready"], false);
+            }
+            assert_eq!(received.last().unwrap()["type"], "error");
+        }
+        let info = app.sessions.get(&id).unwrap().info();
+        assert_eq!(info["provisioning"]["error"]["phase"], "sources");
     }
 
     #[tokio::test]
@@ -325,7 +399,7 @@ mod tests {
             "slow".into(),
             intent(),
             WAIT,
-            |_: &CancellationToken, progress: &(dyn Fn(&str) + Sync)| {
+            |_: &CancellationToken, progress: &(dyn Fn(&str) + Sync), _: &dyn Fn(&Value)| {
                 for step in 0..100 {
                     progress(&format!("step {step}"));
                 }
@@ -366,7 +440,7 @@ mod tests {
             "held".into(),
             intent(),
             Duration::from_millis(10),
-            |cancel: &CancellationToken, _: &(dyn Fn(&str) + Sync)| {
+            |cancel: &CancellationToken, _: &(dyn Fn(&str) + Sync), _: &dyn Fn(&Value)| {
                 let start = std::time::Instant::now();
                 while !cancel.is_cancelled() {
                     assert!(start.elapsed() < WAIT);
@@ -400,7 +474,7 @@ mod tests {
                 "held".into(),
                 intent(),
                 deadline,
-                move |cancel: &CancellationToken, _: &(dyn Fn(&str) + Sync)| {
+                move |cancel: &CancellationToken, _: &(dyn Fn(&str) + Sync), _: &dyn Fn(&Value)| {
                     started.send(()).unwrap();
                     let start = std::time::Instant::now();
                     while !cancel.is_cancelled() {

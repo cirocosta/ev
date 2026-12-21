@@ -89,8 +89,12 @@ fn parse_server_time(s: &[u8]) -> Option<Time> {
 pub const TYPE_DELEGATION: &str = "delegation";
 pub const TYPE_SESSION: &str = "session";
 pub const TYPE_WORKSPACE_BASE: &str = "workspace_base";
+/// The sources a session was started with, once every one is resolved.
+pub const TYPE_WORKSPACE_SOURCES: &str = "workspace_sources";
 pub const TYPE_WORKSPACE_READY: &str = "workspace_ready";
 pub const TYPE_WORKSPACE_ERROR: &str = "workspace_error";
+/// Preparation began again after a `workspace_error`, which it clears.
+pub const TYPE_WORKSPACE_RETRY: &str = "workspace_retry";
 /// A pod session's pod was gone, and the server started another from the
 /// session volume; `pod_restart.uid` names the new pod.
 pub const TYPE_POD_RESTART: &str = "pod.restart";
@@ -220,6 +224,8 @@ pub struct Event {
     pub shell_lifecycle: Option<Box<crate::ShellLifecycle>>,
     #[serde(default)]
     pub workspace_base: Option<Box<WorkspaceBase>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_sources: Option<Box<WorkspaceSources>>,
     #[serde(default)]
     pub workspace_ready: Option<Box<WorkspaceReady>>,
     #[serde(default)]
@@ -2181,6 +2187,11 @@ pub struct WorkspaceIntent {
 pub struct SessionVolume {
     pub handle: String,
     pub request_hash: String,
+    /// The sources as they were asked for, when the session was recorded
+    /// before they were resolved. `inputs` is then empty until the
+    /// `workspace_sources` record.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requested: Vec<VolumeInput>,
     pub inputs: Vec<VolumeInput>,
 }
 
@@ -2717,6 +2728,13 @@ pub struct Skill {
     pub name: String,
     pub description: String,
     pub path: String,
+}
+
+/// Every source of a session, pinned to the versions it runs with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WorkspaceSources {
+    pub inputs: Vec<VolumeInput>,
 }
 
 /// The completed workspace binding and the catalog available to its agent.

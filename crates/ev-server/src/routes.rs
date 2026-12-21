@@ -261,6 +261,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/questions", CLIENT, Empty, Blocking(sessions::questions)),
         route(M::GET, "/v1/sessions/{}/questions/{}", CLIENT, Empty, Blocking(sessions::question)),
         route(M::POST, "/v1/sessions/{}/questions/{}/{}", CLIENT, Read(128 << 10), Blocking(sessions::question_operation)),
+        route(M::POST, "/v1/sessions/{}/workspace", CLIENT, Empty, Blocking(sessions::retry_workspace)),
         route(M::PUT, "/v1/sessions/{}/archive", CLIENT, JSON, Blocking(sessions::archive)),
         route(M::DELETE, "/v1/sessions/{}/archive/workspace", CLIENT, Empty, Blocking(sessions::confirm_archive_cleanup)),
         route(M::GET, "/v1/sessions/{}", CLIENT, Empty, Async(sessions::show)),
