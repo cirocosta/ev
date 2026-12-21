@@ -1388,7 +1388,7 @@ pub(super) async fn github_pulls(
                 .github_pull_conversation(&scope.repository, number)
                 .await
             {
-                Ok(conversation) => Reply::Conversation(conversation),
+                Ok(conversation) => Reply::Conversation(Box::new(conversation)),
                 // the typed outcome keeps a confirmed miss distinct from a
                 // rate limit or a lost connection, which may be retried.
                 Err(error) => {

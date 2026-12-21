@@ -312,18 +312,36 @@ unavailable rather than reporting no conflicts. An older Desk may reject a
 newer server's file list if it contains a `conflicted` entry.
 
 **Pull Requests** uses the selected checkout's GitHub origin and the owning
-server's access. Select an open or draft PR to open its tab; selecting it
-again focuses the same tab. **Summary** shows the description and activity,
-including inline review threads. **Changes** reads the PR's changed files
-from the owning server, one page at a time. Select a file to see its patch.
-Use **Files on GitHub** for patches that are unavailable or too large to
-show in Desk. Switching between Summary and Changes doesn't open another tab.
+server's access. Each row has the title, number, author, state and the age of
+the last update. Select a PR to open its tab; selecting it again focuses the
+same tab. Switching between **Summary** and **Changes** doesn't open another
+tab.
+
+**Summary** shows, from top to bottom:
+
+- The state, title, author, age, and head and base branches.
+- A read-only card with reviews, checks and labels. The checks row is one
+  line, such as "2 of 12 checks failed". Select it to list each check with its
+  state, and select a check to open it on GitHub.
+- **Description**. A long one is cut; **View more** shows the rest.
+- **Activity**: the opening, commits, comments, reviews, inline review threads
+  with their path and line, and the merge or close, in time order.
+
+Ages are short ("12m", "3d"); the full local date is their accessible name.
+The server reads commits and checks together with the review threads. It gives
+the newest 100 commits and the first 100 checks of the head. A server that
+doesn't send one of these facts leaves its row or entries out, so Desk never
+reads a missing fact as an empty one.
+
+**Changes** reads the PR's changed files from the owning server, one page at a
+time. Select a file to see its patch. Use **Files on GitHub** for patches that
+are unavailable or too large to show in Desk.
 
 **Refresh** keeps the last visible conversation while rereading, and
 refuses a checkout whose origin now resolves to a different repository.
 **Copy GitHub link** copies the resolved PR URL. **Start session** stages the
 PR as an input; reading it doesn't create a checkout or volume. Review
-writes, checks, and logs are not part of this desktop reader.
+writes and check logs are not part of this desktop reader.
 
 ### Monitor a pull request
 

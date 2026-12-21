@@ -709,20 +709,21 @@ fn grouped_conversation(number: u64, title: &str) -> serde_json::Value {
 }
 
 #[test]
-fn the_conversation_shows_times_in_groups_and_skips_bodyless_comment_wrappers() {
+fn activity_reads_in_time_order_and_skips_bodyless_comment_wrappers() {
     let server = FakeServer::start("alpha");
     repo(&server, "groups");
     let (detail, _other) = two_pulls(&server, "groups");
     server.set_route("GET", &detail, 200, grouped_conversation(42, "Fix groups"));
     let mut rig = open_pulls(&server);
+    rig.resize(1280.0, 1600.0);
     wait_label(&mut rig, "#42 Fix groups");
     click_row(&mut rig, "#42 Fix groups");
     wait_label(&mut rig, "A note with a time.");
-    // the reader writes the reader's own zone, like the rest of the product
+    // the full date is the accessible name of the short age, in the reader's zone
     let at = |raw: &str| {
         ev_desk::zone::local(
             chrono::DateTime::parse_from_rfc3339(raw).expect("a time"),
-            "%b %-d, %H:%M",
+            "%b %-d, %Y at %H:%M",
         )
     };
     wait_label(&mut rig, &at("2026-10-18T14:03:00Z"));
@@ -731,35 +732,85 @@ fn the_conversation_shows_times_in_groups_and_skips_bodyless_comment_wrappers() 
     // the review GitHub writes for inline comments alone says nothing the
     // threads do not say, and is left out; its author is seen nowhere else
     assert!(
-        rig.center_of("ghost").is_none() && rig.center_of("Reviewed").is_none(),
+        rig.center_of("ghost").is_none() && rig.center_of("ghost commented").is_none(),
         "a bodyless COMMENTED wrapper is not an entry"
     );
     // an approval and a request for changes are events of their own
-    wait_label(&mut rig, "ada");
-    wait_label(&mut rig, "Approved");
+    wait_label(&mut rig, "ada approved these changes");
+    wait_label(&mut rig, "sam requested changes");
     wait_label(&mut rig, "Please cover the narrow layout.");
     // an entry with no time still reads
-    wait_label(&mut rig, "old");
     wait_label(&mut rig, "A note from an older payload.");
-    // the groups are in reading order, threads below the discussion
-    wait_label(&mut rig, "Discussion");
-    wait_label(&mut rig, "File threads");
     wait_label(&mut rig, "Covered by the route fence.");
-    let discussion = rig.rect_of("Discussion").expect("discussion heading");
-    let entry = rig.rect_of("A note with a time.").expect("first note");
-    let threads = rig.rect_of("File threads").expect("threads heading");
-    let reply = rig.rect_of("Covered by the route fence.").expect("reply");
-    assert!(
-        discussion.1 < entry.1 && entry.1 < threads.1 && threads.1 < reply.1,
-        "Discussion, its entries, File threads and the reply read in order"
-    );
-    let anchor = rig
+    let note = rig.rect_of("A note with a time.").expect("first note");
+    let root = rig
         .rect_of("Keep this check tied to the selected route.")
         .expect("thread root");
+    let reply = rig.rect_of("Covered by the route fence.").expect("reply");
+    let approval = rig.rect_of("ada approved these changes").expect("approval");
     assert!(
-        anchor.0 < reply.0,
+        note.1 < root.1 && root.1 < reply.1 && reply.1 < approval.1,
+        "the note, the thread with its reply and the approval read by time"
+    );
+    assert!(
+        root.0 < reply.0,
         "a reply is indented under the comment it answers"
     );
+    click_row(&mut rig, "Hide activity");
+    wait_label(&mut rig, "Show activity");
+    assert!(rig.center_of("A note with a time.").is_none());
+}
+
+#[test]
+fn the_card_says_only_what_the_server_told_and_long_text_folds() {
+    let server = FakeServer::start("alpha");
+    repo(&server, "facts");
+    let (detail, other) = two_pulls(&server, "facts");
+    let long: String = (0..30).fold(String::new(), |all, n| all + &format!("Paragraph {n}.\n\n"));
+    server.set_route(
+        "GET",
+        &detail,
+        200,
+        json!({
+            "repository": "example/facts",
+            "item": {"number": 42, "title": "Fix facts", "state": "open",
+                     "author": {"login": "maya"}, "body": long,
+                     "head_sha": "1".repeat(40), "labels": ["desk"], "requested_reviewers": []},
+            "comments": [], "reviews": [], "threads": [], "complete": true,
+            "checks": {"total": 2, "items": [
+                {"name": "unit", "outcome": "passed"},
+                {"name": "lint", "outcome": "failed"},
+            ]},
+        }),
+    );
+    // an older server answers with none of the new fields
+    server.set_route(
+        "GET",
+        &other,
+        200,
+        conversation("facts", 41, "Other facts", "Older words", &[]),
+    );
+    let mut rig = open_pulls(&server);
+    rig.resize(1280.0, 900.0);
+    wait_label(&mut rig, "#42 Fix facts");
+    let inbox = shown(&mut rig);
+    click_row(&mut rig, "#42 Fix facts");
+    wait_label(&mut rig, "1 of 2 checks failed");
+    wait_label(&mut rig, "No reviews");
+    wait_label(&mut rig, "desk");
+    assert!(rig.center_of("lint: Failed").is_none());
+    click_row(&mut rig, "1 of 2 checks failed");
+    wait_label(&mut rig, "lint: Failed");
+    wait_label(&mut rig, "unit: Passed");
+    wait_label(&mut rig, "View more");
+    click_row(&mut rig, "View more");
+    wait_label(&mut rig, "View less");
+    show_view(&mut rig, inbox);
+    click_row(&mut rig, "#41 Other facts");
+    wait_label(&mut rig, "Older words");
+    for absent in ["No checks", "No reviews", "No labels", "View more"] {
+        assert!(rig.center_of(absent).is_none(), "{absent}");
+    }
 }
 
 #[test]

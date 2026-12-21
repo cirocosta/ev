@@ -223,8 +223,8 @@ pub enum Mail {
 /// so every message of the mailbox stays small.
 pub struct PullsAnswer {
     pub reply: Result<Arc<ev_live::github_pulls::Reply>, RequestError>,
-    /// The conversation's prepared bodies and time labels in reply order.
-    pub prose: Vec<crate::review::pull::PreparedBody>,
+    /// The Summary of a conversation reply, built.
+    pub overview: Option<Box<crate::review::summary::Overview>>,
     /// A bounded patch per changed file, prepared beside the decode.
     pub(crate) files: Vec<Option<crate::review::pull::PullPatch>>,
 }
@@ -235,14 +235,14 @@ impl PullsAnswer {
     /// Markdown into one document per body, which is what opening a long
     /// conversation would otherwise spend inside the frame that adopts it.
     pub fn prepare(reply: Result<Arc<ev_live::github_pulls::Reply>, RequestError>) -> PullsAnswer {
-        let prose = match &reply {
-            Ok(reply) => match &**reply {
-                ev_live::github_pulls::Reply::Conversation(conversation) => {
-                    crate::review::pull::prepare_prose(conversation)
-                }
-                _ => Vec::new(),
-            },
-            Err(_) => Vec::new(),
+        let overview = match reply.as_deref() {
+            Ok(ev_live::github_pulls::Reply::Conversation(conversation)) => {
+                Some(Box::new(crate::review::summary::Overview::new(
+                    conversation,
+                    crate::review::summary::now_ms(),
+                )))
+            }
+            _ => None,
         };
         let files = match reply.as_deref() {
             Ok(ev_live::github_pulls::Reply::Files(files)) if files.items.len() <= 20 => files
@@ -254,7 +254,7 @@ impl PullsAnswer {
         };
         PullsAnswer {
             reply,
-            prose,
+            overview,
             files,
         }
     }

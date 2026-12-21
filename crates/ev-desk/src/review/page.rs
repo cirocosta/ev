@@ -90,7 +90,7 @@ pub(super) fn show(
     review.graph.clip = None;
     review.inspecting = false;
     if let Some(pull) = review.pull.as_mut() {
-        super::pull::show(ui, styles, pull, &mut review.diff, width, clipboard);
+        super::pull::show(ui, styles, marks, pull, &mut review.diff, width, clipboard);
         return None;
     }
     let keys = ui.scoped(super::pinned::KEYS);
@@ -125,7 +125,7 @@ pub(super) fn show(
         Mode::Pulls => {
             if repository_intro(ui, keys, styles, marks, review, width)
                 && review.picker.requested.is_none()
-                && let Some((number, title)) = review.pulls.show(ui, styles)
+                && let Some((number, title)) = review.pulls.show(ui, styles, marks)
             {
                 open = Some(super::OpenReview::Pull(super::OpenPull {
                     number,
@@ -1079,7 +1079,7 @@ fn file_list(
     pick
 }
 
-fn file_rows(
+pub(super) fn file_rows(
     ui: &mut Ui,
     styles: &Styles,
     files: &[File],
@@ -1123,9 +1123,13 @@ fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: b
     let row = selectable(ui, row, ui.scoped(id), selected);
     ui.control(id, Role::Button, &file.path, &row, |ui, _| {
         text(ui, styles, "status", flag, Type::MONO, ink, false);
+        // one line, as two do not fit the row's height with air around them
         ui.container(
             Id::new("names"),
-            &Style::column().size(Sizing::GROW, Sizing::FIT),
+            &Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .gap(space::S8)
+                .align(Align::Start, Align::Center),
             |ui| {
                 text(ui, styles, "name", name, Type::UI, role::TEXT, false);
                 if !parent.is_empty() {

@@ -184,6 +184,7 @@ fn one_of<'a>(
                         Body::Files(_) => Icon::Folder,
                         Body::Preview(_) => Icon::FileText,
                         Body::Details => Icon::Info,
+                        Body::Review(review) if review.is_pull() => Icon::GitPullRequest,
                         Body::Review(_) => Icon::FilePen,
                         Body::Timeline(_) => Icon::ChartGantt,
                         Body::Browser(_) => Icon::Globe,

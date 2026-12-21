@@ -32,7 +32,7 @@ pub enum Reply {
     Resolved(Scope),
     Page(PullPage),
     PagingConflict(String),
-    Conversation(PullConversation),
+    Conversation(Box<PullConversation>),
     Files(PullFiles),
     /// The read of one conversation produced no conversation. The kind says
     /// whether the owner confirmed that this pull request is unavailable or

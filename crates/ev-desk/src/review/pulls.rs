@@ -8,19 +8,54 @@ use std::{sync::Arc, time::Duration};
 
 use ev_draw::color::Paint;
 use ev_live::github_pulls::{PageRequest, Reply, Request, Scope};
-use ev_ui::{Align, Id, Role, Sizing, Style, Ui};
+use ev_protocol::github_pulls::PullSummary;
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use super::page::{state, text};
-use super::pull::state_label;
+use super::summary::{Stamp, StateLook, age, now_ms, state_look};
 use crate::{
     chrome::controls::{Button, Kind, button},
-    theme::{Styles, Type, radius, role, space},
+    icons::{self, Mark},
+    theme::{Styles, Type, icon, radius, role, space},
 };
+
+struct Row {
+    number: u64,
+    title: String,
+    /// The row's name, which its tab takes too.
+    label: String,
+    meta: String,
+    look: StateLook,
+    stamp: Stamp,
+}
+
+impl Row {
+    fn new(row: &PullSummary, now: i64) -> Self {
+        let look = state_look(&row.state);
+        Self {
+            number: row.number,
+            title: row.title.clone(),
+            label: format!("#{} {}", row.number, row.title),
+            meta: format!(
+                "#{} · {} · {}",
+                row.number,
+                row.author.login.as_deref().unwrap_or("Unknown author"),
+                look.word
+            ),
+            look,
+            stamp: Stamp::new(row.updated_at.as_deref().or(row.created_at.as_deref()), now),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Pulls {
     scope: Option<Scope>,
     pages: Vec<Arc<Reply>>,
+    /// The rows of those pages, spelled when a page arrives.
+    rows: Vec<Row>,
+    /// When the rows' ages were last written.
+    aged: Option<ev_host::Time>,
     pending_page: Option<u64>,
     retry_at: Option<ev_host::Time>,
     retries: u32,
@@ -136,6 +171,7 @@ impl Pulls {
                         // the checkout now points at another repository: rows
                         // from the old one are not this refresh's answer
                         self.pages.clear();
+                        self.rows.clear();
                     }
                     self.scope = Some(scope.clone());
                 }
@@ -164,6 +200,7 @@ impl Pulls {
                         self.pages.clear();
                     }
                     self.pages.push(answer);
+                    self.spell_rows();
                 }
                 _ => {
                     self.page_error =
@@ -186,9 +223,45 @@ impl Pulls {
         }
     }
 
+    /// The pages' rows in order, each pull request once.
+    fn spell_rows(&mut self) {
+        let now = now_ms();
+        let mut seen = std::collections::HashSet::new();
+        self.rows = self
+            .pages
+            .iter()
+            .filter_map(|reply| match reply.as_ref() {
+                Reply::Page(page) => Some(&page.items),
+                _ => None,
+            })
+            .flatten()
+            .filter(|row| seen.insert(row.number))
+            .map(|row| Row::new(row, now))
+            .collect();
+    }
+
+    fn age_rows(&mut self, at: ev_host::Time) {
+        let Some(last) = self.aged else {
+            self.aged = Some(at);
+            return;
+        };
+        if at >= last + Duration::from_secs(60) {
+            self.aged = Some(at);
+            let now = now_ms();
+            for row in &mut self.rows {
+                row.stamp.age(now);
+            }
+        }
+    }
+
     /// Draws the inbox. Returns the selected row, which opens its own tab.
     #[allow(clippy::too_many_lines)] // the list and its error lanes share one frame
-    pub(super) fn show(&mut self, ui: &mut Ui, styles: &Styles) -> Option<(u64, String)> {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        styles: &Styles,
+        marks: &mut Vec<Mark>,
+    ) -> Option<(u64, String)> {
         // Limit the list to a readable column on wide windows.
         const WIDTH: f32 = 640.0;
         if self.pages.is_empty()
@@ -213,7 +286,7 @@ impl Pulls {
         }
         let shown = self.pages.last();
         let Some(Reply::Page(page)) = shown.map(AsRef::as_ref) else {
-            state(
+            loading(
                 ui,
                 styles,
                 if self.retries > 0 {
@@ -239,46 +312,58 @@ impl Pulls {
             state(ui, styles, "No open pull requests.");
             return None;
         }
+        self.age_rows(ui.now());
         let mut open = None;
         let list = Style::column()
             .size(Sizing::grow_between(0.0, WIDTH), Sizing::GROW)
-            .padding(ev_ui::Edges::xy(space::S8, space::S8));
+            .padding(Edges::xy(space::S8, space::S8))
+            .gap(space::S2);
         let page = Style::column()
             .size(Sizing::GROW, Sizing::GROW)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("pull-inbox"), &page, |ui| {
             ui.scroll(Id::new("pull-list"), &list, |ui| {
-                let mut seen = std::collections::HashSet::new();
-                for row in self
-                    .pages
-                    .iter()
-                    .filter_map(|reply| match reply.as_ref() {
-                        Reply::Page(page) => Some(&page.items),
-                        _ => None,
-                    })
-                    .flatten()
-                    .filter(|row| seen.insert(row.number))
-                {
-                    let label = format!("#{} {}", row.number, row.title);
+                for row in &self.rows {
                     let id = Id::new("pull").with(row.number);
-                    let style = Style::column()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .padding(ev_ui::Edges::xy(space::S12, space::S8))
-                        .gap(space::S2)
-                        .radius(radius::CONTROL);
+                    let style = row_style();
                     let style = if ui.hovered() == Some(ui.scoped(id)) {
                         style.fill(Paint::indexed(role::FILL_1))
                     } else {
                         style
                     };
-                    let response = ui.control(id, Role::Button, &label, &style, |ui, _| {
-                        text(ui, styles, "title", &label, Type::UI, role::TEXT, false);
-                        let meta = format!(
-                            "{} · {}",
-                            row.author.login.as_deref().unwrap_or("Unknown author"),
-                            state_label(&row.state)
-                        );
-                        text(ui, styles, "meta", &meta, Type::LABEL, role::TEXT_2, false);
+                    let response = ui.control(id, Role::Button, &row.label, &style, |ui, _| {
+                        let mark = Style::row().padding(Edges {
+                            left: 0.0,
+                            right: 0.0,
+                            top: space::S2,
+                            bottom: 0.0,
+                        });
+                        ui.container(Id::new("state"), &mark, |ui| {
+                            let look = row.look;
+                            icons::declare(ui, marks, Id::new("i"), look.icon, icon::ROW, look.ink);
+                        });
+                        let words = Style::column()
+                            .size(Sizing::GROW, Sizing::FIT)
+                            .gap(space::S2);
+                        ui.container(Id::new("words"), &words, |ui| {
+                            text(ui, styles, "title", &row.title, Type::UI, role::TEXT, false);
+                            text(
+                                ui,
+                                styles,
+                                "meta",
+                                &row.meta,
+                                Type::LABEL,
+                                role::TEXT_2,
+                                false,
+                            );
+                        });
+                        // the age sits on the title's line
+                        let first = Style::row()
+                            .size(Sizing::FIT, Sizing::Fixed(Type::UI.line))
+                            .align(Align::Start, Align::Center);
+                        ui.container(Id::new("when"), &first, |ui| {
+                            age(ui, styles, Id::new("age"), &row.stamp);
+                        });
                     });
                     if response.clicked() {
                         open = Some((row.number, row.title.clone()));
@@ -309,6 +394,55 @@ impl Pulls {
         });
         open
     }
+}
+
+fn row_style() -> Style {
+    Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(space::S12, space::S8))
+        .gap(space::S12)
+        .radius(radius::CONTROL)
+}
+
+/// The list's shape while its first page is out.
+fn loading(ui: &mut Ui, styles: &Styles, message: &str) {
+    let page = Style::column()
+        .size(Sizing::GROW, Sizing::GROW)
+        .align(Align::Start, Align::Center);
+    let list = Style::column()
+        .size(Sizing::grow_between(0.0, 640.0), Sizing::FIT)
+        .padding(Edges::xy(space::S8, space::S8));
+    ui.container(Id::new("pull-loading"), &page, |ui| {
+        ui.container(Id::new("rows"), &list, |ui| {
+            ui.container(Id::new("said"), &row_style(), |ui| {
+                text(ui, styles, "label", message, Type::UI, role::TEXT_2, true);
+            });
+            for (index, width) in [62.0, 48.0, 56.0].into_iter().enumerate() {
+                ui.container(Id::new("row").with(index as u64), &row_style(), |ui| {
+                    let bar = |width, height| {
+                        Style::row()
+                            .size(width, Sizing::Fixed(height))
+                            .radius(radius::SMALL)
+                            .fill(Paint::indexed(role::FILL_1))
+                    };
+                    ui.container(
+                        Id::new("icon"),
+                        &bar(Sizing::Fixed(icon::ROW), icon::ROW),
+                        |_| {},
+                    );
+                    let words = Style::column()
+                        .size(Sizing::GROW, Sizing::FIT)
+                        .gap(space::S8);
+                    ui.container(Id::new("words"), &words, |ui| {
+                        let title = bar(Sizing::Percent(width), space::S12);
+                        ui.container(Id::new("title"), &title, |_| {});
+                        let meta = bar(Sizing::Percent(width / 2.0), space::S8);
+                        ui.container(Id::new("meta"), &meta, |_| {});
+                    });
+                });
+            }
+        });
+    });
 }
 
 fn retry(ui: &mut Ui, styles: &Styles, message: &str, label: &str) -> bool {

@@ -161,6 +161,8 @@ pub mod role {
     pub const QUESTION_PRESSED: u8 = slots::QUESTION_PRESSED;
     /// Done, added, connected, verified.
     pub const SUCCESS: u8 = slots::RUNNING;
+    /// A merged pull request: the violet GitHub readers know it by.
+    pub const MERGED: u8 = slots::PLANNING;
     /// Failed, removed, destructive.
     pub const DANGER: u8 = slots::FAILED;
     /// An added line's tint.

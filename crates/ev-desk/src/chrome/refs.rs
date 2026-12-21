@@ -66,7 +66,7 @@ impl Kind {
             Kind::Machine => Icon::Server,
             Kind::Project | Kind::Directory => Icon::Folder,
             Kind::Git => Icon::GitFork,
-            Kind::Pull => Icon::FilePen,
+            Kind::Pull => Icon::GitPullRequest,
             Kind::Jira => Icon::Bookmark,
         }
     }

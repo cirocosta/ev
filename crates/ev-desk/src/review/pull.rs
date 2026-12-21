@@ -7,36 +7,26 @@
 use std::sync::Arc;
 
 use ev_draw::color::Paint;
-use ev_live::{
-    github_pulls::{ConversationFailure, Reply, Request, Scope},
-    row::{
-        RowBody, document,
-        model::{BlockKind, TextBlock},
-    },
-};
+use ev_live::github_pulls::{ConversationFailure, Reply, Request, Scope};
 use ev_protocol::{
-    git_review::GitHubRepository,
-    github_pulls::{Comment, PullConversation, PullFile, PullFiles, Thread},
+    git_review::{File, FileStatus, GitHubRepository},
+    github_pulls::{PullConversation, PullFile, PullFiles},
 };
-use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 pub(crate) use super::diff::PullPatch;
 use super::{
     PullTarget,
     diff::Diff,
-    page::{bar, column, rule, state, text},
+    page::{bar, file_rows, rule, state, text},
     same_repository,
+    summary::{self, Folds, Overview},
 };
 use crate::{
-    chrome::{
-        controls::{Button, Kind, button},
-        page_shell::typed,
-    },
-    feed::{
-        copy::{FeedClipboard, FeedCopy},
-        paint::text::span_style,
-    },
-    theme::{Styles, Type, radius, role, space},
+    chrome::controls::{Button, IconButton, Kind, button, icon_button},
+    feed::copy::{FeedClipboard, FeedCopy},
+    icons::{Icon, Mark},
+    theme::{Styles, Type, height, radius, role, space},
     wiring::PullsAnswer,
 };
 
@@ -80,10 +70,14 @@ pub(super) struct Pull {
     scope: Option<Scope>,
     title: Option<String>,
     detail: Option<Arc<Reply>>,
-    prose: Vec<PreparedBody>,
+    overview: Option<Box<Overview>>,
+    /// The pull request's address on GitHub, spelled when it is adopted.
+    url: Option<String>,
     view: PullView,
     files: Option<Arc<Reply>>,
     patches: Vec<Option<PullPatch>>,
+    /// The file page as the diff reader's list shows it.
+    roster: Vec<File>,
     files_request: Option<u32>,
     files_error: Option<String>,
     /// What the tab says when the checkout resolves to another repository.
@@ -104,7 +98,7 @@ pub(super) struct Pull {
 #[derive(Clone, Copy, Default)]
 struct PullView {
     changes: bool,
-    description_closed: bool,
+    folds: Folds,
     selected_file: usize,
     patch_scroll_reset: bool,
 }
@@ -126,10 +120,12 @@ impl Pull {
             scope,
             title,
             detail: None,
-            prose: Vec::new(),
+            overview: None,
+            url: None,
             view: PullView::default(),
             files: None,
             patches: Vec::new(),
+            roster: Vec::new(),
             files_request: None,
             files_error: None,
             other_repository: if monitor {
@@ -223,7 +219,7 @@ impl Pull {
         self.pending = None;
         let PullsAnswer {
             reply,
-            prose,
+            mut overview,
             files,
         } = answer;
         match lane {
@@ -261,8 +257,15 @@ impl Pull {
                 Ok(reply) => match reply.as_ref() {
                     Reply::Conversation(conversation) if self.valid(conversation) => {
                         self.title = Some(conversation.item.summary.title.clone());
+                        self.url = self
+                            .scope
+                            .as_ref()
+                            .and_then(|scope| web_url(&scope.repository, self.number));
+                        if let (Some(overview), Some(url)) = (&mut overview, &self.url) {
+                            overview.keep_links(url);
+                        }
                         self.detail = Some(Arc::clone(&reply));
-                        self.prose = prose;
+                        self.overview = overview;
                         self.target_confirmed = true;
                         self.error = None;
                         self.stale = false;
@@ -290,6 +293,9 @@ impl Pull {
             },
             Lane::Files(page) => match answer_file_page(self, page, reply) {
                 Ok(reply) => {
+                    if let Reply::Files(page) = reply.as_ref() {
+                        self.roster = page.items.iter().map(listed).collect();
+                    }
                     self.files = Some(reply);
                     self.patches = files;
                     self.files_error = None;
@@ -299,6 +305,7 @@ impl Pull {
                 Err(message) => {
                     self.files = None;
                     self.patches.clear();
+                    self.roster.clear();
                     self.files_error = Some(message);
                 }
             },
@@ -327,7 +334,7 @@ impl Pull {
             });
             if matching {
                 self.detail = None;
-                self.prose.clear();
+                self.overview = None;
             }
             self.target_confirmed = false;
             self.reset_files();
@@ -374,6 +381,7 @@ impl Pull {
     fn reset_files(&mut self) {
         self.files = None;
         self.patches.clear();
+        self.roster.clear();
         self.files_error = None;
         self.files_request = self.view.changes.then_some(1);
         self.view.selected_file = 0;
@@ -436,110 +444,106 @@ fn repository_matches(raw: &str, repository: &GitHubRepository) -> bool {
     raw.eq_ignore_ascii_case(&format!("{}/{}", repository.owner, repository.name))
 }
 
-pub(super) fn state_label(state: &str) -> &str {
-    match state {
-        "draft" => "Draft",
-        "open" => "Open",
-        "closed" => "Closed",
-        "merged" => "Merged",
-        _ => state,
-    }
-}
-
-/// The conversation page of a pull request tab. The actions row stays above
-/// the reading surface, so a refresh is available at any reading position.
+/// The page of a pull request tab. The toolbar stays above the reading
+/// surface, so switching and refreshing are available at any position.
 pub(super) fn show(
     ui: &mut Ui,
     styles: &Styles,
+    marks: &mut Vec<Mark>,
     pull: &mut Pull,
     diff: &mut Diff,
     width: f32,
     clipboard: &mut FeedClipboard,
 ) {
-    let measure = crate::theme::page::MEASURE;
     let page = Style::column()
         .size(Sizing::GROW, Sizing::GROW)
-        .padding(Edges::xy(space::S16, space::S8))
-        .gap(space::S8)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("pull-page"), &page, |ui| {
         let view = pull.view;
+        // the toolbar spans the tab: the diff below it takes the whole width
         let toolbar = Style::row()
-            .size(Sizing::grow_between(0.0, measure), Sizing::FIT)
-            .align(Align::Start, Align::Center)
-            .gap(space::S8);
-        ui.container(Id::new("tabs"), &toolbar, |ui| {
-            ui.container(Id::new("view-picker"), &pill(), |ui| {
-                for (label, changes) in [("Summary", false), ("Changes", true)] {
-                    if button(
-                        ui,
-                        styles,
-                        None,
-                        Id::new(label),
-                        Button::new(Kind::Ghost, label).on(view.changes == changes),
-                    ) {
-                        pull.view.changes = changes;
-                        ui.request_frame();
-                        if changes
-                            && pull.files.is_none()
-                            && pull.files_error.is_none()
-                            && !matches!(pull.pending, Some((_, Lane::Files(_))))
-                        {
-                            pull.files_request = Some(1);
-                        }
-                    }
-                }
-                if pull.start_scope().is_some()
-                    && let Some(files) = pull.files()
-                {
-                    totals(ui, styles, files.additions, files.deletions);
-                }
-            });
-        });
-        ui.container(Id::new("actions"), &toolbar, |ui| {
-            actions(ui, styles, pull, width, clipboard);
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(space::S16, space::S8))
+            .gap(space::S4)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("toolbar"), &toolbar, |ui| {
+            tabs(ui, styles, pull);
+            ui.container(Id::new("spacer"), &Style::row().grow(), |_| {});
+            actions(ui, styles, marks, pull, clipboard);
         });
         rule(ui, "toolbar-edge", false);
-        if let Some(error) = pull.error.clone() {
-            ui.container(Id::new("pull-error"), &bar(), |ui| {
-                let ink = if pull.stale {
-                    role::TEXT_2
-                } else {
-                    role::DANGER
-                };
-                text(ui, styles, "message", &error, Type::UI, ink, true);
-                if button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("retry-pull"),
-                    Button::new(Kind::Secondary, "Retry").enabled(pull.pending.is_none()),
-                ) {
-                    pull.request_refresh();
-                }
-            });
-        }
-        let scroll = Style::column()
-            .size(Sizing::grow_between(0.0, measure), Sizing::GROW)
-            .padding(Edges::xy(0.0, space::S4));
         if view.changes {
+            notice(ui, styles, pull);
             changes(ui, styles, pull, view, diff, clipboard);
         } else {
-            match pull.detail.as_deref() {
-                Some(Reply::Conversation(detail)) => {
-                    ui.scroll(Id::new("discussion").with(pull.number), &scroll, |ui| {
-                        discussion(
+            summary_page(ui, styles, marks, pull, width);
+        }
+    });
+}
+
+/// The reading column's box, centered under the page.
+fn measure() -> Style {
+    Style::row().size(
+        Sizing::grow_between(0.0, crate::theme::page::MEASURE + 2.0 * space::S16),
+        Sizing::FIT,
+    )
+}
+
+/// Summary and Changes as one segmented control; Changes carries its size.
+fn tabs(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
+    let group = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+        .gap(space::S2)
+        .align(Align::Start, Align::Center);
+    let shown = pull.view.changes;
+    ui.container(Id::new("view-picker"), &group, |ui| {
+        for (label, changes) in [("Summary", false), ("Changes", true)] {
+            let id = Id::new(label);
+            let selected = shown == changes;
+            let mut style = Style::row()
+                .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+                .padding(Edges::xy(space::S12, 0.0))
+                .gap(space::S8)
+                .radius(radius::CONTROL)
+                .align(Align::Center, Align::Center);
+            if selected {
+                style = style.fill(Paint::indexed(role::FILL_2));
+            } else if ui.hovered() == Some(ui.scoped(id)) {
+                style = style.fill(Paint::indexed(role::FILL_1));
+            }
+            let totals = pull
+                .overview
+                .as_ref()
+                .filter(|_| changes)
+                .and_then(|overview| overview.totals.as_ref());
+            let ink = if selected { role::TEXT } else { role::TEXT_2 };
+            let clicked = ui
+                .control(id, Role::Button, label, &style, |ui, _| {
+                    text(ui, styles, "label", label, Type::UI, ink, false);
+                    if let Some((added, removed)) = totals {
+                        text(ui, styles, "added", added, Type::MONO, role::SUCCESS, false);
+                        text(
                             ui,
                             styles,
-                            detail,
-                            pull.scope.as_ref(),
-                            &pull.prose,
-                            &mut pull.view.description_closed,
+                            "removed",
+                            removed,
+                            Type::MONO,
+                            role::DANGER,
+                            false,
                         );
-                    });
+                    }
+                })
+                .clicked();
+            if clicked {
+                pull.view.changes = changes;
+                ui.request_frame();
+                if changes
+                    && pull.files.is_none()
+                    && pull.files_error.is_none()
+                    && !matches!(pull.pending, Some((_, Lane::Files(_))))
+                {
+                    pull.files_request = Some(1);
                 }
-                _ if pull.error.is_none() => state(ui, styles, "Loading conversation…"),
-                _ => {}
             }
         }
     });
@@ -548,111 +552,241 @@ pub(super) fn show(
 fn actions(
     ui: &mut Ui,
     styles: &Styles,
+    marks: &mut Vec<Mark>,
     pull: &mut Pull,
-    width: f32,
     clipboard: &mut FeedClipboard,
 ) {
     let ready = pull.pending.is_none();
-    if button(
+    if icon_button(
         ui,
-        styles,
-        None,
+        marks,
         Id::new("refresh-pull"),
-        Button::new(Kind::Ghost, "Refresh").enabled(ready),
+        "Refresh",
+        Icon::RefreshCw,
+        IconButton::CONTROL.enabled(ready),
     ) {
         pull.request_refresh();
     }
-    if let Some(url) = pull_url(pull) {
-        let id = Id::new("copy-pull");
-        if button(
-            ui,
-            styles,
-            None,
-            id,
-            Button::new(Kind::Ghost, "Copy GitHub link"),
-        ) && let Some(order) = ui.last_click_order(ui.scoped(id))
-        {
-            clipboard.offer(order, FeedCopy::Text(url.clone()));
-        }
-        if width >= 780.0
-            && button(
-                ui,
-                styles,
-                None,
-                Id::new("open-pull"),
-                Button::new(Kind::Ghost, "Open pull request on GitHub"),
-            )
-        {
-            crate::app::open_url(&url);
-        }
+    let confirmed = pull.start_scope().is_some();
+    let url = pull.url.as_deref().filter(|_| confirmed);
+    // the buttons keep their places while the address is not yet known
+    let id = Id::new("copy-pull");
+    if icon_button(
+        ui,
+        marks,
+        id,
+        "Copy GitHub link",
+        Icon::Link,
+        IconButton::CONTROL.enabled(url.is_some()),
+    ) && let Some(url) = url
+        && let Some(order) = ui.last_click_order(ui.scoped(id))
+    {
+        clipboard.offer(order, FeedCopy::Text(url.to_owned()));
     }
-    if pull.start_scope().is_some()
-        && button(
+    if icon_button(
+        ui,
+        marks,
+        Id::new("open-pull"),
+        "Open pull request on GitHub",
+        Icon::ExternalLink,
+        IconButton::CONTROL.enabled(url.is_some()),
+    ) && let Some(url) = url
+    {
+        crate::app::open_url(url);
+    }
+    let loading = pull.detail.is_none() && pull.error.is_none();
+    if confirmed {
+        if button(
             ui,
             styles,
             None,
             Id::new("start"),
             Button::new(Kind::Primary, "Start session"),
-        )
-    {
-        pull.start = true;
+        ) {
+            pull.start = true;
+        }
+    } else if loading {
+        button(
+            ui,
+            styles,
+            None,
+            Id::new("start"),
+            Button::new(Kind::Primary, "Start session")
+                .named("Session not ready")
+                .enabled(false),
+        );
     }
 }
 
-fn pull_url(pull: &Pull) -> Option<String> {
-    let repo = &pull.start_scope()?.repository;
+fn web_url(repo: &GitHubRepository, number: u64) -> Option<String> {
     let url = format!(
-        "{}/{}/{}/pull/{}",
+        "{}/{}/{}/pull/{number}",
         repo.web_url.trim_end_matches('/'),
         repo.owner,
         repo.name,
-        pull.number
     );
-    source_matches(&url, &url).then_some(url)
+    summary::source_matches(&url, &url).then_some(url)
 }
 
-fn pill() -> Style {
-    Style::row()
-        .gap(space::S4)
-        .padding(Edges::all(space::S4))
-        .radius(18.0)
-        .border(1.0, Paint::indexed(role::LINE))
-        .align(Align::Start, Align::Center)
-}
-
-fn card() -> Style {
-    column()
-        .padding(Edges::all(space::S16))
-        .gap(space::S8)
-        .radius(radius::CONTROL)
-        .border(1.0, Paint::indexed(role::LINE))
-}
-
-fn totals(ui: &mut Ui, styles: &Styles, added: Option<u64>, removed: Option<u64>) {
-    if let Some(added) = added {
-        text(
-            ui,
-            styles,
-            "additions",
-            &format!("+{added}"),
-            Type::MONO,
-            role::SUCCESS,
-            false,
-        );
+/// What a failed read says, with its retry.
+fn notice(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
+    let Some(error) = pull.error.as_deref() else {
+        return;
+    };
+    let stale = pull.stale;
+    let mut retry = false;
+    let outer = measure().padding(Edges {
+        left: space::S16,
+        right: space::S16,
+        top: space::S12,
+        bottom: 0.0,
+    });
+    ui.container(Id::new("pull-error"), &outer, |ui| {
+        let block = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(space::S12, space::S8))
+            .gap(space::S12)
+            .radius(radius::BLOCK)
+            .fill(Paint::indexed(if stale {
+                role::FILL_1
+            } else {
+                role::REMOVED_BG
+            }))
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("block"), &block, |ui| {
+            let words = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("words"), &words, |ui| {
+                let ink = if stale { role::TEXT_2 } else { role::DANGER };
+                text(ui, styles, "message", error, Type::UI, ink, true);
+            });
+            retry = button(
+                ui,
+                styles,
+                None,
+                Id::new("retry-pull"),
+                Button::new(Kind::Secondary, "Retry").enabled(pull.pending.is_none()),
+            );
+        });
+    });
+    if retry {
+        pull.request_refresh();
     }
-    if let Some(removed) = removed {
-        text(
-            ui,
-            styles,
-            "deletions",
-            &format!("−{removed}"),
-            Type::MONO,
-            role::DANGER,
-            false,
-        );
+}
+
+fn summary_page(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, pull: &mut Pull, width: f32) {
+    // with nothing read yet the failure sits under the known title
+    if pull.overview.is_some() {
+        notice(ui, styles, pull);
+    }
+    let scroll = Style::column()
+        .size(Sizing::GROW, Sizing::GROW)
+        .align(Align::Start, Align::Center);
+    let body = Style::column()
+        .size(
+            Sizing::grow_between(0.0, crate::theme::page::MEASURE + 2.0 * space::S16),
+            Sizing::FIT,
+        )
+        .padding(Edges {
+            left: space::S16,
+            right: space::S16,
+            top: space::S16,
+            bottom: space::S32,
+        })
+        .gap(space::S24);
+    if let Some(overview) = pull.overview.as_deref_mut() {
+        overview.age(ui.now());
+        ui.scroll(Id::new("discussion").with(pull.number), &scroll, |ui| {
+            ui.container(Id::new("column"), &body, |ui| {
+                summary::show(ui, styles, marks, overview, &mut pull.view.folds, width);
+            });
+        });
+    } else if pull.error.is_none() {
+        ui.container(Id::new("column"), &body, |ui| {
+            placeholder(ui, styles, pull);
+        });
+    } else {
+        if let Some(title) = &pull.title {
+            let head = measure().padding(Edges {
+                left: space::S16,
+                right: space::S16,
+                top: space::S16,
+                bottom: 0.0,
+            });
+            ui.container(Id::new("known"), &head, |ui| {
+                text(ui, styles, "title", title, Type::DISPLAY, role::TEXT, true);
+            });
+        }
+        notice(ui, styles, pull);
     }
 }
 
+/// The shape of the Summary while its read is out, so that little moves
+/// when it arrives. The list's title is already known.
+fn placeholder(ui: &mut Ui, styles: &Styles, pull: &Pull) {
+    let bar_of = |ui: &mut Ui, id: &str, width: Sizing, height: f32| {
+        let style = Style::row()
+            .size(width, Sizing::Fixed(height))
+            .radius(radius::SMALL)
+            .fill(Paint::indexed(role::FILL_1));
+        ui.container(Id::new(id), &style, |_| {});
+    };
+    let lines = |gap: f32| Style::column().size(Sizing::GROW, Sizing::FIT).gap(gap);
+    ui.group(
+        Id::new("loading"),
+        Role::Label,
+        "Loading conversation…",
+        &lines(space::S24),
+        |ui| {
+            ui.container(Id::new("identity"), &lines(space::S12), |ui| {
+                bar_of(ui, "chip", Sizing::Fixed(64.0), height::SMALL);
+                if let Some(title) = &pull.title {
+                    text(ui, styles, "title", title, Type::DISPLAY, role::TEXT, true);
+                } else {
+                    bar_of(ui, "title", Sizing::Percent(70.0), Type::DISPLAY.line);
+                }
+                bar_of(ui, "meta", Sizing::Percent(45.0), height::INLINE);
+            });
+            let card = lines(space::S24)
+                .padding(Edges::all(space::S12))
+                .radius(radius::FLOAT)
+                .border(1.0, Paint::indexed(role::LINE));
+            ui.container(Id::new("facts"), &card, |ui| {
+                for (id, width) in [("reviews", 30.0), ("checks", 40.0), ("labels", 20.0)] {
+                    bar_of(ui, id, Sizing::Percent(width), space::S16);
+                }
+            });
+            ui.container(Id::new("description"), &lines(space::S12), |ui| {
+                for (id, width) in [("one", 90.0), ("two", 96.0), ("three", 60.0)] {
+                    bar_of(ui, id, Sizing::Percent(width), space::S12);
+                }
+            });
+        },
+    );
+}
+
+/// A changed file as the diff reader's list names it.
+fn listed(file: &PullFile) -> File {
+    File {
+        path: file.path.clone(),
+        status: match file.status.as_str() {
+            "added" => FileStatus::Added,
+            "removed" => FileStatus::Deleted,
+            _ => FileStatus::Modified,
+        },
+        added: file.additions,
+        removed: file.deletions,
+        binary: false,
+        mode: None,
+        unreadable_path: false,
+    }
+}
+
+/// The file rows shown before the list scrolls.
+const FILES_SHOWN: usize = 5;
+
+#[allow(clippy::too_many_lines)] // the bar, the list and the patch in order
 fn changes(
     ui: &mut Ui,
     styles: &Styles,
@@ -689,6 +823,17 @@ fn changes(
     };
     ui.container(Id::new("file-controls"), &bar(), |ui| {
         let ready = pull.pending.is_none() && pull.files_request.is_none();
+        let count = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("count"), &count, |ui| {
+            let heading = if files.next.is_some() || files.page > 1 {
+                "Changed files on this page"
+            } else {
+                "Changed files"
+            };
+            text(ui, styles, "total", heading, Type::UI, role::TEXT, false);
+        });
         if files.page > 1
             && button(
                 ui,
@@ -715,46 +860,43 @@ fn changes(
         }
         open_files_on_github(ui, styles, pull);
     });
+    rule(ui, "files-edge", false);
     if files.items.is_empty() {
         state(ui, styles, "No changed files on this page.");
         return;
     }
-    let list = Style::column().size(Sizing::GROW, Sizing::Fixed(96.0));
+    let shown = u8::try_from(files.items.len().min(FILES_SHOWN)).unwrap_or(1);
+    let list = Style::column().size(Sizing::GROW, Sizing::Fixed(height::LIST * f32::from(shown)));
     // Consume this frame's reset before a click can queue another one.
     pull.view.patch_scroll_reset = false;
     ui.scroll(
         Id::new("file-list").with(u64::from(files.page)),
         &list,
         |ui| {
-            for (index, file) in files.items.iter().enumerate() {
-                if button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("file").with(index as u64),
-                    Button::new(Kind::Ghost, &file.path).on(view.selected_file == index),
-                ) {
-                    pull.view.selected_file = index;
-                    pull.view.patch_scroll_reset = true;
-                    ui.request_frame();
-                }
+            let rows = 0..pull.roster.len();
+            if let Some((index, _)) =
+                file_rows(ui, styles, &pull.roster, Some(view.selected_file), rows)
+            {
+                pull.view.selected_file = index;
+                pull.view.patch_scroll_reset = true;
+                ui.request_frame();
             }
         },
     );
-    if let Some(file) = files.items.get(view.selected_file) {
+    rule(ui, "patch-edge", false);
+    if let Some((file, listed)) = files
+        .items
+        .get(view.selected_file)
+        .zip(pull.roster.get(view.selected_file))
+    {
         let patch = pull
             .patches
             .get(view.selected_file)
             .and_then(Option::as_ref);
-        selected_patch(
-            ui,
-            styles,
-            file,
-            patch,
-            view.patch_scroll_reset,
-            diff,
-            clipboard,
-        );
+        if view.patch_scroll_reset {
+            diff.show_pull_patch(listed, patch);
+        }
+        selected_patch(ui, styles, file, patch, diff, clipboard);
     }
 }
 
@@ -763,46 +905,30 @@ fn selected_patch(
     styles: &Styles,
     file: &PullFile,
     patch: Option<&PullPatch>,
-    reset_scroll: bool,
     diff: &mut Diff,
     clipboard: &mut FeedClipboard,
 ) {
-    ui.container(Id::new("file-heading"), &card(), |ui| {
-        text(
-            ui,
-            styles,
-            "path",
-            &file.path,
-            Type::UI.weight(600),
-            role::TEXT,
-            true,
-        );
-        if let Some(previous) = &file.previous_path {
+    if let Some(previous) = &file.previous_path {
+        ui.container(Id::new("renamed"), &bar(), |ui| {
             text(
                 ui,
                 styles,
-                "previous-path",
-                previous,
-                Type::LABEL,
-                role::TEXT_2,
-                true,
-            );
-        }
-        ui.container(Id::new("file-metadata"), &bar(), |ui| {
-            text(
-                ui,
-                styles,
-                "status",
-                &file.status,
+                "from",
+                "Renamed from",
                 Type::LABEL,
                 role::TEXT_2,
                 false,
             );
-            totals(ui, styles, Some(file.additions), Some(file.deletions));
+            text(
+                ui,
+                styles,
+                "path",
+                previous,
+                Type::MONO,
+                role::TEXT_2,
+                false,
+            );
         });
-    });
-    if reset_scroll {
-        diff.show_pull_patch(patch);
     }
     let Some(patch) = patch else {
         state(
@@ -826,7 +952,7 @@ fn selected_patch(
 }
 
 fn open_files_on_github(ui: &mut Ui, styles: &Styles, pull: &Pull) {
-    if let Some(url) = pull_url(pull)
+    if let Some(url) = pull.url.as_deref().filter(|_| pull.start_scope().is_some())
         && button(
             ui,
             styles,
@@ -839,493 +965,9 @@ fn open_files_on_github(ui: &mut Ui, styles: &Styles, pull: &Pull) {
     }
 }
 
-/// One display slot per body, including a skipped review wrapper.
-pub struct PreparedBody {
-    doc: Option<document::Document>,
-    time: Option<String>,
-}
-
-pub(crate) fn prepare_prose(detail: &PullConversation) -> Vec<PreparedBody> {
-    let mut remaining = 128 * 1024;
-    std::iter::once((detail.item.body.as_str(), None))
-        .chain(
-            detail
-                .comments
-                .iter()
-                .chain(&detail.reviews)
-                .chain(detail.threads.iter().flat_map(|thread| &thread.comments))
-                .map(|entry| (entry.body.as_str(), when_in(entry, &chrono::Local))),
-        )
-        .map(|(body, time)| {
-            let doc = if body.is_empty() || body.len() > remaining {
-                None
-            } else {
-                remaining -= body.len();
-                document::derive_review_body(body).ok()
-            };
-            PreparedBody { doc, time }
-        })
-        .collect()
-}
-
-#[allow(clippy::too_many_lines)] // one arm per block kind the reader shows
-fn prose(ui: &mut Ui, styles: &Styles, body: &str, doc: Option<&document::Document>) {
-    let Some(doc) = doc.filter(|doc| !doc.pieces.is_empty()) else {
-        text(ui, styles, "body", body, Type::UI, role::TEXT, true);
-        return;
-    };
-    for (index, piece) in doc.pieces.iter().enumerate() {
-        ui.scope(Id::new("block").with(index as u64), |ui| match piece {
-            document::Piece::Row(at) => {
-                let Some(row) = doc.rows.get(*at as usize) else {
-                    return;
-                };
-                let RowBody::Text(block) = &*row.body else {
-                    return;
-                };
-                match block.kind {
-                    BlockKind::Rule => rule(ui, "separator", false),
-                    BlockKind::ListItem {
-                        ordered,
-                        task,
-                        level,
-                    } => {
-                        let marker = if let Some(checked) = task {
-                            if checked { "✓".into() } else { "□".into() }
-                        } else if let Some(n) = ordered {
-                            format!("{n}.")
-                        } else {
-                            "•".into()
-                        };
-                        let row = Style::row()
-                            .size(Sizing::GROW, Sizing::FIT)
-                            .padding(Edges::xy(f32::from(level) * space::S8, 0.0))
-                            .gap(space::S8);
-                        ui.container(Id::new("item"), &row, |ui| {
-                            text(
-                                ui,
-                                styles,
-                                "marker",
-                                &marker,
-                                Type::LABEL,
-                                role::TEXT_2,
-                                false,
-                            );
-                            words(ui, styles, block, Type::UI, role::TEXT);
-                        });
-                    }
-                    BlockKind::TableRow {
-                        ref cells, header, ..
-                    } => {
-                        let row = cells
-                            .iter()
-                            .filter_map(|cell| {
-                                block.text.get(cell.start as usize..cell.end as usize)
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" | ");
-                        text(
-                            ui,
-                            styles,
-                            "table",
-                            &row,
-                            if header { Type::LABEL } else { Type::UI },
-                            role::TEXT,
-                            true,
-                        );
-                    }
-                    BlockKind::Image { ref url } => {
-                        let label = if block.text.is_empty() {
-                            "Image"
-                        } else {
-                            &block.text
-                        };
-                        text(
-                            ui,
-                            styles,
-                            "image",
-                            &format!("{label}: {url}"),
-                            Type::UI,
-                            role::TEXT_2,
-                            true,
-                        );
-                    }
-                    _ => {
-                        let (kind, ink) = match block.kind {
-                            BlockKind::Heading(_) => (Type::TITLE, role::TEXT),
-                            BlockKind::Code { .. } | BlockKind::Diagram { .. } => {
-                                (Type::MONO, role::TEXT)
-                            }
-                            BlockKind::Quote { .. } => (Type::UI, role::TEXT_2),
-                            _ => (Type::UI, role::TEXT),
-                        };
-                        words(ui, styles, block, kind, ink);
-                    }
-                }
-            }
-            document::Piece::Field(field) => text(
-                ui,
-                styles,
-                "field",
-                &format!("{}: {}", field.key, field.value),
-                Type::LABEL,
-                role::TEXT_2,
-                true,
-            ),
-            document::Piece::Notice(_) => text(
-                ui,
-                styles,
-                "note",
-                "Source excerpt. Open the pull request on GitHub for the full text.",
-                Type::LABEL,
-                role::TEXT_2,
-                true,
-            ),
-        });
-    }
-}
-
-/// One block's words, in the styles of the inline Markdown the document
-/// parser marked: code in the mono face, emphasis in its weight, links
-/// underlined in the link ink. A block with no usable mark is the plain
-/// label it would have been.
-fn words(ui: &mut Ui, styles: &Styles, block: &TextBlock, kind: Type, ink: u8) {
-    let base = typed(styles, kind, ink);
-    let mut ranges = Vec::with_capacity(block.spans.len());
-    let mut runs = Vec::with_capacity(block.spans.len());
-    for span in block.spans.iter() {
-        let range = span.range.start as usize..span.range.end as usize;
-        if range.start >= range.end || block.text.get(range.clone()).is_none() {
-            continue;
-        }
-        ranges.push(range);
-        runs.push(span_style(styles, base, span.style));
-    }
-    if ranges.is_empty() {
-        text(ui, styles, "body", &block.text, kind, ink, true);
-    } else {
-        ui.label_styled(Id::new("body"), &block.text, &base, (&ranges, &runs), true);
-    }
-}
-
-fn description_card(
-    ui: &mut Ui,
-    styles: &Styles,
-    body: &str,
-    description: Option<&document::Document>,
-    description_closed: &mut bool,
-) {
-    ui.container(Id::new("description"), &card(), |ui| {
-        let closed = *description_closed;
-        let label = if closed {
-            "Show description"
-        } else {
-            "Hide description"
-        };
-        if button(
-            ui,
-            styles,
-            None,
-            Id::new("description-disclosure"),
-            Button::new(Kind::Ghost, label),
-        ) {
-            *description_closed = !closed;
-            ui.request_frame();
-        }
-        if !closed {
-            prose(
-                ui,
-                styles,
-                if body.is_empty() {
-                    "No description."
-                } else {
-                    body
-                },
-                description,
-            );
-        }
-    });
-}
-
-/// The conversation's groups: the pull request's own description, the
-/// written discussion, and the threads anchored to files. A group's
-/// heading shows only when the group has something to show.
-fn discussion(
-    ui: &mut Ui,
-    styles: &Styles,
-    detail: &PullConversation,
-    scope: Option<&Scope>,
-    docs: &[PreparedBody],
-    description_closed: &mut bool,
-) {
-    let mut docs = docs.iter();
-    let expected = scope.map(|scope| {
-        let repo = &scope.repository;
-        format!(
-            "{}/{}/{}/pull/{}",
-            repo.web_url, repo.owner, repo.name, detail.item.summary.number
-        )
-    });
-    ui.container(Id::new("identity"), &column(), |ui| {
-        let summary = &detail.item.summary;
-        ui.container(Id::new("identity-line"), &bar(), |ui| {
-            ui.container(Id::new("state-chip"), &pill(), |ui| {
-                text(
-                    ui,
-                    styles,
-                    "status",
-                    state_label(&summary.state),
-                    Type::LABEL.weight(600),
-                    role::TEXT,
-                    false,
-                );
-            });
-            let name = scope.map_or("", |scope| scope.repository.name.as_str());
-            text(
-                ui,
-                styles,
-                "number",
-                &format!("{name} #{}", summary.number),
-                Type::LABEL,
-                role::TEXT_2,
-                false,
-            );
-        });
-        text(
-            ui,
-            styles,
-            "title",
-            &summary.title,
-            Type::TITLE.weight(650),
-            role::TEXT,
-            true,
-        );
-        text(
-            ui,
-            styles,
-            "meta",
-            summary.author.login.as_deref().unwrap_or("Unknown author"),
-            Type::UI,
-            role::TEXT_2,
-            false,
-        );
-    });
-    let description = docs.next().and_then(|body| body.doc.as_ref());
-    description_card(
-        ui,
-        styles,
-        &detail.item.body,
-        description,
-        description_closed,
-    );
-    if !detail.complete {
-        state(
-            ui,
-            styles,
-            "The server returned only part of this conversation.",
-        );
-    }
-    let mut shown = 0usize;
-    for (index, entry) in detail.comments.iter().chain(&detail.reviews).enumerate() {
-        // the bodies were derived for every entry, wrapped or not
-        let doc = docs.next();
-        if !substantive(entry) {
-            continue;
-        }
-        if shown == 0 {
-            heading(ui, styles, "discussion-heading", "Discussion");
-        }
-        shown += 1;
-        ui.container(Id::new("entry").with(index as u64), &card(), |ui| {
-            comment(ui, styles, entry, doc);
-        });
-    }
-    for (index, entry) in detail.threads.iter().enumerate() {
-        if index == 0 {
-            heading(ui, styles, "threads-heading", "File threads");
-        }
-        ui.container(Id::new("thread").with(index as u64), &card(), |ui| {
-            thread(ui, styles, expected.as_deref(), entry, &mut docs);
-        });
-    }
-}
-
-/// One thread anchored to a file: its anchor and source link, the comment
-/// that opened it, and every reply indented under that comment.
-fn thread(
-    ui: &mut Ui,
-    styles: &Styles,
-    expected: Option<&str>,
-    thread: &Thread,
-    docs: &mut std::slice::Iter<'_, PreparedBody>,
-) {
-    let status = match thread.resolved {
-        Some(true) => "Resolved",
-        Some(false) => "Unresolved",
-        None => "Resolution unknown",
-    };
-    let anchor = thread.line.or(thread.original_line).map_or_else(
-        || thread.path.clone(),
-        |line| format!("{}:{line}", thread.path),
-    );
-    let label = format!(
-        "{anchor} · {status}{}",
-        if thread.outdated { " · Outdated" } else { "" }
-    );
-    text(ui, styles, "anchor", &label, Type::LABEL, role::TEXT, true);
-    if let Some(url) = &thread.html_url
-        && expected.is_some_and(|expected| source_matches(url, expected))
-        && button(
-            ui,
-            styles,
-            None,
-            Id::new("source"),
-            Button::new(Kind::Ghost, "Open on GitHub"),
-        )
-    {
-        crate::app::open_url(url);
-    }
-    for (index, entry) in thread.comments.iter().enumerate() {
-        let doc = docs.next();
-        if index == 0 {
-            comment(ui, styles, entry, doc);
-        } else {
-            ui.container(Id::new("reply").with(index as u64), &reply(), |ui| {
-                comment(ui, styles, entry, doc);
-            });
-        }
-    }
-}
-
-/// A group's heading: one quiet strong line above its entries, set on the
-/// same edge as the column's words.
-fn heading(ui: &mut Ui, styles: &Styles, id: &str, label: &str) {
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .align(Align::Start, Align::Center)
-        .padding(Edges {
-            top: space::S16,
-            bottom: space::S4,
-            left: space::S16,
-            right: space::S16,
-        });
-    ui.container(Id::new(id), &row, |ui| {
-        text(
-            ui,
-            styles,
-            "title",
-            label,
-            Type::UI.weight(600),
-            role::TEXT,
-            false,
-        );
-    });
-}
-
-/// A follow-up in a file thread, one indent step inside the comment it
-/// answers.
-fn reply() -> Style {
-    Style::column()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(space::S16, 0.0))
-        .gap(space::S8)
-}
-
-/// Whether a review says something of its own. GitHub writes a review with
-/// no body and the state `COMMENTED` for a batch of inline comments: its
-/// words are the file threads, which the reader shows under their own
-/// heading. An approval, a request for changes, a dismissal or any written
-/// body is an event the conversation shows.
-fn substantive(entry: &Comment) -> bool {
-    !entry.body.trim().is_empty() || entry.state.as_deref() != Some("COMMENTED")
-}
-
-/// When an entry was written, in the reader's zone, as the product writes
-/// times; a payload with no time, or one GitHub wrote in another shape,
-/// shows none.
-fn when_in<Z>(entry: &Comment, zone: &Z) -> Option<String>
-where
-    Z: chrono::TimeZone,
-    Z::Offset: std::fmt::Display,
-{
-    let at = chrono::DateTime::parse_from_rfc3339(entry.time()?).ok()?;
-    Some(crate::zone::text_in(at, zone, "%b %-d, %H:%M"))
-}
-
-fn source_matches(raw: &str, expected: &str) -> bool {
-    let Some((mut url, _, _, _)) = ev_protocol::github_pull_url(raw) else {
-        return false;
-    };
-    url.set_fragment(None);
-    url.set_query(None);
-    url.username().is_empty()
-        && url.password().is_none()
-        && url.as_str().eq_ignore_ascii_case(expected)
-}
-
-fn comment(ui: &mut Ui, styles: &Styles, entry: &Comment, body: Option<&PreparedBody>) {
-    let header = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .align(Align::Start, Align::Center)
-        .gap(space::S8);
-    ui.container(Id::new("comment-header"), &header, |ui| {
-        text(
-            ui,
-            styles,
-            "author",
-            entry.author.login.as_deref().unwrap_or("Unknown author"),
-            Type::LABEL,
-            role::TEXT_2,
-            false,
-        );
-        if let Some(state) = &entry.state {
-            text(
-                ui,
-                styles,
-                "review-state",
-                match state.as_str() {
-                    "APPROVED" => "Approved",
-                    "CHANGES_REQUESTED" => "Requested changes",
-                    "COMMENTED" => "Reviewed",
-                    "DISMISSED" => "Dismissed",
-                    _ => state,
-                },
-                Type::LABEL,
-                role::TEXT_2,
-                false,
-            );
-        }
-        if let Some(time) = body.and_then(|body| body.time.as_deref()) {
-            text(ui, styles, "time", time, Type::LABEL, role::TEXT_3, false);
-        }
-    });
-    if !entry.body.trim().is_empty() {
-        prose(
-            ui,
-            styles,
-            &entry.body,
-            body.and_then(|body| body.doc.as_ref()),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use ev_protocol::github_pulls::Author;
-
     use super::*;
-
-    fn entry(body: &str, state: Option<&str>) -> Comment {
-        Comment {
-            author: Author {
-                login: Some("maya".into()),
-            },
-            body: body.into(),
-            state: state.map(str::to_owned),
-            created_at: None,
-            submitted_at: None,
-        }
-    }
 
     fn conversation_value() -> serde_json::Value {
         serde_json::json!({
@@ -1358,65 +1000,6 @@ mod tests {
         })
     }
 
-    #[test]
-    fn a_bodyless_comment_wrapper_is_not_discussion_but_every_other_event_is() {
-        assert!(substantive(&entry("", None)));
-        assert!(!substantive(&entry("", Some("COMMENTED"))));
-        assert!(
-            !substantive(&entry(" \n", Some("COMMENTED"))),
-            "whitespace is no written body"
-        );
-        assert!(substantive(&entry("words", Some("COMMENTED"))));
-        assert!(substantive(&entry("", Some("APPROVED"))));
-        assert!(substantive(&entry("", Some("CHANGES_REQUESTED"))));
-        assert!(substantive(&entry("", Some("DISMISSED"))));
-        // a state the reader does not know is still an event of its own
-        assert!(substantive(&entry("", Some("REVIEWED"))));
-    }
-
-    #[test]
-    fn a_time_uses_the_field_the_entry_carries_and_the_readers_zone() {
-        let zone = chrono::FixedOffset::east_opt(2 * 3600).expect("a zone");
-        let mut comment = entry("", None);
-        comment.created_at = Some("2026-10-18T14:03:00Z".into());
-        assert_eq!(when_in(&comment, &zone).as_deref(), Some("Oct 18, 16:03"));
-        let mut review = entry("", Some("APPROVED"));
-        review.submitted_at = Some("2026-10-19T08:30:00Z".into());
-        assert_eq!(when_in(&review, &zone).as_deref(), Some("Oct 19, 10:30"));
-        review.created_at = Some("2026-10-18T14:03:00Z".into());
-        assert_eq!(
-            when_in(&review, &zone).as_deref(),
-            Some("Oct 18, 16:03"),
-            "a comment's time wins when a payload carries both"
-        );
-        assert_eq!(when_in(&entry("", None), &zone), None);
-        comment.created_at = Some("yesterday".into());
-        assert_eq!(
-            when_in(&comment, &zone),
-            None,
-            "an unreadable time shows none"
-        );
-    }
-
-    #[test]
-    fn bodies_keep_a_slot_for_every_entry_a_wrapper_included() {
-        let conversation: PullConversation =
-            serde_json::from_value(conversation_value()).expect("a conversation");
-        let docs = prepare_prose(&conversation);
-        assert_eq!(
-            docs.len(),
-            1 + conversation.comments.len()
-                + conversation.reviews.len()
-                + conversation.threads[0].comments.len()
-        );
-        assert!(docs[0].doc.is_some(), "the description");
-        assert!(docs[1].doc.is_some(), "the comment");
-        assert!(docs[2].doc.is_none(), "the wrapper has no body to derive");
-        assert!(docs[3].doc.is_some(), "the request for changes");
-        assert!(docs[4].doc.is_some(), "the thread's first comment");
-        assert!(docs[5].doc.is_some(), "the thread's reply");
-    }
-
     fn pull() -> Pull {
         let (route, _retire) = ev_live::DirectoryRoute::staged();
         let repository = GitHubRepository {
@@ -1447,8 +1030,8 @@ mod tests {
         assert!(pull.answer(
             1,
             PullsAnswer {
-                reply: Ok(Arc::new(Reply::Conversation(conversation))),
-                prose: Vec::new(),
+                reply: Ok(Arc::new(Reply::Conversation(Box::new(conversation)))),
+                overview: None,
                 files: Vec::new(),
             }
         ));
@@ -1461,7 +1044,7 @@ mod tests {
                 kind,
                 message: message.into(),
             }))),
-            prose: Vec::new(),
+            overview: None,
             files: Vec::new(),
         }
     }
@@ -1493,7 +1076,7 @@ mod tests {
             assert!(pull.request("root", 2).is_some());
             assert!(pull.answer(2, failure(kind, "gone")));
             assert!(pull.detail.is_none(), "{kind:?}: the detail is cleared");
-            assert!(pull.prose.is_empty(), "{kind:?}: the prose is cleared");
+            assert!(pull.overview.is_none(), "{kind:?}: the summary is cleared");
             assert!(!pull.stale, "{kind:?}: a denial is not a stale hint");
             assert!(pull.start_scope().is_none(), "{kind:?}: no session action");
             assert_eq!(pull.error.as_deref(), Some("gone"));
@@ -1511,35 +1094,5 @@ mod tests {
         assert!(pull.detail.is_some());
         assert!(pull.start_scope().is_some());
         assert!(pull.error.is_none());
-    }
-
-    #[test]
-    fn a_styled_block_keeps_the_text_the_parser_marks() {
-        let doc = document::derive("The `select` check reads [the route](https://example.com).");
-        let Some(document::Piece::Row(at)) = doc.pieces.last() else {
-            panic!("a paragraph");
-        };
-        let row = doc.rows.get(*at as usize).expect("the paragraph's row");
-        let RowBody::Text(block) = &*row.body else {
-            panic!("a text row");
-        };
-        assert_eq!(
-            &*block.text, "The select check reads the route.",
-            "markers are not words"
-        );
-        assert!(
-            block
-                .spans
-                .iter()
-                .any(|span| span.style.has(ev_live::row::SpanStyle::CODE)),
-            "the code span survives"
-        );
-        assert!(
-            block
-                .spans
-                .iter()
-                .any(|span| span.style.has(ev_live::row::SpanStyle::LINK)),
-            "the link span survives"
-        );
     }
 }

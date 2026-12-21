@@ -29,6 +29,7 @@ pub(crate) mod pulls;
 mod repository_picker;
 #[cfg(feature = "perf")]
 pub(crate) mod stack_perf;
+pub(crate) mod summary;
 
 use repository_picker::{Focus as PickerFocus, RepositoryPicker};
 
@@ -529,6 +530,11 @@ impl Review {
     pub(crate) fn workspace(&self) -> Option<&str> {
         (self.pull.is_none() && self.commit.is_none() && self.picker.workspace != self.root)
             .then_some(self.picker.workspace.as_str())
+    }
+
+    /// Whether this tab reads a pull request.
+    pub(crate) fn is_pull(&self) -> bool {
+        self.pull.is_some()
     }
 
     /// The pull request this tab reads, when it is one.
@@ -1567,11 +1573,10 @@ impl Desk {
         if ui.presentation_visible() {
             if review.pull.is_some() {
                 let ticket = review.ticket + 1;
-                let root = review.root.clone();
                 let request = review
                     .pull
                     .as_mut()
-                    .and_then(|pull| pull.request(&root, ticket));
+                    .and_then(|pull| pull.request(&review.root, ticket));
                 if let Some(request) = request {
                     review.ticket = ticket;
                     let inbox = Arc::clone(&self.inbox);

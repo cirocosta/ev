@@ -17,6 +17,10 @@ mod memory_rig;
 #[path = "desk/timeline_allocation_warm.rs"]
 mod timeline_allocation_warm;
 
+// the server a pull request is read from; this target uses a few routes
+#[path = "../../ev-live/tests/support/fake_server.rs"]
+mod fake_server;
+
 use common::{Rig, calm};
 use ev_gauge::alloc::{Counting, thread_counts};
 use ev_host::Event;
@@ -1864,4 +1868,99 @@ fn split_panes_steady_frames_allocate_nothing() {
         assert!(drew, "a real two-pane frame was measured");
         assert_eq!(made, 0, "two panes allocated:\n{}", where_it_was());
     }
+}
+
+/// A pull request tab on its summary: the card, an opened check list, the
+/// folded description and the timeline with a thread.
+fn pull_summary() -> (Rig, fake_server::FakeServer) {
+    use ev_live::{ClientConfig, ClientSource, SessionKey};
+    use serde_json::json;
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    let server = fake_server::FakeServer::start("alpha");
+    server.set_route(
+        "POST",
+        "/v1/git/review",
+        200,
+        json!({"kind":"repository","value":{"root":"/pulls","refs":[]}}),
+    );
+    server.set_git_hub_repository(json!({"kind":"git_hub_repository","value":{
+        "web_url":"https://github.com","owner":"example","name":"pulls"}}));
+    let item = json!({"number":42,"title":"Fix pulls","state":"open","author":{"login":"maya"}});
+    let path = "/v1/github/repos/example/pulls/pulls";
+    server.set_route(
+        "GET",
+        path,
+        200,
+        json!({"repository":"example/pulls","items":[item],"next":null}),
+    );
+    let body = (0..30).fold(String::new(), |all, n| all + &format!("Paragraph {n}.\n\n"));
+    let mut detail = item;
+    detail["body"] = json!(body);
+    detail["head_sha"] = json!("1".repeat(40));
+    detail["labels"] = json!(["desk", "server"]);
+    detail["created_at"] = json!("2026-10-18T10:00:00Z");
+    server.set_route(
+        "GET",
+        &format!("{path}/42"),
+        200,
+        json!({
+            "repository":"example/pulls","item":detail,"complete":true,
+            "checks":{"total":2,"items":[
+                {"name":"unit","outcome":"passed"},{"name":"lint","outcome":"failed"}]},
+            "comments":[{"author":{"login":"eli"},"body":"A note.","created_at":"2026-10-18T11:00:00Z"}],
+            "reviews":[{"author":{"login":"ada"},"state":"APPROVED","body":"","submitted_at":"2026-10-18T12:00:00Z"}],
+            "threads":[{"path":"src/a.rs","line":1,"resolved":false,"outdated":false,
+                "comments":[{"author":{"login":"eli"},"body":"Here.","created_at":"2026-10-18T13:00:00Z"}]}],
+        }),
+    );
+    server.set_sessions(&[fake_server::session(
+        ID,
+        "pulls",
+        "idle",
+        "2026-10-18T10:00:03Z",
+    )]);
+    let journal = common::journal(&[("hello", "hi")]);
+    server.set_journal(ID, journal.lines().map(str::to_owned).collect());
+    let key = SessionKey::new("alpha", ID);
+    let mut setup = ev_desk::app::Setup::new(std::sync::Arc::new(ClientSource::new(
+        ClientConfig::new("pull-allocations").socket(server.path()),
+    )));
+    setup.open = vec![key.clone()];
+    let mut rig = Rig::with_setup(setup, std::sync::Arc::new(ev_live::Firehose::new(calm())));
+    rig.resize(1280.0, 900.0);
+    rig.settle("the session is open", |desk| {
+        desk.active_key() == Some(&key) && desk.feed().is_some()
+    });
+    rig.key(
+        ev_host::Key::char('c'),
+        ev_host::Modifiers::META | ev_host::Modifiers::SHIFT,
+        ev_host::code::C,
+    );
+    let shows = |rig: &mut Rig, label: &str| {
+        for _ in 0..500 {
+            rig.nudge();
+            if rig.center_of(label).is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("missing {label}");
+    };
+    shows(&mut rig, "Pull Requests");
+    rig.click_label("Pull Requests");
+    shows(&mut rig, "#42 Fix pulls");
+    // the row, not the tab that will carry the same words
+    rig.click_label("#42 Fix pulls");
+    shows(&mut rig, "1 of 2 checks failed");
+    rig.click_label("1 of 2 checks failed");
+    shows(&mut rig, "lint: Failed");
+    shows(&mut rig, "View more");
+    (rig, server)
+}
+
+#[test]
+fn a_steady_pull_summary_frame_allocates_nothing() {
+    let (mut rig, _server) = pull_summary();
+    assert_eq!(steady(&mut rig, "pull summary"), 0);
 }

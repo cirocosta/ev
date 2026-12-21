@@ -807,11 +807,20 @@ impl Diff {
         self.rows = rows;
     }
 
-    pub(super) fn show_pull_patch(&mut self, patch: Option<&PullPatch>) {
-        let rows = patch
-            .into_iter()
-            .flat_map(|patch| &patch.rows)
-            .cloned()
+    /// One file of a pull request, headed as the reader heads its files.
+    pub(super) fn show_pull_patch(&mut self, file: &File, patch: Option<&PullPatch>) {
+        let title = Content::File(FileTitle {
+            path: file.path.as_str().into(),
+            added: file.added,
+            removed: file.removed,
+            ruled: false,
+        });
+        let rows = std::iter::once(title)
+            .chain(
+                patch
+                    .into_iter()
+                    .flat_map(|patch| patch.rows.iter().cloned()),
+            )
             .map(|content| self.item(None, content))
             .collect();
         self.replace_rows(Rows(rows));

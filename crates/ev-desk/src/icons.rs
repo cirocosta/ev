@@ -120,9 +120,27 @@ pub enum Icon {
     SquarePen,
     /// A round face: the assistant.
     Assistant,
+    /// An open pull request.
+    GitPullRequest,
+    /// A draft pull request.
+    GitPullRequestDraft,
+    /// A closed pull request.
+    GitPullRequestClosed,
+    /// A merged pull request.
+    GitMerge,
+    /// A commit.
+    GitCommit,
+    /// Labels.
+    Tag,
+    /// Copies a link.
+    Link,
+    /// Opens outside the app.
+    ExternalLink,
+    /// A failed check or a refused review.
+    CircleX,
 }
 
-const SOURCES: [(Icon, &str); 49] = [
+const SOURCES: [(Icon, &str); 58] = [
     (Icon::Mic, include_str!("../assets/icons/mic.svg")),
     (
         Icon::PanelLeft,
@@ -238,6 +256,33 @@ const SOURCES: [(Icon, &str); 49] = [
         Icon::Assistant,
         include_str!("../assets/icons/assistant.svg"),
     ),
+    (
+        Icon::GitPullRequest,
+        include_str!("../assets/icons/git-pull-request.svg"),
+    ),
+    (
+        Icon::GitPullRequestDraft,
+        include_str!("../assets/icons/git-pull-request-draft.svg"),
+    ),
+    (
+        Icon::GitPullRequestClosed,
+        include_str!("../assets/icons/git-pull-request-closed.svg"),
+    ),
+    (
+        Icon::GitMerge,
+        include_str!("../assets/icons/git-merge.svg"),
+    ),
+    (
+        Icon::GitCommit,
+        include_str!("../assets/icons/git-commit-horizontal.svg"),
+    ),
+    (Icon::Tag, include_str!("../assets/icons/tag.svg")),
+    (Icon::Link, include_str!("../assets/icons/link.svg")),
+    (
+        Icon::ExternalLink,
+        include_str!("../assets/icons/external-link.svg"),
+    ),
+    (Icon::CircleX, include_str!("../assets/icons/circle-x.svg")),
 ];
 
 /// The pseudo font the atlas keys icons by: no text uses it.
