@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{Rig, calm, png};
@@ -13,8 +13,8 @@ use ev_live::{Command, DirectoryUpdate, Firehose, Params, RequestError, SessionK
 /// What the source was asked, and how it answers.
 #[derive(Default)]
 pub struct Server {
-    /// The assistant went on in its second session.
-    moved: AtomicBool,
+    /// How many sessions the assistant went on in after its first.
+    moved: AtomicU8,
     /// The status of the listed assistant.
     status: Mutex<Option<ev_live::SessionStatus>>,
     /// Its title, when a person gave it one.
@@ -23,6 +23,37 @@ pub struct Server {
     failing: std::sync::atomic::AtomicUsize,
     uploaded: Mutex<Vec<SessionKey>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
+}
+
+impl Server {
+    /// Every session so far: the last is the live one, those before closed.
+    fn listing(&self) -> Vec<ev_live::Summary> {
+        let last = 1 + self.moved.load(Ordering::SeqCst);
+        let title = self.title.lock().unwrap().clone();
+        let status = self.status.lock().unwrap();
+        (1..=last)
+            .map(|at| ev_live::Summary {
+                key: SessionKey::new("alpha", &chapter(at)),
+                title: title.clone().map_or_else(|| "Assistant".into(), Into::into),
+                status: if at < last {
+                    ev_live::SessionStatus::Closed
+                } else {
+                    status.unwrap_or(ev_live::SessionStatus::Idle)
+                },
+                updated_ms: 1,
+                parent: None,
+                depth: 0,
+                cwd: "".into(),
+                activity: "".into(),
+                last_turn: None,
+                project: None,
+                extra: Some(Arc::new(ev_live::Extra {
+                    assistant: true,
+                    ..ev_live::Extra::default()
+                })),
+            })
+            .collect()
+    }
 }
 
 struct Assisted(Arc<Server>);
@@ -51,32 +82,21 @@ impl Source for Assisted {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        let status = *self.0.status.lock().unwrap();
-        let title = self.0.title.lock().unwrap().clone();
+        let server = Arc::clone(&self.0);
         Box::pin(async move {
-            let summary = ev_live::Summary {
-                key: SessionKey::new("alpha", &chapter(1)),
-                title: title.map_or_else(|| "Assistant".into(), Into::into),
-                status: status.unwrap_or(ev_live::SessionStatus::Idle),
-                updated_ms: 1,
-                parent: None,
-                depth: 0,
-                cwd: "".into(),
-                activity: "".into(),
-                last_turn: None,
-                project: None,
-                extra: Some(Arc::new(ev_live::Extra {
-                    assistant: true,
-                    ..ev_live::Extra::default()
-                })),
-            };
-            let _ = out
-                .send(DirectoryUpdate::Listing {
-                    machine: "alpha".into(),
-                    sessions: vec![summary],
-                })
-                .await;
-            cancel.cancelled().await;
+            let mut sent = None;
+            while !cancel.is_cancelled() {
+                let sessions = server.listing();
+                if sent.as_ref() != Some(&sessions) {
+                    let update = DirectoryUpdate::Listing {
+                        machine: "alpha".into(),
+                        sessions: sessions.clone(),
+                    };
+                    let _ = out.send(update).await;
+                    sent = Some(sessions);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
         })
     }
 
@@ -135,7 +155,7 @@ impl Source for Assisted {
         &self,
         machine: Arc<str>,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
-        let id = chapter(1 + u8::from(self.0.moved.load(Ordering::SeqCst)));
+        let id = chapter(1 + self.0.moved.load(Ordering::SeqCst));
         Box::pin(async move {
             Ok(ev_live::CreatedSession {
                 key: SessionKey::new(&machine, &id),
@@ -180,7 +200,7 @@ fn the_next_chapter_takes_the_draft_and_its_images_with_it() {
         desk.feed()
             .is_some_and(|tab| tab.composer.attach.ready().is_ok_and(|a| a.len() == 1))
     });
-    server.moved.store(true, Ordering::SeqCst);
+    server.moved.store(1, Ordering::SeqCst);
     rig.click_label(row);
     let next = SessionKey::new("alpha", &chapter(2));
     rig.settle("the next chapter is on screen", |desk| {
@@ -203,6 +223,62 @@ fn the_next_chapter_takes_the_draft_and_its_images_with_it() {
                     if text == "half a thought" && attachments.len() == 1)
         })
     });
+}
+
+/// Runs a turn of the listed assistant to its end, which asks the server
+/// for the session the conversation goes on in, and takes the answer.
+fn end_a_turn(rig: &mut Rig, server: &Server) {
+    for status in [
+        ev_live::SessionStatus::Running,
+        ev_live::SessionStatus::Idle,
+    ] {
+        *server.status.lock().unwrap() = Some(status);
+        for _ in 0..20 {
+            rig.pump();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+#[test]
+fn only_the_chapter_in_use_moves_on() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    let row = "Assistant, alpha";
+    let at = |at| SessionKey::new("alpha", &chapter(at));
+    rig.click_label(row);
+    rig.settle("the assistant is open", |desk| {
+        desk.active_key() == Some(&at(1))
+    });
+    server.moved.store(1, Ordering::SeqCst);
+    rig.click_label(row);
+    rig.settle("the second chapter is on screen", |desk| {
+        desk.active_key() == Some(&at(2))
+    });
+
+    // a pick with an empty box stays through the end of a turn
+    let staged = |rig: &mut Rig| rig.desk().feed().unwrap().composer.staged.model.clone();
+    rig.desk().feed().unwrap().composer.staged.model = "gpt-6.2-sol".into();
+    assert_eq!(staged(&mut rig), "gpt-6.2-sol");
+    end_a_turn(&mut rig, &server);
+    assert_eq!(rig.desk().active_key(), Some(&at(2)));
+    assert_eq!(staged(&mut rig), "gpt-6.2-sol", "the pick left the box");
+
+    // the third chapter takes the draft of the second
+    rig.type_text("half a thought");
+    server.moved.store(2, Ordering::SeqCst);
+    rig.click_label(row);
+    rig.settle("the third chapter has the draft", |desk| {
+        desk.active_key() == Some(&at(3))
+            && desk
+                .feed()
+                .is_some_and(|tab| tab.composer.field.text() == "half a thought")
+    });
+
+    // an old chapter opened to read stays where it is
+    rig.desk().open_session(&at(1));
+    end_a_turn(&mut rig, &server);
+    assert_eq!(rig.desk().active_key(), Some(&at(1)));
 }
 
 #[test]

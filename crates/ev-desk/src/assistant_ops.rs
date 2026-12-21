@@ -32,6 +32,10 @@ pub(crate) struct Assistants {
     opening: Vec<Arc<str>>,
     /// The assistants whose turn ran in the snapshot last read.
     running: Vec<SessionKey>,
+    /// The session each machine's open conversation is in: the one whose
+    /// draft goes along when it goes on. An older one opened to read is
+    /// not it.
+    current: Vec<SessionKey>,
     /// The snapshot last read.
     taken: u64,
     /// The rows of the header.
@@ -52,7 +56,7 @@ struct Asked {
 const FIRST_AGAIN: Duration = Duration::from_secs(1);
 
 /// Past this many failures the machine is left alone until it connects
-/// again: about a quarter of an hour, and no wakeups after it.
+/// again: over eight minutes, and no wakeups after it.
 const GIVE_UP: u32 = 10;
 
 /// What a row says of its session, in the words of the sessions' rows.
@@ -87,11 +91,19 @@ impl Desk {
                 }
             }
         }
+        let tabs = &self.tabs;
+        self.assistants
+            .current
+            .retain(|key| tabs.find(key).is_some());
         for summary in snap.assistants.iter() {
             if let Some(at) = self.tabs.find(&summary.key)
                 && let Some(tab) = self.tabs.get_mut(at)
             {
                 tab.data.composer.follows_chapters();
+                let mut current = self.assistants.current.iter();
+                if !current.any(|key| key.machine == summary.key.machine) {
+                    self.assistants.current.push(summary.key.clone());
+                }
             }
         }
         let unnamed = Arc::clone(
@@ -266,17 +278,18 @@ impl Desk {
             self.open_session(&key);
             return;
         }
-        let old = self.tabs.iter().find(|tab| {
-            tab.key.machine == *machine
-                && tab.key != key
-                && self
-                    .wiring
-                    .directory()
-                    .load()
-                    .session(&tab.key)
-                    .is_some_and(|summary| summary.is_assistant())
-        });
-        let Some((from, old)) = old.map(|tab| (tab.key.clone(), Resource::Session(tab.serial)))
+        let mut current = self.assistants.current.iter();
+        let Some(from) = current.find(|old| old.machine == *machine).cloned() else {
+            return;
+        };
+        if from == key {
+            return;
+        }
+        let Some(old) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.key == from)
+            .map(|tab| Resource::Session(tab.serial))
         else {
             return;
         };
@@ -287,6 +300,8 @@ impl Desk {
         let shown = self.command_resource() == Some(old);
         let new = self.ensure_tab(&key);
         self.move_draft(&from, &key, incarnation);
+        self.assistants.current.retain(|old| *old != from);
+        self.assistants.current.push(key.clone());
         self.panes.replace(old, new);
         if shown {
             self.panes.select(new);
