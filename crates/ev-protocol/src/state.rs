@@ -228,6 +228,13 @@ impl State {
         self.check_meta_event(e)?;
         let change = e.meta.as_deref().expect("validated metadata");
         self.meta.edit(change, e.seq, e.time);
+        // an assistant whose name is removed has none of a chapter before
+        if self.session.assistant.is_some()
+            && self.meta.title.is_none()
+            && self.meta.title_revision > 0
+        {
+            crate::ASSISTANT_TITLE.clone_into(&mut self.title);
+        }
         if !change.request.is_empty() {
             let title_edit = change.title.as_ref().map(|_| crate::command::TitleEdit {
                 seq: e.seq,

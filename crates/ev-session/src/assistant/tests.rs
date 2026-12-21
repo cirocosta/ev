@@ -157,6 +157,19 @@ fn a_full_chapter_gives_way_to_the_next_once_it_is_idle() {
     assert_eq!(info["model"], "test-model");
     assert!(Arc::ptr_eq(&second, &get(&fixture.manager, CHAPTER_BYTES)));
 
+    // a name taken away stays away.
+    second.claim("phone").unwrap();
+    let unnamed = ev_protocol::MetaChange {
+        title: Some(String::new()),
+        ..Default::default()
+    };
+    second.set_meta("phone", unnamed).unwrap();
+    assert_eq!(second.info()["title"], "Assistant");
+    let third = get(&fixture.manager, 1);
+    assert_eq!(third.info()["title"], "Assistant");
+    assert!(third.info()["assistant"].get("title").is_none());
+    let second = third;
+
     // an ended chapter is an ordinary closed session: it can go, and the
     // conversation still goes on from the last one.
     fixture

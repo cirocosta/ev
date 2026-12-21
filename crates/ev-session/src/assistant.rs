@@ -79,9 +79,13 @@ impl Manager {
             let view = &lock(&session.inner).state.view;
             // the name a person gave the assistant is not one chapter's.
             // in the header, no crash or other client comes between them.
-            let named = view.meta.title.as_ref().map(|title| title.text.clone());
+            let named = view.meta.title.as_ref().map(|title| &title.text);
             let before = view.session.assistant.as_ref();
-            if let Some(title) = named.or_else(|| before.and_then(|a| a.title.clone())) {
+            // unless a person changed it here, it came from the one before
+            let kept = before
+                .and_then(|assistant| assistant.title.as_ref())
+                .filter(|_| view.meta.title_revision == 0);
+            if let Some(title) = named.or(kept) {
                 next["title"] = json!(title);
             }
             view.session.settings.clone()

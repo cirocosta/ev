@@ -353,8 +353,11 @@ impl Background {
         self.check_cancel(cancel)?;
         let unloaded = self.manager.unload_idle(self.manager.config.unload_after);
         let resumed = self.manager.resume_bug_reports();
-        if !self.prepared.swap(true, Ordering::AcqRel) {
-            self.manager.resume_preparations()?;
+        if !self.prepared.load(Ordering::Acquire) {
+            match self.manager.resume_preparations() {
+                Ok(()) => self.prepared.store(true, Ordering::Release),
+                Err(error) => eprintln!("ev: unfinished preparations: {error}"),
+            }
         }
         let _slot = self.acquire(&self.slot, cancel)?;
         // before a failure above ends the pass: removals must not pile up.

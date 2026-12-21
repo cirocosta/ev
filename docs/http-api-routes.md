@@ -120,9 +120,9 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 After an error, refresh: only closure of the selected incarnation confirms archive; some cleanup errors report `reason: "archive_closed"`, but absence is not proof of an open session. If still open, recheck the turn and reconfirm; never drop guards. For retry after restart, use the original incarnation, turn and workspace choice recorded by the durable close receipt. An idle retry may recover a failed close in the still-loaded session; it does not rewrite the originally confirmed turn in that receipt.
 
 ### Assistant
-Each server has one conversation that never ends. `PUT /v1/assistant` returns its open session, whose entry has `assistant: {chapter, previous}`; check the `assistant-v1` capability first. Closing or archiving that session answers `409` with reason `assistant`.
+Each server has one conversation that never ends. `PUT /v1/assistant` returns its open session, whose entry has `assistant: {chapter, previous, title}`; check the `assistant-v1` capability first. Closing or archiving that session answers `409` with reason `assistant`.
 
-A journal has a size limit, so the conversation is kept in chapters. When an idle chapter passes 48 MiB, the next request creates chapter N+1 with the same settings and directory, closes the one before, and names it in `previous`. Closed chapters stay readable. Ask again when a client opens the assistant or its turn ends, and use the ID in the answer.
+A journal has a size limit, so the conversation is kept in chapters. When an idle chapter passes 48 MiB, the next request creates chapter N+1 with the same settings and directory, closes the one before, and names it in `previous`. `title` is the name a person gave the assistant in an earlier chapter. Closed chapters stay readable. Ask again when a client opens the assistant or its turn ends, and use the ID in the answer.
 
 ### Creating a session
 `POST /v1/sessions` returns `200` with the [session entry](http-api.md#the-session-entry) after the first journal record is durable. It does not send a prompt or start a turn. Only `id` is required.
