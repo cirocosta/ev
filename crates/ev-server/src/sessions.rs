@@ -531,6 +531,18 @@ pub(crate) fn read_transcript(call: &Call) -> Reply {
     ))
 }
 
+pub(crate) fn read_records(call: &Call) -> Reply {
+    let bytes = call
+        .app
+        .sessions
+        .read_records(call.param(0), call.param(1), call.after()?)?;
+    Ok(bytes_response(
+        bytes,
+        "application/x-ndjson; charset=utf-8",
+        "no-store",
+    ))
+}
+
 pub(crate) fn blob(call: &Call) -> Reply {
     let data = call
         .app

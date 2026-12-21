@@ -27,6 +27,9 @@ use crate::{
 /// The most a listing may hold; the blocking client's 16 MiB would refuse
 /// the 50,000 sessions a busy server keeps.
 const MAX_LISTING: usize = 128 << 20;
+/// The most a page of journal lines may hold: 8 MiB of whole lines, or one
+/// line, which no journal lets grow to this.
+const RECORDS_BYTES: usize = 64 << 20;
 /// Bodies at least this large decode on the blocking pool, so a listing
 /// does not stall the runtime's workers.
 const DECODE_OFF_WORKER: usize = 256 << 10;
@@ -759,6 +762,27 @@ impl Transport {
         std::str::from_utf8(&reply.body)
             .map(str::to_owned)
             .map_err(|_| Error::Decode("invalid transcript text".into()))
+    }
+
+    /// The journal lines after `after` of the selected incarnation, as
+    /// stored: one page, and nothing at the journal's end.
+    pub async fn records(
+        &self,
+        session: &str,
+        expected: &str,
+        after: u64,
+    ) -> Result<bytes::Bytes, Error> {
+        let path = crate::incarnation_path(session, expected, "records")?;
+        let reply = self
+            .exchange(
+                self.request(reqwest::Method::GET, &format!("{path}?after={after}")),
+                RECORDS_BYTES,
+            )
+            .await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        Ok(reply.body)
     }
 
     /// Read working text without Git, as [`Client::file_working`] does.

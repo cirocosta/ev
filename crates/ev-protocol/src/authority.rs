@@ -4,6 +4,7 @@
 //! This projection checks server-only transitions and keeps complete provider
 //! messages. Journals must retain their original JSON records independently.
 mod message;
+mod requests;
 mod shape;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{Event, Fact, Input, State, Time, is_lower_hex as hex, model, peer};
 use message::MessageFields;
+pub use requests::{Indexed, RequestIndex, RequestSpan};
 pub use shape::Any;
 use shape::MessageShape;
 pub use text::private_token;

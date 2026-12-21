@@ -6,7 +6,47 @@ use ev_protocol::MAX_FILE_BYTES;
 
 use crate::{AuthoritativeState, Journal, Manager, Result, SessionError, input, lock, validate_id};
 
+/// The most bytes of whole lines that [`Manager::read_records`] returns, but
+/// for a line that is longer by itself.
+const RECORDS_PAGE: usize = 8 << 20;
+
 impl Manager {
+    /// The committed journal lines after sequence number `after`, exactly as
+    /// stored: a page of whole lines, and nothing at the end of the journal.
+    /// It never loads, repairs or changes the session.
+    pub fn read_records(&self, id: &str, expected: &str, after: u64) -> Result<Vec<u8>> {
+        validate_id(id)?;
+        if expected.trim().is_empty() {
+            return Err(SessionError::invalid(
+                "expected incarnation must be nonempty",
+            ));
+        }
+        let after = usize::try_from(after).unwrap_or(usize::MAX);
+        if let Some(session) = self.loaded(id) {
+            return loaded_records(&session, id, expected, after);
+        }
+        let reservation = self.operations.reserve(self.admit(id), id);
+        let _running = reservation.run();
+        if let Some(session) = self.loaded(id) {
+            return loaded_records(&session, id, expected, after);
+        }
+        let mut file = Journal::open_reader(&self.path(id))?;
+        if !file.metadata()?.is_file() {
+            return Err(SessionError::invalid("the journal is not a regular file"));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let mut state = AuthoritativeState::default();
+        let mut lines = Vec::new();
+        crate::journal::scan_captured(bytes, |text, line| {
+            state.apply_text(text, &line)?;
+            lines.push(line);
+            Ok(())
+        })?;
+        check_identity(&state, id, expected)?;
+        Ok(page(&lines, after))
+    }
+
     pub fn read_transcript(&self, id: &str, expected: &str) -> Result<Vec<u8>> {
         validate_id(id)?;
         if expected.trim().is_empty() {
@@ -62,6 +102,30 @@ impl Manager {
     }
 }
 
+fn loaded_records(
+    session: &crate::Session,
+    id: &str,
+    expected: &str,
+    after: usize,
+) -> Result<Vec<u8>> {
+    let owner = lock(&session.inner);
+    check_identity(&owner.state, id, expected)?;
+    // the lines in the list are committed.
+    Ok(page(owner.journal.lines(), after))
+}
+
+/// The whole lines from index `after` on that fit a page, at least one.
+fn page(lines: &[bytes::Bytes], after: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for line in &lines[after.min(lines.len())..] {
+        if !out.is_empty() && out.len() + line.len() > RECORDS_PAGE {
+            break;
+        }
+        out.extend_from_slice(line);
+    }
+    out
+}
+
 fn capture_loaded(session: &crate::Session, id: &str, expected: &str) -> Result<Vec<u8>> {
     let owner = lock(&session.inner);
     check_owner(&owner.state, id, expected)?;
@@ -79,6 +143,16 @@ fn capture_loaded(session: &crate::Session, id: &str, expected: &str) -> Result<
 }
 
 fn check_owner(state: &AuthoritativeState, id: &str, expected: &str) -> Result<()> {
+    check_identity(state, id, expected)?;
+    if state.has_pod() {
+        return Err(SessionError::invalid(
+            "Open Transcript requires native file access",
+        ));
+    }
+    Ok(())
+}
+
+fn check_identity(state: &AuthoritativeState, id: &str, expected: &str) -> Result<()> {
     if state.session["id"].as_str() != Some(id) || state.delete.is_some() {
         return Err(SessionError::not_found());
     }
@@ -87,11 +161,6 @@ fn check_owner(state: &AuthoritativeState, id: &str, expected: &str) -> Result<(
         Some(expected),
         "session_incarnation_mismatch",
     )?;
-    if state.has_pod() {
-        return Err(SessionError::invalid(
-            "Open Transcript requires native file access",
-        ));
-    }
     Ok(())
 }
 

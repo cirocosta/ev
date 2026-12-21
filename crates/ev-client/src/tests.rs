@@ -1796,6 +1796,26 @@ fn guarded_transcript_uses_only_the_distinct_bounded_route() {
 }
 
 #[test]
+fn records_ask_for_the_lines_after_one_of_the_named_incarnation() {
+    let (client, server) = raw_server(vec![(200, "{}\n".into()), (409, "changed".into())]);
+    let transport = client.transport().unwrap();
+    assert_eq!(
+        block_on(transport.records("s1", "life", 7)).unwrap(),
+        "{}\n"
+    );
+    assert!(block_on(transport.records("s1", "life", 8)).is_err());
+    let seen = server.join().unwrap();
+    assert_eq!(
+        seen[0].0,
+        "GET /v1/sessions/s1/incarnations/life/records?after=7 HTTP/1.1"
+    );
+    assert!(matches!(
+        block_on(transport.records("s1", "", 0)),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
 fn guarded_uploads_use_the_distinct_route_and_never_fall_back() {
     let reply = r#"{"ref":"abc123","name":"","mime":"image/png","size":1,"width":1,"height":1}"#;
     let (client, task) = raw_server(vec![(200, reply.into())]);

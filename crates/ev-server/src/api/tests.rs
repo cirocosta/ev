@@ -7713,6 +7713,77 @@ async fn transcript_bytes(response: Response) -> Bytes {
 }
 
 #[tokio::test]
+async fn records_page_the_whole_journal_whatever_its_size() {
+    let (root, app) = fixture(true);
+    let id = "e".repeat(32);
+    let path = format!("/v1/sessions/{id}");
+    let create = json!({"id":id,"cwd":root.path()}).to_string();
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/sessions", &create)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let incarnation = app.sessions.get(&id).unwrap().info()["incarnation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    crate::stream::tests::unload(&app);
+    // lines that no file route would read: two pages, and one line that is
+    // longer than a page by itself
+    let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    let mut whole = std::fs::read(&journal).unwrap();
+    let first = whole.split(|&byte| byte == b'\n').count() - 1;
+    for (at, size) in [3 << 20, 4 << 20, 9 << 20, 100].into_iter().enumerate() {
+        let line = json!({"seq":first+at+1,"time":"2026-12-21T10:00:00Z","type":"input",
+            "input":{"id":format!("i{at}"),"mode":"queue","text":"x"}});
+        whole.extend_from_slice(line.to_string().as_bytes());
+        whole.resize(whole.len() + size, b' ');
+        whole.push(b'\n');
+    }
+    std::fs::write(&journal, &whole).unwrap();
+    let read = async |token: &str, after: usize| {
+        request(
+            app.clone(),
+            "GET",
+            &format!("{path}/incarnations/{token}/records?after={after}"),
+            "",
+        )
+        .await
+    };
+    let stale = read("another", 0).await;
+    assert_eq!(
+        stale.status(),
+        StatusCode::CONFLICT,
+        "{}",
+        value(stale).await
+    );
+    let pages = async || {
+        let (mut joined, mut sizes) = (Vec::new(), Vec::new());
+        loop {
+            let after = joined.split(|&byte: &u8| byte == b'\n').count() - 1;
+            let response = read(&incarnation, after).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let page = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            if page.is_empty() {
+                return (joined, sizes);
+            }
+            assert!(page.ends_with(b"\n"), "a page holds whole lines");
+            sizes.push(page.len() >> 20);
+            joined.extend_from_slice(&page);
+        }
+    };
+    let (dormant, sizes) = pages().await;
+    assert!(dormant == whole, "the pages joined are the file");
+    assert_eq!(sizes, [7, 9, 0]);
+    assert_eq!(app.sessions.loaded_infos(), Vec::<Value>::new());
+    drop(app.sessions.get(&id).unwrap());
+    assert_eq!(app.sessions.loaded_infos().len(), 1);
+    assert_eq!(pages().await.0, std::fs::read(&journal).unwrap());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn guarded_transcript_reads_only_the_expected_incarnation() {
     let (root, app) = fixture(true);
     let id = "f".repeat(32);

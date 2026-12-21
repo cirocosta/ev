@@ -293,6 +293,7 @@ Resolve `path` from the session's working directory or, for skill routes, the in
 | `GET /v1/sessions/{id}/image` | client | A PNG, JPEG, GIF, or WebP image file, at most 8 MiB, as raw bytes. |
 | `GET /v1/sessions/{id}/document/image` | client | Read a local document image by `path`, guarded by the document's captured `expected_root`. |
 | `GET /v1/sessions/{id}/incarnations/{incarnation}/transcript` | client | Read the committed native journal as UTF-8 JSONL (up to 2.5 MiB, no NUL, no-store). This never recovers a dormant session or returns a partial capture. Use the displayed incarnation on its original route. Never fall back to `/file`. |
+| `GET /v1/sessions/{id}/incarnations/{incarnation}/records` | client | The committed journal lines after sequence number `after` (default 0), byte for byte as stored, as UTF-8 JSONL. A page holds whole lines up to 8 MiB, or one longer line; an empty answer is the end of the journal. It works for every session, also a long one or one in a pod, and never loads a dormant session. A changed incarnation answers `409`. |
 | `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` | client | Uploads an image only for the selected session incarnation. See [guarded uploads](#recover-input). |
 | `POST /v1/sessions/{id}/blobs` | client | Legacy upload without an incarnation guard. |
 | `GET /v1/sessions/{id}/blobs/{ref}` | client | The attachment's bytes. Immutable, so the response is cacheable for a year. |
