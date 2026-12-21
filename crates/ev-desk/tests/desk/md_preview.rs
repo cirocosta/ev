@@ -2019,13 +2019,26 @@ fn html_preview_discard_retires_the_tab_but_keeps_the_worker_slot_until_reply() 
     use ev_desk::wiring::Mail;
     use ev_host::Host as _;
 
-    let (mut rig, bus) = with_file("report.html", "<h1>Report</h1>");
+    let keymap =
+        ev_desk::shortcuts::Keymap::decode(Some(br#"{"app.file_preview":"ctrl-f8"}"#)).unwrap();
+    let (mut rig, bus) = Rig::with_keys(
+        &journal_titled("Docs", &[("hi", "hello")]),
+        ev_desk::keys::Keys::new(keymap),
+    );
+    rig.desk().open_file("report.html", 0);
+    rig.settle("source requested", |_| bus.file_calls().len() == 1);
+    load(&mut rig, &bus, 0, "<h1>Report</h1>\n");
     let source = rig.desk().views().shown.unwrap();
     rig.key(Key::char('i'), Modifiers::NONE, code::I);
-    rig.type_text("<!-- unsaved -->");
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    assert!(rig.desk().views().shown_file().unwrap().dirty());
-    rig.desk().run(ev_desk::keys::Action::ToggleFilePreview);
+    // This raw shortcut must snapshot text queued in the same frame.
+    rig.send(Event::Text(
+        ev_host::TextEvent::Commit("<!-- unsaved -->".into()),
+        ev_host::Time::default(),
+    ));
+    rig.send(Event::Key(
+        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::F(8)).with_modifiers(Modifiers::CTRL),
+    ));
+    assert!(rig.script.frame(rig.window));
     let preview = rig.desk().views().shown.unwrap();
     assert_ne!(source, preview);
 
@@ -2070,7 +2083,7 @@ fn html_preview_discard_retires_the_tab_but_keeps_the_worker_slot_until_reply() 
     load(&mut rig, &bus, 1, "<h1>Saved</h1>");
     let reopened = rig.desk().views().shown.unwrap();
     assert_ne!(source, reopened);
-    rig.preview_shortcut();
+    rig.key(Key::F(8), Modifiers::CTRL, 0);
     assert_eq!(rig.desk().views().shown, Some(reopened));
     assert_eq!(
         rig.desk().notice(),
@@ -2079,7 +2092,7 @@ fn html_preview_discard_retires_the_tab_but_keeps_the_worker_slot_until_reply() 
     inbox.push(held, &waker);
     rig.nudge();
     assert!(rig.desk().views().get(preview).is_none());
-    rig.preview_shortcut();
+    rig.key(Key::F(8), Modifiers::CTRL, 0);
     assert_ne!(rig.desk().views().shown, Some(reopened));
     rig.click_label("Back to source");
     assert_eq!(rig.desk().views().shown, Some(reopened));

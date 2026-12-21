@@ -38,3 +38,16 @@ For `.json`, `.jsonl`, and `.ndjson`, use **Open Preview** or click
 **Preview** to inspect the current draft in the same tab. Expand or
 collapse arrays and objects without changing the source. **Edit** returns
 to the draft. The preview covers up to 2.5 MiB and 10,000 displayed rows.
+
+## HTML
+
+To render a workspace `.html` or `.htm` file, open it in the editor and
+choose **Open Preview** (Cmd-Shift-V). Desk takes a read-only snapshot of
+the current editor text, including unsaved edits, and opens it on the
+viewing Mac. **Back to source** closes the snapshot and returns to the
+editor. Closing the source file also closes its snapshot. This works with
+self-contained HTML up to 512 KiB. Inline styles and embedded images
+render. Scripts, external resources and page navigation are disabled.
+For an interactive or multi-file site, serve it and open its
+address in the normal browser tab. Where the native browser is unavailable,
+the source stays in the editor.
