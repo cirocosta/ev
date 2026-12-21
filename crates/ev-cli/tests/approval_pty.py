@@ -354,6 +354,8 @@ def exercise(proc):
         assert goal_owner == {"goal": replacement_goal, "controller": "other-client"}, goal_owner
         advance.set()
         wait("goal started")
+        # an Enter read before the prompt shows the new goal is dropped.
+        wait("> /goal clear")
         os.write(master, b"\x03/goal clear\r")
         wait("press Enter again to take control and change the goal")
         wait("> /goal clear")
