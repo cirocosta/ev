@@ -243,7 +243,12 @@ impl Service {
                 cursors.clear();
                 continue;
             }
-            if asked && undefined_facts(&answer.body) {
+            // the facts make the query heavier: one that fails on them, as
+            // by a limit on a large pull request, still reads its threads
+            let refused = undefined_facts(&answer.body)
+                || answer.status.is_server_error()
+                || (answer.body.get("errors").is_some() && !errors_spare_threads(&answer.body));
+            if asked && refused {
                 *want_facts = false;
                 rounds += 1;
                 continue;
@@ -253,9 +258,6 @@ impl Service {
             }
             if asked {
                 // a refused fact nulls its own field: the threads still read
-                if !errors_spare_threads(&answer.body) {
-                    return None;
-                }
                 *facts = read_facts(&answer.body);
             }
             let threads = &answer.body["data"]["repository"]["pullRequest"]["reviewThreads"];

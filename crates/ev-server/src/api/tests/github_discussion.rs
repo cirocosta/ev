@@ -149,7 +149,8 @@ async fn github_pull_discussion_checks_revision() {
 
 /// Answers the thread query with commits and checks beside it: whole for
 /// pull 1, with the checks refused for 2, from a server without those
-/// fields for 3, and of a commit that is no longer the head for 4.
+/// fields for 3, of a commit that is no longer the head for 4, and over a
+/// limit with those fields for 5.
 fn facts_upstream(reads: &Arc<AtomicUsize>) -> Router {
     Router::new()
         .route("/user", get(|| async { Json(json!({"login": "owner"})) }))
@@ -176,6 +177,9 @@ fn facts_upstream(reads: &Arc<AtomicUsize>) -> Router {
                     let asked = query["query"].as_str().unwrap().contains("statusCheckRollup");
                     if number == 3 && asked {
                         return Json(json!({"errors":[{"extensions":{"code":"undefinedField","typeName":"Commit","fieldName":"statusCheckRollup"}}]}));
+                    }
+                    if number == 5 && asked {
+                        return Json(json!({"errors":[{"type":"RESOURCE_LIMITS_EXCEEDED","message":"too much"}]}));
                     }
                     let commit = if number == 4 { "9" } else { "1" }.repeat(40);
                     let mut pull = json!({
@@ -227,6 +231,7 @@ async fn github_pull_facts_ride_on_the_thread_query() {
         (2, 1, true, false),
         (3, 2, false, false),
         (4, 1, true, false),
+        (5, 2, false, false),
     ] {
         reads.store(0, Ordering::Relaxed);
         let path = format!("/v1/github/repos/o/r/pulls/{number}");
