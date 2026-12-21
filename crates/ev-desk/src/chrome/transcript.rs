@@ -25,7 +25,7 @@ use super::page_shell::typed;
 use super::popup::Popup;
 use super::search;
 use crate::icons::{FloatMarks, Icon, Mark as IconMark};
-use crate::theme::{Styles, Type, height, role, space};
+use crate::theme::{Styles, Type, bleed, height, role, space};
 use rows::{ROW, Row};
 
 /// A pane this wide has the line beside the list.
@@ -901,8 +901,8 @@ fn header(ui: &mut Ui, styles: &Styles, marks: &mut Vec<IconMark>, page: &mut Pa
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges {
-            // the first segment's words are on the text edge
-            left: EDGE - space::S12,
+            // the first segment's fill starts where the rows' do
+            left: EDGE - bleed::CHROME,
             right: EDGE,
             top: space::S8,
             bottom: space::S8,
@@ -956,7 +956,8 @@ fn header(ui: &mut Ui, styles: &Styles, marks: &mut Vec<IconMark>, page: &mut Pa
             let line = Style::row()
                 .size(Sizing::GROW, Sizing::Fixed(BARS))
                 .padding(Edges {
-                    left: space::S12,
+                    // its words stay on the text edge
+                    left: bleed::CHROME,
                     ..Edges::default()
                 })
                 .gap(space::S16)
@@ -1065,7 +1066,7 @@ fn filters(ui: &mut Ui, styles: &Styles, page: &mut Page) {
     let row = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
         .padding(Edges {
-            left: EDGE - space::S12,
+            left: EDGE - bleed::CHROME,
             right: EDGE,
             ..Edges::default()
         })

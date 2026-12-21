@@ -111,6 +111,22 @@ fn the_context_control_opens_what_the_turns_first_request_had() {
     }
 }
 
+/// The fills of the header's choices and of the rows under them line up:
+/// a row's words are its padding inside its fill.
+#[test]
+fn a_segmented_choice_starts_where_the_rows_fills_do() {
+    let mut rig = Rig::with_journal(&journal());
+    click_context(&mut rig);
+    await_label(&mut rig, "Transcript");
+    read(&mut rig);
+    let x = |rig: &Rig, label: &str| rig.rect_of(label).expect(label).0;
+    let fill = x(&rig, "Conversation") - ev_desk::theme::space::S8;
+    assert!((x(&rig, "Context") - fill).abs() < 0.5, "{fill}");
+    rig.click_label("Journal");
+    rig.nudge();
+    assert!((x(&rig, "All") - fill).abs() < 0.5, "{fill}");
+}
+
 #[test]
 fn a_session_with_no_identity_says_why_there_are_no_lines() {
     let mut rig = Rig::with_journal(&journal().replacen(r#""incarnation":"life","#, "", 1));
