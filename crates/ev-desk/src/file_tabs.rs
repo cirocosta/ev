@@ -1063,14 +1063,7 @@ impl Desk {
                     if let (Some(format), Some(ticket), Some(view)) =
                         (table_format, table_ticket, &mut tab.table_preview)
                     {
-                        let viewport = view.show(ui, &styles, width, format, ticket);
-                        if command
-                            && ui.presentation_visible()
-                            && let Some(viewport) = viewport
-                            && let Some(cells) = view.semantics(ui, viewport)
-                        {
-                            self.home_semantics.grid(cells);
-                        }
+                        view.show(ui, &styles, width, format, ticket);
                         return;
                     }
                     let beside = tab.mode == FileMode::Split && width >= SIDE_BY_SIDE;
@@ -1231,6 +1224,7 @@ impl Desk {
     }
 
     pub(crate) fn paint_file(&mut self, cx: &mut ev_ui::PaintCx, serial: u64) -> bool {
+        let command = self.command_resource() == Some(crate::panes::Resource::View(serial));
         let Some(tab) = self.views.file_mut(serial) else {
             return false;
         };
@@ -1238,8 +1232,14 @@ impl Desk {
             tab.host.editor_mut().paint(cx);
         }
         let mode = tab.mode;
-        if mode.shows_preview() && tab.table_preview.is_none() {
-            self.paint_file_preview(cx, serial, mode == FileMode::Split);
+        if mode.shows_preview() {
+            if let Some(table) = &mut tab.table_preview {
+                if command && let Some(cells) = table.semantics(cx) {
+                    self.home_semantics.grid(cells);
+                }
+            } else {
+                self.paint_file_preview(cx, serial, mode == FileMode::Split);
+            }
         }
         true
     }

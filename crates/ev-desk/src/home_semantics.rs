@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use ev_draw::geom::Rect;
 use ev_host::{SemanticAction, SemanticNode, SemanticRole, Semantics};
-use ev_ui::{TextFieldState, Ui};
+use ev_ui::{PaintCx, TextFieldState};
 
 use crate::chrome::refs::{Asked, Kind, Reading, Refs, read_in};
 
@@ -131,7 +131,7 @@ impl HomeSemantics {
     }
 
     /// Drop the contribution of any pane no longer shown.
-    pub(crate) fn end(&mut self, ui: &mut Ui) {
+    pub(crate) fn end(&mut self, cx: &mut PaintCx) {
         if !self.shown {
             // an action asked of a Home no longer shown is stale
             self.pending = None;
@@ -161,7 +161,7 @@ impl HomeSemantics {
                 Some(Arc::new(combined))
             }
         };
-        ui.set_semantics(snapshot);
+        cx.set_semantics(snapshot);
     }
 
     /// Home cannot take actions now (a start is in flight): one asked
