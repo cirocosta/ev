@@ -312,6 +312,18 @@ mod tests {
         assert!(run(frame("a", true), "a").is_ok());
         assert!(run(frame("a", false), "a").is_err());
         assert!(run(frame("a", true), "b").is_err());
+        // joined to an early start, which says first that it recorded it
+        let early = frame("a", false)
+            .replacen("\"result\"", "\"progress\"", 1)
+            .replacen("\"result\"", "\"message\":\"\",\"session\"", 1);
+        assert!(run(early.clone() + &frame("a", true), "a").is_ok());
+        let first = read_stream(
+            early.as_bytes(),
+            "a",
+            &mut |_| ControlFlow::Continue(()),
+            recorded,
+        );
+        assert!(first.is_ok());
     }
 
     #[test]

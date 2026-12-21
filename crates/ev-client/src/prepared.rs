@@ -64,14 +64,15 @@ impl Client {
     }
 }
 
-/// Reads frames until the result, or the session that an early start
-/// answers with, which `ready` checks. `id` names the
-/// attempt in errors so it can be retried.
+/// Reads frames until one has what `ready` accepts: the result, or the
+/// session a start recorded before it. A caller that waits for the result
+/// refuses that one, as when it joins another client's early start. `id`
+/// names the attempt in errors so it can be retried.
 pub(crate) fn read_stream<T: serde::de::DeserializeOwned, R>(
     mut body: impl BufRead,
     id: &str,
     progress: &mut impl FnMut(Option<&str>) -> ControlFlow<()>,
-    ready: impl FnOnce(Option<T>, &str) -> Result<R, Error>,
+    ready: impl Fn(Option<T>, &str) -> Result<R, Error>,
 ) -> Result<R, Error> {
     let mut line = Vec::new();
     loop {
@@ -88,8 +89,11 @@ pub(crate) fn read_stream<T: serde::de::DeserializeOwned, R>(
         let message = match frame {
             Frame::Progress {
                 session: session @ Some(_),
-                ..
-            } => return ready(session, id),
+                message,
+            } => match ready(session, id) {
+                Ok(session) => return Ok(session),
+                Err(_) => Some(message),
+            },
             Frame::Progress { message, .. } => Some(message),
             Frame::Ping => None,
             Frame::Error {
