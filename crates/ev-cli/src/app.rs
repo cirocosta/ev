@@ -390,7 +390,7 @@ impl App {
         let Some(session) = open_assistant(&client)? else {
             require_assistant(&client)?;
             return Err(Error::Message(
-                "no open assistant chapter; use ev assistant to start one".into(),
+                "no open assistant chapter on the selected server".into(),
             ));
         };
         Ok((client, session, remote.to_owned()))
