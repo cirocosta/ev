@@ -602,7 +602,11 @@ impl App {
         }
         let prompt = session_prompt(&args)?;
         if prompt.is_empty() {
-            return Err(Error::Usage("ask requires a prompt".into()));
+            return Err(Error::Usage(if args.get("id") == ASSISTANT {
+                "without a terminal the assistant needs a prompt".into()
+            } else {
+                "ask requires a prompt".into()
+            }));
         }
         let (client, session) = if args.continues() {
             let (client, session, _) = app.locate(&args, args.get("id"))?;

@@ -467,6 +467,10 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         ),
         // an unset "$ID" must not reach the newest session.
         (&["close", ""], "session ID is empty"),
+        (
+            &["assistant"],
+            "without a terminal the assistant needs a prompt",
+        ),
         // a typo must not start a paid turn.
         (&["sessoins"], "did you mean ev sessions?"),
         (&["--model", "m", "session"], "did you mean ev sessions?"),
@@ -1460,6 +1464,40 @@ fn words_near_no_command_or_escaped_are_prompts() {
             "{input:?}"
         );
     }
+}
+
+#[test]
+fn the_assistant_goes_on_in_one_session_that_stays_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_provider(root, "fixture answer", 2);
+    let server = guard(root);
+    for _ in 0..2 {
+        let mut ask = command(root);
+        ask.stdin(Stdio::null()).args([
+            "assistant",
+            "--provider",
+            "fixture",
+            "--model",
+            "fixture-model",
+            "test prompt",
+        ]);
+        let answer = checked(bounded(ask));
+        assert_eq!(
+            String::from_utf8(answer.stdout).unwrap().trim(),
+            "fixture answer"
+        );
+    }
+    provider.join().unwrap();
+    let sessions = server.0.list().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].assistant.as_ref().unwrap().chapter, 1);
+    let refused = command(root).args(["close", "assistant"]).output().unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("the assistant stays open"));
+    assert_eq!(server.0.list().unwrap()[0].status, "idle");
+    checked(command(root).arg("stop").output().unwrap());
 }
 
 #[test]
