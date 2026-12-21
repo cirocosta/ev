@@ -266,12 +266,31 @@ impl Manager {
         settings: Settings,
         project_id: Option<&str>,
     ) -> Result<Arc<Session>> {
+        self.create_general_described(id, environment, settings, project_id, None)
+    }
+
+    /// `assistant` is what the header of an assistant's chapter says of it.
+    pub(crate) fn create_general_described(
+        &self,
+        id: &str,
+        environment: Vec<String>,
+        settings: Settings,
+        project_id: Option<&str>,
+        assistant: Option<Value>,
+    ) -> Result<Arc<Session>> {
         validate_id(id)?;
         let mut description =
             json!({"id":id,"settings":serde_json::to_value(settings)?,"general":true});
         if let Some(project_id) = project_id {
             description["project_id"] = json!(project_id);
         }
+        // its chapters share one folder: what it keeps there goes on.
+        let folder = if let Some(assistant) = assistant {
+            description["assistant"] = assistant;
+            "assistant"
+        } else {
+            id
+        };
         let session =
             self.create_with_admission(id, description, environment, project_id, |description| {
                 if let Some(project_id) = project_id
@@ -286,25 +305,31 @@ impl Manager {
                     ));
                 }
                 let general = private_directory(&self.config.directory, "general")?;
-                let cwd = private_directory(&general, id)?;
-                let discovery =
-                    ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
-                        .map_err(dirty_as_conflict)?;
-                let skills = ev_tools::skills::discover(
-                    &cwd,
-                    &self.config.user_home,
-                    &self.config.config_directory,
-                    true,
-                );
-                description["cwd"] = json!(cwd);
-                description["instructions"] = json!(discovery.instructions);
-                description["instruction_sources"] = json!(discovery.instruction_sources);
-                description["skills"] = json!(skills.catalog);
+                description["cwd"] = json!(private_directory(&general, folder)?);
+                self.discover_general(description)?;
                 self.check_new(description)?;
                 Ok(())
             })?;
         self.check_create_identity(&session, &CreateIdentity::General { project_id })?;
         Ok(session)
+    }
+
+    /// The instructions and skills of a session in its own directory.
+    pub(crate) fn discover_general(&self, description: &mut Value) -> Result<()> {
+        let cwd = PathBuf::from(text(description, "cwd"));
+        let discovery =
+            ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
+                .map_err(dirty_as_conflict)?;
+        let skills = ev_tools::skills::discover(
+            &cwd,
+            &self.config.user_home,
+            &self.config.config_directory,
+            true,
+        );
+        description["instructions"] = json!(discovery.instructions);
+        description["instruction_sources"] = json!(discovery.instruction_sources);
+        description["skills"] = json!(skills.catalog);
+        Ok(())
     }
 
     pub fn fork(&self, source: &str, target: &str, seq: u64) -> Result<Arc<Session>> {
@@ -728,7 +753,14 @@ impl Manager {
         }
         let id = session.id();
         let _lifecycle = lock(&session.lifecycle);
-        crate::refuse_disabled_reclaim(&lock(&session.inner).state)?;
+        {
+            let owner = lock(&session.inner);
+            crate::refuse_disabled_reclaim(&owner.state)?;
+            // a chapter already closed can still be archived, then deleted.
+            if !owner.state.closed {
+                crate::assistant::refuse_close(&owner.state.session)?;
+            }
+        }
         if let Some(expected) = archive.expected_incarnation.as_deref() {
             Session::check_archive_incarnation(&lock(&session.inner), expected)?;
         }
@@ -1412,12 +1444,13 @@ impl Session {
     }
 
     pub fn close(&self, client: &str) -> Result<()> {
+        crate::assistant::refuse_close(&lock(&self.inner).state.session)?;
         let _lifecycle = lock(&self.lifecycle);
         self.preflight_subagent_close()?;
         self.close_preflighted(client, None)
     }
 
-    fn preflight_subagent_close(&self) -> Result<()> {
+    pub(crate) fn preflight_subagent_close(&self) -> Result<()> {
         let (id, root, has_work) = {
             let owner = lock(&self.inner);
             // legacy closed parents may have stale direct observations. Their
@@ -1518,7 +1551,11 @@ impl Session {
         ))
     }
 
-    fn close_preflighted(&self, client: &str, archive: Option<ArchiveRequest>) -> Result<()> {
+    pub(crate) fn close_preflighted(
+        &self,
+        client: &str,
+        archive: Option<ArchiveRequest>,
+    ) -> Result<()> {
         let owner = self.settle_close(lock(&self.inner), client, archive)?;
         self.release_closed(owner)
     }
@@ -2139,7 +2176,14 @@ fn rewrite_fork_header(
     // a fork shares the source's directory, as with any other fork; the
     // volume stays owned by the source. a workflow session recorded before
     // workflows were removed keeps its routine, which a fork must not run.
-    for field in ["parent", "routine", "workspace", "volume", "pod"] {
+    for field in [
+        "parent",
+        "routine",
+        "workspace",
+        "volume",
+        "pod",
+        "assistant",
+    ] {
         object.remove(field);
     }
     Ok(())

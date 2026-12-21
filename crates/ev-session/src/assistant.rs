@@ -1,0 +1,184 @@
+//! The assistant: one conversation on each server that never ends.
+//!
+//! A journal has a size limit, so the conversation is kept as chapters. Each
+//! is an ordinary general session whose header says which chapter it is. The
+//! assistant is the chapter that is open; the ones before it are closed and
+//! stay readable. No other record says which one that is.
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::sync::Arc;
+
+use crate::{Manager, Result, Session, SessionError, lock, text};
+use ev_protocol::Settings;
+
+/// An idle chapter past this size gives way to the next: well below the
+/// journal's limit, since one long turn can write several MiB.
+const CHAPTER_BYTES: u64 = 48 << 20;
+
+/// The id of a chapter: the same for every client that asks, so that two
+/// that ask at once create one session, and different on each server.
+fn chapter_id(server: &str, chapter: u64) -> String {
+    let name = format!("ev-assistant-v1\0{server}\0{chapter}");
+    format!("{:x}", Sha256::digest(name.as_bytes()))[..32].into()
+}
+
+pub(crate) fn is_assistant(description: &Value) -> bool {
+    description["assistant"].is_object()
+}
+
+/// Refuses to end the assistant, whoever asks.
+pub(crate) fn refuse_close(description: &Value) -> Result<()> {
+    if is_assistant(description) {
+        return Err(SessionError {
+            reason: Some("assistant"),
+            ..SessionError::conflict("the assistant stays open; it cannot be closed or archived")
+        });
+    }
+    Ok(())
+}
+
+/// The last chapter the listing has.
+struct Last {
+    id: String,
+    chapter: u64,
+    open: bool,
+}
+
+impl Manager {
+    /// The open chapter of `server`'s assistant, which `client` is about to
+    /// read; it is created when there is none. `settings` are for a first
+    /// chapter: a later one keeps those of the chapter before it.
+    pub fn assistant(
+        &self,
+        server: &str,
+        client: &str,
+        environment: Vec<String>,
+        settings: impl FnOnce() -> Result<Settings>,
+    ) -> Result<Arc<Session>> {
+        self.assistant_within(server, client, environment, settings, CHAPTER_BYTES)
+    }
+
+    fn assistant_within(
+        &self,
+        server: &str,
+        client: &str,
+        environment: Vec<String>,
+        settings: impl FnOnce() -> Result<Settings>,
+        limit: u64,
+    ) -> Result<Arc<Session>> {
+        let Some(last) = self.last_chapter()? else {
+            return self.write_chapter(server, 1, None, environment, settings()?);
+        };
+        let session = self.get(&last.id)?;
+        if last.open && !session.end_chapter(client, limit)? {
+            return Ok(session);
+        }
+        let (settings, title) = {
+            let view = &lock(&session.inner).state.view;
+            (view.session.settings.clone(), view.meta.title.clone())
+        };
+        let next = self.write_chapter(
+            server,
+            last.chapter + 1,
+            Some(&last.id),
+            environment,
+            settings,
+        )?;
+        // the name a person gave the assistant is not one chapter's.
+        if let Some(title) = title
+            && lock(&next.inner).state.view.meta.title.is_none()
+        {
+            next.claim(client)?;
+            next.set_meta(
+                client,
+                ev_protocol::MetaChange {
+                    title: Some(title.text),
+                    ..Default::default()
+                },
+            )?;
+        }
+        Ok(next)
+    }
+
+    fn last_chapter(&self) -> Result<Option<Last>> {
+        Ok(self
+            .list_shared()?
+            .iter()
+            .filter(|row| is_assistant(row))
+            .map(|row| Last {
+                id: text(row, "id").to_owned(),
+                chapter: row["assistant"]["chapter"].as_u64().unwrap_or_default(),
+                open: text(row, "status") != "closed",
+            })
+            .max_by_key(|last| last.chapter))
+    }
+
+    fn write_chapter(
+        &self,
+        server: &str,
+        chapter: u64,
+        previous: Option<&str>,
+        environment: Vec<String>,
+        settings: Settings,
+    ) -> Result<Arc<Session>> {
+        let mut assistant = json!({"chapter":chapter});
+        if let Some(previous) = previous {
+            assistant["previous"] = json!(previous);
+        }
+        self.create_general_described(
+            &chapter_id(server, chapter),
+            environment,
+            settings,
+            None,
+            Some(assistant),
+        )
+    }
+
+    /// Reads the instructions and skills again when the assistant loads. A
+    /// task session keeps what it started with; this one outlives that.
+    pub(crate) fn refresh_assistant(&self, description: &mut Value) {
+        if !is_assistant(description) {
+            return;
+        }
+        let mut fresh = description.clone();
+        // what it already has is better than none.
+        if self.discover_general(&mut fresh).is_ok() {
+            *description = fresh;
+        }
+    }
+}
+
+impl Session {
+    /// Closes this chapter when it is over `limit` and nothing in it is
+    /// running or waiting. Answers whether it is closed.
+    fn end_chapter(&self, client: &str, limit: u64) -> Result<bool> {
+        let _lifecycle = lock(&self.lifecycle);
+        {
+            let owner = lock(&self.inner);
+            let state = &owner.state;
+            if state.closed {
+                return Ok(true);
+            }
+            let working = state.turn.is_some()
+                || !state.queue().is_empty()
+                || state
+                    .view
+                    .goal
+                    .as_ref()
+                    .is_some_and(|goal| goal.status == "working");
+            if owner.journal.size < limit || working || self.running_shells() > 0 {
+                return Ok(false);
+            }
+        }
+        // a child still at work belongs to this chapter: end it later.
+        if self.preflight_subagent_close().is_err() {
+            return Ok(false);
+        }
+        self.claim(client)?;
+        self.close_preflighted(client, None)?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests;

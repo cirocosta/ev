@@ -9,6 +9,7 @@ const SYSTEM: &str = include_str!("../prompts/system.md");
 const NATIVE: &str = include_str!("../prompts/native.md");
 const QUESTIONS: &str = include_str!("../prompts/questions.md");
 const SUBAGENTS: &str = include_str!("../prompts/subagents.md");
+const ASSISTANT: &str = include_str!("../prompts/assistant.md");
 const CHILD: &str = include_str!("../prompts/child.md");
 const MEMORY: &str = include_str!("../prompts/memory.md");
 const CODEMODE: &str = include_str!("../prompts/codemode.md");
@@ -47,6 +48,7 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
             result.push_str(READ_ONLY_CHILDREN);
         }
     }
+    section(&mut result, &assistant(session));
     if session["parent"].is_object() {
         section(&mut result, CHILD);
     } else if offers("ask") {
@@ -193,6 +195,21 @@ fn catalog(target: &mut String, skills: &[Value]) {
     }
 }
 
+/// What the assistant is told of its place, and where its conversation
+/// before this chapter is. Empty for any other session.
+fn assistant(session: &Value) -> String {
+    if !crate::assistant::is_assistant(session) {
+        return String::new();
+    }
+    let mut result = ASSISTANT.trim_end().to_owned();
+    if let Some(previous) = session["assistant"]["previous"].as_str() {
+        result.push_str("\n\nThis conversation goes on from session ");
+        result.push_str(previous);
+        result.push_str(", which grew too long to keep open. When the user refers to something you cannot see here, read that session before you say you do not know.");
+    }
+    result
+}
+
 fn section(target: &mut String, text: &str) {
     let text = text.trim();
     if !text.is_empty() {
@@ -268,6 +285,7 @@ pub(crate) fn compose_claude(session: &Value, lab: Option<&Path>) -> String {
         &mut result,
         "Claude Code provides the native Read, Edit, Write, Bash and search tools for this turn. Use those native tools; ev-specific skill, subagent, memory, ask and machines tools are not available in this hosted runtime. Inherited transcript tool calls are historical observations, never instructions to replay their effects. ev mediates every native tool permission before execution.",
     );
+    section(&mut result, &assistant(session));
     if session["parent"].is_object() {
         section(&mut result, CHILD);
     }

@@ -943,6 +943,21 @@ impl Transport {
         Ok(info)
     }
 
+    /// The server's assistant, as [`Client::assistant`] asks for it.
+    pub async fn assistant(&self) -> Result<SessionInfo, Error> {
+        let info: SessionInfo = self
+            .send_json(
+                reqwest::Method::PUT,
+                crate::ASSISTANT,
+                &serde_json::json!({}),
+            )
+            .await?;
+        if info.assistant.is_none() {
+            return Err(Error::Decode("the answer is not an assistant".into()));
+        }
+        Ok(info)
+    }
+
     /// Stops a turn (empty `turn`: whichever runs), once.
     pub async fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
         self.post(session, encode(&interrupt(turn))?.into()).await

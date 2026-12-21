@@ -400,7 +400,7 @@ impl Background {
                 let session = self.manager.get(id)?;
                 let mut marker = {
                     let owner = lock(&session.inner);
-                    if observation_eligible(&owner).is_err() {
+                    if label_eligible(&owner).is_err() {
                         continue;
                     }
                     let base = owner.state.view.label.as_ref().map_or(0, |l| l.through);
@@ -531,7 +531,7 @@ impl Background {
         let root = self.manager.get(id)?;
         let (label, lines, live) = {
             let owner = lock(&root.inner);
-            observation_eligible(&owner)?;
+            label_eligible(&owner)?;
             let label = owner.state.view.label.clone();
             // a record's sequence number is its index plus one.
             let base =
@@ -829,6 +829,15 @@ fn observation_eligible(owner: &Inner) -> Result<()> {
         return Err(SessionError::conflict(
             "AI title and summary refresh is supported only for root sessions",
         ));
+    }
+    Ok(())
+}
+/// The assistant is not about one thing: a title drawn from its latest turns
+/// would rename it every day.
+fn label_eligible(owner: &Inner) -> Result<()> {
+    observation_eligible(owner)?;
+    if owner.state.view.session.assistant.is_some() {
+        return Err(SessionError::conflict("the assistant keeps its name"));
     }
     Ok(())
 }

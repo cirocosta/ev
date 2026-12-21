@@ -198,6 +198,7 @@ pub struct Client {
 }
 
 const SESSIONS: &str = "/v1/sessions";
+const ASSISTANT: &str = "/v1/assistant";
 
 /// What a server listed last and the `ETag` it gave that answer.
 #[derive(Debug, Default)]
@@ -504,6 +505,19 @@ impl Client {
         check_create(request)?;
         let info: SessionInfo = self.send(SESSIONS, request)?;
         check_created(request, &info)?;
+        Ok(info)
+    }
+
+    /// The server's assistant: its one lasting conversation, which the
+    /// server creates on first use.
+    pub fn assistant(&self) -> Result<SessionInfo, Error> {
+        let info: SessionInfo = decode(
+            ASSISTANT,
+            &self.exchange("PUT", ASSISTANT, &serde_json::json!({}))?,
+        )?;
+        if info.assistant.is_none() {
+            return Err(Error::Decode("the answer is not an assistant".into()));
+        }
         Ok(info)
     }
 

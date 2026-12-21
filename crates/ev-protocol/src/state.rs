@@ -700,6 +700,10 @@ impl State {
         let session = e.session.as_ref().expect("validated session");
         self.session = (**session).clone();
         self.session.created = Some(e.time);
+        // its first message is one of many, not what it is about.
+        if self.session.assistant.is_some() {
+            crate::ASSISTANT_TITLE.clone_into(&mut self.title);
+        }
         Ok(())
     }
 

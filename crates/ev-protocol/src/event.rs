@@ -530,6 +530,9 @@ pub struct Session {
     /// The server allocated this session's directory.
     #[serde(default)]
     pub general: bool,
+    /// The session is a chapter of the server's assistant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
     #[serde(default)]
     pub fork: Option<Fork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -563,6 +566,18 @@ pub struct Session {
     /// The project a session started inside of was discovered from.
     #[serde(default)]
     pub discovery: Option<Discovery>,
+}
+
+/// A chapter of the assistant: the conversation each server keeps open. A
+/// chapter ends when its journal nears the size limit, and the next goes on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Assistant {
+    /// From one.
+    pub chapter: u64,
+    /// The session of the chapter before this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
 }
 
 /// The project root a session's instructions and skills were read from,

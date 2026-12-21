@@ -2315,6 +2315,9 @@ fn check_session(s: &Value) -> Result<()> {
     {
         return Err("general session cannot include a parent or managed workspace".into());
     }
+    if present(s, "assistant") && (!flag(s, "general") || present(s, "fork")) {
+        return Err("the assistant is a general session of its own".into());
+    }
     if present(s, "companion") {
         let root = text(&s["companion"], "root");
         if !hex(root, 32) || id != crate::companion_id(root) {

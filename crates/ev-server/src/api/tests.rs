@@ -2166,6 +2166,32 @@ async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
 }
 
 #[tokio::test]
+async fn the_assistant_is_one_session_that_no_client_can_end() {
+    let (_root, app) = fixture(true);
+    let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
+    let capabilities = info["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("assistant-v1")), "{info}");
+
+    let first = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
+    assert_eq!(first["title"], "Assistant", "{first}");
+    assert_eq!(first["assistant"]["chapter"], 1, "{first}");
+    let again = value(request(app.clone(), "PUT", "/v1/assistant", "").await).await;
+    assert_eq!(again["id"], first["id"]);
+    let list = value(request(app.clone(), "GET", "/v1/sessions", "").await).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["assistant"]["chapter"], 1, "{list}");
+
+    let path = format!("/v1/sessions/{}", first["id"].as_str().unwrap());
+    for (method, path) in [("PUT", format!("{path}/archive")), ("DELETE", path.clone())] {
+        let refused = request(app.clone(), method, &path, "").await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT, "{method} {path}");
+    }
+    let still = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(still["status"], "idle", "{still}");
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn project_association_http_cas_and_controller_admission() {
     let (_root, app) = fixture(true);
     let project = ev_protocol::WorkProject {

@@ -254,6 +254,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/session-page", CLIENT, Empty, Handler::SessionPage),
         route(M::GET, "/v1/sessions", CLIENT, Empty, Handler::SessionList),
         route(M::POST, "/v1/sessions", CLIENT, JSON, Blocking(sessions::create)),
+        route(M::PUT, "/v1/assistant", CLIENT, JSON, Blocking(sessions::assistant)),
         route(M::GET, "/v1/sessions/{}/events", CLIENT, Empty, Async(sessions::events)),
         // every command a client sends a session; each takes any client.
         route(M::POST, "/v1/sessions/{}/commands", CLIENT, JSON, Blocking(sessions::command)),

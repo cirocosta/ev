@@ -1,4 +1,5 @@
 //! Durable session ownership, execution, recovery, and cursor subscriptions.
+mod assistant;
 mod background;
 mod blobs;
 pub mod bugs;
@@ -667,6 +668,7 @@ impl Manager {
         {
             let mut owner = lock(&session.inner);
             owner.state = state;
+            self.refresh_assistant(&mut owner.state.session);
             // a session unloaded while idle keeps its controller.
             owner.controller = self.dormancy.controller(id);
             if text(&owner.state.session, "id") != id {
@@ -3727,6 +3729,7 @@ fn summarize(
     let object = result.as_object_mut().expect("session description");
     for field in [
         "general",
+        "assistant",
         "fork",
         "workspace",
         "volume",

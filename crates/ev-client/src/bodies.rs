@@ -174,6 +174,9 @@ pub struct SessionInfo {
     /// A chat with a server-allocated working directory.
     #[serde(default)]
     pub general: bool,
+    /// The session is a chapter of its server's assistant.
+    #[serde(default)]
+    pub assistant: Option<ev_protocol::Assistant>,
     /// The managed workspace the session runs in, from servers with
     /// projects.
     #[serde(default)]

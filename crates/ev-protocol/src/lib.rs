@@ -20,6 +20,11 @@ pub const MAX_SESSION_PAGE_SIZE: usize = 100;
 /// The server supports conditional reads for saved-file watches.
 pub const CONDITIONAL_FILE_READ_CAPABILITY: &str = "conditional-file-read-v1";
 
+/// `PUT /v1/assistant` answers the server's one lasting conversation.
+pub const ASSISTANT_CAPABILITY: &str = "assistant-v1";
+/// What the assistant is called until a person renames it.
+pub const ASSISTANT_TITLE: &str = "Assistant";
+
 /// Largest small recent-session count clients request as an owner-side listing hint.
 pub const MAX_SESSION_LIST_LAST: usize = 64;
 

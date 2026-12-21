@@ -129,6 +129,23 @@ pub(crate) fn create(call: &Call) -> Reply {
     Ok(json_response(session.created(&permissions)?))
 }
 
+/// The server's assistant, created on first use. A retry, or another
+/// client asking at the same time, gets the same session.
+pub(crate) fn assistant(call: &Call) -> Reply {
+    let app = &call.app;
+    let session = app.sessions.assistant(
+        app.owner_domain.server_id.as_str(),
+        &call.client,
+        app.environment(Vec::new()),
+        || {
+            app.providers
+                .session_settings("", "", "")
+                .map_err(|error| SessionError::invalid(error.to_string()))
+        },
+    )?;
+    Ok(json_response(session.info()))
+}
+
 pub(crate) fn events(call: Call) -> Pending {
     Box::pin(async move {
         let after = call.after()?;

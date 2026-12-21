@@ -38,7 +38,7 @@ object of at most 2 MiB with no unknown fields; a route without a body ignores o
 | `build` | The server's build string. |
 | `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
 | `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-routes.md#session-pages-and-input-recovery). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"jira-browse-v1"` requires configured [Jira](#jira). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
+| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-routes.md#session-pages-and-input-recovery). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"assistant-v1"` advertises the [assistant](#assistant). `"jira-browse-v1"` requires configured [Jira](#jira). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
 | `sessions_directory` | The directory that holds the session logs. |
 | `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
 | `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [provider configuration source](../crates/ev-server/src/providers.rs). |
@@ -94,6 +94,7 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 | `GET /v1/sessions` | client | One session array with an `ETag`. Optional `status`, `top_level` and `last` (1–64) hints can reduce the response. Reapply filters and the limit on the client. |
 | `GET /v1/session-page` | client | A bounded [page of session entries](#page-sessions), with an opaque continuation cursor. |
 | `POST /v1/sessions` | client | Creates a session, or returns the one that `id` already names. Answers the session entry. See below. |
+| `PUT /v1/assistant` | client | The server's [assistant](#assistant): its one lasting session, created on first use. Send `{}`. Answers the session entry. |
 | `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. See [the session entry](http-api.md#the-session-entry). |
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
@@ -117,6 +118,11 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 `409 child_blockers` lists direct children as `{id,machine,status,unverified}` (empty machine is local; `unverified` means state/outcome is unconfirmed). Send `expected_turn` and `stop_children: {incarnation,children}` with confirmed IDs to stop them and archive. The server validates before stopping, fences new parent work until close, skips finished children, and does not recurse. If outcomes are uncertain, the parent stays open but stops sent may still take effect. Without incarnation, stop children individually. `force` controls workspace cleanup, not child stops.
 
 After an error, refresh: only closure of the selected incarnation confirms archive; some cleanup errors report `reason: "archive_closed"`, but absence is not proof of an open session. If still open, recheck the turn and reconfirm; never drop guards. For retry after restart, use the original incarnation, turn and workspace choice recorded by the durable close receipt. An idle retry may recover a failed close in the still-loaded session; it does not rewrite the originally confirmed turn in that receipt.
+
+### Assistant
+Each server has one conversation that never ends. `PUT /v1/assistant` returns its open session, whose entry has `assistant: {chapter, previous}`; check the `assistant-v1` capability first. Closing or archiving that session answers `409` with reason `assistant`.
+
+A journal has a size limit, so the conversation is kept in chapters. When an idle chapter passes 48 MiB, the next request creates chapter N+1 with the same settings and directory, closes the one before, and names it in `previous`. Closed chapters stay readable. Ask again when a client opens the assistant or its turn ends, and use the ID in the answer.
 
 ### Creating a session
 `POST /v1/sessions` returns `200` with the [session entry](http-api.md#the-session-entry) after the first journal record is durable. It does not send a prompt or start a turn. Only `id` is required.
