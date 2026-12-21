@@ -721,6 +721,22 @@ impl Desk {
                 waiting.push((rank, row.summary.updated_ms, row.summary.key.clone()));
             }
         }
+        // the assistants have rows of their own, in the header
+        let snap = self.wiring.directory().load();
+        for summary in snap.assistants.iter() {
+            let rank = match summary.status {
+                ev_live::SessionStatus::Approval => 0,
+                ev_live::SessionStatus::Question => 1,
+                _ => continue,
+            };
+            let lost = snap.machines.iter().any(|machine| {
+                machine.name == summary.key.machine
+                    && matches!(machine.status, ev_live::MachineStatus::Lost(_))
+            });
+            if !lost && !waiting.iter().any(|(_, _, key)| *key == summary.key) {
+                waiting.push((rank, summary.updated_ms, summary.key.clone()));
+            }
+        }
         waiting.sort_by_key(|(rank, updated, _)| (*rank, std::cmp::Reverse(*updated)));
         let current = self.tabs.active_tab().map(|t| t.key.clone());
         let at = current

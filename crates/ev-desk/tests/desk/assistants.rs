@@ -205,3 +205,22 @@ fn a_long_title_leaves_the_state_word_on_the_sidebar() {
         x + width
     );
 }
+
+#[test]
+fn next_needing_you_goes_to_an_assistant_that_waits() {
+    for status in [
+        ev_live::SessionStatus::Approval,
+        ev_live::SessionStatus::Question,
+    ] {
+        let server = Arc::new(Server::default());
+        *server.status.lock().unwrap() = Some(status);
+        let mut rig = rig(&server);
+        assert!(rig.desk().active_key().is_none());
+        rig.cmd('j', ev_host::code::J);
+        assert_eq!(
+            rig.desk().active_key(),
+            Some(&SessionKey::new("alpha", &chapter(1))),
+            "{status:?}"
+        );
+    }
+}
