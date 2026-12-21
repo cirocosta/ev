@@ -9,6 +9,8 @@ import SwiftUI
 /// session view's.
 struct SessionHeader: ViewModifier {
     let model: SessionModel
+    /// The machines, to name an assistant's; none in a fixture.
+    @Environment(SessionsModel.self) private var sessions: SessionsModel?
     @State private var showing = false
     @State private var renaming = false
 
@@ -95,6 +97,8 @@ struct SessionHeader: ViewModifier {
 
     private var detail: String {
         guard let info = model.info else { return "" }
-        return [info.place, info.model].filter { !$0.isEmpty }.joined(separator: " · ")
+        // each machine has an assistant: which one this is.
+        let machine = info.assistant.flatMap { _ in sessions?.name(of: model.client.endpoint.baseURL) }
+        return [machine ?? info.place, info.model].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

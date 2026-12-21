@@ -62,6 +62,14 @@ SIMCTL_CHILD_EV_URL=http://127.0.0.1:7448 SIMCTL_CHILD_EV_TOKEN="$token" \
 
 Set `SIMCTL_CHILD_EV_OPEN` to a session ID to open it at launch.
 
+## Talk to a machine's assistant
+
+Each paired server that keeps an [assistant](sessions.md#the-assistant) has
+one row above the sessions in **All Sessions**, and on its machine's own
+list. The row names the machine when you have more than one. The first tap
+creates the conversation; later taps go on in it, on any device. It has no
+**Archive** action, and the search does not look at it.
+
 ## Send and recover safely
 
 The app uses [HTTP API](http-api.md) version 9. Guarded sends also

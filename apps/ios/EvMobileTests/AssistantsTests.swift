@@ -56,6 +56,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     #expect(model.count(in: .machine(hosts[0])) == 1)
     // one that waits on the person is still said to.
     #expect(model.subtitle(for: .all) == "1 needs you")
+    #expect(model.name(of: hosts[1]) == "xps")
     // a link to it finds it.
     #expect(model.session(SessionRef(server: hosts[0], id: "now"))?.assistant != nil)
 

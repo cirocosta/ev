@@ -255,6 +255,11 @@ final class SessionsModel {
         return "\(name):\(port)"
     }
 
+    /// The name of the machine whose server is `id`, as the lists give it.
+    func name(of id: URL) -> String? {
+        machines.firstIndex { $0.id == id }.map(label)
+    }
+
     /// While a finger is on the list, rows keep their places and only
     /// their contents change, so nothing jumps out from under a tap.
     var holdingOrder = false {
