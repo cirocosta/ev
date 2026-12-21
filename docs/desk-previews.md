@@ -31,3 +31,10 @@ show their source. To adjust the diagram budgets, edit
 `preview.max_mermaid_marks` in `$EV_HOME/settings.json`
 (`~/.ev/settings.json` by default), then close and reopen the preview.
 Use Edit for the full text.
+
+## JSON and JSON Lines
+
+For `.json`, `.jsonl`, and `.ndjson`, use **Open Preview** or click
+**Preview** to inspect the current draft in the same tab. Expand or
+collapse arrays and objects without changing the source. **Edit** returns
+to the draft. The preview covers up to 2.5 MiB and 10,000 displayed rows.
