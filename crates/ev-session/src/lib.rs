@@ -1378,8 +1378,12 @@ impl Manager {
         {
             failure = Some(error);
         }
+        // Let every session start winding down before waiting on any of them.
+        for (_, session) in &sessions {
+            session.signal_shutdown(&mut lock(&session.inner));
+        }
         for (id, session) in sessions {
-            match session.shutdown() {
+            match session.finish_shutdown(lock(&session.inner)) {
                 // the next start lists this session without folding it.
                 Ok(()) => self.cache_summary(&id, &lock(&session.inner).state),
                 Err(error) => failure = Some(error),
@@ -2560,10 +2564,16 @@ impl Session {
     }
     fn shutdown(&self) -> Result<()> {
         let mut owner = lock(&self.inner);
+        self.signal_shutdown(&mut owner);
+        self.finish_shutdown(owner)
+    }
+    fn signal_shutdown(&self, owner: &mut Inner) {
         owner.stopping = true;
         self.observer_cancel.set();
-        self.cancel_work(&owner);
-        owner = self.wait_work_settled(owner);
+        self.cancel_work(owner);
+    }
+    fn finish_shutdown<'a>(&'a self, owner: MutexGuard<'a, Inner>) -> Result<()> {
+        let owner = self.wait_work_settled(owner);
         self.end_subscriptions(&owner);
         // cleanup joins autonomous lifecycle publishers, which need the inner lock
         // and a writable journal even after logical close.

@@ -1660,6 +1660,44 @@ fn listings_read_journal_metadata_once_a_minute() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn shutdown_cancels_all_sessions_before_waiting_for_any() {
+    let (root, manager, first) = fixture(&Script::new(vec![]));
+    let second = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec!["PATH=/usr/bin:/bin".into()],
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    let sessions = [first, second];
+    let flags = sessions.each_ref().map(|session| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        lock(&session.inner).cancel = Some(cancel.clone());
+        cancel
+    });
+    let shutdown = thread::spawn(move || manager.shutdown());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let all_cancelled = || flags.iter().all(|flag| flag.load(Ordering::Acquire));
+    while !all_cancelled() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Keep both turns unsettled until observation; release them even on failure.
+    let cancelled_before_settling = all_cancelled();
+    for session in &sessions {
+        lock(&session.inner).cancel = None;
+        session.changed.notify_all();
+    }
+    shutdown.join().unwrap().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(
+        cancelled_before_settling,
+        "not all sessions were cancelled before settling"
+    );
+}
+
+#[test]
 fn shutdown_caches_loaded_summaries_for_the_next_start() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
