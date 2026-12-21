@@ -443,17 +443,7 @@ impl AttachmentContext {
             said: String::new(),
         };
         let outcome: Result<(), Error> = async {
-            self.config.host.record(
-                &self.machine,
-                &self.session,
-                &self.client,
-                self.journal_event(json!({"action":"start"})),
-            )?;
-            {
-                let mut state = self.state.lock().expect("voice state mutex");
-                state.status = "live".into();
-                let _ = self.frames.send(json!({"type":"state","state":*state}));
-            }
+            self.mark_live()?;
             self.talk(controller.as_ref(), &tracker, &mut streams, incarnation)
                 .await
         }
@@ -477,6 +467,18 @@ impl AttachmentContext {
             self.journal_event(json!({"action":"end"})),
         );
         outcome.and(close).and(drained).and(record)
+    }
+    fn mark_live(&self) -> Result<(), Error> {
+        self.config.host.record(
+            &self.machine,
+            &self.session,
+            &self.client,
+            self.journal_event(json!({"action":"start"})),
+        )?;
+        let mut state = self.state.lock().expect("voice state mutex");
+        state.status = "live".into();
+        let _ = self.frames.send(json!({"type":"state","state":*state}));
+        Ok(())
     }
     fn callbacks(&self) -> Callbacks {
         let (request_tx, requests) = mpsc::channel(64);
@@ -615,25 +617,7 @@ impl AttachmentContext {
                     if let Err(error) = result.map_err(|_| "voice request worker failed")?
                         && !submission.witnessed
                     {
-                        let uncertain = error.is::<UncertainAdmission>();
-                        if uncertain {
-                            if unresolved.len() == 64
-                                && let Some(old) = unresolved.pop_front()
-                            {
-                                tracker.lock().expect("voice tracker mutex").forget(&old);
-                            }
-                            unresolved.push_back(submission.input.clone());
-                        } else {
-                            tracker.lock().expect("voice tracker mutex").forget(&submission.input);
-                        }
-                        let text = if uncertain {
-                            "The session did not confirm admission; the request may still run. Do not claim success or resend it.".into()
-                        } else {
-                            format!("The session refused the request: {error}. Do not claim success or retry automatically.")
-                        };
-                        let status = if uncertain { "uncertain" } else { "failed" };
-                        let _ = self.frames.send(json!({"type":"request","id":submission.id,"input":submission.input,"text":text,"status":status,"revision":submission.revision}));
-                        controller.update(controller::Update { id:submission.id, revision:submission.revision, text, final_:!uncertain })?;
+                        self.failed_submission(controller, tracker, &mut unresolved, submission, &error)?;
                     }
                 },
                 line = streams.lines.recv() => {
@@ -642,19 +626,7 @@ impl AttachmentContext {
                 },
                 event = streams.events.recv() => {
                     let event = event.ok_or("lost the session's events")?;
-                    if event["type"]=="voice.target.error" {return Err(event["error"].as_str().unwrap_or("lost the session's events").to_owned().into());}
-                    for update in tracker.lock().expect("voice tracker mutex").apply(&event)? {
-                        if update.status == "accepted" {
-                            if let Some(submission) = &mut submitting
-                                && update.input == submission.input
-                            {
-                                submission.witnessed = true;
-                            }
-                            unresolved.retain(|id| id != &update.input);
-                        }
-                        if !update.status.is_empty() { let _=self.frames.send(json!({"type":"request","id":update.update.id,"input":update.input,"text":update.update.text,"status":update.status,"revision":update.update.revision})); }
-                        controller.update(update.update)?;
-                    }
+                    self.apply_event(controller, tracker, &mut unresolved, &mut submitting, &event)?;
                 }
             } }
         }.await;
@@ -667,6 +639,78 @@ impl AttachmentContext {
             let _ = submission.task.await;
         }
         outcome
+    }
+    fn failed_submission(
+        &self,
+        controller: &impl TalkOutput,
+        tracker: &StdMutex<Tracker>,
+        unresolved: &mut VecDeque<String>,
+        submission: Submission,
+        error: &Error,
+    ) -> Result<(), Error> {
+        let uncertain = error.is::<UncertainAdmission>();
+        if uncertain {
+            if unresolved.len() == 64
+                && let Some(old) = unresolved.pop_front()
+            {
+                tracker.lock().expect("voice tracker mutex").forget(&old);
+            }
+            unresolved.push_back(submission.input.clone());
+        } else {
+            tracker
+                .lock()
+                .expect("voice tracker mutex")
+                .forget(&submission.input);
+        }
+        let text = if uncertain {
+            "The session did not confirm admission; the request may still run. Do not claim success or resend it.".into()
+        } else {
+            format!(
+                "The session refused the request: {error}. Do not claim success or retry automatically."
+            )
+        };
+        let status = if uncertain { "uncertain" } else { "failed" };
+        let _ = self.frames.send(json!({"type":"request","id":submission.id,"input":submission.input,"text":text,"status":status,"revision":submission.revision}));
+        controller.update(controller::Update {
+            id: submission.id,
+            revision: submission.revision,
+            text,
+            final_: !uncertain,
+        })
+    }
+    fn apply_event(
+        &self,
+        controller: &impl TalkOutput,
+        tracker: &StdMutex<Tracker>,
+        unresolved: &mut VecDeque<String>,
+        submitting: &mut Option<Submission>,
+        event: &Value,
+    ) -> Result<(), Error> {
+        if event["type"] == "voice.target.error" {
+            return Err(event["error"]
+                .as_str()
+                .unwrap_or("lost the session's events")
+                .to_owned()
+                .into());
+        }
+        for update in tracker.lock().expect("voice tracker mutex").apply(event)? {
+            if update.status == "accepted" {
+                if let Some(submission) = submitting
+                    && update.input == submission.input
+                {
+                    submission.witnessed = true;
+                }
+                unresolved.retain(|id| id != &update.input);
+            }
+            if !update.status.is_empty() {
+                let _ = self.frames.send(json!({
+                    "type":"request", "id":update.update.id, "input":update.input,
+                    "text":update.update.text, "status":update.status, "revision":update.update.revision
+                }));
+            }
+            controller.update(update.update)?;
+        }
+        Ok(())
     }
     async fn drain_lines(
         &self,
@@ -963,7 +1007,7 @@ mod lifecycle_tests {
     struct Host {
         dropped: Arc<AtomicUsize>,
         source: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Arc<Value>>>>,
-        _sender: std::sync::mpsc::Sender<Arc<Value>>,
+        sender: std::sync::mpsc::Sender<Arc<Value>>,
         fail_record: bool,
         hold_submit: StdMutex<Option<(tokio::sync::oneshot::Sender<()>, Receiver<()>)>>,
         receipt_before_reply: std::sync::atomic::AtomicBool,
@@ -988,7 +1032,7 @@ mod lifecycle_tests {
                     .lock()
                     .unwrap()
                     .push(json!({"action":"admitted","input":input}));
-                self._sender
+                self.sender
                     .send(Arc::new(json!({
                         "type":"input","seq":2,"time":"2026-12-19T00:00:00Z",
                         "input":{"id":input,"text":"work","mode":"steer"}
@@ -1031,7 +1075,7 @@ mod lifecycle_tests {
         Arc::new(Host {
             dropped: Arc::new(AtomicUsize::new(0)),
             source: std::sync::Mutex::new(Some(source)),
-            _sender: sender,
+            sender,
             fail_record,
             hold_submit: StdMutex::new(None),
             receipt_before_reply: std::sync::atomic::AtomicBool::new(false),
@@ -1234,31 +1278,26 @@ mod lifecycle_tests {
         b.close().await;
     }
 
-    #[tokio::test]
-    async fn a_held_submit_reply_does_not_delay_the_journal_receipt() {
-        struct Sink(CancellationToken);
-        impl TalkOutput for Sink {
-            fn cancellation(&self) -> CancellationToken {
-                self.0.clone()
-            }
-            fn error(&self) -> Option<String> {
-                None
-            }
-            fn update(&self, _: controller::Update) -> Result<(), Error> {
-                Ok(())
-            }
+    struct Sink(CancellationToken);
+    impl TalkOutput for Sink {
+        fn cancellation(&self) -> CancellationToken {
+            self.0.clone()
         }
-        let host = host(false);
-        host.receipt_before_reply.store(true, Ordering::Release);
-        let (entered, submitting) = tokio::sync::oneshot::channel();
-        let (resume, release) = std::sync::mpsc::channel();
-        *host.hold_submit.lock().unwrap() = Some((entered, release));
-        let receiver = host.source.lock().unwrap().take().unwrap();
-        let (frames, mut seen) = broadcast::channel(16);
-        let cancel = CancellationToken::new();
-        let context = AttachmentContext {
+        fn error(&self) -> Option<String> {
+            None
+        }
+        fn update(&self, _: controller::Update) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    fn test_attachment(
+        host: Arc<Host>,
+        frames: broadcast::Sender<Value>,
+        cancel: CancellationToken,
+    ) -> AttachmentContext {
+        AttachmentContext {
             config: Arc::new(OwnerConfig {
-                host: host.clone(),
+                host,
                 auth: Arc::new(realtime::Credentials {
                     token: "fixture".into(),
                     account_id: "fixture".into(),
@@ -1271,12 +1310,58 @@ mod lifecycle_tests {
             observer: None,
             state: Arc::new(StdMutex::new(VoiceState::default())),
             frames,
-            cancel: cancel.clone(),
+            cancel,
             controller: Arc::new(StdMutex::new(None)),
             machine: String::new(),
             session: "s".into(),
             client: "client".into(),
-        };
+        }
+    }
+    fn test_tracker() -> Arc<StdMutex<Tracker>> {
+        let tracker = Arc::new(StdMutex::new(Tracker::default()));
+        prime_tracker(&tracker, &[json!({
+            "type":"session","seq":1,"time":"2026-12-19T00:00:00Z",
+            "session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}
+        })]).unwrap();
+        tracker
+    }
+    async fn finish_turn(journal: &mpsc::Sender<Arc<Value>>, input: &str) {
+        for (seq, kind, key, payload) in [
+            (3, "turn.start", "turn_start", json!({"id":"turn"})),
+            (
+                4,
+                "message",
+                "message",
+                json!({"role":"user","text":"work","input":input}),
+            ),
+            (
+                5,
+                "message",
+                "message",
+                json!({"role":"assistant","text":"Finished."}),
+            ),
+            (
+                6,
+                "turn.end",
+                "turn_end",
+                json!({"id":"turn","status":"done"}),
+            ),
+        ] {
+            send_event(journal, seq, kind, key, payload).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_submit_reply_does_not_delay_the_journal_receipt() {
+        let host = host(false);
+        host.receipt_before_reply.store(true, Ordering::Release);
+        let (entered, submitting) = tokio::sync::oneshot::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        *host.hold_submit.lock().unwrap() = Some((entered, release));
+        let receiver = host.source.lock().unwrap().take().unwrap();
+        let (frames, mut seen) = broadcast::channel(16);
+        let cancel = CancellationToken::new();
+        let context = test_attachment(host.clone(), frames, cancel.clone());
         let (journal, events) = mpsc::channel(16);
         let (submit, requests) = mpsc::channel(1);
         let (_lines, lines) = mpsc::channel(1);
@@ -1286,11 +1371,7 @@ mod lifecycle_tests {
             lines,
             said: String::new(),
         };
-        let tracker = Arc::new(StdMutex::new(Tracker::default()));
-        prime_tracker(&tracker, &[json!({
-            "type":"session","seq":1,"time":"2026-12-19T00:00:00Z",
-            "session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}
-        })]).unwrap();
+        let tracker = test_tracker();
         let sink = Sink(CancellationToken::new());
         let route = context.talk(&sink, &tracker, &mut streams, None);
         let exercise = async {
@@ -1329,31 +1410,7 @@ mod lifecycle_tests {
                 while_held.expect("journal receipt must arrive before the held submit reply"),
                 input
             );
-            for (seq, kind, key, payload) in [
-                (3, "turn.start", "turn_start", json!({"id":"turn"})),
-                (
-                    4,
-                    "message",
-                    "message",
-                    json!({"role":"user","text":"work","input":input}),
-                ),
-                (
-                    5,
-                    "message",
-                    "message",
-                    json!({"role":"assistant","text":"Finished."}),
-                ),
-                (
-                    6,
-                    "turn.end",
-                    "turn_end",
-                    json!({"id":"turn","status":"done"}),
-                ),
-            ] {
-                let mut event = json!({"type":kind,"seq":seq,"time":"2026-12-19T00:00:00Z"});
-                event[key] = payload;
-                journal.send(Arc::new(event)).await.unwrap();
-            }
+            finish_turn(&journal, &input).await;
             tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
                     let frame = seen.recv().await.unwrap();
@@ -1392,76 +1449,143 @@ mod lifecycle_tests {
         Superseded,
     }
 
+    async fn frame(
+        seen: &mut broadcast::Receiver<Value>,
+        predicate: impl Fn(&Value) -> bool,
+    ) -> Value {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let value = seen.recv().await.unwrap();
+                if predicate(&value) {
+                    return value;
+                }
+            }
+        })
+        .await
+        .expect("expected owner update")
+    }
+
+    fn request(id: &str, revision: u64) -> Request {
+        Request {
+            id: id.into(),
+            revision,
+            correction: revision > 1,
+            human_id: "line".into(),
+            human_text: if revision > 1 {
+                "corrected"
+            } else {
+                "original"
+            }
+            .into(),
+            text: "work".into(),
+        }
+    }
+
+    async fn wait_record(host: &Host, predicate: impl Fn(&Value) -> bool) -> Value {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if let Some(record) = host
+                    .log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|e| predicate(e))
+                    .cloned()
+                {
+                    return record;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("expected voice record")
+    }
+
+    async fn send_event(
+        journal: &mpsc::Sender<Arc<Value>>,
+        seq: u64,
+        kind: &str,
+        key: &str,
+        payload: Value,
+    ) {
+        let mut event = json!({"type":kind,"seq":seq,"time":"2026-12-19T00:00:00Z"});
+        event[key] = payload;
+        journal.send(Arc::new(event)).await.unwrap();
+    }
+
+    async fn admit_original(journal: &mpsc::Sender<Arc<Value>>, input: &str) {
+        send_event(
+            journal,
+            2,
+            "input",
+            "input",
+            json!({"id":input,"text":"work","mode":"steer"}),
+        )
+        .await;
+    }
+
+    async fn deliver_original(journal: &mpsc::Sender<Arc<Value>>, input: &str) {
+        send_event(
+            journal,
+            3,
+            "turn.start",
+            "turn_start",
+            json!({"id":"first"}),
+        )
+        .await;
+        send_event(
+            journal,
+            4,
+            "message",
+            "message",
+            json!({"role":"user","text":"work","input":input}),
+        )
+        .await;
+    }
+
+    async fn advance_to_unrelated_turn(
+        journal: &mpsc::Sender<Arc<Value>>,
+        tracker: &StdMutex<Tracker>,
+        seen: &mut broadcast::Receiver<Value>,
+    ) {
+        send_event(
+            journal,
+            5,
+            "turn.end",
+            "turn_end",
+            json!({"id":"first","status":"done"}),
+        )
+        .await;
+        send_event(
+            journal,
+            6,
+            "turn.start",
+            "turn_start",
+            json!({"id":"unrelated"}),
+        )
+        .await;
+        let marker = "f".repeat(32);
+        tracker.lock().unwrap().track(TrackedRequest {
+            id: "marker".into(),
+            input: marker.clone(),
+            revision: 1,
+        });
+        send_event(
+            journal,
+            7,
+            "input",
+            "input",
+            json!({"id":marker,"text":"other","mode":"steer"}),
+        )
+        .await;
+        frame(seen, |e| e["id"] == "marker" && e["status"] == "accepted").await;
+    }
+
     async fn correction_case(case: CorrectionCase) {
-        struct Sink(CancellationToken);
-        impl TalkOutput for Sink {
-            fn cancellation(&self) -> CancellationToken {
-                self.0.clone()
-            }
-            fn error(&self) -> Option<String> {
-                None
-            }
-            fn update(&self, _: controller::Update) -> Result<(), Error> {
-                Ok(())
-            }
-        }
-
-        async fn frame(
-            seen: &mut broadcast::Receiver<Value>,
-            predicate: impl Fn(&Value) -> bool,
-        ) -> Value {
-            tokio::time::timeout(Duration::from_secs(3), async {
-                loop {
-                    let value = seen.recv().await.unwrap();
-                    if predicate(&value) {
-                        return value;
-                    }
-                }
-            })
-            .await
-            .expect("expected owner update")
-        }
-
-        fn request(id: &str, revision: u64) -> Request {
-            Request {
-                id: id.into(),
-                revision,
-                correction: revision > 1,
-                human_id: "line".into(),
-                human_text: if revision > 1 {
-                    "corrected"
-                } else {
-                    "original"
-                }
-                .into(),
-                text: "work".into(),
-            }
-        }
-
         let host = host(false);
         let (frames, mut seen) = broadcast::channel(32);
         let cancel = CancellationToken::new();
-        let context = AttachmentContext {
-            config: Arc::new(OwnerConfig {
-                host: host.clone(),
-                auth: Arc::new(realtime::Credentials {
-                    token: "fixture".into(),
-                    account_id: "fixture".into(),
-                }),
-                realtime: realtime::Config::default(),
-                audio: AudioConfig::default(),
-            }),
-            room: None,
-            media: None,
-            observer: None,
-            state: Arc::new(StdMutex::new(VoiceState::default())),
-            frames,
-            cancel: cancel.clone(),
-            controller: Arc::new(StdMutex::new(None)),
-            machine: String::new(),
-            session: "s".into(),
-            client: "client".into(),
-        };
+        let context = test_attachment(host.clone(), frames, cancel.clone());
         let (journal, events) = mpsc::channel(16);
         let (submit, requests) = mpsc::channel(4);
         let (_lines, lines) = mpsc::channel(1);
@@ -1471,72 +1595,18 @@ mod lifecycle_tests {
             lines,
             said: String::new(),
         };
-        let tracker = Arc::new(StdMutex::new(Tracker::default()));
-        prime_tracker(&tracker, &[json!({
-            "type":"session","seq":1,"time":"2026-12-19T00:00:00Z",
-            "session":{"id":"a".repeat(32),"cwd":"/work","settings":{"provider":"codex","model":"m"}}
-        })]).unwrap();
+        let tracker = test_tracker();
         let sink = Sink(CancellationToken::new());
         let route = context.talk(&sink, &tracker, &mut streams, None);
         let exercise = async {
-            let send = |seq, kind, key: &str, payload| {
-                let mut event = json!({"type":kind,"seq":seq,"time":"2026-12-19T00:00:00Z"});
-                event[key] = payload;
-                journal.send(Arc::new(event))
-            };
             submit.send(request("handoff", 1)).await.unwrap();
             let first = frame(&mut seen, |e| e["id"] == "handoff" && e["status"] == "sent").await;
             let input = first["input"].as_str().unwrap();
 
             if case == CorrectionCase::Stale {
-                send(
-                    2,
-                    "input",
-                    "input",
-                    json!({"id":input,"text":"work","mode":"steer"}),
-                )
-                .await
-                .unwrap();
-                send(3, "turn.start", "turn_start", json!({"id":"first"}))
-                    .await
-                    .unwrap();
-                send(
-                    4,
-                    "message",
-                    "message",
-                    json!({"role":"user","text":"work","input":input}),
-                )
-                .await
-                .unwrap();
-                send(
-                    5,
-                    "turn.end",
-                    "turn_end",
-                    json!({"id":"first","status":"done"}),
-                )
-                .await
-                .unwrap();
-                send(6, "turn.start", "turn_start", json!({"id":"unrelated"}))
-                    .await
-                    .unwrap();
-                let marker = "f".repeat(32);
-                tracker.lock().unwrap().track(TrackedRequest {
-                    id: "marker".into(),
-                    input: marker.clone(),
-                    revision: 1,
-                });
-                send(
-                    7,
-                    "input",
-                    "input",
-                    json!({"id":marker,"text":"other","mode":"steer"}),
-                )
-                .await
-                .unwrap();
-                frame(&mut seen, |e| {
-                    e["id"] == "marker" && e["status"] == "accepted"
-                })
-                .await;
+                admit_original(&journal, input).await;
+                deliver_original(&journal, input).await;
+                advance_to_unrelated_turn(&journal, &tracker, &mut seen).await;
                 submit.send(request("handoff", 2)).await.unwrap();
                 let result = frame(&mut seen, |e| e["revision"] == 2).await;
                 assert_eq!(result["status"], "failed");
@@ -1550,30 +1620,11 @@ mod lifecycle_tests {
                 submit.send(request("handoff", 2)).await.unwrap();
                 // The host has recorded the corrected words, but the original
                 // input has not even appeared in the journal feed yet.
-                tokio::time::timeout(Duration::from_secs(1), async {
-                    loop {
-                        if host
-                            .log
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .any(|e| e["action"] == "utterance" && e["text"] == "corrected")
-                        {
-                            break;
-                        }
-                        tokio::task::yield_now().await;
-                    }
+                wait_record(&host, |e| {
+                    e["action"] == "utterance" && e["text"] == "corrected"
                 })
-                .await
-                .unwrap();
-                send(
-                    2,
-                    "input",
-                    "input",
-                    json!({"id":input,"text":"work","mode":"steer"}),
-                )
-                .await
-                .unwrap();
+                .await;
+                admit_original(&journal, input).await;
                 let next = frame(&mut seen, |e| {
                     e["revision"] == 2 || e["status"] == "accepted"
                 })
@@ -1584,38 +1635,14 @@ mod lifecycle_tests {
                 );
 
                 if case == CorrectionCase::Early {
-                    send(3, "turn.start", "turn_start", json!({"id":"first"}))
-                        .await
-                        .unwrap();
-                    send(
-                        4,
-                        "message",
-                        "message",
-                        json!({"role":"user","text":"work","input":input}),
-                    )
-                    .await
-                    .unwrap();
+                    deliver_original(&journal, input).await;
                     let corrected = frame(&mut seen, |e| e["revision"] == 2).await;
                     assert_eq!(corrected["status"], "sent");
-                    tokio::time::timeout(Duration::from_secs(1), async {
-                        loop {
-                            let submitted = host
-                                .log
-                                .lock()
-                                .unwrap()
-                                .iter()
-                                .find(|e| e["action"] == "submitted" && e["revision"] == 2)
-                                .cloned();
-                            if let Some(submitted) = submitted {
-                                assert_eq!(submitted["turn"], "first");
-                                assert_eq!(submitted["text"], "corrected");
-                                break;
-                            }
-                            tokio::task::yield_now().await;
-                        }
-                    })
-                    .await
-                    .unwrap();
+                    let submitted =
+                        wait_record(&host, |e| e["action"] == "submitted" && e["revision"] == 2)
+                            .await;
+                    assert_eq!(submitted["turn"], "first");
+                    assert_eq!(submitted["text"], "corrected");
                 } else {
                     submit.send(request("next", 1)).await.unwrap();
                     let retired = frame(&mut seen, |e| e["revision"] == 2).await;
