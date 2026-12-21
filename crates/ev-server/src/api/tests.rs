@@ -7699,6 +7699,14 @@ async fn both_file_listings_keep_the_row_cap_and_defer_git() {
     }
     app.sessions.shutdown().unwrap();
 }
+
+async fn transcript_bytes(response: Response) -> Bytes {
+    assert_eq!(response.status(), StatusCode::OK);
+    to_bytes(response.into_body(), ev_protocol::MAX_FILE_BYTES)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn guarded_transcript_reads_only_the_expected_incarnation() {
     let (root, app) = fixture(true);
@@ -7742,27 +7750,16 @@ async fn guarded_transcript_reads_only_the_expected_incarnation() {
     let stale = read(&old).await;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     assert_eq!(value(stale).await["reason"], "session_incarnation_mismatch");
-    let response = read(&current).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), ev_protocol::MAX_FILE_BYTES)
-        .await
-        .unwrap();
+    let bytes = transcript_bytes(read(&current).await).await;
     let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
     assert_eq!(bytes.as_ref(), std::fs::read(&journal).unwrap());
 
     crate::stream::tests::unload(&app);
-    assert!(app.sessions.loaded_infos().is_empty());
+    assert_eq!(app.sessions.loaded_infos(), Vec::<Value>::new());
     assert_eq!(read(&old).await.status(), StatusCode::CONFLICT);
     assert_eq!(read("%20").await.status(), StatusCode::BAD_REQUEST);
-    let response = read(&current).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        axum::body::to_bytes(response.into_body(), ev_protocol::MAX_FILE_BYTES)
-            .await
-            .unwrap(),
-        bytes
-    );
-    assert!(app.sessions.loaded_infos().is_empty());
+    assert_eq!(transcript_bytes(read(&current).await).await, bytes);
+    assert_eq!(app.sessions.loaded_infos(), Vec::<Value>::new());
     assert_eq!(std::fs::read(&journal).unwrap(), bytes);
 
     // An exact-limit, still valid JSONL capture is accepted whole.
@@ -7771,29 +7768,19 @@ async fn guarded_transcript_reads_only_the_expected_incarnation() {
     padded.resize(ev_protocol::MAX_FILE_BYTES - 1, b' ');
     padded.push(b'\n');
     std::fs::write(&journal, &padded).unwrap();
-    let response = read(&current).await;
-    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        axum::body::to_bytes(response.into_body(), ev_protocol::MAX_FILE_BYTES)
-            .await
-            .unwrap()
-            .as_ref(),
+        transcript_bytes(read(&current).await).await.as_ref(),
         padded
     );
     // Exercise the same boundary with the journal retained by its owner.
     drop(app.sessions.get(&id).unwrap());
     assert_eq!(app.sessions.loaded_infos().len(), 1);
-    let response = read(&current).await;
-    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        axum::body::to_bytes(response.into_body(), ev_protocol::MAX_FILE_BYTES)
-            .await
-            .unwrap()
-            .as_ref(),
+        transcript_bytes(read(&current).await).await.as_ref(),
         padded
     );
     crate::stream::tests::unload(&app);
-    assert!(app.sessions.loaded_infos().is_empty());
+    assert_eq!(app.sessions.loaded_infos(), Vec::<Value>::new());
 
     // Keep the over-cap journal valid JSONL so size is the only refusal.
     *padded.last_mut().unwrap() = b' ';
@@ -7804,12 +7791,12 @@ async fn guarded_transcript_reads_only_the_expected_incarnation() {
     assert_eq!(app.sessions.loaded_infos().len(), 1);
     assert_eq!(read(&current).await.status(), StatusCode::BAD_REQUEST);
     crate::stream::tests::unload(&app);
-    assert!(app.sessions.loaded_infos().is_empty());
+    assert_eq!(app.sessions.loaded_infos(), Vec::<Value>::new());
 
     let torn = [bytes.as_ref(), b"{\"type\":"].concat();
     std::fs::write(&journal, &torn).unwrap();
     assert_eq!(read(&current).await.status(), StatusCode::BAD_REQUEST);
-    assert!(app.sessions.loaded_infos().is_empty());
+    assert_eq!(app.sessions.loaded_infos(), Vec::<Value>::new());
     assert_eq!(std::fs::read(&journal).unwrap(), torn);
 }
 
