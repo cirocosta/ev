@@ -60,7 +60,12 @@ public struct ToolDigest: Sendable, Equatable {
               !tool.skipped, tool.approved != false
         else { return false }
         let status = tool.status
-        if status.isBackground || status.exitCode.map({ $0 != 0 }) == true { return false }
+        if status.isBackground || status.exitCode.map({ $0 != 0 }) == true {
+            return false
+        }
+        if tool.call.name == "experiment" {
+            return status.exitCode == 0
+        }
         guard tool.call.name == "shell" else { return true }
         let action = tool.call.arguments["action"]?.string ?? ""
         // A command or poll returning without an exit code does not prove it completed.
