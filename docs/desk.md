@@ -236,26 +236,9 @@ Session files come from the owning server; `ev open PATH` is a separate
 local editor. Opening a file again focuses its existing tab. Ordinary file
 opens start in Edit. A Markdown link in an answer opens Preview.
 
-Open a PNG, JPEG, GIF, or WebP file in **Files** to view it. In an answer,
-Desk shows Markdown images from the session workspace inline. Click an
-image to zoom and pan, choose **Fit** to reset the view, or press Esc to
-close it. External and unavailable images show their alt text. An expanded
-child session also shows alt text for workspace images. Open the child in
-its own tab to view them.
-
-Use **Cmd-Shift-V** (**Open Preview**, also in the palette when unbound)
-to toggle a Markdown editor and its preview. An in-tab Preview or Split may
-show unsaved edits; a visible companion also checks saved versions from the
-server and retains the last rendering on read failure. Pod files become
-visible after sync-back. Markdown preview supports Mermaid, local workspace
-images, and document links; it doesn't fetch web images. Document images
-resolve relative to the document on the server, within the workspace.
-Oversized documents report **Preview unavailable**; oversized diagrams
-show their source instead. To adjust the diagram budgets, edit
-`preview.max_mermaid_diagrams`, `preview.max_mermaid_bytes`, or
-`preview.max_mermaid_marks` in `$EV_HOME/settings.json`
-(`~/.ev/settings.json` by default), then close and reopen the preview.
-Use Edit for the full text.
+Use **Cmd-Shift-V** or **Open Preview** in the palette to preview a draft.
+Open a workspace picture in **Files** or click an inline image to zoom.
+See [File previews](desk-previews.md) for supported formats and limits.
 
 The editor opens in Vim NORMAL mode. Use `i` to type, Esc to return, `/`
 then `n`/`N` to search, `v`/`V`/Ctrl-V for visual selection, and
