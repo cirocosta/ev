@@ -151,7 +151,9 @@ fn a_restart_keeps_the_queue_and_goes_on_preparing() {
     );
     drop(session);
     reopen(&mut fixture, &script);
-    let session = fixture.manager.get(&id).unwrap();
+    // nobody opens it: a server goes on when it starts.
+    fixture.manager.resume_preparations().unwrap();
+    let session = fixture.manager.loaded(&id).unwrap();
     settle(&session, ended);
     assert!(!kinds(&session).contains(&"discard".to_owned()));
     assert_eq!(script.requests().len(), 1);

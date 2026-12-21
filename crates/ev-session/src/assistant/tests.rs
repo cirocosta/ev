@@ -167,8 +167,10 @@ fn a_full_chapter_gives_way_to_the_next_once_it_is_idle() {
     assert!(Arc::ptr_eq(&second, &get(&fixture.manager, CHAPTER_BYTES)));
 }
 
+type Interruption = Box<dyn FnOnce(&Session)>;
+
 thread_local! {
-    static BEFORE_THE_CLOSE: std::cell::RefCell<Option<Box<dyn FnOnce(&Session)>>> =
+    static BEFORE_THE_CLOSE: std::cell::RefCell<Option<Interruption>> =
         const { std::cell::RefCell::new(None) };
 }
 

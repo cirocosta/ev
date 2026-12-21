@@ -439,6 +439,21 @@ impl Manager {
         });
     }
 
+    /// Load the sessions a stopped server left preparing, which goes on
+    /// with them: what they were told would otherwise wait until someone
+    /// opens each. Listing summaries find them.
+    pub(crate) fn resume_preparations(&self) -> Result<()> {
+        for info in &*self.list_shared()? {
+            let unfinished = text(info, "status") == "provisioning"
+                && !info["volume"]["requested"].is_null()
+                && info["provisioning"]["error"].is_null();
+            if unfinished && let Err(error) = self.get(text(info, "id")) {
+                eprintln!("ev: session {}: {error}", text(info, "id"));
+            }
+        }
+        Ok(())
+    }
+
     /// Try a failed preparation again. Returns once the attempt is recorded;
     /// the journal says how it goes. One already in progress is left alone.
     pub fn retry_preparation(&self, id: &str) -> Result<()> {
@@ -1402,7 +1417,7 @@ fn requests_source(header: &Value, source: IssueSource) -> bool {
 enum LaterSources {
     Resolved(Value),
     Preparing,
-    /// It closed first.
+    /// It closed or failed first. A retry resolves them anew.
     Never,
 }
 
@@ -1411,7 +1426,16 @@ fn later_sources(path: &Path) -> Result<LaterSources> {
     let mut last = LaterSources::Preparing;
     for line in BufReader::new(fs::File::open(path)?).lines() {
         let line = line?;
-        if !line.contains("\"workspace_sources\"") && !line.contains("\"close\"") {
+        let kinds = [
+            "workspace_sources",
+            "workspace_error",
+            "workspace_retry",
+            "close",
+        ];
+        if !kinds
+            .iter()
+            .any(|kind| line.contains(&format!("\"{kind}\"")))
+        {
             continue;
         }
         let Ok(event) = serde_json::from_str::<Value>(&line) else {
@@ -1423,7 +1447,8 @@ fn later_sources(path: &Path) -> Result<LaterSources> {
                     event["workspace_sources"]["inputs"].clone(),
                 ));
             }
-            "close" => last = LaterSources::Never,
+            "close" | ev_protocol::TYPE_WORKSPACE_ERROR => last = LaterSources::Never,
+            ev_protocol::TYPE_WORKSPACE_RETRY => last = LaterSources::Preparing,
             _ => {}
         }
     }

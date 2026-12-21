@@ -84,6 +84,8 @@ pub struct Background {
     /// Deleted sessions whose companions the next pass removes.
     removals: Mutex<Vec<String>>,
     slot: Mutex<()>,
+    /// The first pass went on with the preparations a stop left unfinished.
+    prepared: AtomicBool,
     stopped: AtomicBool,
     wake_version: AtomicU64,
     wake_lock: Mutex<()>,
@@ -116,6 +118,7 @@ impl Background {
             companions: Mutex::default(),
             removals: Mutex::default(),
             slot: Mutex::new(()),
+            prepared: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             wake_version: AtomicU64::new(0),
             wake_lock: Mutex::new(()),
@@ -350,6 +353,9 @@ impl Background {
         self.check_cancel(cancel)?;
         let unloaded = self.manager.unload_idle(self.manager.config.unload_after);
         let resumed = self.manager.resume_bug_reports();
+        if !self.prepared.swap(true, Ordering::AcqRel) {
+            self.manager.resume_preparations()?;
+        }
         let _slot = self.acquire(&self.slot, cancel)?;
         // before a failure above ends the pass: removals must not pile up.
         for id in std::mem::take(&mut *lock(&self.removals)) {

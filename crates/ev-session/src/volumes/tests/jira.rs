@@ -468,3 +468,26 @@ fn a_session_recorded_before_its_capture_retains_it() {
     fixture.close(&session);
     refused(&fixture);
 }
+
+#[test]
+fn a_session_whose_sources_failed_holds_no_other_capture() {
+    let fixture = Fixture::new();
+    let http = Http::start(route);
+    configure(&fixture, &http);
+    let input: VolumeInput = serde_json::from_value(inputs(&http)[0].clone()).unwrap();
+    let store = fixture.manager.volume_store().unwrap();
+    let cancel = CancellationToken::new();
+    let unused = fixture.manager.resolve_jira(&input, &store, &cancel);
+    let unused = unused.unwrap().volume;
+    let mut sources = inputs(&http);
+    sources.as_array_mut().unwrap().push(json!({
+        "path":"app","git":{"repository":fixture.source,"base_branch":"missing"}}));
+    let request = json!({"id":new_id(),"inputs":sources,
+        "settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
+    let failed =
+        fixture
+            .manager
+            .create_volumes_early(request, Vec::new(), false, &cancel, &|_| {}, &|_| {});
+    assert!(failed.is_err());
+    fixture.manager.destroy_volume(&unused).unwrap();
+}
