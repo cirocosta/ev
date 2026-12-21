@@ -75,6 +75,43 @@ fn click_row(rig: &mut Rig, label: &str) {
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
 }
 
+/// Stop on the release frame before a second draw can hide stale controls.
+fn release_frame(rig: &mut Rig, label: &str) {
+    let rect = tree_node(rig, label).unwrap();
+    let point = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    let button = |kind| {
+        Event::Pointer(
+            Pointer::new(kind, point)
+                .with_button(ev_host::Button::Left)
+                .with_clicks(1),
+        )
+    };
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, point)));
+    rig.pump();
+    rig.send(button(PointerKind::Down));
+    rig.pump();
+    rig.send(button(PointerKind::Up));
+    assert!(rig.script.frame(rig.window));
+}
+
+fn selected(rig: &Rig, label: &str) -> bool {
+    use ev_desk::chrome::controls::{Kind, State, look};
+    use ev_draw::color::Paint;
+
+    let rect = tree_node(rig, label).unwrap();
+    let fill = Paint::indexed(look(Kind::Ghost, State::Pressed).fill.unwrap());
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .any(|(i, slot)| {
+            i.fill_paint() == fill
+                && (i.rect[0] + slot.offset[0] - rect.x).abs() < 0.5
+                && (i.rect[1] + slot.offset[1] - rect.y).abs() < 0.5
+        })
+}
+
 fn shown(rig: &mut Rig) -> u64 {
     rig.desk().views().shown.expect("a view is on screen")
 }
@@ -412,8 +449,11 @@ fn pull_summary_disclosure_and_native_changes_keep_one_tab() {
     wait_label(&mut rig, "Discussion on paint");
     let tab = shown(&mut rig);
     assert!(server.seen_where("GET", &files).is_empty());
-    rig.click_label("Hide description");
-    wait_label(&mut rig, "Show description");
+    release_frame(&mut rig, "Hide description");
+    assert!(rig.center_of("Hide description").is_some());
+    assert!(rig.center_of("Discussion on paint").is_some());
+    assert!(rig.script.frame(rig.window));
+    assert!(rig.center_of("Show description").is_some());
     assert!(rig.center_of("Discussion on paint").is_none());
     let mut held = server.hold_next_route(&files);
     click_row(&mut rig, "Changes");
@@ -434,10 +474,19 @@ fn pull_summary_disclosure_and_native_changes_keep_one_tab() {
         &mut rig,
         "Patch unavailable here. Open Files on GitHub for the full change.",
     );
-    rig.click_label("Summary");
-    wait_label(&mut rig, "Show description");
-    rig.click_label("Show description");
-    wait_label(&mut rig, "Discussion on paint");
+    release_frame(&mut rig, "Summary");
+    assert!(selected(&rig, "Changes"));
+    assert!(!selected(&rig, "Summary"));
+    assert!(rig.center_of("draw.png").is_some());
+    assert!(rig.script.frame(rig.window));
+    assert!(selected(&rig, "Summary"));
+    assert!(!selected(&rig, "Changes"));
+    assert!(rig.center_of("Show description").is_some());
+    release_frame(&mut rig, "Show description");
+    assert!(rig.center_of("Show description").is_some());
+    assert!(rig.center_of("Discussion on paint").is_none());
+    assert!(rig.script.frame(rig.window));
+    assert!(rig.center_of("Discussion on paint").is_some());
     assert_eq!(shown(&mut rig), tab);
     assert_eq!(server.seen_where("GET", &files).len(), 1);
 }
@@ -542,16 +591,18 @@ fn painted_patch(desk: &Desk, needle: &str) -> bool {
 
 #[test]
 fn narrow_pull_patch_presents_only_the_viewport_and_resets_for_another_file() {
+    use std::fmt::Write;
+
     let server = FakeServer::start("alpha");
-    let path = repo(&server, "paint");
-    let detail = format!("{path}/42");
+    let detail = format!("{}/42", repo(&server, "paint"));
     let mut summary = conversation("paint", 42, "Fix paint", "Discussion on paint", &[]);
     summary["head_sha"] = json!("1".repeat(40));
     summary["base_sha"] = json!("2".repeat(40));
     server.set_route("GET", &detail, 200, summary);
     let mut patch = String::from("@@ -1,0 +1,239 @@\n+fixture start\n");
+    let repeated = "near-limit ".repeat(12);
     for n in 1..238 {
-        patch.push_str(&format!("+{n:03} {}\n", "near-limit ".repeat(12)));
+        writeln!(patch, "+{n:03} {repeated}").unwrap();
     }
     patch.push_str("+fixture tail");
     assert!((30_000..=32_768).contains(&patch.len()));
@@ -596,11 +647,28 @@ fn narrow_pull_patch_presents_only_the_viewport_and_resets_for_another_file() {
         painted_patch(desk, "fixture tail")
     });
     assert!(!painted_patch(rig.desk(), "fixture start"));
-    click_row(&mut rig, "src/short.rs");
-    rig.settle("switching files reveals the short patch", |desk| {
-        painted_patch(desk, "short fixture")
-    });
+    release_frame(&mut rig, "src/short.rs");
+    assert!(selected(&rig, "src/large.rs"));
+    assert!(!selected(&rig, "src/short.rs"));
+    assert!(painted_patch(rig.desk(), "fixture tail"));
+    assert!(rig.script.frame(rig.window));
+    assert!(selected(&rig, "src/short.rs"));
+    assert!(!selected(&rig, "src/large.rs"));
+    assert!(painted_patch(rig.desk(), "short fixture"));
     assert!(!painted_patch(rig.desk(), "fixture tail"));
+    release_frame(&mut rig, "src/large.rs");
+    assert!(selected(&rig, "src/short.rs"));
+    assert!(!selected(&rig, "src/large.rs"));
+    assert!(painted_patch(rig.desk(), "short fixture"));
+    assert!(rig.script.frame(rig.window));
+    assert!(selected(&rig, "src/large.rs"));
+    assert!(!selected(&rig, "src/short.rs"));
+    assert!(painted_patch(rig.desk(), "fixture start"));
+    assert!(!painted_patch(rig.desk(), "fixture tail"));
+    assert_eq!(
+        server.seen_where("GET", &format!("{detail}/files")).len(),
+        1
+    );
 }
 
 /// A fixture with every shape the reader groups: written comments with and
