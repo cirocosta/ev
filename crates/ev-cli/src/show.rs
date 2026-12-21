@@ -57,7 +57,7 @@ impl App {
             }
         }
         let last = last_turns(&args)?;
-        let (client, session, _) = app.locate_reusing_server(&args, reference)?;
+        let (client, session, _) = app.locate_for_show(&args, reference)?;
         let view = if args.flag("transcript") {
             View::Transcript
         } else {

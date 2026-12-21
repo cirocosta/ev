@@ -148,6 +148,11 @@ pub struct App {
 /// The server's assistant. Only a server that has one is asked, so that an
 /// older one is named as the reason.
 fn assistant(client: &Client) -> Result<SessionInfo> {
+    require_assistant(client)?;
+    Ok(client.assistant()?)
+}
+
+fn require_assistant(client: &Client) -> Result<()> {
     let info = client.info()?;
     if !info
         .capabilities
@@ -158,7 +163,14 @@ fn assistant(client: &Client) -> Result<SessionInfo> {
             "that server has no assistant; upgrade ev there and restart it".into(),
         ));
     }
-    Ok(client.assistant()?)
+    Ok(())
+}
+
+fn open_assistant(client: &Client) -> Result<Option<SessionInfo>> {
+    Ok(client
+        .list()?
+        .into_iter()
+        .find(|session| session.assistant.is_some() && session.status != "closed"))
 }
 
 /// A session found by reference: the client that reaches it, the session,
@@ -369,6 +381,21 @@ impl App {
         self.locate_with(args, reference, LocalServer::StartIfMissing)
     }
 
+    pub(super) fn locate_for_show(&self, args: &Args, reference: &str) -> Result<Located> {
+        if reference != ASSISTANT {
+            return self.locate_reusing_server(args, reference);
+        }
+        let remote = args.get("remote");
+        let client = self.connect_for_read(remote)?;
+        let Some(session) = open_assistant(&client)? else {
+            require_assistant(&client)?;
+            return Err(Error::Message(
+                "no open assistant chapter; use ev assistant to start one".into(),
+            ));
+        };
+        Ok((client, session, remote.to_owned()))
+    }
+
     fn locate_with(&self, args: &Args, reference: &str, mode: LocalServer) -> Result<Located> {
         // an unset "$ID" in a script must not reach the newest session.
         if reference.is_empty() {
@@ -389,10 +416,7 @@ impl App {
             // asking for it can start its next chapter, which has nothing
             // to read yet: a reader takes the chapter that is open.
             let open = if matches!(mode, LocalServer::StartIfMissing) {
-                let listed = client.list()?.into_iter();
-                listed
-                    .filter(|session| session.assistant.is_some())
-                    .find(|session| session.status != "closed")
+                open_assistant(&client)?
             } else {
                 None
             };
