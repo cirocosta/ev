@@ -1484,6 +1484,7 @@ mod tests {
         page.count_matches();
         assert_eq!(page.matched, format!("{} of {}", before + 5, before + 10));
 
+        page.reveal = false;
         page.jump(true);
         assert_eq!(page.picked(), Some(256));
         assert_eq!(page.picked_row(), Some(before + 5));
