@@ -66,6 +66,14 @@ pub enum Load {
 /// The line that shows, and which part of it.
 type Picked = (u64, Option<usize>);
 
+/// What of the rows there are still holds.
+enum Kept {
+    /// All of them; lines came after this many.
+    Appended(usize),
+    /// Those that the longer search still finds.
+    Narrowed,
+}
+
 /// What the lists were made from.
 struct Made {
     lens: Lens,
@@ -73,6 +81,7 @@ struct Made {
     request: Option<usize>,
     lines: usize,
     requests: usize,
+    revision: u64,
     query: String,
 }
 
@@ -145,6 +154,8 @@ pub struct Page {
     whole: bool,
     made: Option<Made>,
     rows: Vec<Row>,
+    /// The journal's lines the request had, whole and in part.
+    had: (u64, u64),
     /// "Request 3: 6 of 20 lines sent".
     count: String,
     bars: Bars,
@@ -226,6 +237,7 @@ impl Page {
             whole: false,
             made: None,
             rows: Vec::new(),
+            had: (0, 0),
             count: String::new(),
             bars: Bars::default(),
             matched: String::new(),
@@ -424,38 +436,61 @@ impl Page {
     }
 
     /// Makes the rows and the words above them, when what they are made
-    /// from changed.
+    /// from changed. New lines and a narrower search work on the rows there
+    /// are: a long journal takes too long to go through for each.
     fn make(&mut self) {
         let (lines, requests) = (self.journal.lines().len(), self.journal.requests().len());
-        // compared before a copy is made: a steady frame allocates nothing
-        let same = self.made.as_ref().is_some_and(|made| {
+        let revision = self.journal.revision();
+        let same_list = self.made.as_ref().is_some_and(|made| {
             (made.lens, made.filter, made.request) == (self.lens, self.filter, self.request)
-                && (made.lines, made.requests) == (lines, requests)
-                && made.query == self.query
+                && (made.requests, made.revision) == (requests, revision)
         });
-        if same {
-            return;
-        }
+        // compared before a copy is made: a steady frame allocates nothing
+        let kept = match &self.made {
+            Some(made) if same_list && made.query == self.query => {
+                if made.lines == lines {
+                    return;
+                }
+                Some(Kept::Appended(made.lines))
+            }
+            // whatever holds the new words held the old ones
+            Some(made) if same_list && made.lines == lines && self.query.contains(&made.query) => {
+                Some(Kept::Narrowed)
+            }
+            _ => None,
+        };
         let made = Made {
             lens: self.lens,
             filter: self.filter,
             request: self.request,
             lines,
             requests,
+            revision,
             query: self.query.clone(),
         };
-        let request = self.request.and_then(|at| self.journal.requests().get(at));
-        self.rows = match self.lens {
-            Lens::Context => self
-                .request
-                .map(|at| rows::context(&self.journal, at))
-                .unwrap_or_default(),
-            Lens::Journal => {
-                let (rows, count) = self.journal_rows();
-                self.count = count;
-                rows
+        match (self.lens, kept) {
+            // a request's context has no line recorded after its reply
+            (Lens::Context, Some(Kept::Appended(_))) => {}
+            (Lens::Context, _) => {
+                self.rows = self
+                    .request
+                    .map(|at| rows::context(&self.journal, at))
+                    .unwrap_or_default();
             }
-        };
+            (Lens::Journal, Some(Kept::Appended(from))) => self.journal_rows(from),
+            (Lens::Journal, Some(Kept::Narrowed)) => {
+                // both are in the journal's order
+                let (mut lines, query) = (self.journal.lines().iter(), &self.query);
+                self.rows.retain(|row| {
+                    let line = row
+                        .pick()
+                        .and_then(|(seq, _)| lines.find(|line| line.seq == seq));
+                    line.is_some_and(|line| line.matches(query))
+                });
+            }
+            (Lens::Journal, None) => self.journal_rows(0),
+        }
+        let request = self.request.and_then(|at| self.journal.requests().get(at));
         self.head = match (self.request, request) {
             (Some(at), Some(request)) => (
                 format!("Request {} of {}", at + 1, self.journal.requests().len()),
@@ -497,9 +532,14 @@ impl Page {
         self.made = Some(made);
     }
 
-    /// The journal's lines that the filter and the search keep, and the
-    /// count of those the request had.
-    fn journal_rows(&self) -> (Vec<Row>, String) {
+    /// Adds the rows of the journal's lines from `from` on that the filter
+    /// and the search keep, and counts those the request had. From 0, the
+    /// rows are made anew.
+    fn journal_rows(&mut self, from: usize) {
+        if from == 0 {
+            self.rows.clear();
+            self.had = (0, 0);
+        }
         let request = self.request.and_then(|at| self.journal.requests().get(at));
         let keep = |mark: Option<Mark>| {
             let sent = matches!(mark, Some(Mark::Sent | Mark::Part));
@@ -513,9 +553,8 @@ impl Page {
             .request
             .and_then(|at| at.checked_sub(1))
             .and_then(|at| self.journal.requests().get(at));
-        let (mut sent, mut partly) = (0_u64, 0_u64);
-        let mut rows = Vec::new();
-        for line in self.journal.lines() {
+        let (mut sent, mut partly) = self.had;
+        for line in &self.journal.lines()[from..] {
             let mark = request.map(|request| self.journal.mark(line, request));
             sent += u64::from(mark == Some(Mark::Sent));
             partly += u64::from(mark == Some(Mark::Part));
@@ -526,11 +565,12 @@ impl Page {
                     .unwrap_or_default();
                 let new = mark == Some(Mark::Sent)
                     && before.is_none_or(|before| self.journal.mark(line, before) != Mark::Sent);
-                rows.push(rows::line(line, mark, status, new));
+                self.rows.push(rows::line(line, mark, status, new));
             }
         }
+        self.had = (sent, partly);
         let total = grouped(self.journal.lines().len() as u64);
-        let count = match self.request {
+        self.count = match self.request {
             Some(at) => {
                 let mut words = format!(
                     "Request {}: {} of {total} lines sent",
@@ -545,7 +585,6 @@ impl Page {
             }
             None => format!("{total} lines"),
         };
-        (rows, count)
     }
 
     /// Makes the selected line's words, when it or the request changed.
@@ -1286,4 +1325,98 @@ fn empty(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
             Load::Ready => say(ui, "No lines."),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lines `seqs` of a journal: messages, with a reply that names its
+    /// request every hundred lines.
+    fn lines(seqs: std::ops::RangeInclusive<u64>) -> bytes::Bytes {
+        let mut out = String::new();
+        for seq in seqs {
+            let message = match seq {
+                1 => r#""type":"session","session":{"id":"s","cwd":"/w"}"#.to_owned(),
+                _ if seq % 100 == 0 => format!(
+                    r#""type":"message","message":{{"role":"assistant","text":"reply {seq}","call":{{"start":"2026-10-18T10:00:00Z","model":"m","usage":{{"input_tokens":100,"output_tokens":5}}}}}}"#
+                ),
+                _ => format!(
+                    r#""type":"message","message":{{"role":"user","text":"line number {seq} of the run"}}"#
+                ),
+            };
+            writeln!(
+                out,
+                r#"{{"seq":{seq},"time":"2026-10-18T10:00:00Z",{message}}}"#
+            )
+            .expect("a string");
+        }
+        out.into()
+    }
+
+    fn page(count: u64) -> (Page, JournalReader) {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        let mut reader = JournalReader::default();
+        page.journal.extend(reader.read(&lines(1..=count)));
+        page.load = Load::Ready;
+        page.settle();
+        page.make();
+        (page, reader)
+    }
+
+    /// The rows and the words above them, as a comparison takes them.
+    fn shown(page: &Page) -> (Vec<(Option<Picked>, bool)>, &str) {
+        let rows = page.rows.iter().map(|row| (row.pick(), row.is_new()));
+        (rows.collect(), &page.count)
+    }
+
+    /// Appending and narrowing give what making the rows again gives.
+    #[test]
+    fn rows_that_are_kept_are_the_rows_made_again() {
+        for filter in [Filter::All, Filter::Sent, Filter::NotSent] {
+            let (mut page, mut reader) = page(250);
+            page.filter = filter;
+            page.make();
+            // lines after the last request: no request is new
+            page.journal.extend(reader.read(&lines(251..=260)));
+            page.make();
+            let again = |page: &mut Page| {
+                let kept = shown(page);
+                let kept = (kept.0, kept.1.to_owned());
+                page.made = None;
+                page.make();
+                assert_eq!(kept, (shown(page).0, page.count.clone()), "{filter:?}");
+            };
+            again(&mut page);
+            for query in ["2", "25", "251", "25", ""] {
+                page.query = query.into();
+                page.make();
+                again(&mut page);
+            }
+        }
+    }
+
+    /// `cargo test -p ev-desk --lib times_the_rows -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a timing, not an assertion"]
+    fn times_the_rows_of_a_long_journal() {
+        const LINES: u64 = 200_000;
+        let (mut page, mut reader) = page(LINES);
+        let time = |what: &str, page: &mut Page| {
+            let start = std::time::Instant::now();
+            page.make();
+            eprintln!("{what}: {:?}, {} rows", start.elapsed(), page.rows.len());
+        };
+        page.made = None;
+        time("all rows", &mut page);
+        for at in 1..=3 {
+            page.journal
+                .extend(reader.read(&lines(LINES + at..=LINES + at)));
+            time("one new line", &mut page);
+        }
+        for query in ["1", "12", "123", "1234"] {
+            page.query = query.into();
+            time(&format!("search {query:?}"), &mut page);
+        }
+    }
 }

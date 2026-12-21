@@ -185,15 +185,25 @@ pub struct Journal {
     hosted: bool,
     /// The message line that delivers each input.
     delivered: std::collections::HashMap<Box<str>, u64>,
+    revision: u64,
 }
 
 impl Journal {
+    /// Rises when a page changes what an earlier line is to a request. A
+    /// viewer that keeps what it made of the lines makes it again then.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn extend(&mut self, page: JournalPage) {
+        let known = self.lines.len();
+        let mut revised = known > 0 && page.skills.is_some();
         for line in &page.lines {
             if line.role == Role::Record
                 && let Some(input) = &line.input
             {
                 self.delivered.insert(input.clone(), line.seq);
+                revised |= known > 0;
             }
         }
         self.lines.extend(page.lines);
@@ -201,8 +211,10 @@ impl Journal {
         for (seq, record) in page.late {
             if let Some(at) = self.at(seq) {
                 self.lines[at].records = record..record + 1;
+                revised |= at < known;
             }
         }
+        self.revision += u64::from(revised);
         self.skills = page.skills.or(self.skills.take());
         self.unsure = self.unsure.take().or(page.unsure);
         self.hosted |= page.hosted;
