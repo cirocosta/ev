@@ -1481,6 +1481,21 @@ fn words_near_no_command_or_escaped_are_prompts() {
 }
 
 #[test]
+fn showing_the_assistant_does_not_create_its_first_chapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let server = guard(root);
+    let result = run(root, &["show", "assistant"]);
+    assert!(
+        server.0.list().unwrap().is_empty(),
+        "a transcript read created the assistant's first chapter"
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("no open assistant chapter"));
+}
+
+#[test]
 fn the_assistant_goes_on_in_one_session_that_stays_open() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1507,6 +1522,14 @@ fn the_assistant_goes_on_in_one_session_that_stays_open() {
     let sessions = server.0.list().unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].assistant.as_ref().unwrap().chapter, 1);
+    let shown = checked(run(root, &["show", "assistant"]));
+    assert_eq!(
+        String::from_utf8_lossy(&shown.stdout).trim(),
+        "fixture answer"
+    );
+    let after_show = server.0.list().unwrap();
+    assert_eq!(after_show.len(), 1);
+    assert_eq!(after_show[0].id, sessions[0].id);
     let refused = command(root).args(["close", "assistant"]).output().unwrap();
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("the assistant stays open"));
