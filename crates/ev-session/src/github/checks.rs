@@ -318,7 +318,7 @@ fn check_run(run: &Value) -> Value {
 }
 
 /// A check run's outcome for display: the conclusions stay distinct.
-fn outcome(status: &str, conclusion: &str) -> &'static str {
+pub(super) fn outcome(status: &str, conclusion: &str) -> &'static str {
     if status != "completed" {
         return "pending";
     }

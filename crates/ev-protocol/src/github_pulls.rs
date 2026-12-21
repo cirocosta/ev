@@ -19,6 +19,8 @@ pub struct PullSummary {
     pub title: String,
     pub state: String,
     pub author: Author,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -36,6 +38,13 @@ pub struct PullConversation {
     pub complete: bool,
     pub head_sha: Option<String>,
     pub base_sha: Option<String>,
+    /// The account the server reads GitHub with.
+    pub viewer: Option<Author>,
+    /// Absent when the server does not send commits or could not read them.
+    pub commits: Option<PullCommits>,
+    /// Absent when the head's checks are not known; a known head without
+    /// checks has a total of zero.
+    pub checks: Option<PullChecks>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -43,6 +52,54 @@ pub struct PullDescription {
     #[serde(flatten)]
     pub summary: PullSummary,
     pub body: String,
+    pub head: Option<Branch>,
+    pub base: Option<Branch>,
+    pub labels: Option<Vec<String>>,
+    /// Users and teams whose review is requested.
+    pub requested_reviewers: Option<Vec<String>>,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    pub merged_at: Option<String>,
+    pub merged_by: Option<Author>,
+    pub closed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Branch {
+    #[serde(rename = "ref")]
+    pub name: Option<String>,
+    /// `owner:branch`, which names the fork of a head.
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct PullCommits {
+    /// Every commit of the pull request; `items` holds the latest of them.
+    pub total: u64,
+    pub items: Vec<PullCommit>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct PullCommit {
+    pub sha: String,
+    pub subject: String,
+    pub author: Option<String>,
+    pub committed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct PullChecks {
+    /// Every check of the head; `items` may hold fewer.
+    pub total: u64,
+    pub items: Vec<PullCheck>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct PullCheck {
+    pub name: String,
+    /// The server's outcome word: `passed`, `failed`, `pending`, ...
+    pub outcome: String,
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -198,5 +255,9 @@ mod tests {
         assert_eq!(read.reviews[0].time(), None);
         assert_eq!(read.threads[0].comments[0].time(), None);
         assert_eq!(read.item.summary.title, "Keep the route");
+        // absent is unknown, never empty
+        assert!(read.checks.is_none() && read.commits.is_none());
+        assert!(read.item.labels.is_none() && read.item.requested_reviewers.is_none());
+        assert!(read.item.head.is_none() && read.item.base.is_none());
     }
 }

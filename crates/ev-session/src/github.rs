@@ -941,7 +941,8 @@ impl Service {
             self.all_pages(&access, &paths[1], &[], "reviews", DISCUSSION_PAGES),
             self.all_pages(&access, &paths[2], &[], "review comments", DISCUSSION_PAGES),
         )?;
-        let resolution = self.resolution(&access, number).await;
+        // commits and checks ride on the thread query, so they cost no request
+        let (resolution, facts) = self.resolution_with_facts(&access, number).await;
         self.check_pull_pins(
             &access,
             &path,
@@ -956,9 +957,16 @@ impl Service {
         item["head"] = branch(&pull.body["head"]);
         item["base"] = branch(&pull.body["base"]);
         item["mergeable_state"] = pull.body["mergeable_state"].clone();
+        for key in ["additions", "deletions", "merged_at", "closed_at"] {
+            item[key] = pull.body[key].clone();
+        }
+        if pull.body["merged_by"].is_object() {
+            item["merged_by"] = user(&pull.body["merged_by"]);
+        }
+        item["requested_reviewers"] = requested_reviewers(&pull.body);
         let merged = item["state"] == "merged";
         item["actions"] = actions(&viewer, &item, merged);
-        Ok(json!({
+        let mut detail = json!({
             "repository": access.repository(),
             "viewer": viewer,
             "item": item,
@@ -969,8 +977,34 @@ impl Service {
             "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default(), true),
             "preview_generation": self.preview_generation(&access),
             "complete": comments.1 && reviews.1 && inline.1,
-        }))
+        });
+        if let Some(commits) = facts.commits {
+            detail["commits"] = commits;
+        }
+        // the rollup is of the last commit GitHub listed: say nothing about
+        // checks unless that commit is the head these pins name
+        if let Some((sha, checks)) = facts.checks
+            && sha == head
+        {
+            detail["checks"] = checks;
+        }
+        Ok(detail)
     }
+}
+
+/// The logins and team names whose review is still requested.
+fn requested_reviewers(pull: &Value) -> Value {
+    let names = |list: &str, key: &str| {
+        pull[list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(move |row| row[key].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let mut all = names("requested_reviewers", "login");
+    all.extend(names("requested_teams", "name"));
+    json!(all)
 }
 
 fn graphql_path(settings: &Settings) -> &'static str {

@@ -177,6 +177,40 @@ impl Service {
     /// its first comment. REST does not say; GraphQL does. None when it
     /// could not be read: the threads then say their resolution is unknown.
     pub(super) async fn resolution(&self, access: &Access, number: u64) -> Option<Vec<Resolution>> {
+        self.read_resolution(access, number, false).await.0
+    }
+
+    /// The same read, with the pull request's commits and the head's checks
+    /// asked for on its first page. What GitHub refuses or does not know
+    /// stays absent without losing the threads.
+    pub(super) async fn resolution_with_facts(
+        &self,
+        access: &Access,
+        number: u64,
+    ) -> (Option<Vec<Resolution>>, Facts) {
+        self.read_resolution(access, number, true).await
+    }
+
+    async fn read_resolution(
+        &self,
+        access: &Access,
+        number: u64,
+        mut want_facts: bool,
+    ) -> (Option<Vec<Resolution>>, Facts) {
+        let mut facts = Facts::default();
+        let found = self
+            .resolution_pages(access, number, &mut want_facts, &mut facts)
+            .await;
+        (found, facts)
+    }
+
+    async fn resolution_pages(
+        &self,
+        access: &Access,
+        number: u64,
+        want_facts: &mut bool,
+        facts: &mut Facts,
+    ) -> Option<Vec<Resolution>> {
         let path = super::graphql_path(&access.settings);
         let modern = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id viewerCanResolve viewerCanUnresolve isResolved isOutdated comments(first:1){nodes{fullDatabaseId}}}}}}}";
         let legacy = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated comments(first:1){nodes{databaseId}}}}}}}";
@@ -184,8 +218,18 @@ impl Service {
         let mut found = Vec::new();
         let mut after = None::<String>;
         let mut cursors = std::collections::HashSet::new();
-        for _ in 0..10 {
-            let body = json!({"query": query, "variables": {"owner": access.owner, "name": access.name, "number": number, "after": after}});
+        // one more round than the page bound: a server without the facts'
+        // fields refuses the first query and is asked again without them
+        let mut rounds = 10;
+        while rounds > 0 {
+            rounds -= 1;
+            let asked = *want_facts && after.is_none();
+            let document = if asked {
+                with_facts(query)
+            } else {
+                query.to_owned()
+            };
+            let body = json!({"query": document, "variables": {"owner": access.owner, "name": access.name, "number": number, "after": after}});
             let answer = self
                 .request(&access.settings, Method::POST, path, &[], Some(&body))
                 .await
@@ -199,8 +243,20 @@ impl Service {
                 cursors.clear();
                 continue;
             }
-            if !answer.status.is_success() || answer.body.get("errors").is_some() {
+            if asked && undefined_facts(&answer.body) {
+                *want_facts = false;
+                rounds += 1;
+                continue;
+            }
+            if !answer.status.is_success() || (answer.body.get("errors").is_some() && !asked) {
                 return None;
+            }
+            if asked {
+                // a refused fact nulls its own field: the threads still read
+                if !errors_spare_threads(&answer.body) {
+                    return None;
+                }
+                *facts = read_facts(&answer.body);
             }
             let threads = &answer.body["data"]["repository"]["pullRequest"]["reviewThreads"];
             for node in threads["nodes"].as_array()? {
@@ -232,6 +288,119 @@ impl Service {
         }
         None
     }
+}
+
+/// What the thread query also answers about the pull request.
+#[derive(Default)]
+pub(super) struct Facts {
+    pub commits: Option<Value>,
+    /// The commit the checks are of, and the checks.
+    pub checks: Option<(String, Value)>,
+}
+
+const FACTS: &str = "history:commits(last:100){totalCount nodes{commit{oid messageHeadline committedDate author{name user{login}}}}} tip:commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){totalCount nodes{__typename ... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}} ";
+
+/// `query` with the facts' fields beside the review threads.
+fn with_facts(query: &str) -> String {
+    query.replacen("reviewThreads(", &format!("{FACTS}reviewThreads("), 1)
+}
+
+/// GitHub refused the query for a field that only the facts ask for, as an
+/// older Enterprise server does.
+fn undefined_facts(body: &Value) -> bool {
+    body["data"].is_null()
+        && body["errors"].as_array().is_some_and(|errors| {
+            errors.iter().any(|error| {
+                error["extensions"]["code"] == "undefinedField"
+                    && error["extensions"]["typeName"] != "PullRequestReviewThread"
+                    && error["extensions"]["typeName"] != "PullRequestReviewComment"
+            })
+        })
+}
+
+/// Whether every error of a reply lies in a fact's field, away from the
+/// review threads.
+fn errors_spare_threads(body: &Value) -> bool {
+    body.get("errors").is_none_or(|errors| {
+        errors.as_array().is_some_and(|errors| {
+            errors
+                .iter()
+                .all(|error| matches!(error["path"][2].as_str(), Some("history" | "tip")))
+        })
+    })
+}
+
+fn read_facts(body: &Value) -> Facts {
+    let pull = &body["data"]["repository"]["pullRequest"];
+    // an error under a field leaves that fact unknown, not empty
+    let refused = |field: &str| {
+        body["errors"]
+            .as_array()
+            .is_some_and(|errors| errors.iter().any(|error| error["path"][2] == field))
+    };
+    let commits = (!refused("history"))
+        .then(|| {
+            let history = &pull["history"];
+            let items = history["nodes"]
+                .as_array()?
+                .iter()
+                .map(|node| {
+                    let commit = &node["commit"];
+                    let author = &commit["author"];
+                    json!({
+                        "sha": text(commit, "oid"),
+                        "subject": text(commit, "messageHeadline"),
+                        "author": author["user"]["login"].as_str().or(author["name"].as_str()),
+                        "committed_at": commit["committedDate"],
+                    })
+                })
+                .collect::<Vec<_>>();
+            Some(json!({"total": history["totalCount"].as_u64()?, "items": items}))
+        })
+        .flatten();
+    let checks = (!refused("tip"))
+        .then(|| {
+            let commit = &pull["tip"]["nodes"][0]["commit"];
+            let sha = commit["oid"].as_str()?.to_owned();
+            let rollup = commit.get("statusCheckRollup")?;
+            if rollup.is_null() {
+                return Some((sha, json!({"total": 0, "items": []})));
+            }
+            let contexts = &rollup["contexts"];
+            let items = contexts["nodes"]
+                .as_array()?
+                .iter()
+                .map(rollup_check)
+                .collect::<Option<Vec<_>>>()?;
+            let total = contexts["totalCount"].as_u64()?;
+            Some((sha, json!({"total": total, "items": items})))
+        })
+        .flatten();
+    Facts { commits, checks }
+}
+
+/// One entry of the head's status rollup: a check run or a commit status.
+fn rollup_check(node: &Value) -> Option<Value> {
+    let lower = |key: &str| text(node, key).to_ascii_lowercase();
+    let (name, outcome, url) = match node["__typename"].as_str()? {
+        "CheckRun" => (
+            node["name"].as_str()?,
+            super::checks::outcome(&lower("status"), &lower("conclusion")),
+            &node["detailsUrl"],
+        ),
+        "StatusContext" => (
+            node["context"].as_str()?,
+            match lower("state").as_str() {
+                "success" => "passed",
+                "failure" | "error" => "failed",
+                "pending" | "expected" => "pending",
+                _ => "unknown",
+            },
+            &node["targetUrl"],
+        ),
+        _ => return None,
+    };
+    Some(json!({"name": name, "outcome": outcome, "url": url}))
 }
 
 pub(super) struct Resolution {

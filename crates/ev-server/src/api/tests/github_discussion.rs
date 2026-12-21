@@ -146,3 +146,110 @@ async fn github_pull_discussion_checks_revision() {
     upstream.abort();
     app.sessions.shutdown().unwrap();
 }
+
+/// Answers the thread query with commits and checks beside it: whole for
+/// pull 1, with the checks refused for 2, from a server without those
+/// fields for 3, and of a commit that is no longer the head for 4.
+fn facts_upstream(reads: &Arc<AtomicUsize>) -> Router {
+    Router::new()
+        .route("/user", get(|| async { Json(json!({"login": "owner"})) }))
+        .route("/repos/o/r", get(|| async { Json(json!({"permissions": {"pull": true}})) }))
+        .route("/repos/o/r/pulls/{number}", get(|Path(number): Path<u64>| async move {
+            Json(json!({
+                "number": number, "head": {"sha": "1".repeat(40)}, "base": {"sha": "2".repeat(40)},
+                "additions": 3, "deletions": 1,
+                "requested_reviewers": [{"login": "maya"}], "requested_teams": [{"name": "core"}],
+            }))
+        }))
+        .route("/repos/o/r/issues/{number}/comments", get(|| async { Json(json!([])) }))
+        .route("/repos/o/r/pulls/{number}/reviews", get(|| async { Json(json!([])) }))
+        .route("/repos/o/r/pulls/{number}/comments", get(|| async {
+            Json(json!([{"id": 17, "path": "src.rs", "side": "RIGHT", "line": 3}]))
+        }))
+        .route("/graphql", post({
+            let reads = reads.clone();
+            move |Json(query): Json<Value>| {
+                let reads = reads.clone();
+                async move {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    let number = query["variables"]["number"].as_u64().unwrap();
+                    let asked = query["query"].as_str().unwrap().contains("statusCheckRollup");
+                    if number == 3 && asked {
+                        return Json(json!({"errors":[{"extensions":{"code":"undefinedField","typeName":"Commit","fieldName":"statusCheckRollup"}}]}));
+                    }
+                    let commit = if number == 4 { "9" } else { "1" }.repeat(40);
+                    let mut pull = json!({
+                        "reviewThreads": {
+                            "nodes": [{"isResolved": true, "comments": {"nodes": [{"fullDatabaseId": "17"}]}}],
+                            "pageInfo": {"hasNextPage": false, "endCursor": null},
+                        },
+                    });
+                    if asked {
+                        pull["history"] = json!({"totalCount": 1, "nodes": [{"commit": {
+                            "oid": "1".repeat(40), "messageHeadline": "fix it",
+                            "committedDate": "2026-10-18T10:00:00Z",
+                            "author": {"name": "Maya", "user": {"login": "maya"}},
+                        }}]});
+                        pull["tip"] = json!({"nodes": [{"commit": {"oid": commit, "statusCheckRollup": {"contexts": {
+                            "totalCount": 2,
+                            "nodes": [
+                                {"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://example.com/1"},
+                                {"__typename": "StatusContext", "context": "ci", "state": "FAILURE", "targetUrl": null},
+                            ],
+                        }}}}]});
+                    }
+                    let mut body = json!({"data": {"repository": {"pullRequest": pull}}});
+                    if number == 2 {
+                        body["data"]["repository"]["pullRequest"]["tip"] = Value::Null;
+                        body["errors"] = json!([{"message": "refused", "path": ["repository", "pullRequest", "tip"]}]);
+                    }
+                    Json(body)
+                }
+            }
+        }))
+}
+
+#[tokio::test]
+async fn github_pull_facts_ride_on_the_thread_query() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let upstream = facts_upstream(&reads);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_url = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = tokio::spawn(async { axum::serve(listener, upstream).await.unwrap() });
+    let (root, app) = fixture(true);
+    private_file(
+        &root.path().join("home/github.json"),
+        &json!({"api_url": api_url, "token": "fixture-token", "repositories": ["o/r"]}),
+    );
+
+    for (number, asked, commits, checks) in [
+        (1, 1, true, true),
+        (2, 1, true, false),
+        (3, 2, false, false),
+        (4, 1, true, false),
+    ] {
+        reads.store(0, Ordering::Relaxed);
+        let path = format!("/v1/github/repos/o/r/pulls/{number}");
+        let response = request(app.clone(), "GET", &path, "").await;
+        assert_eq!(response.status(), StatusCode::OK, "PR {number}");
+        let detail = value(response).await;
+        assert_eq!(reads.load(Ordering::Relaxed), asked, "PR {number}");
+        assert_eq!(detail["threads"][0]["resolved"], true, "PR {number}");
+        assert_eq!(detail.get("commits").is_some(), commits, "PR {number}");
+        assert_eq!(detail.get("checks").is_some(), checks, "PR {number}");
+        assert_eq!(detail["item"]["additions"], 3);
+        assert_eq!(
+            detail["item"]["requested_reviewers"],
+            json!(["maya", "core"])
+        );
+        if number == 1 {
+            assert_eq!(detail["commits"]["items"][0]["subject"], "fix it");
+            assert_eq!(detail["commits"]["items"][0]["author"], "maya");
+            assert_eq!(detail["checks"]["total"], 2);
+            assert_eq!(detail["checks"]["items"][0]["outcome"], "passed");
+            assert_eq!(detail["checks"]["items"][1]["outcome"], "failed");
+        }
+    }
+    upstream.abort();
+    app.sessions.shutdown().unwrap();
+}
