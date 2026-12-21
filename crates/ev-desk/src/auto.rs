@@ -33,6 +33,8 @@ use ev_ui::surface::Anchor;
 use ev_ui::{Guides, Ui};
 
 #[cfg(all(test, target_os = "macos"))]
+mod changes_capture;
+#[cfg(all(test, target_os = "macos"))]
 mod commentary_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod composer_anchor;

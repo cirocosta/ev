@@ -13,7 +13,7 @@ use ev_draw::{
     text::{ShapeCache, TextStyle},
 };
 use ev_edit::highlight::{Language, highlight_language};
-use ev_live::Tree;
+use ev_live::{Tree, row::changed_words};
 use ev_protocol::git_review::{File, FileStatus, Patch, PatchUnavailable};
 #[cfg(feature = "perf")]
 use ev_ui::surface::Anchor;
@@ -22,13 +22,18 @@ use ev_ui::{
     surface::{Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
 };
 
+use crate::feed::paint::shade;
 use crate::text::run;
 use crate::theme::{Type, role, space};
 
 const GUTTER: f32 = 46.0;
 pub(super) const VIEW: Id = Id::new("review-diff");
 pub(super) const LINE_HEIGHT: f32 = Type::MONO.line + space::S4;
-const FILE_HEIGHT: f32 = LINE_HEIGHT + space::S8;
+const FILE_HEIGHT: f32 = space::S24 + space::S12;
+const GAP_HEIGHT: f32 = space::S24 + space::S4;
+/// A longer line is neither highlighted nor compared word by word, which
+/// keeps minified sources cheap.
+const RICH_LINE: usize = 512;
 const SPLIT_LABELS: &str = "Before  →  After";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,18 +42,25 @@ struct Line {
     sign: u8,
     language: Option<Language>,
     text: Arc<str>,
+    /// the bytes of `text` its other side does not have; empty when unpaired
+    mark: Range<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileTitle {
     path: Arc<str>,
-    counts: String,
+    added: u64,
+    removed: u64,
+    /// a file below another one needs an edge above it too
+    ruled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Content {
     File(FileTitle),
     Header(Arc<str>),
+    /// unchanged lines the patch skips
+    Gap(Arc<str>),
     Unified(Option<u64>, Option<u64>, Line),
     Split(Option<Line>, Option<Line>),
 }
@@ -154,7 +166,7 @@ impl Draw {
         let center = (FILE_HEIGHT - Type::MONO.line) * 0.5;
         let text = Type::MONO.style(cx.shaper, role::TEXT);
         let secondary = Type::CAPTION.style(cx.shaper, role::TEXT_2);
-        let mut right = width - space::S12;
+        let mut right = width - space::S16;
         if split {
             let runs = [run(SPLIT_LABELS, secondary)];
             right -= self.0.shape(cx.shaper, SPLIT_LABELS, &runs).width();
@@ -167,37 +179,77 @@ impl Draw {
             );
             right -= space::S12;
         }
-        if !title.counts.is_empty() {
-            let runs = [run(&title.counts, text)];
-            right -= self.0.shape(cx.shaper, &title.counts, &runs).width();
+        // laid from the right edge, so the removals go first
+        for (count, sign, ink) in [
+            (title.removed, "−", role::DANGER),
+            (title.added, "+", role::SUCCESS),
+        ] {
+            if count == 0 {
+                continue;
+            }
+            let count = format!("{sign}{count}");
+            let runs = [run(&count, Type::MONO.style(cx.shaper, ink))];
+            right -= self.0.shape(cx.shaper, &count, &runs).width();
             crate::text::put(
                 cx,
                 &self.0,
-                (&title.counts, &runs),
+                (&count, &runs),
                 Point::new(right, center),
                 None,
             );
-            right -= space::S12;
+            right -= space::S8;
         }
-        let room = (right - space::S12).max(0.0);
-        let bounded = title.path.floor_char_boundary(title.path.len().min(768));
-        let path = crate::text::ellipsize(&self.0, cx.shaper, &title.path[..bounded], text, room);
+        let room = (right - space::S4 - space::S16).max(0.0);
+        let bounded = &title.path[..title.path.floor_char_boundary(title.path.len().min(768))];
+        let (folder, name) = bounded.split_at(bounded.rfind('/').map_or(0, |at| at + 1));
+        // the folder gives way first: the name says which file this is
+        let name_width = self.0.shape(cx.shaper, name, &[run(name, text)]).width();
+        let folder = crate::text::ellipsize(&self.0, cx.shaper, folder, text, room - name_width);
+        let taken = self
+            .0
+            .shape(cx.shaper, &folder, &[run(&folder, text)])
+            .width();
+        let name = crate::text::ellipsize(&self.0, cx.shaper, name, text, room - taken);
+        let path = format!("{folder}{name}");
+        let quiet = Type::MONO.style(cx.shaper, role::TEXT_2);
         crate::text::put(
             cx,
             &self.0,
-            (&path, &[run(&path, text)]),
-            Point::new(space::S12, center),
+            (&path, &[run(&folder, quiet), run(&name, text)]),
+            Point::new(space::S16, center),
             None,
         );
         cx.builder.back(Instance::quad(
             Rect::new(0.0, 0.0, width, FILE_HEIGHT),
             Paint::indexed(role::BG),
         ));
-        tint(cx, None, 0.0, width, FILE_HEIGHT);
-        cx.builder.back(Instance::quad(
-            Rect::new(0.0, FILE_HEIGHT - 1.0, width, 1.0),
-            Paint::indexed(role::LINE),
-        ));
+        let top = title.ruled.then_some(0.0);
+        for y in top.into_iter().chain([FILE_HEIGHT - 1.0]) {
+            cx.builder.back(Instance::quad(
+                Rect::new(0.0, y, width, 1.0),
+                Paint::indexed(role::LINE),
+            ));
+        }
+    }
+
+    fn gap(&self, cx: &mut PrepareCx<'_>, label: &str) {
+        let width = cx.width;
+        let style = Type::LABEL.style(cx.shaper, role::TEXT_2);
+        let label = crate::text::ellipsize(
+            &self.0,
+            cx.shaper,
+            label,
+            style,
+            (width - space::S16 * 2.0).max(0.0),
+        );
+        crate::text::put(
+            cx,
+            &self.0,
+            (&label, &[run(&label, style)]),
+            Point::new(space::S16, (GAP_HEIGHT - Type::LABEL.line) * 0.5),
+            None,
+        );
+        tint(cx, None, 0.0, width, GAP_HEIGHT);
     }
 
     fn number(&self, cx: &mut PrepareCx<'_>, value: Option<u64>, x: f32) {
@@ -214,7 +266,15 @@ impl Draw {
         };
         self.ink(cx, sign, color, None, x);
         let style = Type::MONO.style(cx.shaper, role::TEXT);
-        let runs = syntax_runs(line, style);
+        let mut runs = syntax_runs(line, style);
+        if !line.mark.is_empty() {
+            let slot = if line.sign == b'+' {
+                role::ADDED_WORD
+            } else {
+                role::REMOVED_WORD
+            };
+            runs = shade(runs, 0, &[(line.mark.clone(), slot)]);
+        }
         let height = crate::text::put(
             cx,
             &self.0,
@@ -232,7 +292,7 @@ fn syntax_runs(line: &Line, style: TextStyle) -> Vec<ev_draw::text::StyleRun> {
     let text = line.text.as_ref();
     let spans = line
         .language
-        .filter(|_| text.len() <= 512)
+        .filter(|_| text.len() <= RICH_LINE)
         .map_or_else(Vec::new, |lang| highlight_language(lang, text));
     let mut runs = Vec::with_capacity(spans.len() * 2 + 1);
     let mut at = 0;
@@ -267,10 +327,10 @@ impl Prepare for Draw {
     type Row = Item;
 
     fn estimate(&self, row: &Item, _: f32) -> f32 {
-        if matches!(row.content, Content::File(_)) {
-            FILE_HEIGHT
-        } else {
-            LINE_HEIGHT
+        match row.content {
+            Content::File(_) => FILE_HEIGHT,
+            Content::Gap(_) => GAP_HEIGHT,
+            _ => LINE_HEIGHT,
         }
     }
 
@@ -281,13 +341,17 @@ impl Prepare for Draw {
                 self.file_heading(cx, title, false);
                 FILE_HEIGHT
             }
+            Content::Gap(label) => {
+                self.gap(cx, label);
+                GAP_HEIGHT
+            }
             Content::Header(title) => {
                 let h = self.ink(
                     cx,
                     title,
                     role::TEXT_2,
                     Some((width - space::S24).max(space::S8)),
-                    space::S12,
+                    space::S16,
                 );
                 tint(cx, None, 0.0, width, h);
                 h
@@ -472,20 +536,27 @@ impl PullPatch {
         let mut old = 0..0;
         let mut new = 0..0;
         let language = Language::detect(&file.path, "");
-        let rows = lines
+        let mut next = 1;
+        let mut rows: Vec<_> = lines
             .by_ref()
             .take(ROW_LIMIT)
-            .map(|line| {
-                if line.starts_with("@@") {
-                    (old, new) = hunk_ranges(line).unwrap_or((0..0, 0..0));
-                    return Content::Header(line.into());
+            .filter_map(|line| {
+                if let Some(rest) = line.strip_prefix("@@") {
+                    let Some(ranges) = hunk_ranges(line) else {
+                        (old, new) = (0..0, 0..0);
+                        return Some(Content::Header(line.into()));
+                    };
+                    (old, new) = ranges;
+                    let section = rest.split_once("@@").map_or("", |(_, section)| section);
+                    let gap = skipped(&mut next, new.start, new.end - new.start);
+                    return gap_row(gap, section.trim());
                 }
                 let Some(sign @ (b'+' | b'-' | b' ')) = line.as_bytes().first().copied() else {
-                    return Content::Header(line.into());
+                    return Some(Content::Header(line.into()));
                 };
                 let before = (sign != b'+').then(|| old.next()).flatten();
                 let after = (sign != b'-').then(|| new.next()).flatten();
-                Content::Unified(
+                Some(Content::Unified(
                     before,
                     after,
                     Line {
@@ -493,10 +564,12 @@ impl PullPatch {
                         sign,
                         language,
                         text: line[1..].into(),
+                        mark: 0..0,
                     },
-                )
+                ))
             })
             .collect();
+        mark_rows(&mut rows);
         Some(Self {
             rows,
             clipped: lines.next().is_some(),
@@ -533,10 +606,8 @@ impl PreparedPatch {
         if let Some(reason) = patch.unavailable {
             return Self::refused(reason);
         }
-        let mut unified = Vec::new();
-        let mut split = Vec::new();
-        append(&mut unified, patch, false);
-        append(&mut split, patch, true);
+        let unified = unified_rows(patch);
+        let split = split_rows(&unified);
         Self {
             unified,
             split,
@@ -580,7 +651,7 @@ impl PreparedPatch {
             .chain(&self.split)
             .flat_map(|row| match row {
                 Content::File(_) => [None, None],
-                Content::Header(text) => [Some(text), None],
+                Content::Header(text) | Content::Gap(text) => [Some(text), None],
                 Content::Unified(_, _, line) => [Some(&line.text), None],
                 Content::Split(left, right) => [
                     left.as_ref().map(|line| &line.text),
@@ -596,25 +667,16 @@ impl PreparedPatch {
             |text: &str| (text.len() + 2 * size_of::<usize>()).next_multiple_of(size_of::<usize>());
         size_of::<Self>()
             + (self.unified.capacity() + self.split.capacity()) * size_of::<Content>()
+            // split rows share the text of the unified ones
             + self
                 .unified
                 .iter()
-                .chain(&self.split)
                 .map(|row| match row {
-                    Content::Header(text) => arc(text),
+                    Content::Header(text) | Content::Gap(text) => arc(text),
                     Content::Unified(_, _, line) => arc(&line.text),
-                    Content::Split(left, right) => {
-                        left.as_ref().map_or(0, |line| arc(&line.text))
-                            + right
-                                .as_ref()
-                                .filter(|line| {
-                                    !left
-                                        .as_ref()
-                                        .is_some_and(|left| Arc::ptr_eq(&line.text, &left.text))
-                                })
-                                .map_or(0, |line| arc(&line.text))
+                    Content::Split(..) | Content::File(_) => {
+                        unreachable!("unified patches hold neither")
                     }
-                    Content::File(_) => unreachable!("file titles are not in prepared patches"),
                 })
                 .sum::<usize>()
     }
@@ -757,16 +819,13 @@ impl Diff {
     }
 
     fn file_item(&mut self, file: &File, group: usize) -> Item {
-        let counts = if file.added == 0 && file.removed == 0 {
-            String::new()
-        } else {
-            format!("+{} −{}", file.added, file.removed)
-        };
         self.item(
             Some(group),
             Content::File(FileTitle {
                 path: file.path.as_str().into(),
-                counts,
+                added: file.added,
+                removed: file.removed,
+                ruled: group > 0,
             }),
         )
     }
@@ -1086,29 +1145,127 @@ pub(super) fn empty_message(file: &File) -> &'static str {
     }
 }
 
-fn append(items: &mut Vec<Content>, patch: &Patch, split: bool) {
+/// How many lines the patch leaves out before a hunk, by the new side.
+fn skipped(next: &mut u64, start: u64, count: u64) -> u64 {
+    // a hunk that adds no line is placed after the line it names
+    let first = start.saturating_add(u64::from(count == 0));
+    let gap = first.saturating_sub(*next);
+    *next = first.saturating_add(count);
+    gap
+}
+
+/// Nothing when nothing was skipped.
+fn gap_row(lines: u64, section: &str) -> Option<Content> {
+    let mut label = match lines {
+        0 => return None,
+        1 => "1 unmodified line".to_owned(),
+        _ => format!("{lines} unmodified lines"),
+    };
+    if !section.is_empty() {
+        label.push_str(" · ");
+        label.push_str(section);
+    }
+    Some(Content::Gap(label.into()))
+}
+
+/// Pairs the removed and added lines of each change in order.
+fn mark_rows(rows: &mut [Content]) {
+    let sign = |row: &Content| match row {
+        Content::Unified(_, _, line) => line.sign,
+        _ => 0,
+    };
+    let mut at = 0;
+    while at < rows.len() {
+        let removed = rows[at..]
+            .iter()
+            .take_while(|row| sign(row) == b'-')
+            .count();
+        let added = rows[at + removed..]
+            .iter()
+            .take_while(|row| sign(row) == b'+')
+            .count();
+        let (old, new) = rows[at..at + removed + added].split_at_mut(removed);
+        for pair in old.iter_mut().zip(new) {
+            if let (Content::Unified(_, _, old), Content::Unified(_, _, new)) = pair {
+                mark_pair(old, new);
+            }
+        }
+        at += (removed + added).max(1);
+    }
+}
+
+fn mark_pair(old: &mut Line, new: &mut Line) {
+    if old.text.len() > RICH_LINE || new.text.len() > RICH_LINE {
+        return;
+    }
+    // shared indentation is no likeness: compare what follows it
+    let indent = old
+        .text
+        .bytes()
+        .zip(new.text.bytes())
+        .take_while(|(a, b)| a == b && matches!(a, b' ' | b'\t'))
+        .count();
+    let (before, after) = (&old.text[indent..], &new.text[indent..]);
+    let Some((a, b)) = changed_words(before, after) else {
+        return;
+    };
+    let (a, b) = whole_words(before, after, a, b);
+    let shift = |range: Range<usize>| {
+        u32::try_from(indent + range.start).unwrap_or(0)
+            ..u32::try_from(indent + range.end).unwrap_or(0)
+    };
+    old.mark = shift(a);
+    new.mark = shift(b);
+}
+
+/// Widens the changed middle so that it does not begin or end inside a word.
+fn whole_words(
+    old: &str,
+    new: &str,
+    a: Range<usize>,
+    b: Range<usize>,
+) -> (Range<usize>, Range<usize>) {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut start = a.start.min(b.start);
+    let mut tail = (old.len() - a.end).min(new.len() - b.end);
+    let opens = |text: &str| text[start..].chars().next().is_some_and(word);
+    if opens(old) || opens(new) {
+        while let Some(c) = old[..start].chars().next_back().filter(|&c| word(c)) {
+            start -= c.len_utf8();
+        }
+    }
+    let closes = |text: &str| {
+        text[..text.len() - tail]
+            .chars()
+            .next_back()
+            .is_some_and(word)
+    };
+    if closes(old) || closes(new) {
+        while let Some(c) = old[old.len() - tail..].chars().next().filter(|&c| word(c)) {
+            tail -= c.len_utf8();
+        }
+    }
+    (start..old.len() - tail, start..new.len() - tail)
+}
+
+fn unified_rows(patch: &Patch) -> Vec<Content> {
     const FINAL_NEWLINE: [&str; 3] = [
         "No final newline before this change.",
         "No final newline after this change.",
         "No final newline on either side.",
     ];
+    let mut items = Vec::new();
     if patch.no_newline_before || patch.no_newline_after {
         let index =
             usize::from(patch.no_newline_before) + 2 * usize::from(patch.no_newline_after) - 1;
         items.push(Content::Header(FINAL_NEWLINE[index].into()));
     }
     let language = Language::detect(&patch.diff.path, "");
+    let mut next = 1;
     for hunk in &patch.diff.hunks {
-        items.push(Content::Header(
-            format!(
-                "@@ −{},{} +{},{} @@ {}",
-                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines, hunk.section,
-            )
-            .trim_end()
-            .into(),
-        ));
+        let gap = skipped(&mut next, hunk.new_start, hunk.new_lines);
+        items.extend(gap_row(gap, hunk.section.trim()));
         let (mut old, mut new) = (hunk.old_start, hunk.new_start);
-        let (mut removed, mut added) = (Vec::new(), Vec::new());
         for source in &hunk.lines {
             let Some((sign, text)) = source.split_at_checked(1) else {
                 continue;
@@ -1126,32 +1283,43 @@ fn append(items: &mut Vec<Content>, patch: &Patch, split: bool) {
                 language,
                 number: before.or(after).unwrap_or_default(),
                 text: text.into(),
+                mark: 0..0,
             };
-            if split {
-                match (before, after) {
-                    (Some(_), None) => removed.push(line),
-                    (None, Some(_)) => added.push(line),
-                    (Some(_), Some(number)) => {
-                        flush(items, &mut removed, &mut added);
-                        let after = Line {
-                            number,
-                            ..line.clone()
-                        };
-                        items.push(Content::Split(Some(line), Some(after)));
-                    }
-                    _ => unreachable!(),
-                }
-            } else {
-                items.push(Content::Unified(before, after, line));
-            }
+            items.push(Content::Unified(before, after, line));
         }
-        flush(items, &mut removed, &mut added);
     }
     if patch.diff.more != 0 {
         items.push(Content::Header(
             format!("{} more lines omitted", patch.diff.more).into(),
         ));
     }
+    mark_rows(&mut items);
+    items
+}
+
+fn split_rows(unified: &[Content]) -> Vec<Content> {
+    let mut items = Vec::new();
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    for row in unified {
+        match row {
+            Content::Unified(Some(_), None, line) => removed.push(line.clone()),
+            Content::Unified(None, Some(_), line) => added.push(line.clone()),
+            Content::Unified(_, Some(number), line) => {
+                flush(&mut items, &mut removed, &mut added);
+                let after = Line {
+                    number: *number,
+                    ..line.clone()
+                };
+                items.push(Content::Split(Some(line.clone()), Some(after)));
+            }
+            other => {
+                flush(&mut items, &mut removed, &mut added);
+                items.push(other.clone());
+            }
+        }
+    }
+    flush(&mut items, &mut removed, &mut added);
+    items
 }
 
 fn flush(items: &mut Vec<Content>, old: &mut Vec<Line>, new: &mut Vec<Line>) {
@@ -1200,6 +1368,98 @@ mod tests {
         assert!(hunk_ranges("@@ -18446744073709551615,2 +1 @@").is_none());
         assert_eq!(hunk_ranges("@@ -0,0 +1 @@"), Some((0..0, 1..2)));
         assert!(!patch.clipped);
+        assert!(matches!(
+            &patch.rows[0],
+            Content::Gap(label) if &**label == "10 unmodified lines · function"
+        ));
+    }
+
+    fn hunk(new_start: u64, new_lines: u64, section: &str, lines: &[&str]) -> ev_protocol::Hunk {
+        ev_protocol::Hunk {
+            old_start: new_start,
+            old_lines: new_lines,
+            new_start,
+            new_lines,
+            section: section.into(),
+            lines: lines.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    fn rows_of(hunks: Vec<ev_protocol::Hunk>) -> Vec<Content> {
+        unified_rows(&Patch {
+            diff: ev_protocol::DiffFacts {
+                path: "a.py".into(),
+                hunks,
+                more: 0,
+            },
+            ..Patch::default()
+        })
+    }
+
+    #[test]
+    fn hunks_say_how_many_lines_they_skip_and_nothing_when_none() {
+        let rows = rows_of(vec![
+            hunk(1, 2, "", &[" a", " b"]),
+            hunk(4, 1, "def main():", &[" d"]),
+            // a pure removal names the line before it
+            hunk(9, 0, "", &["-x"]),
+        ]);
+        let gaps: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Content::Gap(label) => Some(&**label),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            gaps,
+            ["1 unmodified line · def main():", "5 unmodified lines"]
+        );
+        assert!(matches!(rows[0], Content::Unified(..)));
+    }
+
+    fn marked(removed: &str, added: &str) -> (String, String) {
+        let rows = rows_of(vec![hunk(
+            1,
+            1,
+            "",
+            &[&format!("-{removed}"), &format!("+{added}")],
+        )]);
+        let words: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Content::Unified(_, _, line) => {
+                    Some(line.text[line.mark.start as usize..line.mark.end as usize].to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        (words[0].clone(), words[1].clone())
+    }
+
+    #[test]
+    fn replaced_lines_mark_whole_words_and_unlike_lines_mark_none() {
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            marked("import sys", "import argparse"),
+            pair("sys", "argparse")
+        );
+        assert_eq!(
+            marked("    for word in text:", "    for token in text:"),
+            pair("word", "token")
+        );
+        assert_eq!(marked("x.get(a)", "x.gets(a)"), pair("get", "gets"));
+        assert_eq!(marked("call(a)", "call(a, b)"), pair("", ", b"));
+        assert_eq!(
+            marked("        counts = {}", "        return total"),
+            pair("", "")
+        );
+        let long = "x".repeat(RICH_LINE);
+        assert_eq!(
+            marked(&format!("{long}a"), &format!("{long}b")),
+            pair("", "")
+        );
+        assert_eq!(marked("é = 1", "é = 22"), pair("1", "22"));
     }
 
     #[test]
@@ -1209,6 +1469,7 @@ mod tests {
             sign: b' ',
             language: None,
             text: text.into(),
+            mark: 0..0,
         };
         let first = Item {
             id: 1,

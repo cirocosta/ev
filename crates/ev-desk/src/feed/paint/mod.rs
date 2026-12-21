@@ -210,6 +210,26 @@ pub fn mark_ranges(
     start: usize,
     ranges: &[(std::ops::Range<u32>, bool)],
 ) -> Vec<StyleRun> {
+    let slot = |current| {
+        if current {
+            crate::theme::slots::MATCH_CURRENT
+        } else {
+            crate::theme::slots::MATCH
+        }
+    };
+    let ranges: Vec<_> = ranges
+        .iter()
+        .map(|(range, current)| (range.clone(), slot(*current)))
+        .collect();
+    shade(runs, start, &ranges)
+}
+
+/// `runs` with a background of the named palette slot under each range.
+pub(crate) fn shade(
+    runs: Vec<StyleRun>,
+    start: usize,
+    ranges: &[(std::ops::Range<u32>, u8)],
+) -> Vec<StyleRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);
     // Removing the tick delimiters in a user message can reorder matches.
     let ordered = ranges.is_sorted_by_key(|(range, _)| range.start);
@@ -224,7 +244,7 @@ pub fn mark_ranges(
         {
             first += 1;
         }
-        for (range, current) in ranges[first..].iter().cloned() {
+        for (range, slot) in ranges[first..].iter().cloned() {
             let (a, b) = (range.start as usize, range.end as usize);
             if a >= end && ordered {
                 break;
@@ -239,11 +259,6 @@ pub fn mark_ranges(
                     style: run.style,
                 });
             }
-            let slot = if current {
-                crate::theme::slots::MATCH_CURRENT
-            } else {
-                crate::theme::slots::MATCH
-            };
             out.push(StyleRun {
                 len: u32::try_from(b - a).unwrap_or(u32::MAX),
                 style: TextStyle {

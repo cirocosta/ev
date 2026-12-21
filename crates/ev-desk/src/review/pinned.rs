@@ -191,7 +191,9 @@ impl Reader {
                             let message = if review.worktree_roster_unavailable {
                                 "Last known list was empty."
                             } else {
-                                "No files changed."
+                                review
+                                    .worktree
+                                    .map_or("No files changed.", super::WorktreeSide::empty)
                             };
                             page::state(ui, styles, message);
                         }

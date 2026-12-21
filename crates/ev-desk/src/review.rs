@@ -48,12 +48,23 @@ enum Mode {
     Pulls,
 }
 
+/// What the reader picked in History.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Pick {
+    /// nothing yet: uncommitted work when there is some, else a commit
+    #[default]
+    Auto,
+    Side(WorktreeSide),
+    Commit,
+}
+
 #[derive(Default)]
 struct History {
     commits: Vec<body::PreparedCommit>,
     next: Option<usize>,
     loaded: bool,
     selected: usize,
+    pick: Pick,
 }
 
 impl History {
@@ -62,6 +73,36 @@ impl History {
         self.next = next;
         self.loaded = true;
     }
+}
+
+/// One side's files and their added and removed lines.
+type SideFiles = (Arc<[File]>, (u64, u64));
+
+/// The uncommitted files the History inspector lists, per side.
+struct Uncommitted([SideFiles; 3]);
+
+impl Uncommitted {
+    fn new(changes: &[WorktreeFile]) -> Self {
+        Self(WorktreeSide::ALL.map(|side| {
+            let files: Vec<File> = changes
+                .iter()
+                .filter(|change| side.includes(change.group))
+                .map(|change| change.file.clone())
+                .collect();
+            let totals = totals(&files);
+            (files.into(), totals)
+        }))
+    }
+
+    fn side(&self, side: WorktreeSide) -> &SideFiles {
+        &self.0[side as usize]
+    }
+}
+
+fn totals(files: &[File]) -> (u64, u64) {
+    files.iter().fold((0_u64, 0_u64), |(a, r), file| {
+        (a.saturating_add(file.added), r.saturating_add(file.removed))
+    })
 }
 
 type StackPatches = BTreeMap<usize, diff::PreparedPatch>;
@@ -85,9 +126,7 @@ struct Patch {
 
 impl Patch {
     fn set_files(&mut self, files: Vec<File>) {
-        self.totals = files.iter().fold((0_u64, 0_u64), |(a, r), file| {
-            (a.saturating_add(file.added), r.saturating_add(file.removed))
-        });
+        self.totals = totals(&files);
         self.files = Some(files.into());
     }
 
@@ -142,11 +181,23 @@ pub enum WorktreeSide {
 }
 
 impl WorktreeSide {
+    /// In the order History lists them, which the counts are indexed by.
+    const ALL: [Self; 3] = [Self::Unstaged, Self::Staged, Self::Conflicted];
+
     fn label(self) -> &'static str {
         match self {
             Self::Unstaged => "Unstaged changes",
             Self::Staged => "Staged changes",
             Self::Conflicted => "Unresolved conflicts",
+        }
+    }
+
+    /// What its tab says when it has no files.
+    fn empty(self) -> &'static str {
+        match self {
+            Self::Unstaged => "No unstaged changes. Committed work is in History.",
+            Self::Staged => "No staged changes. Committed work is in History.",
+            Self::Conflicted => "No unresolved conflicts.",
         }
     }
 
@@ -352,6 +403,9 @@ pub struct Review {
     history_reload: bool,
     mode: Mode,
     history: History,
+    uncommitted: Option<Uncommitted>,
+    /// this frame's inspector lists uncommitted files
+    inspecting: bool,
     inspector_width: f32,
     inspector_drag: Option<f32>,
     pulls: pulls::Pulls,
@@ -449,6 +503,8 @@ impl Review {
             history_reload: false,
             mode: Mode::default(),
             history: History::default(),
+            uncommitted: None,
+            inspecting: false,
             inspector_width: page::INSPECTOR_WIDTH,
             inspector_drag: None,
             pulls: pulls::Pulls::default(),
@@ -517,7 +573,10 @@ impl Review {
             None
         } else if self.commit.is_some() {
             self.pinned.as_ref().map(|commit| commit.meta.trees())
-        } else if self.worktree.is_none() && self.mode == Mode::History {
+        } else if self.worktree.is_none()
+            && self.mode == Mode::History
+            && self.selected_side().is_none()
+        {
             self.history
                 .commits
                 .get(self.history.selected)
@@ -525,6 +584,28 @@ impl Review {
         } else {
             None
         }
+    }
+
+    /// The uncommitted side History has selected, which stands before any
+    /// commit. A search lists commits only.
+    fn selected_side(&self) -> Option<WorktreeSide> {
+        if self.stacked() || !self.search.text().trim().is_empty() {
+            return None;
+        }
+        let dirty = |side: &WorktreeSide| self.worktree_rows[*side as usize] != 0;
+        match self.history.pick {
+            Pick::Commit => None,
+            Pick::Side(side) if dirty(&side) => Some(side),
+            _ => WorktreeSide::ALL.into_iter().find(dirty),
+        }
+    }
+
+    fn accept_uncommitted(&mut self, changes: &[WorktreeFile]) {
+        let uncommitted = Uncommitted::new(changes);
+        self.worktree_rows = WorktreeSide::ALL.map(|side| uncommitted.side(side).0.len());
+        self.worktree_total = changes.len();
+        self.worktree_summary_unavailable = false;
+        self.uncommitted = Some(uncommitted);
     }
 
     fn invalidate(&mut self) {
@@ -620,6 +701,12 @@ impl Review {
                     }
                     .into(),
                 )
+            } else if self.inspecting
+                && self.uncommitted.is_none()
+                && !self.worktree_summary_unavailable
+                && !self.roster_in_flight()
+            {
+                Some(Operation::WorktreeWithConflicts.into())
             } else {
                 self.patch_request()
             }
@@ -678,11 +765,16 @@ impl Review {
         self.commit.is_some() || self.worktree.is_some()
     }
 
+    /// Whether what is on screen needs every uncommitted file, not counts.
+    fn reads_roster(&self) -> bool {
+        self.worktree.is_some() || self.inspecting
+    }
+
     /// How long the visible worktree roster waits before it is polled again.
     /// The Changes page keeps its 3s summary cadence: a summary is a much
     /// smaller request than the full stacked roster.
     fn idle_gap(&self) -> Duration {
-        if self.worktree.is_some() && self.worktree_total >= WORKTREE_LARGE_ROWS {
+        if self.reads_roster() && self.worktree_total >= WORKTREE_LARGE_ROWS {
             WORKTREE_IDLE_LARGE
         } else {
             WORKTREE_IDLE
@@ -732,7 +824,7 @@ impl Review {
                         self.ticket,
                         Query {
                             root: self.root.clone(),
-                            operation: if self.worktree.is_some() {
+                            operation: if self.reads_roster() {
                                 Operation::WorktreeWithConflicts
                             } else {
                                 Operation::WorktreeSummary
@@ -772,6 +864,10 @@ impl Review {
             } else if let Ok(Received::Answer(Answer::WorktreeSummary(summary))) = answer {
                 self.worktree_rows = [summary.unstaged, summary.staged, summary.conflicted];
                 self.worktree_summary_unavailable = false;
+                // the counts may have moved past the files read before
+                self.uncommitted = None;
+            } else if let Ok(Received::Answer(Answer::Worktree(changes))) = answer {
+                self.accept_uncommitted(changes);
             } else {
                 self.worktree_summary_unavailable = true;
             }
@@ -799,7 +895,13 @@ impl Review {
     }
 
     fn worktree_answer(&mut self, now: Time, answer: &Result<Received, RequestError>) {
-        if let Ok(Received::Answer(Answer::Worktree(changes))) = answer {
+        if self.worktree.is_none() {
+            // the History inspector's first read of its files
+            match answer {
+                Ok(Received::Answer(Answer::Worktree(changes))) => self.accept_uncommitted(changes),
+                _ => self.worktree_summary_unavailable = true,
+            }
+        } else if let Ok(Received::Answer(Answer::Worktree(changes))) = answer {
             self.accept_worktree(now, changes);
         } else {
             self.worktree_refresh = false;
@@ -1011,8 +1113,12 @@ impl Review {
                 .map(|commit| &commit.meta.id);
             let index =
                 selected.and_then(|id| commits.iter().position(|commit| &commit.meta.id == id));
-            self.history = History::default();
-            self.history.selected = index.unwrap_or_default();
+            let pick = self.history.pick;
+            self.history = History {
+                selected: index.unwrap_or_default(),
+                pick,
+                ..History::default()
+            };
         }
         self.history.append(commits, next);
         if search.is_empty() {
@@ -1170,6 +1276,7 @@ impl Review {
         self.repo = None;
         self.history = History::default();
         self.history_reload = false;
+        self.uncommitted = None;
         self.live_after = None;
         self.worktree_pending = None;
         self.worktree_refresh = false;
@@ -1248,6 +1355,16 @@ impl Desk {
         self.close_machine_page();
         self.close_project_page();
         self.open_review(self.panes.command(), Arc::from(""), root, None);
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn open_unstaged_review(&mut self, root: String) {
+        self.open_review(
+            self.panes.command(),
+            Arc::from(""),
+            root,
+            Some(OpenReview::Worktree(WorktreeSide::Unstaged, None)),
+        );
     }
 
     /// Opens the reader of the pull request a monitoring window was started

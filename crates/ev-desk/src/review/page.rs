@@ -5,7 +5,7 @@ use ev_protocol::git_review::{Commit, File, FileStatus};
 use ev_ui::{Align, Anchor, Context, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 use std::{ops::Range, time::Duration};
 
-use super::{Mode, OpenCommit, Review, short_id};
+use super::{Mode, OpenCommit, Pick, Review, WorktreeSide, short_id};
 use crate::{
     chrome::{
         controls::{Button, Kind, button, button_styled, field_edge, ghost_icon, segmented},
@@ -88,6 +88,7 @@ pub(super) fn show(
     review.sha_copy.expire(ui);
     review.graph.marks.clear();
     review.graph.clip = None;
+    review.inspecting = false;
     if let Some(pull) = review.pull.as_mut() {
         super::pull::show(ui, styles, pull, &mut review.diff, width, clipboard);
         return None;
@@ -346,12 +347,13 @@ pub(super) fn heading(
         }
         spacer(ui);
         if rv.worktree.is_some()
-            && button(
+            && ghost_icon(
                 ui,
-                styles,
-                None,
+                marks,
                 Id::new("refresh-changes"),
-                Button::new(Kind::Ghost, "Refresh Changes").enabled(rv.can_refresh_worktree()),
+                "Refresh Changes",
+                Icon::RefreshCw,
+                false,
             )
         {
             rv.request_worktree_refresh();
@@ -524,6 +526,7 @@ fn history(
     let wide = width >= WIDE;
     let mut open = None;
     let mut picked = None;
+    let side = rv.selected_side();
     let body = Style::row().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("history-body"), &body, |ui| {
         let list = Style::column().size(Sizing::GROW, Sizing::GROW);
@@ -591,20 +594,30 @@ fn history(
             rv.graph.clip = Some(ui.scoped(id));
             ui.scroll(id, &list, |ui| {
                 if !searching && rows.start == 0 {
-                    for (index, side, mark) in [
-                        (0, super::WorktreeSide::Unstaged, "○"),
-                        (1, super::WorktreeSide::Staged, "◇"),
-                        (2, super::WorktreeSide::Conflicted, "!"),
-                    ] {
-                        let count = rv.worktree_rows[index];
+                    let lane = rv.graph.width(if wide { 8 } else { 4 });
+                    for (row_side, mark) in WorktreeSide::ALL.into_iter().zip(["○", "◇", "!"]) {
+                        let count = rv.worktree_rows[row_side as usize];
                         if count == 0 {
                             continue;
                         }
-                        let label = side.label();
-                        let row = bar().height(Sizing::Fixed(HISTORY_ROW));
+                        let label = row_side.label();
+                        let key = Id::new(label);
+                        // the mark stands in the lane of the commit dots below
+                        let row = Style::row()
+                            .size(Sizing::GROW, Sizing::Fixed(HISTORY_ROW))
+                            .padding(Edges::xy(space::S12, 0.0))
+                            .gap(space::S12)
+                            .align(Align::Start, Align::Center)
+                            .radius(radius::CONTROL);
+                        let row = selectable(ui, row, ui.scoped(key), side == Some(row_side));
                         if ui
-                            .control(Id::new(label), Role::Button, label, &row, |ui, _| {
-                                text(ui, styles, "mark", mark, Type::MONO, role::BLUE, false);
+                            .control(key, Role::Button, label, &row, |ui, _| {
+                                let cell = Style::row()
+                                    .size(lane.map_or(Sizing::FIT, Sizing::Fixed), Sizing::FIT)
+                                    .align(Align::Center, Align::Center);
+                                ui.container(Id::new("lane"), &cell, |ui| {
+                                    text(ui, styles, "mark", mark, Type::MONO, role::BLUE, false);
+                                });
                                 text(ui, styles, "label", label, Type::UI, role::TEXT, false);
                                 spacer(ui);
                                 let files = if count == 1 { "file" } else { "files" };
@@ -620,7 +633,11 @@ fn history(
                             })
                             .clicked()
                         {
-                            open = Some(super::OpenReview::Worktree(side, None));
+                            // the first press shows the files beside the list
+                            if !wide || side == Some(row_side) {
+                                open = Some(super::OpenReview::Worktree(row_side, None));
+                            }
+                            picked = Some(Picked::Side(row_side));
                         }
                     }
                 }
@@ -652,7 +669,8 @@ fn history(
                     let id = Id::within(Id::new("commit"), Id::new(&commit.id));
                     let pick = Id::new("pick");
                     let pick_id = Id::within(ui.scoped(id), pick);
-                    let row = selectable(ui, row, pick_id, rv.history.selected == index);
+                    let selected = side.is_none() && rv.history.selected == index;
+                    let row = selectable(ui, row, pick_id, selected);
                     ui.container(id, &row, |ui| {
                         let nav = Style::row()
                             .grow()
@@ -708,7 +726,7 @@ fn history(
                                 );
                             });
                         if response.clicked() {
-                            picked = Some(index);
+                            picked = Some(Picked::Commit(index));
                             if !wide {
                                 open = Some(super::OpenReview::Commit(OpenCommit {
                                     id: commit.id.clone(),
@@ -753,7 +771,7 @@ fn history(
                 }
             });
         });
-        if wide && !rv.history.commits.is_empty() {
+        if wide && (!rv.history.commits.is_empty() || side.is_some()) {
             let grip = Id::new("inspector-divider");
             let max = width - HISTORY_LIST_MIN - HISTORY_GRIP - 1.0;
             let mut style = Style::row()
@@ -776,12 +794,13 @@ fn history(
             } else {
                 rv.inspector_drag = None;
             }
-            if let Some(commit) = inspector(
-                ui,
-                rv,
-                clipboard,
-                rv.inspector_width.clamp(INSPECTOR_MIN, max),
-            ) {
+            let panel = rv.inspector_width.clamp(INSPECTOR_MIN, max);
+            if let Some(side) = side {
+                rv.inspecting = true;
+                if let Some(asked) = side_inspector(ui, styles, rv, side, panel) {
+                    open = Some(asked);
+                }
+            } else if let Some(commit) = inspector(ui, rv, clipboard, panel) {
                 open = Some(super::OpenReview::Commit(commit));
             }
         } else {
@@ -789,10 +808,91 @@ fn history(
         }
     });
     if let Some(picked) = picked {
-        rv.history.selected = picked;
+        match picked {
+            Picked::Commit(index) => {
+                rv.history.selected = index;
+                rv.history.pick = Pick::Commit;
+            }
+            Picked::Side(side) => {
+                rv.history.pick = Pick::Side(side);
+                if wide {
+                    // read the files now, not at the next idle poll
+                    rv.live_after = None;
+                }
+            }
+        }
         rv.sync_patch();
         ui.request_frame();
     }
+    open
+}
+
+#[derive(Clone, Copy)]
+enum Picked {
+    Side(WorktreeSide),
+    Commit(usize),
+}
+
+/// The files of one uncommitted side, laid out as a commit's are.
+fn side_inspector(
+    ui: &mut Ui,
+    styles: &Styles,
+    rv: &mut Review,
+    side: WorktreeSide,
+    width: f32,
+) -> Option<super::OpenReview> {
+    let mut open = None;
+    let panel = Style::column().size(Sizing::Fixed(width), Sizing::GROW);
+    ui.container(Id::new("uncommitted"), &panel, |ui| {
+        ui.container(Id::new("selection"), &column(), |ui| {
+            text(
+                ui,
+                styles,
+                "subject",
+                side.label(),
+                Type::TITLE,
+                role::TEXT,
+                true,
+            );
+            let about = match side {
+                WorktreeSide::Unstaged => "In the working tree, not staged yet",
+                WorktreeSide::Staged => "Staged for the next commit",
+                WorktreeSide::Conflicted => "Conflicts to resolve before committing",
+            };
+            text(ui, styles, "meta", about, Type::LABEL, role::TEXT_2, true);
+            if button(
+                ui,
+                styles,
+                None,
+                Id::new("pin"),
+                Button::new(Kind::Primary, "Open as tab"),
+            ) {
+                open = Some(super::OpenReview::Worktree(side, None));
+            }
+        });
+        if let Some(uncommitted) = &rv.uncommitted {
+            let (files, totals) = uncommitted.side(side);
+            inspector_file_total(ui, styles, files, *totals);
+            let list = Id::new("uncommitted-files").with(side as u64);
+            if let Some((index, _)) = file_list(ui, styles, list, files, None, Sizing::GROW) {
+                open = Some(super::OpenReview::Worktree(
+                    side,
+                    Some(files[index].path.clone()),
+                ));
+            }
+        } else {
+            rule(ui, "inspector-files-edge", false);
+            state(
+                ui,
+                styles,
+                if rv.worktree_summary_unavailable {
+                    "Worktree changes are unavailable."
+                } else {
+                    "Loading changed files…"
+                },
+            );
+        }
+    });
     open
 }
 
@@ -905,7 +1005,7 @@ pub(super) fn stack_controls(
                 picked = file_list(
                     ui,
                     styles,
-                    "jump-files",
+                    Id::new("jump-files"),
                     files,
                     Some(rv.patch.selected),
                     Sizing::Fixed(height),
@@ -965,12 +1065,11 @@ fn selectable(ui: &Ui, style: Style, id: Id, selected: bool) -> Style {
 fn file_list(
     ui: &mut Ui,
     styles: &Styles,
-    id: &str,
+    id: Id,
     files: &[File],
     selected: Option<usize>,
     h: Sizing,
 ) -> Option<(usize, usize)> {
-    let id = Id::new(id);
     let rows = visible_rows(ui, id, files.len(), height::LIST);
     let list = Style::column().size(Sizing::GROW, h);
     let mut pick = None;
@@ -1017,7 +1116,7 @@ fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: b
     let id = file_id(index);
     let row = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::LIST))
-        .padding(Edges::xy(space::S12, 0.0))
+        .padding(Edges::xy(space::S16, 0.0))
         .gap(space::S8)
         .align(Align::Start, Align::Center)
         .radius(radius::CONTROL);

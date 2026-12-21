@@ -175,7 +175,7 @@ fn failed_worktree_summary_is_visible_and_recovers_without_losing_history() {
     const STALE: &str = "Worktree changes are unavailable. Showing last known counts.";
     const COMMIT: &str = "History stays visible";
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.resize(1440.0, 950.0);
+    rig.resize(NARROW, 950.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
     wait_for(&mut rig, &bus, 1);
     let id = "a".repeat(40);
@@ -273,7 +273,7 @@ fn history_opens_conflicts_without_requesting_a_normal_patch() {
 fn restored_conflict_roster_rejects_legacy_server_and_recovers() {
     use std::time::Duration;
 
-    const EMPTY: &str = "No files changed.";
+    const EMPTY: &str = "No unresolved conflicts.";
     const UNAVAILABLE: &str = "Worktree changes are unavailable.";
     const STALE: &str = "Worktree changes are unavailable. Showing last known files.";
     let records = tempfile::tempdir().unwrap();
@@ -388,7 +388,7 @@ fn failed_conflict_roster_poll_warns_until_an_empty_success() {
     );
     draw_reply(&mut rig, &bus, 5, Answer::Worktree(Vec::new()));
     assert_eq!(rig.desk().views().shown, tab);
-    assert!(rig.rect_of("No files changed.").is_some());
+    assert!(rig.rect_of("No unresolved conflicts.").is_some());
     assert!(!shows_patch(rig.desk(), "merge.txt"));
     assert!(rig.rect_of(STALE).is_none());
     assert_no_conflict_patch_reads(&bus);
@@ -417,7 +417,7 @@ fn open_conflict_roster(unreadable_path: bool) -> (Rig, Bus) {
 fn load_conflict_roster(rig: &mut Rig, bus: &Bus, unreadable_path: bool) {
     use ev_protocol::git_review::{ChangeGroup, WorktreeFile};
 
-    rig.resize(1440.0, 950.0);
+    rig.resize(NARROW, 950.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
     wait_for(rig, bus, 1);
     draw_reply(
@@ -445,6 +445,7 @@ fn load_conflict_roster(rig: &mut Rig, bus: &Bus, unreadable_path: bool) {
     assert!(rig.center_of("Unstaged changes").is_some());
     rig.click_label("Unresolved conflicts");
     wait_for(rig, bus, 4);
+    rig.resize(1440.0, 950.0);
     assert_eq!(
         bus.git.lock().unwrap()[3].query.operation,
         Operation::WorktreeWithConflicts
@@ -620,7 +621,7 @@ fn a_file_local_worktree_refusal_keeps_its_neighbour_loading() {
         );
         draw_reply(&mut rig, &bus, 5, small_patch());
         rig.settle("the neighbouring patch still renders", |desk| {
-            shows_patch(desk, "@@ −0,0 +1,1 @@")
+            shows_patch(desk, "small")
         });
         assert!(shows_patch(rig.desk(), note));
     }
@@ -1381,10 +1382,10 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
                 .wheel_target(Point::new(1000.0, 300.0))
                 .expect("the reader owns the wheel")
                 .rect();
-            // The first content row follows a 30pt filename and a 22pt hunk
-            // heading. Use their public presentation to copy from that row.
+            // The first content row follows a 36pt filename: a hunk that
+            // skips nothing has no row. Copy from that row.
             let x = viewport.x + if split { 64.0 } else { 110.0 };
-            let y = viewport.y + 61.0;
+            let y = viewport.y + 45.0;
             for kind in [PointerKind::Down, PointerKind::Up] {
                 rig.send(Event::Pointer(Pointer {
                     clicks: 2,
@@ -1398,6 +1399,141 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
         }
     }
 }
+
+/// Opens the wide Changes page over one commit and `rows` of uncommitted
+/// files, and answers until the inspector has them.
+fn open_dirty_history(rig: &mut Rig, bus: &Bus, rows: Vec<ev_protocol::git_review::WorktreeFile>) {
+    rig.resize(1440.0, 950.0);
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(rig, bus, 1);
+    let id = "a".repeat(40);
+    draw_reply(
+        rig,
+        bus,
+        0,
+        Answer::Repository(Repository {
+            root: "/w".into(),
+            head: Some(id.clone()),
+            ..Repository::default()
+        }),
+    );
+    wait_for(rig, bus, 3);
+    draw_reply(
+        rig,
+        bus,
+        1,
+        Answer::History(History {
+            commits: vec![Commit {
+                id,
+                parents: Vec::new(),
+                author: "Alex".into(),
+                date: "2026-11-19T09:00:00Z".into(),
+                subject: "The last commit".into(),
+                message: String::new(),
+            }],
+            ..History::default()
+        }),
+    );
+    wait_for(rig, bus, 4);
+    draw_reply(rig, bus, 2, unstaged_summary(rows.len()));
+    wait_for(rig, bus, 5);
+    assert_eq!(
+        bus.git.lock().unwrap()[4].query.operation,
+        Operation::WorktreeWithConflicts
+    );
+    draw_reply(rig, bus, 4, Answer::Worktree(rows));
+}
+
+fn shown_review(rig: &mut Rig) -> (u64, String) {
+    let views = rig.desk().views();
+    let serial = views.shown.expect("a review");
+    let label = views.get(serial).expect("view").label().to_owned();
+    (serial, label)
+}
+
+#[test]
+fn a_dirty_tree_is_selected_over_head_and_opens_at_the_file_pressed() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    open_dirty_history(
+        &mut rig,
+        &bus,
+        vec![modified("one.txt"), modified("src/two.txt")],
+    );
+    let (history, _) = shown_review(&mut rig);
+    assert!(rig.center_of("src/two.txt").is_some(), "the side's files");
+    assert!(rig.center_of("Open as tab").is_some());
+    assert!(rig.center_of("Root commit").is_none(), "not HEAD's files");
+
+    rig.click_label("src/two.txt");
+    wait_for(&mut rig, &bus, 6);
+    assert_eq!(shown_review(&mut rig).1, "Unstaged changes");
+    draw_reply(
+        &mut rig,
+        &bus,
+        5,
+        Answer::Worktree(vec![modified("one.txt"), modified("src/two.txt")]),
+    );
+    wait_for(&mut rig, &bus, 7);
+    assert_eq!(
+        bus.git.lock().unwrap()[6].query.operation,
+        Operation::WorktreePatch {
+            group: ev_protocol::git_review::ChangeGroup::Unstaged,
+            path: "src/two.txt".into(),
+        }
+    );
+    assert_ne!(shown_review(&mut rig).0, history);
+}
+
+#[test]
+fn a_side_row_selects_first_and_opens_when_pressed_again() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    open_dirty_history(&mut rig, &bus, vec![modified("one.txt")]);
+    let (history, _) = shown_review(&mut rig);
+
+    rig.click_label("The last commit");
+    assert!(
+        rig.center_of("Root commit").is_some(),
+        "the commit inspector"
+    );
+    assert!(rig.center_of("one.txt").is_none());
+
+    rig.click_label("Unstaged changes");
+    assert_eq!(shown_review(&mut rig).0, history, "the first press selects");
+    assert!(rig.center_of("one.txt").is_some());
+
+    rig.click_label("Unstaged changes");
+    assert_eq!(shown_review(&mut rig).1, "Unstaged changes");
+}
+
+#[test]
+fn an_emptied_unstaged_tab_points_to_history() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let next = open_unstaged_roster(&mut rig, &bus, vec![modified("one.txt")]);
+    draw_reply(&mut rig, &bus, next, worktree_patch("one.txt", "one"));
+    rig.click_label("Refresh Changes");
+    wait_for(&mut rig, &bus, next + 2);
+    draw_reply(&mut rig, &bus, next + 1, Answer::Worktree(Vec::new()));
+    assert!(
+        rig.rect_of("No unstaged changes. Committed work is in History.")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_file_header_leaves_out_a_zero_count() {
+    let mut file = modified("src/grown.txt");
+    file.file.removed = 0;
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    let next = open_unstaged_roster(&mut rig, &bus, vec![file]);
+    draw_reply(&mut rig, &bus, next, worktree_patch("src/grown.txt", "one"));
+    rig.settle("the patch arrives", |desk| shows_patch(desk, "one"));
+    assert!(shows_patch(rig.desk(), "src/grown.txt"));
+    assert!(shows_patch(rig.desk(), "+1"));
+    assert!(!shows_patch(rig.desk(), "−0"));
+}
+
+/// A window too narrow for History's inspector.
+const NARROW: f32 = 760.0;
 
 fn decline_discovery(bus: &Bus) {
     bus.git.lock().unwrap()[0]
@@ -1489,7 +1625,7 @@ fn open_unstaged_roster(
 ) -> usize {
     let count = rows.len();
     let list = Answer::Worktree(rows);
-    rig.resize(1440.0, 950.0);
+    rig.resize(NARROW, 950.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
     wait_for(rig, bus, 1);
     draw_reply(
@@ -1516,6 +1652,7 @@ fn open_unstaged_roster(
     );
     rig.click_label("Unstaged changes");
     wait_for(rig, bus, 4);
+    rig.resize(1440.0, 950.0);
     assert_eq!(
         bus.git.lock().unwrap()[3].query.operation,
         Operation::WorktreeWithConflicts

@@ -466,6 +466,16 @@ fn changed(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
     Some((prefix..old.len() - suffix, prefix..new.len() - suffix))
 }
 
+/// The changed middle of a removed line and the added line that replaced
+/// it, in bytes of each as written. None when they have little in common.
+pub fn changed_words(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
+    let (a, b) = changed(&expand_tabs(old), &expand_tabs(new))?;
+    let raw = |text: &str, range: Range<usize>| {
+        raw_offset(text, range.start, false)..raw_offset(text, range.end, true)
+    };
+    Some((raw(old, a), raw(new, b)))
+}
+
 /// The changed words of a diff's lines: the removed and added lines of
 /// each change are paired in order, and a pair that shares a start or an
 /// end has what lies between them marked, as the old viewer does.
@@ -484,14 +494,11 @@ fn mark_words(text: &str, lines: &[DiffLine]) -> Vec<DiffMark> {
         for pair in 0..removed.min(added) {
             let (old_at, new_at) = (i + pair, i + removed + pair);
             let (old, new) = (read(&lines[old_at]), read(&lines[new_at]));
-            let (xo, xn) = (expand_tabs(old), expand_tabs(new));
-            if let Some((a, b)) = changed(&xo, &xn) {
-                for (at, raw, range) in [(old_at, old, a), (new_at, new, b)] {
-                    let start = raw_offset(raw, range.start, false);
-                    let end = raw_offset(raw, range.end, true);
+            if let Some((a, b)) = changed_words(old, new) {
+                for (at, range) in [(old_at, a), (new_at, b)] {
                     marks.push(DiffMark {
                         line: at as u32,
-                        range: start as u32..end as u32,
+                        range: range.start as u32..range.end as u32,
                     });
                 }
             }

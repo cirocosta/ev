@@ -292,8 +292,13 @@ machine. Click the repository name to choose a different checkout there.
 **Staged changes** compares HEAD to the index; **Unstaged changes** compares
 the index to the worktree and includes untracked files. A partly staged file
 can appear twice. Unresolved paths appear separately under **Unresolved conflicts**;
-they do not show a two-tree patch. Open a commit or group as its own read-only diff tab, use
-**Jump to file**, and choose **Unified** when **Split** is too narrow.
+they do not show a two-tree patch. When there is uncommitted work, History
+selects it and lists its files beside the commits; click a file to open the
+tab there, or click the selected row again. A narrow window opens the tab at
+the first click. Open a commit or group as its own read-only diff tab, use
+**Jump to file**, and choose **Unified** when **Split** is too narrow. A diff
+says how many unmodified lines it skips and highlights the words that differ
+between a replaced line and its replacement.
 A merge commit shows its first-parent patch. History refreshes while
 visible. The full list in a large change reader refreshes less often; use
 **Refresh Changes** when you need it immediately or to retry an unavailable
