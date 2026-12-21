@@ -8,6 +8,7 @@ or [iOS](ios.md) to use a phone.
 
 - [Install and open Desk](#install-and-open-desk)
 - [Start a session](#start-a-session)
+- [The assistant](#the-assistant)
 - [Send a message or run work](#send-a-message-or-run-work)
 - [Read, search, or fork a conversation](#read-search-or-fork-a-conversation)
 - [Edit and preview files](#edit-and-preview-files)
@@ -102,15 +103,36 @@ pinned head checkout and captured discussion; Jira contributes an
 fetch the source. Capture only material the session's readers should see:
 the capture doesn't disappear if upstream access changes.
 
-The new conversation shows workspace preparation in the feed. Desk holds the
-first message until setup succeeds and confirms the session identity before
-sending or uploading its photos, and then sends it whether or not that tab
-is on screen. If you edit the handed-off draft or Desk can't confirm the
-session, review and send manually. If the server refuses a held message,
-it and those after it return to the box. **Retry** reuses the
-original create request and session identity. Closing Desk doesn't cancel
-accepted setup, but a first draft still waiting for setup isn't restored
-after restarting Desk.
+A start with sources opens the conversation at once, with your first message
+and a line that says what is being fetched or checked out. When a source
+comes from the network, the server records the session before it fetches
+anything; a pod session, or one with only local sources, is recorded when
+it is ready.
+
+While sources are prepared, each Enter queues the message as a turn of its
+own. Desk sends queued messages in order, also when the tab is hidden. Text
+you have not entered stays a draft. Shell and slash commands wait until the
+session is ready. If the server refuses a queued message, or Desk can't
+confirm the session, the unsent messages return to the box for review.
+
+If a source fails, **Retry** prepares the same sources again. **Edit
+sources** opens a new start with those sources and your first message; a
+recorded session stays as it is. If the create request itself fails,
+**Retry** sends the same request with the same session ID. Closing Desk
+doesn't cancel accepted setup, but words still waiting for a session that
+was not recorded yet aren't restored.
+
+## The assistant
+
+Each machine whose server has an [assistant](sessions.md#the-assistant) gets
+a row under **New session** in the sidebar. Click it to open that machine's
+conversation; the first click creates it. With more than one machine, the
+row names the machine. The row shows **Approval**, **Question**, **Working**,
+**Offline**, or a new result, and **Cmd-J** goes to it when it needs you.
+
+The assistant never ends, so it has no **Archive** action. When the server
+starts the next chapter, an open tab moves to it with your draft, images,
+and model choice.
 
 ## Send a message or run work
 
