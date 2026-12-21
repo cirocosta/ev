@@ -642,37 +642,47 @@ fn notice(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
         bottom: 0.0,
     });
     ui.container(Id::new("pull-error"), &outer, |ui| {
-        let block = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(space::S12, space::S8))
-            .gap(space::S12)
-            .radius(radius::BLOCK)
-            .fill(Paint::indexed(if stale {
-                role::FILL_1
-            } else {
-                role::REMOVED_BG
-            }))
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("block"), &block, |ui| {
-            let words = Style::row()
-                .size(Sizing::GROW, Sizing::FIT)
-                .align(Align::Start, Align::Center);
-            ui.container(Id::new("words"), &words, |ui| {
-                let ink = if stale { role::TEXT_2 } else { role::DANGER };
-                text(ui, styles, "message", error, Type::UI, ink, true);
-            });
-            retry = button(
-                ui,
-                styles,
-                None,
-                Id::new("retry-pull"),
-                Button::new(Kind::Secondary, "Retry").enabled(pull.pending.is_none()),
-            );
-        });
+        let again = Button::new(Kind::Secondary, "Retry").enabled(pull.pending.is_none());
+        retry = failure(ui, styles, error, stale, Id::new("retry-pull"), again);
     });
     if retry {
         pull.request_refresh();
     }
+}
+
+/// What failed, with a button that tries it again. `stale`: what was read
+/// before still shows.
+pub(super) fn failure(
+    ui: &mut Ui,
+    styles: &Styles,
+    error: &str,
+    stale: bool,
+    id: Id,
+    again: Button<'_>,
+) -> bool {
+    let block = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(space::S12, space::S8))
+        .gap(space::S12)
+        .radius(radius::BLOCK)
+        .fill(Paint::indexed(if stale {
+            role::FILL_1
+        } else {
+            role::REMOVED_BG
+        }))
+        .align(Align::Start, Align::Center);
+    let mut clicked = false;
+    ui.container(Id::new("block"), &block, |ui| {
+        let words = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("words"), &words, |ui| {
+            let ink = if stale { role::TEXT_2 } else { role::DANGER };
+            text(ui, styles, "message", error, Type::UI, ink, true);
+        });
+        clicked = button(ui, styles, None, id, again);
+    });
+    clicked
 }
 
 fn summary_page(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, pull: &mut Pull, width: f32) {

@@ -145,7 +145,10 @@ fn files() -> Value {
     })
 }
 
-struct Fixture;
+/// GitHub as the pictures need it; `refused`: it does not list.
+struct Fixture {
+    refused: bool,
+}
 
 impl Source for Fixture {
     fn watch(
@@ -206,6 +209,13 @@ impl Source for Fixture {
                 machine,
                 route: ev_live::DirectoryRoute::staged().0,
             }),
+            Request::Page(..) if self.refused => {
+                return Box::pin(async {
+                    Err(RequestError::new(
+                        "GitHub is not configured on this server; add github.json to its configuration directory",
+                    ))
+                });
+            }
             Request::Page(..) => Reply::Page(
                 serde_json::from_value(json!({
                     "repository": "example/ev", "source": "warm", "has_more": false,
@@ -271,7 +281,12 @@ fn click(window: &mut Window, label: &str) -> bool {
 }
 
 fn open(width: u16, height: u16, dark: bool) -> Window {
-    let mut window = Window::new(Setup::new(Arc::new(Fixture)), width, height, dark);
+    listed(width, height, dark, false)
+}
+
+fn listed(width: u16, height: u16, dark: bool, refused: bool) -> Window {
+    let source = Arc::new(Fixture { refused });
+    let mut window = Window::new(Setup::new(source), width, height, dark);
     window.desk().open_local_review("/work/ev".into());
     settle(&mut window);
     assert!(click(&mut window, "Pull Requests"));
@@ -328,6 +343,8 @@ fn pulls_captures() {
             let mut window = pull(width, 760, dark, 42);
             assert!(click(&mut window, "Changes"));
             save(&mut window, "12-changes");
+            let mut window = listed(width, 760, dark, true);
+            save(&mut window, "13-list-failed");
         }
     }
 }

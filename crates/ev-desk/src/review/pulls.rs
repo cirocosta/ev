@@ -12,6 +12,7 @@ use ev_protocol::github_pulls::PullSummary;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use super::page::{state, text};
+use super::pull::failure;
 use super::summary::{Stamp, StateLook, age, now_ms, state_look};
 use crate::{
     chrome::controls::{Button, Kind, button},
@@ -262,8 +263,6 @@ impl Pulls {
         styles: &Styles,
         marks: &mut Vec<Mark>,
     ) -> Option<(u64, String)> {
-        // Limit the list to a readable column on wide windows.
-        const WIDTH: f32 = 640.0;
         if self.pages.is_empty()
             && let Some(error) = &self.page_error
         {
@@ -445,21 +444,24 @@ fn loading(ui: &mut Ui, styles: &Styles, message: &str) {
     });
 }
 
+/// The list keeps to a readable column on wide windows.
+const WIDTH: f32 = 640.0;
+
 fn retry(ui: &mut Ui, styles: &Styles, message: &str, label: &str) -> bool {
     let mut clicked = false;
-    ui.container(
-        Id::new("pull-error"),
-        &Style::column().gap(space::S8),
-        |ui| {
-            text(ui, styles, "message", message, Type::UI, role::DANGER, true);
-            clicked = button(
-                ui,
-                styles,
-                None,
-                Id::new("retry"),
-                Button::new(Kind::Secondary, label),
-            );
-        },
-    );
+    // over the list's column, whether or not it shows
+    let outer = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(0.0, space::S8))
+        .align(Align::Center, Align::Start);
+    ui.container(Id::new("pull-error"), &outer, |ui| {
+        let column = Style::row()
+            .size(Sizing::grow_between(0.0, WIDTH), Sizing::FIT)
+            .padding(Edges::xy(space::S8, 0.0));
+        ui.container(Id::new("column"), &column, |ui| {
+            let again = Button::new(Kind::Secondary, label);
+            clicked = failure(ui, styles, message, false, Id::new("retry"), again);
+        });
+    });
     clicked
 }

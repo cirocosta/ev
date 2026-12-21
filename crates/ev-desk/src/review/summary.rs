@@ -1176,20 +1176,14 @@ fn facts(
             }
             check_rows(ui, styles, marks, checks, folds);
         }
-        if let Some(labels) = &overview.labels {
+        // most pull requests have none, and that asks nothing of anyone
+        if let Some(labels) = overview.labels.as_ref().filter(|l| !l.names.is_empty()) {
             if overview.reviews.is_some() || overview.checks.is_some() {
                 divider(ui, "above-labels");
             }
             ui.container(Id::new("labels"), &fact_row(), |ui| {
-                let ink = if labels.names.is_empty() {
-                    role::TEXT_2
-                } else {
-                    role::TEXT
-                };
+                let ink = role::TEXT;
                 icons::declare(ui, marks, Id::new("i"), Icon::Tag, icon::ROW, role::TEXT_2);
-                if labels.names.is_empty() {
-                    text(ui, styles, "none", "No labels", Type::UI, ink, false);
-                }
                 for (index, name) in labels.names.iter().enumerate() {
                     let tag = Style::row()
                         .size(Sizing::FIT, Sizing::Fixed(height::INLINE))
