@@ -39,6 +39,8 @@ pub enum Row {
         status: String,
         /// The request before did not have it.
         new: bool,
+        /// What a screen reader says for the row, made with it.
+        spoken: String,
     },
     /// One thing a request had, or could have had.
     Item {
@@ -48,6 +50,7 @@ pub enum Row {
         detail: String,
         size: String,
         new: bool,
+        spoken: String,
     },
 }
 
@@ -78,8 +81,22 @@ impl Row {
     }
 }
 
+/// A row's words for a screen reader: the line, what it is, whether the
+/// request had it, and its summary. A part with nothing to say is left out.
+fn spoken(seq: u64, kind: &str, sent: &str, summary: &str) -> String {
+    let mut words = format!("Line {seq}");
+    for part in [kind, sent, summary] {
+        if !part.is_empty() {
+            words.push_str(", ");
+            words.push_str(part);
+        }
+    }
+    words
+}
+
 pub fn line(line: &JournalLine, mark: Option<Mark>, status: String, new: bool) -> Row {
     Row::Line {
+        spoken: spoken(line.seq, &line.kind, &status, &line.summary),
         seq: line.seq,
         number: line.seq.to_string(),
         kind: std::sync::Arc::clone(&line.kind),
@@ -121,6 +138,7 @@ pub fn context(journal: &Journal, at: usize) -> Vec<Row> {
             };
             bytes += u64::from(part.bytes);
             rows.push(Row::Item {
+                spoken: spoken(item.seq, &part.label, "sent", &part.detail),
                 seq: item.seq,
                 part: Some(item.part),
                 label: part.label.to_string(),
@@ -154,6 +172,7 @@ pub fn context(journal: &Journal, at: usize) -> Vec<Row> {
             share: String::new(),
         });
         rows.extend(absent.into_iter().map(|absent| Row::Item {
+            spoken: spoken(absent.seq, &absent.label, "not sent", &absent.detail),
             seq: absent.seq,
             part: None,
             label: absent.label,
@@ -289,8 +308,7 @@ pub fn show(ui: &mut Ui, styles: &Styles, row: &Row, at: usize, on: bool) -> boo
             });
             return false;
         }
-        Row::Line { summary, .. } => summary,
-        Row::Item { label, .. } => label,
+        Row::Line { spoken, .. } | Row::Item { spoken, .. } => spoken,
     };
     let hovered = ui.hovered() == Some(ui.scoped(id));
     if on {

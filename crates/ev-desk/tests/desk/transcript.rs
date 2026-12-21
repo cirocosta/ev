@@ -733,3 +733,30 @@ fn a_failed_read_is_tried_again_when_the_session_reconnects() {
     bus.connection(true);
     has_line(&mut rig, last + 1);
 }
+
+#[test]
+fn a_rows_accessible_label_says_the_line_its_kind_and_whether_it_was_sent() {
+    let mut rig = Rig::with_journal(&journal());
+    let key = rig.desk().active_key().cloned().expect("the session");
+    rig.desk().open_transcript(&key, None);
+    rig.nudge();
+    read(&mut rig);
+    let page = page(&mut rig);
+    let journal = page.journal();
+    let at = page.request().expect("a request");
+    let last = journal.lines().len();
+    let spoken: Vec<String> = journal.lines()[last - 8..]
+        .iter()
+        .map(|line| {
+            let status = journal.status(line, at);
+            let mut words = format!("Line {}, {}, {status}", line.seq, line.kind);
+            if !line.summary.is_empty() {
+                words = format!("{words}, {}", line.summary);
+            }
+            words
+        })
+        .collect();
+    for words in spoken {
+        assert!(rig.rect_of(&words).is_some(), "no row says {words:?}");
+    }
+}
