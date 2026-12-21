@@ -108,7 +108,7 @@ pub(crate) fn drag_tab<'a>(
 /// The side of a status dot.
 const DOT: f32 = 6.0;
 /// The narrowest a tab gets before the strip scrolls, and the widest.
-const MIN_TAB: f32 = 96.0;
+const MIN_TAB: f32 = 120.0;
 const MAX_TAB: f32 = 216.0;
 /// The room kept at the end of the tabs that no tab covers.
 const DRAG: f32 = space::S16;
@@ -512,14 +512,12 @@ fn one_tab(
             on: false,
             enabled: true,
         };
-        // shown on the pointer's tab and the selected one; its room is
-        // kept on the others
-        if response.hovered() || selected {
-            if icon_button(ui, marks, Id::new("close"), "Close Tab", Icon::X, close) {
-                out.push(close_action);
-            }
-        } else {
-            ui.spacer(Sizing::Fixed(CLOSE), Sizing::Fixed(CLOSE));
+        // shown on the pointer's tab and the selected one; on the others
+        // its room is the title's
+        if (response.hovered() || selected)
+            && icon_button(ui, marks, Id::new("close"), "Close Tab", Icon::X, close)
+        {
+            out.push(close_action);
         }
     });
     if r.clicked() && !out.contains(&close_action) {
