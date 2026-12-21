@@ -417,7 +417,7 @@ impl Desk {
                 tab.host.set_line(line as usize);
             }
         }
-        self.show_file(serial);
+        self.show_file_editor(serial);
         if preview {
             self.open_preview_tab_at(serial, line.checked_sub(1));
         }
@@ -703,6 +703,15 @@ impl Desk {
             .collect()
     }
 
+    /// A source location or an editor prompt must be visible. Apply the
+    /// switch at declaration and cancel a pending switch away from Edit.
+    pub(crate) fn show_file_editor(&mut self, serial: u64) {
+        if let Some(tab) = self.views.file_mut(serial) {
+            tab.toggle_json = tab.json.is_some();
+        }
+        self.show_file(serial);
+    }
+
     /// Puts the file's tab on screen.
     pub fn show_file(&mut self, serial: u64) {
         if self.views.file(serial).is_none() {
@@ -793,7 +802,7 @@ impl Desk {
         } else {
             // the question is on the tab: show it, with its conversation
             // and the keyboard, as showing the file does
-            self.show_file(serial);
+            self.show_file_editor(serial);
         }
         self.again = true;
     }
@@ -848,7 +857,7 @@ impl Desk {
         if JsonFormat::of(&tab.identity.path).is_none() {
             return false;
         }
-        if *tab.host.phase() == Phase::Ready {
+        if *tab.host.phase() == Phase::Ready && tab.host.editor().files.discard.is_none() {
             tab.toggle_json = true;
             self.again = true;
         }
@@ -954,7 +963,7 @@ impl Desk {
                     picked = crate::md_preview_ops::head(ui, &styles, tab.mode);
                 }
                 if *tab.host.phase() == Phase::Ready {
-                    if json_format.is_some() {
+                    if json_format.is_some() && tab.host.editor().files.discard.is_none() {
                         toggle_json = json_preview::toggle(ui, &styles, tab.json.is_some());
                         if let Some(view) = &mut tab.json {
                             view.show(ui, &styles, revision);

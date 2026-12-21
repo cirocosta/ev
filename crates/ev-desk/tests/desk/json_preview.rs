@@ -121,6 +121,55 @@ fn open_preview_shortcut_round_trips_a_dirty_json_lines_tab() {
 }
 
 #[test]
+fn closing_a_json_draft_reveals_the_question_even_with_a_queued_toggle() {
+    let (mut rig, bus) = with_file("fixture.json", "[0]\n");
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.type_text(" ");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.preview_shortcut();
+    wait_label(&mut rig, "Collapse array");
+
+    rig.cmd('w', code::W);
+    assert!(rig.center_of("Cancel").is_some());
+    rig.preview_shortcut();
+    rig.click_label("Cancel");
+    assert!(rig.desk().views().shown_file().unwrap().dirty());
+
+    // Close arrives before the next declaration can apply the menu action.
+    let preview = ev_desk::keys::Action::ToggleFilePreview.menu_id();
+    rig.script.command(ev_host::Command::Menu(preview));
+    let serial = rig.desk().views().shown.unwrap();
+    rig.desk().close_view(serial);
+    rig.nudge();
+    rig.click_label("Discard draft");
+    assert!(rig.desk().views().get(serial).is_none());
+    assert_eq!(bus.file_calls().len(), 1);
+}
+
+#[test]
+fn opening_a_source_line_and_refusing_quit_both_reveal_the_json_editor() {
+    let (mut rig, _) = with_file("records.ndjson", "[0]\n[1]\n");
+    rig.key(Key::char('i'), Modifiers::NONE, code::I);
+    rig.type_text(" ");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.preview_shortcut();
+    wait_label(&mut rig, "Collapse array");
+    rig.desk().open_file("records.ndjson", 2);
+    rig.nudge();
+    assert!(rig.center_of("Preview").is_some());
+    let tab = rig.desk().views().shown_file().unwrap();
+    assert_eq!(tab.host.editor().document().line(), 1);
+
+    rig.preview_shortcut();
+    wait_label(&mut rig, "Collapse array");
+    rig.send(Event::CloseRequested);
+    rig.pump();
+    assert_eq!(rig.desk().notice(), Some(ev_desk::ops::QUIT_BLOCKED));
+    assert!(rig.center_of("Preview").is_some());
+    assert!(rig.desk().views().shown_file().unwrap().dirty());
+}
+
+#[test]
 fn json_preview_honors_remapped_shortcut_and_palette_command() {
     let keymap =
         ev_desk::shortcuts::Keymap::decode(Some(br#"{"app.file_preview":"cmd-shift-p"}"#)).unwrap();

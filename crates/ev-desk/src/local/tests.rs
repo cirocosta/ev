@@ -319,6 +319,27 @@ fn cancelling_a_window_close_keeps_the_draft_until_an_explicit_choice() {
 }
 
 #[test]
+fn closing_the_standalone_json_preview_can_cancel_then_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("records.jsonl");
+    fs::write(&path, "[0]\n").unwrap();
+    let mut rig = Rig::new(&target(&path, Kind::File));
+    rig.settle(|rig| rig.file_ready("records.jsonl"));
+    rig.type_text("[1]\n");
+    rig.click("Preview");
+    rig.settle(|rig| rig.has_label("Collapse array"));
+
+    rig.event(Event::CloseRequested);
+    rig.click("Cancel");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[0]\n");
+    rig.click("Preview");
+    rig.event(Event::CloseRequested);
+    rig.click("Save");
+    rig.settle(|rig| rig.script.host().quit_called);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[1]\n[0]\n");
+}
+
+#[test]
 fn explorer_and_file_picker_open_the_same_workspace_tab() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
