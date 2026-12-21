@@ -138,7 +138,11 @@ fn a_command_that_matches_nothing_says_so_and_never_sends() {
     rig.enter(false);
     assert_eq!(
         composer(&mut rig).notice(),
-        Some("No command matches; Esc to clear the box")
+        Some(if cfg!(target_os = "macos") {
+            "No command matches; ⎋ to clear the box"
+        } else {
+            "No command matches; Esc to clear the box"
+        })
     );
     assert_eq!(text(&mut rig), "/zzz", "the text stays");
     // typing on takes the notice away

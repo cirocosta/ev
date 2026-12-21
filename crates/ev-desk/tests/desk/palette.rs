@@ -251,10 +251,16 @@ fn an_empty_query_suggests_and_typing_filters_and_ranks_an_exact_name_first() {
     rig.type_text("open changes");
     assert_eq!(labels(&mut rig)[0], "Open Changes");
     // an action's second column is its key now
-    assert_eq!(
-        palette(&mut rig).row(0).expect("a row").detail,
+    let shown = if cfg!(target_os = "macos") {
+        "⇧⌘C"
+    } else {
         "Cmd-Shift-C"
-    );
+    };
+    assert_eq!(palette(&mut rig).row(0).expect("a row").detail, shown);
+    // the words still find the key, whatever it looks like
+    rig.cmd('a', code::A);
+    rig.type_text("cmd-shift-c");
+    assert_eq!(labels(&mut rig)[0], "Open Changes");
     // an exact name beats a name that merely contains it
     rig.cmd('a', code::A);
     rig.type_text("quit");

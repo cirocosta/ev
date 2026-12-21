@@ -1899,3 +1899,10 @@ pub fn with_incarnation(journal: &str) -> String {
         1,
     )
 }
+
+/// A key in file form as this system's app shows it.
+pub fn shown(key: &str) -> String {
+    ev_desk::shortcuts::Chord::parse(key)
+        .expect("a key")
+        .to_string()
+}

@@ -412,11 +412,20 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                 caption(
                     ui,
                     Id::new("hint"),
-                    "Tab complete   ·   → open   ·   Enter use",
+                    if cfg!(target_os = "macos") {
+                        "⇥ complete   ·   → open   ·   ↩ use"
+                    } else {
+                        "Tab complete   ·   → open   ·   Enter use"
+                    },
                     &kind,
                 );
             } else if dir.len() > 1 {
-                caption(ui, Id::new("hint"), "→ open   ·   Enter use", &kind);
+                let hint = if cfg!(target_os = "macos") {
+                    "→ open   ·   ↩ use"
+                } else {
+                    "→ open   ·   Enter use"
+                };
+                caption(ui, Id::new("hint"), hint, &kind);
             }
             return;
         }

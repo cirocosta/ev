@@ -598,7 +598,11 @@ fn narrow_list_owns_a_finite_viewport_and_reaches_its_last_row() {
     let last = rig.desk().archive_rect(59).unwrap();
     assert!(last.1 > first.1, "list fills a finite viewport: {last:?}");
     let hint = rig
-        .rect_of("Up / Down to browse · Enter to open")
+        .rect_of(if cfg!(target_os = "macos") {
+            "↑ / ↓ to browse · ↩ to open"
+        } else {
+            "Up / Down to browse · Enter to open"
+        })
         .expect("list navigation hint");
     assert!(last.1 + last.3 <= hint.1, "the list stops above its hint");
     let selected = rig.desk().archive_selected().cloned();

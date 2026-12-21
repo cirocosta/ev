@@ -145,6 +145,13 @@ impl Item {
             && self.target == other.target
     }
 
+    /// Matches `metadata` in place of the context: an action's key is
+    /// shown in symbols and searched in words.
+    pub(crate) fn searched_as(mut self, metadata: &str) -> Self {
+        self.fields = search::Fields::new(&self.label, metadata);
+        self
+    }
+
     /// An item whose match context is its detail.
     pub fn new(kind: &'static str, label: String, detail: String, target: Target) -> Self {
         #[cfg(feature = "probe")]
@@ -269,9 +276,13 @@ impl Item {
 
     /// What the footer says Enter does.
     pub fn hint(&self) -> &'static str {
+        let mac = cfg!(target_os = "macos");
         match self.target {
+            Target::Command(_) if mac => "↩ to write command into message box",
             Target::Command(_) => "Enter to write command into message box",
+            Target::Action(_) if mac => "↩ to run action",
             Target::Action(_) => "Enter to run action",
+            _ if mac => "↩ to open",
             _ => "Enter to open",
         }
     }
@@ -1099,8 +1110,11 @@ impl Palette {
         }
         let key = (self.selected, self.len());
         if self.count.0 != Some(key) {
-            let tail =
-                "\u{b7} Ctrl+1\u{2013}6 scope \u{b7} \u{2191}\u{2193} select \u{b7} Esc close";
+            let tail = if cfg!(target_os = "macos") {
+                "\u{b7} ⌃1\u{2013}6 scope \u{b7} \u{2191}\u{2193} select \u{b7} ⎋ close"
+            } else {
+                "\u{b7} Ctrl+1\u{2013}6 scope \u{b7} \u{2191}\u{2193} select \u{b7} Esc close"
+            };
             self.count.1 = match key.0 {
                 Some(at) => format!("{} of {} results {tail}", at + 1, key.1),
                 None => format!("{} results {tail}", key.1),

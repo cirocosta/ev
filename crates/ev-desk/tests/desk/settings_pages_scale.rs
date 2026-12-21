@@ -177,7 +177,7 @@ fn a_command_is_a_list_row_whose_buttons_show_under_the_pointer() {
     let (left, right) = edges(&rig, "Keyboard shortcuts", "Reset all");
     let row = node(&rig, Role::ListItem, "Open Settings");
     let name = node(&rig, Role::Label, "Open Settings");
-    let key = node(&rig, Role::Label, "Cmd-,");
+    let key = node(&rig, Role::Label, &crate::common::shown("cmd-,"));
     let mut off = Vec::new();
     if !near(row.h, 32.0) || !near(row.x, left - BLEED) || !near(name.x, left) {
         off.push(format!("row {row:?}, name at {}", name.x));

@@ -902,9 +902,17 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
                 .as_ref()
                 .is_none_or(|base| base.title.as_ref() != current);
         let blocked = if offer || edit.offered_title.is_some() {
-            Some("Review the current title \u{b7} Esc to cancel")
+            Some(if cfg!(target_os = "macos") {
+                "Review the current title \u{b7} ⎋ to cancel"
+            } else {
+                "Review the current title \u{b7} Esc to cancel"
+            })
         } else if edit.awaits_title() {
-            Some("Waiting for the current title \u{b7} Esc to cancel")
+            Some(if cfg!(target_os = "macos") {
+                "Waiting for the current title \u{b7} ⎋ to cancel"
+            } else {
+                "Waiting for the current title \u{b7} Esc to cancel"
+            })
         } else {
             None
         };
@@ -1124,7 +1132,7 @@ pub(super) fn edit_box(
             let text = if edit.saving {
                 "Saving"
             } else {
-                blocked.unwrap_or("Enter to save \u{b7} Esc to cancel")
+                blocked.unwrap_or(crate::chrome::memory::HINT)
             };
             ui.label(Id::new("h"), text, &look.small, false);
         });

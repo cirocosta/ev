@@ -153,7 +153,7 @@ impl Desk {
             self.settings.shortcuts.recording = Some(Recording {
                 id: "app.settings",
                 candidate: chord,
-                shown: "Cmd-Q".into(),
+                shown: chord.map(|c| c.to_string()).unwrap_or_default(),
                 error,
             });
         }

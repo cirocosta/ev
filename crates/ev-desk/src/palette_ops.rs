@@ -18,7 +18,9 @@ use ev_ui::{Id, Ui};
 use rustc_hash::FxHashMap;
 
 use crate::app::Desk;
+use crate::keys::Action;
 use crate::palette::{self, Files, Item, Palette, Return, Scope, Target};
+use crate::shortcuts::Chord;
 
 #[cfg(test)]
 pub(crate) mod refresh_test;
@@ -93,6 +95,14 @@ impl Focused {
             None => Return::Nowhere,
         }
     }
+}
+
+/// A palette row for an action: its key shown as the system writes it
+/// and searched in words, so "cmd" finds it everywhere.
+fn action_item(name: &str, chord: Option<Chord>, action: Action) -> Item {
+    let shown = chord.map(|c| c.to_string()).unwrap_or_default();
+    let words = chord.map(|c| c.words()).unwrap_or_default();
+    Item::new("Action", name.to_owned(), shown, Target::Action(action)).searched_as(&words)
 }
 
 impl Desk {
@@ -195,11 +205,13 @@ impl Desk {
         if self.tabs.active_tab().is_some() {
             // the box's command is in the catalog but not in the table of
             // the application's: the row runs the same opening as Ctrl-G
-            items.push(Item::new(
-                "Action",
-                "Edit Message in Editor".to_owned(),
-                self.keys.key_of("composer.edit").unwrap_or_default(),
-                Target::Action(crate::keys::Action::EditDraft),
+            items.push(action_item(
+                "Edit Message in Editor",
+                self.keys
+                    .keymap()
+                    .binding("composer.edit")
+                    .and_then(|binding| binding.chord),
+                Action::EditDraft,
             ));
         }
         for (name, key, action) in self.keys.actions() {
@@ -209,12 +221,7 @@ impl Desk {
             {
                 continue;
             }
-            items.push(Item::new(
-                "Action",
-                name.to_owned(),
-                key,
-                Target::Action(action),
-            ));
+            items.push(action_item(name, key, action));
         }
         items
     }
@@ -433,7 +440,7 @@ impl Desk {
                 }
             }
             // the editor takes the keyboard, not the box
-            Target::Action(crate::keys::Action::EditDraft) => self.open_draft(),
+            Target::Action(Action::EditDraft) => self.open_draft(),
             Target::Action(action) => {
                 self.focus_composer();
                 self.run(action);

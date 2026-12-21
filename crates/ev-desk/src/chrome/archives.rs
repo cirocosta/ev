@@ -315,7 +315,11 @@ fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
         words(
             ui,
             Id::new("l"),
-            "Up / Down to browse \u{b7} Enter to open",
+            if cfg!(target_os = "macos") {
+                "↑ / ↓ to browse \u{b7} ↩ to open"
+            } else {
+                "Up / Down to browse \u{b7} Enter to open"
+            },
             &typed(styles, Type::CAPTION, role::TEXT_2),
             (bleed::CHROME, true),
         );

@@ -7,8 +7,11 @@
 //!   order `fn ctrl alt cmd shift`, such as `cmd-shift-p` or
 //!   `ctrl-alt-left`. This is the form the old viewer wrote and its
 //!   parser accepts.
-//! - **Display form** (`Display`), for menus and help: `Cmd-Shift-P`,
-//!   `Cmd-Ctrl-Alt-Right`, `Esc`.
+//! - **Shown form** (`Display`), for menus and help: on macOS apple's
+//!   symbols with no separators, `⇧⌘P`, `⌃⌥⌘→`, `⎋`; elsewhere the
+//!   words.
+//! - **Words** ([`Chord::words`]), on every system: `Cmd-Shift-P`,
+//!   `Cmd-Ctrl-Alt-Right`, `Esc`. For what is spoken or searched.
 //!
 //! The parser also accepts `control`, `option`, `opt`, `command`, `super`,
 //! `win`, `esc`, and `return`, in any case and order, and writes the
@@ -131,6 +134,27 @@ impl Named {
                 .find(|(_, candidate)| *candidate == named)
                 .map_or_else(String::new, |(name, _)| (*name).to_owned()),
         }
+    }
+
+    /// apple's symbol; none for Space and the function keys, which macOS
+    /// writes as words.
+    fn symbol(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Enter => "↩",
+            Self::Escape => "⎋",
+            Self::Tab => "⇥",
+            Self::Backspace => "⌫",
+            Self::Delete => "⌦",
+            Self::Left => "←",
+            Self::Right => "→",
+            Self::Up => "↑",
+            Self::Down => "↓",
+            Self::Home => "↖",
+            Self::End => "↘",
+            Self::PageUp => "⇞",
+            Self::PageDown => "⇟",
+            Self::Space | Self::F(_) => return None,
+        })
     }
 
     fn display_name(self) -> String {
@@ -279,9 +303,11 @@ impl Chord {
     }
 }
 
-impl fmt::Display for Chord {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Chord {
+    /// The key in words, such as `Cmd-Shift-P`.
+    pub fn words(&self) -> String {
         let m = self.modifiers;
+        let mut text = String::new();
         for (on, name) in [
             (m.function, "Fn-"),
             (m.cmd, "Cmd-"),
@@ -290,13 +316,50 @@ impl fmt::Display for Chord {
             (m.shift, "Shift-"),
         ] {
             if on {
-                out.write_str(name)?;
+                text.push_str(name);
             }
         }
         match self.key {
-            Key::Char(c) => write!(out, "{}", c.to_uppercase()),
-            Key::Named(named) => out.write_str(&named.display_name()),
+            Key::Char(c) => text.extend(c.to_uppercase()),
+            Key::Named(named) => text.push_str(&named.display_name()),
         }
+        text
+    }
+
+    /// The key as macOS menus write it, such as `⇧⌘P`: the modifiers in
+    /// apple's order and no separators.
+    fn symbols(&self) -> String {
+        let m = self.modifiers;
+        let mut text = String::new();
+        for (on, symbol) in [
+            (m.function, "fn"),
+            (m.ctrl, "⌃"),
+            (m.alt, "⌥"),
+            (m.shift, "⇧"),
+            (m.cmd, "⌘"),
+        ] {
+            if on {
+                text.push_str(symbol);
+            }
+        }
+        match self.key {
+            Key::Char(c) => text.extend(c.to_uppercase()),
+            Key::Named(named) => match named.symbol() {
+                Some(symbol) => text.push_str(symbol),
+                None => text.push_str(&named.display_name()),
+            },
+        }
+        text
+    }
+}
+
+impl fmt::Display for Chord {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(&if cfg!(target_os = "macos") {
+            self.symbols()
+        } else {
+            self.words()
+        })
     }
 }
 

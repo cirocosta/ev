@@ -769,16 +769,13 @@ fn editing_the_title_sends_it_and_escape_cancels() {
     let title = node_from(&rig, "hi", 272.0)
         .expect("the title in the panel: the first prompt names a session no one named");
     click_at(&mut rig, title);
-    assert!(
-        labelled(&rig, "Enter to save \u{b7} Esc to cancel"),
-        "the editor is open"
-    );
+    assert!(labelled(&rig, HINT), "the editor is open");
     rig.key(
         ev_host::Key::Escape,
         ev_host::Modifiers::NONE,
         ev_host::code::ESCAPE,
     );
-    assert!(!labelled(&rig, "Enter to save \u{b7} Esc to cancel"));
+    assert!(!labelled(&rig, HINT));
     assert!(bus.sent().is_empty(), "nothing was sent");
     let title = node_from(&rig, "hi", 272.0).expect("the title");
     click_at(&mut rig, title);
@@ -812,7 +809,7 @@ fn set_a_goal_opens_the_description_editor() {
     assert!(labelled(&rig, "What is this session for?"));
 }
 
-const HINT: &str = "Enter to save \u{b7} Esc to cancel";
+const HINT: &str = ev_desk::chrome::memory::HINT;
 
 fn session() -> ev_live::SessionKey {
     ev_live::SessionKey::new("alpha", "fixture")

@@ -160,7 +160,14 @@ impl Table {
                 Row {
                     id: b.entry.id,
                     name: b.entry.name,
-                    haystack: format!("{} {} {}", b.entry.name, b.entry.id, shown).to_lowercase(),
+                    // the words too: a search for "cmd" finds ⌘ keys
+                    haystack: format!(
+                        "{} {} {} {shown}",
+                        b.entry.name,
+                        b.entry.id,
+                        b.chord.map(|c| c.words()).unwrap_or_default(),
+                    )
+                    .to_lowercase(),
                     key,
                     modified: b.modified(),
                     composer: b.entry.scope == Scope::Composer,
@@ -272,6 +279,20 @@ mod tests {
         let mut event = KeyEvent::new(KeyState::Down, key);
         event.modifiers = modifiers;
         event
+    }
+
+    #[test]
+    fn a_search_finds_a_key_in_words_and_as_shown() {
+        let table = Table::new(&Keymap::defaults());
+        let shown = Chord::parse("cmd-shift-c").expect("a key").to_string();
+        for query in ["cmd-shift-c", "Cmd-Shift-C", &shown] {
+            let found: Vec<_> = table
+                .matching(query)
+                .into_iter()
+                .map(|at| table.rows[at].id)
+                .collect();
+            assert_eq!(found, ["app.changes"], "{query}");
+        }
     }
 
     #[test]

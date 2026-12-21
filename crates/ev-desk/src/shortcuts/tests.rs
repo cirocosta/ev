@@ -1,7 +1,7 @@
 use super::*;
 
 /// `docs/desk.md`, "Application shortcuts" and "Message box
-/// shortcuts": ID, default as the viewer shows it ("" for none).
+/// shortcuts": ID, default in words ("" for none).
 const DOCUMENTED: &[(&str, &str)] = &[
     ("app.quit", "Cmd-Q"),
     ("app.settings", "Cmd-,"),
@@ -78,7 +78,10 @@ fn the_defaults_are_the_documented_table() {
     let shown: Vec<(&str, String)> = keymap
         .bindings()
         .iter()
-        .map(|binding| (binding.entry.id, binding.shown()))
+        .map(|binding| {
+            let words = binding.chord.map(|chord| chord.words());
+            (binding.entry.id, words.unwrap_or_default())
+        })
         .collect();
     let mut documented: Vec<(&str, String)> = DOCUMENTED
         .iter()
@@ -381,8 +384,8 @@ fn the_list_for_a_palette_is_in_catalog_order_with_names() {
     let keymap = Keymap::defaults();
     let first = keymap.bindings().first().unwrap();
     assert_eq!(
-        (first.entry.name, first.shown().as_str()),
-        ("Quit", "Cmd-Q")
+        (first.entry.name, first.shown()),
+        ("Quit", chord("cmd-q").to_string())
     );
     let names: Vec<_> = keymap.bindings().iter().map(|b| b.entry.name).collect();
     assert_eq!(names.len(), CATALOG.len());

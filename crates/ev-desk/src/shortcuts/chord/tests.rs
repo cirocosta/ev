@@ -84,18 +84,45 @@ fn errors_carry_the_user_facing_text() {
 }
 
 #[test]
-fn display_matches_the_documented_names() {
-    let shown = |text: &str| parse(text).to_string();
-    assert_eq!(shown("cmd-shift-c"), "Cmd-Shift-C");
-    assert_eq!(shown("cmd-alt-shift-r"), "Cmd-Alt-Shift-R");
-    assert_eq!(shown("ctrl-alt-cmd-right"), "Cmd-Ctrl-Alt-Right");
-    assert_eq!(shown("ctrl-`"), "Ctrl-`");
-    assert_eq!(shown("cmd-,"), "Cmd-,");
-    assert_eq!(shown("escape"), "Esc");
-    assert_eq!(shown("cmd-enter"), "Cmd-Enter");
-    assert_eq!(shown("cmd-alt-="), "Cmd-Alt-=");
-    assert_eq!(shown("cmd-pagedown"), "Cmd-PageDown");
-    assert_eq!(shown("f12"), "F12");
+fn words_and_symbols_match_the_documented_names() {
+    // file form, words, apple's symbols
+    for (text, words, symbols) in [
+        ("cmd-shift-c", "Cmd-Shift-C", "⇧⌘C"),
+        ("cmd-alt-shift-r", "Cmd-Alt-Shift-R", "⌥⇧⌘R"),
+        ("ctrl-alt-cmd-right", "Cmd-Ctrl-Alt-Right", "⌃⌥⌘→"),
+        (
+            "fn-ctrl-alt-cmd-shift-a",
+            "Fn-Cmd-Ctrl-Alt-Shift-A",
+            "fn⌃⌥⇧⌘A",
+        ),
+        ("ctrl-`", "Ctrl-`", "⌃`"),
+        ("cmd-,", "Cmd-,", "⌘,"),
+        ("escape", "Esc", "⎋"),
+        ("cmd-enter", "Cmd-Enter", "⌘↩"),
+        ("shift-tab", "Shift-Tab", "⇧⇥"),
+        ("cmd-backspace", "Cmd-Backspace", "⌘⌫"),
+        ("delete", "Delete", "⌦"),
+        ("alt-up", "Alt-Up", "⌥↑"),
+        ("alt-down", "Alt-Down", "⌥↓"),
+        ("cmd-left", "Cmd-Left", "⌘←"),
+        ("home", "Home", "↖"),
+        ("end", "End", "↘"),
+        ("pageup", "PageUp", "⇞"),
+        ("cmd-pagedown", "Cmd-PageDown", "⌘⇟"),
+        ("cmd-alt-=", "Cmd-Alt-=", "⌥⌘="),
+        ("alt-space", "Alt-Space", "⌥Space"),
+        ("f12", "F12", "F12"),
+    ] {
+        let chord = parse(text);
+        assert_eq!(chord.words(), words, "{text}");
+        assert_eq!(chord.symbols(), symbols, "{text}");
+        let shown = if cfg!(target_os = "macos") {
+            symbols
+        } else {
+            words
+        };
+        assert_eq!(chord.to_string(), shown, "{text}");
+    }
 }
 
 #[test]

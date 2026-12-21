@@ -500,7 +500,11 @@ fn read_grammar(token: &str) -> Reading {
             Reading::Partial {
                 kind: Kind::Git,
                 what: "GitHub repository",
-                expect: "OWNER/REPO \u{b7} esc keeps it as text",
+                expect: if cfg!(target_os = "macos") {
+                    "OWNER/REPO \u{b7} ⎋ keeps it as text"
+                } else {
+                    "OWNER/REPO \u{b7} esc keeps it as text"
+                },
             }
         } else {
             Reading::Prefixes(fits)
@@ -1793,6 +1797,23 @@ fn fact(ui: &mut Ui, styles: &Styles, id: Id, label: &str, value: &str) {
     });
 }
 
+/// The legends' keys, as this system's keyboard marks them.
+const ESC: &str = if cfg!(target_os = "macos") {
+    "⎋"
+} else {
+    "esc"
+};
+const INSERT: &str = if cfg!(target_os = "macos") {
+    "⇥ ↩"
+} else {
+    "tab \u{21b5}"
+};
+const ATTACH: &str = if cfg!(target_os = "macos") {
+    "space ⇥ ↩"
+} else {
+    "space tab \u{21b5}"
+};
+
 /// Keys and what they do, at the right of the strip: each key in a
 /// small cap, its word after it.
 fn keycaps(ui: &mut Ui, styles: &Styles, keys: &[(&str, &str)]) {
@@ -1873,8 +1894,8 @@ pub(crate) fn strip(
                         styles,
                         &[
                             ("\u{2191}\u{2193}", "choose"),
-                            ("tab \u{21b5}", "insert"),
-                            ("esc", "keep as text"),
+                            (INSERT, "insert"),
+                            (ESC, "keep as text"),
                         ],
                     );
                 });
@@ -1955,7 +1976,7 @@ pub(crate) fn strip(
                         &ink(&styles.label, role::TEXT_2),
                         false,
                     );
-                    keycaps(ui, styles, &[("esc", "keep as text")]);
+                    keycaps(ui, styles, &[(ESC, "keep as text")]);
                 });
             }
             Reading::Ready {
@@ -1975,11 +1996,7 @@ pub(crate) fn strip(
                     );
                     ui.label(Id::new("t"), title, &styles.ui_medium, false);
                     ui.label(Id::new("d"), detail, &ink(&styles.ui, role::TEXT_2), false);
-                    keycaps(
-                        ui,
-                        styles,
-                        &[("space tab \u{21b5}", "attach"), ("esc", "keep as text")],
-                    );
+                    keycaps(ui, styles, &[(ATTACH, "attach"), (ESC, "keep as text")]);
                 });
                 if !facts.is_empty() {
                     let line = Style::row()
@@ -2016,7 +2033,7 @@ pub(crate) fn strip(
                         false,
                     );
                     ui.label(Id::new("w"), why, &ink(&styles.label, role::DANGER), true);
-                    keycaps(ui, styles, &[("esc", "keep as text")]);
+                    keycaps(ui, styles, &[(ESC, "keep as text")]);
                 });
             }
         }

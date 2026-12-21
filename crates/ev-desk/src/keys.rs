@@ -313,7 +313,11 @@ impl Keys {
 
     /// How the message box says to clear it while commands show.
     pub fn clear_hint(&self) -> &'static str {
-        "Esc to clear the box"
+        if cfg!(target_os = "macos") {
+            "⎋ to clear the box"
+        } else {
+            "Esc to clear the box"
+        }
     }
 
     /// The product's defaults.
@@ -341,9 +345,8 @@ impl Keys {
     }
 
     /// The actions the palette lists: every application command but Open
-    /// Palette, in catalog order, with its name and its key now (empty
-    /// when it has none).
-    pub fn actions(&self) -> Vec<(&'static str, String, Action)> {
+    /// Palette, in catalog order, with its name and its key now.
+    pub fn actions(&self) -> Vec<(&'static str, Option<Chord>, Action)> {
         self.keymap
             .bindings()
             .iter()
@@ -351,8 +354,7 @@ impl Keys {
             .filter(|b| b.entry.id != "app.palette")
             .filter_map(|b| {
                 let (_, action) = COMMANDS.iter().find(|(id, _)| *id == b.entry.id)?;
-                let key = b.chord.map(|c| c.to_string()).unwrap_or_default();
-                Some((b.entry.name, key, *action))
+                Some((b.entry.name, b.chord, *action))
             })
             .collect()
     }
@@ -360,14 +362,14 @@ impl Keys {
     /// The key of the command `id` as shown, when it has one.
     pub fn key_of(&self, id: &str) -> Option<String> {
         let fixed = match id {
-            "composer.send" => Some("Enter"),
-            "composer.queue" => Some("Cmd-Enter"),
-            "composer.newline" => Some("Shift-Enter"),
-            "composer.interrupt" => Some("Esc"),
+            "composer.send" => Some("enter"),
+            "composer.queue" => Some("cmd-enter"),
+            "composer.newline" => Some("shift-enter"),
+            "composer.interrupt" => Some("escape"),
             _ => None,
         };
         if let Some(key) = fixed {
-            return Some(key.to_owned());
+            return Chord::parse(key).ok().map(|chord| chord.to_string());
         }
         let shown = self.keymap.binding(id)?.shown();
         (!shown.is_empty()).then_some(shown)

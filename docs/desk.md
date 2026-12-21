@@ -468,6 +468,10 @@ workspace and may show partial results while folders load. Use Up/Down and
 Enter or Tab to select; Esc closes. A slash command from the palette is
 inserted into the message box, not run.
 
+On macOS the app shows keys with Apple's symbols, so Cmd-Shift-C reads
+⇧⌘C in menus, the palette, Settings and hints. This page and the shortcuts
+file use words, and search accepts them.
+
 Remap the following actions in Settings > **Shortcuts**. The overrides live
 in `$EV_STATE/view-shortcuts.json` (action ID to chord such as
 `"cmd-shift-p"`, or `null` to unbind). On invalid files or concurrent edits,

@@ -1094,7 +1094,14 @@ fn the_message_draft_is_kept_while_a_question_is_answered() {
             .expect("draft note");
         let right = geometry
             .iter()
-            .find(|node| node.label().starts_with("Enter to continue"))
+            .find(|node| {
+                let enter = if cfg!(target_os = "macos") {
+                    "↩"
+                } else {
+                    "Enter"
+                };
+                node.label().starts_with(&format!("{enter} to continue"))
+            })
             .expect("keyboard instruction");
         let footer = geometry
             .node(left.parent().expect("footer"))

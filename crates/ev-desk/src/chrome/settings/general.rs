@@ -338,7 +338,11 @@ pub fn body(ui: &mut Ui, styles: &Styles, facts: &Facts, edits: &mut General) ->
         let dictation = Words {
             id: "dictation",
             title: "System-wide dictation",
-            description: "Hold left Option-Space in any app to type into the focused field.",
+            description: if cfg!(target_os = "macos") {
+                "Hold left ⌥Space in any app to type into the focused field."
+            } else {
+                "Hold left Option-Space in any app to type into the focused field."
+            },
             switch: "System-wide dictation switch",
         };
         out.dictation = preference(ui, styles, &dictation, edits.dictation_on, enabled);

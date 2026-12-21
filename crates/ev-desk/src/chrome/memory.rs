@@ -48,7 +48,11 @@ pub const UNDO_FOR: Duration = Duration::from_secs(10);
 /// What the field asks for.
 const PLACEHOLDER: &str = "A fact in one or two sentences";
 /// What the field says under it.
-pub const HINT: &str = "Enter to save \u{b7} Esc to cancel";
+pub const HINT: &str = if cfg!(target_os = "macos") {
+    "↩ to save \u{b7} ⎋ to cancel"
+} else {
+    "Enter to save \u{b7} Esc to cancel"
+};
 
 /// The empty session panel's line.
 pub const EMPTY_SESSION: &str = "This session used no memory yet.";

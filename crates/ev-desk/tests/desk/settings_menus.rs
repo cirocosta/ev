@@ -77,16 +77,17 @@ fn a_recording_takes_the_keys_the_menus_would_claim() {
         "no menu holds a key while one is recorded: {:?}",
         keys(&rig)
     );
-    for (c, hardware, shown) in [
-        ('w', code::W, "Cmd-W"),
-        ('n', code::N, "Cmd-N"),
-        (',', code::COMMA, "Cmd-,"),
-        ('q', code::Q, "Cmd-Q"),
+    for (c, hardware) in [
+        ('w', code::W),
+        ('n', code::N),
+        (',', code::COMMA),
+        ('q', code::Q),
     ] {
+        let shown = &crate::common::shown(&format!("cmd-{c}"));
         rig.cmd(c, hardware);
         assert_eq!(
             rig.desk().shortcut_candidate().map(|(shown, _)| shown),
-            Some(shown),
+            Some(shown.as_str()),
             "{shown} is recorded, not run"
         );
         assert!(rig.desk().settings_open(), "{shown} ran no command");

@@ -79,3 +79,64 @@ fn save_drag_frame(window: &mut Window, directory: &std::path::Path, step: u8) {
     window.script.advance(std::time::Duration::from_millis(50));
     window.save(directory, &format!("drag-{step:02}"));
 }
+
+/// Where keys are written: the view menu, the palette, the shortcuts
+/// page and the canvas's help line.
+#[test]
+#[ignore = "explicit offscreen capture; EV_SHORTCUT_CAPTURE names the output directory"]
+fn shortcut_captures() {
+    use crate::palette::Scope;
+    use crate::settings::Tab;
+
+    let directory = std::path::PathBuf::from(
+        std::env::var_os("EV_SHORTCUT_CAPTURE").expect("capture directory"),
+    );
+    std::fs::create_dir_all(&directory).expect("capture directory");
+    for (ink, dark) in [("light", false), ("dark", true)] {
+        let (setup, _firehose) = crate::showcase::setup(
+            ev_live::Params {
+                sessions: 3,
+                summary_changes_per_sec: 0.0,
+                events_per_sec: 0.0,
+                ..ev_live::Params::default()
+            },
+            1,
+        );
+        let mut window = Window::new(setup, 1000, 720, dark);
+        let mut pose = |name: &str, set: &dyn Fn(&mut crate::app::Desk)| {
+            // the rows come from workers: give them a moment
+            for step in 0..60 {
+                if step == 10 {
+                    set(window.desk());
+                }
+                window.draw();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            window.save(&directory, &format!("{name}-{ink}"));
+        };
+        pose("view-menu", &|desk| desk.stage_view_menu(1));
+        pose("palette", &|desk| {
+            desk.view_menu = None;
+            desk.toggle_palette(Scope::Actions);
+        });
+        pose("palette-move", &|desk| {
+            if let Some(palette) = desk.palette_mut() {
+                palette.query.set_text("cmd-alt");
+                palette.filter("cmd-alt");
+            }
+        });
+        pose("canvas-help", &|desk| {
+            desk.toggle_palette(Scope::Actions);
+            if let Some(at) = desk.tabs.active() {
+                desk.begin_canvas(at);
+            }
+        });
+        pose("settings-shortcuts", &|desk| {
+            desk.canvas = None;
+            desk.pose_settings(Tab::Shortcuts, false);
+        });
+        pose("settings-recording", &|desk| {
+            desk.pose_settings(Tab::Shortcuts, true);
+        });
+    }
+}

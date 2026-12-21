@@ -86,7 +86,9 @@ fn small(
 }
 
 /// A key in a keycap: the `mono` role on `fill_1`, [`height::INLINE`]
-/// tall. A command with no key says so in the second ink, with no cap.
+/// tall, but the `label` role for macOS's symbols, which the fallback
+/// draws small in a monospace cell. A command with no key says so in the
+/// second ink, with no cap.
 fn keycap(ui: &mut Ui, styles: &Styles, key: &str) {
     if key == "Unbound" {
         ui.label(
@@ -97,6 +99,11 @@ fn keycap(ui: &mut Ui, styles: &Styles, key: &str) {
         );
         return;
     }
+    let face = if cfg!(target_os = "macos") {
+        Type::LABEL
+    } else {
+        Type::MONO
+    };
     let cap = Style::row()
         .size(Sizing::FIT, Sizing::Fixed(height::INLINE))
         .padding(Edges::xy(space::S4, 0.0))
@@ -104,12 +111,7 @@ fn keycap(ui: &mut Ui, styles: &Styles, key: &str) {
         .fill(Paint::indexed(role::FILL_1))
         .align(Align::Center, Align::Center);
     ui.container(Id::new("key"), &cap, |ui| {
-        ui.label(
-            Id::new("l"),
-            key,
-            &typed(styles, Type::MONO, role::TEXT),
-            false,
-        );
+        ui.label(Id::new("l"), key, &typed(styles, face, role::TEXT), false);
     });
 }
 

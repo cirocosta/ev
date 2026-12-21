@@ -145,7 +145,6 @@ impl Desk {
             }
             return;
         }
-        let send_key = self.keys.key_of("composer.send");
         let saving = self.file_tabs().any_saving();
         let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
@@ -222,12 +221,9 @@ impl Desk {
                 };
                 composer.set_box(&again);
             }
-            let hint = send_key.map_or_else(
-                || "Press Enter again".to_owned(),
-                |k| format!("Press {k} again"),
-            );
+            // a sentence names the key; symbols are for keys and legends
             composer.say(format!(
-                "{} has control. {hint} to take control and {}.",
+                "{} has control. Press Enter again to take control and {}.",
                 capitalized(composer::who(&client)),
                 what(command),
             ));

@@ -598,10 +598,12 @@ fn footer(ui: &mut Ui, form: &Form, view: &View, muted: &TextStyle) {
         ui.label(Id::new("left"), left, muted, false);
         let fill = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
         ui.container(Id::new("fill"), &fill, |_| {});
-        let right = if ui.focused() == Some(ui.scoped(Id::new("answer"))) {
-            "Enter to continue \u{b7} Esc for option shortcuts"
-        } else {
-            "Enter to continue \u{b7} click the field to write an answer"
+        let typing = ui.focused() == Some(ui.scoped(Id::new("answer")));
+        let right = match (typing, cfg!(target_os = "macos")) {
+            (true, true) => "↩ to continue \u{b7} ⎋ for option shortcuts",
+            (true, false) => "Enter to continue \u{b7} Esc for option shortcuts",
+            (false, true) => "↩ to continue \u{b7} click the field to write an answer",
+            (false, false) => "Enter to continue \u{b7} click the field to write an answer",
         };
         let _ = form;
         ui.label(Id::new("right"), right, muted, true);

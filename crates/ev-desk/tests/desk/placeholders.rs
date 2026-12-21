@@ -170,7 +170,7 @@ fn details_edit_instructions_have_readable_contrast() {
         .expect("Details title")
         .rect();
     rig.click(title.x + title.w / 2.0, title.y + title.h / 2.0);
-    assert_readable_in_both_themes(&mut rig, "Enter to save · Esc to cancel", role::BG);
+    assert_readable_in_both_themes(&mut rig, ev_desk::chrome::memory::HINT, role::BG);
     bus.hold(true);
     rig.type_text(" edited");
     rig.enter(false);

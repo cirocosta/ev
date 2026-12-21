@@ -100,7 +100,7 @@ fn a_rebound_command_runs_from_its_new_key_at_once_and_not_from_the_old_one() {
     let read = Keymap::decode(Some(&std::fs::read(&w.shortcuts).expect("read"))).expect("decode");
     assert_eq!(
         read.binding("app.settings").expect("binding").shown(),
-        "Cmd-U"
+        crate::common::shown("cmd-u")
     );
     // no restart: the menu's key equivalent moved with it
     assert_eq!(open_settings_key(rig), Some('u'));
@@ -141,7 +141,10 @@ fn a_key_another_command_holds_is_refused_in_the_old_words() {
     assert!(!rig.desk().quit_requested());
     assert_eq!(
         rig.desk().shortcut_candidate(),
-        Some(("Cmd-Q", Some("Open Settings conflicts with Quit.")))
+        Some((
+            crate::common::shown("cmd-q").as_str(),
+            Some("Open Settings conflicts with Quit.")
+        ))
     );
     let before = rig.desk().settings_consumed();
     rig.click_label("Save");
@@ -228,7 +231,10 @@ fn a_file_that_changed_since_it_was_read_stops_the_save_and_keeps_the_edit() {
         "the other writer's file stays"
     );
     // the recorded key is still on screen, and Reload takes the file
-    assert_eq!(rig.desk().shortcut_candidate().expect("kept").0, "Cmd-U");
+    assert_eq!(
+        rig.desk().shortcut_candidate().expect("kept").0,
+        crate::common::shown("cmd-u")
+    );
     let before = rig.desk().settings_consumed();
     rig.click_label("Retry / Reload");
     rig.settle("the reload answered", |d| d.settings_consumed() > before);

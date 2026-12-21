@@ -319,12 +319,17 @@ fn the_palette_lists_the_terminal_commands_with_their_keys_and_runs_them() {
             .map(|item| (item.label.clone(), item.detail.clone()))
             .collect()
     };
+    let (open, new) = if cfg!(target_os = "macos") {
+        ("⌃`", "⌘T")
+    } else {
+        ("Ctrl-`", "Cmd-T")
+    };
     assert!(
-        rows.contains(&("Open Terminal".to_owned(), "Ctrl-`".to_owned())),
+        rows.contains(&("Open Terminal".to_owned(), open.to_owned())),
         "{rows:?}"
     );
     assert!(
-        rows.contains(&("New Terminal".to_owned(), "Cmd-T".to_owned())),
+        rows.contains(&("New Terminal".to_owned(), new.to_owned())),
         "{rows:?}"
     );
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
