@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{Rig, calm, png};
@@ -21,6 +21,12 @@ pub struct Server {
     title: Mutex<Option<String>>,
     /// How many requests for the capabilities fail first.
     failing: std::sync::atomic::AtomicUsize,
+    /// The listed session is an ordinary one.
+    plain: AtomicBool,
+    /// The server has no assistant.
+    without: AtomicBool,
+    /// How many requests for the capabilities were answered.
+    answered: std::sync::atomic::AtomicUsize,
     uploaded: Mutex<Vec<SessionKey>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
 }
@@ -48,7 +54,7 @@ impl Server {
                 last_turn: None,
                 project: None,
                 extra: Some(Arc::new(ev_live::Extra {
-                    assistant: true,
+                    assistant: !self.plain.load(Ordering::SeqCst),
                     ..ev_live::Extra::default()
                 })),
             })
@@ -142,11 +148,14 @@ impl Source for Assisted {
                 left.checked_sub(1)
             })
             .is_ok();
+        let has = !self.0.without.load(Ordering::SeqCst);
+        let server = Arc::clone(&self.0);
         Box::pin(async move {
             if failed {
                 Err(RequestError::new("connection reset"))
             } else {
-                Ok(true)
+                server.answered.fetch_add(1, Ordering::SeqCst);
+                Ok(has)
             }
         })
     }
@@ -353,4 +362,102 @@ fn the_headers_rows_do_not_touch() {
         assert!(pair.1 - (pair.0 + tall) >= 2.0, "{pair:?}, {tall} tall");
         assert!((pair.1 - pair.0 - 32.0).abs() < 0.5, "the pitch: {pair:?}");
     }
+}
+
+#[test]
+fn a_server_without_the_capability_has_no_assistant_row() {
+    let server = Arc::new(Server::default());
+    server.without.store(true, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    rig.settle("the server answered", |_| {
+        server.answered.load(Ordering::SeqCst) > 0
+    });
+    rig.pump();
+    assert!(rig.rect_of("New session").is_some(), "the header shows");
+    assert!(rig.rect_of("Assistant, alpha").is_none());
+}
+
+#[test]
+fn a_click_opens_the_assistant_and_its_row_says_it_works() {
+    let server = Arc::new(Server::default());
+    *server.status.lock().unwrap() = Some(ev_live::SessionStatus::Running);
+    let mut rig = rig(&server);
+    assert!(rig.desk().active_key().is_none());
+    assert!(rig.rect_of("Working").is_some(), "its state word");
+    rig.click_label("Assistant, alpha, Working");
+    let key = SessionKey::new("alpha", &chapter(1));
+    rig.settle("it is open", |desk| desk.active_key() == Some(&key));
+}
+
+/// An assistant never ends: neither its row nor its tab offers to
+/// archive it.
+#[test]
+fn an_assistant_offers_no_archive() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    rig.click_label("Assistant, alpha");
+    rig.settle("it is open", |desk| desk.tabs().active_tab().is_some());
+    rig.pump();
+    for label in ["Assistant, alpha", "Assistant"] {
+        for (x, y, w, h) in rig.rects_of(label) {
+            right_click(&mut rig, x + w / 2.0, y + h / 2.0);
+            assert!(rig.rect_of("Archive").is_none(), "{label}");
+            rig.key(
+                ev_host::Key::Escape,
+                ev_host::Modifiers::NONE,
+                ev_host::code::ESCAPE,
+            );
+        }
+    }
+}
+
+fn right_click(rig: &mut Rig, x: f32, y: f32) {
+    use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
+    rig.pump();
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(Pointer {
+            kind,
+            position: (x, y),
+            button: Some(Button::Right),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        }));
+        rig.pump();
+    }
+}
+
+#[test]
+fn an_assistant_with_no_messages_says_what_it_is() {
+    const TITLE: &str = "This machine's assistant";
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    assert!(rig.rect_of(TITLE).is_none(), "nothing is open");
+    rig.click_label("Assistant, alpha");
+    rig.settle("its journal is read", |desk| {
+        desk.tabs()
+            .active_tab()
+            .is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
+    });
+    rig.nudge();
+    assert!(rig.rect_of(TITLE).is_some());
+    assert!(rig.rect_of("One conversation that never ends.").is_some());
+}
+
+/// A session of one task is not the assistant.
+#[test]
+fn an_empty_session_has_no_assistants_words() {
+    let server = Arc::new(Server::default());
+    server.plain.store(true, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", &chapter(1)));
+    rig.settle("its journal is read", |desk| {
+        desk.tabs()
+            .active_tab()
+            .is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
+    });
+    rig.nudge();
+    assert!(rig.rect_of("This machine's assistant").is_none());
 }

@@ -607,6 +607,7 @@ impl Desk {
             .get(index)
             .is_some_and(|tab| self.command_resource() == Some(Resource::Session(tab.serial)));
         let focus_feed = command && std::mem::take(&mut self.focus_feed);
+        let unstarted = self.unstarted_assistant(index);
         if let Some(tab) = self.tabs.get_mut(index) {
             let below = tab.data.end_below();
             ui.scope(Id::new("tab").with(tab.serial), |ui| {
@@ -740,6 +741,9 @@ impl Desk {
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }
+                if unstarted && let Some(area) = ui.rect(Id::new("feed")) {
+                    assistant_words(ui, &self.styles, area.w);
+                }
                 // where the find bar floats in the next frame
                 if let Some(area) = ui.rect(Id::new("feed")) {
                     tab.data.find_area = Some(area);
@@ -787,6 +791,18 @@ impl Desk {
         self.feed_keys_at(index, &keys, feed_node, ui);
         self.take_edit_key_at(index, ui);
         self.composer_page(ui, index, pane_height);
+    }
+
+    /// Whether the tab holds an assistant nothing was said to yet: its
+    /// empty feed says nothing of what it is.
+    fn unstarted_assistant(&self, index: usize) -> bool {
+        self.tabs.get(index).is_some_and(|tab| {
+            let shown = tab.data.snapshot();
+            shown.status == ev_live::Status::Live
+                && shown.rows.is_empty()
+                && !shown.closed
+                && (self.wiring.directory().load().assistants.iter()).any(|s| s.key == tab.key)
+        })
     }
 
     /// The find bar of the active conversation, over the feed as the
@@ -1247,6 +1263,58 @@ impl Desk {
             slot,
         );
     }
+}
+
+/// The widest the words over an assistant's empty feed wrap.
+const ASSISTANT_WORDS: f32 = 360.0;
+
+/// What an assistant is and what to ask it, in the middle of its empty
+/// feed. It takes no input.
+fn assistant_words(ui: &mut Ui, styles: &crate::theme::Styles, area: f32) {
+    use crate::theme::{role, space};
+    let at = Float::Inside {
+        id: Id::new("feed"),
+        x: Align::Center,
+        y: Align::Center,
+        offset: Point::default(),
+    };
+    let block = Style::column()
+        .size(
+            Sizing::Fixed((area - 2.0 * space::S24).clamp(1.0, ASSISTANT_WORDS)),
+            Sizing::FIT,
+        )
+        .gap(space::S4)
+        .align(Align::Start, Align::Center);
+    ui.floating_clipped(
+        Id::new("assistant-words"),
+        at,
+        Id::new("feed"),
+        &Style::row(),
+        |ui| {
+            ui.container(Id::new("words"), &block, |ui| {
+                ui.label(
+                    Id::new("what"),
+                    "This machine's assistant",
+                    &styles.ui_medium,
+                    false,
+                );
+                let quiet = styles.label.with_paint(Paint::indexed(role::TEXT_2));
+                // a label a line, so that each is centred on its own
+                ui.label(
+                    Id::new("lasts"),
+                    "One conversation that never ends.",
+                    &quiet,
+                    true,
+                );
+                ui.label(
+                    Id::new("ask"),
+                    "Ask what is running, or what happened here.",
+                    &quiet,
+                    true,
+                );
+            });
+        },
+    );
 }
 
 /// What the list says besides its rows: a notice for each machine that
