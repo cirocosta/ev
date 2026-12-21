@@ -194,8 +194,7 @@ pub struct Desk {
     /// treats the request as this window's.
     pub(crate) monitor: Option<crate::monitor::Monitor>,
     pub(crate) local: Option<crate::local::Workspace>,
-    pub(crate) clipboard_copy_reply:
-        Option<(ev_ui::ClipboardRequest, crate::wiring::ClipboardCopy)>,
+    pub(crate) shell_copy_reply: Option<(ev_ui::ClipboardRequest, crate::wiring::ShellCopy)>,
     pub(crate) transcript_reads: Vec<crate::wiring::TranscriptRead>,
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
@@ -755,7 +754,7 @@ impl Desk {
             inbox,
             monitor,
             local: None,
-            clipboard_copy_reply: None,
+            shell_copy_reply: None,
             transcript_reads: Vec::new(),
             notices,
             tabs: Tabs::default(),
@@ -2170,7 +2169,7 @@ impl App for Desk {
         self.declare_preview(ui);
         self.declare_expansion(ui);
         self.declare_canvas(ui);
-        self.finish_clipboard_copy(ui);
+        self.finish_shell_copy(ui);
         self.finish_transcript_reads();
         #[cfg(target_os = "macos")]
         self.sync_voice_menu();

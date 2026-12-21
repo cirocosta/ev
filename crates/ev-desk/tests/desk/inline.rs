@@ -349,7 +349,7 @@ fn hold_shell_reply(rig: &mut Rig) -> (ev_ui::ClipboardRequest, String) {
     let started = std::time::Instant::now();
     loop {
         if let Some(mail) = inbox.pop() {
-            let Mail::ClipboardCopy(request, Ok(text)) = mail else {
+            let Mail::ShellCopy(request, Ok(text)) = mail else {
                 panic!("expected a shell transcript");
             };
             assert!(text.starts_with("$ pwd"));
@@ -395,7 +395,7 @@ fn a_held_shell_transcript_cannot_overwrite_a_newer_copy() {
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("newer copy"));
 
     inbox.push(
-        Mail::ClipboardCopy(request, Ok(text)),
+        Mail::ShellCopy(request, Ok(text)),
         &rig.script.host().waker(),
     );
     rig.pump();
@@ -409,11 +409,8 @@ fn shell_replies_drained_together_keep_the_newer_intent() {
     let (new, text) = hold_shell_reply(&mut rig);
     let inbox = rig.desk().inbox().clone();
     let waker = rig.script.host().waker();
-    inbox.push(Mail::ClipboardCopy(new, Ok(text.clone())), &waker);
-    inbox.push(
-        Mail::ClipboardCopy(old, Ok("earlier result".into())),
-        &waker,
-    );
+    inbox.push(Mail::ShellCopy(new, Ok(text.clone())), &waker);
+    inbox.push(Mail::ShellCopy(old, Ok("earlier result".into())), &waker);
     rig.pump();
     assert_eq!(rig.script.host().clipboard.as_deref(), Some(text.as_str()));
 }
@@ -429,7 +426,7 @@ fn a_newer_copy_suppresses_a_shell_error_in_the_same_frame() {
     rig.cmd('a', code::A);
 
     inbox.push(
-        Mail::ClipboardCopy(
+        Mail::ShellCopy(
             request,
             Err((ev_desk::app::NoticeHost::Window, "stale shell reply".into())),
         ),
@@ -454,7 +451,7 @@ fn a_shell_reply_leaves_an_already_sampled_paste_intact() {
             .with_code(code::V),
     ));
     inbox.push(
-        Mail::ClipboardCopy(request, Ok(transcript.clone())),
+        Mail::ShellCopy(request, Ok(transcript.clone())),
         &rig.script.host().waker(),
     );
     rig.pump();

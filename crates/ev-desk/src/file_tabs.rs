@@ -264,7 +264,10 @@ impl Desk {
             None,
             InitialLoad::Transcript(text),
         );
-        self.show_file(serial);
+        // the snapshot is already staged. leave Home open in other panes.
+        self.select_resource(Resource::View(serial));
+        self.tabs_changed();
+        self.again = true;
     }
 
     /// Opens `path` of the workspace of `session` in a file tab, or shows
