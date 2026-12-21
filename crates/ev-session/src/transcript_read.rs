@@ -67,10 +67,11 @@ fn capture_loaded(session: &crate::Session, id: &str, expected: &str) -> Result<
     check_owner(&owner.state, id, expected)?;
     // The final record end advances only when its bytes are committed.
     let len = owner.journal.ends().last().copied().unwrap_or(0);
-    if len > MAX_FILE_BYTES as u64 {
+    let len = usize::try_from(len).map_err(|_| invalid_text())?;
+    if len > MAX_FILE_BYTES {
         return Err(invalid_text());
     }
-    let mut bytes = Vec::with_capacity(len as usize);
+    let mut bytes = Vec::with_capacity(len);
     for line in owner.journal.lines() {
         bytes.extend_from_slice(line);
     }
