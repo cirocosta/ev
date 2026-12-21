@@ -80,8 +80,10 @@ private func read(_ id: String, running: Bool = false) throws -> ToolItem {
 }
 
 struct ToolPhraseOutcomeTests {
-    @Test func aFailedOrUnresolvedRunCannotReuseAFalseSuccess() throws {
-        let json = #"{"id":"check","name":"shell","arguments":{"command":"cargo test pair"}}"#
+    @Test(arguments: ["shell", "experiment"])
+    func aFailedOrUnresolvedRunCannotReuseAFalseSuccess(name: String) throws {
+        let extra = name == "experiment" ? #","hypothesis":"pair works","expected":"tests pass""# : ""
+        let json = #"{"id":"check","name":"\#(name)","arguments":{"command":"cargo test pair"\#(extra)}}"#
         var check = try ToolItem(call: JSONDecoder().decode(ToolCall.self, from: Data(json.utf8)))
         check.result = "{}"
         check.recorded = ToolStatus(exitCode: 0, isBackground: false)
@@ -97,7 +99,7 @@ struct ToolPhraseOutcomeTests {
         for status in [
             ToolStatus(exitCode: 101, isBackground: false),
             ToolStatus(exitCode: nil, isBackground: true),
-            .unknown
+            .unknown,
         ] {
             check.recorded = status
             let key = ToolDigest.key(of: tools(check), after: "", scope: "s")
