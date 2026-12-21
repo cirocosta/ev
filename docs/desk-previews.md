@@ -1,0 +1,33 @@
+# Preview files in Desk
+
+Open a workspace file from [Desk](desk.md#edit-and-preview-files).
+Use **Cmd-Shift-V** or choose **Open Preview** in the command palette.
+
+## Pictures
+
+Open a PNG, JPEG, GIF, or WebP file in **Files** to view it. Desk also
+shows Markdown images from the session workspace inline in answers.
+Click an image to zoom and pan. Choose **Fit** to reset the view or
+press Esc to close it.
+
+External and unavailable images show their alt text. An expanded child
+session shows alt text for workspace images because its files can belong
+to a different machine. Open the child in its own tab to view them.
+
+## Markdown
+
+**Open Preview** switches between the editor and the rendered document.
+An in-tab Preview or Split can show unsaved edits. A visible companion
+also checks saved versions on the server and keeps the last rendering
+if a read fails. Pod files appear after sync-back.
+
+Markdown supports Mermaid, document links and local images. Desk resolves
+images relative to the document on the server, within the workspace.
+It does not fetch web images.
+
+Oversized documents report **Preview unavailable**. Oversized diagrams
+show their source. To adjust the diagram budgets, edit
+`preview.max_mermaid_diagrams`, `preview.max_mermaid_bytes`, or
+`preview.max_mermaid_marks` in `$EV_HOME/settings.json`
+(`~/.ev/settings.json` by default), then close and reopen the preview.
+Use Edit for the full text.
