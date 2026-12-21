@@ -81,6 +81,8 @@ fn the_first_message_and_its_line_keep_their_places() {
     let message = (1, "\"count the files\"".to_owned());
     let under = |text: &str| (1, text.to_owned());
     let turn = (0, "turn".to_owned());
+    let thinking = "Thinking(ThinkingHead { state: Live, duration_ms: None, truncated: false, \
+                    label: \"Thinking...\" })";
     let fetching = "Fetching main from GitHub";
     let ready = "ev \u{b7} main @ bdcfcb7";
     let expected = [
@@ -89,8 +91,8 @@ fn the_first_message_and_its_line_keep_their_places() {
         vec![message.clone(), under(fetching)],
         vec![message.clone(), under("Checking out bdcfcb7")],
         vec![message.clone(), under(ready)],
-        vec![message.clone(), under(ready), turn.clone()],
-        vec![turn, message, under(ready)],
+        vec![message.clone(), under(ready), turn.clone(), under(thinking)],
+        vec![turn, message, under(ready), under(thinking)],
     ];
     let mut folder = Folder::new(Arc::from("s"));
     let mut events = journal(&steps).into_iter();

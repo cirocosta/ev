@@ -185,6 +185,9 @@ fn call_of<'a>(cx: &Cx<'a>, at: usize, call_id: &str) -> Option<CallOf<'a>> {
     })
 }
 
+/// The head of a thought that is going on.
+pub(super) const THINKING: &str = "Thinking...";
+
 /// How item `at` takes part in a run.
 pub fn classify(cx: &Cx<'_>, at: usize) -> Class {
     let turn = cx.turn;
@@ -401,7 +404,7 @@ pub fn build(
             };
             let label = match (state, duration_ms) {
                 (ThinkingState::Interrupted, _) => "Thought (interrupted)".to_owned(),
-                (ThinkingState::Live, _) => "Thinking...".to_owned(),
+                (ThinkingState::Live, _) => THINKING.to_owned(),
                 (ThinkingState::Done, Some(ms)) if *ms < 1000 => format!("Thought for {ms}ms"),
                 (ThinkingState::Done, Some(ms)) => format!("Thought for {}s", ms / 1000),
                 (ThinkingState::Done, None) => "Thought".to_owned(),

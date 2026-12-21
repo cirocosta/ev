@@ -420,7 +420,8 @@ fn rowless_plan_calls_do_not_publish_an_empty_disclosure() {
     let mut feed = Feed::new();
     feed.call("p1", "plan", json!({}));
     feed.call("p2", "plan", json!({}));
-    assert_eq!(shape(&feed.snap()), "T0 U1");
+    // no row of the calls: the turn has shown nothing yet
+    assert_eq!(shape(&feed.snap()), "T0 U1 K1");
     feed.push("message", json!({"role":"tool","tool_call_id":"p2","text":"ok","facts":{"plan":{"title":"Check","goal":"Check","steps":[{"text":"done","status":"done"}]}}}));
     let snap = feed.snap();
     assert_eq!(shape(&snap), "T0 U1 R1 L2");
@@ -1500,18 +1501,21 @@ fn a_delta_changes_only_the_last_rows() {
 #[test]
 fn a_link_definition_removes_its_tentative_stream_row() {
     let mut feed = Feed::new();
+    // the line that waits for the model's first row leaves with that row
     let before = feed.snap();
     feed.push("text", json!({"turn":"t1","offset":0,"delta":"[ref]"}));
-    assert_eq!(feed.snap().rows.len(), before.rows.len() + 1);
+    assert_eq!(feed.snap().rows.len(), before.rows.len());
 
     feed.push("text", json!({"turn":"t1","offset":5,"delta":": /page\n"}));
     let after = feed.snap();
     assert_eq!(after.rows.len(), before.rows.len());
+    let kept = before.rows.len() - 1;
     assert!(
         before
             .rows
             .iter()
             .zip(after.rows.iter())
+            .take(kept)
             .all(|(a, b)| a.same(b))
     );
 }

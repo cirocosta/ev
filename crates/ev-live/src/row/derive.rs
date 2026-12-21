@@ -28,13 +28,13 @@ use std::hash::Hasher;
 use std::ops::Range;
 use std::sync::Arc;
 
-use ev_protocol::{Entry, Item, Streamed, Touched, Transcript};
+use ev_protocol::{Entry, Item, Streamed, Touched, Transcript, Turn};
 use rustc_hash::{FxHashSet, FxHasher};
 
 use super::entries;
-use super::items::{first_plan, model_id};
+use super::items::{self, first_plan, model_id};
 use super::layout::{EntryKind, EntryRows, TurnRows, new_row};
-use super::model::{Fold, Row};
+use super::model::{Fold, Row, RowBody, ThinkingHead, ThinkingState};
 use super::stream::StreamState;
 use super::{Kind, RowId};
 use crate::summary::CallAt;
@@ -46,6 +46,17 @@ const PENDING: usize = 4096;
 #[cfg(debug_assertions)]
 const UNIQUE_CHECK: usize = 2_000;
 
+/// The rows that are no entry's.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tail {
+    #[default]
+    None,
+    /// The text the model streams.
+    Stream,
+    /// The line that says the model is on it.
+    Waiting,
+}
+
 /// Where each entry's rows are, what the fold touched that is not yet
 /// derived, and the stream text, so a fold that touched a few items
 /// rewrites only their rows.
@@ -55,8 +66,10 @@ pub(crate) struct EntryIndex {
     pub(super) waits: super::waits::WaitRows,
     /// Touches of items and entries already derived, not yet applied.
     pub(super) pending: Vec<Touched>,
-    /// The stream's rows follow the last entry's rows in the tree.
-    pub(super) attached: bool,
+    /// What follows the last entry's rows in the tree.
+    pub(super) tail: Tail,
+    /// That line, kept so that it stays the same row while the turn waits.
+    waiting_row: Option<Row>,
     pub(super) stream: StreamState,
     /// The last `rev` handed out.
     pub(super) clock: u32,
@@ -246,6 +259,25 @@ pub(crate) fn turn_key(turn_id: &str, entry: usize) -> u64 {
 
 /// The id of the stream text: that of the assistant message that will
 /// replace it. With no open turn it is keyed by the entry count.
+/// Whether the turn has a row of the model's: a call that shows no row,
+/// or a thought with nothing to say yet, is not one.
+fn shows_work(turn: &Turn, entry: &EntryRows) -> bool {
+    turn.items
+        .iter()
+        .zip(&entry.turn.items)
+        .any(|(item, rows)| {
+            rows.len > 0
+                && matches!(
+                    item,
+                    Item::Assistant { .. }
+                        | Item::Thinking { .. }
+                        | Item::Tool(_)
+                        | Item::Approval { .. }
+                        | Item::Question { .. }
+                )
+        })
+}
+
 fn stream_id(transcript: &Transcript, index: &EntryIndex) -> RowId {
     match (transcript.entries.last(), index.entries.last()) {
         (Some(Entry::Turn(turn)), Some(rows)) if turn.end.is_none() => {
@@ -309,10 +341,10 @@ impl Deriver<'_> {
     }
 
     pub(super) fn detach(&mut self) {
-        if self.index.attached {
+        if self.index.tail != Tail::None {
             let end = self.index.rows_end();
             self.rows.truncate(end);
-            self.index.attached = false;
+            self.index.tail = Tail::None;
         }
     }
 
@@ -619,16 +651,63 @@ impl Deriver<'_> {
         }
     }
 
+    /// A running turn that has shown nothing says so, on the row that
+    /// what it shows first takes over.
+    fn finish_waiting(&mut self) {
+        let key = match (self.transcript.entries.last(), self.index.entries.last()) {
+            (Some(Entry::Turn(turn)), Some(entry))
+                if turn.end.is_none()
+                    && !turn.is_human_shell()
+                    && !self.transcript.state.closed
+                    && !shows_work(turn, entry) =>
+            {
+                entry.key
+            }
+            _ => {
+                if self.index.tail == Tail::Waiting {
+                    self.detach();
+                }
+                return;
+            }
+        };
+        // every change to the rows before it takes it off first
+        if self.index.tail == Tail::Waiting {
+            return;
+        }
+        let id = RowId::of(Kind::Thinking, key);
+        let row = match &self.index.waiting_row {
+            Some(row) if row.id == id => row.clone(),
+            _ => {
+                let body = RowBody::Thinking(ThinkingHead {
+                    state: ThinkingState::Live,
+                    duration_ms: None,
+                    truncated: false,
+                    label: items::THINKING.into(),
+                });
+                new_row(&mut self.index.clock, id, 1, Fold::None, body)
+            }
+        };
+        self.index.waiting_row = Some(row.clone());
+        self.rows.push(row);
+        self.index.tail = Tail::Waiting;
+    }
+
     /// Writes the stream's rows after the last entry's rows, or removes
     /// them.
     fn finish_stream(&mut self, streamed: &Streamed, dirty: bool) {
         if streamed.text.is_empty() {
             self.index.stream.clear();
-            self.detach();
+            if self.index.tail == Tail::Stream {
+                self.detach();
+            }
+            self.finish_waiting();
             return;
         }
+        if self.index.tail == Tail::Waiting {
+            self.detach();
+        }
         let id = stream_id(self.transcript, self.index);
-        if self.index.attached && !dirty && self.index.stream.id() == Some(id) {
+        if self.index.tail == Tail::Stream && !dirty && self.index.stream.id() == Some(id) {
             return;
         }
         let open = matches!(
@@ -645,7 +724,7 @@ impl Deriver<'_> {
                 });
         let end = self.index.rows_end();
         let new_len = self.index.stream.rows().len();
-        if self.index.attached {
+        if self.index.tail == Tail::Stream {
             for at in first..new_len {
                 let row = self.index.stream.rows()[at].clone();
                 if at < old_len {
@@ -662,7 +741,13 @@ impl Deriver<'_> {
                 self.rows.push(row.clone());
             }
         }
-        self.index.attached = true;
+        // text that makes no row yet leaves the turn with nothing to show
+        if new_len == 0 {
+            self.index.tail = Tail::None;
+            self.finish_waiting();
+        } else {
+            self.index.tail = Tail::Stream;
+        }
     }
 }
 

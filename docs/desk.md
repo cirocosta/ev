@@ -143,6 +143,9 @@ effort, `/stop` to interrupt, `/rename` to change the title, and `/help`
 to show suggestions. Desk does not change permissions in the composer;
 the Details tab reports the current mode.
 
+A turn that has started and shown nothing yet says **Thinking...** in the
+feed until its first reply, thought, or tool call.
+
 ### Run one shell command
 
 In an established session, type `!` as the first character, for example

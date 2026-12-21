@@ -325,3 +325,40 @@ fn long_content_is_painted_as_rows_of_at_most_40_lines() {
     assert!(first.is_some() && last.is_some() && first != last);
     let _ = screen::dump(&mut rig);
 }
+
+/// The line a running turn shows before anything else is where its first
+/// row then is, so nothing moves when that row arrives.
+#[test]
+fn a_turn_that_shows_nothing_yet_says_thinking_where_its_first_row_comes() {
+    let mut j = Journal::new(json!({}));
+    j.push(
+        0,
+        "input",
+        json!({"id": "i1", "mode": "queue", "text": "one"}),
+    );
+    j.push(0, "turn.start", json!({"id": "t1"}));
+    j.push(
+        0,
+        "message",
+        json!({"role": "user", "text": "one", "input": "i1"}),
+    );
+    let waiting = j.text();
+    j.push(
+        1,
+        "message",
+        json!({"role": "assistant", "tool_calls": [
+            {"id": "c1", "name": "read", "arguments": {"path": "a"}}]}),
+    );
+    let working = j.text();
+
+    let top = |journal: &str, pick: fn(&RowBody) -> bool| {
+        let mut rig = Rig::with_journal(journal);
+        let rows = rows_where(&mut rig, pick);
+        assert_eq!(rows.len(), 1);
+        let shown = painted(&mut rig, rows[0].1);
+        (shown.rect.y, shown.texts[0].y)
+    };
+    let line = top(&waiting, |b| matches!(b, RowBody::Thinking(_)));
+    let first = top(&working, |b| matches!(b, RowBody::Tool(_)));
+    assert_eq!(line, first, "the row's top and its words'");
+}

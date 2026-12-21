@@ -379,7 +379,7 @@ fn the_stream_tail_grows_and_the_recorded_message_takes_its_id() {
     let mut folder = Folder::new(Arc::from("s"));
     folder.apply(signals(&opening()));
     let base = folder.snapshot(Duration::ZERO);
-    assert_eq!(shape(&base.rows), "TU");
+    assert_eq!(shape(&base.rows), "TUK");
 
     folder.apply(vec![text_frame(0, "Hello")]);
     let first = folder.snapshot(Duration::ZERO);
@@ -762,4 +762,58 @@ fn an_async_question_card_is_a_row_that_its_reply_updates() {
     assert_eq!(status, Status::ReplyQueued);
     assert_eq!(answer.as_ref(), "Maintainers");
     assert_eq!(replied.questions_waiting, 0);
+}
+
+/// A turn that has shown nothing says at once that the model is on it, on
+/// the row the first thing it shows takes over.
+#[test]
+fn a_running_turn_says_it_is_thinking_until_it_shows_something() {
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(signals(&opening()[..3]));
+    assert_eq!(
+        shape(&folder.snapshot(Duration::ZERO).rows),
+        "TK",
+        "started"
+    );
+    folder.apply(signals(&opening()[3..]));
+    let waiting = folder.snapshot(Duration::ZERO);
+    assert_eq!(shape(&waiting.rows), "TUK");
+    let line = row(&waiting, 2).clone();
+    let RowBody::Thinking(head) = &*line.body else {
+        panic!("the waiting line");
+    };
+    assert_eq!(&*head.label, "Thinking...");
+    assert_eq!(line.depth, 1, "as deep as what follows it");
+    let again = folder.snapshot(Duration::ZERO);
+    assert!(row(&again, 2).same(&line));
+
+    folder.apply(vec![text_frame(0, "Hello")]);
+    let answering = folder.snapshot(Duration::ZERO);
+    assert_eq!(shape(&answering.rows), "TUA", "the answer takes its place");
+    folder.apply(vec![assistant(5, "Hello")]);
+    assert_eq!(shape(&folder.snapshot(Duration::ZERO).rows), "TUA");
+}
+
+#[test]
+fn an_ended_turn_and_a_shell_turn_say_nothing_of_thinking() {
+    let mut events = opening();
+    events.truncate(3);
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(signals(&events));
+    folder.apply(vec![event(
+        json!({"seq": 4, "time": "2026-10-18T22:21:57Z",
+        "type": "turn.end",
+        "turn_end": {"id": "b759a1d4996d5a6ef8331af3046493bd", "status": "interrupted"}}),
+    )]);
+    let ended = folder.snapshot(Duration::ZERO);
+    assert!(!shape(&ended.rows).contains('K'), "{}", shape(&ended.rows));
+
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(signals(&opening()[..2]));
+    folder.apply(vec![event(
+        json!({"seq": 3, "time": "2026-10-18T22:21:57Z",
+        "type": "turn.start", "turn_start": {"id": "sh", "human_shell": true}}),
+    )]);
+    let shell = folder.snapshot(Duration::ZERO);
+    assert!(!shape(&shell.rows).contains('K'), "{}", shape(&shell.rows));
 }
