@@ -236,6 +236,13 @@ Session files come from the owning server; `ev open PATH` is a separate
 local editor. Opening a file again focuses its existing tab. Ordinary file
 opens start in Edit. A Markdown link in an answer opens Preview.
 
+Open a PNG, JPEG, GIF, or WebP file in **Files** to view it. In an answer,
+Desk shows Markdown images from the session workspace inline. Click an
+image to zoom and pan, choose **Fit** to reset the view, or press Esc to
+close it. External and unavailable images show their alt text. An expanded
+child session also shows alt text for workspace images. Open the child in
+its own tab to view them.
+
 Use **Cmd-Shift-V** (**Open Preview**, also in the palette when unbound)
 to toggle a Markdown editor and its preview. An in-tab Preview or Split may
 show unsaved edits; a visible companion also checks saved versions from the
