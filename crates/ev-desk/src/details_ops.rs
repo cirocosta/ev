@@ -148,20 +148,6 @@ impl Desk {
         if let Some((order, text)) = out.copy.take() {
             ui.clipboard_set_at(&text, order);
         }
-        if let Some(order) = out.journal.take()
-            && let Some(request) = ui.clipboard_request_at(order)
-        {
-            let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-            self.wiring.hub().journal_path(key, move |answer| {
-                let answer = answer.map_err(|why| {
-                    (
-                        NoticeHost::Resource(Resource::View(serial)),
-                        format!("could not find the journal: {why}"),
-                    )
-                });
-                inbox.push(Mail::ClipboardCopy(request, answer), &waker);
-            });
-        }
         if let Some(witness) = out.open_transcript.take() {
             self.request_transcript(serial, key, snap, witness);
         }

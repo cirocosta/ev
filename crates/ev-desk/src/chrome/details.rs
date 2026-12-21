@@ -142,8 +142,6 @@ pub struct FieldSave {
 pub struct Out {
     /// Text for the clipboard.
     pub copy: Option<(usize, String)>,
-    /// The click order of a request to copy the journal path.
-    pub journal: Option<usize>,
     pub(crate) open_transcript: Option<Result<TranscriptWitness, &'static str>>,
     session_menu: Option<Point>,
     /// A field's new text to save (`""` resets it to automatic) and the
@@ -1347,7 +1345,7 @@ fn session_menu(
     }
     let size = ui.input().size;
     let width = (size.w - 2.0 * space::S8).clamp(1.0, 200.0);
-    let height = 2.0 * Popup::MENU.padding + 3.0 * Popup::MENU.row;
+    let height = 2.0 * Popup::MENU.padding + 2.0 * Popup::MENU.row;
     let at = Point::new(
         at.x.min((size.w - width - space::S8).max(0.0)),
         at.y.min((size.h - height - space::S8).max(0.0)),
@@ -1356,22 +1354,10 @@ fn session_menu(
     let mut close = false;
     ui.floating(menu, Anchor::Point(at), &panel, |ui| {
         let id = Id::new("id");
-        let path = Id::new("path");
         if popup::item(ui, styles, &Popup::MENU, id, Item::new("Copy Session ID"))
             && let Some(order) = ui.last_click_order(ui.scoped(id))
         {
             out.offer_copy(order, &cx.key.id);
-            close = true;
-        }
-        if popup::item(
-            ui,
-            styles,
-            &Popup::MENU,
-            path,
-            Item::new("Copy Transcript Path"),
-        ) && let Some(order) = ui.last_click_order(ui.scoped(path))
-        {
-            out.journal = Some(order);
             close = true;
         }
         if popup::item(

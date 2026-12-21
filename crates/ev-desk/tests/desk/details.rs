@@ -55,7 +55,6 @@ mod session_clipboard {
     const ID: &str = "0123456789abcdef0123456789abcdef";
     const SHORT: &str = "0123456789ab";
     const COPY_ID: &str = "Copy Session ID";
-    const COPY_PATH: &str = "Copy Transcript Path";
     const OPEN: &str = "Open Transcript";
     const PATH: &str = "/source-storage/retained/opaque-transcript.jsonl";
     const TEXT: &str = "{\"type\":\"transcript-fixture\"}\n";
@@ -276,21 +275,6 @@ mod session_clipboard {
         }
     }
 
-    fn settle_frame(rig: &mut Rig, mut done: impl FnMut(&Rig) -> bool) {
-        let start = Instant::now();
-        loop {
-            rig.pump();
-            if done(rig) {
-                break;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "no clipboard result"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
     #[test]
     fn the_session_menu_opens_the_transcript() {
         let (mut rig, requests, files) = file_rig();
@@ -319,6 +303,7 @@ mod session_clipboard {
         assert_eq!(key, session);
         assert_eq!(expected, "fixture-life");
         assert!(requests.try_recv().is_err());
+        rig.script.host_mut().clipboard = Some("other app".into());
         answer.send(Ok(TEXT.into())).unwrap();
         rig.settle("transcript editor loaded", |desk| {
             desk.views().shown_file().is_some_and(|tab| {
@@ -340,6 +325,7 @@ mod session_clipboard {
         assert!(!file.host.saving());
         assert!(files.saves.try_recv().is_err());
         assert_eq!(rig.script.host().clipboard_writes(), 0);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some("other app"));
         rig.desk().show_file(ordinary);
         assert!(
             !rig.desk()
@@ -429,6 +415,50 @@ mod session_clipboard {
         };
         inbox.push(reply, &rig.script.host().waker());
         rig.nudge();
+    }
+
+    #[test]
+    fn transcript_open_keeps_a_home_draft_in_another_pane() {
+        use ev_desk::chrome::composer::Aim;
+        use ev_desk::keys::{Action, PaneAction};
+
+        let (mut rig, _, files) = file_rig();
+        rig.resize(1800.0, 700.0);
+        rig.desk().run(Action::Pane(PaneAction::Merge));
+        rig.nudge();
+        let left = rig.desk().panes().command();
+        rig.desk()
+            .open_session_beside(left, &SessionKey::new("alpha", "neighbor"));
+        rig.nudge();
+        let right = rig.desk().panes().command();
+        assert_ne!(left, right);
+        rig.desk().run(Action::NewSession);
+        rig.nudge();
+        rig.type_text("/plan fix the build");
+        assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
+        let home = rig.desk().panes().pane(right).unwrap().selected().unwrap();
+        rig.desk().run(Action::Pane(PaneAction::Previous));
+        rig.nudge();
+        assert_eq!(rig.desk().panes().command(), left);
+        right_click(&mut rig, SHORT);
+        rig.click_label(OPEN);
+        let (_, _, answer) = files.captures.try_recv().expect("transcript read");
+        deliver_transcript(&mut rig, answer);
+        rig.settle("transcript loaded", |desk| {
+            desk.views()
+                .shown_file()
+                .is_some_and(|tab| tab.host.phase() == &ev_desk::document::Phase::Ready)
+        });
+
+        assert_eq!(rig.desk().panes().command(), left);
+        assert_eq!(
+            rig.desk().panes().pane(right).unwrap().selected(),
+            Some(home)
+        );
+        rig.desk().run(Action::Pane(PaneAction::Next));
+        rig.nudge();
+        assert_eq!(rig.desk().start_message(), Some("fix the build"));
+        assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
     }
 
     #[test]
@@ -630,28 +660,18 @@ mod session_clipboard {
     }
 
     #[test]
-    fn right_click_offers_id_and_source_path_without_copying_until_picked() {
+    fn right_click_offers_only_immediate_copy_and_guarded_open() {
         let (mut rig, requests) = rig();
         right_click(&mut rig, SHORT);
         assert!(rig.center_of(COPY_ID).is_some());
-        assert!(rig.center_of(COPY_PATH).is_some());
+        assert!(rig.center_of(OPEN).is_some());
+        assert!(rig.center_of("Copy Transcript Path").is_none());
         assert_eq!(rig.script.host().clipboard_writes(), 0);
         assert!(requests.try_recv().is_err());
         rig.click_label(COPY_ID);
         assert_eq!(rig.script.host().clipboard.as_deref(), Some(ID));
-        assert!(rig.center_of(COPY_PATH).is_none());
+        assert!(rig.center_of(COPY_ID).is_none());
         assert!(requests.try_recv().is_err());
-
-        right_click(&mut rig, SHORT);
-        rig.click_label(COPY_PATH);
-        let (key, answer) = requests.try_recv().expect("journal lookup");
-        assert_eq!(key, SessionKey::new("alpha", ID));
-        assert!(rig.center_of(COPY_PATH).is_none());
-        assert_eq!(rig.script.host().clipboard_writes(), 1);
-        answer.send(Ok(PATH.into())).unwrap();
-        settle_frame(&mut rig, |rig| {
-            rig.script.host().clipboard.as_deref() == Some(PATH)
-        });
     }
 
     #[test]
@@ -688,62 +708,14 @@ mod session_clipboard {
         assert_eq!(
             (0..geometry.len())
                 .filter_map(|i| geometry.node(i))
-                .filter(|node| node.label() == COPY_PATH && node.role() == ev_ui::Role::MenuItem)
+                .filter(|node| node.label() == COPY_ID && node.role() == ev_ui::Role::MenuItem)
                 .count(),
             1,
         );
-        rig.click_label(COPY_PATH);
-        let (key, _) = requests.try_recv().expect("neighbor lookup");
-        assert_eq!(key, SessionKey::new("alpha", OTHER));
-    }
-
-    #[test]
-    fn a_path_reply_does_not_overwrite_a_newer_copy_in_its_frame() {
-        use ev_desk::wiring::Mail;
-
-        let (mut rig, requests) = rig();
-        right_click(&mut rig, SHORT);
-        rig.click_label(COPY_PATH);
-        let (_, answer) = requests.try_recv().expect("journal lookup");
-        answer.send(Ok(PATH.into())).unwrap();
-        let inbox = rig.desk().inbox().clone();
-        let start = Instant::now();
-        let reply = loop {
-            if let Some(mail) = inbox.pop() {
-                assert!(matches!(&mail, Mail::ClipboardCopy(_, Ok(path)) if path == PATH));
-                break mail;
-            }
-            assert!(start.elapsed() < Duration::from_secs(5), "no path reply");
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        let at = rig.center_of(SHORT).expect("chip");
-        for kind in [PointerKind::Down, PointerKind::Up] {
-            rig.send(Event::Pointer(Pointer::new(kind, (at.x, at.y))));
-        }
-        inbox.push(reply, &rig.script.host().waker());
-        rig.pump();
-        assert_eq!(rig.script.host().clipboard.as_deref(), Some(ID));
-        assert_eq!(rig.script.host().clipboard_writes(), 1);
-    }
-
-    #[test]
-    fn a_failed_lookup_does_not_write_the_clipboard() {
-        let (mut rig, requests) = rig();
-        rig.click_label(SHORT);
-        right_click(&mut rig, SHORT);
-        rig.click_label(COPY_PATH);
-        let (_, answer) = requests.try_recv().expect("journal lookup");
-        answer
-            .send(Err(RequestError::new("test path unavailable")))
-            .unwrap();
-        settle_frame(&mut rig, |rig| {
-            says(
-                rig,
-                "Could not copy: could not find the journal: test path unavailable",
-            )
-        });
-        assert_eq!(rig.script.host().clipboard.as_deref(), Some(ID));
-        assert_eq!(rig.script.host().clipboard_writes(), 1);
+        rig.click_label(COPY_ID);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(OTHER));
+        assert_eq!(rig.script.host().clipboard_writes(), 2);
+        assert!(requests.try_recv().is_err());
     }
 }
 

@@ -1016,9 +1016,9 @@ impl Desk {
                     self.again = true;
                 }
                 Mail::Credentials(machine, answer) => self.home_credentials(&machine, answer),
-                Mail::ClipboardCopy(request, answer) => {
+                Mail::ShellCopy(request, answer) => {
                     if ui.clipboard_request_current(request) {
-                        self.clipboard_copy_reply = Some((request, answer));
+                        self.shell_copy_reply = Some((request, answer));
                     }
                 }
                 Mail::TranscriptRead(reply) => self.transcript_reads.push(reply),
