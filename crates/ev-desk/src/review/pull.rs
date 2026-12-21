@@ -16,7 +16,7 @@ use ev_live::{
 };
 use ev_protocol::{
     git_review::GitHubRepository,
-    github_pulls::{Comment, PullConversation, PullFiles, Thread},
+    github_pulls::{Comment, PullConversation, PullFile, PullFiles, Thread},
 };
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
@@ -81,14 +81,11 @@ pub(super) struct Pull {
     title: Option<String>,
     detail: Option<Arc<Reply>>,
     prose: Vec<PreparedBody>,
-    changes: bool,
-    description_closed: bool,
+    view: PullView,
     files: Option<Arc<Reply>>,
     patches: Vec<Option<PullPatch>>,
     files_request: Option<u32>,
     files_error: Option<String>,
-    selected_file: usize,
-    patch_scroll_reset: bool,
     /// What the tab says when the checkout resolves to another repository.
     /// A monitoring window has no inbox to go back to, so its words differ.
     other_repository: &'static str,
@@ -101,6 +98,15 @@ pub(super) struct Pull {
     stale: bool,
     target_confirmed: bool,
     start: bool,
+}
+
+/// The controls and content shown together in one frame.
+#[derive(Clone, Copy, Default)]
+struct PullView {
+    changes: bool,
+    description_closed: bool,
+    selected_file: usize,
+    patch_scroll_reset: bool,
 }
 
 impl Pull {
@@ -121,14 +127,11 @@ impl Pull {
             title,
             detail: None,
             prose: Vec::new(),
-            changes: false,
-            description_closed: false,
+            view: PullView::default(),
             files: None,
             patches: Vec::new(),
             files_request: None,
             files_error: None,
-            selected_file: 0,
-            patch_scroll_reset: false,
             other_repository: if monitor {
                 OTHER_REPOSITORY_MONITOR
             } else {
@@ -190,7 +193,7 @@ impl Pull {
             return Some(Request::Resolve(root.to_owned()));
         }
         if self.detail.is_some() && self.refresh == Refresh::Idle {
-            if self.changes
+            if self.view.changes
                 && let Some(scope) = self.start_scope().cloned()
                 && let Some(page) = self.files_request.take()
             {
@@ -290,8 +293,8 @@ impl Pull {
                     self.files = Some(reply);
                     self.patches = files;
                     self.files_error = None;
-                    self.selected_file = 0;
-                    self.patch_scroll_reset = true;
+                    self.view.selected_file = 0;
+                    self.view.patch_scroll_reset = true;
                 }
                 Err(message) => {
                     self.files = None;
@@ -372,9 +375,9 @@ impl Pull {
         self.files = None;
         self.patches.clear();
         self.files_error = None;
-        self.files_request = self.changes.then_some(1);
-        self.selected_file = 0;
-        self.patch_scroll_reset = true;
+        self.files_request = self.view.changes.then_some(1);
+        self.view.selected_file = 0;
+        self.view.patch_scroll_reset = true;
     }
 
     fn files(&self) -> Option<&PullFiles> {
@@ -460,6 +463,7 @@ pub(super) fn show(
         .gap(space::S8)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("pull-page"), &page, |ui| {
+        let view = pull.view;
         let toolbar = Style::row()
             .size(Sizing::grow_between(0.0, measure), Sizing::FIT)
             .align(Align::Start, Align::Center)
@@ -472,9 +476,10 @@ pub(super) fn show(
                         styles,
                         None,
                         Id::new(label),
-                        Button::new(Kind::Ghost, label).on(pull.changes == changes),
+                        Button::new(Kind::Ghost, label).on(view.changes == changes),
                     ) {
-                        pull.changes = changes;
+                        pull.view.changes = changes;
+                        ui.request_frame();
                         if changes
                             && pull.files.is_none()
                             && pull.files_error.is_none()
@@ -492,51 +497,7 @@ pub(super) fn show(
             });
         });
         ui.container(Id::new("actions"), &toolbar, |ui| {
-            let ready = pull.pending.is_none();
-            if button(
-                ui,
-                styles,
-                None,
-                Id::new("refresh-pull"),
-                Button::new(Kind::Ghost, "Refresh").enabled(ready),
-            ) {
-                pull.request_refresh();
-            }
-            if let Some(url) = pull_url(pull) {
-                let id = Id::new("copy-pull");
-                if button(
-                    ui,
-                    styles,
-                    None,
-                    id,
-                    Button::new(Kind::Ghost, "Copy GitHub link"),
-                ) && let Some(order) = ui.last_click_order(ui.scoped(id))
-                {
-                    clipboard.offer(order, FeedCopy::Text(url.clone()));
-                }
-                if width >= 780.0
-                    && button(
-                        ui,
-                        styles,
-                        None,
-                        Id::new("open-pull"),
-                        Button::new(Kind::Ghost, "Open pull request on GitHub"),
-                    )
-                {
-                    crate::app::open_url(&url);
-                }
-            }
-            if pull.start_scope().is_some()
-                && button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("start"),
-                    Button::new(Kind::Primary, "Start session"),
-                )
-            {
-                pull.start = true;
-            }
+            actions(ui, styles, pull, width, clipboard);
         });
         rule(ui, "toolbar-edge", false);
         if let Some(error) = pull.error.clone() {
@@ -561,8 +522,8 @@ pub(super) fn show(
         let scroll = Style::column()
             .size(Sizing::grow_between(0.0, measure), Sizing::GROW)
             .padding(Edges::xy(0.0, space::S4));
-        if pull.changes {
-            changes(ui, styles, pull, diff, clipboard);
+        if view.changes {
+            changes(ui, styles, pull, view, diff, clipboard);
         } else {
             match pull.detail.as_deref() {
                 Some(Reply::Conversation(detail)) => {
@@ -573,7 +534,7 @@ pub(super) fn show(
                             detail,
                             pull.scope.as_ref(),
                             &pull.prose,
-                            &mut pull.description_closed,
+                            &mut pull.view.description_closed,
                         );
                     });
                 }
@@ -582,6 +543,60 @@ pub(super) fn show(
             }
         }
     });
+}
+
+fn actions(
+    ui: &mut Ui,
+    styles: &Styles,
+    pull: &mut Pull,
+    width: f32,
+    clipboard: &mut FeedClipboard,
+) {
+    let ready = pull.pending.is_none();
+    if button(
+        ui,
+        styles,
+        None,
+        Id::new("refresh-pull"),
+        Button::new(Kind::Ghost, "Refresh").enabled(ready),
+    ) {
+        pull.request_refresh();
+    }
+    if let Some(url) = pull_url(pull) {
+        let id = Id::new("copy-pull");
+        if button(
+            ui,
+            styles,
+            None,
+            id,
+            Button::new(Kind::Ghost, "Copy GitHub link"),
+        ) && let Some(order) = ui.last_click_order(ui.scoped(id))
+        {
+            clipboard.offer(order, FeedCopy::Text(url.clone()));
+        }
+        if width >= 780.0
+            && button(
+                ui,
+                styles,
+                None,
+                Id::new("open-pull"),
+                Button::new(Kind::Ghost, "Open pull request on GitHub"),
+            )
+        {
+            crate::app::open_url(&url);
+        }
+    }
+    if pull.start_scope().is_some()
+        && button(
+            ui,
+            styles,
+            None,
+            Id::new("start"),
+            Button::new(Kind::Primary, "Start session"),
+        )
+    {
+        pull.start = true;
+    }
 }
 
 fn pull_url(pull: &Pull) -> Option<String> {
@@ -642,6 +657,7 @@ fn changes(
     ui: &mut Ui,
     styles: &Styles,
     pull: &mut Pull,
+    view: PullView,
     diff: &mut Diff,
     clipboard: &mut FeedClipboard,
 ) {
@@ -704,6 +720,8 @@ fn changes(
         return;
     }
     let list = Style::column().size(Sizing::GROW, Sizing::Fixed(96.0));
+    // Consume this frame's reset before a click can queue another one.
+    pull.view.patch_scroll_reset = false;
     ui.scroll(
         Id::new("file-list").with(u64::from(files.page)),
         &list,
@@ -714,17 +732,41 @@ fn changes(
                     styles,
                     None,
                     Id::new("file").with(index as u64),
-                    Button::new(Kind::Ghost, &file.path).on(pull.selected_file == index),
+                    Button::new(Kind::Ghost, &file.path).on(view.selected_file == index),
                 ) {
-                    pull.selected_file = index;
-                    pull.patch_scroll_reset = true;
+                    pull.view.selected_file = index;
+                    pull.view.patch_scroll_reset = true;
+                    ui.request_frame();
                 }
             }
         },
     );
-    let Some(file) = files.items.get(pull.selected_file) else {
-        return;
-    };
+    if let Some(file) = files.items.get(view.selected_file) {
+        let patch = pull
+            .patches
+            .get(view.selected_file)
+            .and_then(Option::as_ref);
+        selected_patch(
+            ui,
+            styles,
+            file,
+            patch,
+            view.patch_scroll_reset,
+            diff,
+            clipboard,
+        );
+    }
+}
+
+fn selected_patch(
+    ui: &mut Ui,
+    styles: &Styles,
+    file: &PullFile,
+    patch: Option<&PullPatch>,
+    reset_scroll: bool,
+    diff: &mut Diff,
+    clipboard: &mut FeedClipboard,
+) {
     ui.container(Id::new("file-heading"), &card(), |ui| {
         text(
             ui,
@@ -759,11 +801,7 @@ fn changes(
             totals(ui, styles, Some(file.additions), Some(file.deletions));
         });
     });
-    let patch = pull
-        .patches
-        .get(pull.selected_file)
-        .and_then(Option::as_ref);
-    if std::mem::take(&mut pull.patch_scroll_reset) {
+    if reset_scroll {
         diff.show_pull_patch(patch);
     }
     let Some(patch) = patch else {
@@ -970,6 +1008,45 @@ fn words(ui: &mut Ui, styles: &Styles, block: &TextBlock, kind: Type, ink: u8) {
     }
 }
 
+fn description_card(
+    ui: &mut Ui,
+    styles: &Styles,
+    body: &str,
+    description: Option<&document::Document>,
+    description_closed: &mut bool,
+) {
+    ui.container(Id::new("description"), &card(), |ui| {
+        let closed = *description_closed;
+        let label = if closed {
+            "Show description"
+        } else {
+            "Hide description"
+        };
+        if button(
+            ui,
+            styles,
+            None,
+            Id::new("description-disclosure"),
+            Button::new(Kind::Ghost, label),
+        ) {
+            *description_closed = !closed;
+            ui.request_frame();
+        }
+        if !closed {
+            prose(
+                ui,
+                styles,
+                if body.is_empty() {
+                    "No description."
+                } else {
+                    body
+                },
+                description,
+            );
+        }
+    });
+}
+
 /// The conversation's groups: the pull request's own description, the
 /// written discussion, and the threads anchored to files. A group's
 /// heading shows only when the group has something to show.
@@ -1034,35 +1111,13 @@ fn discussion(
         );
     });
     let description = docs.next().and_then(|body| body.doc.as_ref());
-    ui.container(Id::new("description"), &card(), |ui| {
-        let label = if *description_closed {
-            "Show description"
-        } else {
-            "Hide description"
-        };
-        if button(
-            ui,
-            styles,
-            None,
-            Id::new("description-disclosure"),
-            Button::new(Kind::Ghost, label),
-        ) {
-            *description_closed = !*description_closed;
-        }
-        if !*description_closed {
-            let body = &detail.item.body;
-            prose(
-                ui,
-                styles,
-                if body.is_empty() {
-                    "No description."
-                } else {
-                    body
-                },
-                description,
-            );
-        }
-    });
+    description_card(
+        ui,
+        styles,
+        &detail.item.body,
+        description,
+        description_closed,
+    );
     if !detail.complete {
         state(
             ui,
