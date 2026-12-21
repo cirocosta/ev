@@ -94,10 +94,22 @@ impl Tracker {
                 false,
                 "The session started working on the request. A final result is still pending.",
             ));
-            self.turn.push(ReceivedRequest {
-                request,
-                children: Vec::new(),
-            });
+            // A transcript correction has a new input but still depends on
+            // the children launched for this request earlier in the turn.
+            if let Some(entry) = self
+                .turn
+                .iter_mut()
+                .find(|entry| entry.request.id == request.id)
+            {
+                if request.revision > entry.request.revision {
+                    entry.request = request;
+                }
+            } else {
+                self.turn.push(ReceivedRequest {
+                    request,
+                    children: Vec::new(),
+                });
+            }
         }
         let child = text(message, "delegation");
         if !child.is_empty() {
@@ -330,6 +342,24 @@ mod tests {
             );
         }
 
+        fn correct_voice(&mut self, input: &str, revision: u64) {
+            self.tracker.track(Request {
+                id: "spoken".into(),
+                input: input.into(),
+                revision,
+            });
+            self.apply(
+                "input",
+                "input",
+                json!({"id":input,"text":"corrected","mode":"steer"}),
+            );
+            self.apply(
+                "message",
+                "message",
+                json!({"role":"user","text":"corrected","input":input}),
+            );
+        }
+
         fn start(&mut self, id: &str) {
             self.apply("turn.start", "turn_start", json!({"id":id}));
         }
@@ -394,6 +424,50 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].update.id, "spoken");
         assert_eq!(result[0].update.text, "Quick answer.");
+        assert!(result[0].update.final_);
+    }
+
+    #[test]
+    fn a_correction_keeps_children_started_for_the_original_request() {
+        let mut s = Scenario::new();
+        s.queue_voice();
+        s.start("voice");
+        s.deliver_voice();
+        let child = s.launch("related");
+
+        s.correct_voice("correction", 2);
+        s.assistant("Waiting for the result.");
+        let waiting = s.end("voice");
+        assert!(waiting.iter().all(|entry| !entry.update.final_));
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].update.revision, 2);
+
+        s.child_done(&child);
+        s.start("continuation");
+        s.deliver_child(&child);
+        s.assistant("The requested checks passed.");
+        let result = s.end("continuation");
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].update.id, "spoken");
+        assert_eq!(result[0].update.revision, 2);
+        assert_eq!(result[0].input, "correction");
+        assert_eq!(result[0].update.text, "The requested checks passed.");
+        assert!(result[0].update.final_);
+    }
+
+    #[test]
+    fn a_late_older_correction_cannot_take_over_the_answer() {
+        let mut s = Scenario::new();
+        s.queue_voice();
+        s.start("voice");
+        s.deliver_voice();
+        s.correct_voice("newer", 3);
+        s.correct_voice("older", 2);
+        s.assistant("Finished.");
+        let result = s.end("voice");
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].update.revision, 3);
+        assert_eq!(result[0].input, "newer");
         assert!(result[0].update.final_);
     }
 
