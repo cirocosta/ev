@@ -7,6 +7,7 @@
 use crate::common;
 
 use common::{Rig, calm};
+use ev_desk::chrome::toolbar::{BACK, FORWARD};
 use ev_draw::color::Paint;
 use ev_draw::geom::Rect;
 use ev_host::{Button, Event, Modifiers, Pointer, PointerKind, code};
@@ -49,7 +50,7 @@ fn the_sidebar_half_of_the_toolbar_has_the_old_metrics() {
     assert!(rig.desk().sidebar_open());
     assert_eq!(rig.desk().sidebar_width(), 272.0);
     // navigation starts 80 points in, below the traffic lights, 28 square
-    let back = node(&rig, "Back (Cmd-[)").expect("back");
+    let back = node(&rig, BACK).expect("back");
     assert!(
         near(back.x, 80.0) && near(back.w, 28.0) && near(back.h, 28.0),
         "{back:?}"
@@ -58,7 +59,7 @@ fn the_sidebar_half_of_the_toolbar_has_the_old_metrics() {
         near(back.y, (36.0 - 28.0) / 2.0),
         "centered in the 36-point row: {back:?}"
     );
-    let forward = node(&rig, "Forward (Cmd-])").expect("forward");
+    let forward = node(&rig, FORWARD).expect("forward");
     assert!(near(forward.x, 80.0 + 28.0 + 4.0), "{forward:?}");
     // the toggle and the bell are 28 square, 4 apart, the bell's box
     // ending 8 from the sidebar's edge, where the rows' cards end
@@ -81,7 +82,7 @@ fn a_narrow_sidebar_moves_the_navigation_below_the_bar() {
     rig.ready();
     rig.desk().set_sidebar_width(208.0);
     rig.nudge();
-    let back = node(&rig, "Back (Cmd-[)").expect("back");
+    let back = node(&rig, BACK).expect("back");
     assert!(back.y >= 36.0, "below the 36-point row: {back:?}");
     // its box on the fill edge, 8 in, so its arrow sits on the text edge
     assert!(near(back.x, 8.0), "{back:?}");
@@ -99,7 +100,7 @@ fn a_hidden_sidebar_moves_the_toggle_past_the_traffic_lights() {
     let toggle = node(&rig, "Toggle Sidebar").expect("toggle");
     assert!(near(toggle.x, 80.0), "{toggle:?}");
     assert!(
-        node(&rig, "Back (Cmd-[)").is_none(),
+        node(&rig, BACK).is_none(),
         "navigation lives in the sidebar"
     );
 }
@@ -348,7 +349,7 @@ fn back_and_forward_walk_the_tabs_visited() {
     rig.nudge();
     assert_eq!(rig.desk().active_key(), Some(&b));
     // the toolbar's arrow goes back
-    rig.click_label("Back (Cmd-[)");
+    rig.click_label(BACK);
     assert_eq!(rig.desk().active_key(), Some(&a));
     // and Cmd-] goes forward again
     rig.cmd(']', ev_host::code::RIGHT_BRACKET);

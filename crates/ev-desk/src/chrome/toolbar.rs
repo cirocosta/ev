@@ -60,6 +60,18 @@ pub fn inline_navigation(sidebar_width: f32) -> bool {
     sidebar_width >= size::INLINE_NAVIGATION
 }
 
+/// What the two buttons say, with the keys as this system marks them.
+pub const BACK: &str = if cfg!(target_os = "macos") {
+    "Back (\u{2318}[)"
+} else {
+    "Back (Cmd-[)"
+};
+pub const FORWARD: &str = if cfg!(target_os = "macos") {
+    "Forward (\u{2318}])"
+} else {
+    "Forward (Cmd-])"
+};
+
 /// Back and forward: two icon buttons, 4 apart.
 fn navigation(ui: &mut Ui, facts: &Facts, marks: &mut Vec<Mark>, out: &mut Vec<Act>) {
     let row = Style::row()
@@ -67,14 +79,7 @@ fn navigation(ui: &mut Ui, facts: &Facts, marks: &mut Vec<Mark>, out: &mut Vec<A
         .align(Align::Start, Align::Center);
     ui.container(Id::new("navigation"), &row, |ui| {
         let back = IconButton::CONTROL.enabled(facts.can_back);
-        if icon_button(
-            ui,
-            marks,
-            Id::new("back"),
-            "Back (Cmd-[)",
-            Icon::ArrowLeft,
-            back,
-        ) {
+        if icon_button(ui, marks, Id::new("back"), BACK, Icon::ArrowLeft, back) {
             out.push(Act::Back);
         }
         let forward = IconButton::CONTROL.enabled(facts.can_forward);
@@ -82,7 +87,7 @@ fn navigation(ui: &mut Ui, facts: &Facts, marks: &mut Vec<Mark>, out: &mut Vec<A
             ui,
             marks,
             Id::new("forward"),
-            "Forward (Cmd-])",
+            FORWARD,
             Icon::ArrowRight,
             forward,
         ) {
