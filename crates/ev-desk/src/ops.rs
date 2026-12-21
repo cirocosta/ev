@@ -801,7 +801,7 @@ impl Desk {
             return true;
         }
         if let Some(serial) = self.views.first_blocking_file() {
-            self.show_file(serial);
+            self.show_file_editor(serial);
             self.notify(QUIT_BLOCKED.to_owned());
             return true;
         }
