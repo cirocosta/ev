@@ -444,6 +444,14 @@ impl Provisioner {
                 // checkout need not read the whole history again.
                 "-c",
                 "fetch.fsckObjects=true",
+                // this check fails on what git fsck only warns of. Old
+                // repositories have these, and they do no harm.
+                "-c",
+                "fetch.fsck.zeroPaddedFilemode=warn",
+                "-c",
+                "fetch.fsck.nulInCommit=warn",
+                "-c",
+                "fetch.fsck.largePathname=warn",
                 "fetch",
                 "--no-tags",
                 "--no-recurse-submodules",
@@ -1457,6 +1465,35 @@ mod tests {
             .resolve(&definition, &CancellationToken::new())
             .await;
         assert!(fetched.is_err(), "{fetched:?}");
+    }
+
+    #[tokio::test]
+    async fn a_fetch_takes_what_git_only_warns_of() {
+        let (source, state) = (private_directory(), private_directory());
+        let path = source.path();
+        git(path, &["init", "-b", "main"], None);
+        let blob = git(path, &["hash-object", "-w", "--stdin"], Some(b"hi\n"));
+        let empty = git(path, &["mktree"], Some(b""));
+        // some old tools wrote a directory's mode with a leading zero.
+        let mut tree = Vec::new();
+        for (mode, name, object) in [("100644", "README", &blob), ("040000", "src", &empty)] {
+            tree.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+            let byte = |at| u8::from_str_radix(&object[at..at + 2], 16).unwrap();
+            tree.extend((0..object.len()).step_by(2).map(byte));
+        }
+        let literal = ["hash-object", "-t", "tree", "--literally", "-w", "--stdin"];
+        let tree = git(path, &literal, Some(&tree));
+        let commit = git(path, &["commit-tree", &tree, "-m", "old"], None);
+        git(path, &["update-ref", "refs/heads/main", &commit], None);
+        let provisioner = Provisioner::new(state.path()).unwrap();
+        let definition = Definition {
+            repository: path.to_str().unwrap().into(),
+            base_branch: "main".into(),
+        };
+        let fetched = provisioner
+            .resolve(&definition, &CancellationToken::new())
+            .await;
+        assert_eq!(fetched.unwrap(), commit);
     }
 
     #[tokio::test]
