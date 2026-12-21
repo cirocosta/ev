@@ -67,37 +67,26 @@ impl Manager {
         limit: u64,
     ) -> Result<Arc<Session>> {
         let Some(last) = self.last_chapter()? else {
-            return self.write_chapter(server, 1, None, environment, settings()?);
+            let first = json!({"chapter":1});
+            return self.write_chapter(server, first, environment, settings()?);
         };
         let session = self.get(&last.id)?;
         if last.open && !session.end_chapter(client, limit)? {
             return Ok(session);
         }
-        let (settings, title) = {
+        let mut next = json!({"chapter":last.chapter + 1,"previous":last.id});
+        let settings = {
             let view = &lock(&session.inner).state.view;
-            (view.session.settings.clone(), view.meta.title.clone())
+            // the name a person gave the assistant is not one chapter's.
+            // in the header, no crash or other client comes between them.
+            let named = view.meta.title.as_ref().map(|title| title.text.clone());
+            let before = view.session.assistant.as_ref();
+            if let Some(title) = named.or_else(|| before.and_then(|a| a.title.clone())) {
+                next["title"] = json!(title);
+            }
+            view.session.settings.clone()
         };
-        let next = self.write_chapter(
-            server,
-            last.chapter + 1,
-            Some(&last.id),
-            environment,
-            settings,
-        )?;
-        // the name a person gave the assistant is not one chapter's.
-        if let Some(title) = title
-            && lock(&next.inner).state.view.meta.title.is_none()
-        {
-            next.claim(client)?;
-            next.set_meta(
-                client,
-                ev_protocol::MetaChange {
-                    title: Some(title.text),
-                    ..Default::default()
-                },
-            )?;
-        }
-        Ok(next)
+        self.write_chapter(server, next, environment, settings)
     }
 
     fn last_chapter(&self) -> Result<Option<Last>> {
@@ -116,15 +105,11 @@ impl Manager {
     fn write_chapter(
         &self,
         server: &str,
-        chapter: u64,
-        previous: Option<&str>,
+        assistant: Value,
         environment: Vec<String>,
         settings: Settings,
     ) -> Result<Arc<Session>> {
-        let mut assistant = json!({"chapter":chapter});
-        if let Some(previous) = previous {
-            assistant["previous"] = json!(previous);
-        }
+        let chapter = assistant["chapter"].as_u64().unwrap_or_default();
         self.create_general_described(
             &chapter_id(server, chapter),
             environment,
@@ -153,20 +138,24 @@ impl Session {
     /// running or waiting. Answers whether it is closed.
     fn end_chapter(&self, client: &str, limit: u64) -> Result<bool> {
         let _lifecycle = lock(&self.lifecycle);
-        {
-            let owner = lock(&self.inner);
+        let stays = |owner: &crate::Inner| {
             let state = &owner.state;
-            if state.closed {
-                return Ok(true);
-            }
-            let working = state.turn.is_some()
+            owner.journal.size < limit
+                || state.turn.is_some()
                 || !state.queue().is_empty()
                 || state
                     .view
                     .goal
                     .as_ref()
-                    .is_some_and(|goal| goal.status == "working");
-            if owner.journal.size < limit || working || self.running_shells() > 0 {
+                    .is_some_and(|goal| goal.status == "working")
+                || self.running_shells() > 0
+        };
+        {
+            let owner = lock(&self.inner);
+            if owner.state.closed {
+                return Ok(true);
+            }
+            if stays(&owner) {
                 return Ok(false);
             }
         }
@@ -174,8 +163,17 @@ impl Session {
         if self.preflight_subagent_close().is_err() {
             return Ok(false);
         }
-        self.claim(client)?;
-        self.close_preflighted(client, None)?;
+        #[cfg(test)]
+        tests::before_the_close(self);
+        // a message can arrive while the children are checked. From here to
+        // the close no other can, since they take the same lock.
+        let mut owner = lock(&self.inner);
+        if stays(&owner) {
+            return Ok(false);
+        }
+        self.claim_locked(&mut owner, client);
+        let owner = self.settle_close(owner, client, None)?;
+        self.release_closed(owner)?;
         Ok(true)
     }
 }

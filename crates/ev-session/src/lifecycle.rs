@@ -1590,12 +1590,12 @@ impl Session {
         self.release_closed(owner)
     }
 
-    fn release_closed(&self, owner: MutexGuard<'_, Inner>) -> Result<()> {
+    pub(crate) fn release_closed(&self, owner: MutexGuard<'_, Inner>) -> Result<()> {
         self.end_subscriptions(&owner);
         self.close_resources(owner)
     }
 
-    fn settle_close<'a>(
+    pub(crate) fn settle_close<'a>(
         &'a self,
         mut owner: MutexGuard<'a, Inner>,
         client: &str,

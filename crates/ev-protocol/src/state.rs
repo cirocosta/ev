@@ -701,8 +701,11 @@ impl State {
         self.session = (**session).clone();
         self.session.created = Some(e.time);
         // its first message is one of many, not what it is about.
-        if self.session.assistant.is_some() {
-            crate::ASSISTANT_TITLE.clone_into(&mut self.title);
+        if let Some(assistant) = &self.session.assistant {
+            let title = assistant.title.as_deref();
+            title
+                .unwrap_or(crate::ASSISTANT_TITLE)
+                .clone_into(&mut self.title);
         }
         Ok(())
     }

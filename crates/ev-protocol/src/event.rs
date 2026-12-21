@@ -578,6 +578,9 @@ pub struct Assistant {
     /// The session of the chapter before this one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous: Option<String>,
+    /// What a person called the assistant in a chapter before this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// The project root a session's instructions and skills were read from,
