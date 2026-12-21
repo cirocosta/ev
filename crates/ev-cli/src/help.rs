@@ -11,9 +11,10 @@ Usage:
   ev ask \"Explain this repository\"   Print one answer
   ev show --answer last              Read the latest answer
   ev resume last                     Return to the latest session
+  ev assistant                       Talk to this machine's assistant
 
 Commands:
-  Sessions   ask  decide  questions  resume  sessions  show  close
+  Sessions   assistant  ask  decide  questions  resume  sessions  show  close
   Clients    open  view  dictate  pair
   Machines   machines  compute  top  pod  vm  volumes
   Server     serve  restart  stop  remote  mcp
@@ -66,7 +67,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
             writeln!(out, "{line}")?;
         }
     }
-    if matches!(topic, Some("ask" | "decide" | "resume")) {
+    if matches!(topic, Some("ask" | "assistant" | "decide" | "resume")) {
         writeln!(out, "\nSee ev help flags for session flags.")?;
     }
     let examples = match topic {
@@ -78,6 +79,9 @@ pub(super) fn print(args: &[String]) -> Result<()> {
             "  ev sessions --last 5\n  ev sessions --status running\n  ev sessions --search \"release notes\""
         }
         Some("resume") => "  ev resume last",
+        Some("assistant") => {
+            "  ev assistant\n  ev assistant --remote xps \"what is using the disk?\"\n  ev show --answer assistant"
+        }
         Some("top") => "  ev top --once",
         _ => return Ok(()),
     };

@@ -21,6 +21,7 @@ use crate::{
 /// The commands a person may mean; `worker` is not one.
 const COMMANDS: &[&str] = &[
     "ask",
+    ASSISTANT,
     "close",
     "compute",
     "decide",
@@ -45,6 +46,9 @@ const COMMANDS: &[&str] = &[
     "vm",
     "volumes",
 ];
+
+/// The command, and the word that names the session wherever an ID can.
+const ASSISTANT: &str = "assistant";
 
 const DECIDE_HELP: &str = "decide answers a question, not --help";
 
@@ -130,7 +134,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "mcp" => App::mcp(rest),
         "close" => App::close(rest),
         "pod" => App::pod(rest),
-        "resume" => App::interactive(command, rest),
+        "resume" | ASSISTANT => App::interactive(command, rest),
         _ => App::interactive("", input),
     }
 }
@@ -139,6 +143,22 @@ pub fn run(input: &[String]) -> Result<()> {
 pub struct App {
     pub paths: Paths,
     pub client_id: String,
+}
+
+/// The server's assistant. Only a server that has one is asked, so that an
+/// older one is named as the reason.
+fn assistant(client: &Client) -> Result<SessionInfo> {
+    let info = client.info()?;
+    if !info
+        .capabilities
+        .iter()
+        .any(|capability| capability == ev_protocol::ASSISTANT_CAPABILITY)
+    {
+        return Err(Error::Message(
+            "that server has no assistant; upgrade ev there and restart it".into(),
+        ));
+    }
+    Ok(client.assistant()?)
 }
 
 /// A session found by reference: the client that reaches it, the session,
@@ -353,7 +373,7 @@ impl App {
         // an unset "$ID" in a script must not reach the newest session.
         if reference.is_empty() {
             return Err(Error::Usage(
-                "session ID is empty; give an ID, a unique prefix, or last".into(),
+                "session ID is empty; give an ID, a unique prefix, last, or assistant".into(),
             ));
         }
         let remote = args.get("remote");
@@ -365,6 +385,10 @@ impl App {
                 mode
             },
         )?;
+        if reference == ASSISTANT {
+            let session = assistant(&client)?;
+            return Ok((client, session, remote.to_owned()));
+        }
         let cwd = if reference == "last" {
             self.cwd(&client, args)?
         } else {
@@ -946,6 +970,11 @@ impl App {
     }
 
     fn interactive(command: &str, input: &[String]) -> Result<()> {
+        // one that reads no keys answers once, as ev ask does.
+        if command == ASSISTANT && !terminal_available() {
+            let id = ["--id", ASSISTANT].map(str::to_owned);
+            return Self::ask(&[&id, input].concat());
+        }
         let mut args = if command == "resume" {
             Args::promptless(input, &[], &["compact", "observe"])?
         } else {
@@ -961,23 +990,29 @@ impl App {
             ));
         }
         let app = Self::find()?;
-        let (client, session, prompt) = if command == "resume" {
+        let (client, session, prompt) = if matches!(command, "resume" | ASSISTANT) {
             if ["input", "id", "pod", "on", "image"]
                 .iter()
                 .any(|flag| args.has(flag))
             {
-                return Err(Error::Usage(
-                    "--input, --pod, --on, --image and --id are unsupported for ev resume".into(),
-                ));
+                return Err(Error::Usage(format!(
+                    "--input, --pod, --on, --image and --id are unsupported for ev {command}"
+                )));
             }
             keeps_permissions(&args)?;
             if !terminal_available() {
                 return Err(Error::Message("resume needs a terminal".into()));
             }
-            if args.words.len() > 1 {
-                return Err(Error::Usage("resume accepts at most one session ID".into()));
-            }
-            let reference = args.words.first().map_or("last", String::as_str);
+            let mut prompt = String::new();
+            let reference = if command == ASSISTANT {
+                prompt = session_prompt(&args)?;
+                ASSISTANT
+            } else {
+                if args.words.len() > 1 {
+                    return Err(Error::Usage("resume accepts at most one session ID".into()));
+                }
+                args.words.first().map_or("last", String::as_str)
+            };
             let (client, mut session, machine) = app.locate(&args, reference)?;
             if !args.flag("observe") {
                 require_session_inputs(&client)?;
@@ -993,7 +1028,7 @@ impl App {
                 session = updated;
             }
             args.set_remote(machine);
-            (client, session, String::new())
+            (client, session, prompt)
         } else {
             args.check_retry()?;
             // a misspelled command must not start a paid turn; ev ask and
@@ -2410,7 +2445,10 @@ fn misspelled(words: &[String]) -> Option<String> {
     let command = match words {
         [word] => near_command(word),
         // the usual form of the commands that take a session.
-        [word, id] if id == "last" || id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+        [word, id]
+            if matches!(id.as_str(), "last" | ASSISTANT)
+                || id.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
             near_command(word)
                 .filter(|command| matches!(*command, "close" | "resume" | "pod" | "show"))
         }

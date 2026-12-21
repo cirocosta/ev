@@ -20,6 +20,8 @@ pub fn select(
             .filter(|session| {
                 session.status != "closed"
                     && session.parent.is_none()
+                    // it has a word of its own.
+                    && session.assistant.is_none()
                     && cwd.is_none_or(|cwd| session.cwd == cwd)
             })
             .reduce(|latest, session| {
