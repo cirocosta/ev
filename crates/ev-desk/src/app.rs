@@ -2173,7 +2173,6 @@ impl App for Desk {
         } else {
             self.build_underlay(ui);
         }
-        self.home_semantics.end(ui);
         self.declare_preview(ui);
         self.declare_expansion(ui);
         self.declare_canvas(ui);
@@ -2198,6 +2197,7 @@ impl App for Desk {
 
     fn paint(&mut self, cx: &mut PaintCx) {
         self.paint_surfaces(cx);
+        self.home_semantics.end(cx);
         self.request_held(self.held_generation(self.wiring.directory().generation()));
         self.paint_machine_charts(cx);
         self.check_settings_edge(cx);

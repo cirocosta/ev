@@ -327,7 +327,14 @@ fn closing_a_preview_retires_its_cells_and_keys() {
     wait_cell(&mut rig, "original");
     let first = semantics(&rig).unwrap().nodes[0].key;
     let serial = rig.desk().views().shown.unwrap();
+    let updates = rig.script.window(rig.window).unwrap().semantics_updates();
+    rig.send(ev_host::Event::Visibility(false));
     rig.desk().close_view(serial);
+    rig.pump();
+    assert_eq!(
+        rig.script.window(rig.window).unwrap().semantics_updates(),
+        updates
+    );
     rig.nudge();
     rig.settle("file closed", |desk| desk.views().get(serial).is_none());
     assert!(semantics(&rig).is_none());
@@ -340,4 +347,53 @@ fn closing_a_preview_retires_its_cells_and_keys() {
     let cell = &semantics(&rig).unwrap().nodes[0];
     assert_eq!(cell.value, "new-value");
     assert_ne!(first, cell.key);
+}
+
+#[test]
+fn a_scroll_keeps_each_overlapping_cell_readable_on_every_frame() {
+    use ev_host::{Event, Scroll, ScrollUnit};
+    use std::fmt::Write;
+
+    let mut text = String::new();
+    for row in 0..200 {
+        writeln!(&mut text, "sample-{row},value-{row}").unwrap();
+    }
+    let (mut rig, _) = with_file("scroll.csv", &text);
+    rig.preview_shortcut();
+    wait_cell(&mut rig, "sample-5");
+    let point = rig.center_of("sample-5").unwrap();
+    let cell = |rig: &Rig| {
+        semantics(rig)
+            .and_then(|snapshot| snapshot.nodes.iter().find(|node| node.value == "sample-5"))
+            .cloned()
+            .expect("a small scroll must not retire a cell that stayed visible")
+    };
+    let first = cell(&rig);
+    for distance in [1.0, 24.0, 0.5, -12.5] {
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, -distance), ScrollUnit::Pixels).with_position((point.x, point.y)),
+        ));
+        let mut frames = 0;
+        while rig.frame_once() {
+            frames += 1;
+            assert!(frames < 10);
+            let node = cell(&rig);
+            assert_eq!(node.key, first.key);
+            let geometry = rig.script.handler().geometry();
+            let text = geometry.iter().find(|n| n.label() == "sample-5").unwrap();
+            let parent = geometry.node(text.parent().unwrap()).unwrap();
+            let visible = parent.rect().intersect(parent.clip());
+            assert_eq!(
+                node.rect,
+                ev_host::Rect {
+                    x: visible.x,
+                    y: visible.y,
+                    width: visible.w,
+                    height: visible.h,
+                }
+            );
+        }
+        assert!(frames > 0);
+    }
+    assert_ne!(first.rect, cell(&rig).rect);
 }
