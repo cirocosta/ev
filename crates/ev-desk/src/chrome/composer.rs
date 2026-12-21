@@ -944,7 +944,11 @@ impl Composer {
             self.control_text = self
                 .other
                 .as_ref()
-                .map(|c| format!("Control retained by {}", who(c)))
+                .map(|c| {
+                    let name = who(c);
+                    let (first, rest) = name.split_at(1);
+                    format!("{}{rest} controls this session", first.to_uppercase())
+                })
                 .unwrap_or_default();
             self.confirm = None;
         }

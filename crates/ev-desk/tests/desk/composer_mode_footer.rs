@@ -15,7 +15,7 @@ const GOAL: &str = r#"{"seq":18,"time":"2026-10-18T10:07:00Z","type":"goal","goa
 fn another_clients_control_does_not_hide_the_mode() {
     let (mut rig, _bus) = Rig::with_control(&format!("{}\n{GOAL}", calm()), "terminal-1");
     rig.until_shown("Goal mode");
-    rig.until_shown("Control retained by a terminal");
+    rig.until_shown("A terminal controls this session");
 }
 
 #[test]

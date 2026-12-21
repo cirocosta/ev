@@ -1120,7 +1120,7 @@ fn another_clients_control_asks_then_sends_with_takeover() {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
     });
-    assert!(rig.center_of("Control retained by a terminal").is_some());
+    assert!(rig.center_of("A terminal controls this session").is_some());
     let before = rig.composer_rect();
     type_and_send(&mut rig, "take it");
     // the first Enter only asks
