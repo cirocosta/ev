@@ -386,6 +386,9 @@ doesn't close the main workbench.
 
 **Cmd-R** opens Details: model and permissions, goal and checklist, working
 directory and session memory. Use the title editor to rename a session.
+Click the session ID there to copy it. Its context menu also has **Open
+Transcript**, which opens the journal file read-only in the editor (up to
+2.5 MiB).
 From the sidebar filter, choose **Machine page** for host load, memory,
 disk, counts, and server information; **Refresh** keeps the last report if
 a poll fails. You can also open a machine page from the **Machines**
@@ -439,8 +442,11 @@ with `--input`. The microphone cannot be shared with a voice room.
 
 ## Organize the workbench
 
-Use the sidebar to filter sessions by project or machine and find old
-work. Each session is one line: its title, then its state (**Approval**,
+The sidebar starts with **New session**, a row for each
+[assistant](#the-assistant), and **More**: **New in directory…**,
+**Archive**, and **Settings…**. Under **Sessions**, **Filter sessions**
+narrows the list by machine or project, and the search icon finds old work.
+Each session is one line: its title, then its state (**Approval**,
 **Question**, **Working**, **Failed**, **New result**, **Offline**) or its
 age, with the machine's name for work on another machine when there is
 room. Sessions that another session started aren't listed: open them from
@@ -466,7 +472,7 @@ a chosen in-place directory or a session volume. If dirty or unpushed
 files block cleanup, inspect them before using **Finish archive cleanup**.
 Unsaved file edits or a pending save can block archiving.
 
-Open **Archives** from the sidebar or **More**. Search archived records,
+Choose **More > Archive** in the sidebar to open **Archives**. Search archived records,
 open **Full record**, or use **Start from context** to stage a reviewed
 summary in a new-session draft. Check one or more records, then **Delete**
 and **Delete permanently** to remove their history and attachments for
