@@ -70,6 +70,22 @@ pub enum Removed {
     Held(usize),
 }
 
+/// What a line's button removes.
+enum Remove<'a> {
+    Recorded(&'a str),
+    Held(usize),
+}
+
+/// What one line shows.
+struct Line<'a> {
+    n: u64,
+    status: &'static str,
+    voice: bool,
+    text: &'a str,
+    refused: Option<&'static str>,
+    removes: Remove<'a>,
+}
+
 /// Declares the lines of `waiting`, then those of the messages the
 /// composer holds until the session takes them. The message the feed
 /// already shows has no line.
@@ -85,32 +101,40 @@ pub fn show(
     if waiting.iter().all(|input| input.opening) && composer.held_messages().next().is_none() {
         return None;
     }
-    // drawn as a recorded one is: it waits its turn the same way
-    let held: Vec<_> = composer
-        .held_messages()
-        .map(|(at, text)| PendingInput {
-            id: format!("held-{at}").into(),
-            text: if text.is_empty() { "Images" } else { text }.into(),
-            mode: SubmitMode::Queue,
-            from_voice: false,
-            mine: true,
-            recorded: true,
-            removing: false,
-            uncertain: false,
-            opening: false,
-        })
-        .collect();
-    let places: Vec<_> = composer.held_messages().map(|(at, _)| at).collect();
-    let recorded = waiting.iter().filter(|input| !input.opening);
     let caption = ui.theme().caption;
     let label_ink = caption.with_paint(Paint::indexed(role::TEXT));
     let elsewhere = composer.other_controller().is_some();
     let list = Style::column().size(Sizing::GROW, Sizing::FIT);
     let mut removed = None;
     ui.container(Id::new("waiting"), &list, |ui| {
-        let lines = recorded.map(|input| (input, None));
-        for (input, place) in lines.chain(held.iter().zip(places.iter().copied().map(Some))) {
-            let n = key(&input.id);
+        let recorded = waiting.iter().filter(|input| !input.opening);
+        let lines = recorded.map(|input| Line {
+            n: key(&input.id),
+            status: label(input, running),
+            voice: input.recorded && input.from_voice,
+            text: &input.text,
+            refused: refusal(input, elsewhere),
+            removes: Remove::Recorded(&input.id),
+        });
+        // drawn as a recorded one is: it waits its turn the same way. Its
+        // words are borrowed, so a frame makes nothing
+        let held = composer.held_messages().map(|(at, text)| Line {
+            n: u64::MAX - at as u64,
+            status: "Queued",
+            voice: false,
+            text: if text.is_empty() { "Images" } else { text },
+            refused: None,
+            removes: Remove::Held(at),
+        });
+        for Line {
+            n,
+            status,
+            voice,
+            text: words,
+            refused,
+            removes,
+        } in lines.chain(held)
+        {
             let line = Style::row()
                 .size(Sizing::GROW, Sizing::Fixed(ROW))
                 // the cross of the inline button ends on the text edge
@@ -128,8 +152,7 @@ pub fn show(
                     .fill(Paint::indexed(role::TEXT_2));
                 ui.container(Id::new("dot"), &dot, |_| {});
                 ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
-                let status = label(input, running);
-                if input.recorded && input.from_voice {
+                if voice {
                     // Middle elision keeps the action and Voice visible as the
                     // pane narrows, and leaves the full accessible status intact.
                     let share = Sizing::Grow {
@@ -149,17 +172,16 @@ pub fn show(
                     .size(Sizing::GROW, Sizing::FIT)
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("text"), &text, |ui| {
-                    let first = input.text.lines().next().unwrap_or_default();
+                    let first = words.lines().next().unwrap_or_default();
                     ui.label_truncated(Id::new("t"), first, &caption);
                 });
                 ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
-                let refused = refusal(input, elsewhere && place.is_none());
                 let look = IconButton::INLINE.enabled(refused.is_none());
                 let name = refused.unwrap_or("Remove pending input");
                 if icon_button(ui, marks, Id::new("remove").with(n), name, Icon::X, look) {
-                    removed = Some(match place {
-                        Some(at) => Removed::Held(at),
-                        None => Removed::Recorded(input.id.to_string()),
+                    removed = Some(match removes {
+                        Remove::Held(at) => Removed::Held(at),
+                        Remove::Recorded(id) => Removed::Recorded(id.to_owned()),
                     });
                 }
             });

@@ -67,7 +67,6 @@ pub enum Load {
 type Picked = (u64, Option<usize>);
 
 /// What the lists were made from.
-#[derive(Clone, PartialEq)]
 struct Made {
     lens: Lens,
     filter: Filter,
@@ -427,17 +426,24 @@ impl Page {
     /// Makes the rows and the words above them, when what they are made
     /// from changed.
     fn make(&mut self) {
+        let (lines, requests) = (self.journal.lines().len(), self.journal.requests().len());
+        // compared before a copy is made: a steady frame allocates nothing
+        let same = self.made.as_ref().is_some_and(|made| {
+            (made.lens, made.filter, made.request) == (self.lens, self.filter, self.request)
+                && (made.lines, made.requests) == (lines, requests)
+                && made.query == self.query
+        });
+        if same {
+            return;
+        }
         let made = Made {
             lens: self.lens,
             filter: self.filter,
             request: self.request,
-            lines: self.journal.lines().len(),
-            requests: self.journal.requests().len(),
+            lines,
+            requests,
             query: self.query.clone(),
         };
-        if self.made.as_ref() == Some(&made) {
-            return;
-        }
         let request = self.request.and_then(|at| self.journal.requests().get(at));
         self.rows = match self.lens {
             Lens::Context => self

@@ -1081,6 +1081,33 @@ fn transcript_page() -> Rig {
     rig
 }
 
+/// The Transcript's journal with words in its find field.
+fn transcript_search() -> Rig {
+    let mut rig = transcript_page();
+    rig.click_label("Journal");
+    rig.cmd('f', ev_host::code::F);
+    rig.type_text("the");
+    rig.pump();
+    let page = rig.desk().views().transcript().expect("the page");
+    assert_eq!(page.searched(), Some("the"));
+    rig
+}
+
+/// The page of a start whose setup failed, with a message held behind it
+/// and words in the box.
+fn failed_setup_with_a_held_message() -> Rig {
+    let mut rig = home();
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review it");
+    rig.click_label("Start");
+    rig.settle("setup failed", |desk| desk.start_failure().is_some());
+    rig.type_text("then run the tests");
+    rig.enter(false);
+    rig.type_text("not entered");
+    rig.pump();
+    assert!(rig.center_of("Queued").is_some());
+    rig
+}
+
 fn closed_session() -> Rig {
     let closed = r#"{"seq":11,"time":"2026-10-18T10:07:00Z","type":"close"}"#;
     let rig = warmed(Rig::with_journal_at(
@@ -1553,6 +1580,8 @@ states! {
     a_ready_plan_line_allocates_nothing => plan_line("v1");
     a_changed_plan_line_allocates_nothing => plan_line("v2");
     the_transcript_page_allocates_nothing => transcript_page();
+    a_searched_transcript_allocates_nothing => transcript_search();
+    a_failed_setup_with_a_held_message_allocates_nothing => failed_setup_with_a_held_message();
     the_second_question_allocates_nothing => second_question();
     the_palette_with_an_empty_query_allocates_nothing => palette("");
     the_palette_with_a_typed_query_allocates_nothing => palette("toggle");

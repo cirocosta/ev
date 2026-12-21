@@ -109,6 +109,9 @@ pub(crate) struct PendingStart {
     /// Home as Start left it: the request, and what Edit sources reopens.
     draft: Start,
     pub(crate) composer: Composer,
+    /// What the box held before this frame's keys, for a command that
+    /// cannot run yet.
+    box_was: String,
     pub(crate) owner: u64,
     /// What the server said it does now.
     step: Option<String>,
@@ -1811,6 +1814,7 @@ impl Desk {
             PendingStart {
                 draft,
                 composer,
+                box_was: String::new(),
                 owner: std::mem::replace(&mut self.home_owner, crate::attach_ops::home_owner()),
                 step: None,
                 confirm_discard: false,
@@ -2099,7 +2103,9 @@ impl Desk {
             open_turn: None,
             voice: false,
         };
-        let box_was = pending.composer.field.text().to_owned();
+        // kept in the page, so that a steady frame copies into room it has
+        pending.box_was.clear();
+        pending.box_was.push_str(pending.composer.field.text());
         let out = composer::show(
             ui,
             &self.styles,
@@ -2113,7 +2119,7 @@ impl Desk {
         let act = pending
             .actions
             .declare(ui, &self.styles, Id::new("feed"), !prep.uncertain);
-        self.pending_outcome(serial, &out, &box_was);
+        self.pending_outcome(serial, &out);
         match act {
             Some(note::SetupAct::Retry) => self.send_pending_start(serial),
             Some(note::SetupAct::Edit) => self.edit_pending_sources(serial),
@@ -2123,7 +2129,7 @@ impl Desk {
 
     /// Carries out what the reader did in the composer of a session that
     /// does not exist yet: messages wait, and commands say why they cannot.
-    fn pending_outcome(&mut self, serial: u64, out: &composer::Outcome, box_was: &str) {
+    fn pending_outcome(&mut self, serial: u64, out: &composer::Outcome) {
         const LATER: &str = "Commands work once the session is ready; your draft is kept.";
         let pending = self.pending_starts.get_mut(&serial).expect("pending start");
         let composer = &mut pending.composer;
@@ -2141,7 +2147,7 @@ impl Desk {
         }
         if out.aim.is_some() || out.command.is_some() || out.fork.is_some() {
             composer.set_aim(None);
-            composer.set_box(box_was);
+            composer.set_box(&pending.box_was);
             composer.say(LATER);
         }
         self.again |= *out != composer::Outcome::default();
