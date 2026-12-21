@@ -242,8 +242,6 @@ Check API 9 and `session-inputs-v3` on the selected owner. Freeze exact request,
 
 Upload images to `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` (raw PNG/JPEG/GIF; 16 MiB, 8192 pixels on either side; 128 MiB session cap). Keep returned `ref`, `mime`, `size`, `width`, `height`; submit the `ref`. Stale or missing incarnation conflicts; never retry via an unguarded upload.
 
-`GET /v1/sessions/{id}/incarnations/{incarnation}/transcript` returns a read-only snapshot of the native session journal as raw UTF-8 JSONL (at most 2.5 MiB, no NUL). It does not load or recover a dormant session or return a partial capture. Use the incarnation displayed by the client on the original route; an absent or stale identity or an unsupported route must not fall back to `/file`.
-
 Successful admission returns `{seq,input:{id,seq},lineage}`, except a valid blank no-op. `input.seq` is the unchanged accepting record on exact replay; top-level `seq` may be later. Neither advances the stream cursor. Check a lost reply at `GET /v1/sessions/{id}/inputs/{input}` on the same owner. Response: `id`, accepting `seq`, `lineage`, `incarnation` (legacy `null`), `status`, optional `resolved_seq` and `turn`, no text.
 
 | Status | Meaning |
@@ -294,6 +292,7 @@ Resolve `path` from the session's working directory or, for skill routes, the in
 | `GET /v1/sessions/{id}/files/all` | client | Every file path in the working directory, up to 50,000. |
 | `GET /v1/sessions/{id}/image` | client | A PNG, JPEG, GIF, or WebP image file, at most 8 MiB, as raw bytes. |
 | `GET /v1/sessions/{id}/document/image` | client | Read a local document image by `path`, guarded by the document's captured `expected_root`. |
+| `GET /v1/sessions/{id}/incarnations/{incarnation}/transcript` | client | Read the committed native journal as UTF-8 JSONL (up to 2.5 MiB, no NUL, no-store). This never recovers a dormant session or returns a partial capture. Use the displayed incarnation on its original route. Never fall back to `/file`. |
 | `POST /v1/sessions/{id}/incarnations/{incarnation}/blobs` | client | Uploads an image only for the selected session incarnation. See [guarded uploads](#recover-input). |
 | `POST /v1/sessions/{id}/blobs` | client | Legacy upload without an incarnation guard. |
 | `GET /v1/sessions/{id}/blobs/{ref}` | client | The attachment's bytes. Immutable, so the response is cacheable for a year. |
