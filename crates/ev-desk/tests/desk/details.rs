@@ -450,6 +450,12 @@ mod session_clipboard {
                 .is_some_and(|tab| tab.host.phase() == &ev_desk::document::Phase::Ready)
         });
 
+        // its records are read, not edited: the text is a click away
+        rig.click_label("Source");
+        rig.click_label("Preview");
+        assert!(rig.center_of("Source").is_some());
+        assert!(rig.center_of("Edit").is_none());
+
         assert_eq!(rig.desk().panes().command(), left);
         assert_eq!(
             rig.desk().panes().pane(right).unwrap().selected(),

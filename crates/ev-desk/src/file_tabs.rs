@@ -629,14 +629,15 @@ impl Desk {
             pending_route: None,
             label,
             page: String::new(),
-            focus: true,
+            focus: !transcript,
             line,
             unstarted,
             mode: FileMode::Edit,
             next_mode: None,
             preview_root: None,
             preview: None,
-            json: None,
+            // a transcript is opened to be read: its records come first
+            json: transcript.then(Box::default),
             json_epoch: 0,
             toggle_json: false,
             table_preview: None,
@@ -1058,7 +1059,8 @@ impl Desk {
                 if *tab.host.phase() == Phase::Ready {
                     if json_format.is_some() && tab.host.editor().files.discard.is_none() {
                         let shown = tab.json.as_deref().map(|view| (view, revision));
-                        toggle_json = json_preview::toggle(ui, &styles, shown);
+                        let source = tab.host.adapter().is_transcript();
+                        toggle_json = json_preview::toggle(ui, &styles, shown, source);
                         if let Some(view) = &mut tab.json {
                             view.show(ui, (&styles, marks), revision);
                             return;

@@ -202,7 +202,7 @@ impl View {
 const HEIGHT: f32 = height::SMALL;
 /// Above the first row.
 const TOP: f32 = space::S8;
-/// The most of a key or a value that a row draws. The rest is in Edit, and
+/// The most of a key or a value that a row draws. The rest is in the other view, and
 /// the row says how long it is.
 const MAX_ROW_BYTES: usize = 512;
 
@@ -315,8 +315,14 @@ fn head(text: &str) -> &str {
 }
 
 /// Declares the bar above the file: what the preview shows of it, and the
-/// way to the other view. Returns whether that was clicked.
-pub(crate) fn toggle(ui: &mut Ui, styles: &Styles, shown: Option<(&View, Revision)>) -> bool {
+/// way to the other view, which only shows the text of a `read_only` file.
+/// Returns whether that was clicked.
+pub(crate) fn toggle(
+    ui: &mut Ui,
+    styles: &Styles,
+    shown: Option<(&View, Revision)>,
+    read_only: bool,
+) -> bool {
     let bar = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
         .padding(Edges {
@@ -340,7 +346,11 @@ pub(crate) fn toggle(ui: &mut Ui, styles: &Styles, shown: Option<(&View, Revisio
         ui.container(Id::new("json-says"), &room, |ui| {
             ui.label_truncated(Id::new("t"), says, &quiet);
         });
-        let name = if shown.is_some() { "Edit" } else { "Preview" };
+        let name = match (shown, read_only) {
+            (None, _) => "Preview",
+            (Some(_), true) => "Source",
+            (Some(_), false) => "Edit",
+        };
         let look = Button::new(Kind::Secondary, name);
         clicked = controls::button(ui, styles, None, Id::new("json-toggle"), look);
     });

@@ -44,6 +44,8 @@ mod explorer_find;
 mod home_directory_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod inline_mermaid_capture;
+#[cfg(all(test, target_os = "macos"))]
+mod json_capture;
 mod mcp;
 mod missing;
 #[cfg(all(test, target_os = "macos"))]
