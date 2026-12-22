@@ -8,6 +8,10 @@ closes immediately and the receipt remains unavailable. With --late-settlement,
 the test controls when A closes and the replay exposes the original input.
 With --plan-comment, the server explicitly refuses a comment as A closes.
 With --refuse, it explicitly refuses an ordinary message as A closes.
+With --catalogue-lag, B is absent from the catalogue, and a second lookup
+of the current chapter after B was returned fails.
+With --held-successor-replay, B closes after discovery, and C is returned
+while B's answer is still held behind the replay boundary.
 B accepts no send in any scenario.
 """
 
@@ -20,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 
 OLD = "a" * 32
 NEW = "b" * 32
+THIRD = "c" * 32
 SESSIONS = "/v1/sessions"
 LIVE = {"type": "live", "live": {"text": "", "controller": ""}}
 POSTS = []
@@ -29,19 +34,24 @@ LOCK = threading.Lock()
 LATE = False
 PLAN_COMMENT = False
 REFUSE = False
+CATALOGUE_LAG = False
+HELD_REPLAY = False
+SUCCESSOR_CLOSED = threading.Event()
+SUCCESSOR_RELEASED = threading.Event()
+SUCCESSOR_LOOKUPS = 0
 INPUT_TEXT = "keep this on chapter A"
 
 
 def chapter(id):
     old = id == OLD
-    title = "Chapter A" if old else "Chapter B"
+    title = "Chapter A" if old else "Chapter B" if id == NEW else "Chapter C"
     assistant = {"title": title}
     if not old:
-        assistant["previous"] = OLD
+        assistant["previous"] = OLD if id == NEW else NEW
     return {
         "id": id,
         "incarnation": id,
-        "status": "closed" if old and CLOSED.is_set() else "idle",
+        "status": "closed" if (old and CLOSED.is_set()) or (id == NEW and SUCCESSOR_CLOSED.is_set()) else "idle",
         "assistant": assistant,
     }
 
@@ -84,10 +94,10 @@ class Fixture(BaseHTTPRequestHandler):
                 "capabilities": ["assistant-v1", "session-inputs-v3"],
             })
         elif path.path == SESSIONS:
-            self.reply([chapter(NEW), chapter(OLD)] if CLOSED.is_set() else [chapter(OLD)])
-        elif path.path in (f"{SESSIONS}/{OLD}", f"{SESSIONS}/{NEW}"):
+            self.reply([chapter(NEW), chapter(OLD)] if CLOSED.is_set() and not CATALOGUE_LAG else [chapter(OLD)])
+        elif path.path in (f"{SESSIONS}/{OLD}", f"{SESSIONS}/{NEW}", f"{SESSIONS}/{THIRD}"):
             self.reply(chapter(path.path.split("/")[-1]))
-        elif path.path in (f"{SESSIONS}/{OLD}/events", f"{SESSIONS}/{NEW}/events"):
+        elif path.path in (f"{SESSIONS}/{OLD}/events", f"{SESSIONS}/{NEW}/events", f"{SESSIONS}/{THIRD}/events"):
             self.events(path.path.split("/")[-2], int(parse_qs(path.query).get("after", ["0"])[0]))
         elif PLAN_COMMENT and path.path == f"{SESSIONS}/{OLD}/file":
             self.reply({"path": f".ev.local/plans/{OLD}.md", "version": "fixture-plan", "content": "Verify the rollback."})
@@ -96,7 +106,11 @@ class Fixture(BaseHTTPRequestHandler):
         elif path.path == "/v1/models":
             self.reply({})
         elif path.path == "/fixture/mode":
-            self.reply("late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "unconfirmed")
+            self.reply("late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+        elif path.path == "/fixture/successor-lookups":
+            with LOCK:
+                lookups = SUCCESSOR_LOOKUPS
+            self.reply(lookups)
         elif path.path == "/fixture/posts":
             with LOCK:
                 posts = POSTS[:]
@@ -157,6 +171,15 @@ class Fixture(BaseHTTPRequestHandler):
                     if event["seq"] > cursor:
                         write(event)
                         cursor = event["seq"]
+            if HELD_REPLAY and id == NEW:
+                if not SUCCESSOR_RELEASED.wait(20):
+                    return
+                if cursor < 2:
+                    write({"seq": 2, "type": "message", "message": {"role": "assistant", "text": "B answer to read"}})
+                    cursor = 2
+                if cursor < 3:
+                    write({"seq": 3, "type": "close"})
+                    cursor = 3
             catch_up()
             write(LIVE)
             # An open stream, not EOF after replay. B never waits on A.
@@ -168,14 +191,30 @@ class Fixture(BaseHTTPRequestHandler):
             return
 
     def do_PUT(self):
+        global SUCCESSOR_LOOKUPS
         self.read_json()
         if self.path == "/v1/assistant":
-            self.reply(chapter(NEW if CLOSED.is_set() else OLD))
+            if (CATALOGUE_LAG or HELD_REPLAY) and CLOSED.is_set():
+                with LOCK:
+                    SUCCESSOR_LOOKUPS += 1
+                    refused = CATALOGUE_LAG and SUCCESSOR_LOOKUPS > 1
+                if refused:
+                    self.reply({"code": "unavailable", "message": "Assistant lookup unavailable"}, 503)
+                    return
+            current = THIRD if SUCCESSOR_CLOSED.is_set() else NEW if CLOSED.is_set() else OLD
+            self.reply(chapter(current))
         else:
             self.missing()
 
     def do_POST(self):
         body = self.read_json()
+        if HELD_REPLAY and self.path in ("/fixture/close-successor", "/fixture/release-successor"):
+            if self.path == "/fixture/close-successor":
+                SUCCESSOR_CLOSED.set()
+            else:
+                SUCCESSOR_RELEASED.set()
+            self.reply({})
+            return
         if LATE and self.path in ("/fixture/close", "/fixture/settle"):
             if not POSTS or (self.path == "/fixture/settle" and not CLOSED.is_set()):
                 self.missing()
@@ -218,10 +257,14 @@ if __name__ == "__main__":
     mode.add_argument("--late-settlement", action="store_true")
     mode.add_argument("--plan-comment", action="store_true")
     mode.add_argument("--refuse", action="store_true")
+    mode.add_argument("--catalogue-lag", action="store_true")
+    mode.add_argument("--held-successor-replay", action="store_true")
     args = parser.parse_args()
     LATE = args.late_settlement
     PLAN_COMMENT = args.plan_comment
     REFUSE = args.refuse
+    CATALOGUE_LAG = args.catalogue_lag
+    HELD_REPLAY = args.held_successor_replay
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()

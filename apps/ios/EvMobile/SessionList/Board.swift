@@ -147,8 +147,8 @@ struct Board: View {
                 .navigationDestination(for: ChapterVisit.self) { visit in
                     on(visit.to.server) { client in
                         // it can end too, so it follows as the first page does.
-                        assistant(client, known: nil, opened: model.session(visit.to))
-                            .environment(\.coveredChapter, visit.from)
+                        assistant(client, known: nil, visiting: visit)
+                            .environment(\.coveredChapter, visit.covered(on: client.endpoint))
                     }
                 }
                 .navigationDestination(for: SessionRef.self) { ref in
@@ -263,8 +263,8 @@ struct Board: View {
             .onDisappear { closed(ref) }
     }
 
-    private func assistant(_ client: EvClient, known: SessionInfo?, opened: SessionInfo? = nil) -> some View {
-        AssistantPage(client: client, known: known, opened: opened, visit: { path.append($0) }) { session, draft in
+    private func assistant(_ client: EvClient, known: SessionInfo?, visiting: ChapterVisit? = nil) -> some View {
+        AssistantPage(client: client, known: known, visiting: visiting, visit: { path.append($0) }) { session, draft in
             page(
                 SessionRef(server: client.endpoint.baseURL, id: session.id), client: client, initial: session,
                 draft: draft
