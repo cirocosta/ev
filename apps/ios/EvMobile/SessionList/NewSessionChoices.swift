@@ -15,7 +15,9 @@ struct NewSessionChoices<Repository: View, Model: View>: View {
     @State private var addingProject = false
 
     var body: some View {
-        Flow(spacing: Space.item, lineSpacing: 0) {
+        // a chip's tap area is taller than the chip and parts the lines, up
+        // to the sizes at which the chip fills it.
+        Flow(spacing: Space.item, lineSpacing: typeSize.isAccessibilitySize ? Space.item : 0) {
             if typeSize.isAccessibilitySize {
                 Menu {
                     projectPicker
