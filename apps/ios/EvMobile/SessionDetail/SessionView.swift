@@ -339,7 +339,10 @@ extension SessionView {
                         Text("Row \(n): plain text, as tall as a line or two of an answer.")
                     }
                 } else {
-                    EarlierChapter(model: model)
+                    EarlierChapter(
+                        model: model,
+                        keepsPage: !(draft.isEmpty && onlyText && intent.isPlainText && model.outgoing.isEmpty)
+                    )
                     ForEach(model.lines) { line in
                         if Space.kind(of: line) == .message {
                             FeedLineRow(line: line, model: model).modifier(mark(line.id == recorded))

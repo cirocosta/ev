@@ -15,8 +15,15 @@ extension Composer {
         var planRequest: UUID?
         var goalDraft: UUID?
 
+        /// Whether the text means the same in the next chapter. Every
+        /// message carries a receipt of its mode: one with Plan off is an
+        /// ordinary message, and a chapter starts with Plan off.
         var isPlainText: Bool {
-            planDraft == nil && planRequest == nil && goalDraft == nil
+            guard planRequest == nil, goalDraft == nil else { return false }
+            return switch planDraft {
+            case nil, .receipt(_, enabled: false): true
+            default: false
+            }
         }
 
         mutating func restore(_ item: SessionModel.Outgoing) {

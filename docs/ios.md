@@ -74,6 +74,8 @@ A long conversation goes on in a new chapter, which starts empty. **Show
 earlier messages** at its top opens the one before. If another client starts
 the chapter while you type here, the page moves with your text. If you only
 read, the page stays, and **Continue conversation** goes to the new chapter.
+A message that was not delivered, a photo, or a Plan or Goal draft stays on
+its chapter: **View newer messages** opens the new one, and back returns.
 
 ## Send and recover safely
 

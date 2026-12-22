@@ -20,7 +20,7 @@ final class ChapterOutboxTests: XCTestCase {
         let original = try XCTUnwrap(initialPosts.first)
         XCTAssertEqual(original.first, "/v1/sessions/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/commands")
         XCTAssertEqual(original.last?.count, 32)
-        let newer = app.buttons["View newer chapter"].firstMatch
+        let newer = app.buttons["View newer messages"].firstMatch
         guard newer.waitForExistence(timeout: 10) else {
             XCTFail("Uncertainty in A must not block looking at B")
             return
@@ -66,7 +66,7 @@ final class ChapterOutboxTests: XCTestCase {
         dismissKeyboardTip(in: app)
         composer.typeText("independent unsent draft")
         try await control("close", at: address)
-        let newer = app.buttons["View newer chapter"].firstMatch
+        let newer = app.buttons["View newer messages"].firstMatch
         XCTAssertTrue(newer.waitForExistence(timeout: 10))
         newer.tap()
         let b = app.navigationBars["Chapter B"]
@@ -94,6 +94,31 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "independent unsent draft")
         let afterContinue = try await posts(address)
         XCTAssertEqual(afterContinue, initialPosts, "explicit Continue carries text but sends nothing")
+    }
+
+    func testEditingARefusedMessageTakesItsTextAlong() async throws {
+        let address = try await fixture(mode: "refuse")
+        let app = openAssistant(address)
+        let composer = app.textViews["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        composer.tap()
+        dismissKeyboardTip(in: app)
+        composer.typeText("say this again")
+        app.buttons["Send"].firstMatch.tap()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["This conversation has moved on."].exists)
+        keep("refused-message", of: app)
+        edit.tap()
+        XCTAssertTrue(
+            app.navigationBars["Chapter B"].waitForExistence(timeout: 10),
+            "an ordinary message must not be held on the ended chapter"
+        )
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertEqual(composer.value as? String, "say this again")
+        keep("refused-message-moved", of: app)
+        let sent = try await posts(address)
+        XCTAssertEqual(sent.count, 1, "moving the text sends nothing")
     }
 
     func testDismissRefusedPlanCommentOnOriginalChapter() async throws {

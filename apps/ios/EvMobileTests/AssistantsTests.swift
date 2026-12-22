@@ -111,6 +111,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     #expect(!bar(next).showsComposer, "recover old work without re-enabling compose")
     #expect(!shows(nil), "waiting to learn the next chapter must keep recovery")
     #expect(!shows(next), "unresolved send must keep recovery")
+    #expect(bar(next).showsVisit, "and can be left for the newer messages")
     receipts.reject(id)
     try #require(await waitForDelivery { model.failed(id) })
     #expect(!shows(next), "failed text must keep Retry and Edit")
@@ -124,8 +125,9 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     #expect(receipts.posted == [id], "only the original chapter's send was attempted")
 }
 
-/// Editing a failed Plan or Go send restores text and a chapter-specific
-/// receipt. Only an explicit mode reset can make this a portable text draft.
+/// Editing a failed send restores its text and its mode. A Plan holds the
+/// text on its chapter until it is cleared; every ordinary message carries a
+/// receipt too, with Plan off, and must not be held by it.
 @MainActor @Test func recoveredModeStaysOnItsChapterUntilCleared() async throws {
     for planning in [true, false] {
         let client = ChapterStatusStub.makeClient()
@@ -156,7 +158,14 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
                 model: model, draft: .constant(taken.text), free: true, next: .constant(next), intent: intent
             ).ready
         }
-        #expect(!mayMove(intent), "automatic rollover would drop the restored mode")
+        #expect(mayMove(intent) == !planning, "only a Plan would be dropped")
+        // what is held still has a way on, over this page.
+        let bar = ChapterBar(
+            model: model, draft: .constant(taken.text), free: intent.isPlainText, next: next,
+            keepsChapter: .constant(false)
+        ) { _ in EmptyView() }
+        #expect(bar.showsVisit == planning)
+        #expect(bar.showsComposer)
         intent.planDraft = nil
         #expect(mayMove(intent), "explicitly cleared intention leaves ordinary text")
         #expect(receipts.posted == [id])

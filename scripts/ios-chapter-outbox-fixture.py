@@ -7,6 +7,7 @@ The first send attempt to A loses its command response. By default A
 closes immediately and the receipt remains unavailable. With --late-settlement,
 the test controls when A closes and the replay exposes the original input.
 With --plan-comment, the server explicitly refuses a comment as A closes.
+With --refuse, it explicitly refuses an ordinary message as A closes.
 B accepts no send in any scenario.
 """
 
@@ -27,6 +28,7 @@ SETTLED = threading.Event()
 LOCK = threading.Lock()
 LATE = False
 PLAN_COMMENT = False
+REFUSE = False
 INPUT_TEXT = "keep this on chapter A"
 
 
@@ -94,7 +96,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif path.path == "/v1/models":
             self.reply({})
         elif path.path == "/fixture/mode":
-            self.reply("late" if LATE else "plan-comment" if PLAN_COMMENT else "unconfirmed")
+            self.reply("late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "unconfirmed")
         elif path.path == "/fixture/posts":
             with LOCK:
                 posts = POSTS[:]
@@ -201,6 +203,10 @@ class Fixture(BaseHTTPRequestHandler):
             CLOSED.set()
             self.reply({"code": "closed", "message": "The chapter closed before feedback arrived"}, 410)
             return
+        if REFUSE:
+            CLOSED.set()
+            self.reply({"code": "closed", "message": "The chapter closed before the message arrived"}, 410)
+            return
         self.close_connection = True
         if not LATE:
             CLOSED.set()
@@ -211,9 +217,11 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--late-settlement", action="store_true")
     mode.add_argument("--plan-comment", action="store_true")
+    mode.add_argument("--refuse", action="store_true")
     args = parser.parse_args()
     LATE = args.late_settlement
     PLAN_COMMENT = args.plan_comment
+    REFUSE = args.refuse
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()

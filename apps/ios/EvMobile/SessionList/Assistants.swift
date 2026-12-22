@@ -164,6 +164,8 @@ struct AssistantPage<Page: View>: View {
     /// The session the lists have for it, shown when the server does not
     /// answer: its page says how the connection fares.
     let known: SessionInfo?
+    /// The session to open on without asking, when it is already known.
+    var opened: SessionInfo?
     let visit: @MainActor (ChapterVisit) -> Void
     @ViewBuilder let page: (SessionInfo, _ draft: String) -> Page
     @State private var session: SessionInfo?
@@ -174,7 +176,7 @@ struct AssistantPage<Page: View>: View {
 
     var body: some View {
         Group {
-            if let session {
+            if let session = session ?? opened {
                 page(session, draft).id(session.id)
                     .environment(\.nextChapter, NextChapter(
                         ask: client.assistant,
@@ -210,7 +212,7 @@ struct AssistantPage<Page: View>: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: attempt) {
             // once: a page come back to stays on its session, with its draft.
-            guard session == nil else { return }
+            guard session == nil, opened == nil else { return }
             do {
                 session = try await client.assistant()
             } catch {
@@ -323,20 +325,33 @@ struct ChapterBar<Bar: View>: View {
             && (draft.isEmpty || keepsChapter)
     }
 
+    /// Something here cannot go along: an unsettled message, a photo, a Plan
+    /// or Goal. The next chapter then opens over this one, which keeps it.
+    var showsVisit: Bool {
+        chapterEnded && (!free || !model.outgoing.isEmpty)
+    }
+
+    /// Text alone goes along by itself, with nothing to explain.
+    private var explains: Bool {
+        !showsComposer || showsVisit || canContinue
+    }
+
     var body: some View {
         VStack(spacing: Space.close) {
-            if showsContinuation {
+            if explains {
                 Text("This conversation has moved on.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.inkDim)
-            } else {
+                    .padding(.top, showsContinuation ? 0 : Space.close)
+            }
+            if !showsContinuation {
                 // A change in the successor or outbox must not replace the
                 // composer while it's holding focus or reconciling Plan.
                 bar(showsComposer)
             }
             if let next, let chapters {
-                if chapterEnded, !model.outgoing.isEmpty {
-                    Button("View newer chapter") {
+                if showsVisit {
+                    Button("View newer messages") {
                         // Resign before pushing, while this field is still
                         // on screen; UIKit can otherwise restore its keyboard
                         // over the old page on Back.
@@ -347,7 +362,8 @@ struct ChapterBar<Bar: View>: View {
                         chapters.visit(next)
                     }
                     .buttonStyle(.glass)
-                    .accessibilityHint("Back returns to this chapter and its message")
+                    .controlSize(.large)
+                    .accessibilityHint("Back returns to what is here")
                 } else if canContinue {
                     continueButton(next, chapters: chapters)
                 }
@@ -377,6 +393,8 @@ private extension SessionModel {
 /// The way back to the chapter before, above an assistant's first message.
 struct EarlierChapter: View {
     let model: SessionModel
+    /// Something typed or unsent is on this page, which leaving it would lose.
+    let keepsPage: Bool
     @Environment(\.openSession) private var openSession
     @Environment(\.sessionServer) private var server
     @Environment(\.coveredChapter) private var coveredChapter
@@ -386,7 +404,7 @@ struct EarlierChapter: View {
         if let previous = model.info?.assistant?.previous, let server, let openSession {
             let ref = SessionRef(server: server, id: previous)
             Button {
-                if ref == coveredChapter {
+                if ref == coveredChapter, !keepsPage {
                     dismiss()
                 } else {
                     openSession(ref)
