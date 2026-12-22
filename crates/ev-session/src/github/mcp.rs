@@ -498,6 +498,9 @@ fn property(name: &str) -> Value {
         "repository" => {
             json!({"type":"string","description":"An allowed repository as owner/name."})
         }
+        "expected_login" => {
+            json!({"type":"string","description":"If supplied, the GitHub viewer must still match this login at write admission."})
+        }
         "expect" => {
             json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"additionalProperties":false})
         }

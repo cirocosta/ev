@@ -133,13 +133,18 @@ impl Service {
         }
     }
 
-    /// The evidence of a merge whose reply was lost: the same head, merged
-    /// by the account that asked.
+    /// Evidence of a merge whose reply was lost: the same head and base,
+    /// merged by the account that asked. GitHub does not report the method
+    /// here, so describe it as requested rather than observed.
     pub(super) async fn find_merge(&self, access: &Access, record: &Record) -> Option<Value> {
         let pull = self.merge_pull(access, record).await.ok()?;
         (pull["merged"] == true
             && Some(text(&pull["head"], "sha")) == record.request.commit_id.as_deref()
+            && Some(text(&pull["base"], "ref")) == record.request.base.as_deref()
             && text(&pull["merged_by"], "login").eq_ignore_ascii_case(&record.login))
-        .then(|| receipt(record, &pull["merge_commit_sha"]))
+        .then(|| {
+            json!({"number":record.request.number,"merged":true,
+            "sha":pull["merge_commit_sha"],"requested_merge_method":record.request.merge_method})
+        })
     }
 }
