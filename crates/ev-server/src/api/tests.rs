@@ -3612,6 +3612,9 @@ fn fixture_for_owner(trusted: bool, owner: ev_protocol::OwnerDomain) -> (tempfil
         root.path().into(),
     );
     let (shutdown, _) = tokio::sync::watch::channel(false);
+    // the server makes its state directory private before composing an app,
+    // and the notification writer requires it.
+    ev_store::fs::private_dir(&config.state_dir).unwrap();
     let mut app = crate::make_app(config, "secret".into(), shutdown, owner).unwrap();
     app.trusted = trusted;
     (root, app)
@@ -5805,49 +5808,6 @@ async fn native_editor_round_trip_rejects_stale_save() {
 }
 
 #[tokio::test]
-async fn memory_http_mutations_and_history_use_shared_wire_types() {
-    let (_root, app) = fixture(true);
-    let response = request(
-        app.clone(),
-        "POST",
-        "/v1/memory/facts",
-        r#"{"level":"machine","text":"Run verification with private temporary paths"}"#,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let fact: ev_protocol::Fact = serde_json::from_value(value(response).await).unwrap();
-    let response = request(
-        app.clone(),
-        "PATCH",
-        &format!("/v1/memory/facts/{}", fact.id),
-        r#"{"pinned":true}"#,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(value(response).await["pinned"].as_bool().unwrap());
-    let response = request(app.clone(), "GET", "/v1/memory/facts?level=machine", "").await;
-    let memory: ev_client::MemoryList = serde_json::from_value(value(response).await).unwrap();
-    assert_eq!(memory.facts.len(), 1);
-    assert_eq!(memory.facts[0].id, fact.id);
-    let history = format!("/v1/memory/facts/{}/history", fact.id);
-    let response = request(app.clone(), "GET", &history, "").await;
-    let versions = value(response).await["versions"].clone();
-    assert_eq!(versions.as_array().unwrap().len(), 2);
-    // a revert returns the fact to its first version, unpinned.
-    let revert = format!("/v1/memory/facts/{}/revert", fact.id);
-    let to = json!({"to":versions[0]["updated"]}).to_string();
-    let response = request(app.clone(), "POST", &revert, &to).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(!value(response).await["pinned"].as_bool().unwrap_or(false));
-    // a change cannot carry a revert, and a revert needs its time.
-    let patch = format!("/v1/memory/facts/{}", fact.id);
-    let response = request(app.clone(), "PATCH", &patch, &to.replace("to", "revert")).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let response = request(app, "POST", &revert, "{}").await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
 async fn provider_credential_errors_are_private_and_remote_management_refused() {
     let (_root, app) = fixture(true);
     let response = request(
@@ -7462,187 +7422,6 @@ async fn an_open_action_keeps_its_key() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
-async fn the_same_proposal_decision_again_answers_the_recorded_one() {
-    let (_root, app) = fixture(true);
-    let response = request(
-        app.clone(),
-        "POST",
-        "/v1/memory/facts",
-        r#"{"level":"machine","text":"Run the checks before pushing"}"#,
-    )
-    .await;
-    let fact = value(response).await["id"].as_str().unwrap().to_owned();
-    let (proposal, _) = app
-        .memory
-        .propose(ev_store::memory::Proposal {
-            kind: "forget".into(),
-            fact,
-            text: "Run the checks before pushing".into(),
-            reason: "no longer true".into(),
-            ..ev_store::memory::Proposal::default()
-        })
-        .unwrap();
-    let path = format!("/v1/memory/proposals/{}/decision", proposal.id);
-    for _ in 0..2 {
-        let response = request(app.clone(), "PUT", &path, r#"{"accept":false}"#).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(value(response).await["status"], "rejected");
-    }
-    let response = request(app.clone(), "PUT", &path, r#"{"accept":true}"#).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    app.sessions.shutdown().unwrap();
-}
-/// The ids of the open memory proposals, as their route lists them.
-async fn open_proposals(app: &App) -> Vec<String> {
-    let response = request(app.clone(), "GET", "/v1/memory/proposals", "").await;
-    let proposals = value(response).await["proposals"].take();
-    let ids = proposals.as_array().unwrap().iter();
-    ids.map(|proposal| proposal["id"].as_str().unwrap().to_owned())
-        .collect()
-}
-/// Adds a fact that the session `owner` keeps, or the machine when
-/// `owner` is empty.
-async fn add_memory_fact(app: &App, owner: &str, text: &str) -> String {
-    let level = if owner.is_empty() {
-        "machine"
-    } else {
-        "session"
-    };
-    let add = json!({"level":level,"scope":owner,"text":text}).to_string();
-    let response = request(app.clone(), "POST", "/v1/memory/facts", &add).await;
-    assert_eq!(response.status(), StatusCode::OK, "{level}");
-    value(response).await["id"].as_str().unwrap().to_owned()
-}
-/// Changes a fact as a person does, through the session that keeps it.
-async fn change_memory_fact(app: &App, owner: &str, fact: &str, mut change: Value) {
-    change["session"] = json!(owner);
-    let route = format!("/v1/memory/facts/{fact}");
-    let response = request(app.clone(), "PATCH", &route, &change.to_string()).await;
-    assert_eq!(response.status(), StatusCode::OK, "{owner}");
-}
-/// Proposes to forget a fact that read `text`, as consolidation does.
-fn propose_forget(app: &App, owner: &str, fact: &str, text: &str) -> String {
-    let proposal = ev_store::memory::Proposal {
-        kind: "forget".into(),
-        fact: fact.into(),
-        session: owner.into(),
-        level: if owner.is_empty() {
-            "machine"
-        } else {
-            "session"
-        }
-        .into(),
-        text: text.into(),
-        reason: "no longer true".into(),
-        ..ev_store::memory::Proposal::default()
-    };
-    app.memory.propose(proposal).unwrap().0.id
-}
-#[tokio::test]
-async fn a_proposal_about_an_older_text_leaves_the_list_and_its_notification() {
-    let (root, app) = fixture(true);
-    let session = "f".repeat(32);
-    let create = json!({"id":session,"cwd":root.path()}).to_string();
-    request(app.clone(), "POST", "/v1/sessions", &create).await;
-    let noticed = || {
-        let notification = app.notifications.get("memory/proposals").unwrap();
-        notification.map(|notification| notification.title)
-    };
-    let mut tick = crate::notifications::Tick::default();
-    // a machine fact lives in the store, a session fact in its journal.
-    for owner in ["", session.as_str()] {
-        let was = "Run the checks before pushing";
-        let fact = add_memory_fact(&app, owner, was).await;
-        let stale = propose_forget(&app, owner, &fact, was);
-        tick.proposals(&app).unwrap();
-        assert_eq!(noticed().as_deref(), Some("1 memory proposal"), "{owner}");
-        assert_eq!(open_proposals(&app).await, [stale.as_str()], "{owner}");
-
-        // a person corrects the fact: nobody proposed to forget this text.
-        let change = json!({"text":"Run make check before pushing"});
-        change_memory_fact(&app, owner, &fact, change).await;
-        assert_eq!(open_proposals(&app).await, [""; 0], "{owner}");
-        tick.proposals(&app).unwrap();
-        assert_eq!(noticed(), None, "{owner}");
-        if !owner.is_empty() {
-            // the journal of an unloaded session answers as its state did.
-            let unloaded = app.sessions.unload_idle(std::time::Duration::ZERO);
-            assert_eq!(unloaded, [owner]);
-            assert_eq!(open_proposals(&app).await, [""; 0]);
-        }
-    }
-    app.sessions.shutdown().unwrap();
-}
-#[tokio::test]
-async fn accepting_a_proposal_about_a_fact_that_changed_since_is_refused() {
-    let (root, app) = fixture(true);
-    let session = "f".repeat(32);
-    let create = json!({"id":session,"cwd":root.path()}).to_string();
-    request(app.clone(), "POST", "/v1/sessions", &create).await;
-    // a machine fact lives in the store, a session fact in its journal.
-    for owner in ["", session.as_str()] {
-        let level = if owner.is_empty() {
-            "machine"
-        } else {
-            "session"
-        };
-        let was = "Run the checks before pushing";
-        let fact = add_memory_fact(&app, owner, was).await;
-        let history = format!("/v1/memory/facts/{fact}/history?session={owner}");
-        let versions = async || {
-            let response = request(app.clone(), "GET", &history, "").await;
-            value(response).await["versions"]
-                .as_array()
-                .unwrap()
-                .clone()
-        };
-        let patch = async |change: Value| change_memory_fact(&app, owner, &fact, change).await;
-        let forget = |text: &str| propose_forget(&app, owner, &fact, text);
-        let accept = async |proposal: &str| {
-            let route = format!("/v1/memory/proposals/{proposal}/decision");
-            let response = request(app.clone(), "PUT", &route, r#"{"accept":true}"#).await;
-            (response.status(), value(response).await["error"].clone())
-        };
-
-        // a person corrects the fact while the proposal waits.
-        let stale = forget(was);
-        let now = "Run make check before pushing";
-        patch(json!({"text":now})).await;
-        let before = versions().await;
-        let refusal = "the fact changed after this was proposed; the proposal no longer applies";
-        assert_eq!(
-            accept(&stale).await,
-            (StatusCode::CONFLICT, json!(refusal)),
-            "{level}"
-        );
-        assert_eq!(versions().await, before, "{level}: the refusal wrote");
-        let recorded = app.memory.proposal(&stale).unwrap().unwrap();
-        assert_eq!(recorded.status, "open", "{level}");
-
-        // a forget of the text as it is now is a new proposal, and a pin
-        // refuses it until the person unpins.
-        let fresh = forget(now);
-        assert_ne!(fresh, stale, "{level}");
-        patch(json!({"pinned":true})).await;
-        let before = versions().await;
-        let refusal = "the fact is pinned now; unpin it to forget it, or reject the proposal";
-        assert_eq!(
-            accept(&fresh).await,
-            (StatusCode::CONFLICT, json!(refusal)),
-            "{level}"
-        );
-        assert_eq!(versions().await, before, "{level}: the refusal wrote");
-        assert!(open_proposals(&app).await.contains(&fresh), "{level}");
-        patch(json!({"pinned":false})).await;
-        assert_eq!(accept(&fresh).await.0, StatusCode::OK, "{level}");
-        let last = versions().await.pop().unwrap();
-        assert_eq!(last["forgotten"], true, "{level}");
-        // the outdated proposal left the open list without a decision.
-        assert_eq!(open_proposals(&app).await, [""; 0], "{level}");
-    }
-    app.sessions.shutdown().unwrap();
-}
-#[tokio::test]
 async fn missing_files_and_blobs_are_not_found() {
     let (root, app) = fixture(true);
     let id = "f".repeat(32);
@@ -8051,48 +7830,6 @@ async fn the_blob_body_limit_is_the_sessions_blob_cap() {
     }
     app.sessions.shutdown().unwrap();
 }
-#[tokio::test]
-async fn a_memory_listing_without_a_scope_says_what_to_give() {
-    let (_root, app) = fixture(true);
-    for path in ["/v1/memory/facts", "/v1/memory/facts?level=session"] {
-        let response = request(app.clone(), "GET", path, "").await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
-        assert_eq!(
-            value(response).await["error"],
-            "give a session, or level project or machine",
-            "{path}"
-        );
-    }
-}
-#[tokio::test]
-async fn explicitly_disabled_memory_refuses_snapshot_and_watch() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    std::fs::write(home.join("settings.json"), r#"{"memory":false}"#).unwrap();
-    std::fs::set_permissions(
-        home.join("settings.json"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )
-    .unwrap();
-    let config = crate::Config::new(root.path().join("state"), home, root.path().into());
-    let (shutdown, _) = tokio::sync::watch::channel(false);
-    let app = crate::make_app(
-        config,
-        String::new(),
-        shutdown,
-        crate::identity::synthetic(),
-    )
-    .unwrap();
-    for path in ["/v1/memory/facts", "/v1/memory/watch"] {
-        assert_eq!(
-            request(app.clone(), "GET", path, "").await.status(),
-            StatusCode::NOT_FOUND
-        );
-    }
-}
-
 #[tokio::test]
 async fn a_damaged_journal_fails_no_listing() {
     let (_root, app) = fixture(true);

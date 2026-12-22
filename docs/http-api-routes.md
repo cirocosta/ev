@@ -356,22 +356,6 @@ A work project groups sessions. It is a label, independent of any directory or r
 
 `previous` makes both writes compare-and-swap. The `id` in the body must match the path.
 
-## Memory
-Memory holds durable facts at three levels: `session`, `project`, and `machine`. Every route in this table answers `404` with `memory is off on this server` when memory is disabled.
-
-| Method and path | Access | Purpose |
-| --- | --- | --- |
-| `GET /v1/memory/facts` | client | Facts. Give `?session=ID` for everything a session sees, or `?level=project` or `machine` with `?scope=`. `?all=1` includes forgotten facts. |
-| `POST /v1/memory/facts` | client | Adds a fact. Body: `level`, `scope`, `text`, `tags`, `pinned`, `force`. |
-| `PATCH /v1/memory/facts/{id}` | client | Edits, moves, or forgets a fact. Body: any of `text`, `tags`, `pinned`, `forgotten`, `level`, `scope`, `verify`, `reason`, `session`. |
-| `POST /v1/memory/facts/{id}/revert` | client | Returns a fact to its version at time `to`. Body: `to`, `session`, `reason`. |
-| `GET /v1/memory/facts/{id}/history` | client | The fact's versions. `?session=ID` adds the versions that the session keeps. |
-| `GET /v1/memory/proposals` | client | Open proposals to forget or promote a fact. |
-| `PUT /v1/memory/proposals/{id}/decision` | client | Accepts or rejects a proposal. Body: `accept`. The same decision again returns the recorded one; the opposite answers `409`. Accepting also answers `409`, and changes nothing, when the fact's text changed after the proposal or when the fact to forget is now pinned. |
-| `GET /v1/memory/digest` | client | Per-project digests. |
-| `GET /v1/memory/versions` | client | Versions of one project's facts. `?project=`. |
-| `GET /v1/memory/watch` | client | NDJSON stream of fact versions after `?after=N`, then live changes. |
-
 ## Peers
 Peer routes let sessions find and message each other. They read committed logs without loading or waking a session.
 
@@ -498,12 +482,11 @@ These routes set up servers on machines reached over SSH; see [Remote work](remo
 | `DELETE /v1/ssh/operations/{id}` | local | Cancels the operation. |
 
 ## Other NDJSON streams
-Three other NDJSON streams send a first frame, then changes, with a `ping` every 15 seconds and the same initial jitter as [session events](http-api.md#event-streams):
+Two other NDJSON streams send a first frame, then changes, with a `ping` every 15 seconds and the same initial jitter as [session events](http-api.md#event-streams):
 
 | Route | First frames | Cursor |
 | --- | --- | --- |
 | `GET /v1/notifications/events` | One `snapshot` with `version` and `notifications` | None |
-| `GET /v1/memory/watch?after=N` | The versions after `N`, then `{"type":"ready"}`. On replay failure, the JSON string `"memory_replay_failed"` follows any successfully replayed versions and ends the stream without `ready`. Older clients see the stream end as a disconnect. | `after` |
 | `GET /v1/voice/events` | One `state` with `state` | None |
 
 After its snapshot, the notification stream sends `upsert` and `remove` frames. Each frame's `version` is higher than the one before, but the numbers can skip, so compare versions rather than count them.

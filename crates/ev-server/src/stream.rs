@@ -35,24 +35,6 @@ pub(crate) use volume_jobs::{Jobs as VolumeJobs, start as volumes};
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) enum Source {
-    Memory(ev_store::memory::Watcher),
-    Notifications(ev_store::notify::Subscription),
-}
-impl Source {
-    async fn next_line(&mut self) -> Result<Bytes, ()> {
-        match self {
-            Self::Memory(watcher) => {
-                let event = watcher.receiver.recv_async().await.map_err(|_| ())?;
-                line(event.as_ref()).map(Bytes::from).map_err(|_| ())
-            }
-            Self::Notifications(subscription) => {
-                let event = subscription.receiver.recv_async().await.map_err(|_| ())?;
-                line(&event).map(Bytes::from).map_err(|_| ())
-            }
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum EventView {
     Full,
@@ -249,86 +231,17 @@ fn project_event(event: &mut Value, view: EventView) {
         edit.retain(|key, _| key == "path");
     }
 }
-pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
-    let store = app.memory.clone();
-    let watcher = tokio::task::spawn_blocking(move || store.watch(after)).await??;
-    Ok(values(&app, Source::Memory(watcher)))
-}
-
-/// Stream the initial replay or snapshot, then live frames and heartbeats.
-pub(crate) fn values(app: &App, source: Source) -> Response {
+/// Stream the initial snapshot, then live frames and heartbeats.
+pub(crate) fn values(app: &App, mut subscription: ev_store::notify::Subscription) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     let mut shutdown = app.shutdown.subscribe();
     tokio::spawn(async move {
-        let mut buffer = Vec::with_capacity(64 << 10);
-        let mut source = match source {
-            Source::Memory(mut watcher) => {
-                if let Some(mut replay) = watcher.take_replay() {
-                    while replay.has_more() {
-                        if sender.is_closed() {
-                            return;
-                        }
-                        // only the disk cursor belongs to the blocking job.
-                        let seq = replay.next_seq();
-                        let mut job = tokio::task::spawn_blocking(move || {
-                            let page = replay.next_page();
-                            (replay, page)
-                        });
-                        let result = tokio::select! {
-                            biased;
-                            () = sender.closed() => {
-                                job.abort();
-                                return;
-                            }
-                            result = &mut job => result,
-                        };
-                        let page = result
-                            .map_err(|error| format!("worker at sequence {seq}: {error}"))
-                            .and_then(|(next, page)| {
-                                page.map(|page| (next, page))
-                                    .map_err(|error| format!("page from sequence {seq}: {error}"))
-                            });
-                        let (next, page) = match page {
-                            Ok(page) => page,
-                            Err(error) => {
-                                eprintln!("ev: memory replay {error}");
-                                // keep complete records buffered from earlier pages. a
-                                // JSON string cannot look like ready to older clients.
-                                buffer.extend_from_slice(b"\"memory_replay_failed\"\n");
-                                let _ = send(&sender, buffer).await;
-                                return;
-                            }
-                        };
-                        replay = next;
-                        for event in page {
-                            if serde_json::to_writer(&mut buffer, &event).is_err() {
-                                return;
-                            }
-                            buffer.push(b'\n');
-                            if buffer.len() >= 64 << 10
-                                && !send(&sender, std::mem::take(&mut buffer)).await
-                            {
-                                return;
-                            }
-                        }
-                    }
-                }
-                // page boundaries stay off the wire. gzip picks the stream
-                // encoding from the first frame, which can include ready.
-                buffer.extend_from_slice(b"{\"type\":\"ready\"}\n");
-                Source::Memory(watcher)
-            }
-            Source::Notifications(mut subscription) => {
-                let initial = std::mem::take(&mut subscription.snapshot);
-                let snapshot = json!({"type":"snapshot","version":initial.version,"notifications":initial.notifications});
-                if serde_json::to_writer(&mut buffer, &snapshot).is_err() {
-                    return;
-                }
-                buffer.push(b'\n');
-                Source::Notifications(subscription)
-            }
+        let initial = std::mem::take(&mut subscription.snapshot);
+        let snapshot = json!({"type":"snapshot","version":initial.version,"notifications":initial.notifications});
+        let Ok(buffer) = line(&snapshot) else {
+            return;
         };
-        if !buffer.is_empty() && !send(&sender, buffer).await {
+        if !send(&sender, buffer).await {
             return;
         }
         // an empty internal frame marks the replay boundary without retaining
@@ -345,7 +258,7 @@ pub(crate) fn values(app: &App, source: Source) -> Response {
                 ()=sender.closed()=>return,
                 _=shutdown.changed()=>return,
                 _=heartbeat.tick()=>match line(&json!({"type":"ping"})) {Ok(bytes)=>Bytes::from(bytes),Err(_)=>return},
-                frame=source.next_line()=>match frame {Ok(bytes)=>bytes,Err(())=>return},
+                event=subscription.receiver.recv_async()=>match event.map(|event| line(&event)) {Ok(Ok(bytes))=>Bytes::from(bytes),_=>return},
             };
             if !send_bytes(&sender, bytes).await {
                 return;

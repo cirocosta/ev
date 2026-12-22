@@ -329,7 +329,7 @@ also provide a stable `reason` for a more specific conflict.
 | 400 | `invalid`, `cancelled` | Malformed request, unknown field, bad id, or a value out of range; `cancelled` when the work was cancelled before it finished. |
 | 401 | `unauthorized` | Missing or wrong token, or not the owner's device. |
 | 403 | `forbidden` | A local-only route called over the network, a browser request, or a path the server may not read. |
-| 404 | `not_found` | Unknown route, session, file, or other resource. Memory routes answer this while memory is off. |
+| 404 | `not_found` | Unknown route, session, file, or other resource. |
 | 405 | `invalid` | The route exists but not for this method. The `Allow` header lists the methods. |
 | 408 | `invalid` | The request body timed out. |
 | 409 | `conflict` | The request lost a race or contradicts recorded state, such as an id reused with other content. |

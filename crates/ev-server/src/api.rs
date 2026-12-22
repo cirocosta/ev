@@ -70,7 +70,7 @@ async fn execute(
         Ok(client) => client,
         Err(error) => return refused(&app, Some(route), error),
     };
-    if let Err(error) = routes::admit(&app, admission, route, &client) {
+    if let Err(error) = routes::admit(admission, route, &client) {
         return refused(&app, Some(route), error);
     }
     let mut query = HashMap::new();

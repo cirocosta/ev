@@ -76,7 +76,6 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
             return;
         };
         let mut children = refresh_all(&app);
-        let mut tick = Tick::default();
         loop {
             let dirty = app.notice_queue.take();
             let enabled = !dirty.is_empty() && decisions(&app);
@@ -100,7 +99,6 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
                     Err(error) => eprintln!("ev: notifications: {error}"),
                 }
             }
-            let _ = tick.proposals(&app);
             if *app.shutdown.borrow() {
                 return;
             }
@@ -155,49 +153,13 @@ fn refresh(app: &App, info: &Value, enabled: bool) -> Result<(), ServerError> {
     )?;
     subagent(app, info)
 }
-/// The memory proposals and notification versions the last proposals
-/// refresh read: the refresh depends on nothing else, so it is skipped
-/// until one of them moves.
-#[derive(Default)]
-pub(crate) struct Tick {
-    seen: Option<(u64, u64)>,
-}
-impl Tick {
-    pub(crate) fn proposals(&mut self, app: &App) -> Result<(), ServerError> {
-        // read before the refresh: a change after it runs it again.
-        let seen = (
-            app.memory.proposals_version()?,
-            app.notifications.version()?,
-        );
-        if self.seen == Some(seen) {
-            return Ok(());
-        }
-        proposals(app)?;
-        self.seen = Some(seen);
-        Ok(())
-    }
-}
-fn proposals(app: &App) -> Result<(), ServerError> {
-    let proposals = crate::stores::open_proposals(app)?;
-    let newest = proposals.last();
-    app.notifications.proposals(
-        proposals.len(),
-        newest.map_or("", |p| p.id.as_str()),
-        newest.map_or("", |p| p.text.as_str()),
-        ev_store::notify::Target::default(),
-    )?;
-    Ok(())
-}
 pub(crate) fn events(call: Call) -> Pending {
     Box::pin(follow(call.app))
 }
 async fn follow(app: App) -> Result<Response, ServerError> {
     let center = app.notifications.clone();
     let subscription = tokio::task::spawn_blocking(move || center.subscribe()).await??;
-    Ok(crate::stream::values(
-        &app,
-        crate::stream::Source::Notifications(subscription),
-    ))
+    Ok(crate::stream::values(&app, subscription))
 }
 pub(crate) fn read(call: &Call) -> Reply {
     let request: Read = call.json()?;
@@ -698,68 +660,6 @@ mod tests {
         assert_eq!(recovered.title, "air is back online");
         assert!(!recovered.read);
         assert_eq!(recovered.created, offline.created);
-    }
-    #[tokio::test]
-    async fn proposal_ticks_follow_proposals_and_dismissals() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(
-            root.path(),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
-        let config = crate::Config::new(
-            root.path().join("state"),
-            root.path().join("home"),
-            root.path().into(),
-        );
-        let (shutdown, _) = tokio::sync::watch::channel(false);
-        let app = crate::make_app(
-            config,
-            String::new(),
-            shutdown,
-            crate::identity::synthetic(),
-        )
-        .unwrap();
-        let propose = |fact: &str| {
-            app.memory
-                .propose(ev_store::memory::Proposal {
-                    kind: "forget".into(),
-                    fact: fact.into(),
-                    text: "a fact to forget".into(),
-                    ..Default::default()
-                })
-                .unwrap()
-                .0
-        };
-        let title = || {
-            app.notifications
-                .get("memory/proposals")
-                .unwrap()
-                .map(|n| n.title)
-        };
-        let mut tick = Tick::default();
-        tick.proposals(&app).unwrap();
-        assert_eq!(title(), None);
-        let first = propose("m0000000001");
-        tick.proposals(&app).unwrap();
-        assert_eq!(title().as_deref(), Some("1 memory proposal"));
-        let version = app.notifications.version().unwrap();
-        tick.proposals(&app).unwrap();
-        tick.proposals(&app).unwrap();
-        assert_eq!(app.notifications.version().unwrap(), version);
-        app.notifications.dismiss("memory/proposals").unwrap();
-        tick.proposals(&app).unwrap();
-        assert_eq!(title(), None);
-        propose("m0000000002");
-        tick.proposals(&app).unwrap();
-        assert_eq!(title().as_deref(), Some("2 memory proposals"));
-        app.memory.decide(&first.id, false, "test").unwrap();
-        tick.proposals(&app).unwrap();
-        assert_eq!(title().as_deref(), Some("1 memory proposal"));
-        // a removal the tick did not make is put back, as before.
-        app.notifications.set("memory/proposals", None).unwrap();
-        tick.proposals(&app).unwrap();
-        assert_eq!(title().as_deref(), Some("1 memory proposal"));
     }
     #[test]
     fn child_index_follows_source_links_and_releases_deleted_entries() {

@@ -330,8 +330,7 @@ fn bench_server_startup() {
 }
 
 /// The notification refresh of every session the server runs at start,
-/// on N journals with no routine results, and its idle tick for memory
-/// proposals.
+/// on N journals with no routine results.
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_notifications() {
@@ -373,17 +372,6 @@ fn bench_server_notifications() {
             "-- {case}: {} notifications",
             first.notifications.list().unwrap().notifications.len()
         );
-        for fact in 0..20 {
-            first
-                .memory
-                .propose(ev_store::memory::Proposal {
-                    kind: "forget".into(),
-                    fact: format!("m{fact:010x}"),
-                    text: format!("proposal {fact} about a fact to forget"),
-                    ..Default::default()
-                })
-                .unwrap();
-        }
         drop(first);
         let samples = perf::repeat(0, 5, budget, || {
             let app = app(&root);
@@ -411,19 +399,6 @@ fn bench_server_notifications() {
             &format!("{sessions} warm, {case}"),
             sessions,
             size,
-            &samples,
-        );
-        let mut tick = crate::notifications::Tick::default();
-        let samples = perf::repeat(10, 100, budget, || {
-            let timer = Timer::start();
-            tick.proposals(&app).unwrap();
-            timer.stop()
-        });
-        perf::report(
-            "notifications.proposals",
-            &format!("20 open, idle, {case}"),
-            1,
-            0,
             &samples,
         );
         drop(app);

@@ -102,64 +102,6 @@ fn available_from_level(total: u64, level: Option<u32>) -> Option<u64> {
     Some(total / 100 * percent + total % 100 * percent / 100)
 }
 
-pub(crate) fn memory_name(hostname: &str) -> String {
-    #[cfg(target_os = "macos")]
-    let name = local_host_name().unwrap_or_else(|| hostname.to_owned());
-    #[cfg(not(target_os = "macos"))]
-    let name = hostname.to_owned();
-    normalize_machine(&name)
-}
-fn normalize_machine(hostname: &str) -> String {
-    hostname
-        .split('.')
-        .find(|label| !label.is_empty())
-        .unwrap_or(hostname)
-        .to_lowercase()
-}
-#[cfg(target_os = "macos")]
-fn local_host_name() -> Option<String> {
-    let mut child = std::process::Command::new("/usr/sbin/scutil")
-        .args(["--get", "LocalHostName"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let mut bytes = Vec::new();
-                child
-                    .stdout
-                    .take()?
-                    .take(1025)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-                if bytes.len() > 1024 {
-                    return None;
-                }
-                let name = String::from_utf8(bytes).ok()?.trim().to_owned();
-                return (!name.is_empty()
-                    && name.len() <= 253
-                    && !name.chars().any(char::is_control))
-                .then_some(name);
-            }
-            Ok(None) if started.elapsed() < Duration::from_secs(1) => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-}
-
 fn find_checkouts(root: &Path) -> Vec<Value> {
     let mut result = Vec::new();
     let mut scanned = 0;
@@ -366,11 +308,6 @@ mod tests {
         assert!(failed.get("disk").is_none());
         let host: ev_client::Host = serde_json::from_value(failed).unwrap();
         assert!(host.disk.is_none());
-    }
-    #[test]
-    fn memory_identity_uses_stable_short_lowercase_host_label() {
-        assert_eq!(normalize_machine("Ciros-Air.local"), "ciros-air");
-        assert_eq!(normalize_machine("XPS.example.net"), "xps");
     }
     #[test]
     fn darwin_available_estimate_validates_percentage_and_never_overflows() {

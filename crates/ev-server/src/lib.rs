@@ -129,8 +129,6 @@ struct Shared {
     config: Arc<Config>,
     sessions: Arc<ev_session::Manager>,
     providers: Arc<ev_provider::config::Store>,
-    memory: Arc<ev_store::memory::Store>,
-    memory_enabled: bool,
     notifications: Arc<ev_store::notify::Center>,
     notice_queue: Arc<notifications::Queue>,
     results: Arc<ev_store::routine::Store>,
@@ -416,10 +414,6 @@ fn make_app(
         .ok_or_else(|| {
             ServerError::internal("a valid OS hostname is required for machine identity")
         })?;
-    let memory = Arc::new(ev_store::memory::Store::open(
-        config.state_dir.join("memory"),
-        host::memory_name(&hostname),
-    )?);
     let notifications = Arc::new(ev_store::notify::Center::open(
         config.state_dir.join("notifications.json"),
     )?);
@@ -471,9 +465,6 @@ fn make_app(
     session_config.configure_microvm_pools(&config.state_dir, setting(&config, "compute").as_ref());
     session_config.user_home = home;
     session_config.build.clone_from(&config.build);
-    let memory_enabled =
-        setting(&config, "memory").and_then(|value| value.as_bool()) != Some(false);
-    session_config.memory = memory_enabled.then(|| memory.clone());
     session_config.changed = Some(Arc::new(move |id, kind| {
         if notifications::affects(kind) {
             callback.changed(id);
@@ -498,32 +489,7 @@ fn make_app(
     let results = Arc::new(ev_store::routine::Store::new(
         config.state_dir.join("routines"),
     ));
-    let peer_targets = targets.clone();
-    let background = ev_session::Background::with_config(
-        sessions.clone(),
-        results.clone(),
-        ev_session::BackgroundConfig {
-            memory_peers: Some(Arc::new(move |cancel: &std::sync::atomic::AtomicBool| {
-                if cancel.load(std::sync::atomic::Ordering::Acquire)
-                    || peer_targets.local_name().is_empty()
-                {
-                    return Ok(Vec::new());
-                }
-                Ok(peer_targets
-                    .discovery
-                    .list(false)
-                    .map_err(|error| ev_session::SessionError::unavailable(error.to_string()))?
-                    .into_iter()
-                    .filter(|peer| !peer.self_ && !peer.url.is_empty())
-                    .map(|peer| ev_session::MemoryPeer {
-                        name: peer.name,
-                        url: peer.url,
-                    })
-                    .collect())
-            })),
-            ..ev_session::BackgroundConfig::default()
-        },
-    );
+    let background = ev_session::Background::new(sessions.clone(), results.clone());
     let github = Arc::new(ev_session::github::Service::new(
         config.config_dir.join(ev_session::github::SETTINGS_FILE),
         config.state_dir.join("github"),
@@ -533,8 +499,6 @@ fn make_app(
         config,
         sessions,
         providers,
-        memory,
-        memory_enabled,
         notifications,
         notice_queue,
         results,
@@ -784,6 +748,7 @@ impl Drop for SocketGuard {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn setting(config: &Config, name: &str) -> Option<Value> {
     let file = std::fs::File::open(config.config_dir.join("settings.json")).ok()?;
     let mut bytes = Vec::new();

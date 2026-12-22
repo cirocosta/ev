@@ -75,8 +75,6 @@ pub(crate) struct Route {
     /// `/`-separated literals; `{}` is a parameter.
     pub path: &'static str,
     pub access: Access,
-    /// Answers 404 while memory is off.
-    pub memory: bool,
     pub body: Limit,
     pub handler: Handler,
     /// Its position in the table, which picks its request histogram.
@@ -196,19 +194,11 @@ fn route(
         method,
         path,
         access,
-        memory: false,
         body,
         handler,
         index: 0,
     }
 }
-fn memory(route: Route) -> Route {
-    Route {
-        memory: true,
-        ..route
-    }
-}
-
 /// The routes, first match wins: a literal segment must precede a
 /// parameter at the same position, which `literals_precede_parameters`
 /// checks.
@@ -292,20 +282,10 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/skill/files", CLIENT, Empty, Blocking(sessions::list_skill_files)),
         route(M::GET, "/v1/sessions/{}/skill/files/status", CLIENT, Empty, Blocking(sessions::skill_file_status)),
         route(M::GET, "/v1/sessions/{}/skill/image", CLIENT, Empty, Blocking(sessions::skill_image)),
-        // projects and memory
+        // projects
         route(M::GET, "/v1/projects", CLIENT, Empty, Blocking(stores::list_projects)),
         route(M::PUT, "/v1/projects/{}", CLIENT, JSON, Blocking(stores::put_project)),
         route(M::DELETE, "/v1/projects/{}", CLIENT, JSON, Blocking(stores::remove_project)),
-        memory(route(M::GET, "/v1/memory/facts", CLIENT, Empty, Blocking(stores::facts))),
-        memory(route(M::GET, "/v1/memory/watch", CLIENT, Empty, Async(stores::watch))),
-        memory(route(M::POST, "/v1/memory/facts", CLIENT, JSON, Blocking(stores::add_fact))),
-        memory(route(M::PATCH, "/v1/memory/facts/{}", CLIENT, JSON, Blocking(stores::change_fact))),
-        memory(route(M::POST, "/v1/memory/facts/{}/revert", CLIENT, JSON, Blocking(stores::revert_fact))),
-        memory(route(M::GET, "/v1/memory/facts/{}/history", CLIENT, Empty, Blocking(stores::fact_history))),
-        memory(route(M::GET, "/v1/memory/proposals", CLIENT, Empty, Blocking(stores::proposals))),
-        memory(route(M::PUT, "/v1/memory/proposals/{}/decision", CLIENT, JSON, Blocking(stores::decide_proposal))),
-        memory(route(M::GET, "/v1/memory/digest", CLIENT, Empty, Blocking(stores::digest))),
-        memory(route(M::GET, "/v1/memory/versions", CLIENT, Empty, Blocking(stores::versions))),
         // validated coordination can load owners; passive peer routes cannot.
         route(M::POST, "/v1/sessions/{}/coordination", CLIENT, Read(64 << 10), Blocking(peers::coordinate)),
         // peers
@@ -494,7 +474,6 @@ fn parameter(segment: &str) -> Result<String, ServerError> {
 
 /// Refuses a caller the route does not admit.
 pub(crate) fn admit(
-    app: &App,
     admission: crate::auth::Admission,
     route: &Route,
     client: &str,
@@ -506,9 +485,6 @@ pub(crate) fn admit(
         return Err(ServerError::forbidden(
             "perform this operation on the executing machine",
         ));
-    }
-    if route.memory && !app.memory_enabled {
-        return Err(ServerError::not_found("memory is off on this server"));
     }
     Ok(())
 }
