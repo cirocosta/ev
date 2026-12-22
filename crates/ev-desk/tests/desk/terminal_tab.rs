@@ -309,7 +309,8 @@ fn a_terminal_needs_a_session() {
     // under the page, not over the header or anything else one can click
     let (_, y, _, h) = rig.rect_of(&notice).expect("the notice on screen");
     let (_, height) = common::Rig::window_size();
-    assert!(y + h > height - 24.0, "the notice is at {y}, {h} tall");
+    let below = height - (y + h);
+    assert!((24.0..48.0).contains(&below), "{below} above the foot");
 }
 
 #[test]

@@ -289,13 +289,24 @@ impl Desk {
         let Some(machine) = self.assistants.machines.get(at).cloned() else {
             return;
         };
-        let known = self.wiring.directory().load();
-        let known = known.assistants.iter().find(|s| s.key.machine == machine);
-        if let Some(summary) = known {
+        let snap = self.wiring.directory().load();
+        let open = snap.assistants.iter().find(|s| s.key.machine == machine);
+        // the window can know of the next session before the list does
+        let closed = |key| {
+            snap.session(key)
+                .is_some_and(|s| s.status == SessionStatus::Closed)
+        };
+        let current = self.assistants.current.iter();
+        let known = current
+            .filter(|key| key.machine == machine && !closed(key))
+            .chain(open.map(|summary| &summary.key))
+            .next()
+            .cloned();
+        if let Some(key) = &known {
             // an answer on screen or not read yet stays to be read
-            let kept = self.assistant_on_screen(&summary.key)
-                || (self.assistants.ended.iter()).any(|e| e.key == summary.key && !e.seen);
-            self.open_session(&summary.key);
+            let kept = self.assistant_on_screen(key)
+                || (self.assistants.ended.iter()).any(|e| e.key == *key && !e.seen);
+            self.open_session(key);
             if kept {
                 return;
             }

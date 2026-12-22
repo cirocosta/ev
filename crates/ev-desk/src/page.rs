@@ -28,7 +28,7 @@ use crate::chrome::composer::{self, Outcome, View, show};
 use crate::chrome::controls::{self, Button, Kind};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
-use crate::chrome::statusbar::{StatusText, composer_notice, status_bar};
+use crate::chrome::statusbar::{StatusText, composer_notice, status_bar, window_notice};
 use crate::chrome::titlebar::{self as tabs, MenuButton};
 use crate::chrome::{empty, side, toolbar};
 use crate::feed::copy::{FeedClipboard, FeedCopy, row_text};
@@ -36,7 +36,7 @@ use crate::feed::paint::note;
 use crate::icons::{FloatMarks, Icon, Mark};
 use crate::pane_ops::{pane_scope, resource_scope};
 use crate::panes::{PaneId, Resource};
-use crate::theme::{size, slots, space};
+use crate::theme::{size, slots};
 
 /// The jump-to-latest button's side, how far above the feed's end it
 /// floats, and its chevron's.
@@ -150,17 +150,13 @@ impl Desk {
                     }
                 }
                 self.main_column(ui);
+                // over the foot of the pages: their headers stay clear
+                if let Some(notice) = self.notice.as_ref().filter(|notice| !notice.presented)
+                    && let Some(area) = ui.rect(Id::new("main"))
+                {
+                    window_notice(ui, &notice.text, area.w, &self.styles);
+                }
             });
-            // a notice no page shows takes its own strip under them all:
-            // floating, it covered the page's header and its controls
-            if let Some(notice) = self.notice.as_ref().filter(|notice| !notice.presented) {
-                let strip = Style::column()
-                    .size(Sizing::GROW, Sizing::FIT)
-                    .padding(Edges::xy(0.0, space::S8));
-                ui.container(Id::new("window-notice"), &strip, |ui| {
-                    composer_notice(ui, &notice.text, &self.styles);
-                });
-            }
             // a ready surface can wake the driver without an app request.
             let woke = std::mem::replace(&mut self.woke, "driver");
             let trace = self.meter.line(ui, woke);
@@ -746,7 +742,7 @@ impl Desk {
                 if let Some(earlier) = unstarted
                     && let Some(area) = ui.rect(Id::new("feed"))
                 {
-                    go_earlier = assistant_words(ui, &self.styles, area.w, earlier);
+                    go_earlier = assistant_words(ui, &self.styles, area.w, &tab.key.machine, earlier);
                 }
                 // where the find bar floats in the next frame
                 if let Some(area) = ui.rect(Id::new("feed")) {
@@ -1288,7 +1284,13 @@ const ASSISTANT_WORDS: f32 = 360.0;
 /// What an assistant is and what to ask it, in the middle of its empty
 /// feed. One that was in another session before has a button that opens it:
 /// returns whether that was clicked.
-fn assistant_words(ui: &mut Ui, styles: &crate::theme::Styles, area: f32, earlier: bool) -> bool {
+fn assistant_words(
+    ui: &mut Ui,
+    styles: &crate::theme::Styles,
+    area: f32,
+    machine: &str,
+    earlier: bool,
+) -> bool {
     use crate::theme::{role, space};
     let mut clicked = false;
     let at = Float::Inside {
@@ -1311,12 +1313,16 @@ fn assistant_words(ui: &mut Ui, styles: &crate::theme::Styles, area: f32, earlie
         &Style::row(),
         |ui| {
             ui.container(Id::new("words"), &block, |ui| {
-                ui.label(
-                    Id::new("what"),
-                    "This machine's assistant",
-                    &styles.ui_medium,
-                    false,
-                );
+                let title = &styles.ui_medium;
+                if machine == "local" {
+                    ui.label(Id::new("what"), "This machine's assistant", title, false);
+                } else {
+                    let row = Style::row().gap(space::S4);
+                    ui.container(Id::new("whose"), &row, |ui| {
+                        ui.label(Id::new("what"), "Assistant on", title, false);
+                        ui.label(Id::new("machine"), machine, title, false);
+                    });
+                }
                 let quiet = styles.label.with_paint(Paint::indexed(role::TEXT_2));
                 // a label a line, so that each is centred on its own
                 ui.label(

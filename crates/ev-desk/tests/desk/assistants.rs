@@ -15,6 +15,8 @@ use ev_live::{Command, DirectoryUpdate, Firehose, Params, RequestError, SessionK
 pub struct Server {
     /// How many sessions the assistant went on in after its first.
     moved: AtomicU8,
+    /// The list still shows the session before the last one as open.
+    lags: AtomicBool,
     /// The conversation is long: the next request moves it on.
     long: AtomicBool,
     /// The status of the listed assistant.
@@ -36,7 +38,8 @@ pub struct Server {
 impl Server {
     /// Every session so far: the last is the live one, those before closed.
     fn listing(&self) -> Vec<ev_live::Summary> {
-        let last = 1 + self.moved.load(Ordering::SeqCst);
+        let lag = u8::from(self.lags.load(Ordering::SeqCst));
+        let last = 1 + self.moved.load(Ordering::SeqCst).saturating_sub(lag);
         let title = self.title.lock().unwrap().clone();
         let status = self.status.lock().unwrap();
         (1..=last)
@@ -346,9 +349,37 @@ fn an_answer_stays_until_it_was_read_and_left() {
             && (desk.tabs().active_tab())
                 .is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
     });
+    rig.settle("the list has the next chapter", |desk| {
+        let snap = desk.sidebar().snapshot();
+        snap.assistants.iter().any(|s| s.key == at(2))
+    });
     rig.nudge();
     rig.click_label("Show earlier messages");
     assert_eq!(rig.desk().active_key(), Some(&at(1)));
+}
+
+/// The answer to the window's own request can be ahead of the list.
+#[test]
+fn a_click_opens_the_chapter_the_list_does_not_show_yet() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    let row = "Assistant, alpha";
+    let next = SessionKey::new("alpha", &chapter(2));
+    rig.click_label(row);
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", "b0000001"));
+    rig.nudge();
+    server.lags.store(true, Ordering::SeqCst);
+    server.long.store(true, Ordering::SeqCst);
+    rig.click_label(row);
+    rig.settle("the next chapter is on screen", |desk| {
+        desk.active_key() == Some(&next)
+    });
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", "b0000001"));
+    rig.nudge();
+    rig.click_label(row);
+    assert_eq!(rig.desk().active_key(), Some(&next));
 }
 
 /// Nothing can be said in a session that closed.
@@ -508,7 +539,7 @@ fn right_click(rig: &mut Rig, x: f32, y: f32) {
 
 #[test]
 fn an_assistant_with_no_messages_says_what_it_is() {
-    const TITLE: &str = "This machine's assistant";
+    const TITLE: &str = "Assistant on";
     let server = Arc::new(Server::default());
     let mut rig = rig(&server);
     assert!(rig.rect_of(TITLE).is_none(), "nothing is open");
@@ -537,5 +568,5 @@ fn an_empty_session_has_no_assistants_words() {
             .is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
     });
     rig.nudge();
-    assert!(rig.rect_of("This machine's assistant").is_none());
+    assert!(rig.rect_of("Assistant on").is_none());
 }
