@@ -49,23 +49,24 @@ const SHADOW: Shadow = Shadow {
 };
 
 /// What the panel leaves to the main window.
-#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Act {
     Hide,
     /// The menu of the menu bar item.
     Menu,
-    /// The conversation, or another session it names, in the main window.
-    Open(SessionKey),
-    File {
-        session: SessionKey,
-        path: String,
-        line: u32,
-        followed: bool,
-    },
-    Voice(SessionKey),
-    Run(Action),
+    /// What needs a whole window: it is done in the main one, on this
+    /// session when there is one.
+    Main(Option<SessionKey>, Job),
     /// The reader has seen the session up to this time.
     Seen(SessionKey, i64),
+}
+
+/// What the main window does for the panel.
+pub(crate) type Job = Box<dyn FnOnce(&mut Desk)>;
+
+impl Act {
+    pub(crate) fn run(action: Action) -> Self {
+        Act::Main(None, Box::new(move |desk| desk.run(action)))
+    }
 }
 
 /// A height that follows where it should be as a critically damped spring:
@@ -117,6 +118,8 @@ pub(crate) struct Panel {
     /// opens on the last exchange, and an answer the reader replies to does
     /// not fold away under the reply.
     room: f32,
+    /// The height of a card that fills the window, which a low screen cuts.
+    most: f32,
     /// The composer as the last frame laid it out.
     composer: f32,
     /// The window is on screen.
@@ -126,6 +129,12 @@ pub(crate) struct Panel {
 impl Panel {
     pub(crate) fn act(&mut self, act: Act) {
         self.acts.push(act);
+    }
+
+    /// The reader sees the conversation. Until it is asked for again it is
+    /// the one of the last time.
+    pub(crate) fn on_screen(&self) -> bool {
+        self.shown && !self.wants
     }
 }
 
@@ -165,13 +174,71 @@ impl Desk {
         self.again = true;
     }
 
-    /// Hands `act` to the main window, when this is the panel.
-    pub(crate) fn leaves(&mut self, act: impl FnOnce() -> Act) -> bool {
+    /// Leaves `job` to the main window, when this is the panel: it has no
+    /// room for a view, and no records of its own.
+    pub(crate) fn leaves(
+        &mut self,
+        session: Option<&SessionKey>,
+        job: impl FnOnce(&mut Desk) + 'static,
+    ) -> bool {
         let Some(panel) = &mut self.panel else {
             return false;
         };
-        panel.act(act());
+        panel.act(Act::Main(session.cloned(), Box::new(job)));
         true
+    }
+
+    /// As [`Desk::leaves`], for what is done to the session of a tab.
+    pub(crate) fn tab_leaves(
+        &mut self,
+        index: usize,
+        job: impl FnOnce(&mut Desk, usize) + 'static,
+    ) -> bool {
+        let key = self.tabs.get(index).map(|tab| tab.key.clone());
+        let Some(key) = key.filter(|_| self.panel.is_some()) else {
+            return false;
+        };
+        let session = key.clone();
+        self.leaves(Some(&session), move |desk| {
+            if let Some(index) = desk.tabs.find(&key) {
+                job(desk, index);
+            }
+        })
+    }
+
+    /// Does what the panel left to this window, once the session it is for
+    /// has said what it is: its folder names its files.
+    pub(crate) fn run_panel_job(&mut self) {
+        use ev_live::Status;
+        let Some((key, job)) = self.panel_job.take() else {
+            return;
+        };
+        if let Some(key) = key {
+            let tab = self.tabs.find(&key).and_then(|at| self.tabs.get(at));
+            let Some(tab) = tab else { return };
+            let status = &tab.data.slot().load().status;
+            if matches!(status, Status::Connecting | Status::Replaying) {
+                self.panel_job = Some((Some(key), job));
+                return;
+            }
+        }
+        job(self);
+    }
+
+    /// Escape that nothing in the panel took hides it.
+    pub(crate) fn panel_key(&mut self, key: &ev_host::KeyEvent) {
+        let escape = key.state == ev_host::KeyState::Down && key.key == ev_host::Key::Escape;
+        if let Some(panel) = self.panel.as_mut().filter(|_| escape) {
+            panel.act(Act::Hide);
+        }
+    }
+
+    /// A press beside the card is a click elsewhere.
+    pub(crate) fn panel_press(&mut self, press: &ev_host::Pointer, target: Option<Id>) {
+        let beside = press.kind == ev_host::PointerKind::Down && target.is_none();
+        if let Some(panel) = self.panel.as_mut().filter(|_| beside) {
+            panel.act(Act::Hide);
+        }
     }
 
     /// Whether the panel leaves `action` to the main window, or did it.
@@ -180,11 +247,27 @@ impl Desk {
             return false;
         };
         match action {
-            Action::FocusComposer | Action::Search | Action::EditDraft | Action::ToggleCompact => {
-                return false;
-            }
+            Action::FocusComposer | Action::Search | Action::ToggleCompact => return false,
             Action::CloseTab | Action::AssistantPanel => panel.act(Act::Hide),
-            action => panel.act(Act::Run(action)),
+            // about the conversation here, not the one in the main window
+            Action::ToggleDetails
+            | Action::ToggleChanges
+            | Action::ToggleTimeline
+            | Action::ToggleFiles
+            | Action::Files
+            | Action::TurnContext
+            | Action::Transcript
+            | Action::Voice
+            | Action::OpenTerminal
+            | Action::NewTerminal
+            | Action::EditDraft => {
+                let own = self
+                    .panel_tab()
+                    .and_then(|index| self.tabs.get(index))
+                    .map(|tab| tab.key.clone());
+                self.leaves(own.as_ref(), move |desk| desk.run(action));
+            }
+            action => panel.act(Act::run(action)),
         }
         true
     }
@@ -202,7 +285,7 @@ impl Desk {
         let (Some(panel), Some(tab)) = (&mut self.panel, self.tabs.get_mut(index)) else {
             return LEAST;
         };
-        let most = (MAX_HEIGHT - HEADER - panel.composer).max(LEAST);
+        let most = (panel.most - HEADER - panel.composer).max(LEAST);
         let back = tab.data.end_below() && !tab.data.following();
         let words = if back {
             tab.data.content_extent()
@@ -226,6 +309,9 @@ impl Desk {
     pub(crate) fn declare_panel(&mut self, ui: &mut Ui) {
         self.panel_opens();
         let index = self.panel_tab();
+        if let Some(panel) = &mut self.panel {
+            panel.most = (ui.input().size.h - TOP - MARGIN).clamp(HEADER + LEAST, MAX_HEIGHT);
+        }
         let to = index.map_or(LEAST, |index| self.panel_wants(index));
         // the messages go on under the header: a line says so
         let cut = index
@@ -305,7 +391,11 @@ impl Desk {
             })
             .gap(space::S8)
             .align(Align::Start, Align::Center);
-        let (mut window, mut menu) = (false, false);
+        let (mut window, mut menu, mut stop) = (false, false, false);
+        let runs = self
+            .panel_tab()
+            .and_then(|index| self.tabs.get(index))
+            .is_some_and(|tab| tab.data.facts().running);
         ui.container(Id::new("panel-header"), &row, |ui| {
             let marks = &mut self.marks;
             icons::declare(
@@ -319,6 +409,17 @@ impl Desk {
             let title = &self.styles.ui_strong;
             ui.label(Id::new("title"), ev_protocol::ASSISTANT_TITLE, title, false);
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            // escape hides the panel, so what runs is stopped here
+            if runs {
+                stop = controls::icon_button(
+                    ui,
+                    marks,
+                    Id::new("stop"),
+                    "Stop",
+                    Icon::Square,
+                    IconButton::CONTROL,
+                );
+            }
             window = controls::icon_button(
                 ui,
                 marks,
@@ -336,10 +437,18 @@ impl Desk {
                 IconButton::CONTROL,
             );
         });
-        let shown = self.panel_tab().and_then(|index| self.tabs.get(index));
+        let index = self.panel_tab();
+        if let Some(index) = index.filter(|_| stop) {
+            let out = crate::chrome::composer::Outcome {
+                action: Some(crate::chrome::composer::Action::Stop),
+                ..Default::default()
+            };
+            self.composer_outcome_at(index, &out);
+        }
         let act = if window {
-            Some(shown.map_or(Act::Run(Action::NewSession), |tab| {
-                Act::Open(tab.key.clone())
+            let shown = index.and_then(|index| self.tabs.get(index));
+            Some(shown.map_or(Act::run(Action::NewSession), |tab| {
+                Act::Main(Some(tab.key.clone()), Box::new(|_| {}))
             }))
         } else {
             menu.then_some(Act::Menu)
@@ -353,12 +462,13 @@ impl Desk {
         let Some(resource) = self.command_resource() else {
             return;
         };
+        let room = self.panel.as_ref().map_or(0.0, |panel| panel.most - HEADER);
         let pane = self.panes.command();
         let mut clipboard = FeedClipboard::default();
         ui.absolute_scope(pane_scope(pane), |ui| {
             let style = Style::column().size(Sizing::GROW, Sizing::FIT);
             ui.control(Id::new("pane-root"), Role::None, "", &style, |ui, _| {
-                self.resource_page(ui, resource, WIDTH, MAX_HEIGHT - HEADER, &mut clipboard);
+                self.resource_page(ui, resource, WIDTH, room, &mut clipboard);
             });
         });
         self.take_feed_copy(ui, clipboard);
@@ -395,9 +505,11 @@ impl Desk {
         let Some(index) = self.panel_tab() else {
             return;
         };
-        let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
+        let serial = tab.serial;
+        let ready = tab.data.snapshot().status == ev_live::Status::Live;
         let page = cx.rect(crate::pane_ops::pane_node(self.panes.command()));
         let reveal = cx.rect(Id::within(page_scope(serial), Id::new("reveal")));
         let (Some(page), Some(reveal)) = (page, reveal) else {
@@ -408,7 +520,7 @@ impl Desk {
         };
         panel.composer = page.h - reveal.h;
         let at = panel.height.at;
-        if !panel.placed || (self.panel_wants(index) - at).abs() > f32::EPSILON {
+        if (ready && !panel.placed) || (self.panel_wants(index) - at).abs() > f32::EPSILON {
             cx.request_frame();
         }
     }

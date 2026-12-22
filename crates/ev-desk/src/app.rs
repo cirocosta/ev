@@ -344,6 +344,8 @@ pub struct Desk {
     pub(crate) focus_view: bool,
     /// Set on the panel under the menu bar item.
     pub(crate) panel: Option<crate::panel::Panel>,
+    /// What the panel left to this window, until its session is there.
+    pub(crate) panel_job: Option<(Option<SessionKey>, crate::panel::Job)>,
     /// What closed pull request tabs had not posted yet.
     pub(crate) pull_drafts: Vec<crate::review::PullDraft>,
     /// One-shot permission for a detached preview's read to select its editor.
@@ -842,6 +844,7 @@ impl Desk {
             view_menu: None,
             focus_view: false,
             panel: panel.then(Default::default),
+            panel_job: None,
             pull_drafts: Vec::new(),
             preview_return: None,
             view_menu_cursor: std::cell::Cell::new(0),
@@ -1333,6 +1336,7 @@ impl Desk {
         self.sync_directory();
         self.sync_assistants();
         self.sync_transcripts();
+        self.run_panel_job();
         self.sync_projects();
         self.sync_archives();
         self.sync_machine_page();
@@ -1458,11 +1462,14 @@ impl Desk {
     /// ahead of the clock, so what the session does while the reader
     /// watches is not a new result when it ends.
     fn see_active(&mut self) {
-        if self.covered() {
+        let hidden = |panel: &crate::panel::Panel| !panel.on_screen();
+        if self.covered() || self.panel.as_ref().is_some_and(hidden) {
             return;
         }
         let now = (self.clock)();
         let at = now + SEEN_AHEAD_MS;
+        // empty but every two seconds: it allocates nothing
+        let mut seen = Vec::new();
         for tab in self.tabs.iter_mut().filter(|tab| {
             self.workbench
                 .is_visible(crate::panes::Resource::Session(tab.serial))
@@ -1475,20 +1482,17 @@ impl Desk {
                 continue;
             }
             tab.data.seen_at = Some(now);
+            seen.push(tab.key.clone());
+        }
+        for key in seen {
+            self.saw(&key, at);
             if let Some(panel) = &mut self.panel {
-                panel.act(crate::panel::Act::Seen(tab.key.clone(), at));
-            }
-            let index = self.sidebar.seen_index().with(&tab.key, at);
-            self.sidebar.set_seen(index);
-            if let (Some(persist), Some(time)) =
-                (&self.persist, chrono::DateTime::from_timestamp_millis(at))
-            {
-                persist.see(&tab.key, time.fixed_offset());
+                panel.act(crate::panel::Act::Seen(key, at));
             }
         }
     }
 
-    /// Takes what the reader saw in the panel.
+    /// Notes that the reader has seen the session up to `at`.
     pub(crate) fn saw(&mut self, key: &SessionKey, at: i64) {
         let index = self.sidebar.seen_index().with(key, at);
         self.sidebar.set_seen(index);
@@ -2401,6 +2405,7 @@ impl App for Desk {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // an arm for each event
     fn event(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
         if self.quit_requested {
             self.drive_quit(cx.host());
@@ -2493,10 +2498,11 @@ impl App for Desk {
                     // the page closes; the conversation used last shows
                     self.close_start();
                     cx.request_frame();
-                } else if key.state == ev_host::KeyState::Down && key.key == ev_host::Key::Escape {
-                    self.leaves(|| crate::panel::Act::Hide);
+                } else {
+                    self.panel_key(key);
                 }
             }
+            Event::Pointer(p) if self.panel.is_some() => self.panel_press(p, target),
             Event::Pointer(p) => Self::press_on_bar(cx, p),
             Event::CloseRequested => self.close_window(cx),
             Event::FilesDropped { position, paths } => {

@@ -403,6 +403,11 @@ impl Desk {
         let Some(at) = self.tabs.find(key) else {
             return;
         };
+        // one voice for the viewer, which the main window and the menu show
+        let own = key.clone();
+        if self.leaves(Some(key), move |desk| desk.voice_action(&own, action, None)) {
+            return;
+        }
         let shown = Arc::clone(self.tabs.get(at).unwrap().data.snapshot());
         self.voice_action_shown(key, action, draft, shown);
     }

@@ -150,6 +150,17 @@ impl Desk {
     /// `/fork`: forks after the latest message, with the composer's
     /// prompt and images as the fork's first input.
     pub(crate) fn start_fork(&mut self, index: usize, text: &str, revision: u64) {
+        let words = text.to_owned();
+        if self.tab_leaves(index, move |desk, at| {
+            // the words came along into the box there
+            let box_there = desk
+                .tabs
+                .get(at)
+                .map(|tab| tab.data.composer.field.revision());
+            desk.start_fork(at, &words, box_there.unwrap_or_default());
+        }) {
+            return;
+        }
         let Some(prompt) = crate::slash::fork_prompt(text) else {
             return;
         };
@@ -160,6 +171,9 @@ impl Desk {
     /// A message's Fork button: asks where the message cuts the session,
     /// then forks there with no first input; the composer is left alone.
     pub(crate) fn fork_message(&mut self, index: usize, row: u64) {
+        if self.tab_leaves(index, move |desk, at| desk.fork_message(at, row)) {
+            return;
+        }
         let Some(tab) = self.tabs.get(index) else {
             return;
         };

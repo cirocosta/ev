@@ -1005,9 +1005,6 @@ impl Desk {
             }
             out = show(ui, styles, composer, &view, marks, Some(slot));
         });
-        if out.voice && self.leaves(|| crate::panel::Act::Voice(key.clone())) {
-            out.voice = false;
-        }
         if let Some(action) = voice_act.or(out.voice.then_some(crate::voice_ops::Act::Start)) {
             self.voice_action(&key, action, None);
         }

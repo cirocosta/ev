@@ -63,6 +63,10 @@ impl Desk {
     /// Opens the Transcript of `key`, or shows the one that is open: on the
     /// context of turn `turn`, or on the journal.
     pub fn open_transcript(&mut self, key: &SessionKey, turn: Option<u32>) {
+        let session = key.clone();
+        if self.leaves(Some(key), move |desk| desk.open_transcript(&session, turn)) {
+            return;
+        }
         let serial = if let Some(serial) = self.views.find_transcript(key) {
             let seq = self
                 .tabs

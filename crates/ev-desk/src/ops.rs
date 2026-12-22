@@ -266,7 +266,7 @@ impl Desk {
     }
 
     pub(crate) fn open_session_in(&mut self, origin: Origin, key: &SessionKey) {
-        if !self.origin_live(origin) || self.leaves(|| crate::panel::Act::Open(key.clone())) {
+        if !self.origin_live(origin) || self.leaves(Some(key), |_| {}) {
             return;
         }
         self.show_session_in(origin, key);

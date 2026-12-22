@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_dictation::{Place, mouse_down};
-use ev_host::{Appearance, Command, Event, Handler, Host, Time, WindowId, WindowOptions};
+use ev_host::{Appearance, Command, Event, Handler, Host, WindowId, WindowOptions};
 use ev_ui::{Driver, MetalPresenter, WindowConfig};
 use objc2::MainThreadMarker;
 
@@ -20,9 +20,6 @@ use crate::theme::make_theme;
 /// The timer that looks whether a click elsewhere has ended.
 const LEAVE: u64 = u64::from_be_bytes(*b"ev-leave");
 const LOOK: Duration = Duration::from_millis(40);
-/// The click on the item that closes the panel first takes the keyboard from
-/// it. This soon after, it is the same click.
-const SAME_CLICK: Duration = Duration::from_millis(400);
 const TITLE: &str = "ev assistant panel";
 
 struct Pane {
@@ -32,7 +29,6 @@ struct Pane {
     /// Another window has the keyboard, and for how many looks in a row no
     /// button was down.
     leaving: Option<u8>,
-    left: Option<Time>,
 }
 
 /// What the panel's [`Desk`] shares with the main one.
@@ -120,24 +116,19 @@ impl Shell {
             driver,
             native,
             leaving: None,
-            left: None,
         });
         Ok(())
     }
 
     fn toggle(&mut self, host: &mut dyn Host, place: &Place) {
-        let now = host.now();
-        if let Some(pane) = &mut self.pane {
-            let same = pane.left.is_some_and(|left| now.since(left) < SAME_CLICK);
-            if pane.native.is_shown() || same {
-                pane.left = None;
-                self.hide(host);
-                return;
+        if let Some(pane) = &self.pane {
+            if pane.native.is_shown() {
+                return self.hide(host);
             }
         } else if let Err(error) = self.open_pane(host) {
             eprintln!("ev-view: the assistant panel cannot open: {error}");
             // the conversation is still one click away
-            self.act(host, Act::Run(crate::keys::Action::NewSession));
+            self.act(host, Act::run(crate::keys::Action::NewSession));
             return;
         }
         let (Some(pane), Some((_, main))) = (&mut self.pane, &self.main) else {
@@ -158,7 +149,10 @@ impl Shell {
         pane.leaving = None;
         if pane.native.is_shown() {
             pane.native.hide();
-            pane.driver.app_mut().panel_shown(false);
+            let desk = pane.driver.app_mut();
+            desk.panel_shown(false);
+            // for the next chapter of the conversation, which it may ask for
+            frame(host, pane.window);
             ev_dictation::highlight(false);
         }
     }
@@ -176,7 +170,6 @@ impl Shell {
         if pane.native.is_key() {
             pane.leaving = None;
         } else if *quiet > 1 {
-            pane.left = Some(now);
             self.hide(host);
         } else {
             host.set_timer(now + LOOK, LEAVE);
@@ -203,7 +196,7 @@ impl Shell {
             Act::Hide => return self.hide(host),
             Act::Menu => return ev_dictation::open_menu_soon(),
             Act::Seen(..) => {}
-            _ => self.hide(host),
+            Act::Main(..) => self.hide(host),
         }
         if let Some((window, main)) = &mut self.main {
             main.app_mut().panel_act(act);

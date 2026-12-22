@@ -6,7 +6,7 @@ use crate::app::Setup;
 use crate::keys::Action;
 use crate::panel::Act;
 use crate::staged_feed::Journal;
-use ev_host::{Event, Key, KeyEvent, KeyState};
+use ev_host::{Button, Event, Key, KeyEvent, KeyState, Pointer, PointerKind};
 use ev_live::{Batch, BoxFuture, DirectoryUpdate, RequestError, SessionKey, Signal, Source};
 use serde_json::json;
 use std::{path::Path, sync::Arc, time::Duration};
@@ -187,10 +187,15 @@ fn save(window: &mut Window, output: &Path, name: &str, dark: bool) {
 }
 
 fn open(talk: Talk, dark: bool) -> Window {
+    open_under(talk, dark, crate::panel::SIZE.1)
+}
+
+/// The panel in a window of height `height`: a low screen cuts it.
+fn open_under(talk: Talk, dark: bool, height: f32) -> Window {
     let mut setup = Setup::new(Arc::new(Fixture(talk)));
     setup.panel = true;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // whole points
-    let (width, height) = (crate::panel::SIZE.0 as u16, crate::panel::SIZE.1 as u16);
+    let (width, height) = (crate::panel::SIZE.0 as u16, height as u16);
     let mut window = Window::new(setup, width, height, dark);
     window.desk().panel_shown(true);
     settle(&mut window);
@@ -202,6 +207,12 @@ fn key(window: &mut Window, key: Key) {
     window.draw();
 }
 
+fn press(window: &mut Window, x: f32, y: f32) {
+    let press = Pointer::new(PointerKind::Down, (x, y)).with_button(Button::Left);
+    window.send(Event::Pointer(press));
+    window.draw();
+}
+
 /// Where the card ends.
 fn card(window: &mut Window) -> f32 {
     let page = crate::pane_ops::pane_node(window.desk().panes.command());
@@ -210,12 +221,64 @@ fn card(window: &mut Window) -> f32 {
     page.y + page.h
 }
 
+/// What the panel asked for, without how.
+fn asked(window: &mut Window) -> Vec<String> {
+    let own = SessionKey::new("local", "assistant");
+    window
+        .desk()
+        .panel_acts()
+        .iter()
+        .map(|act| match act {
+            Act::Hide => "hide".to_owned(),
+            Act::Menu => "menu".to_owned(),
+            Act::Seen(key, _) => format!("seen {}", key.id),
+            Act::Main(Some(key), _) if *key == own => "main, here".to_owned(),
+            Act::Main(Some(key), _) => format!("main, {}", key.id),
+            Act::Main(None, _) => "main".to_owned(),
+        })
+        .collect()
+}
+
 #[test]
 fn escape_hides_the_panel_and_leaves_the_turn_running() {
     let mut window = open(Talk::Working, false);
     window.desk().panel_acts();
     key(&mut window, Key::Escape);
-    assert_eq!(window.desk().panel_acts(), [Act::Hide]);
+    assert_eq!(asked(&mut window), ["hide"]);
+}
+
+#[test]
+fn a_press_beside_the_card_is_a_click_elsewhere() {
+    let mut window = open(Talk::Short, false);
+    let end = card(&mut window);
+    window.desk().panel_acts();
+    press(&mut window, 200.0, end - 20.0);
+    assert!(asked(&mut window).is_empty(), "the card stays");
+    press(&mut window, 200.0, 20.0);
+    assert!(asked(&mut window).is_empty(), "its header too");
+    press(&mut window, 200.0, end + 100.0);
+    assert_eq!(asked(&mut window), ["hide"]);
+}
+
+/// Nobody reads a hidden panel, and its conversation can go on in another
+/// session.
+#[test]
+fn a_hidden_panel_has_seen_nothing() {
+    let mut window = open(Talk::Short, false);
+    assert_eq!(asked(&mut window), ["seen assistant"]);
+    window.desk().panel_shown(false);
+    let own = SessionKey::new("local", "assistant");
+    let at = window.desk().tabs.find(&own).unwrap();
+    window.desk().tabs.get_mut(at).unwrap().data.seen_at = None;
+    settle(&mut window);
+    assert_eq!(asked(&mut window), [""; 0]);
+    let serial = window.desk().tabs.get(at).unwrap().serial;
+    let page = crate::panes::Resource::Session(serial);
+    assert!(!window.desk().resource_visible(page));
+    window.desk().panel_shown(true);
+    settle(&mut window);
+    assert!(window.desk().resource_visible(page));
+    assert_eq!(asked(&mut window), ["seen assistant"]);
 }
 
 #[test]
@@ -236,30 +299,55 @@ fn the_card_is_as_high_as_the_last_exchange() {
     assert!((card(&mut long) - tall).abs() < 1.0);
 }
 
+/// The composer is the last thing on the card: it stays on a low screen.
+#[test]
+fn a_low_screen_cuts_the_messages_and_not_the_composer() {
+    let mut window = open_under(Talk::Long, false, 420.0);
+    let end = card(&mut window);
+    assert!((300.0..=420.0).contains(&end), "{end}");
+}
+
+/// The panel has no room for a view: what opens one opens it in the main
+/// window, on the conversation the panel shows.
 #[test]
 fn what_needs_a_real_window_goes_to_the_main_one() {
+    use crate::slash::Command;
     let mut window = open(Talk::Short, false);
     window.desk().panel_acts();
     let own = SessionKey::new("local", "assistant");
-    let other = SessionKey::new("local", "other");
-    window.desk().open_session(&other);
-    window.desk().open_file("src/lib.rs", 3);
+    let at = window.desk().tabs.find(&own).unwrap();
+    let views = window.desk().views().iter().count();
+    window
+        .desk()
+        .open_session(&SessionKey::new("local", "other"));
+    assert_eq!(asked(&mut window), ["main, other"]);
     window.desk().run(Action::Settings);
+    assert_eq!(asked(&mut window), ["main"]);
     window.desk().run(Action::CloseTab);
-    assert_eq!(
-        window.desk().panel_acts(),
-        [
-            Act::Open(other),
-            Act::File {
-                session: own.clone(),
-                path: "src/lib.rs".into(),
-                line: 3,
-                followed: false
-            },
-            Act::Run(Action::Settings),
-            Act::Hide,
-        ]
-    );
+    assert_eq!(asked(&mut window), ["hide"]);
+    window.desk().open_file("src/lib.rs", 3);
+    window.desk().open_transcript(&own, Some(1));
+    window.desk().run(Action::ToggleChanges);
+    window.desk().run(Action::Voice);
+    window.desk().run(Action::EditDraft);
+    window.desk().fork_message(at, 1);
+    window.desk().open_draft_at(at);
+    let start = crate::voice_ops::Act::Start;
+    window.desk().voice_action(&own, start, None);
+    assert_eq!(asked(&mut window), ["main, here"; 8]);
+    let commands = [
+        Command::Rename,
+        Command::Draw,
+        Command::Files,
+        Command::Changes,
+        Command::Timeline,
+        Command::Voice,
+    ];
+    for command in commands {
+        window.desk().run_slash_at(at, command, None);
+        assert_eq!(asked(&mut window), ["main, here"], "{command:?}");
+    }
+    assert_eq!(window.desk().views().iter().count(), views);
     assert_eq!(window.desk().active_key(), Some(&own));
 }
 

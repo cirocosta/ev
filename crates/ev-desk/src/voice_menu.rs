@@ -315,21 +315,13 @@ impl Desk {
                 self.again = true;
                 return;
             }
-            Asked::Open(key) => self.open_session(&key),
-            Asked::File {
-                session,
-                path,
-                line,
-                followed,
-            } => {
-                self.open_session(&session);
-                self.open_file_as(&path, line, followed);
+            Asked::Main(key, job) => {
+                if let Some(key) = &key {
+                    self.open_session(key);
+                }
+                self.panel_job = Some((key, job));
+                self.run_panel_job();
             }
-            Asked::Voice(key) => {
-                self.open_session(&key);
-                self.voice_action(&key, Act::Start, None);
-            }
-            Asked::Run(action) => self.run(action),
         }
         self.voice_ui.menu.show();
         self.again = true;

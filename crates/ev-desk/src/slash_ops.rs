@@ -112,6 +112,20 @@ impl Desk {
             self.slash_voice(tab_index, value);
             return;
         }
+        if matches!(
+            command,
+            Command::Rename | Command::Draw | Command::Files | Command::Changes | Command::Timeline
+        ) {
+            let words = value.map(str::to_owned);
+            if self.tab_leaves(tab_index, move |desk, at| {
+                desk.run_slash_at(at, command, words.as_deref());
+            }) {
+                if let Some(tab) = self.tabs.get_mut(tab_index) {
+                    tab.data.composer.clear_box();
+                }
+                return;
+            }
+        }
         if command == Command::Fork {
             if let Some(tab) = self.tabs.get_mut(tab_index) {
                 tab.data.composer.set_box("/fork");

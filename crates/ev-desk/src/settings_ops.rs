@@ -25,6 +25,12 @@ impl Desk {
     }
 
     pub(crate) fn recover_connection(&mut self, machine: Option<Arc<str>>, connection: Arc<str>) {
+        if self.panel.is_some() {
+            self.leaves(None, move |desk| {
+                desk.recover_connection(machine, connection);
+            });
+            return;
+        }
         let owned = machine
             .as_deref()
             .and_then(|m| self.settings.providers.recovery_ticket(m));
