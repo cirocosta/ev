@@ -170,7 +170,9 @@ impl Shell {
             if let Some((window, main)) = &mut self.main {
                 let main = main.app_mut();
                 main.set_compact(desk.compact());
-                if let Some(key) = desk.panel_session().or_else(|| main.own_assistant()) {
+                // the panel can be on the session before, until it draws
+                for key in [desk.panel_session(), main.own_assistant()] {
+                    let Some(key) = key else { continue };
                     panel::move_words(desk, main, &key);
                 }
                 frame(host, *window);
@@ -214,6 +216,9 @@ impl Shell {
             .is_some_and(|(_, main)| main.app().quitting())
         {
             self.hide(host);
+            if let (Some(pane), Some((_, main))) = (&self.pane, &self.main) {
+                panel::save_for_quit(pane.driver.app(), main.app());
+            }
         }
         let Some(pane) = &mut self.pane else { return };
         for act in pane.driver.app_mut().panel_acts() {

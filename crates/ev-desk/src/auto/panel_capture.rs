@@ -378,6 +378,66 @@ fn a_picture_dropped_on_the_card_is_in_its_box() {
     }
 }
 
+/// Only the main window saves, and its box can hold a draft that keeps the
+/// panel's words out.
+#[test]
+fn a_quit_saves_what_only_the_panel_holds() {
+    use crate::persist::Persist;
+    use crate::record::Records;
+    let dir = tempfile::tempdir().unwrap();
+    let own = SessionKey::new("local", "assistant");
+    let mut panel = open(Talk::Short, false);
+    let picture = dir.path().join("shot.png");
+    crate::window::write_png(&picture, &panel.pixels()).unwrap();
+    panel.send(Event::FilesDropped {
+        position: (200.0, 120.0),
+        paths: vec![picture],
+    });
+    settle(&mut panel);
+    composer(&mut panel).field.set_text("from the panel");
+    let mut main = main_with("a draft of its own");
+    let (persist, _) = Persist::open(Records::new(dir.path())).unwrap();
+    main.desk().persist = Some(persist);
+    // asked at each step of the quit
+    for _ in 0..2 {
+        main.desk().remember_draft();
+        crate::panel::save_for_quit(panel.desk(), main.desk());
+    }
+    main.desk().persist.as_ref().unwrap().flush().unwrap();
+    main.desk().persist = None;
+    let (_, restored) = Persist::open(Records::new(dir.path())).unwrap();
+    let kept = restored.session(&own);
+    assert!(kept.draft.contains("a draft of its own"), "{}", kept.draft);
+    assert_eq!(kept.draft.matches("from the panel").count(), 1);
+    assert_eq!(kept.attachments.len(), 1);
+    assert_eq!(composer(&mut panel).field.text(), "from the panel");
+}
+
+/// After a relaunch the main window has the words in a file, and no tab.
+#[test]
+fn words_saved_before_a_relaunch_are_in_the_panel() {
+    use crate::persist::Persist;
+    use crate::record::Records;
+    let dir = tempfile::tempdir().unwrap();
+    let own = SessionKey::new("local", "assistant");
+    let (persist, _) = Persist::open(Records::new(dir.path())).unwrap();
+    persist.draft(&own, "from before");
+    persist.flush().unwrap();
+    drop(persist);
+    let mut setup = Setup::new(Arc::new(Fixture(Talk::Short)));
+    let (persist, restored) = Persist::open(Records::new(dir.path())).unwrap();
+    (setup.persist, setup.restored) = (Some(persist), restored);
+    let mut main = Window::new(setup, 900, 700, false);
+    settle(&mut main);
+    let mut panel = open(Talk::Short, false);
+    crate::panel::move_words(main.desk(), panel.desk(), &own);
+    assert_eq!(composer(&mut panel).field.text(), "from before");
+    // back in the main window, and nowhere twice
+    crate::panel::move_words(panel.desk(), main.desk(), &own);
+    assert_eq!(composer(&mut panel).field.text(), "");
+    assert_eq!(main.desk().restored.session(&own).draft, "from before");
+}
+
 /// A command given in the panel is not in the main window's box, which can
 /// hold a draft of its own.
 #[test]
@@ -410,7 +470,7 @@ fn a_fork_of_the_panel_does_not_take_another_draft() {
     let box_there = composer(&mut main);
     assert_eq!(box_there.field.text(), "a draft of its own");
     let said = box_there.notice().unwrap_or_default();
-    assert!(said.contains("draft"), "{said:?}");
+    assert!(said.contains("not sent"), "{said:?}");
 }
 
 /// A saved draft that is not read yet looks like an empty box.

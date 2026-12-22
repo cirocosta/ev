@@ -151,7 +151,7 @@ fn stack(failed: &str, now: &str) -> String {
 }
 
 /// `first` and `then` on lines of their own; either may be empty.
-fn join(first: &str, then: &str) -> String {
+pub(crate) fn join(first: &str, then: &str) -> String {
     match (first.trim().is_empty(), then.trim().is_empty()) {
         (_, true) => first.to_owned(),
         (true, _) => then.to_owned(),
@@ -897,6 +897,8 @@ impl Composer {
             // it may be sent already: only this box can ask for the same
             // input again
             && !self.has_uncertain_input_retry()
+            // a box with answers in it would not take the words back
+            && !self.form.has_local_work()
             && self.attach.is_empty()
             && self.draft.is_none()
             && self.aim.is_none()

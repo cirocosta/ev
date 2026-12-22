@@ -15,6 +15,7 @@ use ev_ui::{Align, Edges, Id, Role, Shadow, Sizing, Style, SurfaceView, Theme, U
 
 use crate::app::Desk;
 use crate::assistant_ops::LOCAL;
+use crate::chrome::composer::join;
 use crate::chrome::controls::{self, Button, IconButton, Kind};
 use crate::feed::copy::FeedClipboard;
 use crate::feed::{FeedList, FeedPrepare};
@@ -165,6 +166,32 @@ pub(crate) fn move_words(from: &mut Desk, to: &mut Desk, key: &SessionKey) {
     }
 }
 
+/// Writes what is not sent in the panel after the main window's own draft,
+/// which alone is saved. Neither box changes: the quit can be refused.
+pub(crate) fn save_for_quit(panel: &Desk, main: &Desk) {
+    let Some(key) = panel.panel_session() else {
+        return;
+    };
+    let (Some(here), Some(persist)) = (panel.composer_of(&key), &main.persist) else {
+        return;
+    };
+    let (text, mut images) = if let Some(composer) = main.composer_of(&key) {
+        if composer.draft_unavailable {
+            return;
+        }
+        (composer.unsent_text().into_owned(), composer.attach.saved())
+    } else {
+        let kept = main.restored.session(&key);
+        if kept.draft_unavailable {
+            return;
+        }
+        (kept.draft, kept.attachments)
+    };
+    persist.draft(&key, &join(&text, &here.unsent_text()));
+    images.extend(here.attach.saved());
+    persist.chips(&key, images);
+}
+
 impl Desk {
     /// What the panel asked of the main window since the last call.
     pub(crate) fn panel_acts(&mut self) -> Vec<Act> {
@@ -234,7 +261,7 @@ impl Desk {
             composer.clear_box();
             text
         } else {
-            let kept = self.restored.session_for_tab(key);
+            let kept = self.restored.session(key);
             if kept.draft.trim().is_empty() || !kept.attachments.is_empty() {
                 return None;
             }
@@ -257,7 +284,7 @@ impl Desk {
             }
             Some(tab) => tab.data.composer.field.set_text(&text),
             None => {
-                let kept = self.restored.session_for_tab(key);
+                let kept = self.restored.session(key);
                 if kept.draft_unavailable || !kept.draft.is_empty() || !kept.attachments.is_empty()
                 {
                     return Some(text);
@@ -283,6 +310,11 @@ impl Desk {
         let mut all = snap.assistants.iter();
         let own = all.find(|summary| &*summary.key.machine == LOCAL)?;
         Some(own.key.clone())
+    }
+
+    fn composer_of(&self, key: &SessionKey) -> Option<&crate::chrome::composer::Composer> {
+        let tab = self.tabs.get(self.tabs.find(key)?)?;
+        Some(&tab.data.composer)
     }
 
     /// The session on screen, when a conversation is.

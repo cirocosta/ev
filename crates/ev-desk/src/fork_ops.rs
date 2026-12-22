@@ -159,7 +159,7 @@ impl Desk {
             let composer = &mut tab.data.composer;
             if composer.field.text() != words {
                 composer.say(
-                    "The fork did not start: this box has a draft, or the panel's has images.",
+                    "The fork did not start: one of the two boxes has something that is not sent yet.",
                 );
                 return;
             }
