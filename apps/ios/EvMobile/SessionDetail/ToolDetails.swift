@@ -290,10 +290,6 @@ private struct Arguments: View {
             primary = get("task") ?? get("session") ?? get("action")
             context = [get("machine")].compactMap(\.self)
             prose = get("task") != nil
-        case "memory":
-            primary = get("text") ?? get("query") ?? get("reason") ?? get("action")
-            context = [get("level") ?? get("scope"), get("id")].compactMap(\.self)
-            prose = true
         case "browser":
             primary = get("url") ?? get("selector") ?? get("action")
             context = [get("tab")].compactMap(\.self)

@@ -188,7 +188,7 @@ public struct ToolDigest: Sendable, Equatable {
     private static func line(_ tool: ToolItem) -> String? {
         let name = tool.call.name
         let action = tool.call.arguments["action"]?.string ?? ""
-        if ["plan", "codemode", "memory"].contains(name) || name.hasPrefix("session_")
+        if ["plan", "codemode"].contains(name) || name.hasPrefix("session_")
             || (name == "shell" && ["poll", "stop", "list"].contains(action))
         {
             return nil

@@ -501,13 +501,6 @@
                 item(call("browser", ["action": "navigate", "url": "https://example.com"]), result: "Page loaded.")
             ),
             (
-                "Memory",
-                item(
-                    call("memory", ["action": "search", "query": "Session validation"]),
-                    result: "No matching memories."
-                )
-            ),
-            (
                 "Skill",
                 item(
                     call("skill", ["location": "skill://example/REVIEW", "resource": "checklist.md"]),

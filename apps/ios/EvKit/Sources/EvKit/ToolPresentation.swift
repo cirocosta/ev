@@ -122,13 +122,6 @@ public struct ToolPresentation: Sendable, Equatable {
                     ? Words("wait for agent", "Waiting for agent", "Waited for agent")
                     : Words("schedule agent", "Scheduling agent", "Scheduled agent")
                 (subject, symbol) = (waits ? arg("machine") : arg("task"), "person.2")
-            case "memory":
-                words = switch arg("action") {
-                case "add": Words("remember", "Remembering", "Remembered")
-                case "search": Words("search memory", "Searching memory", "Searched memory")
-                default: Words("use memory", "Using memory", "Used memory")
-                }
-                (subject, symbol) = (arg("text").isEmpty ? arg("query") : arg("text"), "brain")
             case "browser":
                 words = Words("browse", "Browsing", "Browsed")
                 (subject, symbol) = (arg("url"), "globe")
