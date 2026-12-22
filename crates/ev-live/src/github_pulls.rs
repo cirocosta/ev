@@ -21,6 +21,8 @@ pub enum Request {
     Conversation(Scope, u64),
     Files(Scope, u64, u32),
     Write(Scope, PullWrite),
+    /// Asks what became of the write of this id, and sends nothing.
+    Operation(Scope, String),
 }
 
 pub enum PageRequest {
@@ -36,6 +38,8 @@ pub enum Reply {
     Conversation(Box<PullConversation>),
     Files(PullFiles),
     Written(PullOperation),
+    /// The server that answers now has no such write.
+    NeverWritten,
     /// The read of one conversation produced no conversation. The kind says
     /// whether the owner confirmed that this pull request is unavailable or
     /// whether the read may succeed again.

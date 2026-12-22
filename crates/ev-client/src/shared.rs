@@ -687,6 +687,16 @@ impl Transport {
         .await
     }
 
+    /// What became of a write, without sending it: a server that does not
+    /// know it refuses with `not_found`.
+    pub async fn github_pull_operation(
+        &self,
+        id: &str,
+    ) -> Result<ev_protocol::github_pulls::PullOperation, Error> {
+        self.get_json(&format!("/v1/github/operations/{}", crate::escape(id)))
+            .await
+    }
+
     /// Sends one write, or learns what became of it when its id was sent
     /// before. The server asks GitHub more than once on the way, so it has
     /// longer than a read.

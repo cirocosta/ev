@@ -105,10 +105,12 @@ pub enum PullChange {
         #[serde(skip_serializing_if = "String::is_empty")]
         body: String,
     },
-    /// A merge of one head: a later push stops it.
+    /// A merge of one head into one branch: a later push, or another base,
+    /// stops it.
     #[serde(rename = "pull.merge")]
     Merge {
         commit_id: String,
+        base: String,
         merge_method: String,
     },
 }
@@ -271,9 +273,10 @@ mod tests {
         assert_eq!(
             write(PullChange::Merge {
                 commit_id: "c".into(),
+                base: "main".into(),
                 merge_method: "squash".into(),
             }),
-            json!({"id": "a", "number": 3, "kind": "pull.merge", "commit_id": "c",
+            json!({"id": "a", "number": 3, "kind": "pull.merge", "commit_id": "c", "base": "main",
                 "merge_method": "squash"})
         );
     }

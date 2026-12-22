@@ -63,6 +63,7 @@ enum Refresh {
 
 /// One pull request's conversation tab. The machine, root and number name
 /// it; the scope names the repository the conversation must come from.
+#[allow(clippy::struct_excessive_bools)] // each is a fact of its own
 pub(super) struct Pull {
     number: u64,
     /// The repository first seen for this tab. A later resolution must keep
@@ -95,6 +96,9 @@ pub(super) struct Pull {
     start: bool,
     /// The comment being written, and the write on its way.
     act: Act,
+    /// A write changed the pull request while a read was out, whose answer
+    /// may be from before it.
+    reread: bool,
 }
 
 /// The controls and content shown together in one frame.
@@ -143,6 +147,7 @@ impl Pull {
             target_confirmed: false,
             start: false,
             act: Act::default(),
+            reread: false,
         }
     }
 
@@ -194,6 +199,7 @@ impl Pull {
         }
         if self.detail.is_some() && self.refresh == Refresh::Idle {
             if self.view.changes
+                && self.files_request.is_some()
                 && let Some(scope) = self.start_scope().cloned()
                 && let Some(page) = self.files_request.take()
             {
@@ -217,7 +223,10 @@ impl Pull {
             return None;
         }
         let scope = self.start_scope()?.clone();
-        Some(Request::Write(scope, self.act.send(ticket)?))
+        Some(match self.act.send(ticket)? {
+            Ok(write) => Request::Write(scope, write),
+            Err(id) => Request::Operation(scope, id),
+        })
     }
 
     /// Adopts one reply. The ticket, the target and the route are the fences:
@@ -285,6 +294,14 @@ impl Pull {
                         if let (Some(overview), Some(url)) = (&mut overview, &self.url) {
                             overview.keep_links(url);
                         }
+                        let revised = self.detail.as_deref().is_some_and(|old| {
+                            matches!(old, Reply::Conversation(old)
+                                if (&old.head_sha, &old.base_sha)
+                                    != (&conversation.head_sha, &conversation.base_sha))
+                        });
+                        if revised {
+                            self.reset_files();
+                        }
                         self.act.offer(Offer::new(conversation));
                         self.detail = Some(Arc::clone(&reply));
                         self.overview = overview;
@@ -331,6 +348,9 @@ impl Pull {
                     self.files_error = Some(message);
                 }
             },
+        }
+        if std::mem::take(&mut self.reread) {
+            self.read_again();
         }
         true
     }
@@ -404,10 +424,21 @@ impl Pull {
     /// answered before the write, so another follows it.
     fn read_again(&mut self) {
         if self.pending.is_some() {
-            self.refresh = Refresh::Resolve;
+            self.reread = true;
         } else {
-            self.request_refresh();
+            self.error = None;
+            self.stale = false;
+            self.refresh = Refresh::Read;
         }
+    }
+
+    /// Takes what the tab of the same pull request was writing.
+    pub(super) fn resume(&mut self, act: Act) {
+        self.act = act;
+    }
+
+    pub(super) fn into_act(self) -> Option<Act> {
+        self.act.kept()
     }
 
     fn reset_files(&mut self) {

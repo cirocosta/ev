@@ -1413,6 +1413,13 @@ pub(super) async fn github_pulls(
                     .map_err(client_error)?,
             )
         }
+        Request::Operation(scope, id) if scope.machine == machine && scope.route == current => {
+            return match route.transport.github_pull_operation(&id).await {
+                Ok(operation) => Ok(Reply::Written(operation)),
+                Err(error) if error.code() == Some("not_found") => Ok(Reply::NeverWritten),
+                Err(error) => Err(client_error(error)),
+            };
+        }
         Request::Write(scope, write) if scope.machine == machine && scope.route == current => {
             // the write went out through this route: what became of it is
             // worth hearing even if the route has been replaced since.

@@ -409,7 +409,7 @@ These routes act with the server's GitHub credential on the repositories that `$
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A job log segment. Query: `offset` (forward) or `before` (backward), optional `limit`. |
 | `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
-| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes review thread resolution and `pull.merge`, which needs the head (`commit_id`) and a `merge_method`. |
+| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes review thread resolution and `pull.merge`, which needs the head (`commit_id`), the `base` branch and a `merge_method`. |
 | `POST /v1/github/repos/{owner}/{name}/images` | client | Uploads a PNG, JPEG or GIF as raw bytes and returns its GitHub asset URL. Requires GitHub.com and repository write access. At most 10 MiB. |
 | `POST /v1/github/repos/{owner}/{name}/image-previews` | client | Fetch a repository-scoped GitHub image preview; body at most 1 KiB. |
 | `GET /v1/github/operations/{id}` | client | A write's status; an unknown one is looked for again. |

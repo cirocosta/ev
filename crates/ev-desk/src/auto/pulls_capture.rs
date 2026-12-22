@@ -236,6 +236,7 @@ impl Source for Fixture {
             Request::Conversation(_, number) => {
                 Reply::Conversation(serde_json::from_value(conversation(number)).expect("detail"))
             }
+            Request::Operation(..) => Reply::NeverWritten,
             Request::Write(_, write) => {
                 let (phase, error) = match write.change {
                     PullChange::Comment { .. } => (PullPhase::Unknown, None),

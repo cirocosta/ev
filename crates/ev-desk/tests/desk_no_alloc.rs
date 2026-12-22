@@ -1723,6 +1723,7 @@ fn pull_summary() -> (Rig, fake_server::FakeServer) {
     detail["head_sha"] = json!("1".repeat(40));
     detail["labels"] = json!(["desk", "server"]);
     detail["mergeable_state"] = json!("clean");
+    detail["base"] = json!({"ref": "main"});
     detail["actions"] = json!({"comment":true,"approve":true,"merge":true});
     detail["created_at"] = json!("2026-10-18T10:00:00Z");
     server.set_route(

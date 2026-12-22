@@ -265,6 +265,15 @@ impl From<Operation> for ReviewRequest {
     }
 }
 
+/// The comment and the unanswered write of a pull request whose tab was
+/// closed. It lasts as long as the window.
+pub(crate) struct PullDraft {
+    machine: Arc<str>,
+    root: String,
+    target: PullTarget,
+    act: act::Act,
+}
+
 /// The restorable identity of a pull request tab: its number and the GitHub
 /// repository the checkout resolved for it. The repository is additive; a
 /// record written before it existed still names its pull request, and the
@@ -563,6 +572,33 @@ impl Review {
             .pull
             .as_ref()
             .map_or_else(|| format!("#{number}"), pull::Pull::label);
+    }
+
+    /// What closing this pull request's tab would lose.
+    pub(crate) fn into_pull_draft(self) -> Option<PullDraft> {
+        let pull = self.pull?;
+        Some(PullDraft {
+            machine: self.machine,
+            root: self.root,
+            target: pull.target(),
+            act: pull.into_act()?,
+        })
+    }
+
+    /// Goes on with what an earlier tab of this pull request left.
+    fn resume_pull(&mut self, drafts: &mut Vec<PullDraft>) {
+        let Some(pull) = &mut self.pull else {
+            return;
+        };
+        let target = pull.target();
+        let left = drafts.iter().position(|draft| {
+            draft.machine == self.machine
+                && draft.root == self.root
+                && draft.target.same_pull(&target)
+        });
+        if let Some(at) = left {
+            pull.resume(drafts.swap_remove(at).act);
+        }
     }
 
     pub(crate) fn restore_pull(&mut self, target: PullTarget) {
@@ -1522,6 +1558,7 @@ impl Desk {
                 Some(OpenReview::Worktree(side, _)) => review.set_worktree(side),
                 Some(OpenReview::Pull(open)) => {
                     review.set_pull(open.target(), open.scope, open.title, open.monitor);
+                    review.resume_pull(&mut self.pull_drafts);
                 }
                 None => {}
             }

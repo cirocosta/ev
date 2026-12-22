@@ -110,11 +110,11 @@ impl Pulls {
                     self.resolving = true;
                     return Some(Request::Resolve(root.to_owned()));
                 }
-                let Some(scope) = self.scope.clone() else {
+                if self.scope.is_none() {
                     self.pending_page = Some(ticket);
                     self.resolving = true;
                     return Some(Request::Resolve(root.to_owned()));
-                };
+                }
                 if self.loading_page.is_none() && self.pages.is_empty() {
                     self.loading_page = Some(PageRequest::First { revalidate: false });
                 }
@@ -127,9 +127,9 @@ impl Pulls {
                         paging: paging.clone(),
                     },
                 });
-                if let Some(page) = page {
+                if let Some((page, scope)) = page.zip(self.scope.as_ref()) {
                     self.pending_page = Some(ticket);
-                    return Some(Request::Page(scope, page));
+                    return Some(Request::Page(scope.clone(), page));
                 }
             }
         }

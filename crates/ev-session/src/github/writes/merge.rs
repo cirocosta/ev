@@ -1,12 +1,25 @@
 //! Merging a pull request.
 //!
-//! A merge cannot be taken back, so it names the head the person was
-//! looking at: the server checks it just before sending, and GitHub checks
-//! it again with the merge itself. A commit pushed in between stops it.
+//! A merge cannot be taken back, so it names the head and the base branch
+//! the person was looking at. The server checks both just before sending,
+//! and GitHub checks the head again with the merge itself. One that cannot
+//! be sent soon is not sent.
 use super::{Access, Outcome, Record, Service, Transport, positive_number, text};
 use crate::{Result, SessionError};
 use reqwest::Method;
 use serde_json::{Value, json};
+
+/// How long a merge may wait to be sent.
+const LATE: chrono::TimeDelta = chrono::TimeDelta::minutes(2);
+
+/// Whether a merge asked for at `created` is too old to send by a server
+/// that started at `started`: the person has moved on.
+pub(super) fn late(
+    created: chrono::DateTime<chrono::Utc>,
+    started: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    created < started || chrono::Utc::now() - created > LATE
+}
 
 /// GitHub's names for the ways to merge, most common first.
 pub(super) const METHODS: [&str; 3] = ["squash", "merge", "rebase"];
@@ -53,20 +66,24 @@ impl Service {
     pub(super) async fn prepare_merge(&self, access: &Access, record: &mut Record) -> Result<()> {
         let pull = self.merge_pull(access, record).await?;
         let head = text(&pull["head"], "sha");
+        let base = text(&pull["base"], "ref");
         let why = if pull["merged"] == true {
-            "is already merged"
+            "is already merged".to_owned()
         } else if text(&pull, "state") != "open" {
-            "is closed"
+            "is closed".to_owned()
         } else if pull["draft"] == true {
-            "is a draft"
+            "is a draft".to_owned()
         } else if Some(head) != record.request.commit_id.as_deref() {
-            "has new commits"
+            "has new commits".to_owned()
+        } else if Some(base) != record.request.base.as_deref() {
+            // GitHub moves it to another branch when its base is deleted
+            format!("now merges into {base}")
         } else if pull["mergeable"] == false {
-            "has conflicts with its base branch"
+            "has conflicts with its base branch".to_owned()
         } else {
             return Ok(());
         };
-        record.current = json!({"head_sha": head});
+        record.current = json!({"head_sha": head, "base": base});
         Err(SessionError::conflict(format!(
             "the pull request {why}; nothing was sent"
         )))

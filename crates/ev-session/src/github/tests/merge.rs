@@ -11,7 +11,7 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
                 "state": "open",
                 "draft": false,
                 "merged": false,
-                "base": {"repo": {"full_name": "o/r"}},
+                "base": {"ref": "main", "repo": {"full_name": "o/r"}},
                 "head": {"sha": HEAD},
             });
             for (key, value) in world.extra["pull"].as_object().into_iter().flatten() {
@@ -45,7 +45,7 @@ fn route(world: &mut World, request: &Request, url: &str) -> Reply {
 fn merge() -> OperationRequest {
     serde_json::from_value(json!({
         "id": "c4".repeat(16), "kind": "pull.merge", "number": 3,
-        "commit_id": HEAD, "merge_method": "squash",
+        "commit_id": HEAD, "base": "main", "merge_method": "squash",
     }))
     .unwrap()
 }
@@ -83,8 +83,13 @@ fn a_pull_request_that_moved_is_not_merged() {
         (json!({"draft": true}), "is a draft"),
         (json!({"mergeable": false}), "has conflicts"),
         (
-            json!({"base": {"repo": {"full_name": "o/other"}}}),
+            json!({"base": {"ref": "main", "repo": {"full_name": "o/other"}}}),
             "could not verify",
+        ),
+        // its base was merged and deleted, and GitHub moved it on
+        (
+            json!({"base": {"ref": "next", "repo": {"full_name": "o/r"}}}),
+            "now merges into next",
         ),
     ] {
         let fixture = Fixture::start(route);
@@ -140,6 +145,7 @@ fn a_merge_needs_its_head_and_a_method_github_has() {
     let owner = service(&fixture, home.path(), "t1");
     for (field, value) in [
         ("commit_id", Value::Null),
+        ("base", Value::Null),
         ("merge_method", Value::Null),
         ("merge_method", json!("octopus")),
         ("body", json!("words")),
@@ -151,6 +157,42 @@ fn a_merge_needs_its_head_and_a_method_github_has() {
         assert_eq!(error.code, ErrorCode::Invalid, "{field}");
     }
     assert_eq!(fixture.count("PUT", MERGE), 0);
+}
+
+/// A merge is for now. One that its server had no time to send is not sent
+/// by the next one, nor for someone who looks at it later.
+#[test]
+fn a_merge_that_waited_is_never_sent() {
+    for minutes in [None, Some(5)] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let owner = service(&fixture, home.path(), "t1");
+        fixture.world.lock().unwrap().extra["pull"] = json!({"draft": true});
+        run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+        fixture.world.lock().unwrap().extra["pull"] = Value::Null;
+        // as a server that stopped before the merge was sent leaves it
+        let path = home.path().join("state/operations");
+        let path = path.join(format!("{}.json", merge().id));
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        record["phase"] = json!("queued");
+        record["error"] = Value::Null;
+        record["finished"] = json!("");
+        if let Some(minutes) = minutes {
+            let created = chrono::Utc::now() - chrono::TimeDelta::minutes(minutes);
+            record["created"] = json!(created.to_rfc3339());
+        }
+        ev_store::fs::replace(&path, record.to_string().as_bytes()).unwrap();
+        let owner = if minutes.is_none() {
+            let restarted = service(&fixture, home.path(), "t1");
+            assert_eq!(run(restarted.recover()), 1);
+            restarted
+        } else {
+            owner
+        };
+        let status = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+        assert_eq!(status["phase"], "rejected", "{minutes:?}: {status}");
+        assert_eq!(fixture.count("PUT", MERGE), 0, "{minutes:?}");
+    }
 }
 
 /// What the account may do, and how the repository merges, ride on the

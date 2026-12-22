@@ -526,8 +526,11 @@ impl Service {
     async fn drive(&self, mut record: Record) -> Result<Record> {
         // Freeze admission age at service startup, independent of which caller
         // gets the lock first or when a create's marker becomes visible.
-        let stale = chrono::DateTime::parse_from_rfc3339(&record.created)
-            .is_ok_and(|created| self.started - created.to_utc() > STALE_QUEUE);
+        let stale = chrono::DateTime::parse_from_rfc3339(&record.created).is_ok_and(|created| {
+            let created = created.to_utc();
+            self.started - created > STALE_QUEUE
+                || (record.request.kind == "pull.merge" && merge::late(created, self.started))
+        });
         loop {
             if record.pending_label_step().is_some() {
                 return self.drive_labels(record, stale).await;
@@ -567,9 +570,13 @@ impl Service {
         stale: bool,
     ) -> Result<ControlFlow<Record, Record>> {
         if stale && record.request.uses_startup_admission() {
-            return self.reject(record, &SessionError::unavailable(
-                "the server restarted long after this write was submitted; nothing was sent",
-            )).await.map(ControlFlow::Break);
+            let why = if record.request.kind == "pull.merge" {
+                "the merge could not be sent when it was asked for; nothing was sent"
+            } else {
+                "the server restarted long after this write was submitted; nothing was sent"
+            };
+            let error = SessionError::unavailable(why);
+            return self.reject(record, &error).await.map(ControlFlow::Break);
         }
         let (owner, name) = record.repository.split_once('/').unwrap_or_default();
         let access = match self.access(owner, name).await {
@@ -1768,7 +1775,7 @@ pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
             &["number", "comment_id", "body"],
         ),
         "pull.merge" => {
-            let fields = &["number", "commit_id", "merge_method"];
+            let fields = &["number", "commit_id", "base", "merge_method"];
             (fields, fields)
         }
         "pull.mark_ready" => {

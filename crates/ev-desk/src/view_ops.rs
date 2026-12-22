@@ -167,6 +167,14 @@ impl Desk {
             .views
             .get(serial)
             .and_then(|view| (!matches!(view.body, Body::Review(_))).then(|| view.owner.clone()));
+        if let Some(at) = self.views.list.iter().position(|v| v.serial == serial)
+            && matches!(self.views.list[at].body, Body::Review(_))
+        {
+            let view = self.views.list.remove(at);
+            if let Body::Review(review) = view.body {
+                self.pull_drafts.extend(review.into_pull_draft());
+            }
+        }
         self.views.remove(serial);
         self.forget_view(serial, owner.as_ref());
         if focused && let Some(source) = source {

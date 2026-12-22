@@ -58,6 +58,7 @@ pub(super) struct Offer {
     merge: Merge,
     /// The commit the reader is looking at, which a review and a merge name.
     head: String,
+    base: String,
     login: String,
     /// Indexes into [`METHODS`], with the labels a switch shows.
     methods: Vec<usize>,
@@ -103,10 +104,11 @@ impl Offer {
         let base = item
             .base
             .as_ref()
-            .and_then(|base| base.name.as_deref())
-            .unwrap_or("its base branch");
-        let (merge, standing) = if may.merge && !head.is_empty() && !methods.is_empty() {
-            standing(item.mergeable_state.as_deref(), base)
+            .and_then(|base| base.name.clone())
+            .unwrap_or_default();
+        let known = !head.is_empty() && !base.is_empty() && !methods.is_empty();
+        let (merge, standing) = if may.merge && known {
+            standing(item.mergeable_state.as_deref(), &base)
         } else {
             (Merge::Absent, None)
         };
@@ -122,6 +124,7 @@ impl Offer {
             ),
             labels: methods.iter().map(|at| METHODS[*at].1).collect(),
             head,
+            base,
             login,
             methods,
             standing,
@@ -179,6 +182,14 @@ enum Stage {
     Unsure,
 }
 
+struct Outgoing {
+    write: PullWrite,
+    stage: Stage,
+    /// It went out before and its answer was lost, so a failure to ask
+    /// about it does not say that it did not happen.
+    asked: bool,
+}
+
 /// The card's own state. It outlives a refresh: the words being written
 /// stay while the conversation above is read again.
 #[derive(Default)]
@@ -189,46 +200,79 @@ pub(super) struct Act {
     confirm: Option<Time>,
     /// The way to merge last chosen, among the offered ones.
     method: usize,
-    write: Option<(PullWrite, Stage)>,
+    write: Option<Outgoing>,
     said: Option<Line>,
+    /// The question is new: Cancel takes the keyboard.
+    asking: bool,
     /// The question was left: its button takes the keyboard back.
     left: bool,
 }
 
 impl Act {
-    /// Takes what a new read allows. A merge being confirmed names the
-    /// commit it was asked for, so other commits close the question.
+    /// Takes what a new read allows. A merge being confirmed is of one
+    /// commit into one branch, in one of the ways offered: anything else
+    /// closes the question.
     pub(super) fn offer(&mut self, offer: Offer) {
-        if offer.head != self.offer.head || offer.merge != Merge::Ready {
+        let same = offer.head == self.offer.head
+            && offer.base == self.offer.base
+            && offer.methods == self.offer.methods;
+        if !same || offer.merge != Merge::Ready {
             self.confirm = None;
         }
-        self.method = self.method.min(offer.methods.len().saturating_sub(1));
+        if offer.methods != self.offer.methods {
+            self.method = 0;
+        }
         self.offer = offer;
     }
 
     /// Whether a write waits to be sent; asked in every frame.
     pub(super) fn queued(&self) -> bool {
-        matches!(self.write, Some((_, Stage::Queued)))
+        self.stage() == Some(Stage::Queued)
     }
 
-    /// The write to send now.
-    pub(super) fn send(&mut self, ticket: u64) -> Option<PullWrite> {
-        let (write, stage) = self.write.as_mut()?;
-        (*stage == Stage::Queued).then(|| {
-            *stage = Stage::Sent(ticket);
-            write.clone()
+    /// The write to send now, or its id to ask about.
+    pub(super) fn send(&mut self, ticket: u64) -> Option<Result<PullWrite, String>> {
+        let out = self.write.as_mut()?;
+        (out.stage == Stage::Queued).then(|| {
+            out.stage = Stage::Sent(ticket);
+            // a retry never sends: the server that answers now may not be the
+            // one that had the write, and would take it for a new one
+            if out.asked {
+                Err(out.write.id.clone())
+            } else {
+                Ok(out.write.clone())
+            }
         })
     }
 
-    pub(super) fn sent(&self, ticket: u64) -> bool {
-        matches!(&self.write, Some((_, Stage::Sent(at))) if *at == ticket)
+    fn stage(&self) -> Option<Stage> {
+        self.write.as_ref().map(|out| out.stage)
     }
 
-    /// Adopts what became of the write; whether the conversation changed.
+    /// What a closed tab leaves behind to go on with: the words not posted
+    /// yet, and a write whose answer it will not hear.
+    pub(super) fn kept(mut self) -> Option<Self> {
+        self.confirm = None;
+        self.said = None;
+        match self.write.take() {
+            Some(out) => self.lost(out, None),
+            None if self.field.text().trim().is_empty() => return None,
+            None => {}
+        }
+        Some(self)
+    }
+
+    pub(super) fn sent(&self, ticket: u64) -> bool {
+        self.stage() == Some(Stage::Sent(ticket))
+    }
+
+    /// Adopts what became of the write; whether to read the conversation
+    /// again.
     pub(super) fn answer(&mut self, reply: &Result<Arc<Reply>, RequestError>) -> bool {
-        let Some((write, _)) = self.write.take() else {
+        let Some(out) = self.write.take() else {
             return false;
         };
+        let write = &out.write;
         let refused = |words: &str| {
             Some(Line::new(
                 Icon::CircleAlert,
@@ -239,13 +283,23 @@ impl Act {
         let operation = match reply {
             Ok(reply) => match reply.as_ref() {
                 Reply::Written(operation) if operation.id == write.id => Some(operation),
+                Reply::NeverWritten => {
+                    self.said = refused(
+                        "this server has no record of it: look on GitHub before you try again",
+                    );
+                    return true;
+                }
                 _ => None,
             },
-            Err(error) if !error.is_uncertain() => {
+            Err(error) if !error.is_uncertain() && !out.asked => {
                 self.said = refused(&error.to_string());
                 return false;
             }
-            Err(_) => None,
+            Err(error) => {
+                let why = (!error.is_uncertain()).then(|| error.to_string());
+                self.lost(out, why.as_deref());
+                return false;
+            }
         };
         match operation.map(|operation| (operation.phase, &operation.error)) {
             Some((PullPhase::Applied, _)) => {
@@ -273,24 +327,35 @@ impl Act {
                         .as_ref()
                         .map_or("GitHub refused it", |error| error.message.as_str()),
                 );
-                // what refused it is likely new: show the pull request as it is
-                matches!(write.change, PullChange::Merge { .. })
+                // what refused a review or a merge is likely new: show the
+                // pull request as it is
+                !matches!(write.change, PullChange::Comment { .. })
             }
             Some((PullPhase::Unknown, _)) | None => {
-                let what = match write.change {
-                    PullChange::Comment { .. } => "The comment may have been posted",
-                    PullChange::Review { .. } => "The approval may have been sent",
-                    PullChange::Merge { .. } => "The merge may have happened",
-                };
-                self.said = Some(Line::new(
-                    Icon::CircleAlert,
-                    role::TEXT_2,
-                    format!("{what}: GitHub's answer was lost"),
-                ));
-                self.write = Some((write, Stage::Unsure));
+                self.lost(out, None);
                 false
             }
         }
+    }
+
+    /// Keeps a write that may have happened, to ask about it again.
+    fn lost(&mut self, out: Outgoing, why: Option<&str>) {
+        let what = match out.write.change {
+            PullChange::Comment { .. } => "The comment may have been posted",
+            PullChange::Review { .. } => "The approval may have been sent",
+            PullChange::Merge { .. } => "The merge may have happened",
+        };
+        let why = why.unwrap_or("GitHub's answer was lost");
+        self.said = Some(Line::new(
+            Icon::CircleAlert,
+            role::TEXT_2,
+            format!("{what}: {why}"),
+        ));
+        self.write = Some(Outgoing {
+            stage: Stage::Unsure,
+            asked: true,
+            ..out
+        });
     }
 
     /// Clears the words that were posted, unless others were written since.
@@ -302,13 +367,19 @@ impl Act {
 
     fn start(&mut self, change: PullChange) {
         if self.write.is_none() {
+            // a comment sent from the keyboard answers the question too
+            self.confirm = None;
             self.said = None;
             let write = PullWrite {
                 id: ev_client::new_input_id(),
                 number: self.offer.number,
                 change,
             };
-            self.write = Some((write, Stage::Queued));
+            self.write = Some(Outgoing {
+                write,
+                stage: Stage::Queued,
+                asked: false,
+            });
         }
     }
 
@@ -330,10 +401,10 @@ impl Act {
     }
 
     fn merge(&mut self) {
-        self.confirm = None;
         if let Some(at) = self.offer.methods.get(self.method) {
             self.start(PullChange::Merge {
                 commit_id: self.offer.head.clone(),
+                base: self.offer.base.clone(),
                 merge_method: METHODS[*at].0.to_owned(),
             });
         }
@@ -348,14 +419,12 @@ impl Act {
 
     /// The change being sent.
     fn sending(&self) -> Option<&PullChange> {
-        match &self.write {
-            Some((write, Stage::Queued | Stage::Sent(_))) => Some(&write.change),
-            _ => None,
-        }
+        let out = self.write.as_ref()?;
+        (out.stage != Stage::Unsure).then_some(&out.write.change)
     }
 
     fn unsure(&self) -> bool {
-        matches!(self.write, Some((_, Stage::Unsure)))
+        self.stage() == Some(Stage::Unsure)
     }
 }
 
@@ -522,6 +591,7 @@ fn choices(ui: &mut Ui, styles: &Styles, act: &mut Act, ready: bool) {
             Button::new(Kind::Primary, merging).enabled(free && act.offer.merge == Merge::Ready);
         if button(ui, styles, None, Id::new("merge"), spec) {
             act.confirm = Some(ui.now());
+            act.asking = true;
             ui.request_frame();
         }
     }
@@ -544,7 +614,9 @@ fn confirm(ui: &mut Ui, styles: &Styles, act: &mut Act, ready: bool, since: Time
     // second click on what is not settled yet must not take it away
     let cancel = Id::new("cancel");
     if !settled {
-        ui.focus(cancel);
+        if std::mem::take(&mut act.asking) || ui.focused().is_none() {
+            ui.focus(cancel);
+        }
         ui.request_frame_at(until);
     }
     let left = escaped(ui, cancel);
@@ -572,9 +644,9 @@ fn unsure(ui: &mut Ui, styles: &Styles, act: &mut Act, ready: bool) {
     }
     let spec = Button::new(Kind::Secondary, "Check again").enabled(ready);
     if button(ui, styles, None, Id::new("again"), spec)
-        && let Some((_, stage)) = act.write.as_mut()
+        && let Some(out) = act.write.as_mut()
     {
-        *stage = Stage::Queued;
+        out.stage = Stage::Queued;
         ui.request_frame();
     }
 }
