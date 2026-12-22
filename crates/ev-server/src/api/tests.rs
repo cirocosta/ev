@@ -3085,26 +3085,21 @@ async fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
     let stopped = stop("desk", &a, false).await.unwrap();
     assert_eq!(stopped.status(), StatusCode::OK);
     settled().await;
-    // The shell worker may still be clearing its cancel handle after turn.end.
+    // Completion clears the old cancel handle under the action lock. The
+    // first attempt after observing turn.end must admit the replacement.
     let input_b = "c".repeat(32);
     let call_b = format!("human-shell-{input_b}");
     let subscription = session.subscribe(0).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let response = start(&input_b).await.unwrap();
-            if response.status() == StatusCode::OK {
-                break;
-            }
-            assert_eq!(response.status(), StatusCode::CONFLICT);
-            assert_eq!(
-                value(response).await["error"],
-                "wait for the session to be idle before running a shell command"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("desk could not start the replacement turn");
+    let replacement = tokio::time::timeout(std::time::Duration::from_secs(5), start(&input_b))
+        .await
+        .expect("desk could not start the replacement turn")
+        .unwrap();
+    assert_eq!(
+        replacement.status(),
+        StatusCode::OK,
+        "{}",
+        value(replacement).await
+    );
     let b = session.info()["turn"].clone();
     assert_ne!(b, "");
     assert_ne!(a, b);
@@ -3123,16 +3118,21 @@ async fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
                 event["shell_lifecycle"]["call_id"] == call_b
                     && event["shell_lifecycle"]["phase"] == "started"
             }) {
-                break event["shell_lifecycle"]["id"].clone();
+                break event["shell_lifecycle"]["id"]
+                    .as_str()
+                    .expect("started shell has an id")
+                    .to_owned();
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("replacement shell did not publish its start");
-    let assert_untouched = || {
-        assert_eq!(session.info()["controller"], "desk");
-        assert_eq!(session.info()["turn"], b);
+    // Drain the live frames and report whether B's independent start was seen.
+    let assert_replacement_untouched = || {
+        let info = session.info();
+        assert_eq!(info["controller"], "desk");
+        assert_eq!(info["turn"], b);
         let mut saw_start = false;
         for frame in subscription.receiver.try_iter() {
             assert_ne!(frame["type"], "control", "{frame:?}");
@@ -3161,7 +3161,7 @@ async fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
         "session_incarnation_mismatch"
     );
     assert!(
-        assert_untouched(),
+        assert_replacement_untouched(),
         "independent replacement shell start was not queued"
     );
 
@@ -3173,7 +3173,7 @@ async fn stale_interrupt_takeover_leaves_the_replacement_turn_alone() {
         body["error"],
         "the turn changed; reload before interrupting"
     );
-    assert_untouched();
+    assert_replacement_untouched();
 
     let stopped = command(
         "phone",
