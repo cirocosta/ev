@@ -1,7 +1,9 @@
 //! The rows of the Transcript view's lists. Their words are made once, when
 //! the list is; a frame declares the ones in view.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
@@ -32,11 +34,11 @@ pub enum Row {
     Line {
         seq: u64,
         number: String,
-        kind: std::sync::Arc<str>,
-        summary: String,
+        kind: Arc<str>,
+        summary: Arc<str>,
         mark: Option<Mark>,
         /// What the mark is, in words.
-        status: String,
+        status: Cow<'static, str>,
         /// The request before did not have it.
         new: bool,
         /// What a screen reader says for the row, made with it.
@@ -94,13 +96,13 @@ fn spoken(seq: u64, kind: &str, sent: &str, summary: &str) -> String {
     words
 }
 
-pub fn line(line: &JournalLine, mark: Option<Mark>, status: String, new: bool) -> Row {
+pub fn line(line: &JournalLine, mark: Option<Mark>, status: Cow<'static, str>, new: bool) -> Row {
     Row::Line {
         spoken: spoken(line.seq, &line.kind, &status, &line.summary),
         seq: line.seq,
         number: line.seq.to_string(),
-        kind: std::sync::Arc::clone(&line.kind),
-        summary: line.summary.to_string(),
+        kind: Arc::clone(&line.kind),
+        summary: Arc::clone(&line.summary),
         mark,
         status,
         new,

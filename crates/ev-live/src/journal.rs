@@ -7,6 +7,7 @@
 //! entry, whatever its type. Nothing is guessed: a line the fold refuses
 //! ends what is known, and [`Journal::unsure`] says so.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -27,7 +28,7 @@ pub struct JournalLine {
     pub turn: u32,
     /// The record's type as stored, and what kind of message it is.
     pub kind: Arc<str>,
-    pub summary: Box<str>,
+    pub summary: Arc<str>,
     /// The line as stored, without its newline.
     pub text: Bytes,
     /// What it is in the conversation as: empty when it is in none.
@@ -286,14 +287,6 @@ impl Journal {
         }
     }
 
-    /// The first request that had line `seq`, or that it answers.
-    pub fn first_with(&self, seq: u64) -> Option<usize> {
-        let line = self.line(seq)?;
-        self.requests
-            .iter()
-            .position(|request| matches!(self.mark(line, request), Mark::Sent | Mark::Reply))
-    }
-
     /// The first request of turn `turn`, or the last before it.
     pub fn first_of_turn(&self, turn: u32) -> Option<usize> {
         let after = self.requests.partition_point(|r| r.turn < turn);
@@ -425,19 +418,19 @@ impl Journal {
     }
 
     /// The few words for what `line` is to request `at`, for a list.
-    pub fn status(&self, line: &JournalLine, at: usize) -> String {
+    pub fn status(&self, line: &JournalLine, at: usize) -> Cow<'static, str> {
         let Some(request) = self.requests.get(at) else {
-            return String::new();
+            return Cow::default();
         };
         let mark = self.mark(line, request);
         if mark == Mark::Reply {
-            return format!("reply to #{}", at + 1);
+            return format!("reply to #{}", at + 1).into();
         }
         if mark == Mark::Never
             && let Some(message) = self.delivered(line).and_then(|seq| self.line(seq))
         {
             return match self.mark(message, request) {
-                Mark::Sent => format!("sent as line {}", message.seq),
+                Mark::Sent => format!("sent as line {}", message.seq).into(),
                 other => other.word().into(),
             };
         }
@@ -557,7 +550,7 @@ impl JournalReader {
                 .unwrap_or_default(),
             turn: 0,
             kind: self.kind(&told.kind),
-            summary: clip(&told.summary),
+            summary: clip(&told.summary).into(),
             text: line.slice(..line.len() - 1),
             records: 0..0,
             role: told.role,
@@ -606,7 +599,7 @@ impl JournalReader {
             "{}\n{}\n{}",
             entry.kind,
             entry.summary,
-            entry.readable(None)
+            readable(&value, None)
         )
         .to_lowercase()
         .into();
@@ -853,7 +846,7 @@ fn message(body: &Value, told: &mut Told) {
     };
     told.input = id_of(body, "input");
     let calls = body["tool_calls"].as_array().map_or(&[][..], Vec::as_slice);
-    let mut words = vec![text.to_owned()];
+    let mut words = vec![Cow::Borrowed(text)];
     if what == "skill" {
         told.skill = Some(str_of(body, "skill").into());
         words = vec![str_of(body, "skill").into()];
@@ -894,19 +887,16 @@ fn message(body: &Value, told: &mut Told) {
     }
     for call in calls {
         let arguments = &call["arguments"];
-        let detail = arguments["command"]
-            .as_str()
-            .map_or_else(|| arguments.to_string(), str::to_owned);
-        let name = str_of(call, "name");
-        told.parts.push(part(
-            Group::Messages,
-            "Tool call",
-            &format!("{name} {detail}"),
-            arguments.to_string().len(),
-        ));
-        words.push(format!("{name} {detail}"));
+        let whole = arguments.to_string();
+        let detail = arguments["command"].as_str().unwrap_or(&whole);
+        let said = format!("{} {detail}", str_of(call, "name"));
+        told.parts
+            .push(part(Group::Messages, "Tool call", &said, whole.len()));
+        words.push(said.into());
     }
     words.retain(|words| !words.is_empty());
+    // the summary is cut again: no more of a long text need be copied
+    let words: Vec<_> = words.iter().map(|words| clip(words)).collect();
     told.summary = words.join("  ");
 }
 
@@ -1015,57 +1005,10 @@ impl JournalLine {
     /// The whole text of the line, or of one part of it, as a reader wants
     /// it: the words of a message, and the fields of any other record.
     pub fn readable(&self, part: Option<usize>) -> String {
-        let value: Value = serde_json::from_slice(&self.text).unwrap_or_default();
-        let kind = str_of(&value, "type");
-        let body = &value[kind.replace('.', "_").as_str()];
-        let mut out = Vec::new();
-        match kind {
-            "message" => {
-                let calls = body["tool_calls"].as_array();
-                let text = str_of(body, "text");
-                // the same order and count as the line's parts
-                if let Some((summary, bytes)) = reasoning(body) {
-                    out.push(if summary.is_empty() {
-                        format!(
-                            "[reasoning] {}, sealed: only the provider can read it",
-                            bytes_text(bytes as u64)
-                        )
-                    } else {
-                        summary
-                    });
-                }
-                if !text.is_empty() || calls.is_none_or(Vec::is_empty) {
-                    out.push(text.to_owned());
-                }
-                for image in body["attachments"].as_array().into_iter().flatten() {
-                    out.push(format!("[image] {}", outline(image)));
-                }
-                for call in calls.into_iter().flatten() {
-                    out.push(format!(
-                        "{}\n{}",
-                        str_of(call, "name"),
-                        indent(&outline(&call["arguments"]))
-                    ));
-                }
-                if let Some(it) = part {
-                    out = out.into_iter().skip(it).take(1).collect();
-                }
-            }
-            "prompt" => {
-                out.push(str_of(body, "instructions").to_owned());
-                out.extend(body["tools"].as_array().into_iter().flatten().map(outline));
-                // the parts are the instructions, then each tool
-                if let Some(it) = part {
-                    out = out.into_iter().skip(it).take(1).collect();
-                }
-            }
-            "compact" if !str_of(body, "summary").is_empty() => {
-                out.push(str_of(body, "summary").to_owned());
-            }
-            _ => out.push(outline(body)),
-        }
-        out.retain(|text| !text.is_empty());
-        out.join("\n\n")
+        readable(
+            &serde_json::from_slice(&self.text).unwrap_or_default(),
+            part,
+        )
     }
 
     /// Whether the line has `needle`, which is in lower case.
@@ -1083,6 +1026,60 @@ impl JournalLine {
     pub fn sealed(&self) -> bool {
         memchr::memmem::find(&self.text, b"\"encrypted_content\"").is_some()
     }
+}
+
+/// See [`JournalLine::readable`].
+fn readable(value: &Value, part: Option<usize>) -> String {
+    let kind = str_of(value, "type");
+    let body = &value[kind.replace('.', "_").as_str()];
+    let mut out = Vec::new();
+    match kind {
+        "message" => {
+            let calls = body["tool_calls"].as_array();
+            let text = str_of(body, "text");
+            // the same order and count as the line's parts
+            if let Some((summary, bytes)) = reasoning(body) {
+                out.push(if summary.is_empty() {
+                    format!(
+                        "[reasoning] {}, sealed: only the provider can read it",
+                        bytes_text(bytes as u64)
+                    )
+                } else {
+                    summary
+                });
+            }
+            if !text.is_empty() || calls.is_none_or(Vec::is_empty) {
+                out.push(text.to_owned());
+            }
+            for image in body["attachments"].as_array().into_iter().flatten() {
+                out.push(format!("[image] {}", outline(image)));
+            }
+            for call in calls.into_iter().flatten() {
+                out.push(format!(
+                    "{}\n{}",
+                    str_of(call, "name"),
+                    indent(&outline(&call["arguments"]))
+                ));
+            }
+            if let Some(it) = part {
+                out = out.into_iter().skip(it).take(1).collect();
+            }
+        }
+        "prompt" => {
+            out.push(str_of(body, "instructions").to_owned());
+            out.extend(body["tools"].as_array().into_iter().flatten().map(outline));
+            // the parts are the instructions, then each tool
+            if let Some(it) = part {
+                out = out.into_iter().skip(it).take(1).collect();
+            }
+        }
+        "compact" if !str_of(body, "summary").is_empty() => {
+            out.push(str_of(body, "summary").to_owned());
+        }
+        _ => out.push(outline(body)),
+    }
+    out.retain(|text| !text.is_empty());
+    out.join("\n\n")
 }
 
 /// `value` as names and values, without JSON's marks. Ciphertext is named

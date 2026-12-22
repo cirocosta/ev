@@ -106,8 +106,6 @@ fn every_line_says_what_it_is_to_each_request() {
             "later"
         ]
     );
-    assert_eq!(journal.first_with(7), Some(1));
-    assert_eq!(journal.first_with(2), None);
 }
 
 #[test]
@@ -364,4 +362,32 @@ fn what_a_request_left_out_reads_as_plain_words() {
         journal.place(first, 1),
         "Not sent. The checkpoint at line 8 summarizes it."
     );
+}
+
+#[test]
+#[ignore = "a measurement; run it with --release and --nocapture"]
+fn times_the_read_of_a_long_journal() {
+    let mut out = String::from(
+        "{\"seq\":1,\"time\":\"2026-10-18T10:00:00Z\",\"type\":\"session\",\"session\":{\"id\":\"s\",\"cwd\":\"/w\"}}\n",
+    );
+    let body = "fn main() { println!(\"a line of output\"); }\n".repeat(100);
+    for seq in 2..=8_000_u64 {
+        let message = match seq % 4 {
+            0 => json!({"role":"user","text":"look at the next file, please"}),
+            1 | 3 => json!({"role":"tool","text":body}),
+            _ => json!({"role":"assistant","text":"Next.","tool_calls":[
+                {"id":"c","name":"write","arguments":{"path":"src/main.rs","content":body}}]}),
+        };
+        let line =
+            json!({"seq":seq,"time":"2026-10-18T10:00:00Z","type":"message","message":message});
+        out.push_str(&line.to_string());
+        out.push('\n');
+    }
+    let bytes = bytes::Bytes::from(out);
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let page = crate::journal::JournalReader::default().read(&bytes);
+        eprintln!("{} MB: {:?}", bytes.len() / 1_000_000, start.elapsed());
+        assert_eq!(page.lines.len(), 8_000);
+    }
 }
