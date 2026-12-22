@@ -445,10 +445,14 @@ impl Page {
                 .journal
                 .first_of_turn(turn)
                 .filter(|&at| whole || self.journal.requests()[at].turn == turn);
-            if known.is_some() {
+            if let Some(at) = known {
+                // a turn that runs has no request until the first reply
+                // comes: the one before it shows, and the page waits
+                if self.journal.requests()[at].turn == turn {
+                    self.turn = None;
+                }
+                self.reveal |= self.request != known;
                 self.request = known;
-                self.turn = None;
-                self.reveal = true;
             }
         } else if self.follow || self.request.is_none() {
             self.request = self.journal.requests().len().checked_sub(1);
@@ -1444,14 +1448,43 @@ mod tests {
         page.read(reader, Ok(first), 4);
         assert_eq!(page.request(), Some(0));
 
+        let reader = page.take_reader(5).unwrap();
         page.open(Some(2), 7);
         assert_eq!(page.request(), None, "turn 1's request is not turn 2's");
         assert!(matches!(page.load, Load::Reading));
+        // a read that was on its way then ends before that turn
+        page.read(reader, Ok(JournalPage::default()), 5);
+        assert!(matches!(page.load, Load::Reading));
+        assert_eq!(page.request(), None);
 
         let mut reader = page.take_reader(7).unwrap();
         let second = reader.read(&turns(2..=2));
         page.read(reader, Ok(second), 7);
         assert!(matches!(page.load, Load::Ready));
+        assert_eq!(page.request(), Some(1));
+        assert_eq!(page.journal.requests()[1].turn, 2);
+    }
+
+    /// A turn has no request until the model replied to its first. The page
+    /// shows the one before it meanwhile, and goes on when it comes.
+    #[test]
+    fn a_page_opened_on_a_running_turn_goes_to_its_request() {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        let mut reader = page.take_reader(5).unwrap();
+        let begun = turns(2..=2);
+        let begun = begun.split(|b| *b == b'\n').next().unwrap().to_vec();
+        let lines = [&turns(1..=1)[..], &begun, b"\n"].concat();
+        let read = reader.read(&lines.into());
+        page.open(Some(2), 5);
+        page.read(reader, Ok(read), 5);
+        assert!(matches!(page.load, Load::Ready));
+        assert_eq!(page.request(), Some(0));
+
+        let reply = turns(2..=2);
+        let reply = &reply[begun.len() + 1..];
+        let mut reader = page.take_reader(7).unwrap();
+        let read = reader.read(&reply.to_vec().into());
+        page.read(reader, Ok(read), 7);
         assert_eq!(page.request(), Some(1));
         assert_eq!(page.journal.requests()[1].turn, 2);
     }
