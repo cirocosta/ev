@@ -623,8 +623,12 @@ impl Manager {
                 }
             }
         }
+        if references.is_empty() {
+            return Ok(());
+        }
+        let directory = stage.join("blobs");
         let mut total = 0;
-        for reference in references {
+        for (index, reference) in references.into_iter().enumerate() {
             if !ev_protocol::is_lower_hex(&reference, 64) {
                 return Err(SessionError::invalid("invalid attachment reference"));
             }
@@ -653,9 +657,10 @@ impl Manager {
             if total > 128 << 20 {
                 return Err(SessionError::invalid("fork attachments exceed 128 MB"));
             }
-            let directory = stage.join("blobs");
-            fs::create_dir_all(&directory)?;
-            fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+            if index == 0 {
+                fs::create_dir_all(&directory)?;
+                fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+            }
             let mut output = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -663,9 +668,10 @@ impl Manager {
                 .open(directory.join(reference))?;
             output.write_all(&data)?;
             output.sync_all()?;
-            fs::File::open(&directory)?.sync_all()?;
         }
-        Ok(())
+        // The stage is private and nothing is published until every file
+        // and the complete directory have been synced.
+        sync_branch_blob_directory(&directory)
     }
 
     /// Confirm resource teardown for an existing archive, without changing its
@@ -2283,6 +2289,24 @@ pub(crate) fn run_project<T>(
             .map_err(dirty_as_conflict)
     })
 }
+#[cfg(test)]
+thread_local! {
+    static BRANCH_BLOB_DIR_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FAIL_BRANCH_BLOB_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn sync_branch_blob_directory(directory: &Path) -> Result<()> {
+    #[cfg(test)]
+    {
+        BRANCH_BLOB_DIR_SYNCS.with(|syncs| syncs.set(syncs.get() + 1));
+        if FAIL_BRANCH_BLOB_DIR_SYNC.with(|fail| fail.replace(false)) {
+            return Err(std::io::Error::other("branch attachment directory sync failed").into());
+        }
+    }
+    fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
 struct RemoveStage(PathBuf);
 impl Drop for RemoveStage {
     fn drop(&mut self) {
@@ -3564,6 +3588,123 @@ mod tests {
         let boundary = lock(&source.inner).state.last_seq;
         let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
         assert_eq!(fork.blob(&reference).unwrap(), bytes);
+    }
+
+    #[test]
+    fn fork_syncs_attachment_directory_once_and_retries_after_sync_failure() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let id = source.id();
+        let values = [b"first".as_slice(), b"second", b""];
+        fs::create_dir_all(source.blob_directory()).unwrap();
+        let mut attachments = Vec::new();
+        let mut refs = Vec::new();
+        for bytes in values {
+            let reference = format!("{:x}", Sha256::digest(bytes));
+            fs::write(source.blob_directory().join(&reference), bytes).unwrap();
+            attachments.push(
+                json!({"ref":reference,"mime":"image/png","size":bytes.len(),"width":1,"height":1}),
+            );
+            refs.push(reference);
+        }
+        attachments.push(attachments[0].clone());
+        let input = new_id();
+        record(
+            &source,
+            "input",
+            "input",
+            json!({"id":input,"mode":"queue","text":"images"}),
+        );
+        record(&source, "turn.start", "turn_start", json!({"id":"turn"}));
+        record(
+            &source,
+            "message",
+            "message",
+            json!({"role":"user","input":input,"text":"images","attachments":attachments}),
+        );
+        let boundary = lock(&source.inner).state.last_seq;
+        let original = source.events();
+        let target = new_id();
+        FAIL_BRANCH_BLOB_DIR_SYNC.with(|fail| fail.set(true));
+        assert!(fixture.manager.fork(&id, &target, boundary).is_err());
+        assert_eq!(source.events(), original);
+        assert!(!fixture.manager.path(&target).exists());
+        assert!(
+            !fixture
+                .manager
+                .config
+                .directory
+                .join(format!("{target}.blobs"))
+                .exists()
+        );
+        assert!(
+            !fs::read_dir(&fixture.manager.config.directory)
+                .unwrap()
+                .any(|entry| entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".fork-"))
+        );
+
+        BRANCH_BLOB_DIR_SYNCS.with(|syncs| syncs.set(0));
+        let fork = fixture.manager.fork(&id, &target, boundary).unwrap();
+        assert_eq!(BRANCH_BLOB_DIR_SYNCS.with(std::cell::Cell::get), 1);
+        assert_eq!(
+            fs::read_dir(fork.blob_directory()).unwrap().count(),
+            values.len()
+        );
+        for (reference, bytes) in refs.iter().zip(values) {
+            assert_eq!(fork.blob(reference).unwrap(), bytes);
+        }
+        let mut config = (*fixture.manager.config).clone();
+        fixture.manager.shutdown().unwrap();
+        config.bugs = None;
+        let reopened = Manager::open(config).unwrap();
+        let fork = reopened.fork(&id, &target, boundary).unwrap();
+        for (reference, bytes) in refs.iter().zip(values) {
+            assert_eq!(fork.blob(reference).unwrap(), bytes);
+        }
+        assert_eq!(
+            reopened
+                .get(&id)
+                .unwrap()
+                .events()
+                .iter()
+                .filter(|event| text(event, "type") == ev_protocol::TYPE_FORK_CREATED)
+                .count(),
+            1
+        );
+        reopened.shutdown().unwrap();
+    }
+
+    #[test]
+    fn fork_without_attachments_does_not_sync_a_blob_directory() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let boundary = transcript(&source);
+        BRANCH_BLOB_DIR_SYNCS.with(|syncs| syncs.set(0));
+        let fork = fixture
+            .manager
+            .fork(&source.id(), &new_id(), boundary)
+            .unwrap();
+        assert_eq!(BRANCH_BLOB_DIR_SYNCS.with(std::cell::Cell::get), 0);
+        assert!(!fork.blob_directory().exists());
+    }
+
+    #[test]
+    fn missing_first_blob_is_reported_before_destination_setup() {
+        let fixture = Fixture::new();
+        let stage = fixture.root.join("stage");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("blobs"), b"not a directory").unwrap();
+        let events = [json!({"message":{"attachments":[{"ref":"a".repeat(64)}]}})];
+        let error = fixture
+            .manager
+            .copy_branch_blobs(&new_id(), &stage, &events)
+            .unwrap_err();
+        assert_eq!(error.code, crate::ErrorCode::Invalid);
+        assert!(error.message.contains("the source lost attachment"));
     }
 
     #[test]
