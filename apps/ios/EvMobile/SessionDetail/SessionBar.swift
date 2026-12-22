@@ -10,6 +10,8 @@ struct SessionBar: View {
     @Binding var answering: Question?
     /// Images the composer is uploading into the draft.
     @Binding var uploads: Int
+    /// A closed assistant chapter can show recovery without allowing new input.
+    var showsComposer = true
     /// Starts a conversation by voice with this session.
     let startLive: () -> Void
     /// Approvals the server took: the success haptic plays here, since
@@ -111,20 +113,22 @@ struct SessionBar: View {
             // the room's controls join its row, and what is typed, its
             // focus and its keyboard stay through the room's coming and
             // going.
-            Composer(
-                model: model,
-                startLive: startLive,
-                live: live,
-                draft: $draft,
-                planDraft: $planDraft,
-                aim: $goalDraft,
-                planRequest: $planRequest,
-                attachments: $attachments,
-                pending: $uploads,
-                typing: $typing,
-                // the banner above stepped aside: its way in moves into the card.
-                answer: yields ? model.waitingQuestion.map { q in { answering = q } } : nil
-            )
+            if showsComposer {
+                Composer(
+                    model: model,
+                    startLive: startLive,
+                    live: live,
+                    draft: $draft,
+                    planDraft: $planDraft,
+                    aim: $goalDraft,
+                    planRequest: $planRequest,
+                    attachments: $attachments,
+                    pending: $uploads,
+                    typing: $typing,
+                    // the banner above stepped aside: its way in moves into the card.
+                    answer: yields ? model.waitingQuestion.map { q in { answering = q } } : nil
+                )
+            }
         }
         .padding(.horizontal, Space.card)
         .padding(.bottom, Space.close)

@@ -242,7 +242,7 @@ struct FollowsChapters: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let ready = next != nil && free && model.outgoing.isEmpty && !model.state.isRunning
+        let ready = next != nil && free && model.canAdvanceAssistantChapter
             && (!draft.isEmpty || model.lines.isEmpty)
         content
             .task(id: Ask(closed: model.info?.status == "closed", front: scene == .active)) {
@@ -275,17 +275,28 @@ struct ChapterBar<Bar: View>: View {
     /// Nothing but text is in the composer.
     let free: Bool
     let next: SessionInfo?
-    @ViewBuilder let bar: Bar
+    @ViewBuilder let bar: (Bool) -> Bar
     @Environment(\.nextChapter) private var chapters
 
+    var showsComposer: Bool {
+        !(free && draft.isEmpty && model.info?.status == "closed" && model.info?.assistant != nil)
+    }
+
+    var showsContinuation: Bool {
+        !showsComposer && model.canAdvanceAssistantChapter
+    }
+
     var body: some View {
-        if free, draft.isEmpty, model.info?.status == "closed", model.info?.assistant != nil {
+        if showsContinuation {
             VStack(spacing: Space.close) {
                 Text("This conversation has moved on.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.inkDim)
                 if let next, let chapters {
-                    Button("Continue conversation") { chapters.go(next, "") }
+                    Button("Continue conversation") {
+                        guard showsContinuation else { return }
+                        chapters.go(next, "")
+                    }
                         .buttonStyle(.glass)
                         .controlSize(.large)
                 }
@@ -293,8 +304,15 @@ struct ChapterBar<Bar: View>: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, Space.block)
         } else {
-            bar
+            bar(showsComposer)
         }
+    }
+}
+
+private extension SessionModel {
+    /// The current chapter keeps its outbox and any active work.
+    var canAdvanceAssistantChapter: Bool {
+        outgoing.isEmpty && !state.isRunning
     }
 }
 

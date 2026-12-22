@@ -141,11 +141,12 @@ struct SessionView: View {
                         Task { await model.discardRecovered() }
                     }
                 }
-                ChapterBar(model: model, draft: $draft, free: onlyText, next: next) {
+                ChapterBar(model: model, draft: $draft, free: onlyText, next: next) { showsComposer in
                     SessionBar(
                         model: model, live: live, draft: $draft, attachments: $attachments,
                         answering: $answering,
                         uploads: $uploads,
+                        showsComposer: showsComposer,
                         startLive: startLive
                     )
                 }

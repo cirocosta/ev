@@ -1,6 +1,7 @@
 @testable import ev
-import EvKit
+@_spi(Fixtures) import EvKit
 import Foundation
+import SwiftUI
 import Testing
 
 private func rows(_ json: String) throws -> [SessionInfo] {
@@ -81,4 +82,63 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     await task.value
     #expect(model.count(in: .machine(host)) == 0)
     #expect(model.subtitle(for: .machine(host)) == "1 needs you")
+}
+
+
+/// An accepted local draft can still be waiting on its old chapter when the
+/// server reports that chapter closed, including after an explicit refusal.
+@MainActor @Test func aClosedChapterKeepsUnresolvedSendRecovery() async throws {
+    let client = ChapterStatusStub.makeClient()
+    let receipts = Receipts()
+    let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"idle","assistant":{"chapter":1}}]"#).first)
+    let next = try #require(rows(#"[{"id":"next","status":"idle","assistant":{"chapter":2,"previous":"s"}}]"#).first)
+    let model = SessionModel(client: client, id: "s", info: old, submit: receipts.submit)
+    fixtureLife(model)
+    model.receive(.named("l"))
+    model.receive(liveFrame())
+    let id = try #require(model.send("unsettled", mode: .queue))
+    defer { receipts.deliver(id) }
+    await receipts.settle(posts: 1)
+
+    await model.refreshInfo()
+    try #require(model.info?.status == "closed")
+    func bar(_ next: SessionInfo?) -> ChapterBar<EmptyView> {
+        ChapterBar(model: model, draft: .constant(""), free: true, next: next) { _ in EmptyView() }
+    }
+    func shows(_ next: SessionInfo?) -> Bool { bar(next).showsContinuation }
+    #expect(!bar(next).showsComposer, "recover old work without re-enabling compose")
+    #expect(!shows(nil), "waiting to learn the next chapter must keep recovery")
+    #expect(!shows(next), "unresolved send must keep recovery")
+    receipts.reject(id)
+    try #require(await waitForDelivery { model.failed(id) })
+    #expect(!shows(next), "failed send must keep Retry, Edit, and Dismiss")
+    let item = try #require(model.outgoing.first)
+    #expect(model.takeBack(item, forEditing: false)?.text == "unsettled")
+    #expect(shows(next), "an ordinary reader can move on after resolution")
+    #expect(receipts.posted == [id], "only the original chapter's send was attempted")
+}
+
+private final class ChapterStatusStub: URLProtocol, @unchecked Sendable {
+    static func makeClient() -> EvClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChapterStatusStub.self]
+        return EvClient(
+            fixtureEndpoint: Endpoint(baseURL: URL(string: "http://chapter.invalid:7448")!, token: ""),
+            configuration: config
+        )
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, let reply = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]
+        ) else { return }
+        client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+        let json = #"{"id":"s","incarnation":"fixture","status":"closed","assistant":{"chapter":1}}"#
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
