@@ -7,7 +7,10 @@ use std::{sync::Arc, time::Duration};
 
 use ev_draw::color::Paint;
 use ev_host::Time;
-use ev_live::{RequestError, github_pulls::Reply};
+use ev_live::{
+    RequestError,
+    github_pulls::{Reply, Scope},
+};
 use ev_protocol::{
     git_review::valid_commit,
     github_pulls::{PullChange, PullConversation, PullPhase, PullWrite, ReviewEvent},
@@ -106,7 +109,8 @@ impl Offer {
             .as_ref()
             .and_then(|base| base.name.clone())
             .unwrap_or_default();
-        let known = !head.is_empty() && !base.is_empty() && !methods.is_empty();
+        let known =
+            !head.is_empty() && !base.is_empty() && !login.is_empty() && !methods.is_empty();
         let (merge, standing) = if may.merge && known {
             standing(item.mergeable_state.as_deref(), &base)
         } else {
@@ -115,7 +119,7 @@ impl Offer {
         let number = item.summary.number;
         Self {
             number,
-            comment: may.comment,
+            comment: may.comment && !login.is_empty(),
             approve: may.approve && !head.is_empty() && !login.is_empty(),
             merge,
             question: format!(
@@ -128,6 +132,27 @@ impl Offer {
             login,
             methods,
             standing,
+        }
+    }
+    /// Whether this current offer still permits a previously queued action.
+    fn permits(&self, change: &PullChange) -> bool {
+        match change {
+            PullChange::Comment { .. } => self.comment,
+            PullChange::Review {
+                commit_id,
+                review_login,
+                ..
+            } => self.approve && self.head == *commit_id && self.login == *review_login,
+            PullChange::Merge {
+                commit_id,
+                base,
+                merge_method,
+            } => {
+                self.merge == Merge::Ready
+                    && self.head == *commit_id
+                    && self.base == *base
+                    && self.methods.iter().any(|&at| METHODS[at].0 == merge_method)
+            }
         }
     }
 }
@@ -184,6 +209,8 @@ enum Stage {
 
 struct Outgoing {
     write: PullWrite,
+    scope: Scope,
+    login: String,
     stage: Stage,
     /// It went out before and its answer was lost, so a failure to ask
     /// about it does not say that it did not happen.
@@ -195,6 +222,7 @@ struct Outgoing {
 #[derive(Default)]
 pub(super) struct Act {
     offer: Offer,
+    scope: Option<Scope>,
     field: TextFieldState,
     /// When the merge was asked for, while it waits to be confirmed.
     confirm: Option<Time>,
@@ -212,8 +240,10 @@ impl Act {
     /// Takes what a new read allows. A merge being confirmed is of one
     /// commit into one branch, in one of the ways offered: anything else
     /// closes the question.
-    pub(super) fn offer(&mut self, offer: Offer) {
-        let same = offer.head == self.offer.head
+    pub(super) fn offer(&mut self, offer: Offer, scope: Scope) {
+        let same = self.scope.as_ref() == Some(&scope)
+            && offer.login == self.offer.login
+            && offer.head == self.offer.head
             && offer.base == self.offer.base
             && offer.methods == self.offer.methods;
         if !same || offer.merge != Merge::Ready {
@@ -223,6 +253,7 @@ impl Act {
             self.method = 0;
         }
         self.offer = offer;
+        self.scope = Some(scope);
     }
 
     /// Whether a write waits to be sent; asked in every frame.
@@ -231,17 +262,32 @@ impl Act {
     }
 
     /// The write to send now, or its id to ask about.
-    pub(super) fn send(&mut self, ticket: u64) -> Option<Result<PullWrite, String>> {
+    pub(super) fn send(&mut self, ticket: u64, scope: &Scope) -> Option<Result<PullWrite, String>> {
         let out = self.write.as_mut()?;
-        (out.stage == Stage::Queued).then(|| {
-            out.stage = Stage::Sent(ticket);
-            // a retry never sends: the server that answers now may not be the
-            // one that had the write, and would take it for a new one
-            if out.asked {
-                Err(out.write.id.clone())
-            } else {
-                Ok(out.write.clone())
-            }
+        if out.stage != Stage::Queued {
+            return None;
+        }
+        // A first send must still be the action the reader asked for. A
+        // subsequent observation is read-only, even on a replacement route.
+        if !out.asked
+            && (out.scope != *scope
+                || out.login != self.offer.login
+                || out.write.number != self.offer.number
+                || !self.offer.permits(&out.write.change))
+        {
+            self.write = None;
+            self.said = Some(Line::new(
+                Icon::CircleAlert,
+                role::DANGER,
+                "The server, account or offered action changed; nothing was sent.",
+            ));
+            return None;
+        }
+        out.stage = Stage::Sent(ticket);
+        Some(if out.asked {
+            Err(out.write.id.clone())
+        } else {
+            Ok(out.write.clone())
         })
     }
 
@@ -255,9 +301,9 @@ impl Act {
         self.confirm = None;
         self.said = None;
         match self.write.take() {
-            Some(out) => self.lost(out, None),
-            None if self.field.text().trim().is_empty() => return None,
-            None => {}
+            Some(out) if out.stage != Stage::Queued || out.asked => self.lost(out, None),
+            _ if self.field.text().trim().is_empty() => return None,
+            _ => {}
         }
         Some(self)
     }
@@ -283,12 +329,6 @@ impl Act {
         let operation = match reply {
             Ok(reply) => match reply.as_ref() {
                 Reply::Written(operation) if operation.id == write.id => Some(operation),
-                Reply::NeverWritten => {
-                    self.said = refused(
-                        "this server has no record of it: look on GitHub before you try again",
-                    );
-                    return true;
-                }
                 _ => None,
             },
             Err(error) if !error.is_uncertain() && !out.asked => {
@@ -366,7 +406,9 @@ impl Act {
     }
 
     fn start(&mut self, change: PullChange) {
-        if self.write.is_none() {
+        if self.write.is_none()
+            && let Some(scope) = self.scope.clone()
+        {
             // a comment sent from the keyboard answers the question too
             self.confirm = None;
             self.said = None;
@@ -377,6 +419,8 @@ impl Act {
             };
             self.write = Some(Outgoing {
                 write,
+                scope,
+                login: self.offer.login.clone(),
                 stage: Stage::Queued,
                 asked: false,
             });
@@ -421,6 +465,12 @@ impl Act {
     fn sending(&self) -> Option<&PullChange> {
         let out = self.write.as_ref()?;
         (out.stage != Stage::Unsure).then_some(&out.write.change)
+    }
+
+    #[cfg(test)]
+    pub(super) fn queue_fixture_comment(&mut self) {
+        self.field.set_text("note");
+        self.comment();
     }
 
     fn unsure(&self) -> bool {
@@ -648,5 +698,44 @@ fn unsure(ui: &mut Ui, styles: &Styles, act: &mut Act, ready: bool) {
     {
         out.stage = Stage::Queued;
         ui.request_frame();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer(login: Option<&str>) -> Offer {
+        let read: PullConversation = serde_json::from_value(serde_json::json!({
+            "repository":"example/ev",
+            "item":{"number":42,"title":"A change","state":"open","author":{"login":"maya"},"body":"A description","base":{"ref":"main"},"mergeable_state":"clean","actions":{"comment":true,"merge":true}},
+            "viewer":login.map(|login|serde_json::json!({"login":login})),
+            "head_sha":"a".repeat(40),"merge_methods":["rebase"],
+            "comments":[],"reviews":[],"threads":[],"complete":true
+        })).unwrap();
+        Offer::new(&read)
+    }
+
+    #[test]
+    fn a_merge_question_cannot_survive_a_changed_viewer() {
+        let mut act = Act::default();
+        let scope = Scope {
+            repository: ev_protocol::git_review::GitHubRepository {
+                web_url: "https://github.com".into(),
+                owner: "example".into(),
+                name: "ev".into(),
+            },
+            machine: Arc::from("alpha"),
+            route: ev_live::DirectoryRoute::staged().0,
+        };
+        act.offer(offer(Some("alice")), scope.clone());
+        act.confirm = Some(Time::default());
+        act.offer(offer(Some("bob")), scope);
+        assert!(act.confirm.is_none());
+    }
+
+    #[test]
+    fn unidentified_viewer_cannot_be_offered_a_merge() {
+        assert_eq!(offer(None).merge, Merge::Absent);
     }
 }
