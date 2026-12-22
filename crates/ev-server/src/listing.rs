@@ -63,6 +63,28 @@ struct Kept {
     #[cfg(test)]
     clock: Option<(Instant, Time)>,
 }
+impl Kept {
+    fn body_builder(&self, key: Key) -> BodyBuilder {
+        let previous = self.listed.as_ref().filter(|listed| listed.key == key);
+        BodyBuilder::new(
+            previous.map(|listed| listed.body.clone()),
+            self.listed.as_ref().map_or(0, |listed| listed.body.len()),
+        )
+    }
+
+    fn body_or_previous(&self, body: Option<Vec<u8>>) -> Bytes {
+        body.map_or_else(
+            || {
+                self.listed
+                    .as_ref()
+                    .expect("a verified previous body")
+                    .body
+                    .clone()
+            },
+            Bytes::from,
+        )
+    }
+}
 /// A session's encoded entry and the decoration used to build it.
 struct Entry {
     status: u8,
@@ -86,14 +108,14 @@ struct Listed {
 }
 
 impl Listed {
-    // the tag is order-independent. reuse offsets and sort keys only when
-    // the encoded rows and the summaries that pin their cache keys still match.
+    // The tag is order-independent; keep offsets and sort keys only when
+    // the encoded rows and the summaries that pin their cache keys match.
     fn matches(
         &self,
         generation: u64,
         rows: &[Row],
         summaries: &[Arc<Value>],
-        body: &[u8],
+        body: Option<&[u8]>,
     ) -> bool {
         let cached = &self.projection;
         cached.generation == generation
@@ -104,7 +126,72 @@ impl Listed {
                 .iter()
                 .zip(summaries)
                 .all(|(previous, current)| Arc::ptr_eq(previous, current))
-            && self.body.as_ref() == body
+            && body.is_none_or(|body| self.body.as_ref() == body)
+    }
+}
+
+/// On expiry without a generation change, compare each row with the last
+/// body and allocate only on the first byte difference. A changed generation
+/// starts with a buffer: it must not scan a long prefix only to copy it.
+struct BodyBuilder {
+    previous: Option<Bytes>,
+    prefix: usize,
+    bytes: Vec<u8>,
+}
+
+impl BodyBuilder {
+    fn new(previous: Option<Bytes>, capacity: usize) -> Self {
+        let bytes = if previous.is_some() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(capacity)
+        };
+        Self {
+            previous,
+            prefix: 0,
+            bytes,
+        }
+    }
+
+    fn row(&mut self, index: usize, bytes: &[u8]) {
+        if self.previous.is_none() {
+            if index != 0 {
+                self.bytes.push(b',');
+            }
+            self.bytes.extend_from_slice(bytes);
+        } else {
+            if index != 0 {
+                self.append(b",");
+            }
+            self.append(bytes);
+        }
+    }
+
+    fn append(&mut self, bytes: &[u8]) {
+        if let Some(previous) = &self.previous {
+            if previous[self.prefix..].starts_with(bytes) {
+                self.prefix += bytes.len();
+                return;
+            }
+            self.bytes
+                .reserve(previous.len().max(self.prefix + bytes.len()));
+            self.bytes.extend_from_slice(&previous[..self.prefix]);
+            self.previous = None;
+        }
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    /// None means the complete previous body was verified byte for byte.
+    fn finish(mut self) -> Option<Vec<u8>> {
+        if let Some(previous) = self.previous {
+            if self.prefix == previous.len() {
+                return None;
+            }
+            self.bytes.extend_from_slice(&previous[..self.prefix]);
+        }
+        #[cfg(test)]
+        BODY_MATERIALIZED.set(BODY_MATERIALIZED.get() + self.bytes.len());
+        Some(self.bytes)
     }
 }
 
@@ -454,13 +541,13 @@ fn rebuild(
     let mut entries =
         HashMap::with_capacity_and_hasher(infos.len(), foldhash::fast::RandomState::default());
     let mut rows = Vec::with_capacity(infos.len());
-    let mut body = Vec::with_capacity(kept.listed.as_ref().map_or(0, |l| l.body.len()));
-    body.push(b'[');
+    let mut body = kept.body_builder(key);
+    body.append(b"[");
     // the tag sums the entries' hashes: kept up per entry, with no pass
     // over the whole body.
     let mut tag = 0u64;
     let mut origins = app.repositories.origins();
-    for info in &infos {
+    for (index, info) in infos.iter().enumerate() {
         let address = Arc::as_ptr(info) as usize;
         let held = kept.entries.remove(&address);
         let cwd = match &held {
@@ -495,10 +582,7 @@ fn rebuild(
         if let Some(at) = entry.lapses {
             until = until.min(at);
         }
-        if body.len() > 1 {
-            body.push(b',');
-        }
-        body.extend_from_slice(&entry.bytes);
+        body.row(index, &entry.bytes);
         tag = tag.wrapping_add(entry.hash);
         rows.push(Row {
             len: u32::try_from(entry.bytes.len()).unwrap_or(0),
@@ -509,10 +593,11 @@ fn rebuild(
     }
     drop(origins);
     let until = until.min(kept.origins_due.unwrap_or(started));
-    body.extend_from_slice(b"]\n");
+    body.append(b"]\n");
+    let body = body.finish();
     kept.entries = entries;
     if let Some(listed) = &mut kept.listed
-        && listed.matches(tag, &rows, &infos, &body)
+        && listed.matches(tag, &rows, &infos, body.as_deref())
     {
         listed.key = key;
         listed.until = until;
@@ -520,7 +605,7 @@ fn rebuild(
     }
     let generation = tag;
     let tag = format!("\"{:x}-{tag:016x}\"", kept.entries.len());
-    let body = Bytes::from(body);
+    let body = kept.body_or_previous(body);
     kept.listed = Some(Listed {
         key,
         until,
@@ -579,6 +664,7 @@ fn decorate(
 }
 #[cfg(test)]
 thread_local! {
+    static BODY_MATERIALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DECORATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 /// `info` with `jev` and `repo` set, encoded as setting them in a copy
@@ -818,6 +904,89 @@ mod tests {
     /// How many entries this thread decorated since the last call.
     fn decorated() -> usize {
         DECORATED.replace(0)
+    }
+
+    #[test]
+    fn body_builder_only_reuses_complete_equal_bytes() {
+        for previous in [
+            b"[]\n".as_slice(),
+            b"[1,22,333]\n",
+            b"[22,1,333]\n",
+            b"[1,22]\n",
+        ] {
+            let previous = Bytes::copy_from_slice(previous);
+            for next in [
+                b"[]\n".as_slice(),
+                b"[1,22,333]\n",
+                b"[22,1,333]\n",
+                b"[1,22]\n",
+                b"[1,22,333,4444]\n",
+                b"[1,22",
+            ] {
+                for (chunk, compare_prefix) in [1, 3, next.len()]
+                    .into_iter()
+                    .flat_map(|chunk| [(chunk, true), (chunk, false)])
+                {
+                    let mut body =
+                        BodyBuilder::new(compare_prefix.then(|| previous.clone()), previous.len());
+                    for piece in next.chunks(chunk) {
+                        body.append(piece);
+                    }
+                    let built = body.finish();
+                    assert_eq!(built.as_deref().unwrap_or(&previous), next);
+                    assert_eq!(built.is_none(), compare_prefix && previous.as_ref() == next);
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unchanged_expiry_materializes_no_new_body() {
+        let (_root, app) = finished(16);
+        let started = Instant::now();
+        let wall = chrono::Utc::now().fixed_offset();
+        app.listing.set_time(started, wall);
+        let (body, tag, _) = listing(&app).unwrap();
+        let old_projection = app
+            .listing
+            .kept
+            .lock()
+            .unwrap()
+            .listed
+            .as_ref()
+            .unwrap()
+            .projection
+            .clone();
+        BODY_MATERIALIZED.set(0);
+        app.listing
+            .set_time(started + MAX_AGE, wall + chrono::Duration::minutes(1));
+        let (next, next_tag, _) = listing(&app).unwrap();
+        assert_eq!(next, body);
+        assert_eq!(next.as_ptr(), body.as_ptr());
+        assert_eq!(next_tag, tag);
+        assert!(Arc::ptr_eq(
+            &old_projection,
+            &app.listing
+                .kept
+                .lock()
+                .unwrap()
+                .listed
+                .as_ref()
+                .unwrap()
+                .projection
+        ));
+        assert_eq!(
+            BODY_MATERIALIZED.get(),
+            0,
+            "unchanged expiry copied a new JSON body"
+        );
+        put(&app, "jev", &finished_id(8), "verified");
+        let (changed, changed_tag, _) = listing(&app).unwrap();
+        assert_ne!(changed_tag, tag);
+        assert_ne!(changed, body);
+        assert_eq!(changed, listed(&app));
+        assert_eq!(BODY_MATERIALIZED.get(), changed.len());
+        app.sessions.shutdown().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
