@@ -2551,21 +2551,21 @@ pub(crate) fn show(
         composer.confirm = None;
     }
     composer.form.track(view.question);
-    let restore_answer_focus = match (&composer.answered, view.question) {
+    let answer_focus = match (&composer.answered, view.question) {
         (Some(_), None) => {
             composer.answered = None;
             let root = Id::within(
                 Id::within(ui.scoped(Id::new("composer")), Id::new("column")),
                 Id::new("question"),
             );
-            ui.focused().is_none() || answer::owns_focus(ui, root)
+            Some(ui.focused().is_none() || answer::owns_focus(ui, root))
         }
         // the next question's options take the keyboard themselves
         (Some(answered), Some(next)) if *answered != next.id => {
             composer.answered = None;
-            false
+            None
         }
-        _ => false,
+        _ => None,
     };
     composer.field_id = None;
     if (view.closed || view.question.is_some())
@@ -2884,8 +2884,14 @@ pub(crate) fn show(
             if let Some(slot) = draft_slot
                 && let Some(draft) = composer.draft.as_mut()
             {
-                if draft.show(ui, styles, &mut composer.field, &mut composer.focus, slot)
-                    == crate::document::Step::Close
+                if draft.show(
+                    ui,
+                    styles,
+                    &mut composer.field,
+                    &mut composer.focus,
+                    slot,
+                    answer_focus,
+                ) == crate::document::Step::Close
                 {
                     composer.draft = None;
                     composer.focus();
@@ -3102,7 +3108,7 @@ pub(crate) fn show(
             // An answer panel that just left may return focus to the box.
             // A newer focus request (including Find opened in this build)
             // takes precedence over this restoration.
-            if restore_answer_focus {
+            if answer_focus == Some(true) {
                 ui.restore_control(field_id, None);
             }
             // the voice button floats inside the box's trailing edge,

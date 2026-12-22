@@ -1056,8 +1056,7 @@ fn find_opened_in_the_frame_that_removes_an_answer_owns_the_keyboard() {
     settle_sent(&mut rig, &bus, 1);
 
     // Wait for the worker's newer snapshot without drawing a frame.
-    let key = rig.desk().feed().unwrap().key().clone();
-    let slot = rig.desk().hub().open(key.clone());
+    let slot = rig.desk().feed().unwrap().slot().clone();
     assert!(slot.load().question.is_some());
     let journal = head("question", 9);
     let rest: Vec<_> = journal.lines().skip(6).collect();
@@ -1077,6 +1076,11 @@ fn find_opened_in_the_frame_that_removes_an_answer_owns_the_keyboard() {
     assert!(rig.frame_once());
     assert!(rig.desk().feed().unwrap().snapshot().question.is_none());
     assert!(rig.desk().feed().unwrap().searching());
+    assert!(rig.center_of("Search this chat").is_some());
+    assert!(
+        rig.center_of("Steer the running turn, or / for commands")
+            .is_some()
+    );
     rig.type_text("framework");
     let found = rig
         .desk()
@@ -1091,7 +1095,6 @@ fn find_opened_in_the_frame_that_removes_an_answer_owns_the_keyboard() {
         (found, composer_text(&mut rig)),
         ("framework".into(), String::new())
     );
-    rig.desk().hub().close(&key);
 }
 
 #[test]

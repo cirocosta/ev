@@ -188,6 +188,67 @@ fn a_question_replaces_vim_and_its_answer_restores_the_dirty_editor() {
 }
 
 #[test]
+fn an_answer_restores_a_draft_that_previously_had_no_keyboard_focus() {
+    answered_draft_focus(false);
+}
+
+#[test]
+fn an_answer_does_not_steal_find_focus_when_a_draft_resumes() {
+    answered_draft_focus(true);
+}
+
+fn answered_draft_focus(find: bool) {
+    let lines = fixture_lines("question");
+    let (mut rig, bus) = Rig::with_bus(&lines[..5].join("\n"));
+    open_with(&mut rig, "draft");
+    assert!(rig.desk().keyboard_in_draft());
+    if !find {
+        rig.desk().focus_feed();
+        rig.nudge();
+        assert!(rig.desk().keyboard_in_feed());
+    }
+    bus.append(&lines[5]);
+    rig.settle("the question shows", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().question.is_some())
+    });
+    rig.click_label("React");
+    rig.click_label("Next question");
+    rig.click_label("Theme");
+    rig.click_label("Send answers");
+    rig.settle("the answer is sent", |_| {
+        bus.sent()
+            .iter()
+            .any(|c| matches!(c, ev_live::Command::Answer { .. }))
+    });
+    if find {
+        rig.cmd('f', code::F);
+        rig.type_text("frame");
+        assert_eq!(
+            rig.desk().feed().unwrap().search().unwrap().field.text(),
+            "frame"
+        );
+    }
+    bus.append(&lines[6]);
+    rig.settle("the editor resumes", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().question.is_none())
+    });
+    assert!(rig.center_of("Resize Draft Editor").is_some());
+    assert_eq!(draft_text(&mut rig).as_deref(), Some("draft"));
+    if find {
+        rig.type_text("work");
+        assert_eq!(
+            rig.desk().feed().unwrap().search().unwrap().field.text(),
+            "framework"
+        );
+        assert!(!rig.desk().keyboard_in_draft());
+    } else {
+        assert!(rig.desk().keyboard_in_draft());
+        type_in(&mut rig, "X");
+        assert_eq!(draft_text(&mut rig).as_deref(), Some("Xdraft"));
+    }
+}
+
+#[test]
 fn d4_keys_typed_one_frame_after_ctrl_g_go_to_the_editor_and_the_first_save_does_not_conflict() {
     typing_after_ctrl_g(false);
 }
