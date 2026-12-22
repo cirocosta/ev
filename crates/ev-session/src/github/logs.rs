@@ -1,8 +1,8 @@
 //! The log of one Actions job, read on demand and returned in bounded
 //! segments. GitHub answers the log request with a short-lived download
 //! address; the server follows it without the credential, and asks again
-//! once when the address has expired. Neither the address nor the text is
-//! logged or journaled.
+//! once when the address has expired. The service does not log or journal
+//! either. Native MCP calls explicitly ask before journaling a log window.
 use super::{
     BoundedReadError, Service, Transport, checks::job_summary, read_bounded_classified, text,
 };

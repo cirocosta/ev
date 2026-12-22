@@ -416,6 +416,12 @@ impl Service {
         self.access_configured(owner, name, self.settings()?).await
     }
 
+    /// Resolve the account for a native approval; refresh CLI credentials on both sides of the decision.
+    async fn approval_access(&self, owner: &str, name: &str) -> Result<Access> {
+        self.access_with_refresh(owner, name, self.settings()?, true)
+            .await
+    }
+
     async fn access_configured(
         &self,
         owner: &str,

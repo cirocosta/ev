@@ -14,6 +14,25 @@ fn call(id: &str, name: &str, arguments: Value) -> Message {
 }
 
 #[test]
+fn github_mcp_rejects_an_account_change_after_preview() {
+    use ev_mcp::Builtin as _;
+    let fixture = Fixture::start(github);
+    let home = home();
+    let configured = Arc::new(service(&fixture, home.path(), "old-token"));
+    let tools = crate::github::mcp::GithubMcp::new(configured, new_id());
+    let args = json!({"repository":"o/r","number":7,"operation_id":"ff".repeat(16),"body":"fixture reply"});
+    let effect = tools.effect("post_comment", &args).unwrap().unwrap();
+    assert!(effect.contains("as \"owner\""));
+    assert!(!effect.contains("old-token"));
+    service(&fixture, home.path(), "new-token");
+    let error = tools
+        .call("post_comment", &args, &AtomicBool::new(false))
+        .expect_err("rotated account is rejected");
+    assert!(error.to_string().contains("changed since approval"));
+    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 0);
+}
+
+#[test]
 fn github_mcp_reads_long_bodies_and_late_upstream_comments() {
     use ev_mcp::Builtin as _;
     let fixture = Fixture::start(github);

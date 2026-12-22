@@ -261,25 +261,36 @@ impl Service {
         name: &str,
         client: &str,
         request: OperationRequest,
-        approved_generation: Option<[u8; 32]>,
+        approved: Option<&Access>,
     ) -> Result<Value> {
         validate(&request)?;
         let repository = format!("{owner}/{name}");
         let fingerprint = fingerprint(&repository, &request)?;
         let claim = self.claim(&request.id);
         let _held = claim.lock().await;
-        let settings = if let Some(generation) = approved_generation {
-            let settings = self.settings()?;
-            if generation != settings.generation {
+        let access = if let Some(approved) = approved {
+            let current = self.approval_access(owner, name).await?;
+            if approved.settings.generation != current.settings.generation
+                || approved.credential != current.credential
+                || approved.login != current.login
+                || approved.repository() != current.repository()
+            {
                 return Err(SessionError::conflict(
-                    "GitHub configuration changed since approval; nothing was sent by this call",
+                    "GitHub configuration or account changed since approval; nothing was sent by this call",
                 ));
             }
-            Some(settings)
+            Some(current)
         } else {
             None
         };
         let record = if let Some(record) = self.load(&request.id)? {
+            if access.as_ref().is_some_and(|approved| {
+                approved.credential != record.credential || approved.login != record.login
+            }) {
+                return Err(SessionError::conflict(
+                    "operation belongs to a different GitHub account or credential",
+                ));
+            }
             let record = self.retained(record).await?;
             if record.fingerprint != fingerprint {
                 return Err(SessionError::conflict(
@@ -291,8 +302,8 @@ impl Service {
             }
             record
         } else {
-            let access = match settings {
-                Some(settings) => self.access_configured(owner, name, settings).await?,
+            let access = match access {
+                Some(access) => access,
                 None => self.access(owner, name).await?,
             };
             let record = Record {
@@ -343,13 +354,17 @@ impl Service {
         let mut result = status(&record);
         // Look for positive evidence only; never drive a write from a read.
         if record.request.kind == "pull.mark_ready" {
-            let target = self.ready_record_target(&record).await?;
-            result["ready_observation"] = json!(ready_state(&target));
-            if record.phase == Phase::Unknown
-                && target["state"] == "OPEN"
-                && target["isDraft"] == false
-            {
-                result["observed_receipt"] = ready_receipt(&record.request, "ready_on_github");
+            if matches!(record.phase, Phase::Claimed | Phase::Unknown) {
+                match self.ready_record_target(&record).await {
+                    Ok(target) => {
+                        result["ready_observation"] = json!(ready_state(&target));
+                        if target["state"] == "OPEN" && target["isDraft"] == false {
+                            result["observed_receipt"] =
+                                ready_receipt(&record.request, "ready_on_github");
+                        }
+                    }
+                    Err(error) => result["ready_observation_error"] = json!(error.message),
+                }
             }
         } else if record.phase == Phase::Unknown
             && let Some(receipt) = self.reconcile(&record).await

@@ -272,8 +272,9 @@ For issue-to-PR work:
    comments, reviews, inline threads and check coverage for the observed
    head, with head/base pins. Compare SHAs and IDs with the previous
    result. This is not an atomic GitHub feed, nor does it establish which
-   checks branch protection requires. Check for omitted entries,
-   unresolved threads, and pagination before calling it clear.
+   checks branch protection requires. Discussion `complete` describes REST
+   page coverage; thread resolution can still be unknown. Check for omitted
+   entries, unresolved threads, and pagination before calling it clear.
    `get_discussion_page` can follow GitHub's upstream pages when the
    snapshot is incomplete, and `get_body` returns longer text by byte
    window. Use `get_checks` to identify Actions jobs, `get_job_log` to
@@ -287,7 +288,10 @@ For issue-to-PR work:
    comment/review IDs from its history. Nothing polls after the turn ends.
 
 Writes (including issue edits, comments, reviews, labels, and marking a
-PR ready) require a human decision even in full-access sessions. Supply a
+PR ready) require a human decision even in full-access sessions. The write
+preview shows the effective GitHub account and destination; if either changes
+before dispatch, ev refuses the write. `get_job_log` also requires approval
+because the excerpt enters model context and the session journal. Supply a
 unique 32-character lowercase hex `operation_id` for each intended write.
 If delivery is uncertain, use `get_operation` with the same repository and
 ID. This is an observation, not a dispatcher. An unknown result or a

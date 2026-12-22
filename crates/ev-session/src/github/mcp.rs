@@ -1,5 +1,5 @@
 //! Native session tools over the server's GitHub service.
-use super::{Kind, OperationRequest, Service, writes};
+use super::{Access, Kind, OperationRequest, Service, writes};
 use ev_mcp::{Builtin, Error, Result, ToolDefinition, ToolResult, tool_name};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -15,7 +15,7 @@ const SERVER: &str = "ev_github";
 pub(crate) struct GithubMcp {
     service: Arc<Service>,
     session: String,
-    preview: Mutex<Option<(String, [u8; 32])>>,
+    preview: Mutex<Option<(String, Access)>>,
 }
 
 impl GithubMcp {
@@ -251,7 +251,7 @@ const READS: &[Read] = &[
     ),
     (
         "get_job_log",
-        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate.",
+        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate. Requires approval because log text enters the model context and session journal.",
         &["job_id", "offset", "before"],
         &["job_id"],
     ),
@@ -477,34 +477,44 @@ impl Builtin for GithubMcp {
     }
 
     fn requires_approval(&self, tool: &str) -> bool {
-        WRITES.iter().any(|entry| entry.0 == tool)
+        tool == "get_job_log" || WRITES.iter().any(|entry| entry.0 == tool)
     }
 
     fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>> {
         if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
             let (repo, request) = write_args(args, kind)?;
-            let settings = self.service.settings().map_err(|e| Error(e.to_string()))?;
-            if !settings
-                .repositories
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(&repo))
-            {
-                return Err(Error(format!(
-                    "{repo} is not a repository this server is configured for"
-                )));
-            }
-            *crate::lock(&self.preview) = Some((request.id.clone(), settings.generation));
-            return Ok(Some(format!(
-                "{description} in {}/{repo} (operation {})\n{}",
-                reqwest::Url::parse(&settings.web_url)
-                    .map_err(|e| Error(e.to_string()))?
-                    .origin()
-                    .ascii_serialization(),
+            let (owner, name) = repository(&repo).map_err(|e| Error(e.to_string()))?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let access = runtime
+                .block_on(self.service.approval_access(owner, name))
+                .map_err(|e| Error(e.to_string()))?;
+            let origin = reqwest::Url::parse(&access.settings.api_url)
+                .map_err(|e| Error(e.to_string()))?
+                .origin()
+                .ascii_serialization();
+            let web_origin = reqwest::Url::parse(&access.settings.web_url)
+                .map_err(|e| Error(e.to_string()))?
+                .origin()
+                .ascii_serialization();
+            let login = serde_json::to_string(&access.login)?;
+            let preview = format!(
+                "{description} in {web_origin}/{repo} as {login} via {origin} (operation {})\n{}",
                 request.id,
                 serde_json::to_string_pretty(args)?
+            );
+            *crate::lock(&self.preview) = Some((request.id, access));
+            return Ok(Some(preview));
+        }
+        let read = read_args(tool, args)?;
+        if tool == "get_job_log" {
+            return Ok(Some(format!(
+                "Read Actions job {} in {}. Log text will be sent to the model and stored in this session's journal.",
+                read.job_id.unwrap_or_default(),
+                read.repository
             )));
         }
-        read_args(tool, args)?;
         Ok(None)
     }
 
@@ -519,7 +529,7 @@ impl Builtin for GithubMcp {
                 return Err(Error("GitHub write cancelled before submission".into()));
             }
             let id = request.id.clone();
-            let (_, generation) = crate::lock(&self.preview)
+            let (_, approved) = crate::lock(&self.preview)
                 .take()
                 .filter(|(preview_id, _)| preview_id == &id)
                 .ok_or_else(|| {
@@ -532,7 +542,7 @@ impl Builtin for GithubMcp {
                     name,
                     &self.session,
                     request,
-                    Some(generation),
+                    Some(&approved),
                 ))
                 .map_err(|e| Error(format!("{e}; query get_operation for {id} before retrying")))?
         } else {

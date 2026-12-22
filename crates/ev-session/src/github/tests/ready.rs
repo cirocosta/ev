@@ -117,6 +117,23 @@ fn effective_lost_reply_is_unknown_until_status_and_never_replayed() {
 }
 
 #[test]
+fn github_mcp_keeps_a_rejected_ready_operation_visible() {
+    let fixture = Fixture::start(upstream);
+    let home = home();
+    let svc = service(&fixture, home.path(), "t1");
+    let id = "d".repeat(32);
+    let mut request = ready(&id);
+    request.pull_node_id = Some("wrong-pull".into());
+    let submitted = run(svc.submit(OWNER, REPO, "mcp", request)).unwrap();
+    assert_eq!(submitted["phase"], "rejected");
+    let calls = fixture.count("POST", "/graphql");
+    let observed = run(svc.observe_operation(OWNER, REPO, &id)).unwrap();
+    assert_eq!(observed["error"], submitted["error"]);
+    assert_eq!(observed["phase"], "rejected");
+    assert_eq!(fixture.count("POST", "/graphql"), calls);
+}
+
+#[test]
 fn missing_queued_and_interrupted_ready_status_do_not_dispatch() {
     let fixture = Fixture::start(upstream);
     let home = home();
