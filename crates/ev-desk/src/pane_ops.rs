@@ -536,6 +536,20 @@ impl Desk {
         }
     }
 
+    /// A remembered control may have disappeared while Find or another
+    /// pane held the keyboard. Fall back to the expanded composer if it
+    /// is declared in this build, without changing ordinary tab selection.
+    pub(crate) fn restore_selected_draft(&self, ui: &mut ev_ui::Ui) -> bool {
+        let Some(Resource::Session(serial)) = self.command_resource() else {
+            return false;
+        };
+        self.tabs
+            .find_serial(serial)
+            .and_then(|at| self.tabs.get(at))
+            .and_then(|tab| tab.data.composer.draft.as_ref())
+            .is_some_and(|draft| ui.restore_control(draft.host.editor().node(), None))
+    }
+
     pub(crate) fn focus_selected(&mut self) {
         match self.command_resource() {
             Some(Resource::Session(serial)) => {
