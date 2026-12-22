@@ -300,6 +300,14 @@ pub(crate) fn github(world: &mut World, request: &Request, url: &str) -> Reply {
                 )
             }
         }
+        ("GET", "/issues/8") => Reply::Json(
+            200,
+            json!({"number":8,"body":format!("{}tail marker", "x".repeat(9000))}),
+        ),
+        ("GET", "/issues/3") => Reply::Json(200, json!({"number":3,"pull_request":{}})),
+        ("GET", "/issues/3/comments") if page == 51 => {
+            Reply::Paged(json!([{"id":1001,"body":"late comment"}]), Some(52))
+        }
         ("GET", "/issues/7") => Reply::Json(
             200,
             json!({"id": 2, "number": 7, "title": "an issue", "body": "body", "state": "open", "user": {"login": "owner"}}),
@@ -356,7 +364,9 @@ pub(crate) fn github(world: &mut World, request: &Request, url: &str) -> Reply {
                 "base": {"ref": "main", "sha": "2222222222222222222222222222222222222222", "repo": {"full_name": "o/r", "clone_url": "https://github.com/o/r.git"}},
             }),
         ),
-        ("GET", "/pulls/3/reviews" | "/pulls/3/comments") => Reply::Paged(json!([]), None),
+        ("GET", "/issues/3/comments" | "/pulls/3/reviews" | "/pulls/3/comments") => {
+            Reply::Paged(json!([]), None)
+        }
         ("GET", p) if p == format!("/commits/{HEAD}/check-runs") => Reply::Paged(
             json!({"check_runs": [
                 // the rerun of lint replaced its check run; build kept attempt 1.
@@ -1388,6 +1398,70 @@ fn queue_edit(fixture: &Fixture, home: &Home, id: &str) {
         assert!(attempt.is_err(), "the read before the edit is held");
     });
     fixture.world.lock().unwrap().hold_reads = false;
+}
+
+#[test]
+fn an_issue_update_does_not_edit_a_pull_request() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let status = run(service.submit(
+        OWNER,
+        REPO,
+        "mcp",
+        OperationRequest {
+            id: "e9".repeat(16),
+            kind: "issue.update".into(),
+            number: Some(3),
+            state: Some("closed".into()),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    assert_eq!(status["phase"], "rejected");
+    assert_eq!(writes_to(&fixture), 0);
+}
+
+#[test]
+fn an_unreadable_target_does_not_let_an_issue_update_through() {
+    fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.method == "GET" && request.path == "/repos/o/r/issues/3" {
+            return Reply::Text(200, "not JSON".into());
+        }
+        github(world, request, url)
+    }
+    let fixture = Fixture::start(upstream);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let error = run(service.submit(
+        OWNER,
+        REPO,
+        "mcp",
+        OperationRequest {
+            id: "ea".repeat(16),
+            kind: "issue.update".into(),
+            number: Some(3),
+            state: Some("closed".into()),
+            ..Default::default()
+        },
+    ))
+    .expect_err("the target may be a pull request");
+    assert!(error.message.contains("unreadable"), "{}", error.message);
+    assert_eq!(writes_to(&fixture), 0);
+}
+
+#[test]
+fn github_mcp_status_never_dispatches_a_queued_operation() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let id = "e3".repeat(16);
+    queue_edit(&fixture, &home, &id);
+    let service = service(&fixture, home.path(), "t1");
+    let observed = run(service.observe_operation(OWNER, REPO, &id)).unwrap();
+    assert_eq!(observed["phase"], "queued");
+    assert_eq!(writes_to(&fixture), 0);
+    assert_eq!(run(service.operation(&id)).unwrap()["phase"], "applied");
+    assert_eq!(writes_to(&fixture), 1);
 }
 
 #[test]

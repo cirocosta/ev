@@ -410,9 +410,13 @@ impl<'a> Host<'a> {
         let (mut result, data) = match self.tools.effect(&call) {
             Err(error) => (ToolResult::failure(error), Data::FromText),
             Ok(effect) => {
-                let permitted =
-                    self.session
-                        .permit(&call, effect.as_deref(), self.settings, &[self.cancel]);
+                let permitted = self.session.permit_tool(
+                    self.tools,
+                    &call,
+                    effect.as_deref(),
+                    self.settings,
+                    self.cancel,
+                );
                 match permitted {
                     Err(error) => {
                         let message = error.to_string();

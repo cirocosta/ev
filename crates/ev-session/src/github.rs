@@ -26,6 +26,7 @@ mod checks;
 mod files;
 mod issue_input;
 mod logs;
+pub(crate) mod mcp;
 mod warm;
 mod writes;
 pub use attachments::{MAX_IMAGE_BYTES, PreviewRequest};
@@ -122,13 +123,22 @@ impl Answer {
     fn next_page(&self) -> Option<u32> {
         next_page(&self.headers)
     }
+
+    fn last_page(&self) -> Option<u32> {
+        linked_page(&self.headers, "last")
+    }
 }
 
 fn next_page(headers: &HeaderMap) -> Option<u32> {
+    linked_page(headers, "next")
+}
+
+fn linked_page(headers: &HeaderMap, rel: &str) -> Option<u32> {
     let link = headers.get("link")?.to_str().ok()?;
+    let relation = format!("rel=\"{rel}\"");
     link.split(',').find_map(|part| {
-        let (target, relation) = part.split_once(';')?;
-        if !relation.contains("rel=\"next\"") {
+        let (target, metadata) = part.split_once(';')?;
+        if !metadata.contains(&relation) {
             return None;
         }
         let target = target.trim().trim_start_matches('<').trim_end_matches('>');
@@ -401,8 +411,8 @@ impl Service {
             .ok_or_else(unavailable)?;
         Ok(ev_protocol::git_review::GitHubRepository {
             web_url: settings.web_url.trim_end_matches('/').to_owned(),
-            owner,
-            name,
+            owner: owner.into(),
+            name: name.into(),
         })
     }
 
@@ -413,6 +423,26 @@ impl Service {
             return Err(SessionError::invalid("a repository is owner/name"));
         }
         self.access_configured(owner, name, self.settings()?).await
+    }
+
+    /// Resolve the account for a native approval; refresh CLI credentials on both sides of the decision.
+    async fn approval_access(&self, owner: &str, name: &str) -> Result<Access> {
+        self.access_with_refresh(owner, name, self.settings()?, true)
+            .await
+    }
+
+    async fn recheck_approval(&self, owner: &str, name: &str, approved: &Access) -> Result<Access> {
+        let current = self.approval_access(owner, name).await?;
+        if approved.settings.generation != current.settings.generation
+            || approved.credential != current.credential
+            || approved.login != current.login
+            || approved.repository() != current.repository()
+        {
+            return Err(SessionError::conflict(
+                "GitHub configuration or account changed since approval; nothing was sent by this call",
+            ));
+        }
+        Ok(current)
     }
 
     async fn access_configured(
@@ -602,7 +632,15 @@ impl Service {
         if rest == "/pulls" {
             self.note_pull_list_denial(access, &answer);
         }
-        check(answer, what)
+        let answer = check(answer, what)?;
+        // `request` reads a corrupt body as null, which no read answers:
+        // taken as data, it would pass for an empty item.
+        if answer.body.is_null() {
+            return Err(SessionError::unavailable(format!(
+                "GitHub returned an unreadable answer for {what}"
+            )));
+        }
+        Ok(answer)
     }
 
     /// Every page of a list, up to `pages`. The flag says whether the list
@@ -903,24 +941,24 @@ impl Service {
 
     /// A pull request with its conversation, reviews and inline threads.
     pub async fn pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
-        let access = self.access(owner, name).await?;
-        self.pull_detail(access, number).await
+        self.pull_detail(&self.access(owner, name).await?, number)
+            .await
     }
 
     pub async fn refresh_pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
         let access = self
             .access_with_refresh(owner, name, self.settings()?, true)
             .await?;
-        self.pull_detail(access, number).await
+        self.pull_detail(&access, number).await
     }
 
-    async fn pull_detail(&self, access: Access, number: u64) -> Result<Value> {
+    async fn pull_detail(&self, access: &Access, number: u64) -> Result<Value> {
         let path = format!("/pulls/{number}");
         let (pull, repository) = tokio::try_join!(
-            self.get(&access, &path, &[], "the pull request"),
-            self.get(&access, "", &[], "the repository"),
+            self.get(access, &path, &[], "the pull request"),
+            self.get(access, "", &[], "the repository"),
         )?;
-        let viewer = viewer(&access, &repository.body);
+        let viewer = viewer(access, &repository.body);
         let (head, base) = pull_pins(&pull.body)?;
         let paths = [
             format!("/issues/{number}/comments"),
@@ -928,14 +966,14 @@ impl Service {
             format!("/pulls/{number}/comments"),
         ];
         let (comments, reviews, inline) = tokio::try_join!(
-            self.all_pages(&access, &paths[0], &[], "comments", DISCUSSION_PAGES),
-            self.all_pages(&access, &paths[1], &[], "reviews", DISCUSSION_PAGES),
-            self.all_pages(&access, &paths[2], &[], "review comments", DISCUSSION_PAGES),
+            self.all_pages(access, &paths[0], &[], "comments", DISCUSSION_PAGES),
+            self.all_pages(access, &paths[1], &[], "reviews", DISCUSSION_PAGES),
+            self.all_pages(access, &paths[2], &[], "review comments", DISCUSSION_PAGES),
         )?;
         // commits and checks ride on the thread query, so they cost no request
-        let (resolution, facts) = self.resolution_with_facts(&access, number).await;
+        let (resolution, facts) = self.resolution_with_facts(access, number).await;
         self.check_pull_pins(
-            &access,
+            access,
             &path,
             (head, base),
             "the pull request changed while reading discussion; reload the detail",
@@ -976,7 +1014,7 @@ impl Service {
             "base_sha": base,
             "reviews": reviews.0.iter().map(review).collect::<Vec<_>>(),
             "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default(), true),
-            "preview_generation": self.preview_generation(&access),
+            "preview_generation": self.preview_generation(access),
             "complete": comments.1 && reviews.1 && inline.1,
         });
         if let Some(commits) = facts.commits {
@@ -1372,9 +1410,9 @@ fn secure_url(url: &str) -> bool {
     }
 }
 
-fn split_repository(full: &str) -> Option<(String, String)> {
+fn split_repository(full: &str) -> Option<(&str, &str)> {
     let (owner, name) = full.split_once('/')?;
-    (valid_segment(owner) && valid_segment(name)).then(|| (owner.into(), name.into()))
+    (valid_segment(owner) && valid_segment(name)).then_some((owner, name))
 }
 
 #[cfg(test)]

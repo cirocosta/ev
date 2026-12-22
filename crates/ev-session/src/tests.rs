@@ -4,6 +4,7 @@ mod codemode;
 mod compact_requests;
 mod credentials;
 mod followers;
+mod github_mcp;
 mod goal_stalls;
 mod groups;
 mod human_shell;

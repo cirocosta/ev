@@ -1,8 +1,8 @@
 //! The log of one Actions job, read on demand and returned in bounded
 //! segments. GitHub answers the log request with a short-lived download
 //! address; the server follows it without the credential, and asks again
-//! once when the address has expired. Neither the address nor the text is
-//! logged or journaled.
+//! once when the address has expired. The service does not log or journal
+//! either. Native MCP calls explicitly ask before journaling a log window.
 use super::{
     BoundedReadError, Service, Transport, checks::job_summary, read_bounded_classified, text,
 };
@@ -42,7 +42,8 @@ impl Service {
         offset: Option<u64>,
         limit: Option<u64>,
     ) -> Result<Value> {
-        self.job_log_window(owner, name, job_id, offset, None, limit)
+        let access = self.access(owner, name).await?;
+        self.job_log_window(&access, job_id, offset, None, limit)
             .await
     }
 
@@ -55,22 +56,21 @@ impl Service {
         before: u64,
         limit: Option<u64>,
     ) -> Result<Value> {
-        self.job_log_window(owner, name, job_id, None, Some(before), limit)
+        let access = self.access(owner, name).await?;
+        self.job_log_window(&access, job_id, None, Some(before), limit)
             .await
     }
 
-    async fn job_log_window(
+    pub(super) async fn job_log_window(
         &self,
-        owner: &str,
-        name: &str,
+        access: &super::Access,
         job_id: u64,
         offset: Option<u64>,
         before: Option<u64>,
         limit: Option<u64>,
     ) -> Result<Value> {
-        let access = self.access(owner, name).await?;
         let job = self
-            .get(&access, &format!("/actions/jobs/{job_id}"), &[], "the job")
+            .get(access, &format!("/actions/jobs/{job_id}"), &[], "the job")
             .await?;
         let mut answer = json!({
             "repository": access.repository(),
@@ -80,7 +80,7 @@ impl Service {
             answer["state"] = json!("not_yet");
             return Ok(answer);
         }
-        let log = match self.download(&access, job_id).await {
+        let log = match self.download(access, job_id).await {
             Ok(log) => log,
             Err(state) => {
                 answer["state"] = json!(state);

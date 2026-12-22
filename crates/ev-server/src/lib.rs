@@ -470,6 +470,11 @@ fn make_app(
             callback.changed(id);
         }
     }));
+    let github = Arc::new(ev_session::github::Service::new(
+        config.config_dir.join(ev_session::github::SETTINGS_FILE),
+        config.state_dir.join("github"),
+    ));
+    session_config.github = Some(github.clone());
     // the background's first pass resumes pending bug reports, so
     // listeners need not wait for it.
     let sessions = Arc::new(ev_session::Manager::open(session_config)?);
@@ -490,10 +495,6 @@ fn make_app(
         config.state_dir.join("routines"),
     ));
     let background = ev_session::Background::new(sessions.clone(), results.clone());
-    let github = Arc::new(ev_session::github::Service::new(
-        config.config_dir.join(ev_session::github::SETTINGS_FILE),
-        config.state_dir.join("github"),
-    ));
     let shared = Shared {
         owner_domain,
         config,

@@ -248,6 +248,61 @@ existing draft/request identity and reconcile it rather than posting the
 same comment again. The [wire reference](http-api-routes.md) owns request
 fields, markers, updates, log windows, and warming.
 
+### Built-in GitHub MCP
+
+Native ev sessions can find `ev_github` with `mcp_search` (set `server`
+to `ev_github` to search it without waiting on other servers), then enable
+individual tools with `mcp_select_tool` (for example,
+`{"server":"ev_github","tool":"get_issue"}`). There is no MCP process,
+external endpoint, or separate login. Calls use the same server GitHub
+service and repository allowlist as the native clients. Pod sessions do
+not offer this built-in catalog.
+
+For issue-to-PR work:
+
+1. Call `get_issue` with `repository` and `number` to get the report and
+   its comments. Use `list_issues` and `list_pull_requests` for related
+   work. Follow the returned `next` page and check `complete` on detail
+   reads.
+2. Patch and test in the workspace. Push the branch separately with
+   authorization. Call `create_pull_request` with the pushed `head`,
+   `base`, `title`, `body`, and `draft` as appropriate. The tool does not
+   push, merge, or request reviewers.
+3. Use `watch_pull_request` for one bounded observation, optionally
+   waiting up to 30 seconds before the read. It returns conversation
+   comments, reviews, inline activity and check coverage for the observed
+   head, with head/base pins. It reads the first and, when GitHub supplies
+   a last-page link, the last upstream page of each discussion source.
+   Compare SHAs and IDs with the previous result and check coverage. The
+   watch does not fetch live thread resolution; use `get_pull_request`
+   for that. The watch is not an atomic GitHub feed, nor does it establish
+   which checks branch protection requires. Discussion `complete` describes REST
+   page coverage; thread resolution can still be unknown. Check for omitted
+   entries, unresolved threads, and pagination before calling it clear.
+   `get_discussion_page` can follow GitHub's upstream pages when the
+   snapshot is incomplete, and `get_body` returns longer text by byte
+   window; a next window needs the `body_version` of the one before, and
+   is refused if the body was edited. Use `get_checks` to identify Actions jobs, `get_job_log` to
+   read failure windows, and `list_pull_files` to inspect changed files
+   and a patch for a selected path.
+4. When a fix is needed, patch, test, and push as a separate action. Verify
+   the new head before posting a `reply_to_review_thread`. A reply does not
+   resolve a thread; `set_thread_resolution` is a separate write. Start
+   another bounded watch until the requested deadline, handoff, or a
+   blocker. To resume in the same session, use the last observed head and
+   comment/review IDs from its history. Nothing polls after the turn ends.
+
+Writes (including issue edits, comments, reviews, labels, and marking a
+PR ready) require a human decision even in full-access sessions. The write
+preview shows the effective GitHub account and destination; if either changes
+before dispatch, ev refuses the write. `get_job_log` also requires approval
+because the excerpt enters model context and the session journal. Supply a
+unique 32-character lowercase hex `operation_id` for each intended write.
+If delivery is uncertain, use `get_operation` with the same repository and
+ID. This is an observation, not a dispatcher. An unknown result or a
+missing receipt does not prove the write failed. Never switch IDs to retry
+an uncertain write.
+
 ## Jira
 
 Save a private `$EV_HOME/jira.json` with the tenant HTTPS `site` origin,
