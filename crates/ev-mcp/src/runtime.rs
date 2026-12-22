@@ -869,13 +869,17 @@ fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> (Vec<Match>, usi
         docs.iter().map(|(_, terms)| terms.len()).sum::<usize>() as f64 / docs.len() as f64;
     let weights: Vec<_> = words
         .iter()
-        .map(|word| {
+        .filter_map(|word| {
             let df = docs
                 .iter()
                 .filter(|(_, terms)| terms.contains(word))
-                .count() as f64;
+                .count();
+            if df == 0 {
+                return None;
+            }
+            let df = df as f64;
             let idf = (1.0 + (docs.len() as f64 - df + 0.5) / (df + 0.5)).ln();
-            (word, idf)
+            Some((word, idf))
         })
         .collect();
     let mut ranked = docs
@@ -2482,6 +2486,36 @@ done
             .collect();
         assert_eq!(names, [("b", "read_file"), ("a", "same"), ("z", "same")]);
         assert_eq!(omitted, 0);
+    }
+
+    #[test]
+    fn discovery_weights_rare_terms_and_counts_repeated_query_words() {
+        let item = |remote: &str, description: &str| {
+            (
+                Match {
+                    server: "s".into(),
+                    remote_name: remote.into(),
+                    description: description.into(),
+                },
+                json!({}),
+            )
+        };
+        let documents = vec![
+            item("first", "apple apple"),
+            item("second", "banana banana"),
+            item("filler", "apple padding"),
+        ];
+        // Banana is rarer than apple in this corpus.
+        assert_eq!(
+            rank_matches(documents.clone(), "apple banana").0[0].remote_name,
+            "second"
+        );
+        // Repeated query terms carry their original weight each time.
+        assert_eq!(
+            rank_matches(documents.clone(), "apple apple apple banana").0[0].remote_name,
+            "first"
+        );
+        assert!(rank_matches(documents, "absent absent").0.is_empty());
     }
 
     #[test]
