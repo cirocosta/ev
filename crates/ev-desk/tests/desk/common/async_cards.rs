@@ -304,7 +304,7 @@ impl Cards {
         let row = self.row();
         screen::click_on(&mut self.rig, row, Hit::Card(CardAct::Reply));
         self.rig.click_label("Maintainers");
-        self.rig.click_label("Send answers");
+        self.rig.click_label("Send answer");
     }
 
     /// Draws for a while, so work the window started can come back.

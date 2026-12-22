@@ -469,6 +469,16 @@ impl<'a, 'b> Canvas<'a, 'b> {
             .height
     }
 
+    /// Text of one paragraph with its inline Markdown shown, not its marks:
+    /// what the model asks often names a flag or a file.
+    pub fn put_inline(&mut self, text: &str, style: TextStyle, at: Point, wrap: f32) -> f32 {
+        let Some((words, spans)) = ev_live::row::inline_paragraph(text) else {
+            return self.put(text, style, at, Some(wrap));
+        };
+        let runs = text::runs(&self.st, style, &words, &spans, 0..words.len());
+        self.put_runs((&words, &runs), at, Some(wrap), None).height
+    }
+
     /// A one-line label at `(x, y)`; returns its width.
     pub fn label(&mut self, text: &str, style: TextStyle, x: f32, y: f32) -> f32 {
         if text.is_empty() {

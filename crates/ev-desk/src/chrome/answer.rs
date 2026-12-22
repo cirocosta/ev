@@ -15,8 +15,8 @@
 //!
 //! Keys, while an option or button has focus: a letter picks the option,
 //! Left goes back. A single-choice letter pick gives Next (or Send) the
-//! keyboard, so Enter then goes on. In the field: Enter goes on, Esc
-//! returns focus to the options.
+//! keyboard, so Enter then goes on; Enter on an option does the same. In
+//! the field: Enter goes on, Esc returns focus to the options.
 
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::text::TextStyle;
@@ -66,6 +66,56 @@ pub struct Form {
     /// The titles of the suggested options, with their suffix, by step
     /// and option: made once, shared by `Arc`.
     suggested: rustc_hash::FxHashMap<(usize, usize), std::sync::Arc<str>>,
+    /// The words of the query on screen, by its step.
+    asked: Option<(usize, Asked)>,
+    /// Where the keyboard is, as the last frame's nodes said.
+    at: At,
+}
+
+/// The part of the panel that has the keyboard.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum At {
+    #[default]
+    Elsewhere,
+    Field,
+    Next,
+}
+
+/// A query's words as they show: its inline Markdown without the marks.
+struct Asked {
+    text: std::sync::Arc<str>,
+    ranges: Vec<std::ops::Range<usize>>,
+    runs: Vec<TextStyle>,
+}
+
+impl Asked {
+    fn new(styles: &Styles, question: &str) -> Self {
+        let question = question.trim();
+        let Some((text, spans)) = ev_live::row::inline_paragraph(question) else {
+            return Self {
+                text: question.into(),
+                ranges: Vec::new(),
+                runs: Vec::new(),
+            };
+        };
+        let mut asked = Self {
+            ranges: Vec::with_capacity(spans.len()),
+            runs: Vec::with_capacity(spans.len()),
+            text,
+        };
+        for span in spans.iter() {
+            let range = span.range.start as usize..span.range.end as usize;
+            if range.start < range.end && asked.text.get(range.clone()).is_some() {
+                asked.ranges.push(range);
+                asked.runs.push(crate::feed::paint::text::span_style(
+                    styles,
+                    styles.row_title_new,
+                    span.style,
+                ));
+            }
+        }
+        asked
+    }
 }
 
 impl Form {
@@ -245,7 +295,7 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
     let faint = caption.with_paint(Paint::indexed(slots::FAINT));
     let question_ink = caption.with_paint(Paint::indexed(slots::QUESTION));
     let count = view.question.questions.len();
-    let focused = ui.focused() == Some(ui.scoped(Id::new("answer")));
+    let focused = form.at == At::Field;
     let shell = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::all(12.0))
@@ -277,7 +327,11 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
                 form.head = (
                     form.step,
                     count,
-                    format!("Answering question \u{b7} {} of {count}", form.step + 1),
+                    if count == 1 {
+                        "Answering question".to_owned()
+                    } else {
+                        format!("Answering question \u{b7} {} of {count}", form.step + 1)
+                    },
                 );
             }
             ui.label(Id::new("title"), &form.head.2, &question_ink, false);
@@ -319,6 +373,10 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
             form.focus_options = OptionFocus::None;
             ui.focus(Id::new("answer"));
         }
+        let was = std::mem::take(&mut form.at);
+        if ui.focused() == Some(ui.scoped(Id::new("answer"))) {
+            form.at = At::Field;
+        }
         let field = ui.text_field(
             Id::new("answer"),
             &mut form.field,
@@ -338,6 +396,10 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         }
         ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(12.0));
         actions(ui, styles, form, view, &faint, &mut out);
+        if form.at != was {
+            // the shell's border was declared before its field
+            ui.request_frame();
+        }
     });
     footer(ui, form, view, &muted);
     out
@@ -360,12 +422,22 @@ fn context(
         let column = Style::column().size(Sizing::GROW, Sizing::FIT);
         ui.container(Id::new("body"), &column, |ui| {
             ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(8.0));
-            ui.label(
-                Id::new("question"),
-                query.question.trim(),
-                &styles.row_title_new,
-                true,
-            );
+            if form
+                .asked
+                .as_ref()
+                .is_none_or(|(step, _)| *step != form.step)
+            {
+                form.asked = Some((form.step, Asked::new(styles, &query.question)));
+            }
+            if let Some((_, asked)) = &form.asked {
+                ui.label_styled(
+                    Id::new("question"),
+                    &asked.text,
+                    &styles.row_title_new,
+                    (&asked.ranges, &asked.runs),
+                    true,
+                );
+            }
             if !query.hint.trim().is_empty() {
                 ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(4.0));
                 ui.label(Id::new("hint"), query.hint.trim(), &styles.small, true);
@@ -393,10 +465,30 @@ fn context(
                         query.options.len(),
                         out,
                     );
+                    // one answer: Enter takes this option, then goes on
+                    if !query.multiple && entered(ui, Id::new("option").with(index as u64)) {
+                        if picked {
+                            (out.option, out.step) = (None, Some(1));
+                        } else {
+                            (out.option, out.keyed) = (Some(index), true);
+                        }
+                    }
                 }
             });
         });
     });
+}
+
+/// Whether Enter was pressed on the node `id` (declared in the scope the
+/// caller is in).
+fn entered(ui: &Ui, id: Id) -> bool {
+    let id = ui.scoped(id);
+    ui.events().any(|e| {
+        e.target == Some(id)
+            && matches!(&e.event, Event::Key(k) if k.state == KeyState::Down
+                && k.key == Key::Enter
+                && k.modifiers == Modifiers::default())
+    })
 }
 
 /// What a key pressed on the node `id` (declared in the scope the caller is
@@ -555,6 +647,8 @@ fn actions(
         }
         let label = if sending {
             "Sending\u{2026}"
+        } else if last && count == 1 {
+            "Send answer"
         } else if last {
             "Send answers"
         } else {
@@ -573,6 +667,9 @@ fn actions(
         ) {
             out.step = Some(1);
         }
+        if ui.focused() == Some(ui.scoped(Id::new("next"))) {
+            form.at = At::Next;
+        }
         keys_on(ui, Id::new("next"), options, out);
     });
 }
@@ -590,22 +687,24 @@ fn footer(ui: &mut Ui, form: &Form, view: &View, muted: &TextStyle) {
         })
         .align(Align::Start, Align::Center);
     ui.container(Id::new("footer"), &row, |ui| {
-        let left = if view.message_saved {
-            "Message draft preserved"
-        } else {
-            "Answering question"
-        };
-        ui.label(Id::new("left"), left, muted, false);
+        if view.message_saved {
+            ui.label(Id::new("left"), "Message draft preserved", muted, false);
+        }
         let fill = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
         ui.container(Id::new("fill"), &fill, |_| {});
-        let typing = ui.focused() == Some(ui.scoped(Id::new("answer")));
-        let right = match (typing, cfg!(target_os = "macos")) {
-            (true, true) => "↩ to continue \u{b7} ⎋ for option shortcuts",
-            (true, false) => "Enter to continue \u{b7} Esc for option shortcuts",
-            (false, true) => "↩ to continue \u{b7} click the field to write an answer",
-            (false, false) => "Enter to continue \u{b7} click the field to write an answer",
+        // Enter on an option takes it; anywhere else it goes on
+        let chooses = form.at == At::Elsewhere
+            && view.question.questions.get(form.step).is_some_and(|query| {
+                !query.options.is_empty() && (query.multiple || form.picked(form.step).is_empty())
+            });
+        let right = match (form.at == At::Field, chooses, cfg!(target_os = "macos")) {
+            (true, _, true) => "↩ to continue \u{b7} ⎋ for option shortcuts",
+            (true, _, false) => "Enter to continue \u{b7} Esc for option shortcuts",
+            (false, true, true) => "↩ to choose \u{b7} click the field to write an answer",
+            (false, true, false) => "Enter to choose \u{b7} click the field to write an answer",
+            (false, false, true) => "↩ to continue \u{b7} click the field to write an answer",
+            (false, false, false) => "Enter to continue \u{b7} click the field to write an answer",
         };
-        let _ = form;
         ui.label(Id::new("right"), right, muted, true);
     });
 }

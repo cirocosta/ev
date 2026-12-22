@@ -933,6 +933,14 @@ fn a_question_is_answered_through_its_second_query_and_submitted_with_the_last_b
     rig.click_label("Theme");
     rig.click_label("Notifications");
     type_answer(&mut rig, "keep it small");
+    assert!(
+        rig.script
+            .handler()
+            .geometry()
+            .iter()
+            .any(|node| node.label().contains("for option shortcuts")),
+        "the field says its own keys"
+    );
     assert_eq!(bus.sent(), [], "nothing goes before the last answer");
     rig.click_label("Send answers");
     settle_sent(&mut rig, &bus, 1);
@@ -953,6 +961,40 @@ fn a_question_is_answered_through_its_second_query_and_submitted_with_the_last_b
             }
         ]
     );
+}
+
+#[test]
+fn enter_takes_the_option_with_the_keyboard_and_enter_again_goes_on() {
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    rig.pump();
+    let says = |rig: &mut Rig, what: &str| {
+        let geometry = rig.script.handler().geometry();
+        geometry.iter().any(|node| node.label().contains(what))
+    };
+    assert!(says(&mut rig, "to choose"));
+    rig.enter(false);
+    assert!(says(&mut rig, "to continue"));
+    let picked = |rig: &mut Rig| rig.desk().feed().unwrap().composer.form.picked(0).to_vec();
+    assert_eq!(picked(&mut rig), [0]);
+    assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
+    rig.enter(false);
+    assert!(rig.center_of("Answering question \u{b7} 2 of 2").is_some());
+    assert_eq!(picked(&mut rig), [0], "going on keeps the pick");
+    // back on the first query, Enter on its pick goes on and keeps it
+    rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+    assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
+    rig.enter(false);
+    assert!(rig.center_of("Answering question \u{b7} 2 of 2").is_some());
+    assert_eq!(picked(&mut rig), [0]);
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn a_question_shows_its_code_without_the_marks() {
+    let journal =
+        head("question", 6).replace("Which framework?", "Add `--json` beside `--top` now?");
+    let (rig, _bus) = Rig::with_bus(&journal);
+    assert!(rig.center_of("Add --json beside --top now?").is_some());
 }
 
 #[test]
@@ -1100,7 +1142,7 @@ fn the_message_draft_is_kept_while_a_question_is_answered() {
                 } else {
                     "Enter"
                 };
-                node.label().starts_with(&format!("{enter} to continue"))
+                node.label().starts_with(&format!("{enter} to choose"))
             })
             .expect("keyboard instruction");
         let footer = geometry

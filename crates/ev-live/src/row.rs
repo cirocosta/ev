@@ -89,7 +89,7 @@ pub fn inline_words(src: &str) -> Arc<str> {
 /// it. A link shows as its text. `None` when `src` is not one paragraph
 /// (a list, a heading, several paragraphs), which shows as it is
 /// written, or when it has no span at all.
-pub(crate) fn inline_paragraph(src: &str) -> Option<(Arc<str>, Arc<[Span]>)> {
+pub fn inline_paragraph(src: &str) -> Option<(Arc<str>, Arc<[Span]>)> {
     let parsed = markdown::parse(src, Role::Answer);
     let [block] = parsed.blocks.as_slice() else {
         return None;

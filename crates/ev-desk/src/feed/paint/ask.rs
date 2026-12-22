@@ -341,7 +341,7 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
 fn answer_line(c: &mut Canvas, query: &QueryRow, x: f32, mut y: f32, w: f32) -> f32 {
     let st = c.st;
     y += crate::theme::space::S8;
-    y += c.put(query.question.trim(), st.muted, Point::new(x, y), Some(w));
+    y += c.put_inline(query.question.trim(), st.muted, Point::new(x, y), w);
     let (answer, style) = if query.answer.is_empty() {
         ("No answer", st.small)
     } else {
@@ -553,8 +553,11 @@ fn card_buttons(q: &AsyncQuestionRow, look: &Card) -> &'static [(&'static str, C
 }
 
 fn card_line(q: &AsyncQuestionRow) -> String {
-    let first = q.queries.first().map_or("", |query| query.question.trim());
-    format!("Question put away: {first}")
+    let first = q
+        .queries
+        .first()
+        .map(|query| ev_live::row::inline_words(query.question.trim()));
+    format!("Question put away: {}", first.as_deref().unwrap_or(""))
 }
 
 pub(crate) fn estimate_card(row: &FeedRow, q: &AsyncQuestionRow, width: f32) -> f32 {
@@ -616,11 +619,11 @@ pub fn card(c: &mut Canvas, q: &AsyncQuestionRow) -> f32 {
     let mut y = LINE;
     for query in &q.queries {
         y += crate::theme::space::S8;
-        y += c.put(
+        y += c.put_inline(
             query.question.trim(),
             st.body,
             Point::new(first, y),
-            Some(w - INDENT),
+            w - INDENT,
         );
         if !query.answer.is_empty() {
             y += c.put(
