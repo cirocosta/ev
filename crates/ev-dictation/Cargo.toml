@@ -19,7 +19,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGPath", "CGColor", "CGContext"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSData", "NSDictionary", "NSValue", "NSKeyValueCoding", "NSEnumerator", "NSNotification", "NSOperation", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSData", "NSDictionary", "NSValue", "NSKeyValueCoding", "NSEnumerator", "NSNotification", "NSOperation", "NSRunLoop", "block2"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAShapeLayer", "CATransaction", "CAAnimation", "CAMediaTiming", "CAMediaTimingFunction", "objc2-core-graphics", "objc2-core-foundation"] }
 
 [dev-dependencies]

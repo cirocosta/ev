@@ -10,11 +10,10 @@ use objc2_app_kit::{
     NSEvent, NSPanel, NSStatusWindowLevel, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
-use std::{cell::Cell, rc::Rc};
+use std::cell::Cell;
 
-/// Coming is quick enough to feel like a menu; going is quicker.
-const IN: f64 = 0.10;
-const OUT: f64 = 0.08;
+/// Coming is quick enough to feel like a menu.
+const FADE: f64 = 0.10;
 
 // SAFETY: NSPanel has no subclassing requirements. A borderless window does
 // not take the keyboard unless it says that it can.
@@ -37,9 +36,6 @@ pub struct Panel {
     size: (f64, f64),
     /// Room at the left, the right and below that holds only the shadow.
     margin: f64,
-    /// Counts the times it was shown or hidden: a fade that ends after the
-    /// next one began does nothing.
-    turn: Rc<Cell<u64>>,
     shown: Cell<bool>,
 }
 
@@ -79,6 +75,8 @@ impl Panel {
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(false);
         panel.setHidesOnDeactivate(false);
+        // the item stays while the application is hidden, and so may this
+        panel.setCanHide(false);
         panel.setAcceptsMouseMovedEvents(true);
         panel.setLevel(NSStatusWindowLevel);
         panel.setCollectionBehavior(
@@ -99,7 +97,6 @@ impl Panel {
             panel,
             size,
             margin: f64::from(margin),
-            turn: Rc::default(),
             shown: Cell::new(false),
         })
     }
@@ -107,34 +104,27 @@ impl Panel {
     /// Shows it under the item with the keyboard. The application in front
     /// stays in front.
     pub fn show(&self, place: &Place) {
-        self.turn.set(self.turn.get() + 1);
         let frame = frame(place, self.size, self.margin);
-        if !self.panel.isVisible() {
-            self.panel.setAlphaValue(0.0);
-        }
+        self.panel.setAlphaValue(0.0);
         self.panel.setFrame_display(frame, false);
         self.panel.makeKeyAndOrderFront(None);
         self.shown.set(true);
-        self.fade(1.0, IN, None);
+        let panel = self.panel.clone();
+        let changes =
+            block2::RcBlock::new(move |context: std::ptr::NonNull<NSAnimationContext>| {
+                // SAFETY: AppKit passes the current context for the call.
+                unsafe { context.as_ref() }.setDuration(FADE);
+                panel.animator().setAlphaValue(1.0);
+            });
+        NSAnimationContext::runAnimationGroup_completionHandler(&changes, None);
     }
 
+    /// Takes it off the screen at once: a panel that fades keeps the
+    /// keyboard, and what is typed next is for the application below.
     pub fn hide(&self) {
-        if !self.shown.replace(false) {
-            return;
+        if self.shown.replace(false) {
+            self.panel.orderOut(None);
         }
-        let turn = self.turn.get() + 1;
-        self.turn.set(turn);
-        // the keyboard goes back at once, before the panel is gone
-        let (now, panel) = (Rc::clone(&self.turn), self.panel.clone());
-        self.fade(
-            0.0,
-            OUT,
-            Some(Box::new(move || {
-                if now.get() == turn {
-                    panel.orderOut(None);
-                }
-            })),
-        );
     }
 
     /// Whether it is on screen, or on its way there.
@@ -150,18 +140,6 @@ impl Panel {
     /// came from has it.
     pub fn take_keyboard(&self) {
         self.panel.makeKeyWindow();
-    }
-
-    fn fade(&self, to: f64, seconds: f64, then: Option<Box<dyn Fn()>>) {
-        let panel = self.panel.clone();
-        let changes =
-            block2::RcBlock::new(move |context: std::ptr::NonNull<NSAnimationContext>| {
-                // SAFETY: AppKit passes the current context for the call.
-                unsafe { context.as_ref() }.setDuration(seconds);
-                panel.animator().setAlphaValue(to);
-            });
-        let done = then.map(block2::RcBlock::new);
-        NSAnimationContext::runAnimationGroup_completionHandler(&changes, done.as_deref());
     }
 }
 

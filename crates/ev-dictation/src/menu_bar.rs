@@ -12,7 +12,7 @@ use objc2_app_kit::{
     NSApplication, NSCellImagePosition, NSColor, NSEventMask, NSEventModifierFlags, NSEventType,
     NSImage, NSMenu, NSMenuItem, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::{NSData, NSObject, NSRect, NSString, ns_string};
+use objc2_foundation::{NSData, NSObject, NSRect, NSRunLoop, NSString, ns_string};
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
@@ -279,14 +279,24 @@ fn open_menu(mtm: MainThreadMarker) {
         }
         // with a menu of its own the item would never ask for the panel
         status_item.setMenu(None);
+        with_bar(|bar| bar.light(mtm));
     }
 }
 
 /// Opens it after the running callback: it tracks in a run loop of its own.
 pub fn open_menu_soon() {
-    dispatch2::DispatchQueue::main().exec_async(|| {
-        open_menu(MainThreadMarker::new().expect("menu on main queue"));
+    soon(open_menu);
+}
+
+/// Runs `then` once the main thread is back in its own run loop, not in one
+/// that tracks a click or a menu. The main queue will not do: it runs in
+/// those too, and a menu opened from it holds up all that waits behind it.
+fn soon(then: impl Fn(MainThreadMarker) + 'static) {
+    let block = block2::RcBlock::new(move || {
+        then(MainThreadMarker::new().expect("the main run loop"));
     });
+    // SAFETY: both callers are on the main thread, where the block also runs.
+    unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
 }
 
 struct MenuBar {
@@ -298,6 +308,8 @@ struct MenuBar {
     dictation: bool,
     /// The viewer shows a panel under the item.
     panel: bool,
+    /// That panel is open.
+    lit: bool,
     status: Status,
     shown: StatusMenu,
     handle: Option<Handler>,
@@ -355,14 +367,8 @@ pub fn set_status_menu(mtm: MainThreadMarker, state: StatusMenu) {
 /// Keeps the item lit while its panel is open. The click that opened the
 /// panel puts the light out when it ends, so this comes after it.
 pub fn highlight(on: bool) {
-    dispatch2::DispatchQueue::main().exec_async(move || {
-        let mtm = MainThreadMarker::new().expect("menu bar on main queue");
-        with_bar(|bar| {
-            if let Some(button) = bar.status_item.button(mtm) {
-                button.highlight(on);
-            }
-        });
-    });
+    with_bar(|bar| bar.lit = on);
+    soon(|mtm| with_bar(|bar| bar.light(mtm)));
 }
 
 fn with_bar(f: impl FnOnce(&mut MenuBar)) {
@@ -436,11 +442,18 @@ impl MenuBar {
             shown: StatusMenu::default(),
             dictation: false,
             panel: false,
+            lit: false,
             handle: None,
             start_cue: cue(include_bytes!("../assets/dictation-start.wav")),
             stop_cue: cue(include_bytes!("../assets/dictation-stop.wav")),
             error_cue: cue(include_bytes!("../assets/error.wav")),
             _target: target,
+        }
+    }
+
+    fn light(&self, mtm: MainThreadMarker) {
+        if let Some(button) = self.status_item.button(mtm) {
+            button.highlight(self.lit);
         }
     }
 
