@@ -15,7 +15,7 @@ const SERVER: &str = "ev_github";
 pub(crate) struct GithubMcp {
     service: Arc<Service>,
     session: String,
-    preview: Mutex<Option<(String, Access)>>,
+    preview: Mutex<Option<(String, Value, Access)>>,
 }
 
 impl GithubMcp {
@@ -25,6 +25,49 @@ impl GithubMcp {
             session,
             preview: Mutex::new(None),
         }
+    }
+
+    fn remember_preview(
+        &self,
+        tool: &str,
+        args: &Value,
+        repo: &str,
+        description: &str,
+    ) -> Result<String> {
+        let (owner, name) = repository(repo).map_err(|e| Error(e.to_string()))?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let access = runtime
+            .block_on(self.service.approval_access(owner, name))
+            .map_err(|e| Error(e.to_string()))?;
+        let base = |url: &str| -> Result<String> {
+            let mut url = reqwest::Url::parse(url).map_err(|e| Error(e.to_string()))?;
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.set_query(None);
+            url.set_fragment(None);
+            Ok(url.as_str().trim_end_matches('/').to_owned())
+        };
+        let preview = format!(
+            "{description} in {}/{repo} as {} via {}\n{}",
+            base(&access.settings.web_url)?,
+            serde_json::to_string(&access.login)?,
+            base(&access.settings.api_url)?,
+            serde_json::to_string_pretty(args)?
+        );
+        *crate::lock(&self.preview) = Some((tool.into(), args.clone(), access));
+        Ok(preview)
+    }
+
+    fn take_preview(&self, tool: &str, args: &Value) -> Result<Access> {
+        crate::lock(&self.preview)
+            .take()
+            .filter(|(name, payload, _)| name == tool && payload == args)
+            .map(|(_, _, access)| access)
+            .ok_or_else(|| {
+                Error("GitHub approval preview is missing or changed; nothing was sent".into())
+            })
     }
 
     #[allow(clippy::too_many_lines)] // keep the read dispatch and its projections together
@@ -70,7 +113,32 @@ impl GithubMcp {
                         "GitHub returned an unreadable discussion page",
                     )
                 })?;
-                let items: Vec<_> = rows.iter().map(|row| json!({"id":row["id"],"in_reply_to_id":row["in_reply_to_id"],"state":row["state"],"updated_at":row["updated_at"],"body":ev_tools::cap_at(super::text(row,"body"), 512),"html_url":row["html_url"]})).collect();
+                let items: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        let mut item = if section == "reviews" {
+                            super::review(row)
+                        } else {
+                            super::comment(row, &access.login)
+                        };
+                        if section == "threads" {
+                            for key in [
+                                "in_reply_to_id",
+                                "path",
+                                "side",
+                                "line",
+                                "start_line",
+                                "original_line",
+                                "commit_id",
+                                "original_commit_id",
+                            ] {
+                                item[key] = row[key].clone();
+                            }
+                        }
+                        trim_body(&mut item, 512, &mut false);
+                        item
+                    })
+                    .collect();
                 Ok(
                     json!({"repository":a.repository,"number":number,"section":section,"page":page,"next":answer.next_page().filter(|next| *next > page),"items":items}),
                 )
@@ -95,7 +163,12 @@ impl GithubMcp {
                 let answer = service
                     .get(&access, &path, &[], "the discussion item")
                     .await?;
-                let body = super::strip_marker(super::text(&answer.body, "body"));
+                let body = super::text(&answer.body, "body");
+                let body = if a.section.as_deref() == Some("reviews") {
+                    super::strip_review_wrapper(body).to_owned()
+                } else {
+                    super::strip_marker(body)
+                };
                 let start = usize::try_from(a.offset.unwrap_or(0)).unwrap_or(usize::MAX);
                 if start > body.len() || !body.is_char_boundary(start) {
                     return Err(crate::SessionError::invalid(
@@ -109,16 +182,7 @@ impl GithubMcp {
             }
             "get_checks" => service.checks(owner, repo, number).await,
             "get_job_log" => {
-                let id = a.job_id.unwrap_or(0);
-                if let Some(before) = a.before {
-                    service
-                        .job_log_before(owner, repo, id, before, Some(8 << 10))
-                        .await
-                } else {
-                    service
-                        .job_log(owner, repo, id, a.offset, Some(8 << 10))
-                        .await
-                }
+                unreachable!("job log requires an approved access snapshot")
             }
             "get_pull_ready_context" => service.pull_ready(owner, repo, number).await,
             "get_operation" => {
@@ -183,7 +247,7 @@ impl GithubMcp {
             "thread_resolution": "not_checked; use get_pull_request for resolution and full anchors",
             "complete": comments.complete() && reviews.complete() && inline.complete(),
         });
-        discussion(&mut result, args);
+        discussion_window(&mut result, args, 20, false);
         Ok(result)
     }
 }
@@ -543,38 +607,21 @@ impl Builtin for GithubMcp {
 
     fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>> {
         if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
-            let (repo, request) = write_args(args, kind)?;
-            let (owner, name) = repository(&repo).map_err(|e| Error(e.to_string()))?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            let access = runtime
-                .block_on(self.service.approval_access(owner, name))
-                .map_err(|e| Error(e.to_string()))?;
-            let origin = reqwest::Url::parse(&access.settings.api_url)
-                .map_err(|e| Error(e.to_string()))?
-                .origin()
-                .ascii_serialization();
-            let web_origin = reqwest::Url::parse(&access.settings.web_url)
-                .map_err(|e| Error(e.to_string()))?
-                .origin()
-                .ascii_serialization();
-            let login = serde_json::to_string(&access.login)?;
-            let preview = format!(
-                "{description} in {web_origin}/{repo} as {login} via {origin} (operation {})\n{}",
-                request.id,
-                serde_json::to_string_pretty(args)?
-            );
-            *crate::lock(&self.preview) = Some((request.id, access));
-            return Ok(Some(preview));
+            let (repo, _) = write_args(args, kind)?;
+            return self
+                .remember_preview(tool, args, &repo, description)
+                .map(Some);
         }
         let read = read_args(tool, args)?;
         if tool == "get_job_log" {
-            return Ok(Some(format!(
-                "Read Actions job {} in {}. Log text will be sent to the model and stored in this session's journal.",
-                read.job_id.unwrap_or_default(),
-                read.repository
-            )));
+            return self
+                .remember_preview(
+                    tool,
+                    args,
+                    &read.repository,
+                    "Read an Actions job log window into the model context and session journal",
+                )
+                .map(Some);
         }
         Ok(None)
     }
@@ -590,12 +637,7 @@ impl Builtin for GithubMcp {
                 return Err(Error("GitHub write cancelled before submission".into()));
             }
             let id = request.id.clone();
-            let (_, approved) = crate::lock(&self.preview)
-                .take()
-                .filter(|(preview_id, _)| preview_id == &id)
-                .ok_or_else(|| {
-                    Error("GitHub approval preview is missing; nothing was sent".into())
-                })?;
+            let approved = self.take_preview(tool, args)?;
             // Once admitted, let the durable write service settle it rather than aborting its request.
             runtime
                 .block_on(self.service.submit_with_settings(
@@ -607,10 +649,34 @@ impl Builtin for GithubMcp {
                 ))
                 .map_err(|e| Error(format!("{e}; query get_operation for {id} before retrying")))?
         } else {
+            let approved = if tool == "get_job_log" {
+                Some(self.take_preview(tool, args)?)
+            } else {
+                None
+            };
             let args = read_args(tool, args)?;
+            let read = async {
+                if let Some(approved) = approved {
+                    let access = self
+                        .service
+                        .recheck_approval(&approved.owner, &approved.name, &approved)
+                        .await?;
+                    self.service
+                        .job_log_window(
+                            &access,
+                            args.job_id.unwrap_or_default(),
+                            args.offset,
+                            args.before,
+                            Some(8 << 10),
+                        )
+                        .await
+                } else {
+                    self.read(tool, &args).await
+                }
+            };
             runtime.block_on(async {
                 tokio::select! {
-                    value = tokio::time::timeout(Duration::from_secs(60), self.read(tool, &args)) => match value {
+                    value = tokio::time::timeout(Duration::from_secs(60), read) => match value {
                         Ok(value) => value.map_err(|e| Error(e.to_string())),
                         Err(_) => Err(Error("GitHub read exceeded its 60-second deadline; no snapshot was returned".into())),
                     },
@@ -629,7 +695,10 @@ async fn cancelled(cancel: &AtomicBool) {
 }
 
 fn discussion(result: &mut Value, args: &ReadArgs) {
-    const PAGE: usize = 10;
+    discussion_window(result, args, 10, true);
+}
+
+fn discussion_window(result: &mut Value, args: &ReadArgs, page_size: usize, trim_replies: bool) {
     let mut next = Map::new();
     let mut trimmed = false;
     trim_body(&mut result["item"], 8 << 10, &mut trimmed);
@@ -667,9 +736,9 @@ fn discussion(result: &mut Value, args: &ReadArgs) {
             let end = rows.len().saturating_sub(
                 usize::try_from(page - 1)
                     .unwrap_or(usize::MAX)
-                    .saturating_mul(PAGE),
+                    .saturating_mul(page_size),
             );
-            let start = end.saturating_sub(PAGE);
+            let start = end.saturating_sub(page_size);
             let mut window: Vec<_> = rows.drain(start..end).collect();
             if start > 0 {
                 next.insert(key.into(), json!(page.saturating_add(1)));
@@ -678,7 +747,7 @@ fn discussion(result: &mut Value, args: &ReadArgs) {
                 trim_body(row, 768, &mut trimmed);
                 if let Some(comments) = row.get_mut("comments").and_then(Value::as_array_mut) {
                     // Keep the root reply anchor and the most recent replies.
-                    if comments.len() > 4 {
+                    if trim_replies && comments.len() > 4 {
                         comments.drain(1..comments.len() - 3);
                         row["replies_omitted"] = json!(true);
                         trimmed = true;

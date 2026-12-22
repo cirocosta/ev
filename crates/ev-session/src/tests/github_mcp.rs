@@ -18,9 +18,19 @@ fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
     use crate::github::tests::{Reply, Request, World};
     use ev_mcp::Builtin as _;
     fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.path == "/repos/o/r/pulls/3/comments" {
+            return Reply::Json(200, json!((1..=6).map(|id| json!({"id":id,"body":"review activity","in_reply_to_id":(id > 1).then_some(1)})).collect::<Vec<_>>()));
+        }
         if request.path == "/repos/o/r/issues/3/comments" {
             return if request.query.get("page").is_some_and(|page| page == "51") {
-                Reply::Json(200, json!([{"id":1001,"body":"new after the old cap"}]))
+                Reply::Json(
+                    200,
+                    json!(
+                        (1001..=1011)
+                            .map(|id| json!({"id":id,"body":"new after the old cap"}))
+                            .collect::<Vec<_>>()
+                    ),
+                )
             } else {
                 Reply::Headers(
                     200,
@@ -63,6 +73,9 @@ fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
     for calls in [2, 4] {
         let data = watch().unwrap().data.unwrap();
         assert_eq!(data["comments"][0]["id"], 1001);
+        assert_eq!(data["comments"].as_array().unwrap().len(), 11);
+        assert_eq!(data["discussion_next"], json!({}));
+        assert_eq!(data["threads"][0]["comments"].as_array().unwrap().len(), 6);
         assert_eq!(data["discussion_upstream"]["comments"]["page"], 51);
         assert_eq!(data["complete"], false);
         assert_eq!(fixture.count("GET", "/repos/o/r/issues/3/comments"), calls);
@@ -76,6 +89,42 @@ fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
                 .contains("changed during the watch")
         );
     }
+}
+
+#[test]
+fn github_mcp_job_log_requires_the_approved_instance_and_window() {
+    use ev_mcp::Builtin as _;
+    let old = Fixture::start(github);
+    let new = Fixture::start(github);
+    let home = home();
+    let tools =
+        crate::github::mcp::GithubMcp::new(Arc::new(service(&old, home.path(), "token")), new_id());
+    let args = json!({"repository":"o/r","job_id":501,"offset":8});
+    let preview = tools.effect("get_job_log", &args).unwrap().unwrap();
+    assert!(preview.contains("as \"owner\""));
+    assert!(preview.contains("\"offset\": 8"));
+    let cancel = AtomicBool::new(false);
+    assert!(
+        tools
+            .call(
+                "get_job_log",
+                &json!({"repository":"o/r","job_id":502}),
+                &cancel
+            )
+            .expect_err("different job")
+            .to_string()
+            .contains("preview")
+    );
+    tools.effect("get_job_log", &args).unwrap();
+    service(&new, home.path(), "token");
+    assert!(
+        tools
+            .call("get_job_log", &args, &cancel)
+            .expect_err("different instance")
+            .to_string()
+            .contains("changed since approval")
+    );
+    assert_eq!(new.count("GET", "/repos/o/r/actions/jobs/501"), 0);
 }
 
 #[test]

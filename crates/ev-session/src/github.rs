@@ -431,6 +431,20 @@ impl Service {
             .await
     }
 
+    async fn recheck_approval(&self, owner: &str, name: &str, approved: &Access) -> Result<Access> {
+        let current = self.approval_access(owner, name).await?;
+        if approved.settings.generation != current.settings.generation
+            || approved.credential != current.credential
+            || approved.login != current.login
+            || approved.repository() != current.repository()
+        {
+            return Err(SessionError::conflict(
+                "GitHub configuration or account changed since approval; nothing was sent by this call",
+            ));
+        }
+        Ok(current)
+    }
+
     async fn access_configured(
         &self,
         owner: &str,

@@ -298,6 +298,11 @@ impl Manager {
         self.omitted = omitted;
         Ok(items)
     }
+    /// A configuration error that may coexist with built-in search results.
+    pub fn configuration_error(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
     /// How many matches the last search left out to keep its reply bounded.
     pub fn omitted(&self) -> usize {
         self.omitted
@@ -949,6 +954,21 @@ done
                 data: None,
             })
         }
+    }
+
+    #[test]
+    fn builtin_mcp_search_keeps_external_configuration_errors_visible() {
+        let (_dir, config) = fixture();
+        fs::create_dir(&config.profile_dir).unwrap();
+        let profile = config.profile_dir.join("mcp.json");
+        fs::write(&profile, "not json").unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        manager.set_builtin(std::sync::Arc::new(BuiltinFixture));
+        let hits = manager
+            .search("ev_github echo", &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(manager.configuration_error().is_some());
     }
 
     #[test]

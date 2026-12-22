@@ -521,9 +521,11 @@ impl ToolExtension for McpTools {
                         let items = manager
                             .search(&args.query, cancelled)
                             .map_err(|e| ToolError(e.to_string()))?;
-                        Ok(ToolResult::text(serde_json::to_string(
-                            &json!({"items":items,"omitted_matches":manager.omitted(),"servers":manager.health()}),
-                        )?))
+                        let mut response = json!({"items":items,"omitted_matches":manager.omitted(),"servers":manager.health()});
+                        if let Some(problem) = manager.configuration_error() {
+                            response["configuration_error"] = json!(crate::cap_at(problem, 1024));
+                        }
+                        Ok(ToolResult::text(serde_json::to_string(&response)?))
                     }
                     "mcp_select_tool" => {
                         let args: Select = crate::decode(&call.arguments)?;
