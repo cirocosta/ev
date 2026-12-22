@@ -262,13 +262,31 @@ impl Manager {
         Ok(listing)
     }
     pub fn search(&mut self, query: &str, cancel: &AtomicBool) -> Result<Vec<Match>> {
+        self.search_in(query, None, cancel)
+    }
+    /// Search `server` alone, or every server without one. The others are
+    /// not contacted, so a slow one cannot hold the answer.
+    pub fn search_in(
+        &mut self,
+        query: &str,
+        server: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Match>> {
         check_cancel(cancel)?;
+        let wanted = |name: &str| server.is_none_or(|server| server == name);
         let loaded = self.load();
-        if self.builtin.is_none() || self.closed {
+        let builtin = self.builtin.clone().filter(|b| wanted(b.name()));
+        if builtin.is_none() || self.closed {
             loaded?;
         }
+        if let Some(server) = server
+            && builtin.is_none()
+            && !self.peers.contains_key(server)
+        {
+            return Err(err("MCP server unavailable or not trusted"));
+        }
         let mut documents = Vec::new();
-        if let Some(builtin) = &self.builtin {
+        if let Some(builtin) = builtin {
             for (remote_name, spec) in builtin.tools() {
                 documents.push((
                     Match {
@@ -280,7 +298,8 @@ impl Manager {
                 ));
             }
         }
-        for name in self.peers.keys().cloned().collect::<Vec<_>>() {
+        let names = self.peers.keys().filter(|name| wanted(name));
+        for name in names.cloned().collect::<Vec<_>>() {
             // an explicit search refreshes HTTP catalogs without a background GET stream.
             if self.peers[&name].entry.transport == "http" {
                 self.peers.get_mut(&name).expect("known peer").tools = None;
@@ -978,6 +997,37 @@ done
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert!(manager.configuration_error().is_some());
+    }
+
+    #[test]
+    fn a_search_of_one_server_leaves_the_others_alone() {
+        let (dir, config) = fixture();
+        config.save("local", stdio_server(dir.path())).unwrap();
+        // accepts at the kernel and never answers.
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        held.set_nonblocking(true).unwrap();
+        let server = crate::Server {
+            transport: "http".into(),
+            url: format!("http://{}/mcp", held.local_addr().unwrap()),
+            ..Default::default()
+        };
+        config.save("held", server).unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        manager.set_builtin(std::sync::Arc::new(BuiltinFixture));
+        let off = AtomicBool::new(false);
+        for name in ["ev_github", "local"] {
+            let hits = manager.search_in("echo", Some(name), &off).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].server, name);
+        }
+        assert!(held.accept().is_err(), "the held server was contacted");
+        assert!(manager.search_in("echo", Some("absent"), &off).is_err());
+        // a search of every server still asks it; hang up so that ends.
+        held.set_nonblocking(false).unwrap();
+        let asked = thread::spawn(move || held.accept().is_ok());
+        assert_eq!(manager.search("echo", &off).unwrap().len(), 2);
+        assert!(asked.join().unwrap());
+        manager.close();
     }
 
     #[test]

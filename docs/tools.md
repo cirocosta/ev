@@ -250,7 +250,8 @@ fields, markers, updates, log windows, and warming.
 
 ### Built-in GitHub MCP
 
-Native ev sessions can find `ev_github` with `mcp_search`, then enable
+Native ev sessions can find `ev_github` with `mcp_search` (set `server`
+to `ev_github` to search it without waiting on other servers), then enable
 individual tools with `mcp_select_tool` (for example,
 `{"server":"ev_github","tool":"get_issue"}`). There is no MCP process,
 external endpoint, or separate login. Calls use the same server GitHub

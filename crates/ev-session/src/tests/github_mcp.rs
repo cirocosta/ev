@@ -392,7 +392,7 @@ fn github_mcp_session_discovers_reads_approves_and_observes_without_reposting() 
         call(
             "search",
             "mcp_search",
-            json!({"query":"ev_github GitHub issue"}),
+            json!({"query":"GitHub issue","server":"ev_github"}),
         ),
         select("get_issue"),
         select("watch_pull_request"),
