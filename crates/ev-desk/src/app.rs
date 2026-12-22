@@ -1787,16 +1787,14 @@ impl Desk {
                 .tabs
                 .iter()
                 .any(|tab| tab.data.composer.held_answered(&next, &tab.key))
-            || self
-                .tabs
-                .active_tab()
-                .filter(|_| !self.covered())
-                .is_some_and(|tab| {
+            // every pane on screen, not only the one with the keyboard
+            || self.tabs.iter().any(|tab| {
+                self.resource_visible(crate::panes::Resource::Session(tab.serial))
                     // a send waits for acceptance, which can leave the
                     // compared session facts the same
-                    tab.data.composer.awaits()
-                        || next.session(&tab.key) != self.requests.session(&tab.key)
-                })
+                    && (tab.data.composer.awaits()
+                        || next.session(&tab.key) != self.requests.session(&tab.key))
+            })
     }
 }
 

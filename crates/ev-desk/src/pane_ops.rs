@@ -358,6 +358,10 @@ impl Desk {
             if tab.data.search_ready() {
                 return Some("search");
             }
+        } else if tab.data.composer.waits_to_send() && tab.data.unseen() {
+            // first: the facts on screen can be the same while the session
+            // became ready to take the message
+            return Some("held");
         } else if !self.covered() && facts_visible(&self.workbench, &tab.key) {
             if tab
                 .data
@@ -365,8 +369,6 @@ impl Desk {
             {
                 return Some("facts");
             }
-        } else if tab.data.composer.waits_to_send() && tab.data.unseen() {
-            return Some("held");
         } else if tab.data.watched() && tab.data.glance_stale() {
             return Some("glance");
         }

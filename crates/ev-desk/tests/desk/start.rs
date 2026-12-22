@@ -720,6 +720,65 @@ fn an_answer_behind_another_tab_sends_the_next_message() {
     rig.settle("the next goes out", |_| sent(&ledger).len() == 2);
 }
 
+/// The session's files in front of its page look the same when it becomes
+/// ready: the message goes out all the same.
+#[test]
+fn a_message_goes_out_with_a_view_in_front_of_its_page() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review the checkout");
+    rig.enter(false);
+    rig.settle("the session is there", |desk| desk.active_key().is_some());
+    rig.desk().open_files_view();
+    for _ in 0..50 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(sent(&ledger).len(), 0);
+    ledger.live.store(true, Ordering::SeqCst);
+    rig.settle("it goes out", |_| sent(&ledger).len() == 1);
+}
+
+/// The answer to a send is taken by the pane it belongs to, not only by the
+/// one with the keyboard.
+#[test]
+fn an_answered_send_settles_in_the_other_pane() {
+    let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
+    let (a, b) = (
+        SessionKey::new("alpha", "one"),
+        SessionKey::new("alpha", "two"),
+    );
+    for key in [&a, &b] {
+        rig.desk().open_session(key);
+        rig.settle("it is live", |desk| {
+            (desk.tabs().active_tab())
+                .is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
+        });
+    }
+    rig.key(
+        ev_host::Key::Right,
+        ev_host::Modifiers::META | ev_host::Modifiers::ALT,
+        ev_host::code::ARROW_RIGHT,
+    );
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    let sending = |desk: &mut ev_desk::app::Desk| {
+        let at = desk.tabs().find(&b).unwrap();
+        desk.tabs().get(at).unwrap().data.composer.sending()
+    };
+    ledger.unanswered.store(true, Ordering::SeqCst);
+    rig.type_text("a question");
+    rig.enter(false);
+    rig.desk().open_session(&a);
+    for _ in 0..50 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(rig.desk().active_key(), Some(&a));
+    assert!(sending(rig.desk()));
+    ledger.unanswered.store(false, Ordering::SeqCst);
+    rig.settle("the send is done", |desk| !sending(desk));
+}
+
 #[test]
 fn closing_a_pending_start_does_not_send_its_draft() {
     let (mut rig, ledger) = rig();
