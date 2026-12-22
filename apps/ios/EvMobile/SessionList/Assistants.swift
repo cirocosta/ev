@@ -243,9 +243,10 @@ struct FollowsChapters: ViewModifier {
 
     // The composer carries its mode separately from the text.
     let intent: Composer.DraftIntent
+    var keepsChapter = false
 
     var ready: Bool {
-        next != nil && free && intent.isPlainText && model.canAdvanceAssistantChapter
+        next != nil && !keepsChapter && free && intent.isPlainText && model.canAdvanceAssistantChapter
             && (!draft.isEmpty || model.lines.isEmpty)
     }
 
@@ -281,15 +282,26 @@ struct ChapterBar<Bar: View>: View {
     /// Nothing but text is in the composer.
     let free: Bool
     let next: SessionInfo?
+    @Binding var keepsChapter: Bool
     @ViewBuilder let bar: (Bool) -> Bar
     @Environment(\.nextChapter) private var chapters
+    @Environment(\.openSession) private var openSession
+
+    private var chapterEnded: Bool {
+        model.info?.status == "closed" && model.info?.assistant != nil
+    }
 
     var showsComposer: Bool {
-        !(free && draft.isEmpty && model.info?.status == "closed" && model.info?.assistant != nil)
+        !(free && draft.isEmpty && chapterEnded)
     }
 
     var showsContinuation: Bool {
         !showsComposer && model.canAdvanceAssistantChapter
+    }
+
+    private var canContinue: Bool {
+        chapterEnded && free && model.canAdvanceAssistantChapter
+            && (draft.isEmpty || keepsChapter)
     }
 
     var body: some View {
@@ -299,19 +311,38 @@ struct ChapterBar<Bar: View>: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.inkDim)
                 if let next, let chapters {
-                    Button("Continue conversation") {
-                        guard showsContinuation else { return }
-                        chapters.go(next, "")
-                    }
-                        .buttonStyle(.glass)
-                        .controlSize(.large)
+                    continueButton(next, chapters: chapters)
                 }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, Space.block)
+        } else if let next, chapters != nil, chapterEnded, !model.outgoing.isEmpty, let openSession {
+            VStack(spacing: Space.close) {
+                bar(showsComposer)
+                Button("View newer chapter") {
+                    keepsChapter = true
+                    openSession(SessionRef(server: model.client.endpoint.baseURL, id: next.id))
+                }
+                .buttonStyle(.glass)
+                .accessibilityHint("Back returns to this chapter and its message")
+            }
+        } else if let next, let chapters, canContinue {
+            VStack(spacing: Space.close) {
+                bar(showsComposer)
+                continueButton(next, chapters: chapters)
+            }
         } else {
             bar(showsComposer)
         }
+    }
+
+    private func continueButton(_ next: SessionInfo, chapters: NextChapter) -> some View {
+        Button("Continue conversation") {
+            guard canContinue else { return }
+            chapters.go(next, draft)
+        }
+        .buttonStyle(.glass)
+        .controlSize(.large)
     }
 }
 

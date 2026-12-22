@@ -15,6 +15,9 @@ struct SessionView: View {
     /// The session the assistant's conversation went on in, once this one
     /// closed.
     @State private var next: SessionInfo?
+    /// Back from a newer chapter must return here, even if its receipt
+    /// arrived while the other page was open.
+    @State private var keepsChapter = false
     @Environment(\.openSession) private var openSession
     @Environment(\.openGitHub) private var openGitHub
     private let sessions: SessionsModel
@@ -143,7 +146,8 @@ struct SessionView: View {
                     }
                 }
                 ChapterBar(
-                    model: model, draft: $draft, free: onlyText && intent.isPlainText, next: next
+                    model: model, draft: $draft, free: onlyText && intent.isPlainText, next: next,
+                    keepsChapter: $keepsChapter
                 ) { showsComposer in
                     SessionBar(
                         model: model, live: live, draft: $draft, attachments: $attachments,
@@ -184,7 +188,7 @@ struct SessionView: View {
         .modifier(FollowsChapters(
             model: model, draft: $draft,
             free: onlyText && reading == nil && forwarded == nil && model.asks.replying == nil,
-            next: $next, intent: intent
+            next: $next, intent: intent, keepsChapter: keepsChapter
         ))
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }

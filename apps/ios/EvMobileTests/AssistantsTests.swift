@@ -103,7 +103,9 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     await model.refreshInfo()
     try #require(model.info?.status == "closed")
     func bar(_ next: SessionInfo?) -> ChapterBar<EmptyView> {
-        ChapterBar(model: model, draft: .constant(""), free: true, next: next) { _ in EmptyView() }
+        ChapterBar(model: model, draft: .constant(""), free: true, next: next, keepsChapter: .constant(false)) { _ in
+            EmptyView()
+        }
     }
     func shows(_ next: SessionInfo?) -> Bool { bar(next).showsContinuation }
     #expect(!bar(next).showsComposer, "recover old work without re-enabling compose")
@@ -115,7 +117,9 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     let item = try #require(model.outgoing.first)
     let taken = try #require(model.takeBack(item))
     #expect(taken.text == "unsettled")
-    let editing = ChapterBar(model: model, draft: .constant(taken.text), free: true, next: next) { _ in EmptyView() }
+    let editing = ChapterBar(
+        model: model, draft: .constant(taken.text), free: true, next: next, keepsChapter: .constant(false)
+    ) { _ in EmptyView() }
     #expect(editing.showsComposer, "an ordinary edit restores the draft")
     #expect(receipts.posted == [id], "only the original chapter's send was attempted")
 }
@@ -157,6 +161,37 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
         #expect(mayMove(intent), "explicitly cleared intention leaves ordinary text")
         #expect(receipts.posted == [id])
     }
+}
+
+/// Once the newer chapter was opened over this one, a late recording
+/// on the old feed must not make its page disappear under Back.
+@MainActor @Test func viewingANewerChapterPreventsLateAutomaticAdvance() async throws {
+    let client = ChapterStatusStub.makeClient()
+    let receipts = Receipts()
+    let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"idle","assistant":{"chapter":1}}]"#).first)
+    let next = try #require(rows(#"[{"id":"next","status":"idle","assistant":{"chapter":2,"previous":"s"}}]"#).first)
+    let model = SessionModel(client: client, id: "s", info: old, submit: receipts.submit)
+    fixtureLife(model)
+    model.receive(.named("l"))
+    model.receive(liveFrame())
+    let id = try #require(model.send("first send", mode: .queue))
+    defer { receipts.deliver(id) }
+    await receipts.settle(posts: 1)
+    receipts.lose(id)
+    try #require(await waitForDelivery { model.failed(id) })
+    await model.refreshInfo()
+    func mayMove(keepsChapter: Bool) -> Bool {
+        FollowsChapters(
+            model: model, draft: .constant("independent draft"), free: true, next: .constant(next),
+            intent: .init(), keepsChapter: keepsChapter
+        ).ready
+    }
+    #expect(!mayMove(keepsChapter: false), "still uncertain")
+    try model.receive(recordedInput(id, seq: 2))
+    try #require(model.outgoing.isEmpty)
+    #expect(mayMove(keepsChapter: false), "ordinary unpinned flow with a portable draft")
+    #expect(!mayMove(keepsChapter: true), "the user must be able to go Back")
+    #expect(receipts.posted == [id])
 }
 
 private final class ChapterStatusStub: URLProtocol, @unchecked Sendable {
