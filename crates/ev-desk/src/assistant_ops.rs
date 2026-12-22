@@ -321,8 +321,8 @@ impl Desk {
     /// Whether the session is one an assistant's conversation is or was in.
     pub(crate) fn is_assistant(&self, key: &SessionKey) -> bool {
         let snap = self.wiring.directory().load();
-        let session = snap.session(key);
-        session.is_some_and(|s| s.extra.as_ref().is_some_and(|extra| extra.assistant))
+        snap.session(key)
+            .is_some_and(|session| session.is_assistant())
     }
 
     /// The session the assistant in `key` was in before.
