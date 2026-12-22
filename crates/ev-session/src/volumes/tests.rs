@@ -1415,6 +1415,13 @@ fn a_pull_request_input_captures_discussion_and_pins_a_moved_head() {
         fs::read_to_string(checkout.join("README")).unwrap(),
         "three\n"
     );
+    // one fetch brought the base and the head: a second would replace this.
+    let endpoint = ev_store::project::Provisioner::pull_definition(source.to_str().unwrap(), 1)
+        .endpoint_hash();
+    let cache = fixture.root.join("managed/repositories");
+    let fetched = fs::read_to_string(cache.join(format!("{endpoint}.git/FETCH_HEAD"))).unwrap();
+    assert!(fetched.contains("branch 'main'"), "{fetched}");
+    assert!(fetched.contains("refs/pull/1/head"), "{fetched}");
     // the base commit is there for a diff, offline.
     assert!(git(&checkout, &["diff", "--stat", &base, "HEAD"]).contains("README"));
     let read = |name: &str| -> Value {

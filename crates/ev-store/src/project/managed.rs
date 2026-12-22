@@ -175,11 +175,10 @@ impl Provisioner {
         self.fetch(
             &workspace.endpoint,
             &workspace.endpoint_hash,
-            &workspace.base_ref,
-            &format!(
-                "refs/remotes/origin/{}",
-                workspace.base_ref.trim_start_matches("refs/heads/")
-            ),
+            &[(
+                &workspace.base_ref,
+                workspace.base_ref.trim_start_matches("refs/heads/"),
+            )],
             cancellation,
         )
         .await
@@ -233,8 +232,10 @@ impl Provisioner {
         self.fetch(
             &definition.repository,
             &definition.endpoint_hash(),
-            &format!("refs/heads/{}", definition.base_branch),
-            &format!("refs/remotes/origin/{}", definition.base_branch),
+            &[(
+                &format!("refs/heads/{}", definition.base_branch),
+                &definition.base_branch,
+            )],
             cancellation,
         )
         .await
@@ -378,20 +379,28 @@ impl Provisioner {
 
     /// Fetch a pull request's head from its base repository, which serves
     /// the heads of forks too, into the shared acquisition cache as the
-    /// branch `pull/NUMBER`; see [`Self::pull_definition`].
+    /// branch `pull/NUMBER`; see [`Self::pull_definition`]. The same fetch
+    /// brings the branch of `base`, a definition of that repository.
     pub async fn resolve_pull(
         &self,
-        repository: &str,
+        base: &Definition,
         number: u64,
         cancellation: &CancellationToken,
     ) -> Result<String> {
-        let definition = Self::pull_definition(repository, number);
-        definition.validate_source()?;
+        base.validate_source()?;
         self.fetch(
-            repository,
-            &definition.endpoint_hash(),
-            &format!("refs/pull/{number}/head"),
-            &format!("refs/remotes/origin/{}", definition.base_branch),
+            &base.repository,
+            &base.endpoint_hash(),
+            &[
+                (
+                    &format!("refs/pull/{number}/head"),
+                    &format!("pull/{number}"),
+                ),
+                (
+                    &format!("refs/heads/{}", base.base_branch),
+                    &base.base_branch,
+                ),
+            ],
             cancellation,
         )
         .await
@@ -429,51 +438,56 @@ impl Provisioner {
         .is_ok())
     }
 
+    /// Fetch each of `selections`, a ref of the endpoint and the branch of
+    /// `origin` that follows it here, and return the first one's commit.
     async fn fetch(
         &self,
         endpoint: &str,
         endpoint_hash: &str,
-        base_ref: &str,
-        remote: &str,
+        selections: &[(&str, &str)],
         cancellation: &CancellationToken,
     ) -> Result<String> {
         let cache = self.cache(endpoint_hash);
         let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
         self.ensure_repository(endpoint, endpoint_hash, cancellation)
             .await?;
-        let selection = format!("+{base_ref}:{remote}");
-        run_git(
-            &cache,
-            &[
-                // every object is checked once, as it enters the cache, so a
-                // checkout need not read the whole history again.
-                "-c",
-                "fetch.fsckObjects=true",
-                // this check fails on what git fsck only warns of. Old
-                // repositories have these, and they do no harm.
-                "-c",
-                "fetch.fsck.zeroPaddedFilemode=warn",
-                "-c",
-                "fetch.fsck.nulInCommit=warn",
-                "-c",
-                "fetch.fsck.largePathname=warn",
-                "fetch",
-                "--no-tags",
-                "--no-recurse-submodules",
-                endpoint,
-                &selection,
-            ],
-            false,
-            cancellation,
-        )
-        .await
-        .map_err(|error| match error {
-            Error::Cancelled => error,
-            _ => invalid("project fetch failed; check repository access and base branch"),
-        })?;
+        let remote = |branch: &str| format!("refs/remotes/origin/{branch}");
+        let refspecs = selections
+            .iter()
+            .map(|(from, branch)| format!("+{from}:{}", remote(branch)))
+            .collect::<Vec<_>>();
+        let mut args = vec![
+            // every object is checked once, as it enters the cache, so a
+            // checkout need not read the whole history again.
+            "-c",
+            "fetch.fsckObjects=true",
+            // this check fails on what git fsck only warns of. Old
+            // repositories have these, and they do no harm.
+            "-c",
+            "fetch.fsck.zeroPaddedFilemode=warn",
+            "-c",
+            "fetch.fsck.nulInCommit=warn",
+            "-c",
+            "fetch.fsck.largePathname=warn",
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            endpoint,
+        ];
+        args.extend(refspecs.iter().map(String::as_str));
+        run_git(&cache, &args, false, cancellation)
+            .await
+            .map_err(|error| match error {
+                Error::Cancelled => error,
+                _ => invalid("project fetch failed; check repository access and base branch"),
+            })?;
         let selected = run_git(
             &cache,
-            &["rev-parse", "--verify", &format!("{remote}^{{commit}}")],
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("{}^{{commit}}", remote(selections[0].1)),
+            ],
             true,
             cancellation,
         )

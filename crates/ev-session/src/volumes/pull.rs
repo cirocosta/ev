@@ -42,12 +42,7 @@ impl Manager {
             };
             base.validate_source().map_err(dirty_as_conflict)?;
             // the base branch brings the base commit, for a diff offline.
-            run_project(provisioner.resolve(&base, cancellation))?;
-            let head = run_project(provisioner.resolve_pull(
-                &captured.endpoint,
-                captured.number,
-                cancellation,
-            ))?;
+            let head = run_project(provisioner.resolve_pull(&base, captured.number, cancellation))?;
             if head != captured.head_sha {
                 continue;
             }
