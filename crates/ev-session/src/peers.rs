@@ -85,7 +85,8 @@ struct Folds {
 pub(crate) struct Folded {
     summary: PeerSummary,
     identity: CoordinationIdentity,
-    lines: Vec<Bytes>,
+    pub(crate) incarnation: Option<String>,
+    pub(crate) lines: Vec<Bytes>,
     bytes: usize,
 }
 /// The journal bytes passive reads keep; older folds go first.
@@ -159,6 +160,17 @@ impl Manager {
                 owner.journal.lines(),
             ));
         }
+        let folded = self.folded(id)?;
+        Ok(read(
+            folded.summary.clone(),
+            &folded.identity,
+            &folded.lines,
+        ))
+    }
+
+    /// The journal of an unloaded session, folded once for each version of
+    /// the file. A deleted session is not found.
+    pub(crate) fn folded(&self, id: &str) -> Result<std::sync::Arc<Folded>> {
         let path = self.path(id);
         let metadata = std::fs::symlink_metadata(&path).map_err(|_| SessionError::not_found())?;
         if !metadata.is_file() {
@@ -168,11 +180,7 @@ impl Manager {
         // later read folds again rather than reuse what this one saw.
         let stamp = crate::stamp(&metadata);
         if let Some(folded) = self.passive.get(id, &stamp) {
-            return Ok(read(
-                folded.summary.clone(),
-                &folded.identity,
-                &folded.lines,
-            ));
+            return Ok(folded);
         }
         let mut lines = Vec::new();
         let mut state = AuthoritativeState::default();
@@ -195,15 +203,12 @@ impl Manager {
         let folded = std::sync::Arc::new(Folded {
             summary: summary(&state),
             identity,
+            incarnation: state.session["incarnation"].as_str().map(str::to_owned),
             bytes: lines.iter().map(Bytes::len).sum::<usize>() + identity_bytes,
             lines,
         });
         self.passive.insert(id, stamp, folded.clone());
-        Ok(read(
-            folded.summary.clone(),
-            &folded.identity,
-            &folded.lines,
-        ))
+        Ok(folded)
     }
 
     /// One session's summary, delegation edges, and public records after

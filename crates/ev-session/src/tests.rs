@@ -16,6 +16,7 @@ mod prefix;
 mod provider_calls;
 mod read_only;
 mod reasoning_effort;
+mod records;
 mod requests;
 mod retries;
 mod save_attachment;

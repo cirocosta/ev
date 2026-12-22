@@ -2015,6 +2015,7 @@ fn passive_folds_keep_a_bounded_number_of_bytes() {
         std::sync::Arc::new(Folded {
             summary: PeerSummary::default(),
             identity: coordination_identity(&AuthoritativeState::default()),
+            incarnation: None,
             lines: Vec::new(),
             bytes,
         })

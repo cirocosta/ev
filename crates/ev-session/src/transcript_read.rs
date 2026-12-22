@@ -30,21 +30,10 @@ impl Manager {
         if let Some(session) = self.loaded(id) {
             return loaded_records(&session, id, expected, after);
         }
-        let mut file = Journal::open_reader(&self.path(id))?;
-        if !file.metadata()?.is_file() {
-            return Err(SessionError::invalid("the journal is not a regular file"));
-        }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        let mut state = AuthoritativeState::default();
-        let mut lines = Vec::new();
-        crate::journal::scan_captured(bytes, |text, line| {
-            state.apply_text(text, &line)?;
-            lines.push(line);
-            Ok(())
-        })?;
-        check_identity(&state, id, expected)?;
-        Ok(page(&lines, after))
+        // a journal takes several pages: only the first reads all of it.
+        let folded = self.folded(id)?;
+        check_incarnation(folded.incarnation.as_deref(), expected)?;
+        Ok(page(&folded.lines, after).concat())
     }
 
     pub fn read_transcript(&self, id: &str, expected: &str) -> Result<Vec<u8>> {
@@ -108,22 +97,26 @@ fn loaded_records(
     expected: &str,
     after: usize,
 ) -> Result<Vec<u8>> {
-    let owner = lock(&session.inner);
-    check_identity(&owner.state, id, expected)?;
-    // the lines in the list are committed.
-    Ok(page(owner.journal.lines(), after))
+    let lines = {
+        let owner = lock(&session.inner);
+        check_identity(&owner.state, id, expected)?;
+        // the lines in the list are committed. They are shared, so the lock
+        // is not held while a page of them is copied.
+        page(owner.journal.lines(), after).to_vec()
+    };
+    Ok(lines.concat())
 }
 
 /// The whole lines from index `after` on that fit a page, at least one.
-fn page(lines: &[bytes::Bytes], after: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    for line in &lines[after.min(lines.len())..] {
-        if !out.is_empty() && out.len() + line.len() > RECORDS_PAGE {
-            break;
-        }
-        out.extend_from_slice(line);
-    }
-    out
+fn page(lines: &[bytes::Bytes], after: usize) -> &[bytes::Bytes] {
+    let lines = &lines[after.min(lines.len())..];
+    let mut size = 0;
+    let fit = lines.iter().take_while(|line| {
+        let first = size == 0;
+        size += line.len();
+        first || size <= RECORDS_PAGE
+    });
+    &lines[..fit.count()]
 }
 
 fn capture_loaded(session: &crate::Session, id: &str, expected: &str) -> Result<Vec<u8>> {
@@ -156,12 +149,11 @@ fn check_identity(state: &AuthoritativeState, id: &str, expected: &str) -> Resul
     if state.session["id"].as_str() != Some(id) || state.delete.is_some() {
         return Err(SessionError::not_found());
     }
-    input::check_expected_incarnation(
-        state.session["incarnation"].as_str(),
-        Some(expected),
-        "session_incarnation_mismatch",
-    )?;
-    Ok(())
+    check_incarnation(state.session["incarnation"].as_str(), expected)
+}
+
+fn check_incarnation(actual: Option<&str>, expected: &str) -> Result<()> {
+    input::check_expected_incarnation(actual, Some(expected), "session_incarnation_mismatch")
 }
 
 fn check_text(bytes: &[u8]) -> Result<()> {
