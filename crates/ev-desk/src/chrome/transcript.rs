@@ -673,9 +673,7 @@ impl Page {
 
     /// Moves the pick by `by` rows that can be picked.
     fn step(&mut self, by: isize) {
-        let at = self
-            .picked
-            .and_then(|picked| self.rows.iter().position(|row| row.is(picked)));
+        let at = self.picked_row();
         let mut last = at;
         let mut next = at.unwrap_or(0);
         let mut left = by.unsigned_abs();
@@ -700,20 +698,32 @@ impl Page {
         }
     }
 
+    fn picked_row(&self) -> Option<usize> {
+        let picked = self.picked?;
+        if self.lens == Lens::Journal {
+            // Journal rows have one pick each, in increasing sequence order.
+            self.rows
+                .binary_search_by_key(&Some(picked), Row::pick)
+                .ok()
+        } else {
+            self.rows.iter().position(|row| row.is(picked))
+        }
+    }
+
     /// Goes to the next match, or the one before, around the ends.
     fn jump(&mut self, forward: bool) {
-        let picks: Vec<Picked> = self.rows.iter().filter_map(Row::pick).collect();
-        let Some(last) = picks.len().checked_sub(1) else {
+        let pick = if self.lens == Lens::Journal {
+            match_in_direction(self.rows.len(), self.picked_row(), forward)
+                .and_then(|at| self.rows[at].pick())
+        } else {
+            let picks: Vec<Picked> = self.rows.iter().filter_map(Row::pick).collect();
+            let at = picks.iter().position(|&pick| Some(pick) == self.picked);
+            match_in_direction(picks.len(), at, forward).map(|at| picks[at])
+        };
+        let Some(pick) = pick else {
             return;
         };
-        let at = picks.iter().position(|&pick| Some(pick) == self.picked);
-        let to = match (at, forward) {
-            (Some(at), true) if at < last => at + 1,
-            (Some(at), false) if at > 0 => at - 1,
-            (_, true) => 0,
-            (_, false) => last,
-        };
-        self.picked = picks.get(to).copied();
+        self.picked = Some(pick);
         self.held = true;
         self.chose = true;
         self.reveal = true;
@@ -725,12 +735,19 @@ impl Page {
         if self.query.is_empty() {
             return;
         }
-        let mut picks = self.rows.iter().filter_map(Row::pick);
-        let total = picks.clone().count();
+        let (total, at) = if self.lens == Lens::Journal {
+            (self.rows.len(), self.picked_row())
+        } else {
+            let mut picks = self.rows.iter().filter_map(Row::pick);
+            (
+                picks.clone().count(),
+                picks.position(|pick| Some(pick) == self.picked),
+            )
+        };
         let _ = if total == 0 {
             self.matched.write_str("No matches")
         } else {
-            match picks.position(|pick| Some(pick) == self.picked) {
+            match at {
                 Some(at) => write!(self.matched, "{} of {total}", at + 1),
                 None => write!(self.matched, "{total}"),
             }
@@ -1103,6 +1120,16 @@ fn filters(ui: &mut Ui, styles: &Styles, page: &mut Page) {
     });
 }
 
+fn match_in_direction(total: usize, at: Option<usize>, forward: bool) -> Option<usize> {
+    let last = total.checked_sub(1)?;
+    Some(match (at, forward) {
+        (Some(at), true) if at < last => at + 1,
+        (Some(at), false) if at > 0 => at - 1,
+        (_, true) => 0,
+        (_, false) => last,
+    })
+}
+
 /// The journal's find field, over the list.
 fn find(ui: &mut Ui, styles: &Styles, floats: &mut FloatMarks, page: &mut Page, width: f32) {
     if page.find.is_none() {
@@ -1172,9 +1199,7 @@ fn list(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
         let most = (page.rows.len() as f32 * ROW + 2.0 * space::S8 - viewport).max(0.0);
         let mut y = ui.scroll_offset_of(node).min(most);
         if std::mem::take(&mut page.reveal)
-            && let Some(at) = page
-                .picked
-                .and_then(|picked| page.rows.iter().position(|row| row.is(picked)))
+            && let Some(at) = page.picked_row()
         {
             let top = at as f32 * ROW;
             let low = (top + ROW + 2.0 * space::S8 - viewport).max(0.0);
@@ -1395,6 +1420,76 @@ mod tests {
                 again(&mut page);
             }
         }
+    }
+
+    #[test]
+    fn journal_find_keeps_ranks_wrap_and_missing_selection() {
+        let (mut page, _) = page(250);
+        page.search();
+        for filter in [Filter::All, Filter::Sent, Filter::NotSent] {
+            page.filter = filter;
+            for query in ["2", "25", "not in this journal"] {
+                page.query = query.into();
+                page.make();
+                let picks: Vec<_> = page.rows.iter().filter_map(Row::pick).collect();
+                assert_eq!(picks.len(), page.rows.len());
+                assert!(picks.windows(2).all(|pair| pair[0] < pair[1]));
+                for selected in [
+                    None,
+                    Some((2, Some(0))),
+                    picks.first().copied(),
+                    picks.get(picks.len() / 2).copied(),
+                    picks.last().copied(),
+                ] {
+                    page.picked = selected;
+                    page.count_matches();
+                    let at = picks.iter().position(|pick| Some(*pick) == selected);
+                    assert_eq!(page.picked_row(), at);
+                    let label = match (picks.len(), at) {
+                        (0, _) => "No matches".to_owned(),
+                        (len, Some(at)) => format!("{} of {len}", at + 1),
+                        (len, None) => len.to_string(),
+                    };
+                    assert_eq!(page.matched, label);
+                    for forward in [true, false] {
+                        page.picked = selected;
+                        page.jump(forward);
+                        let expected = match (at, forward) {
+                            (Some(at), true) => picks.get(at + 1).or(picks.first()),
+                            (Some(at), false) => at
+                                .checked_sub(1)
+                                .and_then(|i| picks.get(i))
+                                .or(picks.last()),
+                            (_, true) => picks.first(),
+                            (_, false) => picks.last(),
+                        };
+                        assert_eq!(page.picked, expected.copied().or(selected));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn journal_find_reveals_a_match_from_a_later_page() {
+        let (mut page, mut reader) = page(250);
+        page.search();
+        page.query = "of the run".into();
+        page.make();
+        let before = page.rows.len();
+
+        page.journal.extend(reader.read(&lines(251..=260)));
+        page.make();
+        page.picked = Some((255, None));
+        assert_eq!(page.picked_row(), Some(before + 4));
+        page.count_matches();
+        assert_eq!(page.matched, format!("{} of {}", before + 5, before + 10));
+
+        page.reveal = false;
+        page.jump(true);
+        assert_eq!(page.picked(), Some(256));
+        assert_eq!(page.picked_row(), Some(before + 5));
+        assert!(page.reveal);
     }
 
     /// `cargo test -p ev-desk --lib times_the_rows -- --ignored --nocapture`
