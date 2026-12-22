@@ -891,6 +891,15 @@ impl Composer {
             || self.sending()
     }
 
+    /// All there is here is words in the box, which any box can take.
+    pub(crate) fn only_words(&self) -> bool {
+        self.can_hand_on()
+            && self.attach.is_empty()
+            && self.draft.is_none()
+            && self.aim.is_none()
+            && !self.field.text().trim().is_empty()
+    }
+
     /// A send waits for the hub's word.
     pub fn sending(&self) -> bool {
         self.sent.is_some() || self.form.sent.is_some()

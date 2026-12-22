@@ -149,6 +149,14 @@ impl Desk {
         }
     }
 
+    /// Keeps replies where `main` does. Only a launch reads what is there,
+    /// so each window sends its own.
+    pub(crate) fn keep_questions_with(&mut self, main: &Self) {
+        self.questions
+            .directory
+            .clone_from(&main.questions.directory);
+    }
+
     /// What a click on a card's control does.
     pub(crate) fn card_act(&mut self, tab_index: usize, row: &Row, act: CardAct) {
         let RowBody::AsyncQuestion(card) = &*row.body else {

@@ -131,11 +131,16 @@ impl Shell {
             self.act(host, Act::run(crate::keys::Action::NewSession));
             return;
         }
-        let (Some(pane), Some((_, main))) = (&mut self.pane, &self.main) else {
+        let (Some(pane), Some((_, main))) = (&mut self.pane, &mut self.main) else {
             return;
         };
-        let desk = pane.driver.app_mut();
-        desk.keys = main.app().keys.clone();
+        let (desk, main) = (pane.driver.app_mut(), main.app_mut());
+        desk.keys = main.keys.clone();
+        desk.set_compact(main.compact());
+        desk.keep_questions_with(main);
+        if let Some(key) = desk.own_assistant() {
+            panel::move_words(main, desk, &key);
+        }
         desk.panel_shown(true);
         pane.leaving = None;
         pane.native.show(place);
@@ -154,6 +159,14 @@ impl Shell {
             // for the next chapter of the conversation, which it may ask for
             frame(host, pane.window);
             ev_dictation::highlight(false);
+            if let Some((window, main)) = &mut self.main {
+                let main = main.app_mut();
+                main.set_compact(desk.compact());
+                if let Some(key) = desk.own_assistant() {
+                    panel::move_words(desk, main, &key);
+                }
+                frame(host, *window);
+            }
         }
     }
 

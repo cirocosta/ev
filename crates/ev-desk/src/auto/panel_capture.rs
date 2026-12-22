@@ -281,6 +281,45 @@ fn a_hidden_panel_has_seen_nothing() {
     assert_eq!(asked(&mut window), ["seen assistant"]);
 }
 
+/// The words that are not sent belong to the conversation: they go with the
+/// reader, and are never in two boxes.
+#[test]
+fn unsent_words_are_in_one_window_at_a_time() {
+    let own = SessionKey::new("local", "assistant");
+    let mut panel = open(Talk::Short, false);
+    let setup = Setup::new(Arc::new(Fixture(Talk::Short)));
+    let mut main = Window::new(setup, 900, 700, false);
+    settle(&mut main);
+    let words = |window: &mut Window| {
+        let desk = window.desk();
+        match desk.tabs.find(&own) {
+            Some(at) => (desk.tabs.get(at).unwrap().data.composer.field.text()).to_owned(),
+            None => desk.restored.session_for_tab(&own).draft,
+        }
+    };
+    let write = |window: &mut Window, text: &str| {
+        let at = window.desk().tabs.find(&own).unwrap();
+        let tab = window.desk().tabs.get_mut(at).unwrap();
+        tab.data.composer.field.set_text(text);
+    };
+    write(&mut panel, "look at");
+    // the main window has no tab of it, and keeps them as a closed tab's
+    crate::panel::move_words(panel.desk(), main.desk(), &own);
+    assert_eq!([words(&mut panel), words(&mut main)], ["", "look at"]);
+    main.desk().open_session(&own);
+    settle(&mut main);
+    assert_eq!(words(&mut main), "look at");
+    crate::panel::move_words(main.desk(), panel.desk(), &own);
+    assert_eq!([words(&mut panel), words(&mut main)], ["look at", ""]);
+    // a box in use there keeps its own, and nothing is lost
+    write(&mut main, "another");
+    crate::panel::move_words(panel.desk(), main.desk(), &own);
+    assert_eq!(
+        [words(&mut panel), words(&mut main)],
+        ["look at", "another"]
+    );
+}
+
 #[test]
 fn the_card_is_as_high_as_the_last_exchange() {
     let (mut empty, mut short, mut long) = (

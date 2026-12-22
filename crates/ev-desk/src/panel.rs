@@ -150,6 +150,16 @@ fn page_scope(serial: u64) -> Id {
     Id::within(Id::within(tab, Id::new("resource-root")), tab)
 }
 
+/// Moves the unsent words of `key` from one window to the other: they are
+/// the conversation's, and the main window keeps them through a quit.
+pub(crate) fn move_words(from: &mut Desk, to: &mut Desk, key: &SessionKey) {
+    if let Some(text) = from.take_words(key)
+        && let Some(text) = to.give_words(key, text)
+    {
+        from.give_words(key, text);
+    }
+}
+
 impl Desk {
     /// What the panel asked of the main window since the last call.
     pub(crate) fn panel_acts(&mut self) -> Vec<Act> {
@@ -204,6 +214,66 @@ impl Desk {
                 job(desk, index);
             }
         })
+    }
+
+    /// Takes the unsent words of `key`, which the reader goes on with in the
+    /// other window. Images stay, and the words with them.
+    pub(crate) fn take_words(&mut self, key: &SessionKey) -> Option<String> {
+        let tab = self.tabs.find(key).and_then(|at| self.tabs.get_mut(at));
+        let text = if let Some(tab) = tab {
+            let composer = &mut tab.data.composer;
+            if !composer.only_words() {
+                return None;
+            }
+            let text = composer.field.text().to_owned();
+            composer.clear_box();
+            text
+        } else {
+            let kept = self.restored.session_for_tab(key);
+            if kept.draft.trim().is_empty() || !kept.attachments.is_empty() {
+                return None;
+            }
+            self.keep_words(key, "");
+            kept.draft
+        };
+        self.remember_draft();
+        self.again = true;
+        Some(text)
+    }
+
+    /// Puts the unsent words of `key` in its box, or where a closed tab
+    /// keeps them. A box that holds something else gives them back.
+    pub(crate) fn give_words(&mut self, key: &SessionKey, text: String) -> Option<String> {
+        match self.tabs.find(key).and_then(|at| self.tabs.get_mut(at)) {
+            Some(tab) if tab.data.composer.has_local_work() => return Some(text),
+            Some(tab) => tab.data.composer.field.set_text(&text),
+            None => {
+                let kept = self.restored.session_for_tab(key);
+                if kept.draft_unavailable || !kept.draft.is_empty() || !kept.attachments.is_empty()
+                {
+                    return Some(text);
+                }
+                self.keep_words(key, &text);
+            }
+        }
+        self.remember_draft();
+        self.again = true;
+        None
+    }
+
+    fn keep_words(&mut self, key: &SessionKey, text: &str) {
+        if let Some(persist) = &self.persist {
+            persist.draft(key, text);
+        }
+        self.restored.leave(key, text, false, Vec::new());
+    }
+
+    /// The session this machine's assistant is in.
+    pub(crate) fn own_assistant(&self) -> Option<SessionKey> {
+        let snap = self.wiring.directory().load();
+        let mut all = snap.assistants.iter();
+        let own = all.find(|summary| &*summary.key.machine == LOCAL)?;
+        Some(own.key.clone())
     }
 
     /// Does what the panel left to this window, once the session it is for
