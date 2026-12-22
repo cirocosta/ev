@@ -26,8 +26,7 @@ pub const PINNED: &str = "Context is pinned to its executing server. Remove the 
 pub const ONE_MACHINE: &str =
     "Only one machine can run a session. Remove the existing machine mention first.";
 /// The picker's line when nothing matches.
-pub const NO_MATCH: &str =
-    "No matches. Try OWNER/REPO, a pull request, a ticket, a project or a machine.";
+pub const NO_MATCH: &str = "No matches. Try OWNER/REPO, a ticket or a path.";
 /// The picker's line while a machine's projects are being asked for.
 pub const LOADING: &str = "Loading projects\u{2026}";
 
@@ -96,7 +95,7 @@ impl Mention {
 pub enum Pick {
     /// The mention becomes a chip.
     Take(Mention),
-    /// "Use existing directory...": the query becomes `@dir:`, and the
+    /// "Existing directory": the query becomes `@dir:`, and the
     /// path is typed in the box.
     TypeDirectory,
     /// A line that names what to type; taking it says why it cannot.
@@ -135,7 +134,7 @@ const SOURCE_KINDS: [(&str, &str, &[&str]); 4] = [
         &["gh-pr", "pr", "pull", "request", "github"],
     ),
     ("jira:", "Jira ticket", &["jira", "ticket", "issue"]),
-    ("git:", "Any Git URL", &["git", "url", "ssh", "https"]),
+    ("git:", "Git URL", &["git", "url", "ssh", "https"]),
 ];
 
 /// A row of the picker.
@@ -307,7 +306,7 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
     }
     let mut rows: Vec<Entry> = ranked.into_iter().flatten().take(MAX_ROWS).collect();
     let refusal = catalog.refusal(Kind::Directory);
-    if let Some(path) = typed.strip_prefix(Kind::Directory.prefix()) {
+    if let Some(path) = directory_path(typed) {
         if crate::start::check_path(path).is_ok() {
             let mention = Mention::Directory(path.to_owned());
             rows.insert(
@@ -327,8 +326,8 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
         }
     } else if offers_directory(&query) {
         rows.push(Entry {
-            label: "Use existing directory\u{2026}".to_owned(),
-            detail: refusal.map_or("Work directly in an existing directory", |(why, _)| why),
+            label: "Existing directory".to_owned(),
+            detail: refusal.map_or(Kind::Directory.prefix(), |(why, _)| why),
             pick: Pick::TypeDirectory,
             refused: refusal.map(|(_, s)| s),
         });
@@ -355,8 +354,8 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
         .iter()
         .filter(|(_, _, words)| query.is_empty() || words.iter().any(|w| w.starts_with(&query)))
         .map(|(prefix, what, _)| Entry {
-            label: (*prefix).to_owned(),
-            detail: what,
+            label: (*what).to_owned(),
+            detail: prefix,
             pick: Pick::Kind(prefix),
             refused: None,
         });
@@ -409,7 +408,15 @@ pub(crate) fn repository_input(spec: &str) -> Option<ev_protocol::VolumeInput> {
     })
 }
 
-/// Whether "Use existing directory..." answers `query`: an empty one, or
+/// The path a query names: after `dir:`, or on its own, since a path says
+/// what it is.
+pub(crate) fn directory_path(typed: &str) -> Option<&str> {
+    typed.strip_prefix(Kind::Directory.prefix()).or_else(|| {
+        (typed == "~" || typed.starts_with('/') || typed.starts_with("~/")).then_some(typed)
+    })
+}
+
+/// Whether "Existing directory" answers `query`: an empty one, or
 /// the start of one of its words.
 fn offers_directory(query: &str) -> bool {
     let q = query.trim_end_matches(':');
@@ -502,16 +509,16 @@ mod tests {
         assert_eq!(
             labels(&rows),
             [
-                "gh:",
-                "gh-pr:",
-                "jira:",
-                "git:",
+                "GitHub repository",
+                "Pull request",
+                "Jira ticket",
+                "Git URL",
                 "Research",
                 "Website",
                 "Re",
                 "alpha",
                 "beta",
-                "Use existing directory\u{2026}"
+                "Existing directory"
             ]
         );
         // one machine is not offered
@@ -536,14 +543,11 @@ mod tests {
         // "re" begins "repository", a word of the GitHub kinds
         assert_eq!(
             labels(&entries("re", &catalog)),
-            ["gh:", "gh-pr:", "Re", "Research"]
+            ["GitHub repository", "Pull request", "Re", "Research"]
         );
         assert_eq!(labels(&entries("project:web", &catalog)), ["Website"]);
         assert_eq!(labels(&entries("BET", &catalog)), ["beta"]);
-        assert_eq!(
-            labels(&entries("dir", &catalog)),
-            ["Use existing directory\u{2026}"]
-        );
+        assert_eq!(labels(&entries("dir", &catalog)), ["Existing directory"]);
         assert_eq!(labels(&entries("zzz", &catalog)), [] as [&str; 0]);
     }
 
@@ -562,6 +566,12 @@ mod tests {
             rows[0].pick,
             Pick::Take(Mention::Directory("~/src/app".into()))
         );
+        // a path needs no kind before it
+        for path in ["~/src/app", "/srv/app"] {
+            let rows = entries(path, &catalog);
+            assert_eq!(labels(&rows), [path]);
+            assert_eq!(rows[0].pick, Pick::Take(Mention::Directory(path.into())));
+        }
         let rows = entries("dir:src", &catalog);
         assert_eq!(rows[0].pick, Pick::Hint);
         assert_eq!(rows[0].refused, Some(crate::start::BAD_PATH));

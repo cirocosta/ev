@@ -1242,7 +1242,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     rig.click_label("medium");
     rig.click_label("high");
     rig.click_label("Permissions: ask");
-    rig.click_label("read-only");
+    rig.click_label("Read-only");
     ledger
         .failures
         .lock()
@@ -2615,8 +2615,8 @@ fn escape_on_home_closes_an_open_menu_before_the_page() {
     rig.click_label("Default permissions");
     // Cmd-N on Home puts the keyboard back in the box, the menu still up
     rig.cmd('n', code::N);
-    assert!(rig.center_of("read-only").is_some(), "the menu is open");
+    assert!(rig.center_of("Read-only").is_some(), "the menu is open");
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    assert!(rig.center_of("read-only").is_none(), "the menu closed");
+    assert!(rig.center_of("Read-only").is_none(), "the menu closed");
     assert_eq!(page(&mut rig), Some("home"), "and the page stays");
 }

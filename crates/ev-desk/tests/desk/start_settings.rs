@@ -220,10 +220,10 @@ fn the_pickers_rest_on_the_servers_defaults_and_start_sends_the_picks() {
     assert!(rig.center_of("high").is_some(), "the default effort");
     // the permission picker lists the modes the server accepts
     rig.click_label("Permissions: read-only");
-    for mode in ["ask", "full-access", "read-only"] {
+    for mode in ["Ask first", "Full access", "Read-only"] {
         assert!(rig.center_of(mode).is_some(), "{mode} is offered");
     }
-    rig.click_label("ask");
+    rig.click_label("Ask first");
     assert!(rig.center_of("Permissions: ask").is_some());
     // a provider that is not signed in is listed with why, and not taken
     rig.click_label("gpt-a");
@@ -248,7 +248,7 @@ fn homes_picks_come_back_on_the_next_launch_for_the_same_machine() {
     let picks = {
         let (mut rig, _ledger) = rig();
         rig.click_label("Permissions: read-only");
-        rig.click_label("ask");
+        rig.click_label("Ask first");
         rig.click_label("gpt-a");
         rig.click_label("gpt-b");
         rig.desk()
@@ -325,7 +325,7 @@ fn restored_picks_wait_for_the_models_through_a_permission_edit_and_a_start() {
     let picks = {
         let (mut rig, _ledger) = rig();
         rig.click_label("Permissions: read-only");
-        rig.click_label("ask");
+        rig.click_label("Ask first");
         rig.click_label("gpt-a");
         rig.click_label("gpt-b");
         rig.desk()
@@ -351,7 +351,7 @@ fn restored_picks_wait_for_the_models_through_a_permission_edit_and_a_start() {
     assert!(rig.center_of("gpt-b").is_none(), "not the unchecked pick");
     // a permission edit while the models are held keeps the model unchecked
     rig.click_label("Permissions: ask");
-    rig.click_label("read-only");
+    rig.click_label("Read-only");
     rig.type_text("fix the build");
     rig.click_label("Start");
     rig.settle("the session is asked for", |_| !created(&ledger).is_empty());

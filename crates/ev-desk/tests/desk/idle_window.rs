@@ -222,7 +222,7 @@ fn an_open_menu_panel_or_picker_rests() {
     rig.click(modes.0 + 4.0, modes.1 + modes.3 / 2.0);
     pointer_away(&mut rig);
     assert!(
-        rig.center_of("full-access").is_some(),
+        rig.center_of("Full access").is_some(),
         "Home's modes are open"
     );
     assert_rests(&mut rig, "Home's permission picker open");

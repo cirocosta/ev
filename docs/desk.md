@@ -81,7 +81,7 @@ what archiving does to each kind of workspace.
 Use **Add context** or `@` to associate a project (`@project:NAME`),
 copy a folder (`@folder:NAME`), add a writable repository copy
 (`@repo:OWNER/NAME[#BRANCH]`), or use a directory on that machine
-(`@dir:PATH`; absolute or under `~/`). A project is an organizing label;
+(`@dir:PATH` or just `@PATH`; absolute or under `~/`). A project is an organizing label;
 it does not add a repository. Copies cannot be combined with an in-place
 directory. A repository mention without a branch uses the default branch.
 

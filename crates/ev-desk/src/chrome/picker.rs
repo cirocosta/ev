@@ -37,11 +37,16 @@ pub enum Which {
 }
 
 /// The permission modes a server accepts
-/// (`ev_protocol::valid_permissions`), with what each row says of it.
-pub const PERMISSIONS: [(&str, &str); 3] = [
-    ("ask", "Asks before each effect"),
-    ("full-access", "Runs every tool without asking"),
-    ("read-only", "Refuses every effect"),
+/// (`ev_protocol::valid_permissions`), with the name the trigger and the
+/// menu show for each, and what its row says of it.
+pub const PERMISSIONS: [(&str, &str, &str); 3] = [
+    ("ask", "Ask first", "Asks before each effect"),
+    (
+        "full-access",
+        "Full access",
+        "Runs every tool without asking",
+    ),
+    ("read-only", "Read-only", "Refuses every effect"),
 ];
 
 /// Home's permission picker: the mode picked, and the server's default.
@@ -490,12 +495,12 @@ fn effort_rows(
 fn permission_rows(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) -> bool {
     let current = facts.permission.map_or("", Permission::current);
     let mut chosen = false;
-    for (at, (mode, what)) in PERMISSIONS.iter().enumerate() {
+    for (at, (mode, name, what)) in PERMISSIONS.iter().enumerate() {
         // the mode, what it allows at the right, a check on the current one
         let row = Item {
             aside: what,
             checked: *mode == current,
-            ..Item::new(mode)
+            ..Item::new(name)
         };
         if popup::item(
             ui,

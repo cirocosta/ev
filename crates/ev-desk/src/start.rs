@@ -291,7 +291,7 @@ pub(crate) struct Picker {
 impl Picker {
     fn directory_query(&self) -> Option<Query<'_>> {
         self.directory.as_ref()?;
-        Query::new(self.typed.strip_prefix("dir:")?)
+        Query::new(mention::directory_path(&self.typed)?)
     }
 
     fn directory_view<'a>(
@@ -1232,8 +1232,7 @@ impl Desk {
             .chars()
             .next()
             .is_none_or(char::is_whitespace);
-        let directory = typed
-            .strip_prefix("dir:")
+        let directory = mention::directory_path(typed)
             .and_then(Query::new)
             .filter(|_| at_token_end);
         if let (Some(query), Some(machine)) = (directory, start.target.as_deref())
@@ -1422,7 +1421,7 @@ impl Desk {
             && start.dismissed != Some(start.message.revision()))
         .then(|| mention::query(start.message.text(), start.message.selection()))
         .flatten()
-        .and_then(|(_, typed)| Query::new(typed.strip_prefix("dir:")?));
+        .and_then(|(_, typed)| Query::new(mention::directory_path(typed)?));
         let watch = start
             .browser
             .receive(ticket, start.target.as_deref(), query, answer);
@@ -1639,7 +1638,10 @@ impl Desk {
             start.focus = true;
             changed = true;
         }
-        if out.keys.dismiss || out.dismissed {
+        // the footer's menus are inside the box the picker belongs to, so
+        // opening one is no press outside: two menus never show at once
+        let covered = start.open.is_some() && start.picker.is_some();
+        if out.keys.dismiss || out.dismissed || covered {
             Self::dismiss_mention(start);
             changed = true;
         }

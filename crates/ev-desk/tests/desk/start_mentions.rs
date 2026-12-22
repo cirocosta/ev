@@ -340,15 +340,15 @@ fn at_opens_a_picker_that_filters_moves_and_takes_a_mention_as_a_chip() {
     assert_eq!(
         rows(&mut rig),
         [
-            "gh:",
-            "gh-pr:",
-            "jira:",
-            "git:",
+            "GitHub repository",
+            "Pull request",
+            "Jira ticket",
+            "Git URL",
             "Research",
             "Website",
             "alpha",
             "beta",
-            "Use existing directory\u{2026}"
+            "Existing directory"
         ]
     );
     rig.type_text("w");
@@ -358,7 +358,7 @@ fn at_opens_a_picker_that_filters_moves_and_takes_a_mention_as_a_chip() {
     key(&mut rig, Key::Backspace, code::BACKSPACE);
     rig.type_text("s");
     // "s" begins ssh, a word of git:
-    assert_eq!(rows(&mut rig), ["git:", "Research", "Website"]);
+    assert_eq!(rows(&mut rig), ["Git URL", "Research", "Website"]);
     assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(0));
     key(&mut rig, Key::Down, code::ARROW_DOWN);
     key(&mut rig, Key::Down, code::ARROW_DOWN);
@@ -453,7 +453,7 @@ fn a_typed_directory_runs_in_place_on_the_machine_it_was_named_on() {
     let (mut rig, ledger) = rig();
     // the action puts `@dir:` in the box and the path is typed after it
     rig.type_text("@dir");
-    assert_eq!(rows(&mut rig), ["Use existing directory\u{2026}"]);
+    assert_eq!(rows(&mut rig), ["Existing directory"]);
     rig.enter(false);
     assert!(rows(&mut rig).contains(&"~/".to_owned()));
     rig.type_text("src");
@@ -769,6 +769,31 @@ fn browse_complete_open_go_up_and_take_context() {
     assert_eq!(line(&mut rig)[2], "~/workspace/ev site");
     rig.click_label("Remove directory");
     assert_eq!(line(&mut rig)[2], "+ directory");
+}
+
+#[test]
+fn a_path_browses_folders_without_naming_its_kind() {
+    let (mut rig, _) = rig();
+    rig.type_text("fix the picker @~/work");
+    rig.settle("home folders", |d| {
+        d.start_picker()
+            .is_some_and(|(rows, _)| rows.first().is_some_and(|r| r == "workspace"))
+    });
+    rig.enter(false);
+    assert_eq!(rig.desk().start_message(), Some("fix the picker "));
+    assert_eq!(line(&mut rig)[2], "~/workspace");
+}
+
+#[test]
+fn a_footer_menu_puts_the_mention_picker_away() {
+    let (mut rig, _) = rig();
+    rig.type_text("fix @");
+    assert!(rig.desk().start_picker().is_some());
+    rig.click_label("Default permissions");
+    rig.pump();
+    assert!(rig.center_of("Read-only").is_some(), "the menu is open");
+    assert!(rows(&mut rig).is_empty(), "one menu at a time");
+    assert_eq!(rig.desk().start_message(), Some("fix @"), "the text stays");
 }
 
 #[test]

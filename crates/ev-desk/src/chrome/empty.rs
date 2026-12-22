@@ -550,7 +550,7 @@ fn directory_query(message: &TextFieldState) -> Option<Query<'_>> {
     {
         return None;
     }
-    Query::new(typed.strip_prefix("dir:")?)
+    Query::new(mention::directory_path(typed)?)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

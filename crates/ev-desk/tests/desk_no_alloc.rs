@@ -1225,7 +1225,7 @@ fn home_permission_picker() -> Rig {
     rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
     rig.pump();
     rig.click_label("Permissions: ask");
-    assert!(rig.center_of("full-access").is_some(), "the menu is open");
+    assert!(rig.center_of("Full access").is_some(), "the menu is open");
     rig
 }
 
