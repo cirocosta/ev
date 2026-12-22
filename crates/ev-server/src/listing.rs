@@ -63,6 +63,30 @@ struct Kept {
     #[cfg(test)]
     clock: Option<(Instant, Time)>,
 }
+impl Kept {
+    fn body_builder(&self, key: Key) -> BodyBuilder {
+        BodyBuilder::new(
+            self.listed
+                .as_ref()
+                .filter(|listed| listed.key == key)
+                .map(|listed| listed.body.clone()),
+            self.listed.as_ref().map_or(0, |listed| listed.body.len()),
+        )
+    }
+
+    fn body_or_previous(&self, body: Option<Vec<u8>>) -> Bytes {
+        body.map_or_else(
+            || {
+                self.listed
+                    .as_ref()
+                    .expect("a verified previous body")
+                    .body
+                    .clone()
+            },
+            Bytes::from,
+        )
+    }
+}
 /// A session's encoded entry and the decoration used to build it.
 struct Entry {
     status: u8,
@@ -86,10 +110,15 @@ struct Listed {
 }
 
 impl Listed {
-    // The caller proved the body is byte-for-byte unchanged. The tag is
-    // order-independent; keep offsets and sort keys only if these ordered
-    // rows and the summaries that pin their cache keys also match.
-    fn matches(&self, generation: u64, rows: &[Row], summaries: &[Arc<Value>]) -> bool {
+    // The tag is order-independent; keep offsets and sort keys only when
+    // the encoded rows and the summaries that pin their cache keys match.
+    fn matches(
+        &self,
+        generation: u64,
+        rows: &[Row],
+        summaries: &[Arc<Value>],
+        body: Option<&[u8]>,
+    ) -> bool {
         let cached = &self.projection;
         cached.generation == generation
             && cached.rows == rows
@@ -99,45 +128,72 @@ impl Listed {
                 .iter()
                 .zip(summaries)
                 .all(|(previous, current)| Arc::ptr_eq(previous, current))
+            && body.is_none_or(|body| self.body.as_ref() == body)
     }
 }
 
-/// Compare the candidate's bytes with the last body as we walk the rows.
-/// Allocate only on the first difference, copying its verified prefix once.
+/// On expiry without a generation change, compare each row with the last
+/// body and allocate only on the first byte difference. A changed generation
+/// starts with a buffer: it must not scan a long prefix only to copy it.
 struct BodyBuilder {
-    previous: Bytes,
+    previous: Option<Bytes>,
     prefix: usize,
-    changed: Option<Vec<u8>>,
+    bytes: Vec<u8>,
 }
 
 impl BodyBuilder {
-    fn new(previous: Bytes) -> Self {
+    fn new(previous: Option<Bytes>, capacity: usize) -> Self {
+        let bytes = if previous.is_some() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(capacity)
+        };
         Self {
             previous,
             prefix: 0,
-            changed: None,
+            bytes,
+        }
+    }
+
+    fn row(&mut self, index: usize, bytes: &[u8]) {
+        if self.previous.is_none() {
+            if index != 0 {
+                self.bytes.push(b',');
+            }
+            self.bytes.extend_from_slice(bytes);
+        } else {
+            if index != 0 {
+                self.append(b",");
+            }
+            self.append(bytes);
         }
     }
 
     fn append(&mut self, bytes: &[u8]) {
-        if let Some(body) = &mut self.changed {
-            body.extend_from_slice(bytes);
-        } else if self.previous[self.prefix..].starts_with(bytes) {
-            self.prefix += bytes.len();
-        } else {
-            let mut body = Vec::with_capacity(self.previous.len().max(self.prefix + bytes.len()));
-            body.extend_from_slice(&self.previous[..self.prefix]);
-            body.extend_from_slice(bytes);
-            self.changed = Some(body);
+        if let Some(previous) = &self.previous {
+            if previous[self.prefix..].starts_with(bytes) {
+                self.prefix += bytes.len();
+                return;
+            }
+            self.bytes
+                .reserve(previous.len().max(self.prefix + bytes.len()));
+            self.bytes.extend_from_slice(&previous[..self.prefix]);
+            self.previous = None;
         }
+        self.bytes.extend_from_slice(bytes);
     }
 
-    fn finish(self) -> (Bytes, bool) {
-        match self.changed {
-            Some(body) => (Bytes::from(body), false),
-            None if self.prefix == self.previous.len() => (self.previous, true),
-            None => (Bytes::copy_from_slice(&self.previous[..self.prefix]), false),
+    /// None means the complete previous body was verified byte for byte.
+    fn finish(mut self) -> Option<Vec<u8>> {
+        if let Some(previous) = self.previous {
+            if self.prefix == previous.len() {
+                return None;
+            }
+            self.bytes.extend_from_slice(&previous[..self.prefix]);
         }
+        #[cfg(test)]
+        BODY_MATERIALIZED.set(BODY_MATERIALIZED.get() + self.bytes.len());
+        Some(self.bytes)
     }
 }
 
@@ -487,12 +543,7 @@ fn rebuild(
     let mut entries =
         HashMap::with_capacity_and_hasher(infos.len(), foldhash::fast::RandomState::default());
     let mut rows = Vec::with_capacity(infos.len());
-    let mut body = BodyBuilder::new(
-        kept.listed
-            .as_ref()
-            .map(|l| l.body.clone())
-            .unwrap_or_default(),
-    );
+    let mut body = kept.body_builder(key);
     body.append(b"[");
     // the tag sums the entries' hashes: kept up per entry, with no pass
     // over the whole body.
@@ -533,10 +584,7 @@ fn rebuild(
         if let Some(at) = entry.lapses {
             until = until.min(at);
         }
-        if index != 0 {
-            body.append(b",");
-        }
-        body.append(&entry.bytes);
+        body.row(index, &entry.bytes);
         tag = tag.wrapping_add(entry.hash);
         rows.push(Row {
             len: u32::try_from(entry.bytes.len()).unwrap_or(0),
@@ -548,15 +596,10 @@ fn rebuild(
     drop(origins);
     let until = until.min(kept.origins_due.unwrap_or(started));
     body.append(b"]\n");
-    let (body, unchanged) = body.finish();
-    #[cfg(test)]
-    if !unchanged {
-        BODY_MATERIALIZED.set(BODY_MATERIALIZED.get() + body.len());
-    }
+    let body = body.finish();
     kept.entries = entries;
-    if unchanged
-        && let Some(listed) = &mut kept.listed
-        && listed.matches(tag, &rows, &infos)
+    if let Some(listed) = &mut kept.listed
+        && listed.matches(tag, &rows, &infos, body.as_deref())
     {
         listed.key = key;
         listed.until = until;
@@ -564,6 +607,7 @@ fn rebuild(
     }
     let generation = tag;
     let tag = format!("\"{:x}-{tag:016x}\"", kept.entries.len());
+    let body = kept.body_or_previous(body);
     kept.listed = Some(Listed {
         key,
         until,
@@ -881,17 +925,18 @@ mod tests {
                 b"[1,22,333,4444]\n",
                 b"[1,22",
             ] {
-                for chunk in [1, 3, next.len()] {
-                    let mut body = BodyBuilder::new(previous.clone());
+                for (chunk, compare_prefix) in [1, 3, next.len()]
+                    .into_iter()
+                    .flat_map(|chunk| [(chunk, true), (chunk, false)])
+                {
+                    let mut body =
+                        BodyBuilder::new(compare_prefix.then(|| previous.clone()), previous.len());
                     for piece in next.chunks(chunk) {
                         body.append(piece);
                     }
-                    let (built, unchanged) = body.finish();
-                    assert_eq!(built.as_ref(), next);
-                    assert_eq!(unchanged, previous.as_ref() == next);
-                    if unchanged {
-                        assert_eq!(built.as_ptr(), previous.as_ptr());
-                    }
+                    let built = body.finish();
+                    assert_eq!(built.as_deref().unwrap_or(&previous), next);
+                    assert_eq!(built.is_none(), compare_prefix && previous.as_ref() == next);
                 }
             }
         }
@@ -949,7 +994,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "manual scoped performance comparison"]
     async fn bench_expired_listing() {
-        let counts = std::env::var("EV_LISTING_SESSIONS").unwrap_or_else(|_| "10000,50000".into());
         fn report(case: &str, times: &mut [Duration], materialized: Option<usize>) {
             times.sort_unstable();
             let p50 = times[times.len() / 2];
@@ -959,6 +1003,7 @@ mod tests {
                 times.len()
             );
         }
+        let counts = std::env::var("EV_LISTING_SESSIONS").unwrap_or_else(|_| "10000,50000".into());
         for count in counts.split(',').map(|n| n.parse::<usize>().unwrap()) {
             let (_root, app) = finished(count);
             let started = Instant::now();
@@ -976,7 +1021,7 @@ mod tests {
                     .listed
                     .as_mut()
                     .unwrap()
-                    .until = started
+                    .until = started;
             };
             for case in ["warm", "expired", "changed"] {
                 let mut times = Vec::new();
@@ -993,9 +1038,9 @@ mod tests {
                         );
                     }
                     BODY_MATERIALIZED.set(0);
-                    let timer = Instant::now();
+                    let began = Instant::now();
                     let (next, next_tag, _) = listing(&app).unwrap();
-                    let elapsed = timer.elapsed();
+                    let elapsed = began.elapsed();
                     std::hint::black_box(next);
                     assert_eq!(next_tag == tag, case != "changed");
                     tag = next_tag;
