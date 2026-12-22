@@ -1722,6 +1722,8 @@ fn pull_summary() -> (Rig, fake_server::FakeServer) {
     detail["body"] = json!(body);
     detail["head_sha"] = json!("1".repeat(40));
     detail["labels"] = json!(["desk", "server"]);
+    detail["mergeable_state"] = json!("clean");
+    detail["actions"] = json!({"comment":true,"approve":true,"merge":true});
     detail["created_at"] = json!("2026-10-18T10:00:00Z");
     server.set_route(
         "GET",
@@ -1729,6 +1731,8 @@ fn pull_summary() -> (Rig, fake_server::FakeServer) {
         200,
         json!({
             "repository":"example/pulls","item":detail,"complete":true,
+            "head_sha":"1".repeat(40),"base_sha":"2".repeat(40),
+            "viewer":{"login":"eli"},"merge_methods":["squash","rebase"],
             "checks":{"total":2,"items":[
                 {"name":"unit","outcome":"passed"},{"name":"lint","outcome":"failed"}]},
             "comments":[{"author":{"login":"eli"},"body":"A note.","created_at":"2026-10-18T11:00:00Z"}],
@@ -1789,4 +1793,9 @@ fn pull_summary() -> (Rig, fake_server::FakeServer) {
 fn a_steady_pull_summary_frame_allocates_nothing() {
     let (mut rig, _server) = pull_summary();
     assert_eq!(steady(&mut rig, "pull summary"), 0);
+    rig.click_label("Squash and merge");
+    rig.script.advance(std::time::Duration::from_millis(600));
+    rig.nudge();
+    assert!(rig.center_of("Cancel").is_some());
+    assert_eq!(steady(&mut rig, "a merge to confirm"), 0);
 }

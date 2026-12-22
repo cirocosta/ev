@@ -999,12 +999,18 @@ fn scripted_response(shared: &Shared, request: &Request) -> Option<(u16, Value)>
     } else {
         path
     };
-    shared
+    let mut scripted = shared
         .state
         .lock()
         .routes
         .get(&(request.method.clone(), path.to_owned()))
-        .cloned()
+        .cloned()?;
+    // an answer about a write names the id its client chose
+    if scripted.1["id"] == "<asked>" {
+        let asked: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+        scripted.1["id"] = asked["id"].clone();
+    }
+    Some(scripted)
 }
 
 async fn release_scripted_response(shared: &Shared, target: &str) -> bool {

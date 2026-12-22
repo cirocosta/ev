@@ -17,6 +17,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 pub(crate) use super::diff::PullPatch;
 use super::{
     PullTarget,
+    act::{self, Act, Offer},
     diff::Diff,
     page::{bar, file_rows, rule, state, text},
     same_repository,
@@ -92,6 +93,8 @@ pub(super) struct Pull {
     stale: bool,
     target_confirmed: bool,
     start: bool,
+    /// The comment being written, and the write on its way.
+    act: Act,
 }
 
 /// The controls and content shown together in one frame.
@@ -139,6 +142,7 @@ impl Pull {
             stale: false,
             target_confirmed: false,
             start: false,
+            act: Act::default(),
         }
     }
 
@@ -206,10 +210,27 @@ impl Pull {
         ))
     }
 
+    /// The write a button asked for, sent through the scope the
+    /// conversation was read from.
+    pub(super) fn write(&mut self, ticket: u64) -> Option<Request> {
+        if !self.act.queued() {
+            return None;
+        }
+        let scope = self.start_scope()?.clone();
+        Some(Request::Write(scope, self.act.send(ticket)?))
+    }
+
     /// Adopts one reply. The ticket, the target and the route are the fences:
     /// a reply for another read, another pull request or a retired route is
     /// dropped and leaves the readable content alone.
+    #[allow(clippy::too_many_lines)] // one arm per lane, each with its fence
     pub(super) fn answer(&mut self, ticket: u64, answer: PullsAnswer) -> bool {
+        if self.act.sent(ticket) {
+            if self.act.answer(&answer.reply) {
+                self.read_again();
+            }
+            return true;
+        }
         let Some((active, lane)) = self.pending else {
             return false;
         };
@@ -264,6 +285,7 @@ impl Pull {
                         if let (Some(overview), Some(url)) = (&mut overview, &self.url) {
                             overview.keep_links(url);
                         }
+                        self.act.offer(Offer::new(conversation));
                         self.detail = Some(Arc::clone(&reply));
                         self.overview = overview;
                         self.target_confirmed = true;
@@ -378,6 +400,16 @@ impl Pull {
         }
     }
 
+    /// Shows what a write changed. A read already on its way may have been
+    /// answered before the write, so another follows it.
+    fn read_again(&mut self) {
+        if self.pending.is_some() {
+            self.refresh = Refresh::Resolve;
+        } else {
+            self.request_refresh();
+        }
+    }
+
     fn reset_files(&mut self) {
         self.files = None;
         self.patches.clear();
@@ -482,7 +514,7 @@ pub(super) fn show(
 }
 
 /// The reading column's box, centered under the page.
-fn measure() -> Style {
+pub(super) fn measure() -> Style {
     Style::row().size(
         Sizing::grow_between(0.0, crate::theme::page::MEASURE + 2.0 * space::S16),
         Sizing::FIT,
@@ -712,6 +744,8 @@ fn summary_page(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, pull: &mut 
                 summary::show(ui, styles, marks, overview, &mut pull.view.folds, width);
             });
         });
+        let ready = pull.start_scope().is_some();
+        act::show(ui, styles, marks, &mut pull.act, ready, width);
     } else if pull.error.is_none() {
         ui.container(Id::new("column"), &body, |ui| {
             placeholder(ui, styles, pull);

@@ -15,6 +15,8 @@ use crate::common::views::tree_node;
 use crate::common::{Rig, calm, journal};
 use crate::fake_server::{FakeServer, machine, session};
 
+mod act;
+
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const CREATE: &str = "/v1/volume-sessions";
 

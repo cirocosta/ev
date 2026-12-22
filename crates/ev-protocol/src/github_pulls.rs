@@ -1,6 +1,6 @@
-//! Read-only pull request responses from the server's GitHub integration.
+//! Pull requests as the server's GitHub integration reads and writes them.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, PartialEq)]
 pub struct PullPage {
@@ -45,6 +45,9 @@ pub struct PullConversation {
     /// Absent when the head's checks are not known; a known head without
     /// checks has a total of zero.
     pub checks: Option<PullChecks>,
+    /// The ways this repository merges, as [`PullChange::Merge`] names them.
+    #[serde(default)]
+    pub merge_methods: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -62,6 +65,82 @@ pub struct PullDescription {
     pub merged_at: Option<String>,
     pub merged_by: Option<Author>,
     pub closed_at: Option<String>,
+    /// GitHub's word on merging it now: `clean`, `unstable`, `blocked`,
+    /// `behind`, `dirty`, `draft`, or `unknown` while it still computes.
+    pub mergeable_state: Option<String>,
+    #[serde(default)]
+    pub actions: PullActions,
+}
+
+/// What the server's account may do. An older server names fewer.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PullActions {
+    pub comment: bool,
+    pub approve: bool,
+    pub merge: bool,
+}
+
+/// One write to a pull request. Sent again under the same `id`, it answers
+/// what became of the first and is never applied twice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PullWrite {
+    pub id: String,
+    pub number: u64,
+    #[serde(flatten)]
+    pub change: PullChange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind")]
+pub enum PullChange {
+    #[serde(rename = "comment.create")]
+    Comment { body: String },
+    /// A review of one commit, by the account named.
+    #[serde(rename = "review.create")]
+    Review {
+        event: ReviewEvent,
+        commit_id: String,
+        review_login: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        body: String,
+    },
+    /// A merge of one head: a later push stops it.
+    #[serde(rename = "pull.merge")]
+    Merge {
+        commit_id: String,
+        merge_method: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ReviewEvent {
+    #[serde(rename = "APPROVE")]
+    Approve,
+}
+
+/// What became of a write.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct PullOperation {
+    pub id: String,
+    pub phase: PullPhase,
+    pub error: Option<PullRefusal>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PullPhase {
+    Applied,
+    /// Refused, or not sent: nothing changed.
+    Rejected,
+    /// Not known to be either; asking again may tell.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct PullRefusal {
+    pub message: String,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -164,6 +243,55 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_write_names_its_kind_beside_its_fields() {
+        let write = |change| {
+            serde_json::to_value(PullWrite {
+                id: "a".into(),
+                number: 3,
+                change,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            write(PullChange::Comment { body: "hi".into() }),
+            json!({"id": "a", "number": 3, "kind": "comment.create", "body": "hi"})
+        );
+        assert_eq!(
+            write(PullChange::Review {
+                event: ReviewEvent::Approve,
+                commit_id: "c".into(),
+                review_login: "me".into(),
+                body: String::new(),
+            }),
+            json!({"id": "a", "number": 3, "kind": "review.create", "event": "APPROVE",
+                "commit_id": "c", "review_login": "me"})
+        );
+        assert_eq!(
+            write(PullChange::Merge {
+                commit_id: "c".into(),
+                merge_method: "squash".into(),
+            }),
+            json!({"id": "a", "number": 3, "kind": "pull.merge", "commit_id": "c",
+                "merge_method": "squash"})
+        );
+    }
+
+    #[test]
+    fn a_write_still_on_its_way_is_not_known() {
+        for (phase, read) in [
+            ("applied", PullPhase::Applied),
+            ("rejected", PullPhase::Rejected),
+            ("unknown", PullPhase::Unknown),
+            ("queued", PullPhase::Unknown),
+            ("claimed", PullPhase::Unknown),
+        ] {
+            let status: PullOperation =
+                serde_json::from_value(json!({"id": "a", "phase": phase, "error": null})).unwrap();
+            assert_eq!(status.phase, read, "{phase}");
+        }
+    }
 
     fn conversation(comments: &serde_json::Value, reviews: &serde_json::Value) -> PullConversation {
         serde_json::from_value(json!({

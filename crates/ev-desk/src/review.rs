@@ -18,6 +18,7 @@ use crate::{
     wiring::{Mail, PullsAnswer},
 };
 
+mod act;
 mod body;
 mod diff;
 pub(crate) mod gallery;
@@ -1585,13 +1586,22 @@ impl Desk {
         });
         if ui.presentation_visible() {
             if review.pull.is_some() {
-                let ticket = review.ticket + 1;
-                let request = review
-                    .pull
-                    .as_mut()
-                    .and_then(|pull| pull.request(&review.root, ticket));
-                if let Some(request) = request {
+                let next = |review: &mut Review, write: bool| {
+                    let ticket = review.ticket + 1;
+                    let pull = review.pull.as_mut()?;
+                    let request = if write {
+                        pull.write(ticket)
+                    } else {
+                        pull.request(&review.root, ticket)
+                    }?;
                     review.ticket = ticket;
+                    Some((ticket, request))
+                };
+                // a write has its own lane: it never waits for a read
+                for (ticket, request) in [next(review, true), next(review, false)]
+                    .into_iter()
+                    .flatten()
+                {
                     let inbox = Arc::clone(&self.inbox);
                     let waker = self.cx.waker.clone();
                     self.wiring.hub().github_pulls(

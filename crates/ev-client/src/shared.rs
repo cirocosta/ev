@@ -687,6 +687,32 @@ impl Transport {
         .await
     }
 
+    /// Sends one write, or learns what became of it when its id was sent
+    /// before. The server asks GitHub more than once on the way, so it has
+    /// longer than a read.
+    pub async fn github_pull_write(
+        &self,
+        repo: &ev_protocol::git_review::GitHubRepository,
+        write: &ev_protocol::github_pulls::PullWrite,
+    ) -> Result<ev_protocol::github_pulls::PullOperation, Error> {
+        let path = format!(
+            "/v1/github/repos/{}/{}/operations",
+            crate::escape(&repo.owner),
+            crate::escape(&repo.name)
+        );
+        let request = self
+            .request(reqwest::Method::POST, &path)
+            .header("Content-Type", "application/json")
+            .body(Bytes::from(encode(write)?));
+        let reply = self
+            .exchange_within(request, 1 << 20, Duration::from_secs(90))
+            .await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        decode_off_worker(&path, reply.body).await
+    }
+
     pub async fn github_pull_files(
         &self,
         repo: &ev_protocol::git_review::GitHubRepository,

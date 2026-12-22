@@ -7,7 +7,10 @@ use ev_live::{
     Batch, BoxFuture, DirectoryUpdate, RequestError, SessionKey, Source,
     github_pulls::{ConversationFailure, ConversationFailureKind, Reply, Request, Scope},
 };
-use ev_protocol::git_review::{Answer, GitHubRepository, Operation, Query, Repository};
+use ev_protocol::{
+    git_review::{Answer, GitHubRepository, Operation, Query, Repository},
+    github_pulls::{PullChange, PullOperation, PullPhase, PullRefusal},
+};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::mpsc::Sender;
@@ -69,6 +72,8 @@ fn conversation(number: u64) -> Value {
     item["head"] = json!({"ref": "dot/2019-shutdown-cancel-all", "label": "cirocosta:dot/2019-shutdown-cancel-all"});
     item["base"] = json!({"ref": "main", "label": "cirocosta:main"});
     item["additions"] = json!(51);
+    item["mergeable_state"] = json!(if rich { "unstable" } else { "blocked" });
+    item["actions"] = json!({"comment": true, "approve": matches!(number, 41 | 36), "merge": matches!(number, 42 | 36)});
     item["deletions"] = json!(3);
     item["labels"] = json!(if rich { vec!["desk", "server"] } else { vec![] });
     item["requested_reviewers"] = json!(if number == 41 { vec!["riley"] } else { vec![] });
@@ -121,7 +126,7 @@ fn conversation(number: u64) -> Value {
     };
     json!({
         "repository": "example/ev", "item": item, "complete": true,
-        "viewer": {"login": "cirocosta"},
+        "viewer": {"login": "cirocosta"}, "merge_methods": ["squash", "merge", "rebase"],
         "head_sha": "1".repeat(40), "base_sha": "2".repeat(40),
         "commits": commits, "checks": checks,
         "comments": comments, "reviews": reviews, "threads": threads,
@@ -219,7 +224,7 @@ impl Source for Fixture {
             Request::Page(..) => Reply::Page(
                 serde_json::from_value(json!({
                     "repository": "example/ev", "source": "warm", "has_more": false,
-                    "items": (37..=42).rev().map(item).collect::<Vec<_>>(),
+                    "items": (36..=42).rev().map(item).collect::<Vec<_>>(),
                 }))
                 .expect("page"),
             ),
@@ -230,6 +235,22 @@ impl Source for Fixture {
             }),
             Request::Conversation(_, number) => {
                 Reply::Conversation(serde_json::from_value(conversation(number)).expect("detail"))
+            }
+            Request::Write(_, write) => {
+                let (phase, error) = match write.change {
+                    PullChange::Comment { .. } => (PullPhase::Unknown, None),
+                    _ => (
+                        PullPhase::Rejected,
+                        Some(PullRefusal {
+                            message: "the pull request has new commits; nothing was sent".into(),
+                        }),
+                    ),
+                };
+                Reply::Written(PullOperation {
+                    id: write.id,
+                    phase,
+                    error,
+                })
             }
             Request::Files(..) => Reply::Files(serde_json::from_value(files()).expect("files")),
         };
@@ -299,52 +320,96 @@ fn pull(width: u16, height: u16, dark: bool, number: u64) -> Window {
     window
 }
 
-#[test]
-#[ignore = "explicit offscreen Metal capture; EV_PULLS_CAPTURE names the output directory"]
-fn pulls_captures() {
+/// Every scene in one size and ink. Each has its own test, so the four
+/// draw side by side.
+#[allow(clippy::too_many_lines)] // one scene after another
+fn capture(size: &str, width: u16, ink: &str, dark: bool) {
     let output = std::env::var_os("EV_PULLS_CAPTURE").expect("capture directory");
     let output = Path::new(&output);
     std::fs::create_dir_all(output).unwrap();
-    for (size, width) in [("wide", 1180), ("narrow", 620)] {
-        for (ink, dark) in [("light", false), ("dark", true)] {
-            let save = |window: &mut Window, name: &str| {
-                window.save(output, &format!("{size}-{ink}-{name}"));
-            };
-            let mut window = open(width, 760, dark);
-            save(&mut window, "01-list");
-            let mut window = pull(width, 760, dark, 42);
-            save(&mut window, "02-open");
-            if click(&mut window, "1 of 5 checks failed") {
-                save(&mut window, "03-checks");
-                click(&mut window, "1 of 5 checks failed");
-            }
-            let mut window = pull(width, 1900, dark, 42);
-            save(&mut window, "04-open-whole");
-            if click(&mut window, "View more") {
-                save(&mut window, "05-more");
-            }
-            let mut window = pull(width, 760, dark, 42);
-            window.send(Event::Scroll(
-                Scroll::new((0.0, -600.0), ScrollUnit::Pixels)
-                    .with_position((f32::from(width) / 2.0, 500.0)),
-            ));
-            settle(&mut window);
-            save(&mut window, "06-scrolled");
-            for (name, number) in [
-                ("07-draft", 41),
-                ("08-merged", 40),
-                ("09-closed", 39),
-                ("10-loading", 38),
-                ("11-failed", 37),
-            ] {
-                let mut window = pull(width, 760, dark, number);
-                save(&mut window, name);
-            }
-            let mut window = pull(width, 760, dark, 42);
-            assert!(click(&mut window, "Changes"));
-            save(&mut window, "12-changes");
-            let mut window = listed(width, 760, dark, true);
-            save(&mut window, "13-list-failed");
-        }
+    let save = |window: &mut Window, name: &str| {
+        window.save(output, &format!("{size}-{ink}-{name}"));
+    };
+    let mut window = open(width, 760, dark);
+    save(&mut window, "01-list");
+    let mut window = pull(width, 760, dark, 42);
+    save(&mut window, "02-open");
+    if click(&mut window, "1 of 5 checks failed") {
+        save(&mut window, "03-checks");
+        click(&mut window, "1 of 5 checks failed");
     }
+    let mut window = pull(width, 1900, dark, 42);
+    save(&mut window, "04-open-whole");
+    if click(&mut window, "View more") {
+        save(&mut window, "05-more");
+    }
+    let mut window = pull(width, 760, dark, 42);
+    window.send(Event::Scroll(
+        Scroll::new((0.0, -600.0), ScrollUnit::Pixels)
+            .with_position((f32::from(width) / 2.0, 500.0)),
+    ));
+    settle(&mut window);
+    save(&mut window, "06-scrolled");
+    for (name, number) in [
+        ("07-draft", 41),
+        ("08-merged", 40),
+        ("09-closed", 39),
+        ("10-loading", 38),
+        ("11-failed", 37),
+    ] {
+        let mut window = pull(width, 760, dark, number);
+        save(&mut window, name);
+    }
+    let mut window = pull(width, 760, dark, 42);
+    assert!(click(&mut window, "Changes"));
+    save(&mut window, "12-changes");
+    let mut window = listed(width, 760, dark, true);
+    save(&mut window, "13-list-failed");
+    let mut window = pull(width, 760, dark, 42);
+    assert!(click(&mut window, "Write a comment…"));
+    window.send(Event::Text(
+        ev_host::TextEvent::Commit(
+            "The shutdown order reads well now.\n\nOne question: does the bug worker still \
+             close last when the first session never settles, or does it wait behind it?"
+                .into(),
+        ),
+        ev_host::Time::default(),
+    ));
+    settle(&mut window);
+    save(&mut window, "14-comment");
+    assert!(click(&mut window, "Comment"));
+    save(&mut window, "15-lost");
+    let mut window = pull(width, 760, dark, 42);
+    assert!(click(&mut window, "Squash and merge"));
+    window.script.advance(Duration::from_millis(600));
+    settle(&mut window);
+    save(&mut window, "16-confirm");
+    assert!(click(&mut window, "Squash and merge"));
+    save(&mut window, "17-refused");
+    let mut window = pull(width, 760, dark, 36);
+    save(&mut window, "18-blocked");
+}
+
+#[test]
+#[ignore = "explicit offscreen Metal capture; EV_PULLS_CAPTURE names the output directory"]
+fn pulls_captures_wide_light() {
+    capture("wide", 1180, "light", false);
+}
+
+#[test]
+#[ignore = "explicit offscreen Metal capture; EV_PULLS_CAPTURE names the output directory"]
+fn pulls_captures_wide_dark() {
+    capture("wide", 1180, "dark", true);
+}
+
+#[test]
+#[ignore = "explicit offscreen Metal capture; EV_PULLS_CAPTURE names the output directory"]
+fn pulls_captures_narrow_light() {
+    capture("narrow", 620, "light", false);
+}
+
+#[test]
+#[ignore = "explicit offscreen Metal capture; EV_PULLS_CAPTURE names the output directory"]
+fn pulls_captures_narrow_dark() {
+    capture("narrow", 620, "dark", true);
 }

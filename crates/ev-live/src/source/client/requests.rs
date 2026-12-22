@@ -1316,6 +1316,7 @@ pub(super) async fn git_review(
         .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
+#[allow(clippy::too_many_lines)] // one arm per request, each with its fence
 pub(super) async fn github_pulls(
     inner: Arc<Inner>,
     machine: Arc<str>,
@@ -1411,6 +1412,16 @@ pub(super) async fn github_pulls(
                     .await
                     .map_err(client_error)?,
             )
+        }
+        Request::Write(scope, write) if scope.machine == machine && scope.route == current => {
+            // the write went out through this route: what became of it is
+            // worth hearing even if the route has been replaced since.
+            return route
+                .transport
+                .github_pull_write(&scope.repository, &write)
+                .await
+                .map(Reply::Written)
+                .map_err(|error| failure(&error, true, false));
         }
         _ => return Err(moved()),
     };

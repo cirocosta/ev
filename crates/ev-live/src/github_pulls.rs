@@ -1,9 +1,9 @@
-//! Pull reads stay on the endpoint that resolved the worktree.
+//! Pull reads and writes stay on the endpoint that resolved the worktree.
 use std::sync::Arc;
 
 use ev_protocol::{
     git_review::GitHubRepository,
-    github_pulls::{PullConversation, PullFiles, PullPage},
+    github_pulls::{PullConversation, PullFiles, PullOperation, PullPage, PullWrite},
 };
 
 use crate::DirectoryRoute;
@@ -20,6 +20,7 @@ pub enum Request {
     Page(Scope, PageRequest),
     Conversation(Scope, u64),
     Files(Scope, u64, u32),
+    Write(Scope, PullWrite),
 }
 
 pub enum PageRequest {
@@ -34,6 +35,7 @@ pub enum Reply {
     PagingConflict(String),
     Conversation(Box<PullConversation>),
     Files(PullFiles),
+    Written(PullOperation),
     /// The read of one conversation produced no conversation. The kind says
     /// whether the owner confirmed that this pull request is unavailable or
     /// whether the read may succeed again.

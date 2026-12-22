@@ -537,6 +537,11 @@ fn pull_answer(
             "repository":REPO,"source":"warm","has_more":false,
             "items": if state == 2 { vec![] } else { vec![item, json!({"number":41,"title":"Document checkout selection","state":"draft","author":{"login":"eli"}})] },
         })).expect("synthetic pull page")),
+        Request::Write(_, write) => Reply::Written(ev_protocol::github_pulls::PullOperation {
+            id: write.id.clone(),
+            phase: ev_protocol::github_pulls::PullPhase::Applied,
+            error: None,
+        }),
         Request::Files(_, number, page) => Reply::Files(serde_json::from_value(json!({
             "repository": REPO, "number": number, "page": page, "next": null,
             "head_sha": "1".repeat(40), "base_sha": "2".repeat(40),
@@ -547,9 +552,13 @@ fn pull_answer(
         })).expect("synthetic pull files")),
         Request::Conversation(..) => {
             let mut item = item;
+            item["mergeable_state"] = json!("clean");
+            item["actions"] = json!({"comment":true,"approve":true,"merge":true});
+            item["base"] = json!({"ref":"main"});
             item["body"] = json!("Keep the selected worktree when the repository is refreshed. A late response from another machine must not replace the current selection.");
             Reply::Conversation(serde_json::from_value(json!({
                 "repository":REPO,"item":item,"complete":true,
+                "viewer":{"login":"eli"},"merge_methods":["squash","merge","rebase"],
                 "head_sha": "1".repeat(40), "base_sha": "2".repeat(40),
                 "comments":[
                     {"author":{"login":"eli"},"body":"Verified the same PR number on both machines. The `select` check needs [the route](https://example.com/route) to stay current.","created_at":"2026-10-18T14:03:00Z"},
