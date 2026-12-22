@@ -179,6 +179,45 @@ fn github_mcp_reads_long_bodies_and_late_upstream_comments() {
     assert_eq!(page["next"], 52);
 }
 
+/// `get_body` of `o/r` over `fixture`, with errors as text.
+fn read_body(fixture: &Fixture, arguments: &Value) -> std::result::Result<Value, String> {
+    use ev_mcp::Builtin as _;
+    let home = home();
+    let service = Arc::new(service(fixture, home.path(), "test-token"));
+    crate::github::mcp::GithubMcp::new(service, new_id())
+        .call("get_body", arguments, &AtomicBool::new(false))
+        .map(|result| result.data.unwrap())
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn github_mcp_an_unreadable_body_is_not_an_empty_one() {
+    use crate::github::tests::{Reply, Request, World};
+    fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
+        match request.path.as_str() {
+            "/repos/o/r/issues/20" => Reply::Text(200, "not JSON".into()),
+            "/repos/o/r/issues/21" => Reply::Json(200, json!({"number":21})),
+            "/repos/o/r/issues/22" => Reply::Json(200, json!({"number":22,"body":7})),
+            "/repos/o/r/issues/23" => Reply::Json(200, json!({"number":23,"body":null})),
+            "/repos/o/r/issues/24" => Reply::Json(200, json!({"number":24,"body":"short"})),
+            _ => github(world, request, url),
+        }
+    }
+    let fixture = Fixture::start(upstream);
+    let issue = |number: u64| {
+        read_body(
+            &fixture,
+            &json!({"repository":"o/r","section":"issue","number":number}),
+        )
+    };
+    for number in [20, 21, 22] {
+        let error = issue(number).expect_err("an unreadable body");
+        assert!(error.contains("unreadable"), "{number}: {error}");
+    }
+    assert_eq!(issue(23).unwrap()["body"], "");
+    assert_eq!(issue(24).unwrap()["body"], "short");
+}
+
 #[test]
 #[allow(clippy::too_many_lines)] // one session follows the complete approval and observation workflow
 fn github_mcp_session_discovers_reads_approves_and_observes_without_reposting() {

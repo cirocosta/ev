@@ -632,7 +632,15 @@ impl Service {
         if rest == "/pulls" {
             self.note_pull_list_denial(access, &answer);
         }
-        check(answer, what)
+        let answer = check(answer, what)?;
+        // `request` reads a corrupt body as null, which no read answers:
+        // taken as data, it would pass for an empty item.
+        if answer.body.is_null() {
+            return Err(SessionError::unavailable(format!(
+                "GitHub returned an unreadable answer for {what}"
+            )));
+        }
+        Ok(answer)
     }
 
     /// Every page of a list, up to `pages`. The flag says whether the list

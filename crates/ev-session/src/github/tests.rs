@@ -1423,6 +1423,34 @@ fn an_issue_update_does_not_edit_a_pull_request() {
 }
 
 #[test]
+fn an_unreadable_target_does_not_let_an_issue_update_through() {
+    fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.method == "GET" && request.path == "/repos/o/r/issues/3" {
+            return Reply::Text(200, "not JSON".into());
+        }
+        github(world, request, url)
+    }
+    let fixture = Fixture::start(upstream);
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let error = run(service.submit(
+        OWNER,
+        REPO,
+        "mcp",
+        OperationRequest {
+            id: "ea".repeat(16),
+            kind: "issue.update".into(),
+            number: Some(3),
+            state: Some("closed".into()),
+            ..Default::default()
+        },
+    ))
+    .expect_err("the target may be a pull request");
+    assert!(error.message.contains("unreadable"), "{}", error.message);
+    assert_eq!(writes_to(&fixture), 0);
+}
+
+#[test]
 fn github_mcp_status_never_dispatches_a_queued_operation() {
     let fixture = Fixture::start(github);
     let home = home();

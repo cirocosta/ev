@@ -163,7 +163,15 @@ impl GithubMcp {
                 let answer = service
                     .get(&access, &path, &[], "the discussion item")
                     .await?;
-                let body = super::text(&answer.body, "body");
+                let body = match answer.body.get("body") {
+                    Some(Value::Null) => "",
+                    Some(Value::String(body)) => body,
+                    _ => {
+                        return Err(crate::SessionError::unavailable(
+                            "GitHub returned an unreadable body",
+                        ));
+                    }
+                };
                 let body = if a.section.as_deref() == Some("reviews") {
                     super::strip_review_wrapper(body).to_owned()
                 } else {
