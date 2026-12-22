@@ -164,8 +164,8 @@ struct AssistantPage<Page: View>: View {
     /// The session the lists have for it, shown when the server does not
     /// answer: its page says how the connection fares.
     let known: SessionInfo?
-    /// The session to open on without asking, when it is already known.
-    var opened: SessionInfo?
+    /// The authoritative session returned for this visit, independent of the list.
+    let opened: SessionInfo?
     let visit: @MainActor (ChapterVisit) -> Void
     @ViewBuilder let page: (SessionInfo, _ draft: String) -> Page
     @State private var session: SessionInfo?
@@ -188,7 +188,7 @@ struct AssistantPage<Page: View>: View {
                             let server = client.endpoint.baseURL
                             visit(ChapterVisit(
                                 from: SessionRef(server: server, id: session.id),
-                                to: SessionRef(server: server, id: next.id)
+                                next: next
                             ))
                         }
                     ))
@@ -237,7 +237,11 @@ struct NextChapter {
 
 struct ChapterVisit: Hashable {
     let from: SessionRef
-    let to: SessionRef
+    /// The exact successor the server already returned. The catalogue can
+    /// be behind it while a session is open.
+    let next: SessionInfo
+
+    var to: SessionRef { SessionRef(server: from.server, id: next.id) }
 }
 
 extension EnvironmentValues {

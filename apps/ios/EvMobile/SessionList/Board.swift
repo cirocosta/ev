@@ -147,7 +147,7 @@ struct Board: View {
                 .navigationDestination(for: ChapterVisit.self) { visit in
                     on(visit.to.server) { client in
                         // it can end too, so it follows as the first page does.
-                        assistant(client, known: nil, opened: model.session(visit.to))
+                        assistant(client, known: nil, opened: visit.next)
                             .environment(\.coveredChapter, visit.from)
                     }
                 }

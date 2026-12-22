@@ -47,6 +47,38 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertEqual(finalPosts, initialPosts, "navigation must neither retry A nor send to B")
     }
 
+    func testVisitingKnownSuccessorDoesNotAskForItAgain() async throws {
+        let address = try await fixture(mode: "catalogue-lag")
+        let app = openAssistant(address)
+        let composer = app.textViews["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        composer.tap()
+        dismissKeyboardTip(in: app)
+        composer.typeText("keep this on chapter A")
+        app.buttons["Send"].firstMatch.tap()
+        let retry = app.buttons["Retry"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        let newer = app.buttons["View newer messages"].firstMatch
+        XCTAssertTrue(newer.waitForExistence(timeout: 10))
+        newer.tap()
+        let b = app.navigationBars["Chapter B"]
+        guard b.waitForExistence(timeout: 10) else {
+            keep("known-successor-unavailable", of: app)
+            XCTFail("Use the successor already returned, even if the list is stale and lookup is now unavailable")
+            return
+        }
+        XCTAssertFalse(retry.exists)
+        keep("known-successor", of: app)
+        // Returning to A can refresh its successor; opening B must not.
+        let url = try XCTUnwrap(URL(string: address + "/fixture/successor-lookups"))
+        let (data, _) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual(try JSONDecoder().decode(Int.self, from: data), 1, "no second lookup to open B")
+        b.buttons.firstMatch.tap()
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        let sent = try await posts(address)
+        XCTAssertEqual(sent.count, 1, "visiting B never resends work")
+    }
+
     func testSettlementUnderNewerChapterKeepsIndependentDraft() async throws {
         let address = try await fixture(mode: "late")
         let app = openAssistant(address)
