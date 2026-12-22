@@ -82,12 +82,12 @@ impl Service {
                 Ok(rows)
             }
         };
-        let (comments, reviews, inline) = tokio::try_join!(
+        let (comments, reviews, inline, resolution) = tokio::try_join!(
             pages(format!("/issues/{number}/comments"), "comments"),
             pages(format!("/pulls/{number}/reviews"), "reviews"),
             pages(format!("/pulls/{number}/comments"), "review comments"),
+            async { Ok(self.resolution(&access, number).await) },
         )?;
-        let resolution = self.resolution(&access, number).await;
         let captured_at = crate::now();
         let state = super::summary(&detail, super::Kind::Pull)["state"].clone();
         let metadata = json!({
