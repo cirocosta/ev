@@ -867,25 +867,31 @@ fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> (Vec<Match>, usi
     }
     let average =
         docs.iter().map(|(_, terms)| terms.len()).sum::<usize>() as f64 / docs.len() as f64;
-    let mut ranked = docs
+    let weights: Vec<_> = words
         .iter()
+        .map(|word| {
+            let df = docs
+                .iter()
+                .filter(|(_, terms)| terms.contains(word))
+                .count() as f64;
+            let idf = (1.0 + (docs.len() as f64 - df + 0.5) / (df + 0.5)).ln();
+            (word, idf)
+        })
+        .collect();
+    let mut ranked = docs
+        .into_iter()
         .filter_map(|(item, terms)| {
             let exact = item.remote_name.eq_ignore_ascii_case(query);
             let mut score = 0.0;
-            for word in &words {
+            for &(word, idf) in &weights {
                 let tf = terms.iter().filter(|s| *s == word).count() as f64;
                 if tf == 0.0 {
                     continue;
                 }
-                let df = docs
-                    .iter()
-                    .filter(|(_, terms)| terms.contains(word))
-                    .count() as f64;
-                let idf = (1.0 + (docs.len() as f64 - df + 0.5) / (df + 0.5)).ln();
                 score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * terms.len() as f64 / average));
             }
             if query.is_empty() || exact || score > 0.0 {
-                Some((item.clone(), exact, score))
+                Some((item, exact, score))
             } else {
                 None
             }
@@ -2452,6 +2458,32 @@ done
         assert!(a.len() <= 64);
         assert!(tool_name("abcdefghijklmnopqrstuvwx12345678", &"x".repeat(1024)).len() <= 64);
     }
+    #[test]
+    fn discovery_keeps_exact_matches_and_deterministic_ties() {
+        let item = |server: &str, remote: &str, description: &str| {
+            (
+                Match {
+                    server: server.into(),
+                    remote_name: remote.into(),
+                    description: description.into(),
+                },
+                json!({"properties":{"filePath":{"type":"string"}}}),
+            )
+        };
+        let documents = vec![
+            item("z", "same", "Read file"),
+            item("a", "same", "Read file"),
+            item("b", "read_file", "Control item"),
+        ];
+        let (results, omitted) = rank_matches(documents, "read_file");
+        let names: Vec<_> = results
+            .iter()
+            .map(|item| (item.server.as_str(), item.remote_name.as_str()))
+            .collect();
+        assert_eq!(names, [("b", "read_file"), ("a", "same"), ("z", "same")]);
+        assert_eq!(omitted, 0);
+    }
+
     #[test]
     fn discovery_uses_property_names_not_schema_values() {
         let documents = vec![(
