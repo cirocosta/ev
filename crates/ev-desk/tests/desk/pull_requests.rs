@@ -68,6 +68,21 @@ fn wait_label(rig: &mut Rig, label: &str) {
     panic!("missing {label}");
 }
 
+/// Waits until a session can start from the pull request. The button that
+/// cannot yet shows the same words under another name, so the words alone
+/// do not say it takes a click.
+fn wait_ready(rig: &mut Rig) {
+    for _ in 0..250 {
+        rig.nudge();
+        if rig.center_of("Session not ready").is_none() && rig.center_of("Start session").is_some()
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the session never became ready to start");
+}
+
 /// Clicks a row below the tab strip, never the pull tab that may carry the
 /// same words.
 fn click_row(rig: &mut Rig, label: &str) {
@@ -177,7 +192,7 @@ fn late_same_number_detail_does_not_cross_worktrees() {
             }
         }
     }
-    wait_label(&mut rig, "Start session");
+    wait_ready(&mut rig);
     a.block_on(async {
         tokio::time::timeout(Duration::from_secs(3), held.entered)
             .await
@@ -288,7 +303,7 @@ fn staged_start_cannot_cross_a_replaced_endpoint() {
         format!("{pulls}?page=1&warm=1")
     );
     click_row(&mut rig, "#42 Fix old-endpoint");
-    wait_label(&mut rig, "Start session");
+    wait_ready(&mut rig);
     rig.click_label("Start session");
     let route = source.directory_route("ssh:beta").unwrap();
     assert!(route.is_current());
