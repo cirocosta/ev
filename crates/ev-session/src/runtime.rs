@@ -1529,7 +1529,7 @@ impl Session {
             match tools.effect(call) {
                 Err(error) => ev_tools::ToolResult::failure(error),
                 Ok(effect) => {
-                    match self.permit_tool(tools, call, effect.as_deref(), settings, &[cancel])? {
+                    match self.permit_tool(tools, call, effect.as_deref(), settings, cancel)? {
                         Ok(()) => {
                             if tools.local_file_mutation(call) {
                                 publication = Some(ev_tools::files::coordination::publication());
@@ -1567,20 +1567,27 @@ impl Session {
         }
         Ok(owner.state.last_seq)
     }
+    /// `permit` for a call of `tools`, some of which prepare what a person
+    /// must approve in every permission mode.
     pub(crate) fn permit_tool(
         &self,
         tools: &ev_tools::ToolSet,
         call: &ToolCall,
         effect: Option<&str>,
         settings: &Settings,
-        cancels: &[&AtomicBool],
-    ) -> Result<std::result::Result<(), &'static str>> {
-        match effect {
-            Some(effect) if tools.requires_approval(call) => {
-                self.approve_any(call, effect, true, cancels)
-            }
-            _ => self.permit(call, effect, settings, cancels),
-        }
+        cancel: &AtomicBool,
+    ) -> Result<std::result::Result<(), String>> {
+        // a read-only session asks no one, so nothing is prepared for it.
+        let preview = effect
+            .filter(|_| refuses(settings).is_none())
+            .and_then(|_| tools.approval_preview(call, cancel));
+        let permitted = match preview {
+            Some(Ok(preview)) => self.approve_any(call, &preview, true, &[cancel])?,
+            Some(Err(_)) if cancel.load(Ordering::Acquire) => Err(INTERRUPTED),
+            Some(Err(error)) => return Ok(Err(error.to_string())),
+            None => self.permit(call, effect, settings, &[cancel])?,
+        };
+        Ok(permitted.map_err(str::to_owned))
     }
 
     /// Decides whether `call` may run, given the `effect` its tool names.
@@ -1627,6 +1634,11 @@ impl Session {
         let mut owner = lock(&self.inner);
         if let Some(reason) = refuses(&owner.state.view.session.settings) {
             return Ok(Err(reason));
+        }
+        // an interrupt can arrive while the call is prepared; its turn is
+        // over, so no approval is left for a person to find.
+        if cancels.iter().any(|cancel| cancel.load(Ordering::Acquire)) {
+            return Ok(Err(INTERRUPTED));
         }
         owner.decision = None;
         let mut approval =

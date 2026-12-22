@@ -415,7 +415,7 @@ impl<'a> Host<'a> {
                     &call,
                     effect.as_deref(),
                     self.settings,
-                    &[self.cancel],
+                    self.cancel,
                 );
                 match permitted {
                     Err(error) => {

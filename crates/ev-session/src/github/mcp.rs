@@ -34,14 +34,20 @@ impl GithubMcp {
         args: &Value,
         repo: &str,
         description: &str,
+        cancel: &AtomicBool,
     ) -> Result<String> {
         let (owner, name) = repository(repo).map_err(|e| Error(e.to_string()))?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let access = runtime
-            .block_on(self.service.approval_access(owner, name))
-            .map_err(|e| Error(e.to_string()))?;
+        let access = runtime.block_on(async {
+            tokio::select! {
+                access = self.service.approval_access(owner, name) => {
+                    access.map_err(|e| Error(e.to_string()))
+                }
+                () = cancelled(cancel) => Err(Error("GitHub approval preview cancelled".into())),
+            }
+        })?;
         let base = |url: &str| -> Result<String> {
             let mut url = reqwest::Url::parse(url).map_err(|e| Error(e.to_string()))?;
             let _ = url.set_username("");
@@ -601,6 +607,20 @@ fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
     Ok(out)
 }
 
+/// The repository and the action of a call that a person must approve.
+fn needs_approval(tool: &str, args: &Value) -> Option<Result<(String, &'static str)>> {
+    if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
+        return Some(write_args(args, kind).map(|(repo, _)| (repo, description)));
+    }
+    (tool == "get_job_log").then(|| {
+        let read = read_args(tool, args)?;
+        Ok((
+            read.repository,
+            "Read an Actions job log window into the model context and session journal",
+        ))
+    })
+}
+
 impl Builtin for GithubMcp {
     fn name(&self) -> &'static str {
         SERVER
@@ -621,29 +641,23 @@ impl Builtin for GithubMcp {
         tools
     }
 
-    fn requires_approval(&self, tool: &str) -> bool {
-        tool == "get_job_log" || WRITES.iter().any(|entry| entry.0 == tool)
+    fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>> {
+        if let Some(needed) = needs_approval(tool, args) {
+            return needed.map(|(repo, description)| Some(format!("{description} in {repo}")));
+        }
+        read_args(tool, args).map(|_| None)
     }
 
-    fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>> {
-        if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
-            let (repo, _) = write_args(args, kind)?;
-            return self
-                .remember_preview(tool, args, &repo, description)
-                .map(Some);
-        }
-        let read = read_args(tool, args)?;
-        if tool == "get_job_log" {
-            return self
-                .remember_preview(
-                    tool,
-                    args,
-                    &read.repository,
-                    "Read an Actions job log window into the model context and session journal",
-                )
-                .map(Some);
-        }
-        Ok(None)
+    fn approval_preview(
+        &self,
+        tool: &str,
+        args: &Value,
+        cancel: &AtomicBool,
+    ) -> Option<Result<String>> {
+        let needed = needs_approval(tool, args)?;
+        Some(needed.and_then(|(repo, description)| {
+            self.remember_preview(tool, args, &repo, description, cancel)
+        }))
     }
 
     fn call(&self, tool: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {

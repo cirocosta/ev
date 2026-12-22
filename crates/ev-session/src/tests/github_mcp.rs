@@ -100,10 +100,13 @@ fn github_mcp_job_log_requires_the_approved_instance_and_window() {
     let tools =
         crate::github::mcp::GithubMcp::new(Arc::new(service(&old, home.path(), "token")), new_id());
     let args = json!({"repository":"o/r","job_id":501,"offset":8});
-    let preview = tools.effect("get_job_log", &args).unwrap().unwrap();
+    let cancel = AtomicBool::new(false);
+    let preview = tools
+        .approval_preview("get_job_log", &args, &cancel)
+        .unwrap()
+        .unwrap();
     assert!(preview.contains("as \"owner\""));
     assert!(preview.contains("\"offset\": 8"));
-    let cancel = AtomicBool::new(false);
     assert!(
         tools
             .call(
@@ -115,7 +118,10 @@ fn github_mcp_job_log_requires_the_approved_instance_and_window() {
             .to_string()
             .contains("preview")
     );
-    tools.effect("get_job_log", &args).unwrap();
+    tools
+        .approval_preview("get_job_log", &args, &cancel)
+        .unwrap()
+        .unwrap();
     service(&new, home.path(), "token");
     assert!(
         tools
@@ -135,12 +141,16 @@ fn github_mcp_rejects_an_account_change_after_preview() {
     let configured = Arc::new(service(&fixture, home.path(), "old-token"));
     let tools = crate::github::mcp::GithubMcp::new(configured, new_id());
     let args = json!({"repository":"o/r","number":7,"operation_id":"ff".repeat(16),"body":"fixture reply"});
-    let effect = tools.effect("post_comment", &args).unwrap().unwrap();
+    let cancel = AtomicBool::new(false);
+    let effect = tools
+        .approval_preview("post_comment", &args, &cancel)
+        .unwrap()
+        .unwrap();
     assert!(effect.contains("as \"owner\""));
     assert!(!effect.contains("old-token"));
     service(&fixture, home.path(), "new-token");
     let error = tools
-        .call("post_comment", &args, &AtomicBool::new(false))
+        .call("post_comment", &args, &cancel)
         .expect_err("rotated account is rejected");
     assert!(error.to_string().contains("changed since approval"));
     assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 0);
@@ -248,6 +258,115 @@ fn github_mcp_body_windows_belong_to_one_body() {
     write("b".repeat(9000));
     let error = read_body(&fixture, &next).expect_err("the body was edited between windows");
     assert!(error.contains("offset 0"), "{error}");
+}
+
+/// A session on `fixture` that selects `post_comment` and then makes `calls`.
+fn posting(
+    fixture: &Fixture,
+    home: &std::path::Path,
+    permissions: &str,
+    calls: Vec<Message>,
+) -> (Manager, Arc<Session>) {
+    let mut config = private_config(home.join("sessions"));
+    config.config_directory = home.to_owned();
+    config.github = Some(Arc::new(service(fixture, home, "test-token")));
+    let mut messages = vec![call(
+        "select",
+        "mcp_select_tool",
+        json!({"server":"ev_github","tool":"post_comment"}),
+    )];
+    messages.extend(calls);
+    config.runtime = Some(Arc::new(Script::new(messages)));
+    let manager = Manager::open(config).unwrap();
+    let settings = Settings {
+        permissions: permissions.into(),
+        ..settings_for_test()
+    };
+    let session = manager
+        .create(&new_id(), home.to_str().unwrap(), vec![], settings, None)
+        .unwrap();
+    session.claim("client").unwrap();
+    session.submit("client", input("post a comment")).unwrap();
+    (manager, session)
+}
+
+/// The same comment, called directly and from a program.
+fn posts() -> [Message; 2] {
+    let write = json!({"repository":"o/r","number":7,"operation_id":"ad".repeat(16),"body":"fixture reply"});
+    let source = format!("(call \"mcp__ev_github__post_comment\" {write})");
+    [
+        call("direct", "mcp__ev_github__post_comment", write),
+        call("nested", "codemode", json!({"source":source})),
+    ]
+}
+
+#[test]
+fn github_mcp_interrupt_ends_a_held_approval_preview() {
+    use crate::github::tests::{Reply, Request, World};
+    fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.path == "/user" {
+            return Reply::HeldBody(json!({"login":"owner"}).to_string());
+        }
+        github(world, request, url)
+    }
+    for post in posts() {
+        let fixture = Fixture::start(upstream);
+        let home = home();
+        let (manager, session) = posting(&fixture, home.path(), "full-access", vec![post]);
+        wait(|| fixture.count("GET", "/user") == 1);
+        session.interrupt("client", "").unwrap();
+        // the gate is still closed: only the interrupt can end the turn.
+        done(&session);
+        fixture.open_gate();
+        assert!(
+            !session
+                .events()
+                .iter()
+                .any(|event| text(event, "type") == "approval")
+        );
+        assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 0);
+        manager.shutdown().unwrap();
+    }
+}
+
+#[test]
+fn an_interrupt_before_an_approval_leaves_nothing_to_decide() {
+    let (root, manager, session) = fixture(&Script::default());
+    let write = ToolCall {
+        id: "write".into(),
+        name: "shell".into(),
+        arguments: json!({}),
+    };
+    let cancel = AtomicBool::new(true);
+    let decided = session.approve_with(&write, "an effect", true, &cancel);
+    assert_eq!(decided.unwrap(), Err(crate::runtime::INTERRUPTED));
+    let events = session.events();
+    assert!(!events.iter().any(|event| text(event, "type") == "approval"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn github_mcp_read_only_session_refuses_a_write_without_asking_github() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let (manager, session) = posting(&fixture, home.path(), "read-only", posts().into());
+    done(&session);
+    let events = session.events();
+    assert!(!events.iter().any(|event| text(event, "type") == "approval"));
+    for id in ["direct", "nested"] {
+        let result = events
+            .iter()
+            .find(|event| event["message"]["tool_call_id"] == id)
+            .unwrap();
+        let result = text(&result["message"], "text");
+        assert!(
+            result.contains("this session is read-only"),
+            "{id}: {result}"
+        );
+    }
+    assert_eq!(fixture.world.lock().unwrap().seen, []);
+    manager.shutdown().unwrap();
 }
 
 #[test]

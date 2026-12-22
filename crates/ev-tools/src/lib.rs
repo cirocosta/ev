@@ -118,9 +118,15 @@ pub trait ToolExtension: Send + Sync {
     fn read_policy(&self, _call: &ToolCall) -> Option<ReadPolicy> {
         None
     }
-    /// Whether this effect needs a human decision even in full-access mode.
-    fn requires_approval(&self, _call: &ToolCall) -> bool {
-        false
+    /// What a person approves, for a call that needs a decision even in
+    /// full-access mode. It may wait on a remote service, but only until
+    /// `cancelled` is set; `effect` never waits.
+    fn approval_preview(
+        &self,
+        _call: &ToolCall,
+        _cancelled: &AtomicBool,
+    ) -> Option<Result<String>> {
+        None
     }
     fn begin_turn(&self) {}
     fn end_turn(&self) {}
@@ -339,10 +345,14 @@ impl ToolSet {
         specs
     }
 
-    pub fn requires_approval(&self, call: &ToolCall) -> bool {
+    pub fn approval_preview(
+        &self,
+        call: &ToolCall,
+        cancelled: &AtomicBool,
+    ) -> Option<Result<String>> {
         self.extensions
             .iter()
-            .any(|extension| extension.requires_approval(call))
+            .find_map(|extension| extension.approval_preview(call, cancelled))
     }
 
     pub fn effect(&self, call: &ToolCall) -> Result<Option<String>> {

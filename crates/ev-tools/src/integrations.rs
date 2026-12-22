@@ -564,10 +564,10 @@ impl ToolExtension for McpTools {
             .unwrap_or_else(ToolResult::failure),
         )
     }
-    fn requires_approval(&self, call: &ToolCall) -> bool {
-        self.manager
-            .lock()
-            .is_ok_and(|manager| manager.builtin_requires_approval(&call.name))
+    fn approval_preview(&self, call: &ToolCall, cancelled: &AtomicBool) -> Option<Result<String>> {
+        let manager = self.manager.lock().ok()?;
+        let preview = manager.builtin_approval_preview(&call.name, &call.arguments, cancelled)?;
+        Some(preview.map_err(|error| ToolError(error.to_string())))
     }
     fn begin_turn(&self) {
         if let Ok(mut manager) = self.manager.lock() {

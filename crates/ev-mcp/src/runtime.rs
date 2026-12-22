@@ -51,8 +51,16 @@ pub struct ToolResult {
 pub trait Builtin: Send + Sync {
     fn name(&self) -> &'static str;
     fn tools(&self) -> BTreeMap<String, ToolDefinition>;
+    /// What the call would do, told without waiting on anything.
     fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>>;
-    fn requires_approval(&self, tool: &str) -> bool;
+    /// What a person approves, for a tool that no permission mode may run
+    /// unasked. It may wait on a remote service until `cancel` is set.
+    fn approval_preview(
+        &self,
+        tool: &str,
+        args: &Value,
+        cancel: &AtomicBool,
+    ) -> Option<Result<String>>;
     fn call(&self, tool: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult>;
 }
 
@@ -421,13 +429,14 @@ impl Manager {
             .map(|s| (s.server.as_str(), s.remote.as_str()))
     }
 
-    pub fn builtin_requires_approval(&self, name: &str) -> bool {
-        self.lookup(name)
-            .and_then(|(server, tool)| {
-                self.builtin(server)
-                    .map(|builtin| builtin.requires_approval(tool))
-            })
-            .unwrap_or(false)
+    pub fn builtin_approval_preview(
+        &self,
+        name: &str,
+        args: &Value,
+        cancel: &AtomicBool,
+    ) -> Option<Result<String>> {
+        let (server, tool) = self.lookup(name)?;
+        self.builtin(server)?.approval_preview(tool, args, cancel)
     }
 
     pub fn builtin_effect(&self, name: &str, args: &Value) -> Option<Result<Option<String>>> {
@@ -941,11 +950,11 @@ done
                 },
             )])
         }
-        fn requires_approval(&self, _: &str) -> bool {
-            true
-        }
         fn effect(&self, _: &str, _: &Value) -> Result<Option<String>> {
             Ok(Some("fixture write".into()))
+        }
+        fn approval_preview(&self, _: &str, _: &Value, _: &AtomicBool) -> Option<Result<String>> {
+            Some(Ok("fixture write".into()))
         }
         fn call(&self, _: &str, _: &Value, _: &AtomicBool) -> Result<ToolResult> {
             Ok(ToolResult {
