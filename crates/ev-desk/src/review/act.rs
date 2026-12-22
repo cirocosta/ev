@@ -58,6 +58,7 @@ pub(super) struct Offer {
     merge: Merge,
     /// The commit the reader is looking at, which a review and a merge name.
     head: String,
+    base: String,
     login: String,
     /// Indexes into [`METHODS`], with the labels a switch shows.
     methods: Vec<usize>,
@@ -122,6 +123,7 @@ impl Offer {
             ),
             labels: methods.iter().map(|at| METHODS[*at].1).collect(),
             head,
+            base: base.to_owned(),
             login,
             methods,
             standing,
@@ -196,13 +198,23 @@ pub(super) struct Act {
 }
 
 impl Act {
-    /// Takes what a new read allows. A merge being confirmed names the
-    /// commit it was asked for, so other commits close the question.
+    /// A confirmation belongs to the same pull, head, destination, account
+    /// and method. A refresh must not silently substitute another one.
     pub(super) fn offer(&mut self, offer: Offer) {
-        if offer.head != self.offer.head || offer.merge != Merge::Ready {
+        let previous_method = self.offer.methods.get(self.method).copied();
+        self.method = previous_method
+            .and_then(|method| offer.methods.iter().position(|&at| at == method))
+            .unwrap_or_default();
+        let same_method = previous_method == offer.methods.get(self.method).copied();
+        if offer.number != self.offer.number
+            || offer.head != self.offer.head
+            || offer.base != self.offer.base
+            || offer.login != self.offer.login
+            || offer.merge != Merge::Ready
+            || !same_method
+        {
             self.confirm = None;
         }
-        self.method = self.method.min(offer.methods.len().saturating_sub(1));
         self.offer = offer;
     }
 
@@ -576,5 +588,63 @@ fn unsure(ui: &mut Ui, styles: &Styles, act: &mut Act, ready: bool) {
     {
         *stage = Stage::Queued;
         ui.request_frame();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer(base: &str, login: &str, methods: &[&str]) -> Offer {
+        let read: PullConversation = serde_json::from_value(serde_json::json!({
+            "repository": "example/ev",
+            "item": {"number":42,"title":"A change","state":"open","author":{"login":"maya"},"body":"A description",
+                "base":{"ref":base},"mergeable_state":"clean",
+                "actions":{"merge":true}},
+            "viewer":{"login":login},
+            "head_sha":"a".repeat(40),
+            "merge_methods":methods,
+            "comments":[],"reviews":[],"threads":[],"complete":true
+        }))
+        .unwrap();
+        Offer::new(&read)
+    }
+
+    fn confirming() -> Act {
+        let mut act = Act::default();
+        act.offer(offer("main", "alice", &["squash", "rebase"]));
+        assert_eq!(act.offer.merge, Merge::Ready);
+        act.method = 1;
+        act.confirm = Some(Time::default());
+        act
+    }
+
+    #[test]
+    fn a_merge_confirmation_closes_when_the_destination_changes() {
+        let mut act = confirming();
+        act.offer(offer("release", "alice", &["squash", "rebase"]));
+        assert!(act.confirm.is_none());
+    }
+
+    #[test]
+    fn a_merge_confirmation_closes_when_the_account_changes() {
+        let mut act = confirming();
+        act.offer(offer("main", "bob", &["squash", "rebase"]));
+        assert!(act.confirm.is_none());
+    }
+
+    #[test]
+    fn a_merge_confirmation_closes_when_its_method_disappears() {
+        let mut act = confirming();
+        act.offer(offer("main", "alice", &["squash"]));
+        assert!(act.confirm.is_none());
+    }
+
+    #[test]
+    fn a_merge_confirmation_preserves_the_method_not_its_index() {
+        let mut act = confirming();
+        act.offer(offer("main", "alice", &["squash", "merge", "rebase"]));
+        assert_eq!(act.merge_label(), "Rebase and merge");
+        assert!(act.confirm.is_some());
     }
 }
