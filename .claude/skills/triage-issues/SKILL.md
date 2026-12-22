@@ -18,7 +18,7 @@ Weigh every call against these, in order:
 
 1. Smooth: high frame rate, low input latency, no main-thread stalls.
 2. Remote-first: works well across machines, slow links, many clients.
-3. Durable: session state (journal, delegation, memory) is never lost or wrong.
+3. Durable: session state (journal, delegation) is never lost or wrong.
 
 ## Labels
 
@@ -31,7 +31,7 @@ Weigh every call against these, in order:
   - `P3`: someday. Proposals, research, and work blocked on outside evidence.
 - Kind, exactly one: `bug`, `perf`, `feature`, `research`, `tracking`, `quality`.
 - Area, one or two: `area:desk`, `area:server`, `area:session`, `area:protocol`,
-  `area:cli`, `area:remote`, `area:memory`, `area:provider`, `area:tools`,
+  `area:cli`, `area:remote`, `area:provider`, `area:tools`,
   `area:ios` (the iOS app under `apps/ios`).
 - Platform, zero or more: `platform:ios` (the iOS app under `apps/ios`),
   `platform:macos` (the macOS desktop viewer), `platform:linux` (Linux servers

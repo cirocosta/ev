@@ -276,7 +276,7 @@ structured output or `--transcript` to read the conversation. A "still
 running" notice means the last completed answer is not the new turn's
 result.
 
-## Context, instructions, and memory
+## Context and instructions
 
 A session's journal keeps the conversation. A model request uses a
 bounded view: instructions, available tool definitions, relevant context,
@@ -309,20 +309,6 @@ Summaries can omit details; compaction does not guarantee that the next
 request fits the provider's window. Use `/compact` to request it on
 demand. If compaction pauses a turn, follow the displayed retry or
 resume action. Claude Code sessions do not use ev's compaction.
-
-### Keep durable facts, not instructions or secrets
-
-Memory is bounded recall of useful facts, scoped to the session,
-repository, or server. It is selective and may be stale. Put rules that
-must always apply in `AGENTS.md` and temporary progress in the plan or
-conversation. Never store secrets in memory; if one was recorded,
-rotate it.
-
-Inspect, pin, or forget facts in [Desk](desk.md), or ask the model to
-find a fact by its ID. Forgetting hides a fact from recall but retains
-its history. Memory scopes organize facts; they are not an access
-boundary. See the [API reference](http-api-routes.md) for memory routes
-and [Remote](remote.md) for server configuration.
 
 ## Delegate a bounded task
 

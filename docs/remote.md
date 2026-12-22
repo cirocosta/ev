@@ -92,7 +92,7 @@ connection as local, not as a network caller.
 
 The Unix socket grants local access to the server account. Explicit TCP
 and Tailscale grant network access. Network sessions can still run
-commands and read or modify server memory with the server account's
+commands and read or modify server state with the server account's
 authority. Direct environment injection at launch, server-local
 directory/Git inputs, unlisted pools, shutdown, compute inventory,
 volume pulls, full provider configuration or credentials, and MCP
@@ -107,7 +107,7 @@ list as exhaustive.
 A connection binds an adapter, ID, and model list. A role chooses a
 connection and a model. **Work** is the default for new sessions;
 `ev --provider ID --model MODEL --effort LEVEL` overrides it for one
-session. **Background** handles title/summary and memory proposals;
+session. **Background** handles titles and summaries;
 **Decisions** runs Jev; **Realtime** handles Live Voice; **Dictation**
 transcribes speech. Background, Decisions, and Realtime start disabled.
 Use **Settings > Defaults** to change assignments. Background and

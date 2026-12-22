@@ -12,7 +12,7 @@ the tool.
 | Inspect or change workspace files | `read_file`, `glob_files`, `grep_files`, `write_file`, `edit_file`, and `save_attachment`. The text tools use UTF-8. |
 | Run and monitor commands | `shell` runs Bash. Poll, list, or stop background processes through the same tool. `experiment` records a hypothesis with its command. |
 | Plan or ask | `plan` updates the task checklist; `present_plan` asks for approval of a draft. `ask` waits; `ask_async` posts a durable card and continues. Child sessions do not ask the reader directly. |
-| Coordinate sessions | `session_*`, `memory`, and `subagent` use the existing [session and delegation rules](sessions.md). |
+| Coordinate sessions | `session_*` and `subagent` use the existing [session and delegation rules](sessions.md). |
 | See or act on a UI | `browser` runs private headless Chrome; `computer` uses the native desktop. `record` captures video on macOS. `view_artifact` reads a still image. |
 | Use configured integrations | `mcp_search` and `mcp_select_tool` discover and enable external tools. Decisions tools are offered only with that role configured. |
 | Compose tools | `codemode` runs a bounded expression. Each inner call keeps its own permission check. |
@@ -44,7 +44,7 @@ ev ask --permissions read-only "review the error handling in src/"
 ```
 
 This mode stops new commands, file writes, all calls to selected MCP tools, desktop
-actions, memory changes, outbound session mail, and new bug reports.
+actions, outbound session mail, and new bug reports.
 Reading files, polling a shell already started, observing a desktop, and
 recording a question or plan in the journal can still work. Saving a plan
 as a file cannot. The Claude adapter offers only Read, Glob, and Grep.
