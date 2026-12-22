@@ -50,7 +50,7 @@ pub(crate) use unload::UNLOAD_AFTER;
 
 pub use error::{ErrorCode, Result, SessionError};
 use ev_protocol::authority::{AuthoritativeState, text};
-use ev_protocol::command::{MetaExpect, TitleEdit};
+use ev_protocol::command::{MetaExpect, SessionGuard, TitleEdit};
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 use ev_protocol::{TYPE_LIVE, TYPE_TEXT};
 pub use files::{SkillRoot, file_version, read_file};
@@ -1976,6 +1976,17 @@ impl Session {
             return Err(SessionError::closed());
         }
         self.claim_locked(&mut owner, client);
+        Ok(())
+    }
+    /// Gives control back, so the next client needs no takeover. Nothing
+    /// changes unless `client` holds it: another may have taken it since.
+    pub fn release(&self, client: &str, guard: &SessionGuard) -> Result<()> {
+        let expected = guard.expected_incarnation.as_deref();
+        let mut owner = lock(&self.inner);
+        input::check_incarnation(&owner, expected, "session_incarnation_mismatch")?;
+        if !client.is_empty() && owner.controller == client {
+            self.claim_locked(&mut owner, "");
+        }
         Ok(())
     }
     fn claim_locked(&self, owner: &mut Inner, client: &str) {

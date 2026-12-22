@@ -49,7 +49,9 @@ use ev_protocol::{
     TYPE_QUESTION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
 };
 
-use crate::app::{App, Located, claim, require_session_inputs, session_incarnation};
+use crate::app::{
+    App, Located, claim, release, release_soon, require_session_inputs, session_incarnation,
+};
 use crate::{Error, Result, args::Args};
 
 // the server will repeat a refusal, so retrying the same input cannot help.
@@ -448,6 +450,9 @@ pub fn run(
     })();
 
     let _ = ui.print(&ui.departure());
+    if ui.controls() {
+        release(&ui.client, &ui.session);
+    }
     drop(receiver);
     drop(reader);
     drop(raw);
@@ -785,6 +790,7 @@ impl<'a> Ui<'a> {
                     }),
                     _ => None,
                 };
+                self.leave(&session);
                 self.switch(*session)?;
                 self.initial = initial
                     .map(|fork| fork.prompt)
@@ -1069,6 +1075,7 @@ impl<'a> Ui<'a> {
                 if client.endpoint() != self.client.endpoint() {
                     self.forget_shell();
                 }
+                self.leave(&session);
                 self.client = client;
                 self.args.set_remote(machine);
                 self.switch(session)?;
@@ -1222,6 +1229,13 @@ impl<'a> Ui<'a> {
         self.approval = None;
         self.question = None;
         self.replies.clear();
+    }
+
+    /// Gives up control of the session shown as ev moves on to `next`.
+    fn leave(&self, next: &SessionInfo) {
+        if self.controls() && self.session.id != next.id {
+            release_soon(&self.client, &self.session);
+        }
     }
 
     fn switch(&mut self, session: SessionInfo) -> Result<()> {

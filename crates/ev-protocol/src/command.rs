@@ -8,7 +8,7 @@
 //! The commands share three rules. One that creates something carries the
 //! `id` the client chose for it, which makes a repeat safe. One that must
 //! not overwrite a newer change carries `expect`, what the client last saw.
-//! Commands check session control except `control.claim`, `voice.record`,
+//! Commands check session control except `control.claim`, `control.release`, `voice.record`,
 //! and guarded inputs, interrupts or decisions that opt in to taking
 //! control on acceptance.
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,9 @@ pub enum Command {
     /// Takes control of the session from whoever holds it.
     #[serde(rename = "control.claim")]
     Claim(Claim),
+    /// Gives control back, if the client holds it.
+    #[serde(rename = "control.release")]
+    Release(Claim),
     #[serde(rename = "input.submit")]
     Input(InputCommand),
     #[serde(rename = "input.submit_plan")]
@@ -777,6 +780,10 @@ mod tests {
         assert!(matches!(
             decode(r#"{"type":"control.claim"}"#).unwrap(),
             Command::Claim(_)
+        ));
+        assert!(matches!(
+            decode(r#"{"type":"control.release"}"#).unwrap(),
+            Command::Release(_)
         ));
         assert!(decode(r#"{"type":"control.claim","x":1}"#).is_err());
         assert!(decode(r#"{"type":"settings.change","permissions":"ask"}"#).is_err());

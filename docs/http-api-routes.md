@@ -148,11 +148,15 @@ For a parent on this server, a child of a read-only session must also be read-on
 
 Send one JSON object tagged by `type` to `POST /v1/sessions/{id}/commands` (maximum 2 MiB). The owner resolves the session first (`404 no such session`). An unknown type or field gives `400 invalid command: …`. The Rust [request and response types](../crates/ev-protocol/src/command.rs), [handler](../crates/ev-server/src/sessions.rs), and [owner implementation](../crates/ev-session/src/lib.rs) define the full wire contract.
 
-Except for `control.claim` and `voice.record`, commands check that the session is open and not stopping (`410 closed`), the `X-Ev-Client` controls it or it is unclaimed (`409 not_controller`), and any managed workspace is ready (`503 unavailable`). Fresh guarded input, interrupt, decision and goal actions may request `take_control: true`; refusal or replay is not a new takeover. Control is live and starts unclaimed after restart. A fresh client-chosen ID is 32 lowercase hex characters; reuse it for an exact retry, never a different payload. `expect` conditions protect newer state (`409` on mismatch). A response `seq` is usually the high-water mark, not proof of admission or completion; see [Recover input](#recover-input).
+Except for `control.claim`, `control.release` and `voice.record`, commands check that the session is open and not stopping (`410 closed`), the `X-Ev-Client` controls it or it is unclaimed (`409 not_controller`), and any managed workspace is ready (`503 unavailable`). Fresh guarded input, interrupt, decision and goal actions may request `take_control: true`; refusal or replay is not a new takeover. Control is live and starts unclaimed after restart. A fresh client-chosen ID is 32 lowercase hex characters; reuse it for an exact retry, never a different payload. `expect` conditions protect newer state (`409` on mismatch). A response `seq` is usually the high-water mark, not proof of admission or completion; see [Recover input](#recover-input).
 
 ### `control.claim`
 
 Optional `expected_incarnation`. Replaces the controller and emits a live `control` frame. Closed sessions return `410` except a closed pod session awaiting workspace copy-back, which may be claimed to retry archive.
+
+### `control.release`
+
+Optional `expected_incarnation`. Gives control back and emits a live `control` frame with an empty `client`. A `200` no-op when the caller does not hold control. Send it when a client is done with a session, so the next one needs no takeover.
 
 ### `input.submit`
 

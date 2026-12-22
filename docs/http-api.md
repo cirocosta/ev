@@ -179,7 +179,8 @@ Other fields appear only when relevant, including `goal`, `plan`, `parent`, `for
 Reads, including the event stream, need no control. Writes go through the
 controller. If no one controls the session, any admitted client can send
 commands. `control.claim` can replace another client; do not claim
-silently to bypass `not_controller`. Guarded mutations can request
+silently to bypass `not_controller`. Send `control.release` when you are
+done, so the next client needs no takeover. Guarded mutations can request
 takeover as part of a single accepted mutation where the command supports it.
 Use the `incarnation` you observed; do not adopt a new one behind the
 person's back.

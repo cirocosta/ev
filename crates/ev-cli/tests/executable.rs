@@ -1149,6 +1149,9 @@ fn a_signalled_ask_interrupts_its_turn() {
         let session = ask.server.0.list().unwrap().remove(0);
         assert_eq!(session.status, "idle", "{stderr}");
         assert!(session.turn.is_empty(), "{stderr}");
+        wait_until("a stopped ask gives control back", || {
+            listed(&ask.server.0, &ask.session).controller.is_empty()
+        });
     }
 }
 
@@ -1425,6 +1428,9 @@ fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
         "the line names the whole id, whatever prefix was given"
     );
     assert_eq!(client.list().unwrap().len(), 1, "no second session");
+    wait_until("an ask that ended gives control back", || {
+        listed(client, &id).controller.is_empty()
+    });
     let journal = fs::read_to_string(root.join(format!("state/sessions/{id}.jsonl"))).unwrap();
     assert!(journal.contains(r#""effort":"high""#), "{journal}");
 
@@ -3261,8 +3267,9 @@ fn fixture_server(
 }
 
 /// A server on the socket of the state under `root` that lists `session`
-/// as idle and never answers a command; it reports each one it holds.
-fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
+/// as idle and never answers a command; it reports the type of each one it
+/// holds.
+fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<String> {
     let (listener, info, sessions) = fixture_server(root, session);
     let exact = format!("GET /v1/sessions/{session} ");
     let row = serde_json::from_str::<Vec<Value>>(&sessions)
@@ -3288,8 +3295,21 @@ fn holding_server(root: &Path, session: &str) -> mpsc::Receiver<()> {
             } else if request.starts_with("GET /v1/sessions ") {
                 if kept.is_empty() { &sessions } else { &busy }
             } else {
+                let mut size = 0;
+                let mut header = String::new();
+                while header != "\r\n" {
+                    header.clear();
+                    reader.read_line(&mut header).unwrap();
+                    let (name, value) = header.split_once(':').unwrap_or_default();
+                    if name.eq_ignore_ascii_case("content-length") {
+                        size = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; size];
+                reader.read_exact(&mut body).unwrap();
+                let command: Value = serde_json::from_slice(&body).unwrap();
                 kept.push(socket);
-                let _ = held.send(());
+                let _ = held.send(command["type"].as_str().unwrap().to_owned());
                 continue;
             };
             let mut header = String::new();
@@ -3371,7 +3391,7 @@ fn a_signal_during_replay_does_not_interrupt_other_work() {
             .contains("input was not submitted")
     );
     assert!(
-        commands.try_recv().is_err(),
+        commands.try_iter().all(|sent| sent == "control.release"),
         "the watcher sent another command"
     );
 }

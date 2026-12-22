@@ -4,7 +4,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Create, Endpoint, SessionInfo, Signal};
@@ -1457,6 +1457,7 @@ fn run_turn(
     if STOPPING.load(Ordering::Acquire) {
         std::thread::sleep(2 * STOP_WAIT);
     }
+    release(client, session);
     result
 }
 
@@ -1532,6 +1533,30 @@ pub(crate) fn claim(client: &Client, session: &str, expected: &str) -> Result<()
         }),
     )?;
     Ok(())
+}
+
+/// How long ending ev waits for a server to take control back.
+const RELEASE_WAIT: Duration = Duration::from_millis(300);
+
+/// Gives up control of a session ev is done with, or the next client would
+/// have to take it from a process that is gone. Best effort: an older
+/// server refuses the command, and one that is away keeps nobody waiting.
+pub(crate) fn release(client: &Client, session: &SessionInfo) {
+    let _ = release_soon(client, session).recv_timeout(RELEASE_WAIT);
+}
+
+/// As [`release`], without the wait. The receiver ends with the request.
+pub(crate) fn release_soon(client: &Client, session: &SessionInfo) -> mpsc::Receiver<()> {
+    let (client, id) = (client.clone(), session.id.clone());
+    let release = SessionCommand::Release(command::Claim {
+        expected_incarnation: session.incarnation.clone(),
+    });
+    let (sender, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = client.command(&id, &release);
+        let _ = sender.send(());
+    });
+    done
 }
 
 fn configure(
@@ -1720,13 +1745,7 @@ fn watch_signals(client: &Client, args: &Args, session: &SessionInfo) {
         let resume = resume_command(args, id);
         let close = session_command("close", args, id);
         // with no handler the signal's default action still ends ev.
-        let _ = stop_on_signal(
-            client.clone(),
-            id.to_owned(),
-            session.incarnation.clone(),
-            resume,
-            close,
-        );
+        let _ = stop_on_signal(client.clone(), session.clone(), resume, close);
     });
 }
 
@@ -1736,8 +1755,7 @@ fn watch_signals(client: &Client, args: &Args, session: &SessionInfo) {
 /// itself, so neither can keep ev alive when blocked.
 fn stop_on_signal(
     client: Client,
-    session: String,
-    incarnation: Option<String>,
+    session: SessionInfo,
     resume: String,
     close: String,
 ) -> std::io::Result<()> {
@@ -1768,12 +1786,13 @@ fn stop_on_signal(
             let fallback =
                 format!("ev: the input may still be queued or running; {resume} shows it");
             std::thread::spawn(move || {
-                let line = stop_turn(&client, &session, incarnation.as_deref(), &resume, &close).unwrap_or_else(|error| {
+                let line = stop_turn(&client, &session.id, session.incarnation.as_deref(), &resume, &close).unwrap_or_else(|error| {
                     format!("ev: cannot interrupt the turn: {error}; it may still run; {resume} shows it")
                 });
                 // the object first: a full stderr must not cost a script it.
                 report_signal(&line);
                 say!("{line}");
+                release(&client, &session);
                 die_of(signal);
             });
             let _ = tokio::time::timeout(STOP_WAIT, next()).await;

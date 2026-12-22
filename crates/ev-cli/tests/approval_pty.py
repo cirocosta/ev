@@ -193,7 +193,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         cmd = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         commands.append(cmd["type"])
-        if cmd["type"] == "control.claim":
+        if cmd["type"] in ("control.claim", "control.release"):
             assert cmd["expected_incarnation"] == session["incarnation"], cmd
             self.reply({})
             return
@@ -304,7 +304,11 @@ def exercise(proc):
         os.write(master, ("/resume " + other + "\r").encode())
         wait("session: " + other)
         wait("\r\n> ")
-        assert commands == ["control.claim", "control.claim"], commands
+        # the session left is given back on its own time.
+        deadline = time.monotonic() + 5
+        while len(commands) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert sorted(commands) == ["control.claim", "control.claim", "control.release"], commands
         os.write(master, b"/quit\r")
         assert proc.wait(timeout=5) == 0
         return
@@ -509,7 +513,8 @@ def exercise(proc):
         while proc.poll() is None and time.monotonic() < deadline:
             time.sleep(.01)
         assert proc.returncode == 0 and not stop.is_set(), (proc.returncode, commands)
-        assert commands == ["control.claim"], commands  # the initial attachment only
+        # the attachment and the way out only.
+        assert commands == ["control.claim", "control.release"], commands
         return
     wait("y + Enter allow")
     wait("approve [y/N]> ")

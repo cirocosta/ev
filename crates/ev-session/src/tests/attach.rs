@@ -1,6 +1,7 @@
 //! Viewers attach without loading settled sessions, and follow them
 //! across loads and unloads without missing or repeating a record.
 use super::*;
+use ev_protocol::command::SessionGuard;
 use std::io::Write as _;
 
 /// An idle session after one finished turn, unloaded.
@@ -682,6 +683,33 @@ fn the_controller_survives_an_unload_with_a_viewer_attached() {
     drop(passive);
     assert_eq!(lock(&session.subscribers).active, before);
     drop(session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn only_the_controller_gives_control_back() {
+    let (root, manager, id) = unloaded();
+    let session = manager.get(&id).unwrap();
+    session.claim("terminal").unwrap();
+    let viewer = session.subscribe(0).unwrap();
+    let any = SessionGuard::default();
+    let other = SessionGuard {
+        expected_incarnation: Some("another life".into()),
+    };
+    session.release("desk", &any).unwrap();
+    assert_eq!(session.info()["controller"], "terminal");
+    assert!(session.release("terminal", &other).is_err());
+    assert_eq!(session.info()["controller"], "terminal");
+
+    session.release("terminal", &any).unwrap();
+    assert_eq!(session.info()["controller"], "");
+    let told = std::iter::from_fn(|| viewer.receiver.try_recv().ok())
+        .filter(|frame| frame.event["type"] == "control")
+        .map(|frame| frame.event["control"]["client"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(told, [""], "one frame, for the release that counted");
+    drop((viewer, session));
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

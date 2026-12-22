@@ -223,6 +223,7 @@ pub(crate) fn command(call: &Call) -> Reply {
         Command::Claim(claim) => {
             session.claim_guarded(client, claim.expected_incarnation.as_deref())?;
         }
+        Command::Release(guard) => session.release(client, &guard)?,
         Command::Input(input) => return submit(&session, client, input, None, None),
         Command::PlanInput(plan) => {
             return submit(
