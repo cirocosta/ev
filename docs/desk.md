@@ -217,7 +217,8 @@ cap through [goal commands](http-api-routes.md#goals).
 ### Answer, approve, or attach an image
 
 Answer a blocking question from its card; the turn waits. A nonblocking
-`ask_async` card lets the model continue while you answer later. Choose
+`ask_async` card lets the model continue while you answer later; your
+reply steers the running turn, or starts one. Choose
 Approve or Deny on an approval card. The notification bell can take you
 back to an awaiting session; **Mark all read** updates the owning servers.
 

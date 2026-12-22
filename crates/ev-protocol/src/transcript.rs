@@ -825,9 +825,9 @@ impl Transcript {
                 .as_ref()
                 .is_some_and(|end| end.status != crate::TURN_DONE)
         {
-            self.state.async_taken_in_turn().map(str::to_owned)
+            self.state.async_taken_in_turn().to_vec()
         } else {
-            None
+            Vec::new()
         };
         if e.kind == TYPE_CLOSE && self.changes.on {
             for card in self.state.outstanding_questions() {
@@ -926,7 +926,7 @@ impl Transcript {
             TYPE_QUESTION => self.question(e),
             TYPE_ANSWER => self.answer(e),
             TYPE_TURN_END => {
-                if let Some(id) = uncertain {
+                for id in uncertain {
                     self.touch_async_question(&id);
                 }
                 return Rest::TurnEnd(transition);

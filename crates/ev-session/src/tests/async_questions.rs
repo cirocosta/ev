@@ -138,7 +138,7 @@ fn replay_touches_one_card_and_fork_never_inherits_reply_authority() {
 }
 
 #[test]
-fn active_blocking_tool_keeps_async_reply_behind_existing_fifo_input() {
+fn a_reply_steers_the_running_turn_ahead_of_queued_input() {
     let blocked = ToolCall {
         id: "blocking-call".into(),
         name: "ask".into(),
@@ -185,12 +185,13 @@ fn active_blocking_tool_keeps_async_reply_behind_existing_fifo_input() {
             },
         )
         .unwrap();
-    wait(|| script.requests().len() == 4);
+    wait(|| script.requests().len() == 3);
     done(&session);
     let sent = script.requests();
-    assert_eq!(sent[2].messages.last().unwrap().text, "older prompt");
-    let model_reply = &sent[3].messages.last().unwrap().text;
+    // the turn that asked takes the reply at its next step
+    let model_reply = &sent[1].messages.last().unwrap().text;
     assert!(model_reply.contains(&card.target.question) && model_reply.contains("test audience"));
+    assert_eq!(sent[2].messages.last().unwrap().text, "older prompt");
     assert_eq!(session.question_operation("phone", &req).unwrap(), receipt);
     assert_eq!(session.info()["controller"], "desk");
     manager.shutdown().unwrap();

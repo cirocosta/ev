@@ -480,6 +480,7 @@ fn generated_async_reply_status_replays_delivery_and_interruption() {
             .unwrap();
     }
     assert_eq!(state.input_status(&input), Some((5, InputState::Queued)));
+    assert_eq!(state.queue()[0].mode, ev_protocol::STEER);
     for (kind, payload, expected) in [
         (
             "question.async",
@@ -505,6 +506,58 @@ fn generated_async_reply_status_replays_delivery_and_interruption() {
             .unwrap();
         assert_eq!(view.input_status(&input), Some((5, expected)));
         assert_eq!(view.input_status(&input), replay.view.input_status(&input));
+    }
+}
+
+#[test]
+fn every_reply_a_failed_turn_took_is_uncertain() {
+    // replies steer, so one turn can take the answers of several cards
+    let cards = ["a", "b"].map(|c| c.repeat(32));
+    let mut records = vec![
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        ("turn.start", json!({"id":"t"})),
+        (
+            "message",
+            json!({"role":"assistant","tool_calls":[
+                {"id":"c0","name":"ask_async","arguments":{}},
+                {"id":"c1","name":"ask_async","arguments":{}}]}),
+        ),
+    ];
+    for (at, card) in cards.iter().enumerate() {
+        records.push((
+            "question.async",
+            json!({"kind":"posted","id":card,"turn":"t","call_id":format!("c{at}"),
+                "questions":[{"question":"Choose"}]}),
+        ));
+    }
+    for (at, card) in cards.iter().enumerate() {
+        let (op, input) = (format!("{at}").repeat(32), format!("{}", at + 2).repeat(32));
+        records.push((
+            "question.async",
+            json!({"kind":"operation","question":card,"operation_id":op,"input":input,
+                "action":{"action":"reply","answers":[{"text":"yes"}]}}),
+        ));
+        records.push((
+            "message",
+            json!({"role":"user","text":"yes","input":input,
+                "async_answer":{"question":card,"answer":op}}),
+        ));
+    }
+    records.push((
+        "turn.end",
+        json!({"id":"t","status":"failed","error":"lost"}),
+    ));
+    let mut state = State::default();
+    let mut transcript = ev_protocol::Transcript::default();
+    for (kind, payload) in records {
+        let record = event(state.last_seq + 1, kind, payload);
+        state.apply(&record).unwrap();
+        transcript.push(&record);
+    }
+    for state in [&state, &transcript.state] {
+        for card in &cards {
+            assert!(state.async_card(card).unwrap().delivery_uncertain, "{card}");
+        }
     }
 }
 

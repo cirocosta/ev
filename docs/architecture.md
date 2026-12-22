@@ -90,7 +90,7 @@ field is `review`; for `question.async`, it is `async_question`.
 | `thinking` | Readable reasoning from the provider, kept out of the conversation: `delta` records with the text of one or more provider deltas, then an `end` record for the segment |
 | `approval`, `decision` | A tool call waits for permission; the answer |
 | `question`, `answer` | An `ask` call waits for the reader; the answer |
-| `question.async` | A nonblocking question was posted, changed by a reader operation, or interrupted before its queued reply ran |
+| `question.async` | A nonblocking question was posted, changed by a reader operation, or interrupted before a turn took its reply |
 | `compact.attempt`, `compact` | A compaction started or finished; the summary that replaces older messages |
 | `codemode.call`, `codemode.result` | A tool call that a code-mode program made, and its result; neither enters the model conversation |
 | `shell.lifecycle` | A shell process started, was asked to stop, or exited, as the server measured it |
@@ -211,7 +211,7 @@ process is doing it any more. After a restart, recovery appends:
 | An open turn | `turn.end` with status `interrupted` and the error `the server restarted during this turn` |
 | Queued input of a session recorded before its sources that has had no turn | Nothing; the input waits and preparation goes on unless it had failed |
 | Other ordinary queued input that no turn took | `discard` with `the server restarted before this input ran`. A human shell command has its own unstarted reason. |
-| A queued nonblocking reply that no turn took | `question.async` with kind `interrupted`; the saved attempt can be resumed explicitly |
+| A nonblocking reply that no turn took | `question.async` with kind `interrupted`; the saved attempt can be resumed explicitly |
 | A goal with status `working` | `goal` with action `pause` and `The server restarted; inspect the current state before resuming` |
 
 The server does not resume the model call or rerun a tool. A tool may

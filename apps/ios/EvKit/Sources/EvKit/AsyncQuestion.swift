@@ -203,7 +203,7 @@ public struct AsyncReceipt: Decodable, Hashable, Sendable {
 /// Where a card stands, as the journal says.
 public enum AsyncStatus: String, Decodable, Sendable {
     case open
-    /// Accepted once and queued behind earlier input.
+    /// Accepted once; the running turn takes it at its next step.
     case replyQueued = "reply_queued"
     /// Taken into a turn as a user message: not proof a provider saw it.
     case journaled
@@ -325,8 +325,8 @@ public struct AsyncCards: Sendable {
             update(op.question, &items, &moved) { $0.status = .closed }
         case let .operation(op):
             guard index[op.question] != nil else { break }
-            // the owner queued the answer as an input of its own: it
-            // waits behind what was queued before it.
+            // the answer is an input of its own: it waits until the
+            // running turn takes it, or starts one.
             attempts[op.input] = op.question
             moved.queued += 1
             update(op.question, &items, &moved) {

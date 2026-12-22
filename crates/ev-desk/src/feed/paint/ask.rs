@@ -521,7 +521,7 @@ fn card_state(q: &AsyncQuestionRow, look: &Card) -> &'static str {
         (_, Phase::Busy) => "Sending",
         (_, Phase::Uncertain) => "Not confirmed",
         (Status::Open, _) => "Waiting for your reply",
-        (Status::ReplyQueued, _) => "Reply queued",
+        (Status::ReplyQueued, _) => "Reply sent",
         (Status::Journaled, _) => "Answered",
         (Status::DeliveryInterrupted, _) => "Delivery interrupted",
         (Status::Closed, _) => "Closed",

@@ -272,7 +272,7 @@ Native root `ask_async` returns `{status:"posted",question_id}` when the owner c
 | `card.status` | Meaning |
 | --- | --- |
 | `open` | Waiting across turn ends and reconnects. |
-| `reply_queued` | Accepted once, queued behind earlier input. |
+| `reply_queued` | Accepted once. The running turn takes it at its next step, ahead of queued input; with no turn running it starts one. |
 | `journaled` | Taken into a journaled user message, not proof the provider received it. `delivery_uncertain:true` is not safe to Resume. |
 | `delivery_interrupted` | Recovery set aside an untaken reply; explicitly Resume it. |
 | `closed` | Cannot queue work. Closing or discarding the queued input does not reopen it. |

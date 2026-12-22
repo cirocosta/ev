@@ -1,4 +1,4 @@
-use super::{Cow, Event, HashMap, HashSet, Input, QUEUE, ROLE_TOOL, State};
+use super::{Cow, Event, HashMap, HashSet, Input, ROLE_TOOL, STEER, State};
 use crate::async_question::{
     Action, Card, Correlation, MAX_OUTSTANDING, Operation, Post, Receipt, Record, Status, TOOL,
     validate_answers, validate_questions,
@@ -13,7 +13,8 @@ pub(super) struct Questions {
     attempts: HashMap<String, Correlation>,
     open_calls: HashSet<String>,
     legacy_lineage: Option<String>,
-    taken_in_turn: Option<String>,
+    /// The cards whose replies the open turn took.
+    taken_in_turn: Vec<String>,
 }
 
 impl State {
@@ -158,7 +159,9 @@ impl State {
                         Some(Cow::Owned(Input {
                             id: id.clone(),
                             text,
-                            mode: QUEUE.into(),
+                            // the running turn takes it at its next step;
+                            // with none running it starts one
+                            mode: STEER.into(),
                             ..Input::default()
                         })),
                     )?;
@@ -200,24 +203,24 @@ impl State {
             let question = correlation.question.clone();
             self.set_async_status(&question, status);
             if status == Status::Journaled {
-                self.async_questions.taken_in_turn = Some(question);
+                self.async_questions.taken_in_turn.push(question);
             }
         }
     }
 
-    pub(crate) fn async_taken_in_turn(&self) -> Option<&str> {
-        self.async_questions.taken_in_turn.as_deref()
+    pub(crate) fn async_taken_in_turn(&self) -> &[String] {
+        &self.async_questions.taken_in_turn
     }
 
     pub(super) fn end_async_turn(&mut self, done: bool) {
-        if let Some(id) = self.async_questions.taken_in_turn.take()
-            && !done
-        {
-            self.async_questions
-                .cards
-                .get_mut(&id)
-                .expect("taken question")
-                .delivery_uncertain = true;
+        for id in std::mem::take(&mut self.async_questions.taken_in_turn) {
+            if !done {
+                self.async_questions
+                    .cards
+                    .get_mut(&id)
+                    .expect("taken question")
+                    .delivery_uncertain = true;
+            }
         }
         self.clear_async_calls();
     }

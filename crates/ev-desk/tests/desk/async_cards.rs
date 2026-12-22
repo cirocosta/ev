@@ -79,7 +79,7 @@ fn later_folds_a_card_and_a_reply_still_goes_after_the_turn_ended() {
             "input": "0123456789abcdef0123456789abcdee"}),
     );
     let replied = screen::painted(&mut h.rig, row);
-    assert!(replied.has("Reply queued"), "{}", replied.line());
+    assert!(replied.has("Reply sent"), "{}", replied.line());
     assert!(replied.has("Maintainers"), "{}", replied.line());
 }
 

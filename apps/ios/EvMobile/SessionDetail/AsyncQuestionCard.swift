@@ -162,12 +162,12 @@ struct AsyncQuestionCard: View {
             if case .close = request.action {
                 return "Closed"
             }
-            return "Reply queued"
+            return "Reply sent"
         default: break
         }
         switch item.status {
         case .open: return "Waiting for you"
-        case .replyQueued: return "Reply queued"
+        case .replyQueued: return "Reply sent"
         case .journaled: return item.deliveryUncertain ? "Answered · delivery uncertain" : "Answered"
         case .deliveryInterrupted: return "Delivery interrupted"
         case .closed: return "Closed"
