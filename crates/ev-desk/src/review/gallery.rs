@@ -537,7 +537,9 @@ fn pull_answer(
             "repository":REPO,"source":"warm","has_more":false,
             "items": if state == 2 { vec![] } else { vec![item, json!({"number":41,"title":"Document checkout selection","state":"draft","author":{"login":"eli"}})] },
         })).expect("synthetic pull page")),
-        Request::Operation(..) => Reply::NeverWritten,
+        Request::Operation(_, id) => Reply::Written(ev_protocol::github_pulls::PullOperation {
+                id: id.clone(), phase: ev_protocol::github_pulls::PullPhase::Unknown, error: None,
+            }),
         Request::Write(_, write) => Reply::Written(ev_protocol::github_pulls::PullOperation {
             id: write.id.clone(),
             phase: ev_protocol::github_pulls::PullPhase::Applied,

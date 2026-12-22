@@ -227,10 +227,23 @@ fn a_server_that_does_not_know_a_write_is_not_given_it() {
     rig.click_label("Check again");
     wait_label(
         &mut rig,
-        "This server has no record of it: look on GitHub before you try again",
+        "The comment may have been posted: no such operation",
     );
     assert_eq!(server.seen_where("POST", OPERATIONS).len(), 1);
-    assert!(rig.center_of("Comment").is_some(), "the words are kept");
+    assert!(
+        rig.center_of("Comment").is_none(),
+        "a miss is not a refusal"
+    );
+    let id = asked.rsplit('/').next().unwrap();
+    server.set_route(
+        "GET",
+        &asked,
+        200,
+        json!({"id":id,"phase":"unknown","observed_receipt":{"id":19}}),
+    );
+    rig.click_label("Check again");
+    wait_label(&mut rig, "Comment posted");
+    assert_eq!(server.seen_where("POST", OPERATIONS).len(), 1);
 }
 
 #[test]

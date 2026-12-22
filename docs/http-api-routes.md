@@ -409,12 +409,12 @@ These routes act with the server's GitHub credential on the repositories that `$
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A job log segment. Query: `offset` (forward) or `before` (backward), optional `limit`. |
 | `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
-| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes review thread resolution and `pull.merge`, which needs the head (`commit_id`), the `base` branch and a `merge_method`. |
+| `POST /v1/github/repos/{owner}/{name}/operations` | client | Submits a write or resumes the same `id`, which may dispatch queued work; at most 256 KiB. Includes review thread resolution and `pull.merge`, which needs the head (`commit_id`), the `base` branch and a `merge_method`. |
 | `POST /v1/github/repos/{owner}/{name}/images` | client | Uploads a PNG, JPEG or GIF as raw bytes and returns its GitHub asset URL. Requires GitHub.com and repository write access. At most 10 MiB. |
 | `POST /v1/github/repos/{owner}/{name}/image-previews` | client | Fetch a repository-scoped GitHub image preview; body at most 1 KiB. |
 | `GET /v1/github/operations/{id}` | client | A write's status; queued work may be resumed and unknown outcomes reconciled. |
 | `GET /v1/github/operations/{id}/ready-status` | client | Observe an uncertain mark-ready write without resending it. |
-| `GET /v1/github/repos/{owner}/{repo}/operations/{id}` | client | Observe a write in that repository without dispatching anything; positive reconciliation evidence is returned as `observed_receipt`. |
+| `GET /v1/github/repos/{owner}/{repo}/operations/{id}` | client | Observe a write in that repository without dispatching anything; positive reconciliation evidence is returned as `observed_receipt` while the stored phase stays unchanged. |
 
 For a readable job log, `segment.offset` and `segment.end` are byte offsets
 in the original log, not character positions. Use the current `end` as

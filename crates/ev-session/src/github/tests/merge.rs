@@ -240,9 +240,15 @@ fn an_observed_merge_receipt_does_not_send_or_settle_the_ledger() {
     assert_eq!(status["phase"], "unknown");
     assert_eq!(fixture.count("PUT", MERGE), 1);
     fixture.world.lock().unwrap().extra["pull"]["merged_by"] = json!({"login":"owner"});
+    let path = home
+        .path()
+        .join("state/operations")
+        .join(format!("{}.json", merge().id));
+    let before = std::fs::read(&path).unwrap();
     let observed = run(owner.observe_operation(OWNER, REPO, &merge().id)).unwrap();
     assert_eq!(observed["phase"], "unknown");
     assert_eq!(observed["observed_receipt"]["merged"], true);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(fixture.count("PUT", MERGE), 1);
 }
 

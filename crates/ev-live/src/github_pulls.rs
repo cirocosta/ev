@@ -38,8 +38,6 @@ pub enum Reply {
     Conversation(Box<PullConversation>),
     Files(PullFiles),
     Written(PullOperation),
-    /// The server that answers now has no such write.
-    NeverWritten,
     /// The read of one conversation produced no conversation. The kind says
     /// whether the owner confirmed that this pull request is unavailable or
     /// whether the read may succeed again.

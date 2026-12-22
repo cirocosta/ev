@@ -223,7 +223,7 @@ impl Pull {
             return None;
         }
         let scope = self.start_scope()?.clone();
-        Some(match self.act.send(ticket)? {
+        Some(match self.act.send(ticket, &scope)? {
             Ok(write) => Request::Write(scope, write),
             Err(id) => Request::Operation(scope, id),
         })
@@ -302,7 +302,10 @@ impl Pull {
                         if revised {
                             self.reset_files();
                         }
-                        self.act.offer(Offer::new(conversation));
+                        self.act.offer(
+                            Offer::new(conversation),
+                            self.scope.as_ref().expect("validated scope").clone(),
+                        );
                         self.detail = Some(Arc::clone(&reply));
                         self.overview = overview;
                         self.target_confirmed = true;
@@ -1053,7 +1056,9 @@ mod tests {
                 "state": "open",
                 "author": {"login": "maya"},
                 "body": "The description.",
+                "actions": {"comment": true},
             },
+            "viewer": {"login": "alice"},
             "comments": [
                 {"author": {"login": "eli"}, "body": "A note."},
             ],
@@ -1122,6 +1127,49 @@ mod tests {
             overview: None,
             files: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_queued_write_cannot_be_sent_through_a_replacement_route() {
+        let mut pull = loaded();
+        pull.act.queue_fixture_comment();
+        let original = pull.start_scope().unwrap().clone();
+        pull.request_refresh();
+        assert!(matches!(
+            pull.request("root", 12),
+            Some(Request::Resolve(_))
+        ));
+        let (replacement, _retire) = ev_live::DirectoryRoute::staged();
+        let newer = Scope {
+            route: replacement,
+            ..original
+        };
+        assert!(pull.answer(
+            12,
+            PullsAnswer {
+                reply: Ok(Arc::new(Reply::Resolved(newer))),
+                overview: None,
+                files: Vec::new(),
+            }
+        ));
+        assert!(matches!(
+            pull.request("root", 13),
+            Some(Request::Conversation(_, 42))
+        ));
+        assert!(pull.answer(
+            13,
+            PullsAnswer {
+                reply: Ok(Arc::new(Reply::Conversation(Box::new(
+                    serde_json::from_value(conversation_value()).unwrap()
+                )))),
+                overview: None,
+                files: Vec::new(),
+            }
+        ));
+        assert!(
+            pull.write(14).is_none(),
+            "never send a queued action through a replacement connection"
+        );
     }
 
     #[test]

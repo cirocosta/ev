@@ -1414,15 +1414,15 @@ pub(super) async fn github_pulls(
             )
         }
         Request::Operation(scope, id) if scope.machine == machine && scope.route == current => {
-            return match route
+            // Not found can mean the first publication has not finished,
+            // an older endpoint, or another ledger. It is not evidence of
+            // non-delivery, so preserve the original operation id.
+            return route
                 .transport
                 .github_pull_operation(&scope.repository, &id)
                 .await
-            {
-                Ok(operation) => Ok(Reply::Written(operation)),
-                Err(error) if error.code() == Some("not_found") => Ok(Reply::NeverWritten),
-                Err(error) => Err(client_error(error)),
-            };
+                .map(Reply::Written)
+                .map_err(client_error);
         }
         Request::Write(scope, write) if scope.machine == machine && scope.route == current => {
             // the write went out through this route: what became of it is
