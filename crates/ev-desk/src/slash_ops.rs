@@ -15,15 +15,20 @@ use ev_live::{Command as Cmd, GoalCommand, SessionKey};
 
 use crate::app::Desk;
 use crate::chrome::composer::{self, Aim};
-use crate::keys::Action;
 use crate::panes::Resource;
 use crate::slash::Command;
+
+// the places of a session's views in its menu
+const FILES: usize = 0;
+const CHANGES: usize = 2;
+const TIMELINE: usize = 3;
 
 /// What a command asks of the window once the composer is done with it.
 enum Then {
     Nothing,
-    Run(Action),
-    ShowFiles,
+    Search,
+    /// Opens the view of the session at this place of its menu.
+    View(usize),
     Archive(SessionKey),
 }
 
@@ -117,8 +122,12 @@ impl Desk {
             Command::Rename | Command::Draw | Command::Files | Command::Changes | Command::Timeline
         ) {
             let words = value.map(str::to_owned);
-            if self.tab_leaves(tab_index, move |desk, at| {
-                desk.run_slash_at(at, command, words.as_deref());
+            // the command was in this box: the one there keeps its text
+            if self.tab_leaves(tab_index, move |desk, at| match command {
+                Command::Files => desk.show_view_at(at, FILES),
+                Command::Changes => desk.show_view_at(at, CHANGES),
+                Command::Timeline => desk.show_view_at(at, TIMELINE),
+                _ => desk.run_slash_at(at, command, words.as_deref()),
             }) {
                 if let Some(tab) = self.tabs.get_mut(tab_index) {
                     tab.data.composer.clear_box();
@@ -288,11 +297,11 @@ impl Desk {
                         composer.set_aim(None);
                     }
                 }
-                (Command::Search, _) => then = Then::Run(Action::Search),
-                (Command::Files, _) => then = Then::ShowFiles,
+                (Command::Search, _) => then = Then::Search,
+                (Command::Files, _) => then = Then::View(FILES),
                 (Command::Archive, _) => then = Then::Archive(key.clone()),
-                (Command::Changes, _) => then = Then::Run(Action::ToggleChanges),
-                (Command::Timeline, _) => then = Then::Run(Action::ToggleTimeline),
+                (Command::Changes, _) => then = Then::View(CHANGES),
+                (Command::Timeline, _) => then = Then::View(TIMELINE),
                 // `Choose` and `Help` never reach here: the box handles them
                 _ => {}
             }
@@ -300,32 +309,28 @@ impl Desk {
         self.again = true;
         match then {
             Then::Nothing => {}
-            Then::Run(action) => {
+            Then::Search => {
                 if let Some(tab) = self.tabs.get(tab_index)
-                    && let Some(origin) = self
-                        .panes
+                    && (self.panes)
                         .placement(crate::panes::Resource::Session(tab.serial))
+                        .is_some()
                 {
-                    let key = tab.key.clone();
-                    match action {
-                        Action::Search => self.start_search_at(tab_index),
-                        Action::ToggleChanges => self.open_view_in(origin, &key, 2),
-                        Action::ToggleTimeline => self.open_view_in(origin, &key, 3),
-                        _ => {}
-                    }
+                    self.start_search_at(tab_index);
                 }
             }
-            Then::ShowFiles => {
-                if let Some(tab) = self.tabs.get(tab_index)
-                    && let Some(origin) = self
-                        .panes
-                        .placement(crate::panes::Resource::Session(tab.serial))
-                {
-                    let key = tab.key.clone();
-                    self.open_view_in(origin, &key, 0);
-                }
-            }
+            Then::View(view) => self.show_view_at(tab_index, view),
             Then::Archive(key) => self.archive(&key),
+        }
+    }
+
+    fn show_view_at(&mut self, tab_index: usize, view: usize) {
+        if let Some(tab) = self.tabs.get(tab_index)
+            && let Some(origin) = self
+                .panes
+                .placement(crate::panes::Resource::Session(tab.serial))
+        {
+            let key = tab.key.clone();
+            self.open_view_in(origin, &key, view);
         }
     }
 }

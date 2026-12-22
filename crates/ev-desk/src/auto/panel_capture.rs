@@ -32,6 +32,8 @@ enum Talk {
     Long,
     /// The server has no assistant.
     Without,
+    /// The conversation went on in a second session.
+    Later,
 }
 
 struct Fixture(Talk);
@@ -39,7 +41,7 @@ struct Fixture(Talk);
 fn journal(talk: Talk) -> String {
     let mut log = Journal::new(json!({"incarnation": "life"}));
     let ends = json!({"id": "t1", "status": "done"});
-    if talk != Talk::Nothing {
+    if !matches!(talk, Talk::Nothing | Talk::Later) {
         log.push(1, "turn.start", json!({"id": "t1"})).push(
             2,
             "message",
@@ -47,7 +49,7 @@ fn journal(talk: Talk) -> String {
         );
     }
     match talk {
-        Talk::Nothing | Talk::Without => {}
+        Talk::Nothing | Talk::Without | Talk::Later => {}
         Talk::Working => {
             log.push(3, "message", json!({"role": "assistant", "phase": "commentary",
                 "text": "I'll read the recent commits.", "tool_calls": [
@@ -109,10 +111,10 @@ impl Source for Fixture {
         cancel: CancellationToken,
         out: Sender<DirectoryUpdate>,
     ) -> BoxFuture<'static, ()> {
-        let sessions = vec![ev_live::Summary {
-            key: SessionKey::new("local", "assistant"),
+        let chapter = |id: &str, earlier: Option<&str>, status| ev_live::Summary {
+            key: SessionKey::new("local", id),
             title: "Assistant".into(),
-            status: ev_live::SessionStatus::Idle,
+            status,
             updated_ms: 1,
             parent: None,
             depth: 0,
@@ -122,9 +124,18 @@ impl Source for Fixture {
             project: None,
             extra: Some(Arc::new(ev_live::Extra {
                 assistant: true,
+                earlier: earlier.map(Into::into),
                 ..ev_live::Extra::default()
             })),
-        }];
+        };
+        let sessions = if self.0 == Talk::Later {
+            vec![
+                chapter("assistant", None, ev_live::SessionStatus::Closed),
+                chapter("later", Some("assistant"), ev_live::SessionStatus::Idle),
+            ]
+        } else {
+            vec![chapter("assistant", None, ev_live::SessionStatus::Idle)]
+        };
         Box::pin(async move {
             let _ = out
                 .send(DirectoryUpdate::Listing {
@@ -320,6 +331,82 @@ fn unsent_words_are_in_one_window_at_a_time() {
     );
 }
 
+/// The main window, with `text` in the box of the panel's session.
+fn main_with(text: &str) -> Window {
+    let setup = Setup::new(Arc::new(Fixture(Talk::Short)));
+    let mut main = Window::new(setup, 900, 700, false);
+    settle(&mut main);
+    main.desk()
+        .open_session(&SessionKey::new("local", "assistant"));
+    settle(&mut main);
+    composer(&mut main).field.set_text(text);
+    main
+}
+
+fn composer(window: &mut Window) -> &mut crate::chrome::composer::Composer {
+    let own = SessionKey::new("local", "assistant");
+    let at = window.desk().tabs.find(&own).expect("its tab");
+    &mut window.desk().tabs.get_mut(at).unwrap().data.composer
+}
+
+/// Does in `main` what the panel left to it.
+fn hand_over(panel: &mut Window, main: &mut Window) {
+    for act in panel.desk().panel_acts() {
+        if let Act::Main(key, job) = act {
+            main.desk().take_panel_job(key, job);
+        }
+    }
+    settle(main);
+}
+
+/// A command given in the panel is not in the main window's box, which can
+/// hold a draft of its own.
+#[test]
+fn a_command_of_the_panel_leaves_the_draft_in_the_main_window() {
+    use crate::slash::Command;
+    let mut panel = open(Talk::Short, false);
+    let own = SessionKey::new("local", "assistant");
+    let at = panel.desk().tabs.find(&own).unwrap();
+    for command in [Command::Files, Command::Changes, Command::Timeline] {
+        let mut main = main_with("a draft of its own");
+        panel.desk().panel_acts();
+        panel.desk().run_slash_at(at, command, None);
+        hand_over(&mut panel, &mut main);
+        let text = composer(&mut main).field.text();
+        assert_eq!(text, "a draft of its own", "{command:?}");
+        assert_eq!(main.desk().views().iter().count(), 1, "{command:?}");
+    }
+}
+
+/// The fork's first message is what the panel says, or there is no fork.
+#[test]
+fn a_fork_of_the_panel_does_not_take_another_draft() {
+    let mut panel = open(Talk::Short, false);
+    let own = SessionKey::new("local", "assistant");
+    let at = panel.desk().tabs.find(&own).unwrap();
+    let mut main = main_with("a draft of its own");
+    panel.desk().panel_acts();
+    panel.desk().start_fork(at, "/fork do this", 0);
+    hand_over(&mut panel, &mut main);
+    let box_there = composer(&mut main);
+    assert_eq!(box_there.field.text(), "a draft of its own");
+    let said = box_there.notice().unwrap_or_default();
+    assert!(said.contains("draft"), "{said:?}");
+}
+
+/// A job waits for its session. If the reader goes elsewhere meanwhile, it
+/// must not be done to what they look at then.
+#[test]
+fn a_job_is_dropped_when_its_session_left_the_screen() {
+    let own = SessionKey::new("local", "assistant");
+    let mut main = main_with("");
+    main.desk().open_home();
+    main.desk().panel_job = Some((Some(own), Box::new(|desk| desk.run(Action::ToggleChanges))));
+    main.desk().run_panel_job();
+    settle(&mut main);
+    assert_eq!(main.desk().views().iter().count(), 0);
+}
+
 #[test]
 fn the_card_is_as_high_as_the_last_exchange() {
     let (mut empty, mut short, mut long) = (
@@ -363,6 +450,8 @@ fn what_needs_a_real_window_goes_to_the_main_one() {
     window.desk().run(Action::Settings);
     assert_eq!(asked(&mut window), ["main"]);
     window.desk().run(Action::CloseTab);
+    assert_eq!(asked(&mut window), ["hide"]);
+    window.desk().run(Action::Minimize);
     assert_eq!(asked(&mut window), ["hide"]);
     window.desk().open_file("src/lib.rs", 3);
     window.desk().open_transcript(&own, Some(1));

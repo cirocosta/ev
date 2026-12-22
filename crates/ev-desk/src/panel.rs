@@ -276,8 +276,23 @@ impl Desk {
         Some(own.key.clone())
     }
 
+    /// The session on screen, when a conversation is.
+    pub(crate) fn panel_session(&self) -> Option<SessionKey> {
+        let tab = self.panel_tab().and_then(|index| self.tabs.get(index))?;
+        Some(tab.key.clone())
+    }
+
+    pub(crate) fn take_panel_job(&mut self, key: Option<SessionKey>, job: Job) {
+        if let Some(key) = &key {
+            self.open_session(key);
+        }
+        self.panel_job = Some((key, job));
+        self.run_panel_job();
+    }
+
     /// Does what the panel left to this window, once the session it is for
-    /// has said what it is: its folder names its files.
+    /// has said what it is: its folder names its files. A job acts on what
+    /// is on screen, so it is dropped if the reader went elsewhere.
     pub(crate) fn run_panel_job(&mut self) {
         use ev_live::Status;
         let Some((key, job)) = self.panel_job.take() else {
@@ -286,6 +301,9 @@ impl Desk {
         if let Some(key) = key {
             let tab = self.tabs.find(&key).and_then(|at| self.tabs.get(at));
             let Some(tab) = tab else { return };
+            if self.command_resource() != Some(Resource::Session(tab.serial)) {
+                return;
+            }
             let status = &tab.data.slot().load().status;
             if matches!(status, Status::Connecting | Status::Replaying) {
                 self.panel_job = Some((Some(key), job));
@@ -318,7 +336,7 @@ impl Desk {
         };
         match action {
             Action::FocusComposer | Action::Search | Action::ToggleCompact => return false,
-            Action::CloseTab | Action::AssistantPanel => panel.act(Act::Hide),
+            Action::CloseTab | Action::AssistantPanel | Action::Minimize => panel.act(Act::Hide),
             // about the conversation here, not the one in the main window
             Action::ToggleDetails
             | Action::ToggleChanges
@@ -331,10 +349,7 @@ impl Desk {
             | Action::OpenTerminal
             | Action::NewTerminal
             | Action::EditDraft => {
-                let own = self
-                    .panel_tab()
-                    .and_then(|index| self.tabs.get(index))
-                    .map(|tab| tab.key.clone());
+                let own = self.panel_session();
                 self.leaves(own.as_ref(), move |desk| desk.run(action));
             }
             action => panel.act(Act::run(action)),

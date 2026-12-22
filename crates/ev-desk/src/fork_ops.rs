@@ -152,12 +152,19 @@ impl Desk {
     pub(crate) fn start_fork(&mut self, index: usize, text: &str, revision: u64) {
         let words = text.to_owned();
         if self.tab_leaves(index, move |desk, at| {
-            // the words came along into the box there
-            let box_there = desk
-                .tabs
-                .get(at)
-                .map(|tab| tab.data.composer.field.revision());
-            desk.start_fork(at, &words, box_there.unwrap_or_default());
+            let Some(tab) = desk.tabs.get_mut(at) else {
+                return;
+            };
+            // the words came along, unless the box there had its own
+            let composer = &mut tab.data.composer;
+            if composer.field.text() != words {
+                composer.say(
+                    "The fork did not start: this box has a draft, or the panel's has images.",
+                );
+                return;
+            }
+            let revision = composer.field.revision();
+            desk.start_fork(at, &words, revision);
         }) {
             return;
         }

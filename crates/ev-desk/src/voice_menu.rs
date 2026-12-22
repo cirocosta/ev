@@ -315,13 +315,7 @@ impl Desk {
                 self.again = true;
                 return;
             }
-            Asked::Main(key, job) => {
-                if let Some(key) = &key {
-                    self.open_session(key);
-                }
-                self.panel_job = Some((key, job));
-                self.run_panel_job();
-            }
+            Asked::Main(key, job) => self.take_panel_job(key, job),
         }
         self.voice_ui.menu.show();
         self.again = true;
