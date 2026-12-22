@@ -86,15 +86,10 @@ struct Listed {
 }
 
 impl Listed {
-    // the tag is order-independent. reuse offsets and sort keys only when
-    // the encoded rows and the summaries that pin their cache keys still match.
-    fn matches(
-        &self,
-        generation: u64,
-        rows: &[Row],
-        summaries: &[Arc<Value>],
-        body: &[u8],
-    ) -> bool {
+    // The caller proved the body is byte-for-byte unchanged. The tag is
+    // order-independent; keep offsets and sort keys only if these ordered
+    // rows and the summaries that pin their cache keys also match.
+    fn matches(&self, generation: u64, rows: &[Row], summaries: &[Arc<Value>]) -> bool {
         let cached = &self.projection;
         cached.generation == generation
             && cached.rows == rows
@@ -104,7 +99,45 @@ impl Listed {
                 .iter()
                 .zip(summaries)
                 .all(|(previous, current)| Arc::ptr_eq(previous, current))
-            && self.body.as_ref() == body
+    }
+}
+
+/// Compare the candidate's bytes with the last body as we walk the rows.
+/// Allocate only on the first difference, copying its verified prefix once.
+struct BodyBuilder {
+    previous: Bytes,
+    prefix: usize,
+    changed: Option<Vec<u8>>,
+}
+
+impl BodyBuilder {
+    fn new(previous: Bytes) -> Self {
+        Self {
+            previous,
+            prefix: 0,
+            changed: None,
+        }
+    }
+
+    fn append(&mut self, bytes: &[u8]) {
+        if let Some(body) = &mut self.changed {
+            body.extend_from_slice(bytes);
+        } else if self.previous[self.prefix..].starts_with(bytes) {
+            self.prefix += bytes.len();
+        } else {
+            let mut body = Vec::with_capacity(self.previous.len().max(self.prefix + bytes.len()));
+            body.extend_from_slice(&self.previous[..self.prefix]);
+            body.extend_from_slice(bytes);
+            self.changed = Some(body);
+        }
+    }
+
+    fn finish(self) -> (Bytes, bool) {
+        match self.changed {
+            Some(body) => (Bytes::from(body), false),
+            None if self.prefix == self.previous.len() => (self.previous, true),
+            None => (Bytes::copy_from_slice(&self.previous[..self.prefix]), false),
+        }
     }
 }
 
@@ -454,13 +487,18 @@ fn rebuild(
     let mut entries =
         HashMap::with_capacity_and_hasher(infos.len(), foldhash::fast::RandomState::default());
     let mut rows = Vec::with_capacity(infos.len());
-    let mut body = Vec::with_capacity(kept.listed.as_ref().map_or(0, |l| l.body.len()));
-    body.push(b'[');
+    let mut body = BodyBuilder::new(
+        kept.listed
+            .as_ref()
+            .map(|l| l.body.clone())
+            .unwrap_or_default(),
+    );
+    body.append(b"[");
     // the tag sums the entries' hashes: kept up per entry, with no pass
     // over the whole body.
     let mut tag = 0u64;
     let mut origins = app.repositories.origins();
-    for info in &infos {
+    for (index, info) in infos.iter().enumerate() {
         let address = Arc::as_ptr(info) as usize;
         let held = kept.entries.remove(&address);
         let cwd = match &held {
@@ -495,10 +533,10 @@ fn rebuild(
         if let Some(at) = entry.lapses {
             until = until.min(at);
         }
-        if body.len() > 1 {
-            body.push(b',');
+        if index != 0 {
+            body.append(b",");
         }
-        body.extend_from_slice(&entry.bytes);
+        body.append(&entry.bytes);
         tag = tag.wrapping_add(entry.hash);
         rows.push(Row {
             len: u32::try_from(entry.bytes.len()).unwrap_or(0),
@@ -509,10 +547,16 @@ fn rebuild(
     }
     drop(origins);
     let until = until.min(kept.origins_due.unwrap_or(started));
-    body.extend_from_slice(b"]\n");
+    body.append(b"]\n");
+    let (body, unchanged) = body.finish();
+    #[cfg(test)]
+    if !unchanged {
+        BODY_MATERIALIZED.set(BODY_MATERIALIZED.get() + body.len());
+    }
     kept.entries = entries;
-    if let Some(listed) = &mut kept.listed
-        && listed.matches(tag, &rows, &infos, &body)
+    if unchanged
+        && let Some(listed) = &mut kept.listed
+        && listed.matches(tag, &rows, &infos)
     {
         listed.key = key;
         listed.until = until;
@@ -520,7 +564,6 @@ fn rebuild(
     }
     let generation = tag;
     let tag = format!("\"{:x}-{tag:016x}\"", kept.entries.len());
-    let body = Bytes::from(body);
     kept.listed = Some(Listed {
         key,
         until,
@@ -579,6 +622,7 @@ fn decorate(
 }
 #[cfg(test)]
 thread_local! {
+    static BODY_MATERIALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DECORATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 /// `info` with `jev` and `repo` set, encoded as setting them in a copy
@@ -818,6 +862,181 @@ mod tests {
     /// How many entries this thread decorated since the last call.
     fn decorated() -> usize {
         DECORATED.replace(0)
+    }
+
+    #[test]
+    fn body_builder_only_reuses_complete_equal_bytes() {
+        for previous in [
+            b"[]\n".as_slice(),
+            b"[1,22,333]\n",
+            b"[22,1,333]\n",
+            b"[1,22]\n",
+        ] {
+            let previous = Bytes::copy_from_slice(previous);
+            for next in [
+                b"[]\n".as_slice(),
+                b"[1,22,333]\n",
+                b"[22,1,333]\n",
+                b"[1,22]\n",
+                b"[1,22,333,4444]\n",
+                b"[1,22",
+            ] {
+                for chunk in [1, 3, next.len()] {
+                    let mut body = BodyBuilder::new(previous.clone());
+                    for piece in next.chunks(chunk) {
+                        body.append(piece);
+                    }
+                    let (built, unchanged) = body.finish();
+                    assert_eq!(built.as_ref(), next);
+                    assert_eq!(unchanged, previous.as_ref() == next);
+                    if unchanged {
+                        assert_eq!(built.as_ptr(), previous.as_ptr());
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unchanged_expiry_materializes_no_new_body() {
+        let (_root, app) = finished(16);
+        let started = Instant::now();
+        let wall = chrono::Utc::now().fixed_offset();
+        app.listing.set_time(started, wall);
+        let (body, tag, _) = listing(&app).unwrap();
+        let old_projection = app
+            .listing
+            .kept
+            .lock()
+            .unwrap()
+            .listed
+            .as_ref()
+            .unwrap()
+            .projection
+            .clone();
+        BODY_MATERIALIZED.set(0);
+        app.listing
+            .set_time(started + MAX_AGE, wall + chrono::Duration::minutes(1));
+        let (next, next_tag, _) = listing(&app).unwrap();
+        assert_eq!(next, body);
+        assert_eq!(next.as_ptr(), body.as_ptr());
+        assert_eq!(next_tag, tag);
+        assert!(Arc::ptr_eq(
+            &old_projection,
+            &app.listing
+                .kept
+                .lock()
+                .unwrap()
+                .listed
+                .as_ref()
+                .unwrap()
+                .projection
+        ));
+        assert_eq!(
+            BODY_MATERIALIZED.get(),
+            0,
+            "unchanged expiry copied a new JSON body"
+        );
+        put(&app, "jev", &finished_id(8), "verified");
+        let (changed, changed_tag, _) = listing(&app).unwrap();
+        assert_ne!(changed_tag, tag);
+        assert_ne!(changed, body);
+        assert_eq!(changed, listed(&app));
+        assert_eq!(BODY_MATERIALIZED.get(), changed.len());
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "manual scoped performance comparison"]
+    async fn bench_expired_listing() {
+        let counts = std::env::var("EV_LISTING_SESSIONS").unwrap_or_else(|_| "10000,50000".into());
+        fn report(case: &str, times: &mut [Duration], materialized: Option<usize>) {
+            times.sort_unstable();
+            let p50 = times[times.len() / 2];
+            let p95 = times[(times.len() - 1) * 95 / 100];
+            println!(
+                "{case}: n={} p50={p50:?} p95={p95:?} body_materialized_max={materialized:?}",
+                times.len()
+            );
+        }
+        for count in counts.split(',').map(|n| n.parse::<usize>().unwrap()) {
+            let (_root, app) = finished(count);
+            let started = Instant::now();
+            let wall = chrono::Utc::now().fixed_offset();
+            app.listing.set_time(started, wall);
+            let (body, mut tag, _) = listing(&app).unwrap();
+            println!("rows={count} body_bytes={}", body.len());
+            // Force only the listing deadline, leaving origin and verdict time fixed.
+            // Each expired sample runs the real rebuild; warm/changed are controls.
+            let expire = || {
+                app.listing
+                    .kept
+                    .lock()
+                    .unwrap()
+                    .listed
+                    .as_mut()
+                    .unwrap()
+                    .until = started
+            };
+            for case in ["warm", "expired", "changed"] {
+                let mut times = Vec::new();
+                let mut materialized = 0;
+                for i in 0..34 {
+                    if case == "expired" {
+                        expire();
+                    } else if case == "changed" {
+                        put(
+                            &app,
+                            "jev",
+                            &finished_id(count - 1),
+                            if i % 2 == 0 { "verified" } else { "rejected" },
+                        );
+                    }
+                    BODY_MATERIALIZED.set(0);
+                    let timer = Instant::now();
+                    let (next, next_tag, _) = listing(&app).unwrap();
+                    let elapsed = timer.elapsed();
+                    std::hint::black_box(next);
+                    assert_eq!(next_tag == tag, case != "changed");
+                    tag = next_tag;
+                    if i >= 3 {
+                        times.push(elapsed);
+                        materialized = materialized.max(BODY_MATERIALIZED.get());
+                    }
+                }
+                report(case, &mut times, Some(materialized));
+            }
+            let mut first = Vec::new();
+            let mut concurrent = Vec::new();
+            let mut queued = Vec::new();
+            for i in 0..34 {
+                expire();
+                let poll = || async {
+                    let start = Instant::now();
+                    let response = get_with_tag(&app, "/v1/sessions", Some(&tag))
+                        .await
+                        .unwrap();
+                    let elapsed = start.elapsed();
+                    assert_eq!(response.status(), axum::http::StatusCode::NOT_MODIFIED);
+                    let queue = response
+                        .extensions()
+                        .get::<crate::api::HandlerQueueTime>()
+                        .unwrap()
+                        .0;
+                    (elapsed, queue)
+                };
+                let (a, b) = tokio::join!(poll(), poll());
+                if i >= 3 {
+                    first.push(a.0.min(b.0));
+                    concurrent.push(a.0.max(b.0));
+                    queued.push(a.1.max(b.1));
+                }
+            }
+            report("paired 304 faster", &mut first, None);
+            report("paired 304 slower", &mut concurrent, None);
+            report("paired 304 slower queue", &mut queued, None);
+            app.sessions.shutdown().unwrap();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
