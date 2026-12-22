@@ -269,10 +269,13 @@ For issue-to-PR work:
    push, merge, or request reviewers.
 3. Use `watch_pull_request` for one bounded observation, optionally
    waiting up to 30 seconds before the read. It returns conversation
-   comments, reviews, inline threads and check coverage for the observed
-   head, with head/base pins. Compare SHAs and IDs with the previous
-   result. This is not an atomic GitHub feed, nor does it establish which
-   checks branch protection requires. Discussion `complete` describes REST
+   comments, reviews, inline activity and check coverage for the observed
+   head, with head/base pins. It reads the first and, when GitHub supplies
+   a last-page link, the last upstream page of each discussion source.
+   Compare SHAs and IDs with the previous result and check coverage. The
+   watch does not fetch live thread resolution; use `get_pull_request`
+   for that. The watch is not an atomic GitHub feed, nor does it establish
+   which checks branch protection requires. Discussion `complete` describes REST
    page coverage; thread resolution can still be unknown. Check for omitted
    entries, unresolved threads, and pagination before calling it clear.
    `get_discussion_page` can follow GitHub's upstream pages when the

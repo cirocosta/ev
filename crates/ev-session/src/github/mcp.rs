@@ -140,30 +140,91 @@ impl GithubMcp {
             "watch_pull_request" => {
                 tokio::time::sleep(Duration::from_secs(a.wait_seconds.unwrap_or(0))).await;
                 let access = service.access(owner, repo).await?;
-                let mut result = service.pull_detail(&access, number).await?;
-                let pins = (
-                    super::text(&result, "head_sha"),
-                    super::text(&result, "base_sha"),
-                );
-                let checks = service
-                    .checks_for_head(&access, number, pins.0, false)
-                    .await?;
-                service
-                    .check_pull_pins(
-                        &access,
-                        &format!("/pulls/{number}"),
-                        pins,
-                        "the pull request changed during the watch; take a new snapshot",
-                    )
-                    .await?;
-                result["checks"] = checks;
-                result["observed_at"] = json!(crate::now());
-                discussion(&mut result, a);
-                Ok(result)
+                self.watch(&access, number, a).await
             }
             _ => Err(crate::SessionError::invalid("unknown GitHub read")),
         }
     }
+
+    async fn watch(&self, access: &Access, number: u64, args: &ReadArgs) -> crate::Result<Value> {
+        let service = &self.service;
+        let path = format!("/pulls/{number}");
+        let pull = service.get(access, &path, &[], "the pull request").await?;
+        let pins = super::pull_pins(&pull.body)?;
+        let conversations = format!("/issues/{number}/comments");
+        let reviews = format!("{path}/reviews");
+        let inline = format!("{path}/comments");
+        let (comments, reviews, inline, checks) = tokio::try_join!(
+            recent_page(service, access, &conversations),
+            recent_page(service, access, &reviews),
+            recent_page(service, access, &inline),
+            service.checks_for_head(access, number, pins.0, false),
+        )?;
+        service
+            .check_pull_pins(
+                access,
+                &path,
+                pins,
+                "the pull request changed during the watch; take a new snapshot",
+            )
+            .await?;
+        let mut item = super::summary(&pull.body, Kind::Pull);
+        item["body"] = json!(super::strip_marker(super::text(&pull.body, "body")));
+        item["head"] = super::branch(&pull.body["head"]);
+        item["base"] = super::branch(&pull.body["base"]);
+        item["mergeable_state"] = pull.body["mergeable_state"].clone();
+        let mut result = json!({
+            "repository": access.repository(), "item": item,
+            "head_sha": pins.0, "base_sha": pins.1, "observed_at": crate::now(), "checks": checks,
+            "comments": comments.rows.iter().map(|row| super::comment(row, &access.login)).collect::<Vec<_>>(),
+            "reviews": reviews.rows.iter().map(super::review).collect::<Vec<_>>(),
+            "threads": super::capture::threads(&inline.rows, &access.login, &[], false),
+            "discussion_upstream": {"comments": comments.coverage(), "reviews": reviews.coverage(), "threads": inline.coverage()},
+            "thread_resolution": "not_checked; use get_pull_request for resolution and full anchors",
+            "complete": comments.complete() && reviews.complete() && inline.complete(),
+        });
+        discussion(&mut result, args);
+        Ok(result)
+    }
+}
+
+struct RecentPage {
+    page: u32,
+    next: Option<u32>,
+    rows: Vec<Value>,
+}
+
+impl RecentPage {
+    fn complete(&self) -> bool {
+        self.page == 1 && self.next.is_none()
+    }
+    fn coverage(&self) -> Value {
+        json!({"page":self.page,"next":self.next,"prior_pages_omitted":self.page > 1})
+    }
+}
+
+async fn recent_page(service: &Service, access: &Access, path: &str) -> crate::Result<RecentPage> {
+    // Use the same per_page as get_discussion_page so its cursor can continue.
+    let fetch = |page: u32| async move {
+        service
+            .get(
+                access,
+                path,
+                &[("per_page", "20".into()), ("page", page.to_string())],
+                "discussion",
+            )
+            .await
+    };
+    let first = fetch(1).await?;
+    let page = first.last_page().filter(|&page| page > 1).unwrap_or(1);
+    let answer = if page == 1 { first } else { fetch(page).await? };
+    let next = answer.next_page().filter(|&next| next > page);
+    let Value::Array(rows) = answer.body else {
+        return Err(crate::SessionError::unavailable(
+            "GitHub returned an unreadable discussion page",
+        ));
+    };
+    Ok(RecentPage { page, next, rows })
 }
 
 fn repository(full: &str) -> crate::Result<(&str, &str)> {

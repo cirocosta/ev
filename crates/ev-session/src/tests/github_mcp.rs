@@ -14,6 +14,71 @@ fn call(id: &str, name: &str, arguments: Value) -> Message {
 }
 
 #[test]
+fn github_mcp_watch_jumps_to_recent_discussion_and_rechecks_pins() {
+    use crate::github::tests::{Reply, Request, World};
+    use ev_mcp::Builtin as _;
+    fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.path == "/repos/o/r/issues/3/comments" {
+            return if request.query.get("page").is_some_and(|page| page == "51") {
+                Reply::Json(200, json!([{"id":1001,"body":"new after the old cap"}]))
+            } else {
+                Reply::Headers(
+                    200,
+                    format!(
+                        "Link: <{url}/repos/o/r/issues/3/comments?page=2>; rel=\"next\", <{url}/repos/o/r/issues/3/comments?page=51>; rel=\"last\"\r\n"
+                    ),
+                    json!([]),
+                )
+            };
+        }
+        let mut reply = github(world, request, url);
+        if request.path == "/repos/o/r/pulls/3" && world.listed.is_some() {
+            world.next_id += 1;
+            if world.next_id.is_multiple_of(2)
+                && let Reply::Json(_, body) = &mut reply
+            {
+                let side = if world.listed == Some(1) {
+                    "head"
+                } else {
+                    "base"
+                };
+                body[side]["sha"] = json!("3".repeat(40));
+            }
+        }
+        reply
+    }
+    let fixture = Fixture::start(upstream);
+    let home = home();
+    let tools = crate::github::mcp::GithubMcp::new(
+        Arc::new(service(&fixture, home.path(), "test-token")),
+        new_id(),
+    );
+    let watch = || {
+        tools.call(
+            "watch_pull_request",
+            &json!({"repository":"o/r","number":3}),
+            &AtomicBool::new(false),
+        )
+    };
+    for calls in [2, 4] {
+        let data = watch().unwrap().data.unwrap();
+        assert_eq!(data["comments"][0]["id"], 1001);
+        assert_eq!(data["discussion_upstream"]["comments"]["page"], 51);
+        assert_eq!(data["complete"], false);
+        assert_eq!(fixture.count("GET", "/repos/o/r/issues/3/comments"), calls);
+    }
+    for side in [1, 2] {
+        fixture.world.lock().unwrap().listed = Some(side);
+        assert!(
+            watch()
+                .expect_err("pins moved")
+                .to_string()
+                .contains("changed during the watch")
+        );
+    }
+}
+
+#[test]
 fn github_mcp_rejects_an_account_change_after_preview() {
     use ev_mcp::Builtin as _;
     let fixture = Fixture::start(github);

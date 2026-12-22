@@ -123,13 +123,22 @@ impl Answer {
     fn next_page(&self) -> Option<u32> {
         next_page(&self.headers)
     }
+
+    fn last_page(&self) -> Option<u32> {
+        linked_page(&self.headers, "last")
+    }
 }
 
 fn next_page(headers: &HeaderMap) -> Option<u32> {
+    linked_page(headers, "next")
+}
+
+fn linked_page(headers: &HeaderMap, rel: &str) -> Option<u32> {
     let link = headers.get("link")?.to_str().ok()?;
+    let relation = format!("rel=\"{rel}\"");
     link.split(',').find_map(|part| {
-        let (target, relation) = part.split_once(';')?;
-        if !relation.contains("rel=\"next\"") {
+        let (target, metadata) = part.split_once(';')?;
+        if !metadata.contains(&relation) {
             return None;
         }
         let target = target.trim().trim_start_matches('<').trim_end_matches('>');
