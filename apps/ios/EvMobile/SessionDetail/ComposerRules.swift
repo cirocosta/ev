@@ -10,6 +10,21 @@ extension Composer {
         case unknown(Int)
     }
 
+    struct DraftIntent {
+        var planDraft: PlanDraft?
+        var planRequest: UUID?
+        var goalDraft: UUID?
+
+        var isPlainText: Bool {
+            planDraft == nil && planRequest == nil && goalDraft == nil
+        }
+
+        mutating func restore(_ item: SessionModel.Outgoing) {
+            goalDraft = nil
+            planDraft = item.planningReceipt.map { .receipt($0, enabled: item.expectedPlanning ?? true) }
+        }
+    }
+
     nonisolated static func modeWasSuperseded(sameLineage: Bool, reachedReceipt: Bool, matchesMode: Bool) -> Bool {
         !sameLineage || (reachedReceipt && !matchesMode)
     }

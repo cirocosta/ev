@@ -10,14 +10,14 @@ struct SessionBar: View {
     @Binding var answering: Question?
     /// Images the composer is uploading into the draft.
     @Binding var uploads: Int
+    @Binding var intent: Composer.DraftIntent
+    /// A closed assistant chapter can show recovery without allowing new input.
+    var showsComposer = true
     /// Starts a conversation by voice with this session.
     let startLive: () -> Void
     /// Approvals the server took: the success haptic plays here, since
     /// the card that asked leaves as its answer arrives.
     @State private var approvals = 0
-    @State private var planDraft: Composer.PlanDraft?
-    @State private var goalDraft: UUID?
-    @State private var planRequest: UUID?
     /// The presented plan being read.
     @State private var reviewing: Reviewed?
     /// Whether the composer has the keyboard.
@@ -28,11 +28,11 @@ struct SessionBar: View {
 
     private func canTakeBack(_ item: SessionModel.Outgoing) -> Bool {
         Self.canRestore(
-            planPending: planRequest != nil,
-            planSelected: planDraft != nil,
-            goalSelected: goalDraft != nil,
+            planPending: intent.planRequest != nil,
+            planSelected: intent.planDraft != nil,
+            goalSelected: intent.goalDraft != nil,
             restoringPlan: item.planningReceipt != nil,
-            matchingPlan: item.planningReceipt.map { planDraft == .receipt(
+            matchingPlan: item.planningReceipt.map { intent.planDraft == .receipt(
                 $0,
                 enabled: item.expectedPlanning ?? true
             ) } == true
@@ -84,9 +84,7 @@ struct SessionBar: View {
                         // whole, into an empty draft: its images with its words.
                         guard canTakeBack(item) else { return }
                         if let taken = model.takeBack(item) {
-                            goalDraft = nil
-                            planDraft = taken.planningReceipt
-                                .map { .receipt($0, enabled: taken.expectedPlanning ?? true) }
+                            intent.restore(taken)
                             draft = taken.text
                             model.rememberDraftAttachments(taken.attachments, incarnation: taken.expectedIncarnation)
                             attachments = taken.attachments
@@ -111,20 +109,22 @@ struct SessionBar: View {
             // the room's controls join its row, and what is typed, its
             // focus and its keyboard stay through the room's coming and
             // going.
-            Composer(
-                model: model,
-                startLive: startLive,
-                live: live,
-                draft: $draft,
-                planDraft: $planDraft,
-                aim: $goalDraft,
-                planRequest: $planRequest,
-                attachments: $attachments,
-                pending: $uploads,
-                typing: $typing,
-                // the banner above stepped aside: its way in moves into the card.
-                answer: yields ? model.waitingQuestion.map { q in { answering = q } } : nil
-            )
+            if showsComposer {
+                Composer(
+                    model: model,
+                    startLive: startLive,
+                    live: live,
+                    draft: $draft,
+                    planDraft: $intent.planDraft,
+                    aim: $intent.goalDraft,
+                    planRequest: $intent.planRequest,
+                    attachments: $attachments,
+                    pending: $uploads,
+                    typing: $typing,
+                    // the banner above stepped aside: its way in moves into the card.
+                    answer: yields ? model.waitingQuestion.map { q in { answering = q } } : nil
+                )
+            }
         }
         .padding(.horizontal, Space.card)
         .padding(.bottom, Space.close)

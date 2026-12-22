@@ -1,5 +1,6 @@
 import EvKit
 import SwiftUI
+import UIKit
 
 extension SessionsModel {
     /// A machine's assistant, as the lists show it.
@@ -163,6 +164,7 @@ struct AssistantPage<Page: View>: View {
     /// The session the lists have for it, shown when the server does not
     /// answer: its page says how the connection fares.
     let known: SessionInfo?
+    let visit: @MainActor (ChapterVisit) -> Void
     @ViewBuilder let page: (SessionInfo, _ draft: String) -> Page
     @State private var session: SessionInfo?
     /// What was typed on the page of the chapter before.
@@ -174,10 +176,20 @@ struct AssistantPage<Page: View>: View {
         Group {
             if let session {
                 page(session, draft).id(session.id)
-                    .environment(\.nextChapter, NextChapter(ask: client.assistant) { next, typed in
-                        draft = typed
-                        self.session = next
-                    })
+                    .environment(\.nextChapter, NextChapter(
+                        ask: client.assistant,
+                        go: { next, typed in
+                            draft = typed
+                            self.session = next
+                        },
+                        visit: { next in
+                            let server = client.endpoint.baseURL
+                            visit(ChapterVisit(
+                                from: SessionRef(server: server, id: session.id),
+                                to: SessionRef(server: server, id: next.id)
+                            ))
+                        }
+                    ))
             } else if let failure {
                 ContentUnavailableView {
                     Label("Can’t open the assistant", systemImage: "wifi.exclamationmark")
@@ -217,10 +229,18 @@ struct NextChapter {
     let ask: @MainActor () async throws -> SessionInfo
     /// Shows that session, with the text typed so far.
     let go: @MainActor (SessionInfo, _ draft: String) -> Void
+    /// Opens it over the old chapter without replacing it.
+    let visit: @MainActor (SessionInfo) -> Void
+}
+
+struct ChapterVisit: Hashable {
+    let from: SessionRef
+    let to: SessionRef
 }
 
 extension EnvironmentValues {
     @Entry var nextChapter: NextChapter?
+    @Entry var coveredChapter: SessionRef?
 }
 
 /// Asks for the next chapter once this one is closed, as another device's
@@ -241,9 +261,16 @@ struct FollowsChapters: ViewModifier {
         let front: Bool
     }
 
-    func body(content: Content) -> some View {
-        let ready = next != nil && free && model.outgoing.isEmpty && !model.state.isRunning
+    // The composer carries its mode separately from the text.
+    let intent: Composer.DraftIntent
+    var keepsChapter = false
+
+    var ready: Bool {
+        next != nil && !keepsChapter && free && intent.isPlainText && model.canAdvanceAssistantChapter
             && (!draft.isEmpty || model.lines.isEmpty)
+    }
+
+    func body(content: Content) -> some View {
         content
             .task(id: Ask(closed: model.info?.status == "closed", front: scene == .active)) {
                 guard model.info?.status == "closed", scene == .active, let chapters else { return }
@@ -275,26 +302,75 @@ struct ChapterBar<Bar: View>: View {
     /// Nothing but text is in the composer.
     let free: Bool
     let next: SessionInfo?
-    @ViewBuilder let bar: Bar
+    @Binding var keepsChapter: Bool
+    @ViewBuilder let bar: (Bool) -> Bar
     @Environment(\.nextChapter) private var chapters
 
+    private var chapterEnded: Bool {
+        model.info?.status == "closed" && model.info?.assistant != nil
+    }
+
+    var showsComposer: Bool {
+        !(free && draft.isEmpty && chapterEnded)
+    }
+
+    var showsContinuation: Bool {
+        !showsComposer && model.canAdvanceAssistantChapter
+    }
+
+    private var canContinue: Bool {
+        chapterEnded && free && model.canAdvanceAssistantChapter
+            && (draft.isEmpty || keepsChapter)
+    }
+
     var body: some View {
-        if free, draft.isEmpty, model.info?.status == "closed", model.info?.assistant != nil {
-            VStack(spacing: Space.close) {
+        VStack(spacing: Space.close) {
+            if showsContinuation {
                 Text("This conversation has moved on.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.inkDim)
-                if let next, let chapters {
-                    Button("Continue conversation") { chapters.go(next, "") }
-                        .buttonStyle(.glass)
-                        .controlSize(.large)
+            } else {
+                // A change in the successor or outbox must not replace the
+                // composer while it's holding focus or reconciling Plan.
+                bar(showsComposer)
+            }
+            if let next, let chapters {
+                if chapterEnded, !model.outgoing.isEmpty {
+                    Button("View newer chapter") {
+                        // Resign before pushing, while this field is still
+                        // on screen; UIKit can otherwise restore its keyboard
+                        // over the old page on Back.
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                        )
+                        keepsChapter = true
+                        chapters.visit(next)
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityHint("Back returns to this chapter and its message")
+                } else if canContinue {
+                    continueButton(next, chapters: chapters)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, Space.block)
-        } else {
-            bar
         }
+        .frame(maxWidth: showsContinuation ? .infinity : nil)
+        .padding(.vertical, showsContinuation ? Space.block : 0)
+    }
+
+    private func continueButton(_ next: SessionInfo, chapters: NextChapter) -> some View {
+        Button("Continue conversation") {
+            guard canContinue else { return }
+            chapters.go(next, draft)
+        }
+        .buttonStyle(.glass)
+        .controlSize(.large)
+    }
+}
+
+private extension SessionModel {
+    /// The current chapter keeps its outbox and any active work.
+    var canAdvanceAssistantChapter: Bool {
+        outgoing.isEmpty && !state.isRunning
     }
 }
 
@@ -303,11 +379,18 @@ struct EarlierChapter: View {
     let model: SessionModel
     @Environment(\.openSession) private var openSession
     @Environment(\.sessionServer) private var server
+    @Environment(\.coveredChapter) private var coveredChapter
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         if let previous = model.info?.assistant?.previous, let server, let openSession {
+            let ref = SessionRef(server: server, id: previous)
             Button {
-                openSession(SessionRef(server: server, id: previous))
+                if ref == coveredChapter {
+                    dismiss()
+                } else {
+                    openSession(ref)
+                }
             } label: {
                 Label("Show earlier messages", systemImage: "clock.arrow.circlepath")
                     .font(.subheadline)

@@ -144,6 +144,12 @@ struct Board: View {
                         on(server) { JiraIssuePage(client: $0, key: key) }
                     }
                 }
+                .navigationDestination(for: ChapterVisit.self) { visit in
+                    on(visit.to.server) { client in
+                        page(visit.to, client: client, initial: model.session(visit.to))
+                            .environment(\.coveredChapter, visit.from)
+                    }
+                }
                 .navigationDestination(for: SessionRef.self) { ref in
                     on(ref.server) { client in
                         // a start the app ended before it sent: sent now (#1566).
@@ -291,7 +297,9 @@ struct Board: View {
             SessionsView(model: model, scope: scope, new: { path.append(Route.new(scope)) })
         case let .assistant(server):
             on(server) { client in
-                AssistantPage(client: client, known: model.assistantSessions[server]) { session, draft in
+                AssistantPage(
+                    client: client, known: model.assistantSessions[server], visit: { path.append($0) }
+                ) { session, draft in
                     page(SessionRef(server: server, id: session.id), client: client, initial: session, draft: draft)
                 }
             }

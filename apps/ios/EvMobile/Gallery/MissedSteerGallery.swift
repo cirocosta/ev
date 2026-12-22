@@ -12,6 +12,7 @@
         @State private var draft = ""
         @State private var attachments: [Attachment] = []
         @State private var uploads = 0
+        @State private var intent = Composer.DraftIntent()
         @State private var answering: Question?
         @State private var live = LiveVoice()
 
@@ -24,7 +25,7 @@
                 if let model {
                     SessionBar(
                         model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
-                        uploads: $uploads
+                        uploads: $uploads, intent: $intent
                     ) {}
                 }
             }
@@ -48,6 +49,7 @@
                 }
             }
             model.supportsSessionInputs = true
+            model.receive(.named("gallery-lineage"))
             for line in [
                 #"{"seq":0,"type":"session","session":{"id":"gallery","incarnation":"fixture"}}"#,
                 #"{"seq":1,"time":"2026-11-25T10:00:00Z","type":"turn.start","turn_start":{"id":"tB"}}"#,
