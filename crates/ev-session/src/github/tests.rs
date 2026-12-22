@@ -551,6 +551,47 @@ fn repository_viewer_never_requests_optional_counts() {
 }
 
 #[test]
+fn a_pull_reads_its_threads_beside_its_lists_and_its_pins_last() {
+    let fixture = Fixture::start(|world, request, url| match request.path.as_str() {
+        "/repos/o/r/pulls/3" => Reply::Json(
+            200,
+            json!({"number":3,"state":"open","head":{"sha":"h"},"base":{"sha":"b"}}),
+        ),
+        "/repos/o/r/pulls/3/comments" => Reply::HeldBody("[]".into()),
+        "/repos/o/r/pulls/3/reviews" | "/repos/o/r/issues/3/comments" => {
+            Reply::Json(200, json!([]))
+        }
+        "/graphql" => Reply::Json(
+            200,
+            json!({"data":{"repository":{"pullRequest":{"reviewThreads":{
+                "pageInfo":{"hasNextPage":false},"nodes":[]}}}}}),
+        ),
+        _ => github(world, request, url),
+    });
+    let home = home();
+    let service = service(&fixture, home.path(), "t1");
+    let asked = async {
+        while fixture.count("POST", "/graphql") == 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(fixture.count("GET", "/repos/o/r/pulls/3"), 1);
+        fixture.open_gate();
+    };
+    let (answer, ()) = run(async {
+        let read = async { tokio::join!(service.pull(OWNER, REPO, 3), asked) };
+        tokio::time::timeout(Duration::from_secs(5), read).await
+    })
+    .expect("the thread query must not wait for a list");
+    assert_eq!(answer.unwrap()["head_sha"], "h");
+    let world = fixture.world.lock().unwrap();
+    let last = world.seen.last().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.1.as_str()),
+        ("GET", "/repos/o/r/pulls/3")
+    );
+}
+
+#[test]
 fn slow_open_counts_do_not_hold_the_repository_read() {
     let fixture = Fixture::start(|world, request, url| match request.path.as_str() {
         "/graphql" => Reply::Hold,

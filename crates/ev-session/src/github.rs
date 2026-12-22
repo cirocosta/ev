@@ -965,13 +965,13 @@ impl Service {
             format!("/pulls/{number}/reviews"),
             format!("/pulls/{number}/comments"),
         ];
-        let (comments, reviews, inline) = tokio::try_join!(
+        let (comments, reviews, inline, (resolution, facts)) = tokio::try_join!(
             self.all_pages(access, &paths[0], &[], "comments", DISCUSSION_PAGES),
             self.all_pages(access, &paths[1], &[], "reviews", DISCUSSION_PAGES),
             self.all_pages(access, &paths[2], &[], "review comments", DISCUSSION_PAGES),
+            // commits and checks ride on the thread query, so they cost no request
+            async { Ok(self.resolution_with_facts(access, number).await) },
         )?;
-        // commits and checks ride on the thread query, so they cost no request
-        let (resolution, facts) = self.resolution_with_facts(access, number).await;
         self.check_pull_pins(
             access,
             &path,
