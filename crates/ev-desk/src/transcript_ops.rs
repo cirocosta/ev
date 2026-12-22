@@ -10,18 +10,32 @@ use ev_ui::{Id, Ui};
 
 use crate::app::Desk;
 use crate::chrome::transcript::{self, Load, Page};
-use crate::views::Body;
+use crate::views::{Body, Views};
 use crate::wiring::Mail;
 
 /// One answer of the data plane: lines of a journal, or why there are none.
 pub struct Read {
-    pub key: SessionKey,
+    /// The view that sent the read. Reopening the session gives it a new serial.
+    serial: u64,
     /// The page's name for the journal it asked about.
     epoch: u64,
     /// The session's last line when the page asked.
     seq: u64,
     reader: Box<JournalReader>,
     page: Result<JournalPage, String>,
+}
+
+impl Read {
+    fn apply(self, views: &mut Views) -> bool {
+        if let Some(page) = views.transcript_at_mut(self.serial)
+            && page.epoch == self.epoch
+        {
+            page.read(self.reader, self.page, self.seq);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl Desk {
@@ -119,7 +133,7 @@ impl Desk {
 
     /// Asks for the lines the page of `key` does not have yet. One read is
     /// out at a time: its answer asks for the next.
-    fn read_journal(&mut self, key: &SessionKey) {
+    fn read_journal(&mut self, key: &SessionKey, serial: u64) {
         let Some(snap) = self
             .tabs
             .find(key)
@@ -128,7 +142,7 @@ impl Desk {
         else {
             return;
         };
-        let Some(page) = self.views.transcript_of_mut(key) else {
+        let Some(page) = self.views.transcript_at_mut(serial) else {
             return;
         };
         let Some((incarnation, origin)) = snap.transcript_owner() else {
@@ -158,10 +172,10 @@ impl Desk {
             }
         };
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        let (reply, expected) = (key.clone(), incarnation.to_owned());
+        let expected = incarnation.to_owned();
         hub.journal(key, expected, route, reader, move |reader, page| {
             let read = Read {
-                key: reply,
+                serial,
                 epoch,
                 seq,
                 reader,
@@ -172,12 +186,7 @@ impl Desk {
     }
 
     pub(crate) fn journal_read(&mut self, read: Read) {
-        if let Some(page) = self.views.transcript_of_mut(&read.key)
-            && page.epoch == read.epoch
-        {
-            page.read(read.reader, read.page, read.seq);
-        }
-        self.again = true;
+        self.again |= read.apply(&mut self.views);
     }
 
     /// Goes to the row that shows a journal line, or says there is none.
@@ -206,9 +215,9 @@ impl Desk {
         let Some(key) = self.views.get(serial).map(|view| view.owner.clone()) else {
             return;
         };
-        self.read_journal(&key);
+        self.read_journal(&key, serial);
         let styles = self.styles;
-        let Some(page) = self.views.transcript_of_mut(&key) else {
+        let Some(page) = self.views.transcript_at_mut(serial) else {
             return;
         };
         let fallback = ui.input().size.w;
@@ -239,5 +248,68 @@ impl Desk {
         if out.leave {
             self.show_owner(Some(&key));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::View;
+
+    fn open(views: &mut Views, key: &SessionKey) -> u64 {
+        let serial = views.next_serial();
+        views.list.push(View {
+            serial,
+            owner: key.clone(),
+            body: Body::Transcript(Box::new(Page::new(key.clone(), None))),
+        });
+        serial
+    }
+
+    fn first_page(serial: u64, epoch: u64) -> Read {
+        let mut reader = Box::<JournalReader>::default();
+        let page = reader.read(&bytes::Bytes::from_static(concat!(
+            r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+            "\n",
+            r#"{"seq":2,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"hello"}}"#,
+            "\n",
+        ).as_bytes()));
+        Read {
+            serial,
+            epoch,
+            seq: 2,
+            reader,
+            page: Ok(page),
+        }
+    }
+
+    #[test]
+    fn journal_reply_cannot_append_to_reopened_transcript() {
+        let key = SessionKey::new("m", "s");
+        let mut views = Views::default();
+        let old = open(&mut views, &key);
+        let delayed = first_page(old, 0);
+        views.remove(old);
+
+        let new = open(&mut views, &key);
+        let page = views.transcript_at_mut(new).unwrap();
+        assert_eq!(page.epoch, 0);
+        assert!(page.take_reader(2).is_some());
+        assert!(first_page(new, 0).apply(&mut views));
+
+        let accepted = delayed.apply(&mut views);
+
+        let page = views.transcript_at_mut(new).unwrap();
+        let seqs: Vec<_> = page.journal().lines().iter().map(|line| line.seq).collect();
+        assert_eq!(seqs, [1, 2], "late first page duplicated the journal");
+        assert!(matches!(page.load, Load::Ready));
+        assert!(!accepted);
+
+        page.restart();
+        assert!(!first_page(new, 0).apply(&mut views));
+        assert_eq!(
+            views.transcript_at_mut(new).unwrap().journal().last_seq(),
+            0
+        );
     }
 }
