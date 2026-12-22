@@ -128,8 +128,13 @@ pub struct Page {
     pub(crate) epoch: u64,
     /// The snapshot's line that a read last ended at.
     ended_at: u64,
+    /// The session's line when the page was last opened: it has not read
+    /// all the reader asked for before that.
+    upto: u64,
     /// The session's connection dropped since the last read that could work.
     cut: bool,
+    /// From which line on the requests are not known, and why.
+    doubt: Option<String>,
     lens: Lens,
     filter: Filter,
     request: Option<usize>,
@@ -216,7 +221,9 @@ impl Page {
             incarnation: None,
             epoch: 0,
             ended_at: 0,
+            upto: 0,
             cut: false,
+            doubt: None,
             lens: if turn.is_some() {
                 Lens::Context
             } else {
@@ -249,9 +256,10 @@ impl Page {
         }
     }
 
-    /// Shows the context of turn `turn`, or the journal, on lines the page
-    /// already has.
-    pub fn open(&mut self, turn: Option<u32>) {
+    /// Shows the context of turn `turn`, or the journal, of a session that
+    /// is at line `seq`. A page off screen reads nothing, so the turn can be
+    /// in lines it does not have yet: it waits for them.
+    pub fn open(&mut self, turn: Option<u32>, seq: u64) {
         self.lens = if turn.is_some() {
             Lens::Context
         } else {
@@ -259,6 +267,11 @@ impl Page {
         };
         self.follow = turn.is_none();
         self.turn = turn;
+        self.request = None;
+        self.upto = seq;
+        if matches!(self.load, Load::Ready) && self.reached() < seq {
+            self.load = Load::Reading;
+        }
         self.picked = None;
         self.held = false;
         self.chose = false;
@@ -269,7 +282,10 @@ impl Page {
 
     /// There is nothing to read, and why.
     pub(crate) fn refuse(&mut self, why: &str) {
-        self.fail(why);
+        // asked in each frame: only the first writes the words
+        if !matches!(self.load, Load::Failed(_)) {
+            self.fail(why);
+        }
     }
 
     fn fail(&mut self, why: &str) {
@@ -301,6 +317,8 @@ impl Page {
         self.reader = Some(Box::default());
         self.load = Load::Reading;
         self.ended_at = 0;
+        self.upto = 0;
+        self.doubt = None;
         self.request = None;
         self.picked = None;
         self.held = false;
@@ -357,9 +375,12 @@ impl Page {
 
     /// Whether the session, at line `seq`, has lines to read.
     pub(crate) fn behind(&self, seq: u64) -> bool {
-        self.reader.is_some()
-            && !matches!(self.load, Load::Failed(_))
-            && self.journal.last_seq().max(self.ended_at) < seq
+        self.reader.is_some() && !matches!(self.load, Load::Failed(_)) && self.reached() < seq
+    }
+
+    /// The session's line that the page has read up to.
+    fn reached(&self) -> u64 {
+        self.journal.last_seq().max(self.ended_at)
     }
 
     /// Takes a page of lines that was read while the session was at `seq`.
@@ -376,7 +397,14 @@ impl Page {
                     self.ended_at = seq;
                 }
                 self.journal.extend(page);
-                if self.ended_at >= seq || self.journal.last_seq() >= seq {
+                if self.doubt.is_none()
+                    && let Some((line, why)) = self.journal.unsure()
+                {
+                    self.doubt = Some(format!(
+                        "What the model had from line {line} on is not known: {why}"
+                    ));
+                }
+                if self.reached() >= seq.max(self.upto) {
                     self.load = Load::Ready;
                 }
                 self.settle();
@@ -873,10 +901,13 @@ pub fn show(
     out
 }
 
-/// Over lines that stay: why the page is not up to date, and Retry.
+/// Over lines that stay: why the page is not up to date, and Retry; or
+/// from where on its requests are not known.
 fn failed(ui: &mut Ui, styles: &Styles, page: &Page, out: &mut Out) {
-    let Load::Failed(why) = &page.load else {
-        return;
+    let (why, retry) = match (&page.load, &page.doubt) {
+        (Load::Failed(why), _) => (why, true),
+        (_, Some(doubt)) => (doubt, false),
+        _ => return,
     };
     let row = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
@@ -893,8 +924,10 @@ fn failed(ui: &mut Ui, styles: &Styles, page: &Page, out: &mut Out) {
             let quiet = typed(styles, Type::LABEL, role::TEXT_2);
             ui.label_truncated(Id::new("t"), why, &quiet);
         });
-        let retry = Button::new(Kind::Secondary, "Retry");
-        out.retry |= button(ui, styles, None, Id::new("retry"), retry);
+        if retry {
+            let retry = Button::new(Kind::Secondary, "Retry");
+            out.retry |= button(ui, styles, None, Id::new("retry"), retry);
+        }
     });
 }
 
@@ -1388,6 +1421,52 @@ mod tests {
         page.settle();
         page.make();
         (page, reader)
+    }
+
+    /// The journal of turns `turns`, three lines each, with one reply.
+    fn turns(turns: std::ops::RangeInclusive<u32>) -> bytes::Bytes {
+        let mut out = String::new();
+        for turn in turns {
+            let seq = u64::from(turn) * 3 - 1;
+            if turn == 1 {
+                out.push_str(r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#);
+                out.push('\n');
+            }
+            for (at, record) in [
+                format!(r#""type":"turn.start","turn_start":{{"id":"t{turn}"}}"#),
+                r#""type":"message","message":{"role":"assistant","text":"done","call":{"start":"2026-10-18T10:00:00Z","model":"m","usage":{"input_tokens":1,"output_tokens":1}}}"#.to_owned(),
+                format!(r#""type":"turn.end","turn_end":{{"id":"t{turn}","status":"done"}}"#),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let seq = seq + at as u64;
+                writeln!(out, r#"{{"seq":{seq},"time":"2026-10-18T10:00:00Z",{record}}}"#).expect("a string");
+            }
+        }
+        out.into()
+    }
+
+    /// A page off screen reads nothing, so it can be behind when a turn's
+    /// Context control brings it back.
+    #[test]
+    fn a_page_that_is_behind_waits_for_the_turn_it_is_opened_on() {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        let mut reader = page.take_reader(4).unwrap();
+        let first = reader.read(&turns(1..=1));
+        page.read(reader, Ok(first), 4);
+        assert_eq!(page.request(), Some(0));
+
+        page.open(Some(2), 7);
+        assert_eq!(page.request(), None, "turn 1's request is not turn 2's");
+        assert!(matches!(page.load, Load::Reading));
+
+        let mut reader = page.take_reader(7).unwrap();
+        let second = reader.read(&turns(2..=2));
+        page.read(reader, Ok(second), 7);
+        assert!(matches!(page.load, Load::Ready));
+        assert_eq!(page.request(), Some(1));
+        assert_eq!(page.journal.requests()[1].turn, 2);
     }
 
     /// The rows and the words above them, as a comparison takes them.

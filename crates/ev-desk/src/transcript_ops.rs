@@ -64,8 +64,13 @@ impl Desk {
     /// context of turn `turn`, or on the journal.
     pub fn open_transcript(&mut self, key: &SessionKey, turn: Option<u32>) {
         let serial = if let Some(serial) = self.views.find_transcript(key) {
+            let seq = self
+                .tabs
+                .find(key)
+                .and_then(|at| self.tabs.get(at))
+                .map_or(0, |tab| tab.data.slot().load().seq);
             if let Some(page) = self.views.transcript_of_mut(key) {
-                page.open(turn);
+                page.open(turn, seq);
             }
             serial
         } else {

@@ -776,3 +776,22 @@ fn a_rows_accessible_label_says_the_line_its_kind_and_whether_it_was_sent() {
         assert!(rig.rect_of(&words).is_some(), "no row says {words:?}");
     }
 }
+
+/// Lines after one the fold refuses still show, but no request says what it
+/// had of them: the page says from where on.
+#[test]
+fn a_journal_the_fold_refuses_says_from_where_its_requests_are_unknown() {
+    let journal = format!(
+        "{}\n{}",
+        journal(),
+        r#"{"seq":18,"time":"2026-10-18T10:10:00Z","type":"turn.end","turn_end":{"id":"another","status":"done"}}"#
+    );
+    let rig = transcript(&journal, None);
+    let geometry = rig.script.handler().geometry();
+    let said = "What the model had from line 18 on is not known: ";
+    assert!(
+        (0..geometry.len())
+            .filter_map(|at| geometry.node(at))
+            .any(|node| node.label().starts_with(said))
+    );
+}
