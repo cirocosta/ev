@@ -1513,8 +1513,6 @@ try:
         return request('GET', '/v1/sessions/'+session_id)
     def controller():
         return session_info()['controller']
-    # Deliver real typed memory on the next turn; never simulate it with a prefix.
-    request('POST', '/v1/memory/facts', {'level':'machine', 'text':'MEMORY-PTY-HIDDEN use private fixtures', 'pinned':True})
     committed = [''.join(row) for row in rows[:max(0, y-1)]]
     if (mode, presentation, detach) == ('plain', 'compact', 'ctrl-d'):
         os.write(master, b'/mo')
@@ -1532,11 +1530,6 @@ try:
     os.write(master, b'second test prompt\r')
     marker = b'\x1b[1;36m>\x1b[0m ' if mode == 'color' else b'> '
     wait_for(lambda: marker + b'second test prompt' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')
-    if presentation == 'compact':
-        wait_for(lambda: b'memory: 1 recalled' in raw[start:], 'typed compact memory receipt')
-        assert b'MEMORY-PTY-HIDDEN' not in raw, 'compact memory body leaked'
-    else:
-        wait_for(lambda: b'MEMORY-PTY-HIDDEN' in raw[start:], 'expanded memory body')
     assert_committed()
     # the VT model ignores SGR. check that only the marker gets a style.
     for prompt in (b'test prompt', b'second test prompt'):

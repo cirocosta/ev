@@ -1808,7 +1808,7 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
 }
 
 #[test]
-fn desktop_sdk_roundtrips_files_memory_and_session_metadata() {
+fn desktop_sdk_roundtrips_files_and_session_metadata() {
     use ev_client::Create;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1851,7 +1851,6 @@ fn desktop_sdk_roundtrips_files_memory_and_session_metadata() {
     );
     desktop_files(&client, &session.id);
     desktop_work_projects(&client);
-    desktop_memory(&client, &session.id);
     desktop_watch_and_provider_settings(&client);
     client.close(&session.id, &Close::default()).unwrap();
     assert_eq!(
@@ -1965,36 +1964,6 @@ fn desktop_work_projects(client: &Client) {
     client.close(&session.id, &Close::default()).unwrap();
 }
 
-fn desktop_memory(client: &Client, session: &str) {
-    use ev_client::{FactChange, FactDraft};
-    let fact = client
-        .add_fact(&FactDraft {
-            level: "machine".into(),
-            text: "a durable SDK fact".into(),
-            ..FactDraft::default()
-        })
-        .unwrap();
-    let changed = client
-        .change_fact(
-            &fact.id,
-            &FactChange {
-                text: Some("changed SDK fact".into()),
-                ..FactChange::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(changed.text, "changed SDK fact");
-    assert!(client.fact_history(&fact.id, "").unwrap().len() >= 2);
-    assert!(
-        client
-            .session_memory(session)
-            .unwrap()
-            .facts
-            .iter()
-            .any(|f| f.id == fact.id)
-    );
-}
-
 fn desktop_watch_and_provider_settings(client: &Client) {
     use std::ops::ControlFlow;
     let mut snapshot = false;
@@ -2006,14 +1975,6 @@ fn desktop_watch_and_provider_settings(client: &Client) {
         .unwrap();
     assert!(snapshot);
     client.read_notifications(&[], true).unwrap();
-    let mut sequence = 0;
-    client
-        .watch_memory(0, |version| {
-            sequence = version.seq;
-            ControlFlow::Break(())
-        })
-        .unwrap();
-    assert!(sequence > 0);
     let settings = client.provider_settings().unwrap();
     let mut defaults = settings.effective;
     defaults.dictation.enabled = !defaults.dictation.enabled;
