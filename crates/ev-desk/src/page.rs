@@ -49,8 +49,12 @@ const JUMP_ICON: f32 = 14.0;
 /// edge of the reading column, with a 14 point chevron. Returns whether
 /// it was clicked; its chevron goes to `marks`, which `App::paint_float`
 /// draws into the float's own layer, above the button's fill.
-fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, marks: &mut FloatMarks) -> bool {
-    let (left, width) = crate::feed::paint::column(area.w);
+fn jump_to_latest(
+    ui: &mut Ui,
+    area: ev_draw::geom::Rect,
+    (left, width): (f32, f32),
+    marks: &mut FloatMarks,
+) -> bool {
     let corner = Float::Inside {
         id: Id::new("feed"),
         x: Align::End,
@@ -141,22 +145,26 @@ impl Desk {
                 }
             }
             let body = Style::row().grow();
-            ui.container(Id::new("body"), &body, |ui| {
-                if self.sidebar_open {
-                    if self.local.is_some() {
-                        self.local_explorer(ui);
-                    } else {
-                        self.sidebar_column(ui);
+            if self.panel.is_some() {
+                self.declare_panel(ui);
+            } else {
+                ui.container(Id::new("body"), &body, |ui| {
+                    if self.sidebar_open {
+                        if self.local.is_some() {
+                            self.local_explorer(ui);
+                        } else {
+                            self.sidebar_column(ui);
+                        }
                     }
-                }
-                self.main_column(ui);
-                // over the foot of the pages: their headers stay clear
-                if let Some(notice) = self.notice.as_ref().filter(|notice| !notice.presented)
-                    && let Some(area) = ui.rect(Id::new("main"))
-                {
-                    window_notice(ui, &notice.text, area.w, &self.styles);
-                }
-            });
+                    self.main_column(ui);
+                    // over the foot of the pages: their headers stay clear
+                    if let Some(notice) = self.notice.as_ref().filter(|notice| !notice.presented)
+                        && let Some(area) = ui.rect(Id::new("main"))
+                    {
+                        window_notice(ui, &notice.text, area.w, &self.styles);
+                    }
+                });
+            }
             // a ready surface can wake the driver without an app request.
             let woke = std::mem::replace(&mut self.woke, "driver");
             let trace = self.meter.line(ui, woke);
@@ -541,11 +549,17 @@ impl Desk {
         clipboard: &mut FeedClipboard,
     ) {
         ui.absolute_scope(resource_scope(resource), |ui| {
+            // the panel is as high as what it holds
+            let style = if self.panel.is_some() {
+                Style::column().size(Sizing::GROW, Sizing::FIT)
+            } else {
+                Style::column().grow()
+            };
             ui.control(
                 Id::new("resource-root"),
                 Role::None,
                 "",
-                &Style::column().grow(),
+                &style,
                 |ui, _| match resource {
                     Resource::Page(serial) => match self.pages.kind(serial) {
                         Some(crate::pages::Page::Home) => self.declare_start(ui),
@@ -607,6 +621,7 @@ impl Desk {
         let focus_feed = command && std::mem::take(&mut self.focus_feed);
         let unstarted = self.unstarted_assistant(index);
         let mut go_earlier = false;
+        let room = self.panel_room(index);
         if let Some(tab) = self.tabs.get_mut(index) {
             let below = tab.data.end_below();
             ui.scope(Id::new("tab").with(tab.serial), |ui| {
@@ -614,7 +629,8 @@ impl Desk {
                     ui.focus(Id::new("feed"));
                 }
                 tab.data.tick_setup(ui);
-                let response = tab.data.shown_view().declare(ui);
+                let view = tab.data.shown_view();
+                let response = crate::panel::declare_feed(ui, view, serial, room);
                 setup_act = tab.data.setup_actions(ui, &self.styles);
                 if let Some((order, text)) = response.selection_copy {
                     clipboard.offer(order, FeedCopy::Text(text));
@@ -661,11 +677,12 @@ impl Desk {
                 // hands the keyboard on past the last one
                 if ui.focused() == Some(feed_id) {
                     ui.keep_tabs(feed_id);
+                    let column = ui.rect(Id::new("feed")).map_or((0.0, 0.0), |area| tab.data.column(area.w));
                     if ui.focus_visible()
                         && let Some((rect, label)) = tab.data.fold_focus_ring()
                         && let Some(area) = ui.rect(Id::new("feed"))
                     {
-                        fold_ring(ui, area, rect, label);
+                        fold_ring(ui, area, rect, column, label);
                     }
                 }
                 // a click belongs to the message that owned the control
@@ -709,7 +726,7 @@ impl Desk {
                 if let Some(hovered) = hovered
                     && let Some(rect) = tab.data.head_rect(&hovered)
                 {
-                    let (left, width) = crate::feed::paint::column(rect.w);
+                    let (left, width) = tab.data.column(rect.w);
                     let at = (rect.x + left + width, rect.y);
                     message::controls(
                         ui,
@@ -738,7 +755,8 @@ impl Desk {
                 }
                 tab.data.diagram_header_controls(ui, &self.styles, self.workbench.transcript_width(serial), self.md_retirement.tiles(self.wiring.hub()));
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
-                    jump = jump_to_latest(ui, area, &mut self.float_marks);
+                    let column = tab.data.column(area.w);
+                    jump = jump_to_latest(ui, area, column, &mut self.float_marks);
                 }
                 if let Some(earlier) = unstarted
                     && let Some(area) = ui.rect(Id::new("feed"))
@@ -943,6 +961,10 @@ impl Desk {
             shell_running: snap.human_shell_running,
             closed: snap.closed,
             goes_on,
+            inset: self
+                .panel
+                .as_ref()
+                .map_or(crate::theme::size::INSET, |_| crate::panel::EDGE),
             pending: requests.pending(&tab.key),
             waiting: &snap.pending,
             keys: &self.keys,
@@ -983,6 +1005,9 @@ impl Desk {
             }
             out = show(ui, styles, composer, &view, marks, Some(slot));
         });
+        if out.voice && self.leaves(|| crate::panel::Act::Voice(key.clone())) {
+            out.voice = false;
+        }
         if let Some(action) = voice_act.or(out.voice.then_some(crate::voice_ops::Act::Start)) {
             self.voice_action(&key, action, None);
         }
@@ -1439,9 +1464,14 @@ pub(crate) enum FoldKey {
 /// reading column (the row spans the feed), clipped to the feed. The ring
 /// takes no input, and its label tells a screen reader the heading's
 /// words and whether it is open.
-fn fold_ring(ui: &mut Ui, area: ev_draw::geom::Rect, row: ev_draw::geom::Rect, label: &str) {
+fn fold_ring(
+    ui: &mut Ui,
+    area: ev_draw::geom::Rect,
+    row: ev_draw::geom::Rect,
+    (left, width): (f32, f32),
+    label: &str,
+) {
     const PAD: f32 = 6.0;
-    let (left, width) = crate::feed::paint::column(row.w);
     let ring = ev_draw::geom::Rect::new(row.x + left - PAD, row.y, width + 2.0 * PAD, row.h);
     let shown = ring.intersect(area);
     if shown.is_empty() {

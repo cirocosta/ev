@@ -80,6 +80,8 @@ pub struct Restore {
     pub attachments: Vec<crate::record::workbench::SavedChip>,
     /// In-process only: reopening must not redirect a sourced draft.
     pub(crate) start_route: Option<ev_live::DirectoryRoute>,
+    /// In-process only: the room beside the text of a small card.
+    pub(crate) edge: Option<f32>,
 }
 
 /// Ignore streamed rows and counters. Only changes that affect what a
@@ -184,6 +186,9 @@ pub struct FeedTab {
     /// Whether the journal is still replaying and has no first input title.
     glance_untitled: bool,
     glance_seen: u64,
+    /// How many rows there were and the last of them, and the first row of
+    /// the reader's last message among them.
+    exchange: (Option<(usize, u64)>, Option<u64>),
     /// The snapshot generation paired with the title and dot on screen.
     glance_generation: u64,
     /// The title the tab bar shows, whole: the bar cuts it to its room.
@@ -317,7 +322,7 @@ impl FeedTab {
             shapes: Arc::clone(&cx.shapes),
             pictures: Arc::clone(pictures),
             session: key.clone(),
-            edge: None,
+            edge: restore.edge,
             rasters: Some(Arc::new(super::rasters::Rasters::new(Arc::clone(pictures)))),
         });
         let mut surface = Surface::new(Arc::clone(&prepare), &cx.pool);
@@ -343,6 +348,7 @@ impl FeedTab {
             glance_dot: 0,
             glance_untitled: false,
             glance_seen: 0,
+            exchange: (None, None),
             glance_generation: 0,
             slot,
             snap,
@@ -903,6 +909,34 @@ impl FeedTab {
         self.restore.unwrap_or_else(|| self.view.surface().anchor())
     }
 
+    /// How high the messages are, those not laid out yet as estimated.
+    pub(crate) fn content_extent(&self) -> f64 {
+        self.view.surface().content_extent()
+    }
+
+    /// How high the last message of the reader and all after it are: all
+    /// there is before the first. It looks for that message only when there
+    /// are other rows than the last time.
+    pub(crate) fn exchange_extent(&mut self) -> f64 {
+        let rows = self.list.rows();
+        let end = rows
+            .get(rows.len().wrapping_sub(1))
+            .map(|row| (rows.len(), row.id.0));
+        if self.exchange.0 != end {
+            let said = |at: usize| {
+                let row = rows.get(at)?;
+                let user = ev_live::row::model::Role::User;
+                matches!(&*row.body, RowBody::Text(block) if block.role == user).then_some(row.id.0)
+            };
+            // back over what followed, then over the message's paragraphs
+            let back = (0..rows.len()).rev().map(said).skip_while(Option::is_none);
+            self.exchange = (end, back.map_while(|id| id).last());
+        }
+        let surface = self.view.surface();
+        let top = self.exchange.1.and_then(|id| surface.row_content_top(id));
+        surface.content_extent() - top.unwrap_or(0.0)
+    }
+
     /// The end of the feed is out of view: the pill "Jump to latest"
     /// shows.
     pub fn end_below(&self) -> bool {
@@ -1044,6 +1078,11 @@ impl FeedTab {
     /// The message whose controls were declared before updating hover.
     pub(crate) fn hovered_message(&self) -> Option<u64> {
         self.hovered.as_ref().map(|hovered| hovered.head)
+    }
+
+    /// Where the text goes on a feed this wide: its left edge and width.
+    pub(crate) fn column(&self, width: f32) -> (f32, f32) {
+        self.prepare.column(width)
     }
 
     /// The window rectangle of the first row of the message `hovered`

@@ -566,6 +566,7 @@ in the focused pane, and Cmd-9 selects its last tab.
 | Merge Pane | Cmd-Alt-Down | `app.collapse_auxiliary` |
 | Merge Pane (Keep Tabs) | Cmd-Alt-W | `app.close_column` |
 | Start or End Voice | none | `app.voice` |
+| Show or Hide the Assistant Panel | none | `app.assistant_panel` |
 | Toggle Compact | none | `app.compact` |
 | Toggle Timeline | none | `app.timeline` |
 | Focus Message Box | none | `app.focus_composer` |

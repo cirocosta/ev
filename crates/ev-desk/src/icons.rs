@@ -138,9 +138,11 @@ pub enum Icon {
     ExternalLink,
     /// A failed check or a refused review.
     CircleX,
+    /// ev's own mark.
+    Waves,
 }
 
-const SOURCES: [(Icon, &str); 58] = [
+const SOURCES: [(Icon, &str); 59] = [
     (Icon::Mic, include_str!("../assets/icons/mic.svg")),
     (
         Icon::PanelLeft,
@@ -283,6 +285,7 @@ const SOURCES: [(Icon, &str); 58] = [
         include_str!("../assets/icons/external-link.svg"),
     ),
     (Icon::CircleX, include_str!("../assets/icons/circle-x.svg")),
+    (Icon::Waves, include_str!("../assets/icons/waves.svg")),
 ];
 
 /// The pseudo font the atlas keys icons by: no text uses it.

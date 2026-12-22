@@ -1,7 +1,7 @@
 //! The real window: the Metal stack of `ev_ui::run` around a [`Desk`].
 //!
 //! macOS only. Everything the window decides is in `app`; this module
-//! builds the stack, opens the window, and writes screenshots.
+//! opens it in the `shell` and writes screenshots.
 
 use std::io::BufWriter;
 use std::path::Path;
@@ -10,9 +10,8 @@ use std::time::Duration;
 use ev_host::WindowOptions;
 use ev_ui::Capture;
 
-use crate::app::{Desk, Setup};
+use crate::app::Setup;
 use crate::meter::{Script, Sink};
-use crate::theme::make_theme;
 
 /// The window's size at start, in logical pixels.
 pub const SIZE: (f32, f32) = (1400.0, 900.0);
@@ -37,28 +36,9 @@ fn options() -> WindowOptions {
 /// Opens the window and runs until it quits; never returns. `script`
 /// steers it (the scripted run), `sink` receives its screenshots.
 pub fn run(setup: Setup, script: Option<Box<dyn Script>>, sink: Option<Sink>) -> ! {
-    let forced = setup.forced_dark;
-    // the shaper registers the faces before the desk or the theme asks
-    // for a font
-    let fonts = ev_fonts::all().iter().map(|font| font.data).collect();
-    ev_ui::run_with_fonts(
-        fonts,
-        move |cx| {
-            let mut desk = Desk::new(cx, setup);
-            if let Some(script) = script {
-                desk.set_script(script);
-            }
-            if let Some(sink) = sink {
-                desk.set_sink(sink);
-            }
-            desk
-        },
-        options(),
-        move |cx| {
-            let dark = forced.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
-            make_theme(&*cx.shaper, dark)
-        },
-    )
+    let shell = crate::shell::Shell::new(setup, script, sink, options());
+    ev_host::mac::run(shell);
+    std::process::exit(0)
 }
 
 /// Writes a capture as a PNG file.

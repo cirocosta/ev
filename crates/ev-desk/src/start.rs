@@ -2027,19 +2027,23 @@ impl Desk {
     fn confirm_pending_discard(&mut self, ui: &mut Ui, serial: u64) {
         let mut discard = false;
         let mut keep = false;
-        ui.container(Id::new("discard-pending"), &conversation_frame(), |ui| {
-            ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
-                ui.label(
-                    Id::new("question"),
-                    "Discard the unsent draft? This does not cancel workspace setup.",
-                    &self.styles.small,
-                    false,
-                );
-                discard =
-                    start::button(ui, &self.styles, Id::new("discard"), "Discard draft", false);
-                keep = start::button(ui, &self.styles, Id::new("keep"), "Keep draft", true);
-            });
-        });
+        ui.container(
+            Id::new("discard-pending"),
+            &conversation_frame(crate::theme::size::INSET),
+            |ui| {
+                ui.container(Id::new("column"), &conversation_column().gap(6.0), |ui| {
+                    ui.label(
+                        Id::new("question"),
+                        "Discard the unsent draft? This does not cancel workspace setup.",
+                        &self.styles.small,
+                        false,
+                    );
+                    discard =
+                        start::button(ui, &self.styles, Id::new("discard"), "Discard draft", false);
+                    keep = start::button(ui, &self.styles, Id::new("keep"), "Keep draft", true);
+                });
+            },
+        );
         if discard {
             self.discard_pending_start(serial);
         } else if keep {
@@ -2087,6 +2091,7 @@ impl Desk {
             .composer
             .set_settings(&settings.provider, &settings.model, &settings.effort);
         let view = composer::View {
+            inset: crate::theme::size::INSET,
             mode: composer::Mode::Compose,
             machine: None,
             question: None,

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
 
-use ev_dictation::{Entry, StatusAction, StatusMenu, VoiceMenu, VoiceMenuAction};
+use ev_dictation::{Entry, Place, StatusAction, StatusMenu, VoiceMenu, VoiceMenuAction};
 use ev_live::{DirectorySnap, MachineStatus, SessionKey, SessionSnap, SessionStatus, Summary};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -21,6 +21,8 @@ pub(super) struct Menu {
     status: StatusMenu,
     directory: Option<u64>,
     window: Option<Retained<NSWindow>>,
+    /// Where the panel was asked for, until the shell shows it.
+    place: Option<Place>,
     target: Option<SessionKey>,
     shown: Option<Arc<SessionSnap>>,
     title: String,
@@ -196,7 +198,7 @@ impl Desk {
         self.voice_ui.menu.window = app
             .mainWindow()
             .or_else(|| app.windows().iter().find(|w| w.canBecomeMainWindow()));
-        ev_dictation::install_status_menu(mtm, false, move |action| {
+        ev_dictation::install_status_menu(mtm, true, move |action| {
             if sender.try_send(action).is_ok() {
                 wake.wake();
             }
@@ -287,11 +289,61 @@ impl Desk {
         }
     }
 
+    /// Asks for the panel as a click on the menu bar item does.
+    pub(crate) fn ask_for_panel(&mut self) {
+        let menu = &mut self.voice_ui.menu;
+        if menu.receiver.is_some() {
+            let mtm = MainThreadMarker::new().expect("viewer main thread");
+            menu.place = ev_dictation::item_place(mtm);
+        }
+        if menu.place.is_none() {
+            self.notify("The menu bar has no room for ev's item".into());
+        }
+    }
+
+    pub(crate) fn take_panel_place(&mut self) -> Option<Place> {
+        self.voice_ui.menu.place.take()
+    }
+
+    /// Does in this window what the panel left to it, and shows the window.
+    pub(crate) fn panel_act(&mut self, act: crate::panel::Act) {
+        use crate::panel::Act as Asked;
+        match act {
+            Asked::Hide | Asked::Menu => return,
+            Asked::Seen(key, at) => {
+                self.saw(&key, at);
+                self.again = true;
+                return;
+            }
+            Asked::Open(key) => self.open_session(&key),
+            Asked::File {
+                session,
+                path,
+                line,
+                followed,
+            } => {
+                self.open_session(&session);
+                self.open_file_as(&path, line, followed);
+            }
+            Asked::Voice(key) => {
+                self.open_session(&key);
+                self.voice_action(&key, Act::Start, None);
+            }
+            Asked::Run(action) => self.run(action),
+        }
+        self.voice_ui.menu.show();
+        self.again = true;
+    }
+
     /// What a menu item that is not about voice does. It shows the window,
     /// which may be hidden, behind another application or minimized.
     fn menu_action(&mut self, action: StatusAction) {
         match action {
-            StatusAction::Voice(..) | StatusAction::Panel(_) | StatusAction::Open => {}
+            StatusAction::Panel(place) => {
+                self.voice_ui.menu.place = Some(place);
+                return;
+            }
+            StatusAction::Voice(..) | StatusAction::Open => {}
             StatusAction::Assistant => self.open_assistant_on(&LOCAL.into()),
             StatusAction::NewSession => self.open_home(),
             StatusAction::Session(machine, id) => {
@@ -318,6 +370,7 @@ mod tests {
 
     #[test]
     fn the_menu_names_who_needs_the_reader_and_who_works() {
+        use SessionStatus::{Approval, Idle, Question, Running};
         let session = |machine: &str, id: &str, status, at, depth| Summary {
             key: SessionKey::new(machine, id),
             title: id.into(),
@@ -331,7 +384,6 @@ mod tests {
             project: None,
             extra: None,
         };
-        use SessionStatus::{Approval, Idle, Question, Running};
         let (local, xps): (Arc<str>, Arc<str>) = ("local".into(), "xps".into());
         let mut directory = ev_live::Directory::new();
         directory.machine(&local, MachineStatus::Connected);

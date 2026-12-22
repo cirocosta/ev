@@ -335,6 +335,14 @@ impl Desk {
         };
         let session = tab.key.clone();
         let cwd = Arc::clone(&tab.data.facts().facts.cwd);
+        if self.leaves(|| crate::panel::Act::File {
+            session: session.clone(),
+            path: path.to_owned(),
+            line,
+            followed,
+        }) {
+            return;
+        }
         // a path inside the workspace is named by its place in it
         let relative = path
             .strip_prefix(&*cwd)
@@ -633,7 +641,13 @@ impl Desk {
             }
         }
         let mut action = out.action.clone();
-        if out.escape {
+        if out.escape
+            && let Some(panel) = &mut self.panel
+        {
+            // the panel goes away and what runs goes on, as it does when
+            // the reader clicks elsewhere
+            panel.act(crate::panel::Act::Hide);
+        } else if out.escape {
             // Esc stops the turn that runs; with none it returns to the feed
             if snap.running {
                 action = Some(Action::Stop);

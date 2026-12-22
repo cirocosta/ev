@@ -109,7 +109,10 @@ impl Desk {
             .tabs
             .find(key)
             .is_none()
-            .then(|| self.restored.session_for_tab(key));
+            .then(|| crate::feed::view::Restore {
+                edge: self.panel.as_ref().map(|_| crate::panel::EDGE),
+                ..self.restored.session_for_tab(key)
+            });
         let (cx, styles, hub) = (&self.cx, self.styles, self.wiring.hub());
         let (compact, pictures) = (self.compact, &self.pictures);
         // one rule for "this conversation may not be evicted": local work
@@ -263,9 +266,18 @@ impl Desk {
     }
 
     pub(crate) fn open_session_in(&mut self, origin: Origin, key: &SessionKey) {
-        if !self.origin_live(origin) {
+        if !self.origin_live(origin) || self.leaves(|| crate::panel::Act::Open(key.clone())) {
             return;
         }
+        self.show_session_in(origin, key);
+    }
+
+    /// Shows a session in this window, the panel too: its own conversation.
+    pub(crate) fn show_session(&mut self, key: &SessionKey) {
+        self.show_session_in((self.panes.command(), self.command_resource()), key);
+    }
+
+    fn show_session_in(&mut self, origin: Origin, key: &SessionKey) {
         self.reveal(key);
         let resource = self.ensure_tab(key);
         // a blank Home tab gives its place to where the reader went, as a
@@ -573,11 +585,15 @@ impl Desk {
     }
 
     /// Runs what a key or a menu item asks for.
+    #[allow(clippy::too_many_lines)] // a line for each action
     pub fn run(&mut self, action: Action) {
         if self.expansion.blocked() && action != Action::Quit {
             return;
         }
         if self.local.is_some() && self.run_local_action(action) {
+            return;
+        }
+        if self.run_panel_action(action) {
             return;
         }
         match action {
@@ -673,6 +689,10 @@ impl Desk {
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
             Action::Voice => self.toggle_voice(),
+            #[cfg(target_os = "macos")]
+            Action::AssistantPanel => self.ask_for_panel(),
+            #[cfg(not(target_os = "macos"))]
+            Action::AssistantPanel => self.unbuilt("app.assistant_panel"),
             Action::Unbuilt(id) => self.unbuilt(id),
         }
     }

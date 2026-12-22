@@ -1,0 +1,303 @@
+//! The panel under the menu bar item, drawn offscreen: what it does, and
+//! pictures of it over a page of some other application, since the window
+//! around the card is clear.
+use super::offscreen::Window;
+use crate::app::Setup;
+use crate::keys::Action;
+use crate::panel::Act;
+use crate::staged_feed::Journal;
+use ev_host::{Event, Key, KeyEvent, KeyState};
+use ev_live::{Batch, BoxFuture, DirectoryUpdate, RequestError, SessionKey, Signal, Source};
+use serde_json::json;
+use std::{path::Path, sync::Arc, time::Duration};
+use tokio::sync::mpsc::Sender;
+use tokio_util::sync::CancellationToken;
+
+const ASK: &str = "we just merged some prs, please take a look at the recent commits and see \
+if you find opportunities to make our rust code better";
+const REPLY: &str = "Absolutely. I'll concentrate on the newly landed changes, looking for \
+concrete correctness and latency improvements rather than speculative refactors.";
+const LONG: &str = "Two fresh issues caught my attention in the merge card:\n\n\
+1. A refresh can change the selected merge method without closing the confirmation.\n\
+2. A lost write can be retried against a replacement server.\n\n\
+I tested the first against `act.rs`:\n\n```sh\ncargo test -p ev-desk pull_requests\n```\n\n\
+Both have a failing test now. The fix for the first is small; the second needs the write's id \
+to be asked about and never sent again.";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Talk {
+    Nothing,
+    Short,
+    Working,
+    Long,
+    /// The server has no assistant.
+    Without,
+}
+
+struct Fixture(Talk);
+
+fn journal(talk: Talk) -> String {
+    let mut log = Journal::new(json!({"incarnation": "life"}));
+    let ends = json!({"id": "t1", "status": "done"});
+    if talk != Talk::Nothing {
+        log.push(1, "turn.start", json!({"id": "t1"})).push(
+            2,
+            "message",
+            json!({"role": "user", "text": ASK}),
+        );
+    }
+    match talk {
+        Talk::Nothing | Talk::Without => {}
+        Talk::Working => {
+            log.push(3, "message", json!({"role": "assistant", "phase": "commentary",
+                "text": "I'll read the recent commits.", "tool_calls": [
+                    {"id": "log", "name": "shell", "arguments": {"command": "git log --oneline -20"}}]}));
+        }
+        Talk::Short | Talk::Long => {
+            log.push(
+                3,
+                "message",
+                json!({"role": "assistant", "phase": "final_answer", "text": REPLY}),
+            )
+            .push(4, "turn.end", ends);
+        }
+    }
+    if talk == Talk::Long {
+        log.push(5, "turn.start", json!({"id": "t2"}))
+            .push(
+                6,
+                "message",
+                json!({"role": "user", "text": "ok, what did you find?"}),
+            )
+            .push(
+                7,
+                "message",
+                json!({"role": "assistant", "phase": "final_answer", "text": LONG}),
+            )
+            .push(8, "turn.end", json!({"id": "t2", "status": "done"}));
+    }
+    log.text()
+}
+
+impl Source for Fixture {
+    fn follow(
+        &self,
+        _: SessionKey,
+        _: u64,
+        cancel: CancellationToken,
+        out: Sender<Batch>,
+    ) -> BoxFuture<'static, ()> {
+        let journal = journal(self.0);
+        let live = json!({"seq": 0, "time": "2026-10-18T12:00:00Z", "type": "live",
+            "live": {"status": {"activity": ""}, "controller": "", "text": ""}})
+        .to_string();
+        Box::pin(async move {
+            let events = journal.lines().chain([&*live]);
+            let events =
+                events.map(|line| Signal::Event(serde_json::from_str(line).expect("event")));
+            let origin = Signal::FollowOrigin(Arc::new(ev_live::DirectoryRoute::staged().0));
+            let first = [Signal::Connected, origin, Signal::Lineage("fixture".into())];
+            let _ = out
+                .send(Batch::now(first.into_iter().chain(events).collect()))
+                .await;
+            cancel.cancelled().await;
+        })
+    }
+
+    fn watch(
+        &self,
+        cancel: CancellationToken,
+        out: Sender<DirectoryUpdate>,
+    ) -> BoxFuture<'static, ()> {
+        let sessions = vec![ev_live::Summary {
+            key: SessionKey::new("local", "assistant"),
+            title: "Assistant".into(),
+            status: ev_live::SessionStatus::Idle,
+            updated_ms: 1,
+            parent: None,
+            depth: 0,
+            cwd: "".into(),
+            activity: "".into(),
+            last_turn: None,
+            project: None,
+            extra: Some(Arc::new(ev_live::Extra {
+                assistant: true,
+                ..ev_live::Extra::default()
+            })),
+        }];
+        Box::pin(async move {
+            let _ = out
+                .send(DirectoryUpdate::Listing {
+                    machine: "local".into(),
+                    sessions,
+                })
+                .await;
+            cancel.cancelled().await;
+        })
+    }
+
+    fn has_assistant(&self, _: Arc<str>) -> BoxFuture<'static, Result<bool, RequestError>> {
+        let has = self.0 != Talk::Without;
+        Box::pin(async move { Ok(has) })
+    }
+
+    fn assistant(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
+        Box::pin(async move {
+            Ok(ev_live::CreatedSession {
+                key: SessionKey::new(&machine, "assistant"),
+                incarnation: Some("life".into()),
+            })
+        })
+    }
+}
+
+fn settle(window: &mut Window) {
+    for _ in 0..40 {
+        window.draw();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The window over a page with stripes, as the screen shows it.
+fn save(window: &mut Window, output: &Path, name: &str, dark: bool) {
+    let mut pixels = window.pixels();
+    let page = if dark {
+        [40_u8, 36, 34]
+    } else {
+        [236, 242, 246]
+    };
+    for (at, pixel) in pixels.bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let row = at / pixels.width as usize;
+        let clear = u16::from(255 - pixel[3]);
+        for (to, under) in pixel.iter_mut().zip(page) {
+            let under = if (row / 40).is_multiple_of(2) {
+                under
+            } else {
+                under.saturating_sub(14)
+            };
+            // the renderer's colors are already multiplied by their alpha
+            *to = to.saturating_add(u8::try_from(u16::from(under) * clear / 255).unwrap());
+        }
+        pixel[3] = 255;
+    }
+    crate::window::write_png(&output.join(format!("{name}.png")), &pixels).expect("PNG");
+}
+
+fn open(talk: Talk, dark: bool) -> Window {
+    let mut setup = Setup::new(Arc::new(Fixture(talk)));
+    setup.panel = true;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // whole points
+    let (width, height) = (crate::panel::SIZE.0 as u16, crate::panel::SIZE.1 as u16);
+    let mut window = Window::new(setup, width, height, dark);
+    window.desk().panel_shown(true);
+    settle(&mut window);
+    window
+}
+
+fn key(window: &mut Window, key: Key) {
+    window.send(Event::Key(KeyEvent::new(KeyState::Down, key)));
+    window.draw();
+}
+
+/// Where the card ends.
+fn card(window: &mut Window) -> f32 {
+    let page = crate::pane_ops::pane_node(window.desk().panes.command());
+    let geometry = window.script.handler().geometry();
+    let page = geometry.get(page).expect("the conversation").rect();
+    page.y + page.h
+}
+
+#[test]
+fn escape_hides_the_panel_and_leaves_the_turn_running() {
+    let mut window = open(Talk::Working, false);
+    window.desk().panel_acts();
+    key(&mut window, Key::Escape);
+    assert_eq!(window.desk().panel_acts(), [Act::Hide]);
+}
+
+#[test]
+fn the_card_is_as_high_as_the_last_exchange() {
+    let (mut empty, mut short, mut long) = (
+        open(Talk::Nothing, false),
+        open(Talk::Short, false),
+        open(Talk::Long, false),
+    );
+    let (empty, short, tall) = (card(&mut empty), card(&mut short), card(&mut long));
+    assert!(empty < short && short < tall, "{empty} {short} {tall}");
+    // the exchange before the last is out of view, not in the height
+    assert!(tall < crate::panel::SIZE.1 - 100.0, "{tall}");
+    // it comes back on screen at that height, not at the one it had
+    long.desk().panel_shown(false);
+    long.desk().panel_shown(true);
+    settle(&mut long);
+    assert!((card(&mut long) - tall).abs() < 1.0);
+}
+
+#[test]
+fn what_needs_a_real_window_goes_to_the_main_one() {
+    let mut window = open(Talk::Short, false);
+    window.desk().panel_acts();
+    let own = SessionKey::new("local", "assistant");
+    let other = SessionKey::new("local", "other");
+    window.desk().open_session(&other);
+    window.desk().open_file("src/lib.rs", 3);
+    window.desk().run(Action::Settings);
+    window.desk().run(Action::CloseTab);
+    assert_eq!(
+        window.desk().panel_acts(),
+        [
+            Act::Open(other),
+            Act::File {
+                session: own.clone(),
+                path: "src/lib.rs".into(),
+                line: 3,
+                followed: false
+            },
+            Act::Run(Action::Settings),
+            Act::Hide,
+        ]
+    );
+    assert_eq!(window.desk().active_key(), Some(&own));
+}
+
+fn capture(ink: &str, dark: bool) {
+    let output = std::env::var_os("EV_PANEL_CAPTURE").expect("capture directory");
+    let output = Path::new(&output);
+    std::fs::create_dir_all(output).unwrap();
+    for (name, talk) in [
+        ("empty", Talk::Nothing),
+        ("short", Talk::Short),
+        ("working", Talk::Working),
+        ("long", Talk::Long),
+        ("without", Talk::Without),
+    ] {
+        let mut window = open(talk, dark);
+        save(&mut window, output, &format!("{name}-{ink}"), dark);
+        if talk == Talk::Short {
+            window.send(Event::Text(
+                ev_host::TextEvent::Commit(
+                    "a longer question that takes more than the one line the box starts with"
+                        .into(),
+                ),
+                ev_host::Time::default(),
+            ));
+            settle(&mut window);
+            save(&mut window, output, &format!("typed-{ink}"), dark);
+        }
+    }
+}
+
+#[test]
+#[ignore = "offscreen appearance capture; EV_PANEL_CAPTURE names the output directory"]
+fn panel_captures_light() {
+    capture("light", false);
+}
+
+#[test]
+#[ignore = "offscreen appearance capture; EV_PANEL_CAPTURE names the output directory"]
+fn panel_captures_dark() {
+    capture("dark", true);
+}

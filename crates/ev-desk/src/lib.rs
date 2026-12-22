@@ -70,6 +70,7 @@ mod palette_ops;
 mod pane_drag;
 mod pane_ops;
 mod pane_record;
+mod panel;
 pub mod panes;
 pub mod paths;
 #[cfg(feature = "perf")]
@@ -79,6 +80,8 @@ pub mod pictures;
 mod plan_ops;
 pub mod preview;
 mod question_ops;
+#[cfg(target_os = "macos")]
+mod shell;
 #[cfg(feature = "probe")]
 pub use question_ops::card_rows_visited;
 pub mod record;

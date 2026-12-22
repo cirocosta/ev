@@ -142,7 +142,8 @@ impl Window {
         }
     }
 
-    pub fn save(&mut self, directory: &Path, name: &str) {
+    /// The pixels of the window as it is now, with their alpha.
+    pub fn pixels(&mut self) -> ev_ui::Capture {
         self.desk().set_script(Box::new(Capture(true)));
         self.draw();
         let pixels = self
@@ -152,6 +153,11 @@ impl Window {
             .take()
             .expect("presented frame");
         assert_eq!((pixels.width, pixels.height), self.dimensions);
+        pixels
+    }
+
+    pub fn save(&mut self, directory: &Path, name: &str) {
+        let pixels = self.pixels();
         crate::window::write_png(&directory.join(format!("{name}.png")), &pixels).expect("PNG");
         std::fs::write(
             directory.join(format!("{name}.json")),

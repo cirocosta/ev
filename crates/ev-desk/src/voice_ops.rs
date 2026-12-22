@@ -235,11 +235,15 @@ fn meter_enabled(state: &State) -> bool {
     if state.muted || !matches!(state.phase, Phase::Speaking | Phase::Listening) {
         return false;
     }
+    !reduce_motion()
+}
+
+/// Whether the reader asked the system for less motion.
+pub(crate) fn reduce_motion() -> bool {
     #[cfg(target_os = "macos")]
-    if objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
-        return false;
-    }
-    true
+    return objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 fn meter(ui: &mut Ui, state: &State, voice: &Voice) {

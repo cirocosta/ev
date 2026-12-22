@@ -51,6 +51,8 @@ mod missing;
 #[cfg(all(test, target_os = "macos"))]
 mod offscreen;
 #[cfg(all(test, target_os = "macos"))]
+mod panel_capture;
+#[cfg(all(test, target_os = "macos"))]
 mod pending_workspace_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod profiler_capture;

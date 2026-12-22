@@ -35,6 +35,7 @@ const DOCUMENTED: &[(&str, &str)] = &[
     ("app.collapse_auxiliary", "Cmd-Alt-Down"),
     ("app.close_column", "Cmd-Alt-W"),
     ("app.voice", ""),
+    ("app.assistant_panel", ""),
     // the desk's own: the old viewer had a toolbar button, not a command
     ("app.compact", ""),
     // the desk's own too: the old title bar's timeline button

@@ -685,7 +685,7 @@ impl Prepare for FeedPrepare {
     type Row = FeedRow;
 
     fn estimate(&self, row: &FeedRow, width: f32) -> f32 {
-        gap_above(row) + self.estimate_content(row, width)
+        self.gap_above(row) + self.estimate_content(row, width)
     }
 
     fn prepare(&self, row: &FeedRow, cx: &mut PrepareCx<'_>) -> Prepared {
@@ -700,12 +700,23 @@ impl FeedPrepare {
         syntax: &[Span],
         cx: &mut PrepareCx<'_>,
     ) -> Prepared {
-        let gap = gap_above(row);
+        let gap = self.gap_above(row);
         // the row paints below its gap
         cx.builder.shift(gap);
         let mut c = Canvas::new(self, cx, row);
         let height = Self::paint(&mut c, row, syntax);
         c.finish(gap + height)
+    }
+
+    /// [`gap_above`], less the turn's own at the head of a small card: the
+    /// reader's bubble there has air enough.
+    fn gap_above(&self, row: &FeedRow) -> f32 {
+        let first = matches!(row.body(), RowBody::Turn(_)) && row.before() == Before::Other;
+        if self.edge.is_some() && first && row.open() {
+            0.0
+        } else {
+            gap_above(row)
+        }
     }
 
     /// The height of the row's content, without the gap above it.

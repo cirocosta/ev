@@ -510,6 +510,10 @@ impl Desk {
                 );
             }
         });
+        self.take_feed_copy(ui, clipboard);
+    }
+
+    pub(crate) fn take_feed_copy(&mut self, ui: &mut Ui, clipboard: FeedClipboard) {
         match clipboard.latest() {
             Some((order, FeedCopy::Text(text))) => {
                 ui.clipboard_set_at(&text, order);

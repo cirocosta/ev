@@ -306,6 +306,7 @@ impl Atlas {
                                 };
                                 let view = View {
                                     mode,
+                                    inset: crate::theme::size::INSET,
                                     machine: None,
                                     question: (at == 8).then_some(&self.question),
                                     running: matches!(at, 2 | 5 | 11),

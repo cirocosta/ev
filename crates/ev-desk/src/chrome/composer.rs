@@ -646,6 +646,8 @@ fn shell_source(text: &str) -> Option<&str> {
 pub struct View<'a> {
     /// The session mode before considering the first character of a draft.
     pub mode: Mode,
+    /// Room beside the reading column, as the feed above has it.
+    pub inset: f32,
     /// The machine owning this session, if shown on a live page.
     pub machine: Option<&'a str>,
     /// The question that waits for an answer.
@@ -2601,7 +2603,7 @@ pub(crate) fn show(
     // no fill: the feed's ground shows behind the box; 12 above, 16 below.
     // The box is a box of the reading column: it hangs one reading bleed
     // outside the feed's column, so its text is on the column's edge
-    let outer = conversation_frame();
+    let outer = conversation_frame(view.inset);
     let mut out = Outcome::default();
     if view.closed {
         // a closed session accepts no input: the line takes the box's
@@ -3359,13 +3361,13 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
 /// bleed of padding so its text is on the feed's column, the prose role,
 /// the text ink for the caret (amber means only "waiting for you"), and
 /// a placeholder in the second ink: it says what the box is for.
-pub(crate) fn conversation_frame() -> Style {
+pub(crate) fn conversation_frame(inset: f32) -> Style {
     Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges {
-            left: size::INSET - bleed::READING,
+            left: inset - bleed::READING,
             top: metrics::TOP,
-            right: size::INSET - bleed::READING,
+            right: inset - bleed::READING,
             bottom: metrics::BOTTOM,
         })
         .align(Align::Center, Align::Start)

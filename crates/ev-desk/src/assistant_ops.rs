@@ -87,6 +87,8 @@ struct Asked {
     ask: u64,
     /// The requests that failed so far.
     failed: u32,
+    /// It answered that it has none.
+    none: bool,
 }
 
 /// The wait before asking again doubles from here.
@@ -208,6 +210,43 @@ impl Desk {
         self.assistants.machines.iter().any(|name| &**name == LOCAL)
     }
 
+    /// Why this machine's assistant is not on screen, once there is
+    /// something to say: what, and the rest of it.
+    pub(crate) fn assistant_wait(&self) -> Option<(&'static str, &'static str)> {
+        let snap = self.wiring.directory().load();
+        let machine = snap
+            .machines
+            .iter()
+            .find(|machine| &*machine.name == LOCAL)?;
+        if matches!(machine.status, MachineStatus::Lost(_)) {
+            return Some((
+                "ev's server is not running",
+                "It is tried again on its own.",
+            ));
+        }
+        let asked = self
+            .assistants
+            .asked
+            .iter()
+            .find(|a| &*a.machine == LOCAL)?;
+        if asked.none {
+            return Some(("This server has no assistant", "A newer ev has one."));
+        }
+        let waits = self.assistants.opening.iter().any(|name| &**name == LOCAL);
+        (asked.failed >= GIVE_UP || (self.has_own_assistant() && !waits))
+            .then_some(("The assistant did not open", "Its server did not answer."))
+    }
+
+    /// Asks this machine's server again.
+    pub(crate) fn ask_for_own_assistant(&mut self) {
+        let snap = self.wiring.directory().load();
+        self.assistants
+            .asked
+            .retain(|asked| &*asked.machine != LOCAL);
+        self.ask_for_assistants(&snap.machines);
+        self.again = true;
+    }
+
     /// Whether the session's page is on screen.
     fn assistant_on_screen(&self, key: &SessionKey) -> bool {
         let tab = self.tabs.find(key).and_then(|at| self.tabs.get(at));
@@ -318,6 +357,7 @@ impl Desk {
                 machine: Arc::clone(&machine.name),
                 ask,
                 failed: 0,
+                none: false,
             });
             self.ask_capability(&machine.name, ask, Duration::ZERO);
         }
@@ -348,6 +388,7 @@ impl Desk {
             }
             return;
         };
+        asked.none = !has;
         self.assistants.machines.retain(|name| name != machine);
         if has {
             // this machine's first, then by name, as the menus list them
@@ -375,7 +416,7 @@ impl Desk {
             moving.clicked = true;
             let to = moving.to.clone();
             self.move_on();
-            self.open_session(&to);
+            self.show_session(&to);
             return;
         }
         let snap = self.wiring.directory().load();
@@ -405,7 +446,7 @@ impl Desk {
             }
             let kept = self.assistant_on_screen(key)
                 || (self.assistants.ended.iter()).any(|e| e.key == *key && !e.seen);
-            self.open_session(key);
+            self.show_session(key);
             if kept {
                 return;
             }
@@ -463,7 +504,7 @@ impl Desk {
             }
         };
         if ask == Ask::Open {
-            self.open_session(&to);
+            self.show_session(&to);
             return;
         }
         let mut current = self.assistants.current.iter();

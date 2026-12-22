@@ -110,6 +110,8 @@ pub struct Setup {
     pub browser_url: Option<String>,
     /// The synthetic component page, when requested by showcase.
     pub gallery: Option<crate::chrome::gallery::Section>,
+    /// This is the panel under the menu bar item.
+    pub panel: bool,
     /// The process service; synthetic and automated windows leave this absent.
     pub dictation: Option<crate::dictation::Host>,
 }
@@ -135,6 +137,7 @@ impl Setup {
             files: crate::settings::Files::default(),
             #[cfg(target_os = "macos")]
             browser_url: None,
+            panel: false,
             gallery: None,
             dictation: None,
         }
@@ -339,6 +342,8 @@ pub struct Desk {
     pub(crate) row_menu: Option<crate::chrome::rowmenu::RowMenu>,
     /// The view that was just shown takes the keyboard in its next frame.
     pub(crate) focus_view: bool,
+    /// Set on the panel under the menu bar item.
+    pub(crate) panel: Option<crate::panel::Panel>,
     /// What closed pull request tabs had not posted yet.
     pub(crate) pull_drafts: Vec<crate::review::PullDraft>,
     /// One-shot permission for a detached preview's read to select its editor.
@@ -731,6 +736,7 @@ impl Desk {
             gallery,
             #[cfg(target_os = "macos")]
             browser_url,
+            panel,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
@@ -835,6 +841,7 @@ impl Desk {
             tab_menu: None,
             view_menu: None,
             focus_view: false,
+            panel: panel.then(Default::default),
             pull_drafts: Vec::new(),
             preview_return: None,
             view_menu_cursor: std::cell::Cell::new(0),
@@ -922,7 +929,7 @@ impl Desk {
         if let (Some(url), Some(owner)) = (browser_url, open.first()) {
             desk.open_browser_in(desk.panes.command(), owner, &url);
         }
-        if gallery.is_some() {
+        if gallery.is_some() || panel {
             desk.set_sidebar_open(false);
         }
         desk
@@ -980,7 +987,12 @@ impl Desk {
 
     /// The theme for the first frame.
     pub fn theme(&self) -> Theme {
-        make_theme(&*self.cx.shaper, self.dark)
+        let theme = make_theme(&*self.cx.shaper, self.dark);
+        if self.panel.is_some() {
+            crate::panel::clear(theme)
+        } else {
+            theme
+        }
     }
 
     /// Installs a script that steers the window.
@@ -1463,6 +1475,9 @@ impl Desk {
                 continue;
             }
             tab.data.seen_at = Some(now);
+            if let Some(panel) = &mut self.panel {
+                panel.act(crate::panel::Act::Seen(tab.key.clone(), at));
+            }
             let index = self.sidebar.seen_index().with(&tab.key, at);
             self.sidebar.set_seen(index);
             if let (Some(persist), Some(time)) =
@@ -1470,6 +1485,17 @@ impl Desk {
             {
                 persist.see(&tab.key, time.fixed_offset());
             }
+        }
+    }
+
+    /// Takes what the reader saw in the panel.
+    pub(crate) fn saw(&mut self, key: &SessionKey, at: i64) {
+        let index = self.sidebar.seen_index().with(key, at);
+        self.sidebar.set_seen(index);
+        if let (Some(persist), Some(time)) =
+            (&self.persist, chrono::DateTime::from_timestamp_millis(at))
+        {
+            persist.see(key, time.fixed_offset());
         }
     }
 
@@ -2184,6 +2210,7 @@ impl App for Desk {
         self.check_settings_edge(cx);
         self.paint_pane_drag(cx);
         self.paint_workbench(cx);
+        self.measure_panel(cx);
         #[cfg(feature = "probe")]
         self.trace_paint();
     }
@@ -2304,6 +2331,11 @@ impl App for Desk {
     }
 
     fn start(&mut self, cx: &mut EventCx) {
+        // the menus, the menu bar item and the window's buttons are the main
+        // window's
+        if self.panel.is_some() {
+            return;
+        }
         cx.host().set_menus(&self.menu_items());
         #[cfg(target_os = "macos")]
         self.install_voice_menu();
@@ -2461,6 +2493,8 @@ impl App for Desk {
                     // the page closes; the conversation used last shows
                     self.close_start();
                     cx.request_frame();
+                } else if key.state == ev_host::KeyState::Down && key.key == ev_host::Key::Escape {
+                    self.leaves(|| crate::panel::Act::Hide);
                 }
             }
             Event::Pointer(p) => Self::press_on_bar(cx, p),
