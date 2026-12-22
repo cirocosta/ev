@@ -581,7 +581,12 @@ fn tool_row(
     let all = summary.calls_of(name);
     let listed = shown.map_or(0, |shown| all.map_or(0, |all| shown.min(all.len())));
     let label = ev_live::row::tool_label(name);
-    let fallback: Arc<str> = label.as_str().into();
+    // only a listed call shows it, and most tools are closed
+    let fallback: Arc<str> = if listed > 0 {
+        label.as_str().into()
+    } else {
+        Arc::default()
+    };
     let calls: Vec<CallRow> = all
         .into_iter()
         .flat_map(|all| all.iter_from(0).take(listed))
