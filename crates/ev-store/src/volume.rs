@@ -282,8 +282,18 @@ impl Volumes {
 
     /// Prepare an empty volume without publishing it.
     pub fn stage(&self, spec: &Spec) -> Result<Stage> {
-        check_handle(&spec.handle)?;
-        let lock = self.lock(&spec.handle, false)?;
+        self.stage_locked(spec, self.lock(&spec.handle, false)?)
+    }
+
+    /// Like [`Volumes::stage`], or `None` while another creates the volume,
+    /// for a caller that must be able to stop waiting.
+    pub fn stage_now(&self, spec: &Spec) -> Result<Option<Stage>> {
+        self.try_lock_now(&spec.handle)?
+            .map(|lock| self.stage_locked(spec, lock))
+            .transpose()
+    }
+
+    fn stage_locked(&self, spec: &Spec, lock: Lock) -> Result<Stage> {
         if let Some(volume) = self.get(&spec.handle)? {
             if volume.labels != spec.labels {
                 return Err(Error::Conflict(

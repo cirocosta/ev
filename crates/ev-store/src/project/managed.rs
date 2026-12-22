@@ -494,10 +494,14 @@ impl Provisioner {
         if let Some(volume) = volumes.get(&spec.handle)? {
             return Ok(volume);
         }
-        let Stage::Staged(staged) = volumes.stage(&spec)? else {
-            return volumes
-                .get(&spec.handle)?
-                .ok_or_else(|| invalid("version volume disappeared"));
+        // another session can hold this for a whole checkout: blocking on it
+        // would keep both the cancellation and the caller's timeout waiting.
+        let staged = loop {
+            match volumes.stage_now(&spec)? {
+                Some(Stage::Staged(staged)) => break staged,
+                Some(Stage::Live(volume)) => return Ok(volume),
+                None => lock_pause(cancellation).await?,
+            }
         };
         let stage = staged.data();
         stdfs::remove_dir(&stage)?;
@@ -944,11 +948,17 @@ async fn lock(path: &Path, cancellation: &CancellationToken) -> Result<File> {
         cancellation_check(cancellation)?;
         match file.try_lock() {
             Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                tokio::select! { () = cancellation.cancelled() => return Err(Error::Cancelled), () = tokio::time::sleep(Duration::from_millis(20)) => () }
-            }
+            Err(std::fs::TryLockError::WouldBlock) => lock_pause(cancellation).await?,
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
+    }
+}
+
+/// The wait before a held lock is tried again.
+async fn lock_pause(cancellation: &CancellationToken) -> Result<()> {
+    tokio::select! {
+        () = cancellation.cancelled() => Err(Error::Cancelled),
+        () = tokio::time::sleep(Duration::from_millis(20)) => Ok(()),
     }
 }
 
@@ -1550,6 +1560,58 @@ mod tests {
             .version_volume(&volumes, &definition, &commit, &cancellation)
             .await;
         assert!(version.is_err(), "{version:?}");
+    }
+
+    #[test]
+    fn waiting_for_another_checkout_of_a_version_can_be_cancelled() {
+        let state = private_directory();
+        let provisioner = Provisioner::new(state.path().join("managed")).unwrap();
+        let volumes = Volumes::open(state.path().join("volumes")).unwrap();
+        let definition = Definition {
+            repository: "/nowhere".into(),
+            base_branch: "main".into(),
+        };
+        let commit = "a".repeat(40);
+        let spec = version_spec(&definition, &commit).unwrap();
+        let Stage::Staged(first) = volumes.stage(&spec).unwrap() else {
+            panic!("the version is new");
+        };
+        // the second session asks on a thread of its own: a wait that blocks
+        // the runtime must fail this test, not hang it.
+        let ask = |cancellation: CancellationToken| {
+            let (provisioner, volumes) = (provisioner.clone(), volumes.clone());
+            let (definition, commit) = (definition.clone(), commit.clone());
+            let (sender, answer) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let version =
+                    provisioner.version_volume(&volumes, &definition, &commit, &cancellation);
+                let _ = sender.send(runtime.block_on(version));
+            });
+            answer
+        };
+        let deadline = Duration::from_secs(5);
+        let cancellation = CancellationToken::new();
+        let stopped = ask(cancellation.clone());
+        let waiting = stopped.recv_timeout(Duration::from_millis(100));
+        assert!(waiting.is_err(), "the first session still prepares it");
+        cancellation.cancel();
+        assert!(matches!(
+            stopped.recv_timeout(deadline),
+            Ok(Err(Error::Cancelled))
+        ));
+
+        // a session that waits on gets what the first one published.
+        let patient = ask(CancellationToken::new());
+        assert!(patient.recv_timeout(Duration::from_millis(100)).is_err());
+        let published = first.publish().unwrap();
+        assert_eq!(
+            patient.recv_timeout(deadline).unwrap().unwrap().handle,
+            published.handle
+        );
     }
 
     #[tokio::test]
