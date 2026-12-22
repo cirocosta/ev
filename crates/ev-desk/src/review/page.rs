@@ -194,23 +194,27 @@ pub(super) fn repository_intro(
 }
 
 pub(super) fn error(ui: &mut Ui, styles: &Styles, review: &mut Review) {
-    if let Some(error) = review.error.clone()
-        && !(review.picker.open && review.repo.is_none())
-    {
-        ui.container(Id::new("failure"), &bar(), |ui| {
-            text(ui, styles, "error", &error, Type::UI, role::DANGER, true);
-            if button(
-                ui,
-                styles,
-                None,
-                Id::new("retry"),
-                Button::new(Kind::Secondary, "Retry"),
-            ) {
-                review.error = None;
-                review.picker.auto_prompt = !review.initialized;
-                ui.request_frame();
-            }
-        });
+    let Some(error) = &review.error else {
+        return;
+    };
+    if review.picker.open && review.repo.is_none() {
+        return;
+    }
+    let mut retry = false;
+    ui.container(Id::new("failure"), &bar(), |ui| {
+        text(ui, styles, "error", error, Type::UI, role::DANGER, true);
+        retry = button(
+            ui,
+            styles,
+            None,
+            Id::new("retry"),
+            Button::new(Kind::Secondary, "Retry"),
+        );
+    });
+    if retry {
+        review.error = None;
+        review.picker.auto_prompt = !review.initialized;
+        ui.request_frame();
     }
 }
 
