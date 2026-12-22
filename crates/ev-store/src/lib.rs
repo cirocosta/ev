@@ -3,7 +3,6 @@
 
 pub mod fs;
 pub mod instructions;
-pub mod memory;
 pub mod notify;
 pub mod project;
 pub mod routine;

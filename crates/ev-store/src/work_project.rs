@@ -1,4 +1,4 @@
-//! Organizational projects, independent of Git resources and repository memory.
+//! Organizational projects, independent of Git resources.
 use crate::{Error, Result, fs, invalid};
 use ev_protocol::WorkProject;
 use serde::{Deserialize, Serialize};

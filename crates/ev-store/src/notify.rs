@@ -449,7 +449,7 @@ impl Center {
         // forgetting a deleted session drops its marker; this bound only
         // keeps leaked ones from growing the file without limit. session
         // markers are the ones that leak, and they go first: taking the
-        // first key of all dropped the machine and memory markers, whose
+        // first key of all dropped the machine markers, whose
         // dismissed notifications then came back on the next pass.
         while saved.dismissed.len() > 10_000 {
             let leaked = saved
@@ -518,37 +518,6 @@ impl Center {
             .collect();
         saved.dismissed.insert(slot, seen);
         self.commit(&writer, saved, frames)
-    }
-    pub fn proposals(&self, count: usize, newest: &str, words: &str, target: Target) -> Result<()> {
-        if count == 0 {
-            return self.set("memory/proposals", None);
-        }
-        self.set(
-            "memory/proposals",
-            Some(Notification {
-                kind: "memory".into(),
-                level: "normal".into(),
-                title: if count == 1 {
-                    "1 memory proposal".into()
-                } else {
-                    format!("{count} memory proposals")
-                },
-                detail: format!(
-                    "Consolidation suggests facts to forget or promote: {}",
-                    line(words, 160)
-                ),
-                target,
-                state: format!("proposal:{newest}"),
-                actions: vec![Action {
-                    id: "open".into(),
-                    label: "Open".into(),
-                    effect: "open".into(),
-                    primary: true,
-                    ..Action::default()
-                }],
-                ..Notification::default()
-            }),
-        )
     }
 }
 /// Keep a removed notification's state, so the same state stays away.

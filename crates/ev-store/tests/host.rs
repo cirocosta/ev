@@ -164,7 +164,7 @@ fn routine_changes_name_their_targets_until_forgotten() {
     put("jev", "a");
     // other routines' writes neither count nor push these out.
     for _ in 0..300 {
-        put("memory", "a");
+        put("label", "a");
     }
     let names = |names: &[&str]| Some(names.iter().map(|n| (*n).to_owned()).collect());
     assert_eq!(
