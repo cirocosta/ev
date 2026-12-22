@@ -265,10 +265,14 @@ impl Desk {
         self.notices.bell = panel_out.bell.or(self.notices.bell);
         self.notices.out = panel_out;
         self.side_outcome(side_out);
-        // the order of the rows holds still while the pointer is on the
-        // sidebar or it has the keyboard
-        let over = ui
-            .rect(Id::new("side"))
+        // the order of the rows holds still while the pointer is on them or
+        // they have the keyboard. The buttons above them hold nothing: a
+        // click on New session leaves the pointer there, and the session it
+        // starts must show
+        let over = self
+            .focused
+            .sidebar
+            .and_then(|list| ui.geometry().get(list).map(|node| node.rect()))
             .zip(ui.input().pointer)
             .is_some_and(|(rect, at)| rect.contains(at));
         let held = (over || focused) && self.window_active;

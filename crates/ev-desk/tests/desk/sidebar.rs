@@ -292,6 +292,31 @@ fn the_order_holds_still_while_the_pointer_is_over_the_sidebar() {
 }
 
 #[test]
+fn a_pointer_left_on_new_session_does_not_hide_the_session_it_started() {
+    let (mut rig, later) = rig(vec![listing(
+        "alpha",
+        vec![summary("alpha", "a", SessionStatus::Idle, JUNE)],
+    )]);
+    rig.click_label("New session");
+    later
+        .lock()
+        .expect("later")
+        .push(DirectoryUpdate::Changes(vec![
+            ev_live::SummaryChange::Upsert(summary(
+                "alpha",
+                "new",
+                SessionStatus::Running,
+                SEPTEMBER,
+            )),
+        ]));
+    rig.settle("the new session is listed", |desk| {
+        desk.sidebar()
+            .row(0)
+            .is_some_and(|r| &*r.summary.key.id == "new")
+    });
+}
+
+#[test]
 fn up_and_down_move_enter_opens_and_escape_returns_the_keyboard() {
     let (mut rig, _later) = rig(vec![listing(
         "alpha",
