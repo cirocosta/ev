@@ -1785,6 +1785,10 @@ impl Desk {
                 .any(|tab| tab.host.adapter().claim_ready(&next))
             || self
                 .tabs
+                .iter()
+                .any(|tab| tab.data.composer.held_answered(&next, &tab.key))
+            || self
+                .tabs
                 .active_tab()
                 .filter(|_| !self.covered())
                 .is_some_and(|tab| {

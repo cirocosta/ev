@@ -1070,6 +1070,15 @@ impl Composer {
             || (!self.held.is_empty() && self.sent.is_none() && self.retry.is_none())
     }
 
+    /// Whether `requests` answers a message that went out on its own: the
+    /// next one waits for that answer, on screen or not.
+    pub(crate) fn held_answered(&self, requests: &Requests, session: &SessionKey) -> bool {
+        self.sent
+            .as_ref()
+            .filter(|sent| sent.detached)
+            .is_some_and(|sent| requests.fate(session, sent.request) != Fate::Waiting)
+    }
+
     /// The session was just made and is not known to be the live one yet.
     pub(crate) fn starting(&self) -> bool {
         self.start_guard.is_some()

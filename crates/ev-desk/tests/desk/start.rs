@@ -32,6 +32,8 @@ struct Ledger {
     /// Errors for the next commands; empty: accept.
     refusals: Mutex<VecDeque<RequestError>>,
     hold: AtomicBool,
+    /// Commands arrive, and their answers wait.
+    unanswered: AtomicBool,
     route: Mutex<Option<ev_live::DirectoryRoute>>,
     absent_route: Mutex<Option<ev_live::DirectoryRoute>>,
     /// Followed sessions go live, and are sent what `streams` records
@@ -113,7 +115,13 @@ impl Source for Starter {
     ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
         self.0.sent.lock().expect("sent").push((session, command));
         let refusal = self.0.refusals.lock().expect("refusals").pop_front();
-        Box::pin(async { refusal.map_or(Ok(()), Err) })
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            while ledger.unanswered.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            refusal.map_or(Ok(()), Err)
+        })
     }
 
     fn request_planning(
@@ -680,6 +688,36 @@ fn a_background_start_sends_what_was_entered_and_takes_nothing() {
         rig.desk().feed().unwrap().composer.field.text(),
         "not entered"
     );
+}
+
+/// The answer to a message sent behind another tab is all that wakes the
+/// window: the next message goes out on it, not at the reader's next move.
+#[test]
+fn an_answer_behind_another_tab_sends_the_next_message() {
+    let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
+    ledger.hold.store(true, Ordering::SeqCst);
+    ledger.unanswered.store(true, Ordering::SeqCst);
+    rig.type_text("@code=git:https://github.com/acme/app.git#main review the checkout");
+    rig.enter(false);
+    rig.settle("the create is in progress", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    rig.type_text("then run the tests");
+    rig.enter(false);
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", "elsewhere"));
+    rig.pump();
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the first goes out", |_| sent(&ledger).len() == 1);
+    // the window comes to rest before the answer
+    for _ in 0..50 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(sent(&ledger).len(), 1);
+    ledger.unanswered.store(false, Ordering::SeqCst);
+    rig.settle("the next goes out", |_| sent(&ledger).len() == 2);
 }
 
 #[test]
