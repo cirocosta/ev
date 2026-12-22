@@ -80,7 +80,7 @@ fn a_shell_calls_line_previews_its_script_as_the_product_does() {
         // long assignments before a command are counted
         (
             "LONG_ENVIRONMENT=literal cargo test --all".into(),
-            "env(1) \u{b7} cargo test --all",
+            "cargo test --all",
         ),
         // more statements are counted, never cut
         (

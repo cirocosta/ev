@@ -103,9 +103,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
 
     // the words at the right: how it ended, the time, the lines changed
     let mut timing = Vec::with_capacity(2);
-    if let Some(ms) = line.duration_ms {
-        timing.push(fmt::duration(ms));
-    }
+    timing.extend(line.duration_ms.and_then(fmt::notable));
     if let Some((total, failed)) = line.tests {
         timing.push(if failed > 0 {
             format!(

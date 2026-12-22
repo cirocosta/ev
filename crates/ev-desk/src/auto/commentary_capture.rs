@@ -177,7 +177,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
                     .iter()
                     .find(|t| {
                         t.shaped.source().is_some_and(|s| {
-                            if matches!(prefix, "Read" | "Ran") {
+                            if matches!(prefix, "Read" | "Ran" | "Thought") {
                                 s == prefix
                             } else {
                                 s.starts_with(prefix)
@@ -199,7 +199,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     let (note, commentary) = text("I’ll check whether");
     let (read, verb) = text("Read");
     let (search, _) = text("Searched");
-    let (second_thinking, _) = text("Thought for 8ms");
+    let (second_thinking, _) = text("Thought");
     let (_, pending) = text("Document the startup");
     let (_, completed) = text("Find the default config");
     let (_, active) = text("Verify the worker reads");
@@ -240,7 +240,7 @@ fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
     near(commentary.origin.y, 4.0);
     near(verb.origin.y, 4.0);
     near(title.origin.y, 8.0);
-    near(text("Thought for 8ms").1.origin.y, 8.0);
+    near(text("Thought").1.origin.y, 8.0);
     near(note.rect.y, thinking.rect.y + thinking.rect.h);
     near(read.rect.y, note.rect.y + note.rect.h);
     near(plan.rect.y, search.rect.y + search.rect.h);

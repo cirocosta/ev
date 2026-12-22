@@ -971,11 +971,19 @@ fn a_call_is_an_18_point_line_with_icons_in_the_gutter_of_its_level() {
     assert!((content(&top, &lone) - 18.0).abs() < 0.01);
 }
 
+/// Whether `text` is a duration: `4.2s`, `2m 5s`, `40ms`.
+fn took(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_digit() || " .hms".contains(c))
+}
+
 #[test]
 fn a_tool_line_shows_its_verb_hint_reason_and_facts() {
     let bench = Bench::new();
     let row = find(
-        |r| matches!(r.body(), RowBody::Tool(t) if t.state == ToolState::Failed && t.reason.is_some() && t.duration_ms.is_some()),
+        |r| matches!(r.body(), RowBody::Tool(t) if t.state == ToolState::Failed && t.reason.is_some() && t.duration_ms.is_some_and(|ms| ms >= 1000)),
     );
     let painted = bench.paint(&row, 1200.0, 1.0);
     let RowBody::Tool(line) = row.body() else {
@@ -986,7 +994,15 @@ fn a_tool_line_shows_its_verb_hint_reason_and_facts() {
     let reason = line.reason.as_deref().expect("reason");
     let head: String = reason.chars().take(6).collect();
     assert!(painted.has_text(&head), "{head} in {texts:?}");
-    assert!(texts.iter().any(|t| t.ends_with('s') || t.contains("ms")));
+    let timed = |texts: &[String]| texts.iter().any(|t| took(t));
+    assert!(timed(&texts), "{texts:?}");
+    // a call that took no time worth reading does not say so
+    let quick = find(|r| {
+        matches!(r.body(), RowBody::Tool(t) if t.duration_ms.is_some_and(|ms| ms < 1000)
+            && t.tests.is_none())
+    });
+    let texts = bench.paint(&quick, 1200.0, 1.0).texts();
+    assert!(!timed(&texts), "{texts:?}");
     // a call with detail folds on click; its hint is cut with an ellipsis
     // when the width is short
     let folding = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.foldable());

@@ -625,9 +625,9 @@ fn embedded_python(statement: &Statement<'_>, script: &str) -> Option<String> {
     Some(label)
 }
 
-/// `env(N) \u{b7} command` for a lone simple command whose literal
-/// assignment prefix is longer than 24 characters: only a proven literal
-/// prefix is hidden, and the command must be a plain word.
+/// The command alone, for a lone simple command whose literal assignment
+/// prefix is longer than 24 characters: only a proven literal prefix is
+/// left out, and the command must be a plain word. The open call shows all.
 fn env_prefix(statement: &Statement<'_>, source: &Source<'_>) -> Option<String> {
     let node = statement.node;
     if statement.background || node.kind() != "command" {
@@ -683,8 +683,7 @@ fn env_prefix(statement: &Statement<'_>, source: &Source<'_>) -> Option<String> 
         holes: source.holes.clone(),
         budget: Budget(source.budget.0),
     };
-    let command = probe.render(node, name.start_byte(), node.end_byte())?;
-    Some(format!("env({count}) \u{b7} {command}"))
+    probe.render(node, name.start_byte(), node.end_byte())
 }
 
 /// Whether `NAME=value` is an assignment with nothing dynamic in it:

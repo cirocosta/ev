@@ -334,7 +334,7 @@ fn a_thought_is_closed_by_default_and_says_how_it_went() {
         lines,
         [
             "Thought for 3s",
-            "Thought for 450ms",
+            "Thought",
             "Thought",
             "Thought (interrupted)",
             "Thought for 5s | (capture limit reached)",

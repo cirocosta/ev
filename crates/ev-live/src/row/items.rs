@@ -405,9 +405,10 @@ pub fn build(
             let label = match (state, duration_ms) {
                 (ThinkingState::Interrupted, _) => "Thought (interrupted)".to_owned(),
                 (ThinkingState::Live, _) => THINKING.to_owned(),
-                (ThinkingState::Done, Some(ms)) if *ms < 1000 => format!("Thought for {ms}ms"),
-                (ThinkingState::Done, Some(ms)) => format!("Thought for {}s", ms / 1000),
-                (ThinkingState::Done, None) => "Thought".to_owned(),
+                (ThinkingState::Done, Some(ms)) if *ms >= 1000 => {
+                    format!("Thought for {}s", ms / 1000)
+                }
+                (ThinkingState::Done, _) => "Thought".to_owned(),
             };
             out.push(piece(
                 0,

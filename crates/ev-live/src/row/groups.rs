@@ -63,8 +63,9 @@ const NOUN_WORDS: [(&str, &str); NOUNS] = [
 ];
 
 /// Which kinds a long run names, lowest first, in the order of
-/// [`NOUN_WORDS`].
-const RANK: [u8; NOUNS] = [1, 4, 0, 6, 5, 2, 3, 6, 6, 3, 6, 6, 3, 7, 5];
+/// [`NOUN_WORDS`]. A program comes after what it called, which the run
+/// counts too: "ran a program" alone says little.
+const RANK: [u8; NOUNS] = [1, 4, 0, 6, 5, 2, 6, 6, 6, 3, 6, 6, 3, 7, 5];
 
 /// What one item adds to its group.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]

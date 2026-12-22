@@ -231,30 +231,27 @@ fn long_literal_environment_prefixes_reveal_the_command() {
     table(&[
         (
             "LONG_ENVIRONMENT=literal cargo test --all",
-            Some("env(1) \u{b7} cargo test --all"),
+            Some("cargo test --all"),
         ),
         (&short, Some(&short)),
-        (&long, Some("env(1) \u{b7} cargo test")),
-        (&wide, Some("env(1) \u{b7} cargo test")),
+        (&long, Some("cargo test")),
+        (&wide, Some("cargo test")),
         (
             "A='literal quoted value' A= EMPTY= cargo test",
-            Some("env(3) \u{b7} cargo test"),
+            Some("cargo test"),
         ),
-        (
-            "A=\"literal quoted value\" cargo test",
-            Some("env(1) \u{b7} cargo test"),
-        ),
+        ("A=\"literal quoted value\" cargo test", Some("cargo test")),
         ("GOOS=linux cargo test", Some("GOOS=linux cargo test")),
         (
             "LONG_ENVIRONMENT=literal cargo \\\n  test --all",
-            Some("env(1) \u{b7} cargo   test --all"),
+            Some("cargo   test --all"),
         ),
     ]);
     let text = shown(&format!(
         "LONG_ENVIRONMENT=literal cargo test {}",
         "\u{e9}".repeat(100)
     ));
-    assert!(text.starts_with("env(1) \u{b7} cargo test "));
+    assert!(text.starts_with("cargo test "));
     assert!(text.ends_with(" \u{2026}"));
     assert_eq!(text.chars().count(), WIDTH);
 }

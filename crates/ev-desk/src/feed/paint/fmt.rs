@@ -13,6 +13,13 @@ pub fn duration(ms: u64) -> String {
     seconds(secs)
 }
 
+/// A duration worth a place on a line: below a second it says nothing a
+/// reader acts on, and a list of reads would end in a column of `0ms`.
+/// The open call still gives it in full.
+pub fn notable(ms: u64) -> Option<String> {
+    (ms >= 1000).then(|| duration(ms))
+}
+
 /// A time that is still running, in whole seconds: `4s`, `2m 5s`.
 pub fn seconds(secs: u64) -> String {
     if secs < 60 {

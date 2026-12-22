@@ -50,7 +50,7 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         1 => "1 call failed".to_owned(),
         n => format!("{n} calls failed"),
     };
-    let timing = head.elapsed_ms.map(fmt::duration).unwrap_or_default();
+    let timing = head.elapsed_ms.and_then(fmt::notable).unwrap_or_default();
     // reserve secondary summaries before painting either end of the line.
     // a failure remains visible in the icon when its count cannot fit.
     let mut room = right - at - LEVEL - space::S8;
