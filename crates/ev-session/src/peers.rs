@@ -90,7 +90,12 @@ pub(crate) struct Folded {
     bytes: usize,
 }
 /// The journal bytes passive reads keep; older folds go first.
-const PASSIVE_BYTES: usize = 64 << 20;
+///
+/// The largest journal fits: one page of it is 8 MiB, and each would fold
+/// all of it again.
+const PASSIVE_BYTES: usize = 66 << 20;
+const _: () =
+    assert!(PASSIVE_BYTES as u64 > crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM);
 impl Passive {
     fn get(&self, id: &str, stamp: &str) -> Option<std::sync::Arc<Folded>> {
         let folds = lock(&self.state);
