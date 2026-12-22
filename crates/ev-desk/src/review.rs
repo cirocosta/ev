@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use ev_host::Time;
 use ev_live::{RequestError, SessionKey, github_pulls::Scope};
 use ev_protocol::git_review::{
-    Answer, ChangeGroup, File, GitHubRepository, HistoryScope, Operation, Query, Repository, Trees,
-    WorktreeFile,
+    Answer, ChangeGroup, Commit, File, GitHubRepository, HistoryScope, Operation, Query,
+    Repository, Trees, WorktreeFile,
 };
 use ev_ui::{Context, Id, PaintCx, TextFieldState, Ui};
 
@@ -614,11 +614,12 @@ impl Review {
         workspace.clone_into(&mut self.picker.workspace);
     }
 
-    fn target(&self) -> Option<Trees> {
+    /// The commit whose files the page shows.
+    fn target(&self) -> Option<&Commit> {
         if self.pull.is_some() {
             None
         } else if self.commit.is_some() {
-            self.pinned.as_ref().map(|commit| commit.meta.trees())
+            self.pinned.as_ref().map(|commit| &commit.meta)
         } else if self.worktree.is_none()
             && self.mode == Mode::History
             && self.selected_side().is_none()
@@ -626,7 +627,7 @@ impl Review {
             self.history
                 .commits
                 .get(self.history.selected)
-                .map(|commit| commit.meta.trees())
+                .map(|commit| &commit.meta)
         } else {
             None
         }
@@ -671,8 +672,17 @@ impl Review {
     }
 
     fn sync_patch(&mut self) {
-        let trees = self.target();
-        if self.patch.trees != trees {
+        // each frame asks: compare before copying the ids
+        let target = self.target();
+        let same = match (&self.patch.trees, target) {
+            (Some(trees), Some(commit)) => {
+                trees.head == commit.id && trees.base.as_ref() == commit.parents.first()
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            let trees = target.map(Commit::trees);
             self.invalidate();
             self.clear_patch(trees);
             self.reset_diff = true;
@@ -772,9 +782,9 @@ impl Review {
     }
 
     fn patch_request(&mut self) -> Option<ReviewRequest> {
-        let trees = self.target();
         if self.patch.files.is_none() {
-            return trees.map(|trees| Operation::Files { trees }.into());
+            let trees = self.target()?.trees();
+            return Some(Operation::Files { trees }.into());
         }
         if !self.stacked() {
             return None;
@@ -810,7 +820,7 @@ impl Review {
                 stack: Some(stack(Some(group))),
             })
         } else {
-            trees.map(|trees| ReviewRequest {
+            self.target().map(Commit::trees).map(|trees| ReviewRequest {
                 operation: Operation::Patch { trees, path },
                 stack: Some(stack(None)),
             })

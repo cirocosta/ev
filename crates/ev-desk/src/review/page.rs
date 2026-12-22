@@ -5,6 +5,7 @@ use ev_protocol::git_review::{Commit, File, FileStatus};
 use ev_ui::{Align, Anchor, Context, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 use std::{ops::Range, time::Duration};
 
+use super::body::PreparedCommit;
 use super::{Mode, OpenCommit, Pick, Review, WorktreeSide, short_id};
 use crate::{
     chrome::{
@@ -262,6 +263,21 @@ pub(super) fn text(
     }
 }
 
+thread_local! {
+    static LINE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Shows words that are put together each frame, from a buffer that is kept:
+/// a list has a few of them in each row.
+fn written(words: std::fmt::Arguments<'_>, show: impl FnOnce(&str)) {
+    use std::fmt::Write as _;
+    let mut line = LINE.take();
+    line.clear();
+    let _ = line.write_fmt(words);
+    show(&line);
+    LINE.set(line);
+}
+
 // These rows have a fixed height. Keep the ordinary widget focus and
 // accessibility roles while declaring only the viewport and a small margin.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -439,7 +455,9 @@ pub(super) fn field(ui: &mut Ui, styles: &Styles) -> TextFieldStyle {
 pub(super) fn commit_heading(
     ui: &mut Ui,
     styles: &Styles,
-    commit: &Commit,
+    PreparedCommit {
+        meta: commit, by, ..
+    }: &PreparedCommit,
     sha_copy: &mut ShaCopy,
     clipboard: &mut FeedClipboard,
 ) {
@@ -459,15 +477,7 @@ pub(super) fn commit_heading(
             .align(Align::Start, Align::Center),
         |ui| {
             commit_shas(ui, styles, sha_copy, clipboard, commit);
-            text(
-                ui,
-                styles,
-                "author",
-                &commit_line(commit, ""),
-                Type::LABEL,
-                role::TEXT_2,
-                false,
-            );
+            text(ui, styles, "author", by, Type::LABEL, role::TEXT_2, false);
         },
     );
 }
@@ -507,13 +517,6 @@ fn commit_shas(
     );
 }
 
-fn date(commit: &Commit) -> String {
-    chrono::DateTime::parse_from_rfc3339(&commit.date).map_or_else(
-        |_| commit.date.clone(),
-        |date| date.format("%b %-d, %Y %H:%M").to_string(),
-    )
-}
-
 #[allow(clippy::too_many_lines)] // commit list and its inspector share the row selection
 fn history(
     ui: &mut Ui,
@@ -534,24 +537,24 @@ fn history(
         ui.container(Id::new("commit-list"), &list, |ui| {
             ui.container(Id::new("search-row"), &bar(), |ui| {
                 if let Some(repo) = &rv.repo {
-                    let scope = repo.branch.as_deref().map(ref_label).map_or_else(
-                        || {
-                            repo.head.as_deref().map_or_else(
-                                || "HEAD".to_owned(),
-                                |id| format!("HEAD ({})", short_id(id)),
-                            )
-                        },
-                        str::to_owned,
-                    );
-                    text(
-                        ui,
-                        styles,
-                        "history-scope",
-                        &scope,
-                        Type::UI,
-                        role::TEXT_2,
-                        false,
-                    );
+                    let mut scope = |line: &str| {
+                        text(
+                            ui,
+                            styles,
+                            "history-scope",
+                            line,
+                            Type::UI,
+                            role::TEXT_2,
+                            false,
+                        );
+                    };
+                    match (&repo.branch, &repo.head) {
+                        (Some(branch), _) => scope(ref_label(branch)),
+                        (None, Some(id)) => {
+                            written(format_args!("HEAD ({})", short_id(id)), scope);
+                        }
+                        (None, None) => scope("HEAD"),
+                    }
                 }
                 let field = field(ui, styles);
                 let search = ui.text_field(
@@ -622,15 +625,17 @@ fn history(
                                 text(ui, styles, "label", label, Type::UI, role::TEXT, false);
                                 spacer(ui);
                                 let files = if count == 1 { "file" } else { "files" };
-                                text(
-                                    ui,
-                                    styles,
-                                    "count",
-                                    &format!("{count} {files}"),
-                                    Type::CAPTION,
-                                    role::TEXT_2,
-                                    false,
-                                );
+                                written(format_args!("{count} {files}"), |line| {
+                                    text(
+                                        ui,
+                                        styles,
+                                        "count",
+                                        line,
+                                        Type::CAPTION,
+                                        role::TEXT_2,
+                                        false,
+                                    );
+                                });
                             })
                             .clicked()
                         {
@@ -649,7 +654,9 @@ fn history(
                 };
                 skipped_rows(ui, "before", skipped, HISTORY_ROW);
                 for index in rows.clone() {
-                    let commit = &rv.history.commits[index].meta;
+                    let PreparedCommit {
+                        meta: commit, by, ..
+                    } = &rv.history.commits[index];
                     let head = repo.and_then(|repo| repo.head.as_deref()) == Some(&commit.id);
                     let branch = repo.and_then(|repo| {
                         repo.refs
@@ -714,15 +721,18 @@ fn history(
                                             role::TEXT,
                                             false,
                                         );
-                                        text(
-                                            ui,
-                                            styles,
-                                            "meta",
-                                            &commit_line(commit, refs),
-                                            Type::CAPTION,
-                                            role::TEXT_2,
-                                            false,
-                                        );
+                                        let between = if refs.is_empty() { "" } else { " · " };
+                                        written(format_args!("{by}{between}{refs}"), |line| {
+                                            text(
+                                                ui,
+                                                styles,
+                                                "meta",
+                                                line,
+                                                Type::CAPTION,
+                                                role::TEXT_2,
+                                                false,
+                                            );
+                                        });
                                     },
                                 );
                             });
@@ -905,7 +915,9 @@ fn side_inspector(
 pub(super) fn inspector_heading(
     ui: &mut Ui,
     styles: &Styles,
-    commit: &Commit,
+    PreparedCommit {
+        meta: commit, by, ..
+    }: &PreparedCommit,
     sha_copy: &mut ShaCopy,
     clipboard: &mut FeedClipboard,
 ) -> Option<OpenCommit> {
@@ -918,15 +930,7 @@ pub(super) fn inspector_heading(
         role::TEXT,
         true,
     );
-    text(
-        ui,
-        styles,
-        "meta",
-        &commit_line(commit, ""),
-        Type::LABEL,
-        role::TEXT_2,
-        true,
-    );
+    text(ui, styles, "meta", by, Type::LABEL, role::TEXT_2, true);
     commit_shas(ui, styles, sha_copy, clipboard, commit);
     button(
         ui,
@@ -966,15 +970,6 @@ pub(super) fn inspector_files(
         file: Some(files[index].path.clone()),
         split: false,
     })
-}
-
-fn commit_line(commit: &Commit, suffix: &str) -> String {
-    let mut line = format!("{} · {}", commit.author, date(commit));
-    if !suffix.is_empty() {
-        line.push_str(" · ");
-        line.push_str(suffix);
-    }
-    line
 }
 
 pub(super) fn stack_controls(
@@ -1157,36 +1152,22 @@ fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: b
 }
 
 fn file_total(ui: &mut Ui, styles: &Styles, n: usize, (added, removed): (u64, u64)) {
-    let label = if n == 1 {
-        "1 changed file".to_owned()
-    } else {
-        format!("{n} changed files")
-    };
-    text(ui, styles, "total", &label, Type::UI, role::TEXT, false);
+    let files = if n == 1 { "file" } else { "files" };
+    written(format_args!("{n} changed {files}"), |line| {
+        text(ui, styles, "total", line, Type::UI, role::TEXT, false);
+    });
     counts(ui, styles, added, removed);
 }
 
 fn counts(ui: &mut Ui, styles: &Styles, added: u64, removed: u64) {
     if added > 0 {
-        text(
-            ui,
-            styles,
-            "added",
-            &format!("+{added}"),
-            Type::MONO,
-            role::SUCCESS,
-            false,
-        );
+        written(format_args!("+{added}"), |line| {
+            text(ui, styles, "added", line, Type::MONO, role::SUCCESS, false);
+        });
     }
     if removed > 0 {
-        text(
-            ui,
-            styles,
-            "removed",
-            &format!("−{removed}"),
-            Type::MONO,
-            role::DANGER,
-            false,
-        );
+        written(format_args!("−{removed}"), |line| {
+            text(ui, styles, "removed", line, Type::MONO, role::DANGER, false);
+        });
     }
 }

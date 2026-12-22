@@ -33,6 +33,8 @@ pub(super) const VIEW: Id = Id::new("commit-body");
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedCommit {
     pub(super) meta: Commit,
+    /// Who wrote it, and when.
+    pub(super) by: String,
     body: Source,
 }
 
@@ -40,7 +42,12 @@ impl PreparedCommit {
     /// Called on the Git reply task, before the review receives the page.
     pub(super) fn new(mut meta: Commit) -> Self {
         let body = Source::new(std::mem::take(&mut meta.message));
-        Self { meta, body }
+        let date = chrono::DateTime::parse_from_rfc3339(&meta.date);
+        let by = match date {
+            Ok(date) => format!("{} · {}", meta.author, date.format("%b %-d, %Y %H:%M")),
+            Err(_) => format!("{} · {}", meta.author, meta.date),
+        };
+        Self { meta, by, body }
     }
 }
 

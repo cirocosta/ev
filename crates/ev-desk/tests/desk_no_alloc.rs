@@ -1479,6 +1479,73 @@ macro_rules! states {
     };
 }
 
+/// Changes on its commits, the first one's files beside them: a row says
+/// who wrote the commit and when, and a file how many lines moved.
+fn changes_history() -> Rig {
+    use ev_protocol::git_review::{
+        Answer, Commit, File, FileStatus, History, Repository, WorktreeSummary,
+    };
+    let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
+    let mut rig = warmed(rig);
+    rig.resize(1440.0, 950.0);
+    rig.key(
+        ev_host::Key::char('c'),
+        ev_host::Modifiers::META | ev_host::Modifiers::SHIFT,
+        ev_host::code::C,
+    );
+    let answer = |rig: &mut Rig, asked: usize, at: usize, value: Answer| {
+        rig.settle("the Git request arrived", |_| {
+            bus.git.lock().unwrap().len() >= asked
+        });
+        let reply = bus.git.lock().unwrap()[at].reply.take().unwrap();
+        reply.send(Ok(value)).unwrap();
+    };
+    let commits: Vec<Commit> = (0..12_u32)
+        .map(|n| Commit {
+            id: format!("{n:040x}"),
+            parents: vec![format!("{:040x}", n + 1)],
+            author: "Alex".into(),
+            date: "2026-11-19T09:00:00Z".into(),
+            subject: format!("change number {n}"),
+            message: String::new(),
+        })
+        .collect();
+    let repository = Repository {
+        root: "/w".into(),
+        head: Some(commits[0].id.clone()),
+        ..Repository::default()
+    };
+    answer(&mut rig, 1, 0, Answer::Repository(repository));
+    let history = History {
+        commits,
+        ..History::default()
+    };
+    answer(&mut rig, 3, 1, Answer::History(history));
+    let clean = WorktreeSummary {
+        conflicted: 0,
+        unstaged: 0,
+        staged: 0,
+    };
+    answer(&mut rig, 3, 2, Answer::WorktreeSummary(clean));
+    let files = ["src/main.rs", "src/lib.rs", "README.md"].map(|path| File {
+        path: path.into(),
+        status: FileStatus::Modified,
+        added: 12,
+        removed: 3,
+        binary: false,
+        unreadable_path: false,
+        mode: None,
+    });
+    answer(&mut rig, 4, 3, Answer::Files(files.into()));
+    let started = std::time::Instant::now();
+    while rig.rect_of("3 changed files").is_none() {
+        assert!(started.elapsed().as_secs() < 20, "the files never showed");
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    rig
+}
+
 /// The window with words typed in the sidebar's search: the filter the
 /// rows follow is the one sent, and a steady frame builds no other.
 fn sidebar_searched() -> Rig {
@@ -1505,6 +1572,7 @@ fn narrow_composer(running: bool) -> Rig {
 }
 
 states! {
+    a_steady_changes_page_allocates_nothing => changes_history();
     recovered_credential_settings_allocates_nothing => common::settings_recovery::recovered();
     refused_credential_settings_notice_allocates_nothing => common::settings_recovery::refused();
     a_details_connection_loss_reason_allocates_nothing => common::connection_display::lost_details();

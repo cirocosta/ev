@@ -131,13 +131,7 @@ impl Reader {
                 self.message.retarget(commit);
                 if let Some(commit) = commit {
                     ui.container(Id::new("commit-info"), &page::column(), |ui| {
-                        page::commit_heading(
-                            ui,
-                            styles,
-                            &commit.meta,
-                            &mut review.sha_copy,
-                            clipboard,
-                        );
+                        page::commit_heading(ui, styles, commit, &mut review.sha_copy, clipboard);
                         self.show_message = self.message.preview(ui, styles, commit, width);
                     });
                     if !self.show_message {
@@ -285,7 +279,7 @@ impl Reader {
                         open = page::inspector_heading(
                             ui,
                             styles,
-                            &commit.meta,
+                            commit,
                             &mut review.sha_copy,
                             clipboard,
                         );
