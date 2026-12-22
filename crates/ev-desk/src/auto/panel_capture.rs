@@ -359,6 +359,25 @@ fn hand_over(panel: &mut Window, main: &mut Window) {
     settle(main);
 }
 
+/// The whole card takes a picture, its header too: there is one box.
+#[test]
+fn a_picture_dropped_on_the_card_is_in_its_box() {
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("shot.png");
+    let mut window = open(Talk::Short, false);
+    crate::window::write_png(&picture, &window.pixels()).unwrap();
+    let end = card(&mut window);
+    for (at, y) in [20.0, 120.0, end - 20.0].into_iter().enumerate() {
+        window.send(Event::FilesDropped {
+            position: (200.0, y),
+            paths: vec![picture.clone()],
+        });
+        settle(&mut window);
+        let chips = composer(&mut window).attach.chips().len();
+        assert_eq!(chips, at + 1, "dropped at {y}");
+    }
+}
+
 /// A command given in the panel is not in the main window's box, which can
 /// hold a draft of its own.
 #[test]

@@ -144,8 +144,8 @@ and **Continue conversation** goes to the new chapter.
 On macOS, ev's waves stay in the menu bar while Desk runs. Click them to open
 this machine's assistant in a small panel, over any application. It opens as
 high as your last message and its answer, and grows as an answer arrives.
-Scroll back for the rest. You can paste or drop images and files, as in any
-composer.
+Scroll back for the rest. You can paste images, or drop image files
+anywhere on it.
 
 - **Esc**, **Cmd-W**, or a click elsewhere hides the panel. A running turn goes
   on; **Stop** in the header ends it.
