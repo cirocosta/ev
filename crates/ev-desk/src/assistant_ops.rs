@@ -97,6 +97,9 @@ const FIRST_AGAIN: Duration = Duration::from_secs(1);
 const GIVE_UP: u32 = 10;
 
 /// What a row says of its session, in the words of the sessions' rows.
+/// The name of the machine the window runs on.
+pub(crate) const LOCAL: &str = "local";
+
 fn state(status: SessionStatus) -> Option<(&'static str, u8)> {
     match status {
         SessionStatus::Approval => Some(("Approval", role::ACCENT)),
@@ -198,6 +201,11 @@ impl Desk {
             })
             .collect();
         self.assistants.rows = rows;
+    }
+
+    /// Whether this machine's server has an assistant to open.
+    pub(crate) fn has_own_assistant(&self) -> bool {
+        self.assistants.machines.iter().any(|name| &**name == LOCAL)
     }
 
     /// Whether the session's page is on screen.
@@ -343,7 +351,7 @@ impl Desk {
         self.assistants.machines.retain(|name| name != machine);
         if has {
             // this machine's first, then by name, as the menus list them
-            let place = |name: &Arc<str>| (&**name != "local", Arc::clone(name));
+            let place = |name: &Arc<str>| (&**name != LOCAL, Arc::clone(name));
             let at = self
                 .assistants
                 .machines

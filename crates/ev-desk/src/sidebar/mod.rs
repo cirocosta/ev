@@ -23,6 +23,7 @@ use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey, Slot};
 use ev_ui::surface::{Change, Row, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView, Ui, ViewResponse};
 
+pub(crate) use model::display_title;
 pub use model::{Mark, SidebarList, SidebarRow, age, diff, row_id};
 pub use paint::{CARD, PAD, PROJECT, ROW, SidebarPrepare, mark_word};
 pub use seen::SeenIndex;

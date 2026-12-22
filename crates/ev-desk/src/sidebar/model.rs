@@ -22,7 +22,7 @@ use super::seen::SeenIndex;
 /// when the minute changes.
 const MINUTE_MS: i64 = 60_000;
 
-pub(super) fn display_title(title: &str) -> &str {
+pub(crate) fn display_title(title: &str) -> &str {
     if title.is_empty() {
         "No input yet"
     } else {

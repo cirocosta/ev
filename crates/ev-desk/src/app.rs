@@ -2102,6 +2102,10 @@ impl App for Desk {
             return false;
         }
         let frame = self.wake();
+        // asked from the menu bar, maybe with no window to draw a frame
+        if std::mem::take(&mut self.local_quit) {
+            self.begin_quit(host, None);
+        }
         self.poll_system_quit(host) || frame
     }
 
@@ -2510,7 +2514,10 @@ impl App for Desk {
                     self.begin_quit(cx.host(), token);
                 }
             }
-            Command::Reopen => cx.host().activate(),
+            Command::Reopen => {
+                let id = cx.window();
+                cx.host().activate_window(id);
+            }
             Command::OpenUrls(_) | Command::Timer(_) => {}
         }
         self.reach_host(cx);

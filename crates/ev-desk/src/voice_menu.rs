@@ -3,19 +3,23 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
 
-use ev_dictation::{VoiceMenu, VoiceMenuAction};
-use ev_live::{SessionKey, SessionSnap};
+use ev_dictation::{Entry, StatusAction, StatusMenu, VoiceMenu, VoiceMenuAction};
+use ev_live::{DirectorySnap, MachineStatus, SessionKey, SessionSnap, SessionStatus, Summary};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSWindow};
 
 use crate::app::Desk;
+use crate::assistant_ops::LOCAL;
 use crate::voice::Phase;
 use crate::voice_ops::{Act, label};
 
 #[derive(Default)]
 pub(super) struct Menu {
-    receiver: Option<Receiver<(u64, VoiceMenuAction)>>,
+    receiver: Option<Receiver<StatusAction>>,
+    /// What the item says, and the list it was read from.
+    status: StatusMenu,
+    directory: Option<u64>,
     window: Option<Retained<NSWindow>>,
     target: Option<SessionKey>,
     shown: Option<Arc<SessionSnap>>,
@@ -95,17 +99,19 @@ impl Menu {
         Some(model)
     }
 
-    fn next(&self) -> Option<(SessionKey, VoiceMenuAction)> {
+    /// The next click that still means what it said. A voice command is for
+    /// the session or call its item named, which another can have replaced.
+    fn next(&self) -> Option<StatusAction> {
         let rx = self.receiver.as_ref()?;
-        while let Ok((ticket, action)) = rx.try_recv() {
-            if ticket == self.ticket {
-                return self.target.clone().map(|key| (key, action));
+        while let Ok(action) = rx.try_recv() {
+            if !matches!(action, StatusAction::Voice(ticket, _) if ticket != self.ticket) {
+                return Some(action);
             }
         }
         None
     }
 
-    fn show(&self) {
+    pub(super) fn show(&self) {
         let mtm = MainThreadMarker::new().expect("viewer main thread");
         #[allow(deprecated)]
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
@@ -116,6 +122,60 @@ impl Menu {
             window.makeKeyAndOrderFront(None);
         }
     }
+}
+
+/// How many sessions a section of the menu names.
+const NAMED: usize = 5;
+/// The longest title the menu shows, in characters.
+const TITLE: usize = 48;
+
+/// What the menu says of the sessions: those that need the reader and those
+/// at work, newest first. A lost machine's say nothing of now.
+fn listed(snap: &DirectorySnap, menu: &mut StatusMenu) {
+    let lost = |key: &SessionKey| {
+        snap.machines.iter().any(|machine| {
+            machine.name == key.machine && matches!(machine.status, MachineStatus::Lost(_))
+        })
+    };
+    let mut waiting: Vec<&Arc<Summary>> = Vec::new();
+    let mut working: Vec<&Arc<Summary>> = Vec::new();
+    for summary in &snap.rows {
+        match summary.status {
+            SessionStatus::Approval | SessionStatus::Question if !lost(&summary.key) => {
+                waiting.push(summary);
+            }
+            // a session's own helpers are part of its work
+            SessionStatus::Running if summary.depth == 0 && !lost(&summary.key) => {
+                working.push(summary);
+            }
+            _ => {}
+        }
+    }
+    let several = snap.machines.len() > 1;
+    let name = |mut sessions: Vec<&Arc<Summary>>| {
+        sessions.sort_by_key(|summary| std::cmp::Reverse(summary.updated_ms));
+        let count = sessions.len();
+        let named = sessions.into_iter().take(NAMED).map(|summary| {
+            let title = crate::sidebar::display_title(&summary.title);
+            let mut title: String = if title.chars().count() > TITLE {
+                title.chars().take(TITLE - 1).chain(['\u{2026}']).collect()
+            } else {
+                title.to_owned()
+            };
+            if several {
+                title.push_str(" \u{b7} ");
+                title.push_str(&summary.key.machine);
+            }
+            Entry {
+                machine: Arc::clone(&summary.key.machine),
+                id: Arc::clone(&summary.key.id),
+                title,
+            }
+        });
+        (named.collect(), count)
+    };
+    (menu.waiting, menu.waits) = name(waiting);
+    (menu.working, menu.works) = name(working);
 }
 
 impl Desk {
@@ -136,8 +196,8 @@ impl Desk {
         self.voice_ui.menu.window = app
             .mainWindow()
             .or_else(|| app.windows().iter().find(|w| w.canBecomeMainWindow()));
-        ev_dictation::install_voice_menu(mtm, move |ticket, action| {
-            if sender.try_send((ticket, action)).is_ok() {
+        ev_dictation::install_status_menu(mtm, false, move |action| {
+            if sender.try_send(action).is_ok() {
                 wake.wake();
             }
         });
@@ -161,18 +221,43 @@ impl Desk {
             .and_then(|at| self.tabs.get(at));
         let title = tab.map_or("", |tab| tab.data.facts().display_title());
         let shown = tab.map(|tab| tab.data.snapshot());
-        if let Some(model) = self.voice_ui.menu.update(&state, target, title, shown) {
-            ev_dictation::set_voice_menu(
-                MainThreadMarker::new().expect("viewer main thread"),
-                model,
-            );
+        let voice = self.voice_ui.menu.update(&state, target, title, shown);
+        let assistant = self.has_own_assistant();
+        let generation = self.wiring.directory().generation();
+        let menu = &mut self.voice_ui.menu;
+        if voice.is_none()
+            && menu.directory == Some(generation)
+            && menu.status.assistant == assistant
+        {
+            return;
+        }
+        let mut status = menu.status.clone();
+        status.assistant = assistant;
+        if let Some(voice) = voice {
+            status.voice = voice;
+        }
+        if menu.directory != Some(generation) {
+            menu.directory = Some(generation);
+            listed(&self.wiring.directory().load(), &mut status);
+        }
+        if status != menu.status {
+            menu.status.clone_from(&status);
+            let mtm = MainThreadMarker::new().expect("viewer main thread");
+            ev_dictation::set_status_menu(mtm, status);
         }
     }
 
     pub(crate) fn handle_voice_menu(&mut self) {
         self.sync_voice_menu();
-        while let Some((key, action)) = self.voice_ui.menu.next() {
+        while let Some(action) = self.voice_ui.menu.next() {
             use VoiceMenuAction::{End, Mute, Rejoin, Show, Start, Unmute};
+            let StatusAction::Voice(_, action) = action else {
+                self.menu_action(action);
+                continue;
+            };
+            let Some(key) = self.voice_ui.menu.target.clone() else {
+                continue;
+            };
             if action == Show || (action == Start && !self.voice_ui.explained) {
                 if let Some(at) = self.tabs.find(&key) {
                     self.activate_tab(at);
@@ -201,12 +286,94 @@ impl Desk {
             self.sync_voice_menu();
         }
     }
+
+    /// What a menu item that is not about voice does. It shows the window,
+    /// which may be hidden, behind another application or minimized.
+    fn menu_action(&mut self, action: StatusAction) {
+        match action {
+            StatusAction::Voice(..) | StatusAction::Panel(_) | StatusAction::Open => {}
+            StatusAction::Assistant => self.open_assistant_on(&LOCAL.into()),
+            StatusAction::NewSession => self.open_home(),
+            StatusAction::Session(machine, id) => {
+                self.open_session(&SessionKey::new(&machine, &id));
+            }
+            StatusAction::Settings => self.set_settings_open(true),
+            StatusAction::Quit => {
+                self.quit();
+                // what stops it asks in the window
+                if self.local_quit {
+                    return;
+                }
+            }
+        }
+        self.voice_ui.menu.show();
+        self.again = true;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::voice::State;
+
+    #[test]
+    fn the_menu_names_who_needs_the_reader_and_who_works() {
+        let session = |machine: &str, id: &str, status, at, depth| Summary {
+            key: SessionKey::new(machine, id),
+            title: id.into(),
+            status,
+            updated_ms: at,
+            parent: (depth > 0).then(|| SessionKey::new(machine, "s1")),
+            depth,
+            cwd: "".into(),
+            activity: "".into(),
+            last_turn: None,
+            project: None,
+            extra: None,
+        };
+        use SessionStatus::{Approval, Idle, Question, Running};
+        let (local, xps): (Arc<str>, Arc<str>) = ("local".into(), "xps".into());
+        let mut directory = ev_live::Directory::new();
+        directory.machine(&local, MachineStatus::Connected);
+        let long = "a title that goes on well past what a menu can show of it";
+        let mut rows = vec![
+            session("local", "s1", Running, 9, 0),
+            session("local", "helper", Running, 10, 1),
+            session("local", "idle", Idle, 11, 0),
+            session("local", "asks", Question, 2, 0),
+            session("local", long, Approval, 3, 0),
+        ];
+        rows.sort_by(|a, b| a.key.id.cmp(&b.key.id));
+        directory.relist(&local, &rows);
+        let mut menu = StatusMenu::default();
+        listed(&directory.snapshot(), &mut menu);
+        let titles = |entries: &[Entry]| -> Vec<String> {
+            entries.iter().map(|entry| entry.title.clone()).collect()
+        };
+        assert_eq!(
+            titles(&menu.waiting),
+            [
+                "a title that goes on well past what a menu can \u{2026}",
+                "asks"
+            ]
+        );
+        assert_eq!((menu.waits, menu.works), (2, 1));
+        assert_eq!(titles(&menu.working), ["s1"]);
+
+        // with a second machine each says where it is, and one that is lost
+        // says nothing of now
+        directory.machine(&xps, MachineStatus::Connected);
+        let many: Vec<_> = (0..7)
+            .map(|n| session("xps", &format!("x{n}"), Running, 20 + n, 0))
+            .collect();
+        directory.relist(&xps, &many);
+        listed(&directory.snapshot(), &mut menu);
+        assert_eq!((menu.working.len(), menu.works), (NAMED, 8));
+        assert_eq!(menu.working[0].title, "x6 \u{b7} xps");
+        directory.machine(&xps, MachineStatus::Lost("gone".into()));
+        listed(&directory.snapshot(), &mut menu);
+        assert_eq!(titles(&menu.working), ["s1 \u{b7} local"]);
+    }
 
     #[test]
     fn end_queued_for_a_replaced_call_only_routes_with_the_current_ticket() {
@@ -224,7 +391,8 @@ mod tests {
         let session_b = SessionKey::new("host B", "session");
         menu.update(&state, Some(session_a), "A", None);
         let old_ticket = menu.ticket;
-        tx.try_send((old_ticket, VoiceMenuAction::End)).unwrap();
+        let end = |ticket| StatusAction::Voice(ticket, VoiceMenuAction::End);
+        tx.try_send(end(old_ticket)).unwrap();
         menu.update(
             &State {
                 attempt: 2,
@@ -238,7 +406,8 @@ mod tests {
             menu.next().is_none(),
             "the delayed End for A must not reach B"
         );
-        tx.try_send((menu.ticket, VoiceMenuAction::End)).unwrap();
-        assert_eq!(menu.next(), Some((session_b, VoiceMenuAction::End)));
+        tx.try_send(end(menu.ticket)).unwrap();
+        assert_eq!(menu.next(), Some(end(menu.ticket)));
+        assert_eq!(menu.target, Some(session_b));
     }
 }
