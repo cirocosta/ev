@@ -1,5 +1,5 @@
 //! The shell of every full-window page (Settings, Archives, the machine
-//! page, a project page): no header row of its own under the strip, the
+//! page): no header row of its own under the strip, the
 //! whole page on the background, an optional side column on the left (a
 //! navigation list, a list of records), and one reading column with the
 //! page's title in the display role, "Back to app" (and one more ghost
@@ -20,8 +20,8 @@
 //! ```                                                               under)
 //!
 //! Every word of the column sits on its text edge, one bleed (the
-//! reading one, or the chrome one for a column of list rows such as the
-//! memory panel) inside the column's box, so a field, a filled button or
+//! reading one, or the chrome one for a column of list rows)
+//! inside the column's box, so a field, a filled button or
 //! a selected row, which start at the box, hang past the words. The
 //! shell lays out the page; the page declares its side, its body and its
 //! footer and keeps their state.

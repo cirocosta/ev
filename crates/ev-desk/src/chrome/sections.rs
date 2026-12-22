@@ -897,28 +897,7 @@ fn section_with(
     marks: &mut Vec<Mark>,
     closed: &mut FxHashSet<&'static str>,
     (title, count): (&'static str, &str),
-    refresh: Option<&mut Refresh>,
-    body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
-) {
-    section_inset(
-        ui,
-        look,
-        marks,
-        closed,
-        (title, count),
-        (refresh, 8.0),
-        body,
-    );
-}
-
-/// A section with its body `inset` from the sides.
-fn section_inset(
-    ui: &mut Ui,
-    look: &Look,
-    marks: &mut Vec<Mark>,
-    closed: &mut FxHashSet<&'static str>,
-    (title, count): (&'static str, &str),
-    (mut refresh, inset): (Option<&mut Refresh>, f32),
+    mut refresh: Option<&mut Refresh>,
     body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
 ) {
     let open = !closed.contains(title);
@@ -963,8 +942,8 @@ fn section_inset(
             let inset = Style::column()
                 .size(Sizing::GROW, Sizing::FIT)
                 .padding(Edges {
-                    left: inset,
-                    right: inset,
+                    left: 8.0,
+                    right: 8.0,
                     top: 6.0,
                     bottom: 0.0,
                 })

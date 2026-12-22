@@ -752,13 +752,6 @@ impl AuthoritativeState {
             .collect()
     }
 
-    /// The latest retained record with user input.
-    pub fn last_input(&self) -> Option<&MessageRecord> {
-        self.input_records
-            .last()
-            .map(|&index| &self.message_records[index])
-    }
-
     /// The last delivered input in this part of the original journal.
     /// Other user-role messages can be harness context.
     pub fn last_input_in(&self, range: std::ops::Range<usize>) -> Option<usize> {

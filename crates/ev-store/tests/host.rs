@@ -258,12 +258,12 @@ fn notifications_keep_snapshot_and_change_delivery_in_order() {
     assert_eq!(frame.kind, "upsert");
     assert!(frame.notification.unwrap().read);
     // marking read again, or an unknown id, changes and sends nothing.
-    let version = center.version().unwrap();
+    let version = center.list().unwrap().version;
     center.mark_read(&[], true).unwrap();
     center
         .mark_read(&["session/test".into(), "x".into()], false)
         .unwrap();
-    assert_eq!(center.version().unwrap(), version);
+    assert_eq!(center.list().unwrap().version, version);
     assert!(sub.receiver.try_recv().is_err());
     center.dismiss("session/test").unwrap();
     let frame = sub.receiver.recv().unwrap();

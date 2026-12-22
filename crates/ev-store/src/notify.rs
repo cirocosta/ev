@@ -256,10 +256,6 @@ impl Center {
             owner: Arc::downgrade(&self.inner),
         })
     }
-    /// The version of the notifications; any change moves it.
-    pub fn version(&self) -> Result<u64> {
-        Ok(self.lock()?.file.version)
-    }
     pub fn set(&self, slot: &str, next: Option<Notification>) -> Result<()> {
         let (writer, file) = self.write()?;
         self.set_locked(&writer, &file, slot, next)
@@ -1083,16 +1079,16 @@ mod subscription_tests {
         let read = within(move || {
             let late = c.subscribe().unwrap();
             drop(c.subscribe().unwrap());
-            let version = (c.version().unwrap(), c.list().unwrap().version);
+            let version = c.list().unwrap().version;
             (version, late.snapshot.version, c.acted("a").unwrap())
         });
-        assert_eq!(read, Some(((1, 1), 1, None)), "a read waited on disk");
+        assert_eq!(read, Some((1, 1, None)), "a read waited on disk");
         assert!(center.writer.try_lock().is_err(), "writers are serialized");
         release.send(true).unwrap();
         first.join().unwrap().unwrap();
         second.join().unwrap().unwrap();
         // private writes move no public version and send no frame.
-        assert_eq!(center.version().unwrap(), 1);
+        assert_eq!(center.list().unwrap().version, 1);
         assert_eq!(states(&subscription), Vec::<(u64, String)>::new());
         let reopened = Center::open(&path).unwrap();
         assert!(reopened.acted("a").unwrap().is_some());
@@ -1130,7 +1126,7 @@ mod subscription_tests {
         assert!(failed.join().unwrap().is_err());
         let reopened = Center::open(&path).unwrap();
         assert_eq!(reopened.get("episode").unwrap().unwrap().state, "failed");
-        assert_eq!(center.version().unwrap(), 3);
+        assert_eq!(center.list().unwrap().version, 3);
         assert_eq!(center.get("episode").unwrap().unwrap().state, "two");
         center.set("episode", Some(note("retry"))).unwrap();
         assert_eq!(states(&early), vec![(4, "retry".to_owned())]);
@@ -1316,15 +1312,15 @@ mod subscription_tests {
         refresh(&center);
         assert_eq!(center.list().unwrap().notifications.len(), 200);
         center.mark_read(&[], true).unwrap();
-        let version = center.version().unwrap();
+        let version = center.list().unwrap().version;
         let bytes = std::fs::read(&path).unwrap();
         refresh(&center);
-        assert_eq!(center.version().unwrap(), version);
+        assert_eq!(center.list().unwrap().version, version);
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         drop(center);
         let center = Center::open(&path).unwrap();
         refresh(&center);
-        assert_eq!(center.version().unwrap(), version);
+        assert_eq!(center.list().unwrap().version, version);
         let listed = center.list().unwrap().notifications;
         assert!(listed.iter().all(|notification| notification.read));
         // a new outcome of a pruned session still notifies.
