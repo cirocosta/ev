@@ -24,37 +24,6 @@ pub struct Project {
     pub name: Arc<str>,
 }
 
-/// A repository of a project's sessions, whose project memory a project
-/// page shows, and a machine whose store holds it (a project's facts
-/// sync to every machine).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectRepo {
-    pub repository: Arc<str>,
-    pub machine: Arc<str>,
-}
-
-/// The repositories of the sessions filed under project `id` in `rows`,
-/// sorted, each with the machine of its first session.
-pub(crate) fn repositories<'a>(
-    rows: impl Iterator<Item = &'a crate::directory::Summary>,
-    id: &str,
-) -> Vec<ProjectRepo> {
-    let mut out: Vec<ProjectRepo> = Vec::new();
-    for summary in rows.filter(|s| s.project.as_deref() == Some(id)) {
-        let Some(repository) = summary.extra.as_ref().and_then(|e| e.repository.as_ref()) else {
-            continue;
-        };
-        if !out.iter().any(|r| r.repository == *repository) {
-            out.push(ProjectRepo {
-                repository: Arc::clone(repository),
-                machine: Arc::clone(&summary.key.machine),
-            });
-        }
-    }
-    out.sort_by(|a, b| a.repository.cmp(&b.repository));
-    out
-}
-
 /// The live projects of the machines that answered, sorted by name
 /// (then id), and the same as `(id, name)` sorted by id for lookups.
 #[derive(Debug, Clone, Default)]
@@ -136,48 +105,6 @@ impl Projects {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_project_s_repositories_come_from_its_sessions_once_each() {
-        let mut strings = crate::directory::Interner::default();
-        let mut info = |id: &str, project: Option<&str>, repo: &str, managed: &str| {
-            let mut v = serde_json::json!({
-                "id": id, "cwd": "/w", "status": "idle",
-                "updated": "2026-10-18T10:00:00Z", "repo": repo,
-            });
-            if let Some(project) = project {
-                v["project_id"] = project.into();
-            }
-            if !managed.is_empty() {
-                v["workspace"] = serde_json::json!({"repository": managed});
-            }
-            let info: ev_client::SessionInfo = serde_json::from_value(v).expect("an entry");
-            crate::directory::Summary::from_info(&"alpha".into(), &info, &mut strings)
-        };
-        let rows = [
-            info("a", Some("p"), "github.com/acme/web", ""),
-            info("b", Some("p"), "github.com/acme/api", ""),
-            info("c", Some("p"), "github.com/acme/web", ""),
-            info("d", Some("p"), "", "git@github.com:acme/infra.git"),
-            info("e", Some("q"), "github.com/acme/other", ""),
-            info("f", None, "github.com/acme/loose", ""),
-            info("g", Some("p"), "", ""),
-        ];
-        let found: Vec<String> = repositories(rows.iter(), "p")
-            .iter()
-            .map(|r| r.repository.to_string())
-            .collect();
-        assert_eq!(
-            found,
-            [
-                "git@github.com:acme/infra.git",
-                "github.com/acme/api",
-                "github.com/acme/web"
-            ]
-        );
-        // a session with no project carries no repository
-        assert!(rows[5].extra.is_none());
-    }
 
     fn project(id: &str, name: &str, archived: bool) -> WorkProject {
         WorkProject {

@@ -192,9 +192,7 @@ pub fn classify(error: &RequestError) -> Failure {
         RequestError::Failed(message) if message.to_lowercase().contains("session is closed") => {
             Failure::Closed
         }
-        RequestError::Failed(_)
-        | RequestError::Uncertain(_)
-        | RequestError::MemoryWatchDecode(_) => Failure::Other,
+        RequestError::Failed(_) | RequestError::Uncertain(_) => Failure::Other,
     }
 }
 

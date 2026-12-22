@@ -128,24 +128,3 @@ fn every_popup_has_the_one_look() {
     assert!(!items(&rig).is_empty(), "the picker lists rows");
     check(&rig, "the mention picker", 8.0);
 }
-
-#[test]
-fn a_memory_fact_s_move_to_menu_has_the_one_look() {
-    use crate::memory_rig::{self, Store, fact};
-    let text = "Use the subprocess harness for tool tests.";
-    let store = Store {
-        facts: vec![fact("m1", ev_protocol::LEVEL_SESSION, text)],
-        ..Store::default()
-    };
-    let (mut rig, _server) = memory_rig::details(store);
-    let (x, y, _, h) = rig.rect_of(text).expect("the fact is listed");
-    rig.send(Event::Pointer(Pointer::new(
-        PointerKind::Moved,
-        (x + 4.0, y + h / 2.0),
-    )));
-    rig.pump();
-    assert!(surfaces(&rig).is_empty(), "nothing floats over the row");
-    rig.click_label("Move to");
-    check(&rig, "the Move to menu", 8.0);
-    assert!(!items(&rig).is_empty(), "the menu has its levels");
-}

@@ -18,8 +18,6 @@ pub mod image_queue;
 pub mod ink;
 pub mod listed;
 pub mod machine;
-pub mod memory_cache;
-pub mod memory_retarget;
 pub mod missing_reason;
 pub mod plan;
 pub mod preview_expand;
@@ -634,8 +632,6 @@ pub struct Fixture {
     /// The journals of other sessions the source serves, by session id:
     /// the children a parent shows inline.
     pub children: std::collections::HashMap<String, Vec<ev_protocol::Event>>,
-    /// The text of every fact the memory store kept.
-    pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     /// The server reports its machine's host to a machine page's poll;
     /// unset, the poll is refused, as by a source that has no servers.
     pub host: Arc<std::sync::atomic::AtomicBool>,
@@ -708,7 +704,6 @@ impl Fixture {
             later: Arc::clone(&self.later),
             appended: Arc::clone(&self.appended),
             blobs: Arc::clone(&self.blobs),
-            facts: Arc::clone(&self.facts),
             host: Arc::clone(&self.host),
             dirs: Arc::clone(&self.dirs),
             dir_polled: Arc::clone(&self.dir_polled),
@@ -747,7 +742,6 @@ impl Fixture {
             appended: Arc::default(),
             blobs: Arc::default(),
             children: std::collections::HashMap::new(),
-            facts: Arc::default(),
             host: Arc::default(),
             dirs: Arc::default(),
             dir_polled: Arc::default(),
@@ -1071,74 +1065,6 @@ impl ev_live::Source for Fixture {
         Box::pin(async { Ok(ev_client::MachineReport::default()) })
     }
 
-    /// A fact added is kept as written; it waits while commands are held
-    /// and is refused with the next refusal, as a command is. A listing
-    /// answers the kept facts as the session's, at once: it neither waits
-    /// nor takes a refusal meant for a write.
-    fn memory(
-        &self,
-        _machine: Arc<str>,
-        request: ev_live::MemoryRequest,
-    ) -> ev_live::BoxFuture<'static, Result<ev_live::MemoryAnswer, ev_live::RequestError>> {
-        let (hold, refusals) = (Arc::clone(&self.hold), Arc::clone(&self.refusals));
-        let facts = Arc::clone(&self.facts);
-        Box::pin(async move {
-            let kept = |session: &str| {
-                let facts = facts.lock().expect("facts");
-                let facts = facts
-                    .iter()
-                    .enumerate()
-                    .map(|(at, text)| ev_protocol::Fact {
-                        id: format!("f{}", at + 1),
-                        level: ev_protocol::LEVEL_SESSION.into(),
-                        scope: session.into(),
-                        text: text.clone(),
-                        ..ev_protocol::Fact::default()
-                    })
-                    .collect();
-                ev_live::MemoryList {
-                    facts,
-                    ..ev_live::MemoryList::default()
-                }
-            };
-            match &request {
-                ev_live::MemoryRequest::Session(session) => {
-                    return Ok(ev_live::MemoryAnswer::List(Arc::new(kept(session))));
-                }
-                ev_live::MemoryRequest::Scope { .. } => {
-                    return Ok(ev_live::MemoryAnswer::List(Arc::default()));
-                }
-                ev_live::MemoryRequest::Proposals => {
-                    return Ok(ev_live::MemoryAnswer::Proposals(Arc::from(Vec::new())));
-                }
-                _ => {}
-            }
-            while hold.load(std::sync::atomic::Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-            if let Some(error) = refusals.lock().expect("refusals").pop_front() {
-                return Err(error);
-            }
-            match request {
-                ev_live::MemoryRequest::Add(draft) => {
-                    let id = {
-                        let mut facts = facts.lock().expect("facts");
-                        facts.push(draft.text.clone());
-                        format!("f{}", facts.len())
-                    };
-                    Ok(ev_live::MemoryAnswer::Fact(Arc::new(ev_protocol::Fact {
-                        id,
-                        level: draft.level,
-                        scope: draft.scope,
-                        text: draft.text,
-                        ..ev_protocol::Fact::default()
-                    })))
-                }
-                _ => Err(ev_live::RequestError::new("this source keeps no memory")),
-            }
-        })
-    }
-
     fn file_status(
         &self,
         _session: SessionKey,
@@ -1311,7 +1237,6 @@ pub struct Bus {
     pub later: Arc<std::sync::Mutex<Vec<ev_live::Signal>>>,
     appended: Arc<std::sync::Mutex<Vec<u8>>>,
     pub blobs: Blobs,
-    pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
     pub dir_polled: Arc<std::sync::Mutex<Vec<(SessionKey, String)>>>,
     pub status_paths: Arc<std::sync::Mutex<Vec<String>>>,
@@ -1474,11 +1399,6 @@ impl Bus {
             })
             .map_err(ev_live::RequestError::new);
         let _ = tx.send(answer);
-    }
-
-    /// The facts the memory store kept, in order.
-    pub fn facts(&self) -> Vec<String> {
-        self.facts.lock().expect("facts").clone()
     }
 
     /// Makes the session keep `bytes` as blob `reference`.

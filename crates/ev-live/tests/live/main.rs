@@ -55,8 +55,6 @@ mod latest_user;
 mod machine_refresh_route;
 mod machine_watch;
 mod markdown;
-mod memory;
-mod memory_list;
 mod missing_reason;
 mod notifications;
 mod pending;

@@ -6,7 +6,7 @@ use crate::common;
 
 use std::sync::Arc;
 
-use common::details_view::{self, node, wait_for};
+use common::details_view::{node, wait_for};
 use common::{Fixture, Rig};
 use ev_desk::app::Setup;
 use ev_desk::theme::{icon, space};
@@ -143,7 +143,8 @@ fn rig(filler: usize, directory: Vec<DirectoryUpdate>) -> Rig {
                     .is_some_and(|l| !l.rows_in_view.is_empty())
         })
     });
-    details_view::show(&mut rig);
+    rig.desk().show_details();
+    rig.nudge();
     rig
 }
 
@@ -269,7 +270,8 @@ fn a_tool_lists_its_calls_with_their_hints_and_a_click_shows_the_call_in_the_fee
     });
     // the click showed the conversation first: Details is behind it
     assert!(rig.desk().conversation_shown());
-    details_view::show(&mut rig);
+    rig.desk().show_details();
+    rig.nudge();
     // its calls are listed again once the index is back: they move
     // nothing above the tool, but wait for them all the same
     wait_for(&mut rig, "./a.rs");

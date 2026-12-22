@@ -4,8 +4,7 @@
 //! system and uptime under it, Refresh and "Back to app" on its row, and
 //! a failed poll's error under them while the last report stays; the
 //! host's rows
-//! with their charts and the server build; and its memory, the panel of
-//! the session's Details in the machine's scope. Providers, activity,
+//! with their charts and the server build. Providers, activity,
 //! projects, running commands and sessions are not built yet.
 //!
 //! The host's rows are a calm definition list: the label in the `label`
@@ -15,9 +14,6 @@
 //! paint from the quads [`ev_ui::polyline::Polyline`] keeps. The data
 //! plane words every value and places every point
 //! ([`ev_live::MachineHealth`]): a frame formats nothing.
-//!
-//! The column's words sit one chrome bleed in: the memory panel's rows
-//! hang their fill that far out of them.
 
 use std::sync::Arc;
 
@@ -25,9 +21,7 @@ use ev_live::{Chart, MachineHealth, MachineWatch};
 use ev_ui::polyline::Polyline;
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
-use super::memory::{Panel, Place, Send};
 use super::page_shell::{self, Shell};
-use crate::icons::Mark;
 use crate::theme::{Styles, Type, bleed, role, space};
 
 pub(crate) mod pairing;
@@ -49,15 +43,10 @@ const BUILD: Type = Type {
 pub const REFRESH: &str = "Refresh";
 pub const REFRESHING: &str = "Refreshing\u{2026}";
 
-/// What the page says under its Memory heading.
-pub const MEMORY_HELP: &str = "Facts every session on this machine starts with.";
-
 /// The page's state while it is open.
 pub struct MachinePage {
     /// The machine, by name.
     pub machine: std::sync::Arc<str>,
-    /// Its memory.
-    pub memory: Panel,
     /// The page was scrolled in its last frame: the strip, declared
     /// before it, shows its scroll edge. Layout only.
     pub scrolled: bool,
@@ -73,9 +62,6 @@ pub struct MachinePage {
     pub clip: Option<Id>,
     /// The explicit refresh ticket, until its discovery and poll end.
     pub refreshing: Option<u64>,
-    /// The completed check's endpoint, while the old watch resolves its
-    /// actual binding for comparison. None is not an endpoint identity.
-    pub memory_check: Option<Arc<ev_live::MemoryConnection>>,
     pub(crate) pairing: Option<pairing::Lookup>,
     pub(crate) pairing_node: Option<Id>,
 }
@@ -85,7 +71,6 @@ impl MachinePage {
     pub fn new(machine: &str) -> Self {
         Self {
             machine: machine.into(),
-            memory: Panel::default(),
             scrolled: false,
             watch: None,
             health: Arc::default(),
@@ -93,7 +78,6 @@ impl MachinePage {
             charts: Default::default(),
             clip: None,
             refreshing: None,
-            memory_check: None,
             pairing: None,
             pairing_node: None,
         }
@@ -119,11 +103,6 @@ pub struct Out {
     pub refresh: bool,
     pub(crate) toggle_pairing: bool,
     pub(crate) reveal_pairing: bool,
-    /// A change of the machine's memory to send.
-    pub memory: Option<Send>,
-    /// The first palette mark the page declared and the node that clips
-    /// the marks.
-    pub marks: Option<(usize, Id)>,
     /// The page is scrolled.
     pub scrolled: bool,
     /// The page's scroll by its full id, which clips the charts.
@@ -132,15 +111,8 @@ pub struct Out {
 
 /// Declares the page for one frame, `width` wide (the window's less the
 /// sidebar's).
-pub fn declare(
-    ui: &mut Ui,
-    styles: &Styles,
-    marks: &mut Vec<Mark>,
-    page: &mut MachinePage,
-    width: f32,
-) -> Out {
+pub fn declare(ui: &mut Ui, styles: &Styles, page: &mut MachinePage, width: f32) -> Out {
     let mut out = Out::default();
-    let first = marks.len();
     let machine = std::sync::Arc::clone(&page.machine);
     let health = Arc::clone(&page.health);
     // a refresh says so until the poll it asked for ends
@@ -176,10 +148,10 @@ pub fn declare(
         ui,
         styles,
         &shell,
-        &mut (marks, page, &mut out),
+        &mut (page, &mut out),
         (
-            |_: &mut Ui, _: &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {},
-            |ui: &mut Ui, (marks, page, out): &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {
+            |_: &mut Ui, _: &mut (&mut MachinePage, &mut Out)| {},
+            |ui: &mut Ui, (page, out): &mut (&mut MachinePage, &mut Out)| {
                 if let Some(lookup) = page.pairing.as_ref().filter(|lookup| lookup.visible) {
                     (page.pairing_node, out.reveal_pairing) =
                         lookup
@@ -189,16 +161,14 @@ pub fn declare(
                     page.pairing_node = None;
                 }
                 host(ui, styles, page);
-                memory(ui, styles, marks, page, out);
             },
-            |_: &mut Ui, _: &mut (&mut Vec<Mark>, &mut MachinePage, &mut Out)| {},
+            |_: &mut Ui, _: &mut (&mut MachinePage, &mut Out)| {},
         ),
     );
     out.back = shown.back;
     out.refresh = shown.action;
     out.toggle_pairing = shown.secondary_action;
     out.scrolled = shown.scrolled;
-    out.marks = shown.scroll.map(|clip| (first, clip));
     out.clip = shown.scroll;
     out
 }
@@ -270,30 +240,5 @@ fn metric(
         view.node = (!chart.points.is_empty()).then(|| ui.scoped(id));
         let size = Style::row().size(Sizing::Fixed(CHART.0), Sizing::Fixed(CHART.1));
         ui.container(id, &size, |_| {});
-    });
-}
-
-/// The Memory section: its heading, what it holds, and the panel.
-fn memory(
-    ui: &mut Ui,
-    styles: &Styles,
-    marks: &mut Vec<Mark>,
-    page: &mut MachinePage,
-    out: &mut Out,
-) {
-    let edge = (bleed::CHROME, true);
-    page_shell::section(ui, styles, ("memory", bleed::CHROME), "Memory", |ui| {
-        page_shell::words(
-            ui,
-            Id::new("help"),
-            MEMORY_HELP,
-            &page_shell::typed(styles, Type::LABEL, role::TEXT_2),
-            edge,
-        );
-        let place = Place {
-            session: false,
-            scope: "this machine",
-        };
-        out.memory = super::memory::show(ui, styles, marks, &mut page.memory, &place).send;
     });
 }

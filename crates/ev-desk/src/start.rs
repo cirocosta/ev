@@ -570,13 +570,10 @@ fn home_inputs(start: &Start) -> Result<Vec<ev_protocol::VolumeInput>, String> {
 }
 
 impl Desk {
-    /// Whether a page covers the conversation: the archives, a machine or
-    /// project page, or the gallery.
+    /// Whether a page covers the conversation: the archives, a machine
+    /// page, or the gallery.
     pub(crate) fn covered(&self) -> bool {
-        self.archives.is_some()
-            || self.machine_page.is_some()
-            || self.project_page.is_some()
-            || self.gallery.is_some()
+        self.archives.is_some() || self.machine_page.is_some() || self.gallery.is_some()
     }
 
     /// Whether the active conversation's feed is what the page shows:
@@ -870,7 +867,6 @@ impl Desk {
     fn show_start(&mut self, kind: Kind) {
         self.close_archives();
         self.close_machine_page();
-        self.close_project_page();
         // the page one is on keeps its words: a second press changes nothing
         if self.start.as_ref().is_none_or(|s| s.kind != kind) {
             self.drop_start();

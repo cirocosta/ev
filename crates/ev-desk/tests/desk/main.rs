@@ -16,7 +16,6 @@ mod common;
 #[path = "../../../ev-live/tests/support/fake_server.rs"]
 mod fake_server;
 mod inbox_rig;
-mod memory_rig;
 mod terminal_support;
 
 // tests, alphabetical
@@ -122,7 +121,6 @@ mod inline;
 mod json_preview;
 mod links;
 mod list_focus;
-mod machine_embedding;
 mod machine_host;
 mod machine_ownership;
 mod machine_page;
@@ -145,12 +143,6 @@ mod md_preview_retirement;
 mod md_preview_search_edits;
 mod md_preview_search_frontmatter;
 mod md_preview_settings;
-mod memory_panel;
-mod memory_prepare;
-mod memory_recall_ink;
-mod memory_reopen;
-mod memory_retarget;
-mod memory_rows;
 mod menu_focus;
 mod message_chip;
 mod messages;
@@ -173,7 +165,6 @@ mod plan_guards;
 mod plan_line;
 mod plan_slash;
 mod popup_metrics;
-mod project_page;
 mod projects;
 mod pull_requests;
 mod raster_images;

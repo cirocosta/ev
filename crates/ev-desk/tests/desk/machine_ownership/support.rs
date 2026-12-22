@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 
 #[path = "render.rs"]
 mod render;
-pub use render::{CommandChunk, RenderResources};
+use render::{CommandChunk, RenderResources};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -88,7 +88,6 @@ pub enum Event {
         row: u64,
         width: u32,
     },
-    PrepareHeld(u64, u64),
     PoolReady,
     Dropped {
         kind: Kind,
@@ -107,7 +106,6 @@ pub enum Event {
 struct RootWitness {
     serial: u64,
     inventory: usize,
-    rows: usize,
     root: Weak<Root>,
 }
 #[derive(Default)]
@@ -155,25 +153,6 @@ impl Trace {
     }
     pub fn rows_dropped(&self, serial: u64) -> usize {
         lock(&self.events).iter().filter(|event| matches!(event, Event::Dropped { kind: Kind::Row, serial: got, .. } if *got == serial)).count()
-    }
-    pub async fn all_rows_drained(&self) {
-        let expected: usize = lock(&self.roots).iter().map(|w| w.rows).sum();
-        self.until(|events| {
-            events
-                .iter()
-                .filter(|e| {
-                    matches!(
-                        e,
-                        Event::Dropped {
-                            kind: Kind::Row,
-                            ..
-                        }
-                    )
-                })
-                .count()
-                == expected
-        })
-        .await;
     }
     pub fn assert_off_ui(&self, ui: ThreadId) {
         let events = self.events();
@@ -304,7 +283,6 @@ impl Row for R {
 }
 struct Root {
     rows: Vec<R>,
-    reads: std::sync::atomic::AtomicU64,
     _tail: Witness,
 }
 #[derive(Clone)]
@@ -318,7 +296,6 @@ impl RowList for Rows {
         self.root.rows.len()
     }
     fn get(&self, index: usize) -> Option<R> {
-        self.root.reads.fetch_add(1, Ordering::Relaxed);
         assert_ne!(self.fail_at, Some(index), "injected partial fill failure");
         self.root.rows.get(index).cloned()
     }
@@ -326,7 +303,6 @@ impl RowList for Rows {
 pub struct Prep {
     trace: Arc<Trace>,
     gate: Arc<Gate>,
-    selected: Arc<SelectedPrepare>,
     ticks: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Prepare for Prep {
@@ -337,7 +313,6 @@ impl Prepare for Prep {
     fn prepare(&self, row: &R, cx: &mut PrepareCx<'_>) -> Prepared {
         self.trace.record(Event::PrepareEntered(row.0.serial));
         self.gate.pass();
-        self.selected.pass(row.0.serial, row.id(), &self.trace);
         assert_eq!(row.0.bytes.len(), 1024);
         self.ticks.fetch_add(1_000_000, Ordering::SeqCst);
         let height = row.0.height + row.0.extra;
@@ -403,13 +378,11 @@ impl Batch {
                     .collect();
                 let root = Arc::new(Root {
                     rows,
-                    reads: std::sync::atomic::AtomicU64::new(0),
                     _tail: Witness::new(trace, Kind::Root, desc.serial, inventory),
                 });
                 lock(&trace.roots).push(RootWitness {
                     serial: desc.serial,
                     inventory,
-                    rows: root.rows.len(),
                     root: Arc::downgrade(&root),
                 });
                 let owner = Rows {
@@ -485,20 +458,11 @@ pub struct WakeHandle {
     shared: Arc<Mailbox>,
 }
 impl WakeHandle {
-    pub fn wake(&self) {
-        self.shared.wake_ui();
-    }
     pub fn install(&self, waker: ev_host::Waker) {
         *lock(&self.shared.waker) = Some(waker);
     }
     pub fn take_dirty(&self) -> bool {
         self.shared.dirty.swap(false, Ordering::AcqRel)
-    }
-    pub async fn dirty(&self) {
-        self.shared
-            .trace
-            .until(|_| self.shared.dirty.load(Ordering::Acquire))
-            .await;
     }
     pub fn submit(&self, descriptor: Descriptor) {
         let mut state = lock(&self.shared.state);
@@ -512,65 +476,17 @@ impl WakeHandle {
 }
 
 #[derive(Default)]
-struct SelectedPrepare {
-    selected: Mutex<Option<(u64, u64)>>,
-    forbidden: Mutex<Option<ThreadId>>,
-    gate: Gate,
-}
-impl SelectedPrepare {
-    fn pass(&self, serial: u64, row: u64, trace: &Trace) {
-        if *lock(&self.selected) == Some((serial, row)) {
-            assert_ne!(
-                *lock(&self.forbidden),
-                Some(thread::current().id()),
-                "selected prepare must run on the owned Pool worker"
-            );
-            trace.record(Event::PrepareHeld(serial, row));
-            self.gate.pass();
-        }
-    }
-}
-#[derive(Default)]
 struct Controls {
     build: Arc<Gate>,
     retire: Arc<Gate>,
     prepare: Arc<Gate>,
-    selected: Arc<SelectedPrepare>,
 }
 
 pub struct Page {
     shared: Arc<Mailbox>,
     live: Option<Batch>,
-    retired_probes: (u64, u64),
 }
 impl Page {
-    pub fn reset_probes(&mut self) {
-        self.retired_probes = (0, 0);
-        if let Some(batch) = self.live.as_ref() {
-            for i in &batch.inventories {
-                i.surface.reset_index_steps();
-                i.owner.root.reads.store(0, Ordering::Relaxed);
-            }
-        }
-    }
-    pub fn probes(&self) -> (u64, u64) {
-        self.live.as_ref().map_or(self.retired_probes, |b| {
-            b.inventories
-                .iter()
-                .fold(self.retired_probes, |(steps, reads), i| {
-                    (
-                        steps + i.surface.index_steps(),
-                        reads + i.owner.root.reads.load(Ordering::Relaxed),
-                    )
-                })
-        })
-    }
-    pub fn surface(&mut self, at: usize) -> Option<&mut InventorySurface> {
-        self.live.as_mut().map(|b| &mut b.inventories[at].surface)
-    }
-    pub fn command(&self) -> Option<&CommandChunk> {
-        self.live.as_ref().and_then(|b| b.command.as_ref())
-    }
     pub fn take(&self) -> Option<Acquired> {
         let mut state = lock(&self.shared.state);
         if !state.attached || state.failed || state.normal_reserved || state.normal_return.is_some()
@@ -674,10 +590,6 @@ impl Acquired {
             Arc::ptr_eq(&self.shared, &page.shared),
             "candidate belongs to this owner"
         );
-        for i in &self.batch.as_ref().expect("candidate").inventories {
-            i.surface.reset_index_steps();
-            i.owner.root.reads.store(0, Ordering::Relaxed);
-        }
         if let Some(live) = &mut page.live {
             let next = self.batch.as_mut().expect("candidate");
             let old_tag = live.tag;
@@ -694,9 +606,6 @@ impl Acquired {
                         new: 0..next.owner.len(),
                     }],
                 );
-                // queries on the old index leave with R0; count them too.
-                page.retired_probes.0 += next.surface.index_steps();
-                page.retired_probes.1 += live.owner.root.reads.load(Ordering::Relaxed);
                 std::mem::swap(&mut live.owner, &mut next.owner);
                 std::mem::swap(&mut live.tail, &mut next.tail);
                 assert!(
@@ -763,7 +672,6 @@ impl Owner {
         let prepare = Arc::new(Prep {
             trace: Arc::clone(&self.shared.trace),
             gate: Arc::clone(&self.controls.prepare),
-            selected: Arc::clone(&self.controls.selected),
             ticks: Arc::clone(&resources.ticks),
         });
         loop {
@@ -1001,14 +909,7 @@ impl Harness {
         harness.pool = Some(pool);
         harness.resources = Some(resources);
         harness.issued_page = true;
-        Ok((
-            harness,
-            Page {
-                shared,
-                live: None,
-                retired_probes: (0, 0),
-            },
-        ))
+        Ok((harness, Page { shared, live: None }))
     }
     pub fn wake_handle(&self) -> WakeHandle {
         WakeHandle {
@@ -1017,21 +918,6 @@ impl Harness {
     }
     pub fn submit(&self, descriptor: Descriptor) {
         self.wake_handle().submit(descriptor);
-    }
-    pub fn resources(&self) -> RenderResources {
-        self.resources.as_ref().expect("renderer resources").clone()
-    }
-    pub fn normal_slot_available(&self) -> bool {
-        let state = lock(&self.shared.state);
-        !state.normal_reserved && state.normal_return.is_none()
-    }
-    pub fn hold_selected(&self, serial: u64, row: u64) {
-        self.controls.selected.gate.hold();
-        *lock(&self.controls.selected.selected) = Some((serial, row));
-        *lock(&self.controls.selected.forbidden) = Some(thread::current().id());
-    }
-    pub fn release_selected(&self) {
-        self.controls.selected.gate.release();
     }
     pub fn hold_build(&self) {
         self.controls.build.hold();
@@ -1082,7 +968,6 @@ impl Drop for Harness {
             self.controls.build.release();
             self.controls.retire.release();
             self.controls.prepare.release();
-            self.controls.selected.gate.release();
             drop(self.pool.take());
             let mut state = lock(&self.shared.state);
             state.pool_release = true;

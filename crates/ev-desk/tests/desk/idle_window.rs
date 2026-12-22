@@ -282,61 +282,6 @@ fn a_tab_that_caught_up_through_a_worker_rests() {
     assert_rests(&mut rig, "a tab that caught up through a worker");
 }
 
-/// A memory panel rests: listed, and with its `Forgot` line shown, whose
-/// 10 seconds are a timer, not a frame at every refresh.
-#[test]
-fn the_memory_panel_rests_and_its_forgot_line_is_a_timer() {
-    use crate::memory_rig::{self, Store, fact};
-    let held = "Use the subprocess harness for tool tests.";
-    let store = Store {
-        facts: vec![fact("m1", ev_protocol::LEVEL_SESSION, held)],
-        ..Store::default()
-    };
-    let (mut rig, server) = memory_rig::details(store);
-    pointer_away(&mut rig);
-    assert_rests(&mut rig, "a listed memory panel");
-    let row = common::views::tree_node(&rig, held).expect("the fact's row");
-    rig.send(Event::Pointer(Pointer::new(
-        PointerKind::Moved,
-        (row.x + 4.0, row.y + row.h / 2.0),
-    )));
-    rig.pump();
-    let forget = common::views::tree_node(&rig, "Forget").expect("the X");
-    click_at(&mut rig, forget);
-    let line = format!("Forgot \u{201c}{held}\u{201d}");
-    let started = std::time::Instant::now();
-    while common::views::tree_node(&rig, &line).is_none() {
-        assert!(started.elapsed().as_secs() < 20, "never forgot");
-        rig.pump();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(server.fact("m1").is_some_and(|f| f.forgotten));
-    pointer_away(&mut rig);
-    assert_rests(&mut rig, "the Forgot line");
-    // nine seconds pass: the line stays and the window draws at most the
-    // frame of a timer, not one at every refresh
-    let before = rig.frames();
-    rig.script.advance(std::time::Duration::from_secs(9));
-    assert_rests(&mut rig, "nine seconds on");
-    assert!(
-        rig.frames() - before <= 2,
-        "{} frames",
-        rig.frames() - before
-    );
-    assert!(
-        common::views::tree_node(&rig, &line).is_some(),
-        "still offered"
-    );
-    let before = rig.frames();
-    rig.script.advance(std::time::Duration::from_secs(1));
-    assert_rests(&mut rig, "after the line went");
-    assert!(
-        rig.frames() > before,
-        "the line's end is a frame of its own"
-    );
-    assert!(common::views::tree_node(&rig, &line).is_none(), "it went");
-}
-
 /// A machine page between polls asks for no frame, and a poll's arrival
 /// draws one.
 #[test]

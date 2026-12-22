@@ -21,8 +21,8 @@ use super::{Inner, transport_of};
 use crate::directory::SessionKey;
 use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::request::{
-    Command, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer, MemoryRequest,
-    Refreshed, RequestError, UploadError, client_error_text,
+    Command, ForkInput, ForkRequest, Forked, GoalCommand, Image, Refreshed, RequestError,
+    UploadError, client_error_text,
 };
 use crate::source::{
     DirectoryError, DirectoryFailure, DocumentImageRequest, FolderRead, FolderRoute,
@@ -1692,138 +1692,6 @@ pub(super) async fn upload(
     }
     attachment.name = image.name;
     Ok(attachment)
-}
-
-/// Pins the selected transport and its opaque route generation together.
-pub(super) async fn bind_memory(
-    inner: Arc<Inner>,
-    machine: Arc<str>,
-) -> Result<Arc<crate::MemoryConnection>, RequestError> {
-    if inner.registry.routed(&machine).is_none() {
-        inner.discover_for_request().await;
-    }
-    let route = inner
-        .registry
-        .routed(&machine)
-        .ok_or_else(|| RequestError::new(&inner.registry.unknown(&machine)))?;
-    let origin = Arc::as_ptr(&inner) as usize;
-    Ok(Arc::new(crate::MemoryConnection::bound(
-        origin,
-        machine,
-        route.generation,
-        Arc::new(MemoryEndpoint {
-            _origin: inner,
-            transport: route.transport,
-        }),
-    )))
-}
-
-struct MemoryEndpoint {
-    _origin: Arc<Inner>,
-    transport: Transport,
-}
-
-impl crate::memory_connection::Endpoint for MemoryEndpoint {
-    fn request(
-        &self,
-        request: MemoryRequest,
-    ) -> crate::BoxFuture<'static, Result<MemoryAnswer, RequestError>> {
-        let transport = self.transport.clone();
-        Box::pin(async move { memory_at(&transport, request).await })
-    }
-
-    fn watch(
-        &self,
-        after: u64,
-        out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
-    ) -> crate::BoxFuture<'static, Result<(), RequestError>> {
-        let transport = self.transport.clone();
-        Box::pin(async move { watch_memory_at(&transport, after, out).await })
-    }
-}
-
-/// One question or change for the memory store of `machine`'s server.
-pub(super) async fn memory(
-    inner: Arc<Inner>,
-    machine: Arc<str>,
-    request: MemoryRequest,
-) -> Result<MemoryAnswer, RequestError> {
-    let transport = transport_of(&inner, &machine).await?;
-    memory_at(&transport, request).await
-}
-
-async fn memory_at(
-    transport: &Transport,
-    request: MemoryRequest,
-) -> Result<MemoryAnswer, RequestError> {
-    let refused = |error: Error| RequestError::new(&client_error_text(&error));
-    // a write's failure after the request left may hide a change that was
-    // made: the connection, a 200 whose body could not be read, a proxy's
-    // answer without a code of the server's (see `failure`)
-    let unsure = |error: Error| failure(&error, true, false);
-    Ok(match request {
-        MemoryRequest::Session(session) => MemoryAnswer::List(Arc::new(
-            transport.session_memory(&session).await.map_err(refused)?,
-        )),
-        MemoryRequest::Scope { level, scope } => MemoryAnswer::List(Arc::new(
-            transport.memory(&level, &scope).await.map_err(refused)?,
-        )),
-        MemoryRequest::Add(draft) => {
-            MemoryAnswer::Fact(Arc::new(transport.add_fact(&draft).await.map_err(unsure)?))
-        }
-        MemoryRequest::Change { id, change } => MemoryAnswer::Fact(Arc::new(
-            transport.change_fact(&id, &change).await.map_err(unsure)?,
-        )),
-        MemoryRequest::History { id, session } => MemoryAnswer::Versions(
-            transport
-                .fact_history(&id, &session)
-                .await
-                .map_err(refused)?
-                .into(),
-        ),
-        MemoryRequest::Proposals => {
-            MemoryAnswer::Proposals(transport.proposals().await.map_err(refused)?.into())
-        }
-        MemoryRequest::Decide { id, accept } => {
-            transport
-                .decide_proposal(&id, accept)
-                .await
-                .map_err(unsure)?;
-            MemoryAnswer::Done
-        }
-    })
-}
-
-/// The versions of a machine's memory store, until the stream ends.
-pub(super) async fn watch_memory(
-    inner: Arc<Inner>,
-    machine: Arc<str>,
-    after: u64,
-    out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
-) -> Result<(), RequestError> {
-    let transport = transport_of(&inner, &machine).await?;
-    watch_memory_at(&transport, after, out).await
-}
-
-async fn watch_memory_at(
-    transport: &Transport,
-    after: u64,
-    out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
-) -> Result<(), RequestError> {
-    let ended = transport
-        .watch_memory(after, |version| {
-            // a closed receiver is the caller leaving.
-            if out.send(version).is_ok() {
-                std::ops::ControlFlow::Continue(())
-            } else {
-                std::ops::ControlFlow::Break(())
-            }
-        })
-        .await;
-    ended.map_err(|error| match error {
-        Error::Decode(message) => RequestError::MemoryWatchDecode(message.into()),
-        other => RequestError::new(&client_error_text(&other)),
-    })
 }
 
 #[cfg(test)]

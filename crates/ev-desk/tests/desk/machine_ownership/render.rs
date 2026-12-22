@@ -17,17 +17,14 @@ use super::{Descriptor, Kind, Trace, Witness};
 #[derive(Clone)]
 pub struct RenderResources {
     pub arena: Arena,
-    pub heap: Arc<HeapBlocks>,
     pub atlas: Atlas,
     pub shaper: Arc<FixedShaper>,
     pub ticks: Arc<AtomicU64>,
 }
 impl RenderResources {
     pub fn new() -> Self {
-        let heap = Arc::new(HeapBlocks::new());
         Self {
-            arena: Arena::new(heap.clone(), 1 << 14),
-            heap,
+            arena: Arena::new(Arc::new(HeapBlocks::new()), 1 << 14),
             atlas: Atlas::with_page_limit(512, 1),
             shaper: Arc::new(FixedShaper),
             ticks: Arc::new(AtomicU64::new(0)),
@@ -68,12 +65,7 @@ pub fn text(cx: &mut PrepareCx<'_>, value: &str, wrap: bool) -> Size {
 }
 
 pub struct CommandChunk {
-    pub chunk: Chunk,
-    pub size: Size,
-    pub width: u32,
-    pub scale: u32,
-    pub revision: u32,
-    pub epoch: u64,
+    _chunk: Chunk,
     _tail: Witness,
 }
 impl CommandChunk {
@@ -91,12 +83,7 @@ impl CommandChunk {
         };
         let size = text(&mut cx, &command, false);
         Self {
-            chunk: builder.finish(size, &resources.arena),
-            size,
-            width: desc.width,
-            scale: desc.scale,
-            revision: desc.command_revision,
-            epoch: resources.atlas.epoch(),
+            _chunk: builder.finish(size, &resources.arena),
             _tail: Witness::new(trace, Kind::Command, desc.serial, 0),
         }
     }

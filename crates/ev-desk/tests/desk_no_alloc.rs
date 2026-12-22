@@ -8,12 +8,6 @@
 
 #[path = "desk/common/mod.rs"]
 mod common;
-// the long memory panel's world; its re-export of the field's hint is
-// for the window tests
-#[allow(unused_imports)]
-#[path = "desk/memory_rig/mod.rs"]
-mod memory_rig;
-
 #[path = "desk/timeline_allocation_warm.rs"]
 mod timeline_allocation_warm;
 
@@ -900,13 +894,12 @@ fn details_open() -> Rig {
     rig.desk()
         .unfold_details(&["Files", "Linked sessions", "Skills"]);
     rig.nudge();
-    rig.settle("the memory section is listed", |desk| desk.memory_listed());
     rig.pump();
     rig
 }
 
 /// The machine page of `alpha` between polls: its host rows with their
-/// four charts drawn, its memory listed.
+/// four charts drawn.
 fn machine_page() -> Rig {
     let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
     let mut rig = warmed(rig);
@@ -916,35 +909,12 @@ fn machine_page() -> Rig {
     rig.settle("the first poll is in", |desk| {
         desk.machine_page_polls() >= 1
     });
-    rig.settle("the page's memory is listed", |desk| desk.memory_listed());
     rig.pump();
     let quads = rig.desk().machine_chart_quads();
     assert!(
         quads.iter().all(|n| *n > 0),
         "the charts are drawn: {quads:?}"
     );
-    rig
-}
-
-/// The Details view with its memory panel listed: a dozen facts of the
-/// session that wrap, with a code span, as the store lists them.
-fn details_memory() -> Rig {
-    let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
-    let mut rig = warmed(rig);
-    bus.facts.lock().expect("facts").extend((1..=12).map(|n| {
-        format!(
-            "Fact number {n}: the tests need the `subprocess` harness, and it wraps \
-             onto a second line when the column is narrow."
-        )
-    }));
-    rig.desk().show_details();
-    rig.nudge();
-    rig.settle("the memory panel is listed", |desk| desk.memory_listed());
-    rig.pump();
-    let first = "Fact number 1: the tests need the subprocess harness, and it wraps onto a \
-                 second line when the column is narrow.";
-    // the words show without the code span's backticks
-    assert!(rig.rect_of(first).is_some(), "the facts are drawn");
     rig
 }
 
@@ -1559,8 +1529,6 @@ states! {
     pending_inputs_listed_allocate_nothing => pending_inputs();
     attachment_chips_allocate_nothing => chips();
     the_details_tab_with_sections_open_allocates_nothing => details_open();
-    the_details_memory_panel_with_facts_allocates_nothing => details_memory();
-    a_memory_panel_of_200_facts_allocates_nothing => long_memory().0;
     an_idle_machine_page_allocates_nothing => machine_page();
     the_files_tab_with_a_folder_open_allocates_nothing => files_folder_open();
     an_open_idle_file_tab_allocates_nothing => file_tab_open();
@@ -1677,180 +1645,6 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
     });
     assert_eq!(own, 0, "the chip allocated:\n{}", where_it_was());
     assert_eq!(shows(&mut rig), "75%");
-}
-
-/// A fact of the long memory panel: a code span, so its row has spans.
-fn long_fact(n: usize, edit: &str) -> ev_protocol::Fact {
-    common::memory_cache::fact(
-        &format!("f{n}"),
-        &format!("Fact {n}{edit} needs the `subprocess` harness."),
-    )
-}
-
-/// The Details view of a session with 200 facts of its own, listed: the
-/// panel shows 40 and "Show 160 more".
-fn long_memory() -> (Rig, common::memory_cache::Server) {
-    let (mut rig, server, initial) = common::memory_cache::details_held();
-    common::memory_cache::listed(
-        &mut rig,
-        initial,
-        (0..200).map(|n| long_fact(n, "")).collect(),
-    );
-    let rig = warmed(rig);
-    assert!(rig.rect_of("Show 160 more").is_some(), "the list is long");
-    (rig, server)
-}
-
-/// Measures exactly the frame that consumes an already-published gated
-/// listing. The publication barrier draws nothing.
-fn take_memory(rig: &mut Rig) -> ev_gauge::Sample {
-    let window = rig.window;
-    assert_eq!(
-        rig.desk().memory_unseen(),
-        Some(true),
-        "the exact listing is unseen"
-    );
-    rig.script.send(window, Event::Visibility(true));
-    let (drew, sample) = ev_gauge::measure(|| rig.script.frame(window));
-    assert!(drew, "the frame was not drawn");
-    assert_eq!(rig.desk().memory_unseen(), None, "it took the rows");
-    sample
-}
-
-/// What a memory panel of 200 facts costs the UI thread when its rows
-/// change: the frame that takes the listing, and the frame that takes a
-/// snapshot in which another client edited one fact (the store is
-/// listed again, so every row is new to the panel). The edit costs that
-/// row, not the list.
-fn memory_samples() -> (ev_gauge::Sample, ev_gauge::Sample) {
-    use common::memory_cache;
-    // calibrate counter reads outside either measured frame
-    ev_gauge::measure(|| ());
-    let (mut rig, server, initial) = memory_cache::details_held();
-    let mut facts: Vec<_> = (0..200).map(|n| long_fact(n, "")).collect();
-    let slot = rig.desk().memory_panel_slot().expect("the panel watches");
-    initial
-        .send(memory_cache::list(facts.clone()))
-        .expect("the initial listing was held");
-    common::slots::wait(&slot, |snap| snap.listed && snap.rows.len() == 200);
-    let listing = take_memory(&mut rig);
-    rig.nudge();
-    let stream = server.stream();
-    facts[3] = long_fact(3, " (edited)");
-    stream
-        .send(ev_protocol::Version {
-            fact: facts[3].clone(),
-            change: "update".into(),
-            seq: 10,
-            ..ev_protocol::Version::default()
-        })
-        .expect("the stream is live");
-    let replacement = server.listing();
-    replacement
-        .send(memory_cache::list(facts))
-        .expect("the replacement listing was held");
-    common::slots::wait(&slot, |snap| {
-        snap.rows
-            .iter()
-            .any(|row| row.fact.text == long_fact(3, " (edited)").text)
-    });
-    let edit = take_memory(&mut rig);
-    assert!(
-        rig.rect_of("Fact 3 (edited) needs the subprocess harness.")
-            .is_some(),
-        "the edit shows"
-    );
-    (listing, edit)
-}
-
-#[test]
-fn a_one_fact_edit_in_a_long_memory_panel_costs_that_fact() {
-    let (listing, edit) = memory_samples();
-    eprintln!("memory panel of 200 facts: listing {listing:?}, one-fact edit {edit:?}");
-    assert!(
-        edit.allocs * 4 < listing.allocs,
-        "an edit of one fact allocated {}, the listing {}",
-        edit.allocs,
-        listing.allocs
-    );
-}
-
-/// A bounded report for comparing the same fixture with two Inline
-/// implementations. Timing is evidence, never a test assertion.
-#[test]
-#[ignore = "explicit memory cache measurement: eight gated fixture pairs"]
-fn report_memory_cache_frame_samples() {
-    for trial in 0..8 {
-        let (listing, edit) = memory_samples();
-        for (name, sample) in [("listing", listing), ("one-fact-edit", edit)] {
-            eprintln!(
-                "memory-cache trial={trial} case={name} nanos={} allocations={} bytes={}",
-                sample.nanos, sample.allocs, sample.alloc_bytes
-            );
-        }
-    }
-}
-
-/// Both new steady notices and a retained editor must keep the steady contract.
-#[test]
-fn a_rebound_memory_warning_and_orphaned_editor_allocate_nothing() {
-    use common::{machine, memory_retarget as world};
-    let (mut rig, server) = world::page();
-    server.bind().ready();
-    let (_, list) = server.list();
-    world::listed(&mut rig, list, world::facts("old fact"));
-    rig.click_label("old fact");
-    rig.cmd('a', ev_host::code::A);
-    rig.type_text("retained draft");
-    rig.enter(false);
-    let old = server.write();
-    server.select(1);
-    rig.click_label("Refresh");
-    server.bind().ready();
-    machine::published(&mut rig, |snap| snap.refreshed == 1);
-    let (_, list) = server.list();
-    world::listed(&mut rig, list, vec![]);
-    assert_eq!(rig.desk().machine_memory_field(), Some("retained draft"));
-    assert!(
-        rig.rect_of(ev_desk::chrome::memory::CONNECTION_WARNING)
-            .is_some()
-    );
-    assert_eq!(steady(&mut rig, "rebound memory editor"), 0);
-    assert!(
-        rig.desk()
-            .pose_machine_memory(ev_desk::chrome::memory::Scene::PreviousUndo)
-    );
-    rig.nudge();
-    assert_eq!(steady(&mut rig, "previous connection Undo notice"), 0);
-    assert!(
-        rig.desk()
-            .pose_machine_memory(ev_desk::chrome::memory::Scene::Unverified)
-    );
-    rig.nudge();
-    assert_eq!(
-        steady(&mut rig, "unverified connection warning and draft"),
-        0
-    );
-
-    old.answer
-        .send(Err(ev_live::RequestError::new("old answer")))
-        .expect("old request lives");
-    world::answer_consumed(&mut rig);
-}
-
-#[test]
-fn a_completed_undo_waiting_for_verification_allocates_nothing() {
-    use common::memory_retarget as world;
-    let (mut rig, server) = world::page();
-    server.bind().ready();
-    let (_, list) = server.list();
-    world::listed(&mut rig, list, world::facts("old fact"));
-    assert!(
-        rig.desk()
-            .pose_machine_memory(ev_desk::chrome::memory::Scene::UndoUnverified)
-    );
-    rig.nudge();
-    assert_eq!(steady(&mut rig, "completed Undo pending verification"), 0);
 }
 
 #[test]

@@ -1,10 +1,9 @@
 //! The machine page in the window: it opens in place of the session
-//! area, watches the machine's memory while it shows, and closes with
+//! area, polls the machine while it shows, and closes with
 //! "Back to app" or when another page takes the window.
 
 use std::sync::Arc;
 
-use ev_live::MemoryScope;
 use ev_ui::Ui;
 
 use crate::app::Desk;
@@ -12,7 +11,6 @@ use crate::chrome::machine::{
     self, MachinePage,
     pairing::{Lookup, Panel},
 };
-use crate::memory_ops::Owner;
 
 impl Desk {
     /// Opens the page of `machine` in place of the session area. Another
@@ -26,7 +24,6 @@ impl Desk {
             return;
         }
         self.close_archives();
-        self.close_project_page();
         self.set_settings_open(false);
         self.machine_page = Some(MachinePage::new(machine));
         self.again = true;
@@ -44,7 +41,7 @@ impl Desk {
         self.machine_page.as_ref().map(|p| &*p.machine)
     }
 
-    /// Keeps the page's memory up to date while it shows; another page
+    /// Keeps the page's report up to date while it shows; another page
     /// that took the window closes it.
     pub(crate) fn sync_machine_page(&mut self) {
         if self.machine_page.is_none() {
@@ -55,11 +52,7 @@ impl Desk {
             return;
         }
         let hub = self.wiring.hub();
-        let mut notices = Vec::new();
         if let Some(page) = self.machine_page.as_mut() {
-            let scope = MemoryScope::Machine(Arc::clone(&page.machine));
-            page.memory.show_scope(hub, &scope);
-            page.memory.sync();
             // the poll runs while the page shows, and ends with it
             let watch = page
                 .watch
@@ -75,43 +68,16 @@ impl Desk {
                 .is_some_and(|ticket| page.health.refreshed >= ticket)
             {
                 page.refreshing = None;
-                page.memory_check = page
-                    .health
-                    .memory_connection
-                    .as_ref()
-                    .and_then(|answer| answer.as_ref().ok())
-                    .cloned();
             }
-            if let Some(next) = page.memory_check.as_ref()
-                && let Some(bound) = page
-                    .memory
-                    .watch()
-                    .and_then(ev_live::MemoryListWatch::connection)
-            {
-                match bound {
-                    Ok(old) if old.same_route(next) => {
-                        if let Some(watch) = page.memory.watch() {
-                            watch.refresh();
-                        }
-                    }
-                    _ => page.memory.rebind(hub, &scope, Arc::clone(next)),
-                }
-                page.memory_check = None;
-            }
-            notices = page.memory.take_answers();
-        }
-        for notice in notices {
-            self.notify_at(crate::app::NoticeHost::Window, notice);
         }
     }
 
-    /// Whether the page's memory has rows it has not shown.
+    /// Whether the page has a report or an answer it has not shown.
     pub(crate) fn machine_page_wants_frame(&self) -> bool {
         self.machine_page.as_ref().is_some_and(|p| {
-            p.memory.stale()
-                || p.pairing
-                    .as_ref()
-                    .is_some_and(|lookup| lookup.slot.generation() != lookup.generation)
+            p.pairing
+                .as_ref()
+                .is_some_and(|lookup| lookup.slot.generation() != lookup.generation)
                 || p.watch
                     .as_ref()
                     .is_some_and(|w| w.slot().generation() != p.taken)
@@ -234,13 +200,12 @@ impl Desk {
                 }
             }
         }
-        let mut out = machine::declare(ui, &self.styles, &mut self.marks, page, width);
+        let out = machine::declare(ui, &self.styles, page, width);
         // the strip was declared with the last frame's answer
         if out.scrolled != page.scrolled {
             page.scrolled = out.scrolled;
             self.again = true;
         }
-        crate::icons::clip_view_marks(&mut self.mark_clips, self.marks.len(), out.marks);
         page.clip = out.clip;
         if out.refresh {
             if let Some(watch) = &page.watch {
@@ -297,10 +262,6 @@ impl Desk {
                 });
             }
             self.again = true;
-        }
-        let owner = Owner::Machine(Arc::clone(&page.machine));
-        if let Some(send) = out.memory.take() {
-            self.memory_send(&owner, send);
         }
         if out.back {
             self.close_machine_page();

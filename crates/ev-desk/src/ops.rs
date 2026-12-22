@@ -1065,8 +1065,6 @@ impl Desk {
                 Mail::TranscriptRead(reply) => self.transcript_reads.push(reply),
                 #[cfg(any(test, feature = "probe"))]
                 Mail::ProbeCopy(text) => ui.clipboard_set(&text),
-                Mail::Memory(owner, ticket, answer) => self.memory_answer(&owner, &ticket, answer),
-                Mail::ProjectRepos(ticket, repos) => self.project_repositories(ticket, &repos),
                 Mail::Refreshed(serial, key, answer) => self.refreshed(serial, &key, answer),
                 Mail::Fork(event) => self.fork_event(event),
                 Mail::Question(event) => self.question_event(event),

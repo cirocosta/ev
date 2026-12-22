@@ -734,7 +734,6 @@ fn the_facts_say_where_the_session_stands() {
     for label in [
         "Automatic",
         "Permissions: ask",
-        "This session used no memory yet.",
         "Instructions",
         "Inspect transcript and context",
     ] {
@@ -834,13 +833,6 @@ fn retitle(rig: &mut Rig, text: &str) {
     let title = node_from(rig, "hi", 272.0).expect("the title in the panel");
     click_at(rig, title);
     rig.cmd('a', ev_host::code::A);
-    rig.type_text(text);
-}
-
-/// Opens the memory editor and types `text`.
-fn remember(rig: &mut Rig, text: &str) {
-    let open = node_from(rig, "Remember something", 272.0).expect("the button");
-    click_at(rig, open);
     rig.type_text(text);
 }
 
@@ -1268,62 +1260,6 @@ fn a_newer_title_before_the_receipt_cannot_rebase_the_draft() {
         })
         .collect();
     assert_eq!(expected, [ExpectTitle { title: None }, changed]);
-}
-
-#[test]
-fn an_old_remember_that_is_accepted_does_not_close_the_newer_edit() {
-    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
-    bus.hold(true);
-    remember(&mut rig, "fact A");
-    rig.enter(false);
-    assert!(labelled(&rig, "Saving"));
-    escape(&mut rig);
-    remember(&mut rig, "fact B");
-    bus.hold(false);
-    wait_for_text(&mut rig, "Remembered for this session");
-    assert!(labelled(&rig, HINT), "the editor of B is still open");
-    rig.enter(false);
-    rig.settle("B is kept", |_| bus.facts() == ["fact A", "fact B"]);
-}
-
-#[test]
-fn an_old_remember_that_fails_puts_no_error_on_the_newer_edit() {
-    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
-    bus.hold(true);
-    bus.refuse("the store is down");
-    remember(&mut rig, "fact A");
-    rig.enter(false);
-    escape(&mut rig);
-    remember(&mut rig, "fact B");
-    bus.hold(false);
-    wait_for_text(&mut rig, "the store is down");
-    assert!(labelled(&rig, HINT), "the editor of B is open");
-    // the failure is told apart from the editor, naming what failed
-    assert!(says(
-        &rig,
-        "Could not remember \u{201c}fact A\u{201d}: the store is down"
-    ));
-    assert!(!says(&rig, "Could not remember: the store is down"));
-    rig.enter(false);
-    rig.settle("B is kept", |_| bus.facts() == ["fact B"]);
-}
-
-#[test]
-fn text_typed_while_a_remember_is_out_survives_its_acceptance() {
-    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
-    bus.hold(true);
-    remember(&mut rig, "fact A");
-    rig.enter(false);
-    assert!(labelled(&rig, "Saving"));
-    rig.type_text("!");
-    bus.hold(false);
-    wait_for_text(&mut rig, "Remembered for this session");
-    assert!(labelled(&rig, HINT), "the editor is open");
-    assert!(!labelled(&rig, "Saving"));
-    rig.enter(false);
-    rig.settle("the newer text is kept", |_| {
-        bus.facts() == ["fact A", "fact A!"]
-    });
 }
 #[test]
 fn a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown() {

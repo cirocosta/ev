@@ -91,9 +91,6 @@ pub struct MachineHealth {
     /// The newest explicit refresh whose discovery and poll ended. A
     /// poll already running when it was requested cannot complete it.
     pub refreshed: u64,
-    /// The memory endpoint selected by the latest explicit check, or
-    /// its definite binding failure. Periodic polls do not replace it.
-    pub memory_connection: Option<Result<Arc<crate::MemoryConnection>, RequestError>>,
 }
 
 /// One answer's values for the charts.
@@ -448,37 +445,21 @@ async fn run(
             slot.publish(Arc::new(state.snap.clone()));
         }
         let answers = async {
-            let connection = if refresh {
-                match source.refresh_machine(Arc::clone(&machine)).await {
-                    Ok(()) => match Arc::clone(&source).bind_memory(Arc::clone(&machine)).await {
-                        Ok(connection) => Some(Ok(connection)),
-                        Err(error) => {
-                            return (Err(error.clone()), Err(error.clone()), Some(Err(error)));
-                        }
-                    },
-                    Err(error) => {
-                        return (Err(error.clone()), Err(error.clone()), Some(Err(error)));
-                    }
-                }
-            } else {
-                None
-            };
-            let (info, report) = tokio::join!(
+            if refresh && let Err(error) = source.refresh_machine(Arc::clone(&machine)).await {
+                return (Err(error.clone()), Err(error));
+            }
+            tokio::join!(
                 source.info(Arc::clone(&machine)),
                 source.machine_report(Arc::clone(&machine))
-            );
-            (info, report, connection)
+            )
         };
-        let (info, report, connection) = tokio::select! {
+        let (info, report) = tokio::select! {
             () = cancel.cancelled() => return,
             answers = answers => answers,
         };
         let tally = Tally::of(&directory.load(), &machine);
         state.apply(info, report, tally);
         state.snap.refreshed = ticket;
-        if refresh {
-            state.snap.memory_connection = connection;
-        }
         slot.publish(Arc::new(state.snap.clone()));
         tokio::select! {
             () = cancel.cancelled() => return,

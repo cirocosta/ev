@@ -66,27 +66,6 @@ impl Source for Gated {
     ) -> BoxFuture<'static, Result<ev_client::MachineReport, RequestError>> {
         Box::pin(async { Ok(ev_client::MachineReport::default()) })
     }
-
-    fn memory(
-        &self,
-        _: Arc<str>,
-        _: ev_live::MemoryRequest,
-    ) -> BoxFuture<'static, Result<ev_live::MemoryAnswer, RequestError>> {
-        // memory is held too, so these tests have no unrelated publish
-        Box::pin(std::future::pending())
-    }
-
-    fn watch_memory(
-        &self,
-        _: Arc<str>,
-        _: u64,
-        out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
-    ) -> BoxFuture<'static, Result<(), RequestError>> {
-        Box::pin(async move {
-            out.closed().await;
-            Ok(())
-        })
-    }
 }
 
 pub struct Server {

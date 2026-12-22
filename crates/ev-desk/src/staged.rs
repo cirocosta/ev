@@ -32,11 +32,9 @@ pub struct Staged {
     /// What the notification stream of every machine starts with, when
     /// the world has one.
     notices: Option<Vec<ev_live::Notification>>,
-    /// What the memory store of every machine lists: its facts and the
-    /// open proposals, when the world has one.
-    memory: Option<(Arc<ev_live::MemoryList>, Arc<[ev_live::Proposal]>)>,
-    /// Counts the asks of a server's host, which a world with memory
-    /// reports (the machine page's poses): its load follows them.
+    /// Every machine reports its host (the machine page's poses).
+    hosted: bool,
+    /// Counts the asks of a server's host: its load follows them.
     infos: Arc<std::sync::atomic::AtomicU64>,
     /// The text the model streams in every session's running turn, as
     /// the live frame carries it.
@@ -74,7 +72,7 @@ impl Staged {
             controller: String::new(),
             blobs: HashMap::new(),
             notices: None,
-            memory: None,
+            hosted: false,
             infos: Arc::default(),
             streaming: String::new(),
             machine_refresh: None,
@@ -111,15 +109,10 @@ impl Staged {
         self
     }
 
-    /// The same source whose memory store lists `facts` and `proposals`
-    /// and keeps every write it is sent from happening.
+    /// The same source whose machines report their host.
     #[must_use]
-    pub fn with_memory(
-        mut self,
-        facts: ev_live::MemoryList,
-        proposals: Vec<ev_live::Proposal>,
-    ) -> Self {
-        self.memory = Some((Arc::new(facts), proposals.into()));
+    pub fn with_host(mut self) -> Self {
+        self.hosted = true;
         self
     }
 
@@ -301,7 +294,7 @@ impl Source for Staged {
         })
     }
 
-    /// A world with memory reports a host whose load waves with each
+    /// A hosted world reports a host whose load waves with each
     /// ask, so the machine page's charts show a history; others refuse,
     /// as before.
     fn info(
@@ -311,7 +304,7 @@ impl Source for Staged {
         let n = self
             .infos
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let hosted = self.memory.is_some();
+        let hosted = self.hosted;
         Box::pin(async move {
             if !hosted {
                 return Err(ev_live::RequestError::new(
@@ -470,32 +463,6 @@ impl Source for Staged {
         _machine: Arc<str>,
     ) -> BoxFuture<'static, Result<ev_live::Models, ev_live::RequestError>> {
         Box::pin(async { Ok(models()) })
-    }
-
-    fn memory(
-        &self,
-        _machine: Arc<str>,
-        request: ev_live::MemoryRequest,
-    ) -> BoxFuture<'static, Result<ev_live::MemoryAnswer, ev_live::RequestError>> {
-        let memory = self.memory.clone();
-        Box::pin(async move {
-            let Some((facts, proposals)) = memory else {
-                return Err(ev_live::RequestError::new("this world keeps no memory"));
-            };
-            match request {
-                ev_live::MemoryRequest::Session(_) => Ok(ev_live::MemoryAnswer::List(facts)),
-                // a machine's or a project's facts: those of its level
-                ev_live::MemoryRequest::Scope { level, .. } => {
-                    let mut list = (*facts).clone();
-                    list.facts.retain(|f| f.level == level && !f.forgotten);
-                    Ok(ev_live::MemoryAnswer::List(Arc::new(list)))
-                }
-                ev_live::MemoryRequest::Proposals => {
-                    Ok(ev_live::MemoryAnswer::Proposals(proposals))
-                }
-                _ => Err(ev_live::RequestError::new("this world is read-only")),
-            }
-        })
     }
 
     fn watch_notifications(
@@ -1660,94 +1627,6 @@ pub fn archived() -> Staged {
         }],
         HashMap::new(),
     )
-}
-
-/// A session that recalled three facts (one forgotten since, one tidied
-/// by consolidation) and keeps two of its own, one of which consolidation
-/// suggests moving to the project; with `empty`, a session that met none
-/// and keeps none.
-pub fn remembering(empty: bool) -> (Staged, SessionKey) {
-    let project = "github.com/acme/atlas";
-    let recalled = if empty {
-        json!([])
-    } else {
-        json!([
-            {"id": "p1", "level": "project", "scope": project,
-                "text": "Tests need UTC: run `TZ=UTC make test`; scripts/check.sh fails in other time zones."},
-            {"id": "m1", "level": "machine",
-                "text": "The deploy host is reached over the VPN; `ssh deploy` fails without it."},
-            {"id": "p2", "level": "project", "scope": project,
-                "text": "The staging database is reset every night at 02:00 UTC."},
-        ])
-    };
-    let lines = vec![
-        json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-            "id": RUNNING_ID, "incarnation": "staged", "cwd": "/work/deploy", "title": "Check the rollback path",
-            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
-        json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
-        json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
-        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user",
-            "text":"[ev memory] Notes kept from earlier work.","memory":{"facts": recalled}}}),
-        json!({"seq":5,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Check that the rollback path restores the previous image.","input":"i0"}}),
-        json!({"seq":6,"time":"2026-10-18T10:00:08Z","type":"message","message":{"role":"assistant","text":"The rollback path restores the previous image."}}),
-        json!({"seq":7,"time":"2026-10-18T10:00:09Z","type":"turn.end","turn_end":{"id":"t0","status":"done","usage":{"input_tokens":100,"output_tokens":10}}}),
-    ];
-    let (staged, key) = single(
-        (RUNNING_ID.to_owned(), lines_to_events(lines)),
-        "Check the rollback path",
-        SessionStatus::Idle,
-    );
-    if empty {
-        return (
-            staged.with_memory(ev_live::MemoryList::default(), Vec::new()),
-            key,
-        );
-    }
-    let fact = |value: serde_json::Value| -> ev_live::Fact {
-        serde_json::from_value(value).expect("a fact")
-    };
-    let facts = vec![
-        fact(json!({"id": "s1", "level": "session", "scope": RUNNING_ID,
-            "text": "Keep the old greeting until the copy review is done.",
-            "source": {"client": "ev-view"}})),
-        fact(json!({"id": "s2", "level": "session", "scope": RUNNING_ID,
-            "text": "hello.txt must stay at two lines.",
-            "source": {"session": RUNNING_ID}})),
-        fact(json!({"id": "p1", "level": "project", "scope": project,
-            "text": "Tests need UTC: run `TZ=UTC make test`; scripts/check.sh fails in other time zones."})),
-        fact(json!({"id": "m1", "level": "machine",
-            "text": "The deploy host is reached over the VPN; `ssh deploy` fails without it."})),
-        fact(
-            json!({"id": "p2", "level": "project", "scope": project, "forgotten": true,
-            "text": "The staging database is reset every night at 02:00 UTC."}),
-        ),
-    ];
-    let list = ev_live::MemoryList {
-        facts,
-        seq: 1,
-        machine: "alpha".into(),
-        project: project.into(),
-        tidied: HashMap::from([(
-            "m1".to_owned(),
-            ev_live::Tidy {
-                reason: "two notes about the VPN".into(),
-                merged: vec!["m0".into()],
-            },
-        )]),
-        ..ev_live::MemoryList::default()
-    };
-    let proposals = vec![ev_live::Proposal {
-        id: "q1".into(),
-        kind: "promote".into(),
-        fact: "s2".into(),
-        session: RUNNING_ID.into(),
-        level: "project".into(),
-        scope: project.into(),
-        text: "hello.txt must stay at two lines.".into(),
-        reason: "Every session of the project checks hello.txt.".into(),
-        created: None,
-    }];
-    (staged.with_memory(list, proposals), key)
 }
 
 /// The id of the session of the timeline's worlds.

@@ -222,10 +222,6 @@ pub struct Desk {
     /// applied or refused as stale: a reader of the window that waits for
     /// an answer it expects to change nothing waits on these.
     pub(crate) files_consumed: (u64, u64),
-    /// The answers of memory changes the window has taken, applied or
-    /// dropped as stale: a test that expects an answer to change nothing
-    /// waits on this.
-    pub(crate) memory_answers: u64,
     /// The file tabs, listed after the session tabs.
     pub(crate) views: crate::views::Views,
     /// The answers of file adapters the window has consumed, applied or
@@ -329,11 +325,6 @@ pub struct Desk {
     pub(crate) archives: Option<Box<crate::archives::Library>>,
     /// The machine page, while it is open.
     pub(crate) machine_page: Option<crate::chrome::machine::MachinePage>,
-    /// The page of a project, while it shows.
-    pub(crate) project_page: Option<crate::chrome::project::ProjectPage>,
-    /// Counts the asks of a project's repositories: an answer names its
-    /// ask.
-    pub(crate) project_asks: u64,
     /// The session whose archive another client's control refused: the
     /// next archive of it takes control.
     pub(crate) archive_armed: Option<SessionKey>,
@@ -785,7 +776,6 @@ impl Desk {
             plans: std::collections::HashMap::new(),
             files: rustc_hash::FxHashMap::default(),
             files_consumed: (0, 0),
-            memory_answers: 0,
             views: crate::views::Views::default(),
             documents_consumed: 0,
             draft_frames: 0,
@@ -835,8 +825,6 @@ impl Desk {
             draft_reads: BTreeMap::default(),
             archives: None,
             machine_page: None,
-            project_page: None,
-            project_asks: 0,
             archive_armed: None,
             archive_noticed: None,
             deleting: None,
@@ -1087,11 +1075,6 @@ impl Desk {
         self.sidebar_open
     }
 
-    /// How many answers of memory changes the window has taken.
-    pub fn memory_answers(&self) -> u64 {
-        self.memory_answers
-    }
-
     /// How many folder listings the Files tab has consumed, whether it
     /// applied them or refused them as older than a newer request.
     pub fn listings_consumed(&self) -> u64 {
@@ -1171,7 +1154,6 @@ impl Desk {
             // the pages that cover the column give way to the tab
             self.close_archives();
             self.close_machine_page();
-            self.close_project_page();
             let (serial, created) = self.pages.open(Page::Settings);
             if created {
                 self.settings.providers.cancel_recovery();
@@ -1286,12 +1268,7 @@ impl Desk {
         self.hub_rows.sent = None;
         self.set_settings_open(false);
         self.archives = None;
-        // the memory panels watched the old hub: a new world lists anew
         self.machine_page = None;
-        self.project_page = None;
-        for details in self.details.values_mut() {
-            details.memory = crate::chrome::memory::Panel::default();
-        }
         for key in open {
             self.open_tab(key);
         }
@@ -1344,7 +1321,6 @@ impl Desk {
         self.sync_projects();
         self.sync_archives();
         self.sync_machine_page();
-        self.sync_project_page();
         self.notices.take();
         self.notices.build((self.clock)());
         let generation = self.wiring.requests().generation();
@@ -1359,7 +1335,6 @@ impl Desk {
         let hub = self.wiring.hub();
         let covered = self.covered();
         let workbench = &self.workbench;
-        let mut memory_notices = Vec::new();
         let mut jump = None;
         for tab in self.tabs.iter_mut() {
             tab.data.reconcile_restored(hub);
@@ -1385,19 +1360,6 @@ impl Desk {
             }
             if details_shown {
                 let details = self.details.entry(tab.key.clone()).or_default();
-                let scope = ev_live::MemoryScope::Session(tab.key.clone());
-                details.memory.show_scope(hub, &scope);
-                details.memory.set_uses(&tab.data.facts().facts.memory);
-                details.memory.sync();
-                for notice in details.memory.take_answers() {
-                    let host = self
-                        .views
-                        .find_details(&tab.key)
-                        .map_or(NoticeHost::Window, |serial| {
-                            NoticeHost::Resource(crate::panes::Resource::View(serial))
-                        });
-                    memory_notices.push((host, notice));
-                }
                 details.poll_calls(hub, &tab.key, &self.cx.waker, true);
                 if let Some(id) = details.take_jump() {
                     jump = Some((tab.key.clone(), id));
@@ -1407,7 +1369,6 @@ impl Desk {
         for (key, details) in &mut self.details {
             if covered || !crate::pane_ops::details_visible(workbench, key) {
                 details.leave_calls();
-                details.memory.leave();
             }
         }
         self.send_held_behind();
@@ -1416,9 +1377,6 @@ impl Desk {
         if let Some((key, row)) = jump {
             self.pending_jump = Some((key.clone(), row));
             self.open_session(&key);
-        }
-        for (host, notice) in memory_notices {
-            self.notify_at(host, notice);
         }
         self.sync_watches();
         self.sync_terminals();
@@ -1891,12 +1849,9 @@ impl Desk {
         if out.more == Some(side::More::Archives) {
             self.open_archives();
         }
-        let paged = out.machine_page.is_some() || out.project_page.is_some();
+        let paged = out.machine_page.is_some();
         if let Some(machine) = out.machine_page {
             self.open_machine_page(&machine);
-        }
-        if let Some(project) = out.project_page {
-            self.open_project_page(&project);
         }
         if out.new {
             self.open_home();
@@ -2314,7 +2269,6 @@ impl App for Desk {
         note(self.requests_want_frame(), "requests");
         note(self.archives_want_frame(), "archives");
         note(self.machine_page_wants_frame(), "machine");
-        note(self.project_page_wants_frame(), "project");
         note(pictures, "pictures");
         note(self.attachment_pixels_changed(), "attachment-pixels");
         note(self.palette_wants_frame(), "palette");
@@ -2325,8 +2279,6 @@ impl App for Desk {
                 .any(crate::chrome::details::Details::answers_waiting),
             "details",
         );
-        // a memory panel on screen has new rows
-        note(self.details.values().any(|d| d.memory.stale()), "memory");
         note(self.file_wants_frame(), "file");
         note(self.views.terms_want_frame(), "terminal");
         note(self.preview_ready(), "preview");

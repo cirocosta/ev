@@ -1,18 +1,14 @@
 //! The machine page: reached from the sidebar's machine filter, it shows
-//! the machine's memory in the same panel as a session's Details, and
-//! "Back to app" closes it.
+//! the machine's host and pairs a phone, and "Back to app" closes it.
 
 use crate::common;
 use crate::machine_rig;
-use crate::memory_rig::{self, HINT, Store, fact};
 
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use common::Rig;
 use ev_draw::geom::Rect;
-use ev_live::MemoryRequest;
-use ev_protocol::{LEVEL_MACHINE, LEVEL_SESSION};
 
 fn node(rig: &Rig, label: &str) -> Option<Rect> {
     let geometry = rig.script.handler().geometry();
@@ -157,19 +153,6 @@ fn pairing_reuses_a_pending_lookup_and_only_shows_a_confirmed_code() {
     assert!(!has_qr(&rig));
 }
 
-const MACHINE_FACT: &str = "The deploy host is reached over the VPN.";
-const SESSION_FACT: &str = "This session keeps the old greeting.";
-
-fn store() -> Store {
-    Store {
-        facts: vec![
-            fact("m1", LEVEL_MACHINE, MACHINE_FACT),
-            fact("s1", LEVEL_SESSION, SESSION_FACT),
-        ],
-        ..Store::default()
-    }
-}
-
 #[test]
 fn the_machine_filter_opens_the_page_of_its_machine() {
     let (mut rig, _server) = machine_rig::rig();
@@ -193,38 +176,4 @@ fn the_machine_filter_opens_the_page_of_its_machine() {
         !labelled(&rig, "Server build 2026.11.1"),
         "the page is gone"
     );
-}
-
-#[test]
-fn a_fact_remembered_on_the_page_belongs_to_the_machine() {
-    let (mut rig, server) = memory_rig::rig(store());
-    rig.desk().open_machine_page("alpha");
-    rig.nudge();
-    rig.settle("the page's memory is listed", |desk| desk.memory_listed());
-    rig.pump();
-    click(&mut rig, "Remember something");
-    assert!(labelled(&rig, HINT));
-    rig.type_text("Builds run on the M4 runner.");
-    rig.enter(false);
-    until(&mut rig, "the fact is listed", |rig| {
-        labelled(rig, "Builds run on the M4 runner.")
-    });
-    let draft = server
-        .writes()
-        .into_iter()
-        .find_map(|w| match w {
-            MemoryRequest::Add(draft) => Some(draft),
-            _ => None,
-        })
-        .expect("an add");
-    assert_eq!(
-        (draft.level.as_str(), draft.scope.as_str()),
-        (LEVEL_MACHINE, "")
-    );
-    until(&mut rig, "the notice", |rig| {
-        let geometry = rig.script.handler().geometry();
-        (0..geometry.len())
-            .filter_map(|i| geometry.node(i))
-            .any(|n| n.label().contains("Remembered for this machine"))
-    });
 }

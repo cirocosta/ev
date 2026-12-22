@@ -64,8 +64,6 @@ fn rig() -> Rig {
                 .any(|(name, n)| &**name == "read_file" && *n == 4)
         })
     });
-    // the fixture lists an empty memory, which draws as the panel does
-    // while it is asked: no section moves when the answer comes
     rig.desk().show_details();
     rig.nudge();
     rig

@@ -14,8 +14,6 @@ pub mod github_pulls;
 pub mod hub;
 pub mod journal;
 pub mod machine;
-pub mod memory;
-mod memory_connection;
 pub mod notifications;
 mod pace;
 #[cfg(feature = "perf")]
@@ -57,22 +55,17 @@ pub use file::{
 pub use firehose::{Firehose, Params};
 pub use hub::{
     Blobs, CallsWatch, Config, DocumentImages, FILE_REQUESTS, FILE_WAITING, FileRequests, Hub,
-    MemoryWatch, NotificationsWatch, Retired, UPLOADS,
+    NotificationsWatch, Retired, UPLOADS,
 };
 pub use machine::{Chart, MachineHealth, MachineWatch};
-pub use memory::{
-    Gone, MemoryAct, MemoryDone, MemoryListWatch, MemoryRow, MemoryScope, MemorySnap, Recover,
-    Suggestion,
-};
-pub use memory_connection::MemoryConnection;
 pub use notifications::{Entry as NotificationEntry, Notifications};
 pub use plan::{PlanDraft, PlanState};
-pub use projects::{Project, ProjectRepo, Projects};
+pub use projects::{Project, Projects};
 pub use query::ShellTranscript;
 pub use request::{
-    Command, Fate, ForkImage, ForkInput, ForkRequest, Forked, GoalCommand, Image, MemoryAnswer,
-    MemoryEvent, MemoryRequest, OUTCOMES, Outcome, Refreshed, RequestError, RequestFailure,
-    RequestId, Requests, SessionRequests, SubmitBinding, SubmitMode, UploadError,
+    Command, Fate, ForkImage, ForkInput, ForkRequest, Forked, GoalCommand, Image, OUTCOMES,
+    Outcome, Refreshed, RequestError, RequestFailure, RequestId, Requests, SessionRequests,
+    SubmitBinding, SubmitMode, UploadError,
 };
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};
@@ -85,12 +78,9 @@ pub use source::{
 pub use timeline::{TimelineSnap, TimelineWatch};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
-pub use ev_client::{
-    Act, Create, FactChange, FactDraft, Info, MemoryList, Models, Notification, NotifySignal,
-    Proposal, Provider, Tidy,
-};
+pub use ev_client::{Act, Create, Info, Models, Notification, NotifySignal, Provider};
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileContent, FileEntry};
-pub use ev_protocol::{Fact, FileChange, Version, WorkProject};
+pub use ev_protocol::{FileChange, WorkProject};
 pub use providers::{ProviderError, ProviderRequest, Providers};
 pub use source::{ClientConfig, ClientSource};
 

@@ -1,6 +1,6 @@
 //! The collapsible sections of the Details tab, below the session's
-//! facts: Goal, Summary, Plan, Instructions, Memory, Linked
-//! sessions, Tools, Files and Skills, in the old inspector's order and
+//! facts: Goal, Summary, Plan, Instructions, Linked sessions,
+//! Tools, Files and Skills, in the old inspector's order and
 //! with its defaults (Linked sessions, Tools, Files and Skills start
 //! folded). The fold state lives in memory, per session, as the old one.
 //!
@@ -20,7 +20,7 @@ use super::controls::{Button, Kind, button_styled};
 use super::details::{Editor, Field, GoalAct, GoalWitness, Look, Out, edit_box, tilde};
 use crate::icons::{self, Icon, Mark};
 use crate::theme::ink;
-use crate::theme::{Styles, height, icon, radius, slots, space};
+use crate::theme::{height, icon, radius, slots, space};
 
 /// The sections that start folded.
 pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
@@ -665,10 +665,10 @@ fn skill_groups(root: &str, skills: &[ev_protocol::Skill]) -> Vec<SkillGroup> {
 #[allow(clippy::too_many_lines)] // one frame's sections, in order
 pub(super) fn show(
     ui: &mut Ui,
-    (styles, look): (&Styles, &Look),
+    look: &Look,
     marks: &mut Vec<Mark>,
     state: &mut State,
-    (edit, panel): (&mut Editor, &mut super::memory::Panel),
+    edit: &mut Editor,
     snap: &SessionSnap,
     shown_goal: Option<&GoalWitness>,
     place: (&str, usize, &Arc<str>),
@@ -790,7 +790,6 @@ pub(super) fn show(
             );
         },
     );
-    let met = memory(ui, (styles, look), marks, closed, panel, out);
     let State {
         closed,
         rows,
@@ -799,11 +798,6 @@ pub(super) fn show(
         moves,
         ..
     } = state;
-    // "in this session" jumps as a call's click does
-    if let Some(row) = met.and_then(|id| met_at(&snap.facts, &id)) {
-        *jump = Some(row);
-        *moves += 1;
-    }
     let calls = CallsState {
         shown: calls,
         jump,
@@ -819,7 +813,7 @@ struct CallsState<'a> {
     moves: &'a mut u64,
 }
 
-/// The sections after Memory: Linked sessions, Tools, Files and Skills.
+/// The sections after Instructions: Linked sessions, Tools, Files and Skills.
 fn later(
     ui: &mut Ui,
     look: &Look,
@@ -893,20 +887,6 @@ fn section(
     body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
 ) {
     section_with(ui, look, marks, closed, (title, count), None, body);
-}
-
-/// A section whose body sits on the section's box rather than on its
-/// text edge: its rows carry the 8 points of padding themselves, so that
-/// their hover fill hangs out of the text as the header's does.
-fn section_flush(
-    ui: &mut Ui,
-    look: &Look,
-    marks: &mut Vec<Mark>,
-    closed: &mut FxHashSet<&'static str>,
-    (title, count): (&'static str, &str),
-    body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
-) {
-    section_inset(ui, look, marks, closed, (title, count), (None, 0.0), body);
 }
 
 /// A section with the refresh control Summary and Plan have: it shows
@@ -1287,60 +1267,6 @@ fn plan_body(
             ui.label(Id::new("t"), &step.text, &text, true);
         });
     }
-}
-
-/// The Memory section: the session's memory panel, or, with nothing in
-/// it, one faint line with "Remember something", as an empty Goal.
-fn memory(
-    ui: &mut Ui,
-    (styles, look): (&Styles, &Look),
-    marks: &mut Vec<Mark>,
-    closed: &mut FxHashSet<&'static str>,
-    panel: &mut super::memory::Panel,
-    out: &mut Out,
-) -> Option<Arc<str>> {
-    let mut jump = None;
-    if panel.is_empty() {
-        // the Goal's empty line has the same ids: a scope of its own
-        ui.scope(Id::new("memory"), |ui| {
-            empty_line(
-                ui,
-                look,
-                super::memory::EMPTY_SESSION,
-                "Remember something",
-                || panel.start_remember(),
-            );
-        });
-        if panel.edit.is_some() {
-            ui.request_frame();
-        }
-        return None;
-    }
-    // the count moves out of the panel for the header and back: the body
-    // borrows the panel, and a copy would allocate every frame
-    let count = panel.take_count();
-    section_flush(ui, look, marks, closed, ("Memory", &count), |ui, marks| {
-        let place = super::memory::Place {
-            session: true,
-            scope: "this session",
-        };
-        let shown = super::memory::show(ui, styles, marks, panel, &place);
-        out.memory = shown.send;
-        jump = shown.jump;
-    });
-    panel.put_count(count);
-    jump
-}
-
-/// The feed row where the session met fact `id`, as its facts say.
-fn met_at(facts: &ev_live::SessionFacts, id: &str) -> Option<u64> {
-    let at = facts.memory.iter().position(|u| u.fact.id == id)?;
-    facts
-        .memory_rows
-        .get(at)
-        .copied()
-        .flatten()
-        .map(|row| row.0)
 }
 
 /// The subagents this session started; a click opens one.

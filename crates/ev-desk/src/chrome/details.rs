@@ -167,8 +167,6 @@ pub struct Out {
     /// The first palette mark the tab declared and the node that clips
     /// the marks: icons are drawn outside the toolkit's clipping.
     pub marks: Option<(usize, Id)>,
-    /// A change of the session's memory to send.
-    pub memory: Option<super::memory::Send>,
 }
 
 impl Out {
@@ -246,8 +244,6 @@ impl ShownTitle {
 pub struct Details {
     pub edit: Editor,
     pub(crate) transcript_ticket: u64,
-    /// The Memory section: the session's memory panel.
-    pub memory: super::memory::Panel,
     texts: Texts,
     sections: super::sections::State,
     shown_title: ShownTitle,
@@ -818,10 +814,10 @@ pub(crate) fn show(
             let cwd = (details.texts.cwd.as_str(), address(&details.listed.1));
             super::sections::show(
                 ui,
-                (styles, &look),
+                &look,
                 marks,
                 &mut details.sections,
-                (&mut details.edit, &mut details.memory),
+                &mut details.edit,
                 snap,
                 shown_goal,
                 (cwd.0, cwd.1, &cx.key.machine),

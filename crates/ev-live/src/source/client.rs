@@ -49,10 +49,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Batch, BoxFuture, DocumentImageRequest, FolderRead, FolderRoute, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
-use crate::request::{
-    Command, ForkRequest, Forked, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError,
-    UploadError,
-};
+use crate::request::{Command, ForkRequest, Forked, Image, Refreshed, RequestError, UploadError};
 
 mod directory;
 mod follow;
@@ -446,35 +443,6 @@ impl Source for ClientSource {
             Arc::clone(&self.inner),
             machine,
             request,
-        ))
-    }
-
-    fn bind_memory(
-        self: Arc<Self>,
-        machine: Arc<str>,
-    ) -> BoxFuture<'static, Result<Arc<crate::MemoryConnection>, RequestError>> {
-        Box::pin(requests::bind_memory(Arc::clone(&self.inner), machine))
-    }
-
-    fn memory(
-        &self,
-        machine: Arc<str>,
-        request: MemoryRequest,
-    ) -> BoxFuture<'static, Result<MemoryAnswer, RequestError>> {
-        Box::pin(requests::memory(Arc::clone(&self.inner), machine, request))
-    }
-
-    fn watch_memory(
-        &self,
-        machine: Arc<str>,
-        after: u64,
-        out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
-    ) -> BoxFuture<'static, Result<(), RequestError>> {
-        Box::pin(requests::watch_memory(
-            Arc::clone(&self.inner),
-            machine,
-            after,
-            out,
         ))
     }
 

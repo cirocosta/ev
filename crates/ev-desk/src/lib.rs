@@ -59,7 +59,6 @@ mod machine_ops;
 pub mod md_preview;
 mod md_preview_disk;
 mod md_preview_ops;
-pub mod memory_ops;
 pub mod mention;
 pub mod meter;
 pub mod monitor;
@@ -79,7 +78,6 @@ pub mod persist;
 pub mod pictures;
 mod plan_ops;
 pub mod preview;
-mod project_ops;
 mod question_ops;
 #[cfg(feature = "probe")]
 pub use question_ops::card_rows_visited;

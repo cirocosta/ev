@@ -313,65 +313,6 @@ impl Command {
     }
 }
 
-/// A question or a change for a machine's memory store: the facts that
-/// sessions, projects and the machine keep, and the proposals of its
-/// consolidation. It is not about one session, so it goes to a machine,
-/// through the typed methods of [`Hub`](crate::Hub) (`session_memory`,
-/// `add_fact` and the others).
-#[derive(Clone, Debug, PartialEq)]
-pub enum MemoryRequest {
-    /// The facts a session sees, forgotten ones too.
-    Session(String),
-    /// The facts of the machine (`level` `machine`) or of a project.
-    Scope {
-        level: String,
-        scope: String,
-    },
-    Add(ev_client::FactDraft),
-    Change {
-        id: String,
-        change: ev_client::FactChange,
-    },
-    /// Every version of a fact; `session` adds those in that session's log.
-    History {
-        id: String,
-        session: String,
-    },
-    Proposals,
-    Decide {
-        id: String,
-        accept: bool,
-    },
-}
-
-/// What the store answered.
-#[derive(Clone, Debug, PartialEq)]
-pub enum MemoryAnswer {
-    List(Arc<ev_client::MemoryList>),
-    Fact(Arc<ev_protocol::Fact>),
-    Versions(Arc<[ev_protocol::Version]>),
-    Proposals(Arc<[ev_client::Proposal]>),
-    /// A decision was recorded.
-    Done,
-}
-
-/// What a watch of a machine's memory store reports.
-#[derive(Clone, Debug, PartialEq)]
-pub enum MemoryEvent {
-    /// A fact changed (or was added): the version the store wrote, with
-    /// the store's sequence number.
-    Version(Box<ev_protocol::Version>),
-    /// The replay of what was missed ended: what follows is live. Sent
-    /// once per connection.
-    Ready,
-    /// The connection ended or failed, with why; the watch connects again
-    /// after a delay, from the last sequence it delivered.
-    Lost(Arc<str>),
-    /// The replay repeatedly failed to decode at the same cursor. The
-    /// watch stopped without skipping the unreadable record.
-    Failed(Arc<str>),
-}
-
 /// An image to upload to a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
@@ -559,8 +500,6 @@ pub enum RequestError {
     /// The command was refused or could not be sent, with the server's
     /// words or ours.
     Failed(Arc<str>),
-    /// A memory-watch frame could not be decoded.
-    MemoryWatchDecode(Arc<str>),
     /// Another client controls the session, so the server refused the
     /// command. Nothing was claimed and the command was not sent again:
     /// taking control from that client is the user's decision, made
@@ -597,9 +536,7 @@ impl RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Failed(message) | Self::Uncertain(message) | Self::MemoryWatchDecode(message) => {
-                f.write_str(message)
-            }
+            Self::Failed(message) | Self::Uncertain(message) => f.write_str(message),
             Self::NotController { controller } if controller.is_empty() => {
                 f.write_str("another client controls this session")
             }

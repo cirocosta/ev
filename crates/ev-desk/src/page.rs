@@ -384,10 +384,6 @@ impl Desk {
                     self.declare_machine_page(ui);
                     return;
                 }
-                if self.project_page.is_some() {
-                    self.declare_project_page(ui);
-                    return;
-                }
                 if let Some(gallery) = &mut self.gallery {
                     let dark = gallery.show(
                         ui,

@@ -10,7 +10,6 @@ use ev_ui::{Id, Ui};
 
 use crate::app::{Desk, NoticeHost};
 use crate::chrome::details::{Field, FieldSave, GoalAct, GoalWitness, Out, TranscriptWitness};
-use crate::memory_ops::Owner;
 use crate::pane_ops::Origin;
 use crate::panes::Resource;
 use crate::wiring::Mail;
@@ -191,9 +190,6 @@ impl Desk {
             && let Some(origin) = self.resource_origin(crate::panes::Resource::View(serial))
         {
             self.open_child_in(origin, &child.machine, &child.id);
-        }
-        if let Some(send) = out.memory.take() {
-            self.memory_send(&Owner::Session(key.clone()), send);
         }
         if let Some(origin) = out.rename_return.take()
             && self.command_resource() == Some(Resource::View(serial))

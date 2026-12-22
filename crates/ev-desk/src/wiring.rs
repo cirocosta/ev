@@ -131,13 +131,6 @@ pub enum Mail {
     /// Ordinary mail interleaved with label hints in the mailbox fixture.
     #[cfg(any(test, feature = "probe"))]
     ProbeCopy(String),
-    /// How a change of a memory panel ended: the panel, the ticket of the
-    /// change, and the end.
-    Memory(
-        crate::memory_ops::Owner,
-        crate::chrome::memory::Ticket,
-        ev_live::MemoryDone,
-    ),
     /// The server's answer to a refresh of the AI title and summary.
     Refreshed(u64, SessionKey, Result<(), String>),
     /// The listing of a folder of a session's workspace, or why there
@@ -204,9 +197,6 @@ pub enum Mail {
         Result<crate::review::Received, ev_live::RequestError>,
     ),
     Pulls(u64, u64, Box<PullsAnswer>),
-    /// The repositories of a project's sessions, for the project page
-    /// that asked with this ticket.
-    ProjectRepos(u64, Arc<[ev_live::ProjectRepo]>),
     /// The document a file tab's preview asked for: the tab's serial and
     /// the answer, with the preview and the revision it is for.
     MdPreview(u64, Box<crate::md_preview::Answer>),

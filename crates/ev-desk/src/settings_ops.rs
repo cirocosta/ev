@@ -410,7 +410,6 @@ impl Desk {
         self.settings_scrolled()
             || self.archives.as_ref().is_some_and(|a| a.scrolled)
             || self.machine_page.as_ref().is_some_and(|m| m.scrolled)
-            || self.project_page.as_ref().is_some_and(|p| p.scrolled)
     }
 
     /// Whether the Settings page shows, scrolled: content sits under the

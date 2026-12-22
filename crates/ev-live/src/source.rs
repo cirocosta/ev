@@ -22,10 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::archive_ops::{ArchiveError, ArchiveStep, DeleteError};
 use crate::directory::{DirectoryUpdate, SessionKey};
-use crate::request::{
-    Command, ForkRequest, Forked, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError,
-    UploadError,
-};
+use crate::request::{Command, ForkRequest, Forked, Image, Refreshed, RequestError, UploadError};
 
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -600,47 +597,6 @@ pub trait Source: Send + Sync + 'static {
                 reason: "this source takes no images".into(),
             })
         })
-    }
-
-    /// Pins the memory endpoint for a watch's facts, proposals, stream
-    /// and multi-step writes. The synthetic default delegates to this
-    /// fixed source; a routed source overrides it with its bound client.
-    fn bind_memory(
-        self: Arc<Self>,
-        machine: Arc<str>,
-    ) -> BoxFuture<'static, Result<Arc<crate::MemoryConnection>, RequestError>> {
-        Box::pin(async move {
-            Ok(Arc::new(crate::MemoryConnection::from_source(
-                self, machine,
-            )))
-        })
-    }
-
-    /// Asks the memory store of `machine`'s server. A server with memory
-    /// off refuses. A source that has no memory keeps this default, which
-    /// refuses.
-    fn memory(
-        &self,
-        machine: Arc<str>,
-        request: MemoryRequest,
-    ) -> BoxFuture<'static, Result<MemoryAnswer, RequestError>> {
-        let _ = (machine, request);
-        Box::pin(async { Err(RequestError::new("this source keeps no memory")) })
-    }
-
-    /// Streams the versions `machine`'s memory store writes after `after`
-    /// into `out`, until the stream ends or fails (which it reports) or
-    /// `out` is closed. A version with `seq` zero is the store's `ready`
-    /// frame or a keep-alive. Reconnecting is the caller's job. A source
-    /// that has no memory keeps this default, which refuses.
-    fn watch_memory(
-        &self,
-        machine: Arc<str>,
-        after: u64,
-        out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
-    ) -> BoxFuture<'static, Result<(), RequestError>> {
-        let _ = (machine, after, out);
-        Box::pin(async { Err(RequestError::new("this source keeps no memory")) })
     }
 
     /// Streams the notifications `machine`'s server raises into `out`:

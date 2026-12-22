@@ -148,9 +148,6 @@ pub struct Out {
     /// "Machine page" of the machine filter: the page of the machine
     /// chosen.
     pub machine_page: Option<String>,
-    /// "Project page" of the project filter: the page of the project
-    /// chosen, by id.
-    pub project_page: Option<String>,
 }
 
 /// A choice of a filter menu: the key it sets and what it says.
@@ -594,21 +591,14 @@ fn menu(
                         chosen = Some(Pick::Project(Some(key.clone())));
                     }
                 }
-                // the pages of what the list is filtered to: actions, ruled
-                // off from the choices
+                // the page of the machine the list is filtered to: an
+                // action, ruled off from the choices
                 let last = first + choices.projects.len() as u64 + 1;
-                if filters.machine.is_some() || filters.project.is_some() {
+                if let Some(machine) = &filters.machine {
                     Popup::MENU.rule(ui, Id::new("pages"));
-                }
-                if let Some(machine) = &filters.machine
-                    && item(ui, styles, last, "Machine page", false)
-                {
-                    chosen = Some(Pick::Page(machine.clone()));
-                }
-                if let Some(project) = &filters.project
-                    && item(ui, styles, last + 1, "Project page", false)
-                {
-                    chosen = Some(Pick::ProjectPage(project.clone()));
+                    if item(ui, styles, last, "Machine page", false) {
+                        chosen = Some(Pick::Page(machine.clone()));
+                    }
                 }
             }
             Menu::More => {
@@ -631,7 +621,6 @@ fn menu(
         }
         Some(Pick::More(what)) => out.more = Some(what),
         Some(Pick::Page(machine)) => out.machine_page = Some(machine),
-        Some(Pick::ProjectPage(project)) => out.project_page = Some(project),
         None => return,
     }
     filters.menu = None;
@@ -642,7 +631,6 @@ enum Pick {
     Project(Option<String>),
     More(More),
     Page(String),
-    ProjectPage(String),
 }
 
 /// One item of a menu: the popup's row, a check on the chosen one.

@@ -1374,7 +1374,6 @@ impl Desk {
     pub(crate) fn open_local_review(&mut self, root: String) {
         self.close_archives();
         self.close_machine_page();
-        self.close_project_page();
         self.open_review(self.panes.command(), Arc::from(""), root, None);
     }
 
@@ -1394,7 +1393,6 @@ impl Desk {
     pub(crate) fn open_pull_review(&mut self, target: &crate::monitor::Monitor) {
         self.close_archives();
         self.close_machine_page();
-        self.close_project_page();
         let machine: Arc<str> = Arc::from(target.machine());
         self.open_review(
             self.panes.command(),

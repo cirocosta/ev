@@ -68,7 +68,6 @@ mod waits;
 use crate::app::{Desk, Setup};
 use crate::chrome::attach::State;
 use crate::chrome::composer::Outcome;
-use crate::chrome::memory::Scene as MemoryScene;
 use crate::cli::Showcase;
 use crate::meter::{FrameSample, Script};
 use crate::settings::Tab;
@@ -142,10 +141,8 @@ enum Staging {
     Tabled,
     /// Plan mode with a presented plan.
     Planning,
-    /// A session that met and keeps facts of memory, and a suggestion.
-    Memory,
-    /// A session that met no memory and keeps none.
-    MemoryEmpty,
+    /// A running session on a machine that reports its host.
+    Hosted,
     /// A machine refresh held or refused after its chart history fills.
     MachineRefresh(bool),
     /// A staged feed of one part of the feed's parity page.
@@ -205,10 +202,12 @@ impl World {
                 Staging::DetailedGoal => one(crate::staged::detailed(true), idle),
                 Staging::Tabled => one(crate::staged::tabled(), idle),
                 Staging::Planning => one(crate::staged::planning(), idle),
-                Staging::Memory => one(crate::staged::remembering(false), idle),
-                Staging::MemoryEmpty => one(crate::staged::remembering(true), idle),
+                Staging::Hosted => {
+                    let (source, key) = crate::staged::running("");
+                    one((source.with_host(), key), idle)
+                }
                 Staging::MachineRefresh(refused) => {
-                    let (source, key) = crate::staged::remembering(false);
+                    let (source, key) = crate::staged::running("");
                     one((source.with_machine_refresh(refused), key), idle)
                 }
                 Staging::Feed(world) => one(crate::staged_feed::staged(world), idle),
@@ -385,14 +384,9 @@ const DETAILED_GOAL: World = World {
     staged: Staging::DetailedGoal,
     ..MESSAGES
 };
-/// A session's memory: facts it met and keeps, and a suggestion.
-const MEMORY: World = World {
-    staged: Staging::Memory,
-    ..MESSAGES
-};
-/// A session that met no memory.
-const MEMORY_EMPTY: World = World {
-    staged: Staging::MemoryEmpty,
+/// A machine that reports its host.
+const HOSTED: World = World {
+    staged: Staging::Hosted,
     ..MESSAGES
 };
 /// Plan mode with a presented plan.
@@ -861,16 +855,10 @@ enum Pose {
     SidebarCards,
     /// Home, in a state of its own.
     Home(HomeScene),
-    /// The Details view's Memory section, listed, in a scene.
-    Memory(crate::chrome::memory::Scene),
-    /// The machine page of `alpha`, its memory listed.
+    /// The machine page of `alpha`.
     Machine,
     /// The machine page with an explicit refresh held or refused.
     MachineRefresh(bool),
-    /// The machine's memory after its endpoint changed.
-    MachineMemory(MemoryScene),
-    /// A project's page with the memory of its one repository, listed.
-    Project,
 }
 
 /// What a pose of Home shows.
@@ -1625,52 +1613,8 @@ static SHOTS: &[Shot] = &[
         false,
         Pose::ArchivesDelete,
     ),
-    shot(
-        "250-memory-light",
-        MEMORY,
-        false,
-        Pose::Memory(MemoryScene::List),
-    ),
-    shot(
-        "251-memory-dark",
-        MEMORY,
-        true,
-        Pose::Memory(MemoryScene::List),
-    ),
-    shot(
-        "252-memory-actions-light",
-        MEMORY,
-        false,
-        Pose::Memory(MemoryScene::Actions),
-    ),
-    shot(
-        "253-memory-edit-light",
-        MEMORY,
-        false,
-        Pose::Memory(MemoryScene::Edit),
-    ),
-    shot(
-        "254-memory-forgot-light",
-        MEMORY,
-        false,
-        Pose::Memory(MemoryScene::Forgot),
-    ),
-    shot(
-        "255-memory-move-dark",
-        MEMORY,
-        true,
-        Pose::Memory(MemoryScene::Move),
-    ),
-    shot(
-        "256-memory-empty-light",
-        MEMORY_EMPTY,
-        false,
-        Pose::Memory(MemoryScene::List),
-    ),
-    shot("257-machine-light", MEMORY, false, Pose::Machine),
-    shot("258-machine-dark", MEMORY, true, Pose::Machine),
-    shot("275-project-light", MEMORY, false, Pose::Project),
-    shot("276-project-dark", MEMORY, true, Pose::Project),
+    shot("257-machine-light", HOSTED, false, Pose::Machine),
+    shot("258-machine-dark", HOSTED, true, Pose::Machine),
     shot(
         "235-settings-providers-dark",
         CALM,
@@ -1883,13 +1827,13 @@ static SHOTS: &[Shot] = &[
         Pose::Home(HomeScene::PickerFailed),
         WIDE,
     ),
-    shot("361-machine-refresh-light", MEMORY, false, Pose::Machine),
-    shot("362-machine-refresh-dark", MEMORY, true, Pose::Machine),
+    shot("361-machine-refresh-light", HOSTED, false, Pose::Machine),
+    shot("362-machine-refresh-dark", HOSTED, true, Pose::Machine),
     shot(
         "363-machine-refreshing-light",
         World {
             staged: Staging::MachineRefresh(false),
-            ..MEMORY
+            ..HOSTED
         },
         false,
         Pose::MachineRefresh(false),
@@ -1898,43 +1842,10 @@ static SHOTS: &[Shot] = &[
         "364-machine-refresh-error-narrow-dark",
         World {
             staged: Staging::MachineRefresh(true),
-            ..MEMORY
+            ..HOSTED
         },
         true,
         Pose::MachineRefresh(true),
-        NARROW,
-    ),
-    shot(
-        "365-machine-memory-rebound-light",
-        MEMORY,
-        false,
-        Pose::MachineMemory(MemoryScene::Rebound),
-    ),
-    sized(
-        "366-machine-memory-orphaned-narrow-dark",
-        MEMORY_EMPTY,
-        true,
-        Pose::MachineMemory(MemoryScene::Orphaned),
-        NARROW,
-    ),
-    shot(
-        "367-machine-memory-previous-undo-light",
-        MEMORY_EMPTY,
-        false,
-        Pose::MachineMemory(MemoryScene::PreviousUndo),
-    ),
-    sized(
-        "368-machine-memory-unverified-narrow-light",
-        MEMORY_EMPTY,
-        false,
-        Pose::MachineMemory(MemoryScene::Unverified),
-        NARROW,
-    ),
-    sized(
-        "369-machine-memory-undo-unverified-narrow-dark",
-        MEMORY,
-        true,
-        Pose::MachineMemory(MemoryScene::UndoUnverified),
         NARROW,
     ),
     shot(
@@ -2444,7 +2355,6 @@ impl Auto {
         // for
         desk.close_start();
         desk.close_machine_page();
-        desk.close_project_page();
         if world.staged == Staging::Roster {
             // the record of what was seen began before the sessions did
             if let Ok(since) = chrono::DateTime::parse_from_rfc3339("2023-01-01T00:00:00Z") {
@@ -2815,17 +2725,10 @@ impl Auto {
                     | HomeScene::Broken => {}
                 }
             }
-            Pose::Details | Pose::Memory(_) => desk.show_details(),
-            Pose::Machine | Pose::MachineRefresh(_) | Pose::MachineMemory(_) => {
+            Pose::Details => desk.show_details(),
+            Pose::Machine | Pose::MachineRefresh(_) => {
                 desk.open_machine_page("alpha");
             }
-            Pose::Project => desk.pose_project_page(
-                "Atlas",
-                &[ev_live::ProjectRepo {
-                    repository: "github.com/acme/atlas".into(),
-                    machine: "alpha".into(),
-                }],
-            ),
             Pose::MdPreview(pose) => desk.pose_preview(pose),
             Pose::ExpandedPreview => expanded_preview::pose(desk),
             Pose::Files => desk.show_files(&["crates", "app"]),
@@ -3594,39 +3497,21 @@ impl Script for Auto {
                     desk.pose_settings_key_late(key);
                     self.late = Some(frames);
                 }
-                // a memory pose waits for the panel's listing, then poses it
-                if let (Pose::Memory(scene), Some(frames), None) = (shot.pose, posed, self.late)
-                    && desk.pose_memory(scene)
-                {
-                    self.late = Some(frames);
-                }
                 // the machine page's charts fill with a dozen polls,
                 // asked at once rather than every 3 seconds
-                if matches!(
-                    shot.pose,
-                    Pose::Machine | Pose::MachineRefresh(_) | Pose::MachineMemory(_)
-                ) && desk.machine_page_polls() < 12
+                if matches!(shot.pose, Pose::Machine | Pose::MachineRefresh(_))
+                    && desk.machine_page_polls() < 12
                 {
                     desk.poll_machine_page();
                 }
-                if let (Pose::MachineMemory(scene), Some(frames), None) =
-                    (shot.pose, posed, self.late)
-                    && desk.machine_page_polls() >= 12
-                    && desk.pose_machine_memory(scene)
-                {
-                    self.late = Some(frames);
-                }
                 if let (Pose::MachineRefresh(_), Some(frames), None) = (shot.pose, posed, self.late)
-                    && desk.memory_listed()
                     && desk.machine_page_polls() >= 12
                 {
                     desk.refresh_machine_page();
                     self.late = Some(frames);
                 }
-                if let (Pose::Machine | Pose::Project, Some(frames), None) =
-                    (shot.pose, posed, self.late)
-                    && desk.memory_listed()
-                    && (!matches!(shot.pose, Pose::Machine) || desk.machine_page_polls() >= 12)
+                if let (Pose::Machine, Some(frames), None) = (shot.pose, posed, self.late)
+                    && desk.machine_page_polls() >= 12
                 {
                     self.late = Some(frames);
                 }
@@ -3683,12 +3568,9 @@ impl Script for Auto {
                             && desk.preview_drawn().is_some()
                             && (!zoom || self.late.is_some_and(|at| posed > Some(at)))
                     }
-                    Pose::SettingsKey(_)
-                    | Pose::Memory(_)
-                    | Pose::MachineMemory(_)
-                    | Pose::Machine
-                    | Pose::Project
-                    | Pose::FindStep => self.late.is_some_and(|at| posed >= Some(at + 8)),
+                    Pose::SettingsKey(_) | Pose::Machine | Pose::FindStep => {
+                        self.late.is_some_and(|at| posed >= Some(at + 8))
+                    }
                     Pose::MachineRefresh(refused) => {
                         self.late.is_some_and(|at| posed >= Some(at + 8))
                             && (!refused || !desk.machine_page_refreshing())

@@ -411,8 +411,8 @@ is empty for its sessions; the journal is still complete.
 
 ## Inspect a session and its timeline
 
-**Cmd-R** opens Details: model and permissions, goal and checklist, working
-directory and session memory. Use the title editor to rename a session.
+**Cmd-R** opens Details: model and permissions, goal and checklist, and
+working directory. Use the title editor to rename a session.
 Click the session ID there to copy it. Its context menu also has **Open
 Transcript**, which opens the journal file read-only in the editor (up to
 2.5 MiB).
@@ -421,11 +421,6 @@ disk, counts, and server information; **Refresh** keeps the last report if
 a poll fails. You can also open a machine page from the **Machines**
 scope in Cmd-K. To connect a machine use [Remote work](remote.md);
 the in-app Connect machine dialog is not implemented.
-
-Memory facts are scoped to the session, machine or project repository.
-The corresponding pages let you add, edit, move, forget, and review
-suggested changes. Session Details can restore a forgotten fact that it
-used or undo a merge made by consolidation.
 
 Use `/timeline` to inspect a session. **Chart** shows chronological spans
 and overlap; drag to set a range and use **Refresh time** to resample open
