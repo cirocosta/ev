@@ -19,7 +19,6 @@ pub use file::{WorkingFile, WorkspaceFiles};
 mod follow;
 mod http;
 mod management;
-mod memory;
 mod notify;
 mod peers;
 mod prepared;
@@ -78,7 +77,6 @@ use serde::{Deserialize, Serialize};
 
 pub use follow::{Signal, read_events};
 pub use http::{Conn, Endpoint, get_on};
-pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{Act, Action, Notification, NotifySignal, Target, Verdict};
 pub use voice::*;
 
