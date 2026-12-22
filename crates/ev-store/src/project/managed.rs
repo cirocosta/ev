@@ -1081,20 +1081,8 @@ fn rename_no_replace(source: &Path, destination: &Path) -> Result<()> {
         ))
     }
 }
-fn sync_tree(path: &Path) -> Result<()> {
-    let metadata = stdfs::symlink_metadata(path)?;
-    if metadata.is_dir() {
-        for entry in stdfs::read_dir(path)? {
-            sync_tree(&entry?.path())?;
-        }
-        fs::sync(path)?;
-    } else if metadata.is_file() {
-        fs::sync(path)?;
-    }
-    Ok(())
-}
 fn publish(stage: &Path, destination: &Path) -> Result<()> {
-    sync_tree(stage)?;
+    fs::sync_tree(stage)?;
     rename_no_replace(stage, destination)?;
     fs::sync(
         stage

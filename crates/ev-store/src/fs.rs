@@ -104,16 +104,46 @@ thread_local! {
 pub fn sync(path: &Path) -> Result<()> {
     #[cfg(test)]
     SYNCED.with(|synced| synced.borrow_mut().push(path.to_owned()));
-    let file = OpenOptions::new()
+    open_to_sync(path)?.sync_all()?;
+    Ok(())
+}
+
+fn open_to_sync(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(
             (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
                 .bits()
                 .cast_signed(),
         )
-        .open(path)?;
-    file.sync_all()?;
-    Ok(())
+        .open(path)
+}
+
+/// Make a whole tree durable, before a rename publishes it.
+pub(crate) fn sync_tree(path: &Path) -> Result<()> {
+    fn flush(path: &Path) -> Result<()> {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.is_dir() {
+            for entry in fs::read_dir(path)? {
+                flush(&entry?.path())?;
+            }
+        } else if !metadata.is_file() {
+            return Ok(());
+        }
+        // rust's sync_all is F_FULLFSYNC on macos: fsync(2), then a drain of
+        // the drive's cache, which takes milliseconds while anything else
+        // writes. fcntl(2) guarantees that the drain also persists all that
+        // was passed to fsync(2) on the same device before it. a staged tree
+        // is on one device, so its entries need only reach the drive here,
+        // and the one drain below makes them all survive a power loss.
+        #[cfg(target_vendor = "apple")]
+        rustix::fs::fsync(open_to_sync(path)?).map_err(std::io::Error::from)?;
+        #[cfg(not(target_vendor = "apple"))]
+        sync(path)?;
+        Ok(())
+    }
+    flush(path)?;
+    sync(path)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -273,6 +303,21 @@ pub(crate) fn privatize(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_tree_ends_with_a_full_sync_of_its_root() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("directory")).unwrap();
+        fs::write(root.path().join("directory/file"), "text").unwrap();
+        std::os::unix::fs::symlink("nowhere", root.path().join("link")).unwrap();
+        SYNCED.take();
+        sync_tree(root.path()).unwrap();
+        let synced = SYNCED.take();
+        assert_eq!(synced.last().unwrap(), root.path());
+        if cfg!(target_vendor = "apple") {
+            assert_eq!(synced.len(), 1, "one full sync covers the tree");
+        }
+    }
 
     #[test]
     fn refused_files_and_directories_are_named() {

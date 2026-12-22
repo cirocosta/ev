@@ -942,23 +942,7 @@ fn sync_all(path: &Path) -> Result<()> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        sync_tree(path)
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn sync_tree(path: &Path) -> Result<()> {
-    let metadata = stdfs::symlink_metadata(path)?;
-    if metadata.is_dir() {
-        for entry in stdfs::read_dir(path)? {
-            sync_tree(&entry?.path())?;
-        }
-        fs::sync(path)
-    } else if metadata.is_file() {
-        File::open(path)?.sync_all()?;
-        Ok(())
-    } else {
-        Ok(())
+        fs::sync_tree(path)
     }
 }
 

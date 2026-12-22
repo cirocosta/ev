@@ -204,3 +204,35 @@ fn volume_cross_filesystem_copy() {
         payload
     );
 }
+
+/// Reproduce with `cargo test -p ev-store --release volume_publish_benchmark -- --ignored --nocapture`.
+#[test]
+#[ignore = "bounded filesystem performance experiment"]
+fn volume_publish_benchmark() {
+    const FILES: usize = 5000;
+    let root = tempfile::tempdir().unwrap();
+    let store = Volumes::open(root.path().join("volumes")).unwrap();
+    for repetition in 0..5 {
+        let Stage::Staged(stage) = store
+            .stage(&Spec {
+                handle: Volumes::new_handle().unwrap(),
+                labels: BTreeMap::new(),
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        for index in 0..FILES {
+            let directory = stage.data().join((index / 50).to_string());
+            stdfs::create_dir_all(&directory).unwrap();
+            stdfs::write(directory.join(index.to_string()), [0x5a; 2048]).unwrap();
+        }
+        let start = Instant::now();
+        let volume = stage.publish().unwrap();
+        eprintln!(
+            "publish-bench repetition={repetition} files={FILES} publish_ms={}",
+            start.elapsed().as_millis()
+        );
+        store.destroy(&volume.handle).unwrap();
+    }
+}
