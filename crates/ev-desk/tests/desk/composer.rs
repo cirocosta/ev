@@ -1041,7 +1041,7 @@ fn an_answered_question_does_not_take_the_keyboard_from_find() {
         .text()
         .to_owned();
     assert_eq!(
-        (found, composer_text(&mut rig).to_owned()),
+        (found, composer_text(&mut rig)),
         ("framework".into(), String::new())
     );
 }
