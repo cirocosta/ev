@@ -141,6 +141,15 @@ fn waiting_parent(
     script.reply(call("wait", "subagent", arguments(&fast, &slow)));
     parent.submit("client", input("delegate and wait")).unwrap();
     wait(|| recorded(&parent, |e| e["message"]["tool_calls"][0]["id"] == "wait").is_some());
+    // a spawned child starts its turn on its own: the parent can wait first.
+    for child in [&fast, &slow] {
+        wait(|| {
+            fixture
+                .manager
+                .get(child)
+                .is_ok_and(|child| child.info()["status"] == "running")
+        });
+    }
     (parent, fast, slow)
 }
 #[test]
