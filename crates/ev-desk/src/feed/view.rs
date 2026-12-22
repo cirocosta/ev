@@ -1026,10 +1026,11 @@ impl FeedTab {
     /// (`hot`), which keeps the message hovered. Returns the message
     /// whose controls show.
     pub fn track_hover(&mut self, over: Option<usize>, hot: bool) -> Option<&Hovered> {
-        let found = over.and_then(|at| {
-            let (range, role) = self.message(at)?;
+        // a long answer is many rows, and each frame asks: walk them once
+        let message = over.and_then(|at| self.message(at));
+        let found = message.as_ref().and_then(|(range, role)| {
             let head = self.list.rows().get(range.start)?.id.0;
-            Some(Hovered { head, role })
+            Some(Hovered { head, role: *role })
         });
         if found.is_some() {
             self.hovered = found;
@@ -1038,21 +1039,25 @@ impl FeedTab {
             self.hovered = None;
         }
         if over.is_some() || !hot {
-            self.point_at_end(over);
+            self.point_at_end(over, message);
         }
         self.hovered.as_ref()
     }
 
     /// Shows the line of a turn's end while the pointer (`over`) is on it
     /// or on the answer above it. The row keeps its height either way.
-    fn point_at_end(&mut self, over: Option<usize>) {
+    fn point_at_end(
+        &mut self,
+        over: Option<usize>,
+        message: Option<(std::ops::Range<usize>, Role)>,
+    ) {
         let end = over.and_then(|at| {
             let rows = self.list.rows();
             let end = |at| {
                 let row = rows.get(at)?;
                 matches!(&*row.body, RowBody::TurnEnd(_)).then_some(row.id.0)
             };
-            end(at).or_else(|| match self.message(at)? {
+            end(at).or_else(|| match message? {
                 (range, Role::Answer) => end(range.end),
                 _ => None,
             })
