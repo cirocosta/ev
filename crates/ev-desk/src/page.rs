@@ -887,6 +887,8 @@ impl Desk {
         ui.scope(Id::new("tab").with(serial), |ui| {
             self.fork_controls(ui, index);
         });
+        let goes_on = (self.tabs.get(index))
+            .is_some_and(|tab| tab.data.snapshot().closed && self.is_assistant(&tab.key));
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -939,6 +941,7 @@ impl Desk {
             running: snap.running,
             shell_running: snap.human_shell_running,
             closed: snap.closed,
+            goes_on,
             pending: requests.pending(&tab.key),
             waiting: &snap.pending,
             keys: &self.keys,

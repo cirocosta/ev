@@ -655,6 +655,8 @@ pub struct View<'a> {
     pub shell_running: bool,
     /// The session's journal holds a `close`.
     pub closed: bool,
+    /// The conversation goes on in another session, which a button opens.
+    pub goes_on: bool,
     /// Commands sent for the session and not finished.
     pub pending: u32,
     /// The inputs that have not run yet.
@@ -1027,10 +1029,10 @@ impl Composer {
     }
 
     /// Whether the draft can leave for another session: nothing in the box
-    /// waits for an answer only this session gets.
+    /// waits for an answer only this session gets. A send that failed is a
+    /// draft again.
     pub(crate) fn can_hand_on(&self) -> bool {
         !self.sending()
-            && self.retry.is_none()
             && self.slash_sent.is_none()
             && self.start_guard.is_none()
             && self.held.is_empty()
@@ -1048,6 +1050,14 @@ impl Composer {
         std::mem::swap(&mut self.staged, &mut next.staged);
         std::mem::swap(&mut self.draft, &mut next.draft);
         std::mem::swap(&mut self.aim, &mut next.aim);
+        // the other session cannot know the input of a failed send: there
+        // the text is a new message, which the reader may have sent already
+        if self.has_uncertain_input_retry() {
+            next.say("This message may already be sent. Check the earlier messages first.");
+        }
+        self.retry = None;
+        self.input_uncertain = false;
+        self.error = None;
         // revisions of two boxes can be equal: both records are written
         for composer in [self, &mut *next] {
             composer.saved = (u64::MAX, u64::MAX);
@@ -2500,6 +2510,8 @@ pub struct Outcome {
     pub leave_plan: bool,
     /// The box's voice button was clicked.
     pub voice: bool,
+    /// "Continue conversation" was clicked on a closed session.
+    pub go_on: bool,
     /// What the reader did to the chips.
     pub chips: crate::chrome::chips::Out,
 }
@@ -2510,6 +2522,9 @@ const VOICE_INSET: f32 = 9.0;
 
 /// What a closed session says where the composer was.
 pub const CLOSED: &str = "This session is closed";
+
+/// The same for a session an assistant's conversation has left.
+const MOVED_ON: &str = "This conversation has moved on.";
 
 pub(crate) const GOAL_ATTACHMENTS: &str =
     "Goals cannot include photos. Remove the photos to set a goal, or send them in a message.";
@@ -2587,6 +2602,19 @@ pub(crate) fn show(
             .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
             .padding(Edges::xy(bleed::READING, metrics::TOP));
         ui.container(Id::new("composer"), &outer, |ui| {
+            if view.goes_on {
+                let column = Style::row()
+                    .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
+                    .padding(Edges::xy(bleed::READING, metrics::TOP))
+                    .align(Align::Start, Align::Center)
+                    .gap(space::S12);
+                ui.container(Id::new("closed-column"), &column, |ui| {
+                    ui.label(Id::new("closed"), MOVED_ON, &faint, false);
+                    let look = Button::new(Kind::Ghost, "Continue conversation");
+                    out.go_on = controls::button(ui, styles, None, Id::new("go-on"), look);
+                });
+                return;
+            }
             ui.container(Id::new("closed-column"), &column, |ui| {
                 ui.label(Id::new("closed"), CLOSED, &faint, false);
             });

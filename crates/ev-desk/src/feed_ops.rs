@@ -692,6 +692,10 @@ impl Desk {
         if let Some(objective) = goal {
             self.run_slash_at(tab_index, crate::slash::Command::Goal, Some(&objective));
         }
+        if out.go_on {
+            // last: it can change which tabs are open
+            self.open_assistant_on(&key.machine);
+        }
         if let Some((question, replies)) = card_reply {
             self.reply_card(key, &question, replies);
         }

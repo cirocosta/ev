@@ -23,6 +23,14 @@ pub struct Server {
     status: Mutex<Option<ev_live::SessionStatus>>,
     /// Its title, when a person gave it one.
     title: Mutex<Option<String>>,
+    /// When the listed sessions last changed, instead of long ago.
+    updated: std::sync::atomic::AtomicI64,
+    /// The commands are refused: the session closed under them.
+    refuses: AtomicBool,
+    /// The sessions hold a message, and those before the last a close.
+    said: AtomicBool,
+    /// How many requests for the assistant fail first.
+    away: std::sync::atomic::AtomicUsize,
     /// How many requests for the capabilities fail first.
     failing: std::sync::atomic::AtomicUsize,
     /// The listed session is an ordinary one.
@@ -51,7 +59,7 @@ impl Server {
                 } else {
                     status.unwrap_or(ev_live::SessionStatus::Idle)
                 },
-                updated_ms: 1,
+                updated_ms: self.updated.load(Ordering::SeqCst).max(1),
                 parent: None,
                 depth: 0,
                 cwd: "".into(),
@@ -82,9 +90,32 @@ impl Source for Assisted {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
+        let server = Arc::clone(&self.0);
         Box::pin(async move {
             let life = format!("life-{}", session.id);
             let _ = out.send(common::started_session(&session.id, &life)).await;
+            let event = |body| {
+                let event = serde_json::from_value(body).expect("event");
+                ev_live::Batch::now(vec![ev_live::Signal::Event(Box::new(event))])
+            };
+            if server.said.load(Ordering::SeqCst) && *session.id == *chapter(1) {
+                let said = event(serde_json::json!({
+                    "seq": 2, "time": "2026-10-18T12:00:01Z", "type": "message",
+                    "message": {"role": "assistant", "text": "the answer"}
+                }));
+                let _ = out.send(said).await;
+                while server.moved.load(Ordering::SeqCst) == 0 {
+                    tokio::select! {
+                        () = cancel.cancelled() => return,
+                        () = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+                    }
+                }
+                let _ = out
+                    .send(event(serde_json::json!({
+                        "seq": 3, "time": "2026-10-18T12:00:02Z", "type": "close"
+                    })))
+                    .await;
+            }
             cancel.cancelled().await;
         })
     }
@@ -120,7 +151,13 @@ impl Source for Assisted {
         command: Command,
     ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
         self.0.sent.lock().unwrap().push((session, command));
-        Box::pin(async { Ok(()) })
+        let refused = self.0.refuses.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if refused {
+                return Err(RequestError::new("the session is closed"));
+            }
+            Ok(())
+        })
     }
 
     fn upload(
@@ -170,6 +207,12 @@ impl Source for Assisted {
         &self,
         machine: Arc<str>,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
+        let mut away = self.0.away.load(Ordering::SeqCst);
+        if away > 0 {
+            away -= 1;
+            self.0.away.store(away, Ordering::SeqCst);
+            return Box::pin(async { Err(RequestError::new("connection reset")) });
+        }
         if self.0.long.swap(false, Ordering::SeqCst) {
             self.0.moved.fetch_add(1, Ordering::SeqCst);
         }
@@ -397,6 +440,136 @@ fn a_chapter_another_client_ended_is_followed() {
         desk.active_key() == Some(&SessionKey::new("alpha", &chapter(2)))
             && (desk.feed()).is_some_and(|tab| tab.composer.field.text() == "half a thought")
     });
+}
+
+fn text(rig: &mut Rig) -> String {
+    rig.desk().feed().unwrap().composer.field.text().to_owned()
+}
+
+/// Pumps long enough for an answer to land.
+fn rest(rig: &mut Rig) {
+    for _ in 0..30 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// The turn ended before the window opened: only the row's mark tells.
+#[test]
+fn an_answer_from_before_the_window_opened_stays_to_be_read() {
+    let server = Arc::new(Server::default());
+    server.updated.store(i64::MAX / 2, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    server.long.store(true, Ordering::SeqCst);
+    let (x, y, w, h) = rig.rect_of("Assistant, alpha, New result").expect("a mark");
+    rig.click(x + w / 2.0, y + h / 2.0);
+    rest(&mut rig);
+    let first = SessionKey::new("alpha", &chapter(1));
+    assert_eq!(rig.desk().active_key(), Some(&first));
+    assert!(server.long.load(Ordering::SeqCst), "asked before the read");
+}
+
+/// A draft restored in a chapter that ended while the window was away.
+#[test]
+fn a_draft_left_in_an_ended_chapter_comes_along() {
+    let server = Arc::new(Server::default());
+    server.moved.store(2, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", &chapter(1)));
+    rig.pump();
+    rig.type_text("half a thought");
+    *server.title.lock().unwrap() = Some("Helper".into());
+    rig.settle("the draft is in the last chapter", |desk| {
+        desk.active_key() == Some(&SessionKey::new("alpha", &chapter(3)))
+            && (desk.feed()).is_some_and(|tab| tab.composer.field.text() == "half a thought")
+    });
+}
+
+/// The send failed because the chapter ended under it.
+#[test]
+fn a_refused_message_is_a_draft_in_the_next_chapter() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    let at = |at| SessionKey::new("alpha", &chapter(at));
+    rig.click_label("Assistant, alpha");
+    rig.settle("the assistant is open", |desk| {
+        desk.active_key() == Some(&at(1))
+            && (desk.tabs().active_tab())
+                .is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
+    });
+    rig.type_text("half a thought");
+    server.refuses.store(true, Ordering::SeqCst);
+    rig.enter(false);
+    rig.settle("the send failed", |desk| {
+        desk.feed()
+            .is_some_and(|tab| !tab.composer.sending() && !server.sent.lock().unwrap().is_empty())
+    });
+    server.refuses.store(false, Ordering::SeqCst);
+    server.sent.lock().unwrap().clear();
+    server.moved.store(1, Ordering::SeqCst);
+    rig.settle("the draft is in the next chapter", |desk| {
+        desk.active_key() == Some(&at(2))
+            && (desk.feed()).is_some_and(|tab| tab.composer.field.text() == "half a thought")
+            && (desk.tabs().active_tab())
+                .is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
+    });
+    rig.enter(false);
+    rig.settle("it goes out there", |_| {
+        server
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(key, _)| *key == at(2))
+    });
+}
+
+/// One failed request does not leave the tab on the closed session.
+#[test]
+fn a_failed_follow_is_asked_again() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    rig.click_label("Assistant, alpha");
+    rest(&mut rig);
+    rig.type_text("half a thought");
+    server.away.store(1, Ordering::SeqCst);
+    server.moved.store(1, Ordering::SeqCst);
+    rig.settle("the first request failed", |_| {
+        server.away.load(Ordering::SeqCst) == 0
+    });
+    rest(&mut rig);
+    *server.title.lock().unwrap() = Some("Helper".into());
+    rig.settle("the tab moved", |desk| {
+        desk.active_key() == Some(&SessionKey::new("alpha", &chapter(2)))
+    });
+    assert_eq!(text(&mut rig), "half a thought");
+}
+
+/// A page somebody reads is not emptied by another client: it says where
+/// the conversation is.
+#[test]
+fn a_chapter_that_ended_under_a_reader_stays_until_they_go_on() {
+    let server = Arc::new(Server::default());
+    server.said.store(true, Ordering::SeqCst);
+    let mut rig = rig(&server);
+    let at = |at| SessionKey::new("alpha", &chapter(at));
+    rig.click_label("Assistant, alpha");
+    rig.settle("the answer is on screen", |desk| {
+        (desk.tabs().active_tab()).is_some_and(|tab| !tab.data.snapshot().rows.is_empty())
+    });
+    server.moved.store(1, Ordering::SeqCst);
+    rig.settle("the chapter closed", |desk| {
+        (desk.tabs().active_tab()).is_some_and(|tab| tab.data.snapshot().closed)
+    });
+    rest(&mut rig);
+    assert_eq!(rig.desk().active_key(), Some(&at(1)));
+    rig.click_label("Continue conversation");
+    rig.settle("the next chapter is on screen", |desk| {
+        desk.active_key() == Some(&at(2))
+    });
+    let shown = rig.desk().panes().panes()[0].tabs().len();
+    assert_eq!(shown, 1, "it took the tab's place");
 }
 
 #[test]

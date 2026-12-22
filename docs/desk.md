@@ -135,8 +135,9 @@ The assistant never ends, so it has no **Archive** action. A long
 conversation goes on in a new chapter, which starts empty. Desk asks for one
 only after you read the last answer and leave the page. The tab then moves
 with your draft, images, and model choice, and **Show earlier messages**
-opens the chapter before. If another client starts the chapter, the tab
-moves at once, because the old one takes no more messages.
+opens the chapter before. If another client starts the chapter while you
+type, the tab moves with what you typed. If you only read, the page stays,
+and **Continue conversation** goes to the new chapter.
 
 ## Send a message or run work
 

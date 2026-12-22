@@ -1039,8 +1039,8 @@ impl Desk {
                     }
                 }
                 Mail::HasAssistant(machine, ask, has) => self.has_assistant(&machine, ask, has),
-                Mail::Assistant(machine, open, answer) => {
-                    self.assistant_answer(&machine, open, answer);
+                Mail::Assistant(machine, ask, answer) => {
+                    self.assistant_answer(&machine, ask, answer);
                 }
                 Mail::DraftRead(serial, result) => self.draft_read_answer(serial, result),
                 Mail::StartProgress(serial, step) => self.start_progress(serial, step),

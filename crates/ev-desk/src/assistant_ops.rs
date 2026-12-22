@@ -41,6 +41,9 @@ pub(crate) struct Assistants {
     /// The sessions the window asked to follow a conversation to, because
     /// the one it was in closed: each is asked for once.
     followed: Vec<SessionKey>,
+    /// The conversations that went on in another session and are still
+    /// shown in the one before, until their tab can go there.
+    moves: Vec<Move>,
     /// The snapshot last read.
     taken: u64,
     /// The rows of the header.
@@ -54,6 +57,28 @@ struct Ended {
     key: SessionKey,
     /// It was on screen since.
     seen: bool,
+}
+
+/// A conversation on its way from one session to the next.
+struct Move {
+    from: SessionKey,
+    to: SessionKey,
+    incarnation: Option<String>,
+    /// The reader asked to go there.
+    clicked: bool,
+}
+
+/// Why a server was asked for its assistant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// A reader waits for one this window does not know yet.
+    Open,
+    /// A reader clicked the one that is open.
+    Click,
+    /// Its last answer was read.
+    Read,
+    /// The session it was in closed.
+    Closed,
 }
 
 /// One machine's request for its capabilities.
@@ -103,9 +128,11 @@ impl Desk {
                     self.assistants.ended.push(Ended { key, seen: false });
                 }
             }
+            self.find_left_draft(&snap);
             self.follow_closed(&snap);
         }
         self.ask_for_read();
+        self.move_on();
         let tabs = &self.tabs;
         self.assistants
             .current
@@ -188,7 +215,37 @@ impl Desk {
             }
             let ended = self.assistants.ended.swap_remove(at);
             if !self.assistants.running.contains(&ended.key) {
-                self.ask_for_assistant(&ended.key.machine, false);
+                self.ask_for_assistant(&ended.key.machine, Ask::Read);
+            }
+        }
+    }
+
+    /// A tab restored on a session that closed while the window was away can
+    /// hold a draft, which its page no longer shows: the conversation goes
+    /// on from there.
+    fn find_left_draft(&mut self, snap: &ev_live::DirectorySnap) {
+        for summary in snap.assistants.iter() {
+            let machine = &summary.key.machine;
+            let mut current = self.assistants.current.iter();
+            if current.any(|key| key.machine == *machine) {
+                continue;
+            }
+            let mut at = Arc::clone(summary);
+            // as many steps as there are sessions: the links are a server's
+            for _ in 0..snap.rows.len() {
+                let Some(earlier) = at.extra.as_ref().and_then(|e| e.earlier.as_ref()) else {
+                    break;
+                };
+                let key = SessionKey::new(machine, earlier);
+                let tab = self.tabs.find(&key).and_then(|at| self.tabs.get(at));
+                if tab.is_some_and(|tab| tab.data.composer.has_local_work()) {
+                    self.assistants.current.push(key);
+                    break;
+                }
+                let Some(before) = snap.session(&key) else {
+                    break;
+                };
+                at = Arc::clone(before);
             }
         }
     }
@@ -202,11 +259,19 @@ impl Desk {
                     && *key != summary.key
                     && (snap.session(key)).is_some_and(|old| old.status == SessionStatus::Closed)
             });
-            if left && !self.assistants.followed.contains(&summary.key) {
+            let moving = self.assistants.moves.iter().any(|m| m.to == summary.key);
+            if left && !moving && !self.assistants.followed.contains(&summary.key) {
                 self.assistants.followed.push(summary.key.clone());
-                self.ask_for_assistant(&summary.key.machine, false);
+                self.ask_for_assistant(&summary.key.machine, Ask::Closed);
             }
         }
+    }
+
+    /// Whether the session is one an assistant's conversation is or was in.
+    pub(crate) fn is_assistant(&self, key: &SessionKey) -> bool {
+        let snap = self.wiring.directory().load();
+        let session = snap.session(key);
+        session.is_some_and(|s| s.extra.as_ref().is_some_and(|extra| extra.assistant))
     }
 
     /// The session the assistant in `key` was in before.
@@ -286,11 +351,23 @@ impl Desk {
 
     /// Opens the assistant of the row at `at`.
     pub(crate) fn open_assistant(&mut self, at: usize) {
-        let Some(machine) = self.assistants.machines.get(at).cloned() else {
+        if let Some(machine) = self.assistants.machines.get(at).cloned() {
+            self.open_assistant_on(&machine);
+        }
+    }
+
+    /// Opens the session a machine's assistant is in now.
+    pub(crate) fn open_assistant_on(&mut self, machine: &Arc<str>) {
+        let mut moves = self.assistants.moves.iter_mut();
+        if let Some(moving) = moves.find(|m| m.to.machine == *machine) {
+            moving.clicked = true;
+            let to = moving.to.clone();
+            self.move_on();
+            self.open_session(&to);
             return;
-        };
+        }
         let snap = self.wiring.directory().load();
-        let open = snap.assistants.iter().find(|s| s.key.machine == machine);
+        let open = snap.assistants.iter().find(|s| s.key.machine == *machine);
         // the window can know of the next session before the list does
         let closed = |key| {
             snap.session(key)
@@ -298,12 +375,22 @@ impl Desk {
         };
         let current = self.assistants.current.iter();
         let known = current
-            .filter(|key| key.machine == machine && !closed(key))
+            .filter(|key| key.machine == *machine && !closed(key))
             .chain(open.map(|summary| &summary.key))
             .next()
             .cloned();
         if let Some(key) = &known {
-            // an answer on screen or not read yet stays to be read
+            // an answer on screen or not read yet stays to be read. A turn
+            // that ended while the window was away is known by the row's
+            // mark alone
+            let seen = self.sidebar.seen_index();
+            let unread = open.is_some_and(|s| s.key == *key && seen.unread(key, s.updated_ms));
+            if unread && !self.assistants.ended.iter().any(|e| e.key == *key) {
+                self.assistants.ended.push(Ended {
+                    key: key.clone(),
+                    seen: false,
+                });
+            }
             let kept = self.assistant_on_screen(key)
                 || (self.assistants.ended.iter()).any(|e| e.key == *key && !e.seen);
             self.open_session(key);
@@ -311,12 +398,17 @@ impl Desk {
                 return;
             }
         }
-        self.ask_for_assistant(&machine, known.is_none());
+        let ask = if known.is_none() {
+            Ask::Open
+        } else {
+            Ask::Click
+        };
+        self.ask_for_assistant(machine, ask);
     }
 
-    /// Asks a server for its assistant; `open` when a reader waits for it.
-    fn ask_for_assistant(&mut self, machine: &Arc<str>, open: bool) {
-        if open {
+    /// Asks a server for its assistant.
+    fn ask_for_assistant(&mut self, machine: &Arc<str>, ask: Ask) {
+        if ask == Ask::Open {
             if self.assistants.opening.contains(machine) {
                 return;
             }
@@ -325,7 +417,7 @@ impl Desk {
         let (inbox, waker) = (self.inbox.clone(), self.cx.waker.clone());
         let name = Arc::clone(machine);
         self.wiring.hub().assistant(machine, move |answer| {
-            inbox.push(Mail::Assistant(name, open, answer), &waker);
+            inbox.push(Mail::Assistant(name, ask, answer), &waker);
         });
         self.again = true;
     }
@@ -335,35 +427,86 @@ impl Desk {
     pub(crate) fn assistant_answer(
         &mut self,
         machine: &Arc<str>,
-        open: bool,
+        ask: Ask,
         answer: Result<CreatedSession, RequestError>,
     ) {
-        if open {
+        if ask == Ask::Open {
             self.assistants.opening.retain(|name| name != machine);
         }
         self.again = true;
-        let (key, incarnation) = match answer {
+        let (to, incarnation) = match answer {
             Ok(created) => (created.key, created.incarnation),
             Err(error) => {
                 // unasked for, a failure is no news: the conversation that
-                // is open still works
-                if open {
-                    self.notify(format!("Could not open the assistant: {error}"));
+                // is open still works, or the list's next change asks again
+                match ask {
+                    Ask::Open => self.notify(format!("Could not open the assistant: {error}")),
+                    Ask::Closed => {
+                        let followed = &mut self.assistants.followed;
+                        followed.retain(|key| key.machine != *machine);
+                    }
+                    Ask::Click | Ask::Read => {}
                 }
                 return;
             }
         };
-        if open {
-            self.open_session(&key);
+        if ask == Ask::Open {
+            self.open_session(&to);
             return;
         }
         let mut current = self.assistants.current.iter();
         let Some(from) = current.find(|old| old.machine == *machine).cloned() else {
             return;
         };
-        if from == key {
+        if from == to {
             return;
         }
+        let moves = &mut self.assistants.moves;
+        let clicked = ask == Ask::Click || moves.iter().any(|m| m.from == from && m.clicked);
+        moves.retain(|m| m.from != from);
+        moves.push(Move {
+            from,
+            to,
+            incarnation,
+            clicked,
+        });
+        self.move_on();
+    }
+
+    /// Takes each conversation that went on to its next session, once
+    /// nothing in its box waits for an answer. The next session starts
+    /// empty, so a page somebody reads stays until they leave it or ask.
+    fn move_on(&mut self) {
+        let mut at = 0;
+        while let Some(moving) = self.assistants.moves.get(at) {
+            let tab = |key| self.tabs.find(key).and_then(|at| self.tabs.get(at));
+            let Some(old) = tab(&moving.from) else {
+                self.assistants.moves.swap_remove(at);
+                continue;
+            };
+            let read = !moving.clicked
+                && self.assistant_on_screen(&moving.from)
+                && !old.data.composer.has_local_work()
+                && !old.data.snapshot().rows.is_empty();
+            // two drafts do not mix: the older waits for an empty box
+            let drafts = old.data.composer.has_local_work()
+                && tab(&moving.to).is_some_and(|tab| tab.data.composer.has_local_work());
+            if read || drafts || !old.data.composer.can_hand_on() {
+                at += 1;
+                continue;
+            }
+            let moving = self.assistants.moves.swap_remove(at);
+            self.go_on(moving);
+        }
+    }
+
+    fn go_on(&mut self, moving: Move) {
+        let Move {
+            from,
+            to,
+            incarnation,
+            ..
+        } = moving;
         let Some(old) = self
             .tabs
             .iter()
@@ -372,15 +515,11 @@ impl Desk {
         else {
             return;
         };
-        // a box that cannot move yet keeps its tab: the next click asks again
-        if !self.box_can_move(&from, &key) {
-            return;
-        }
         let shown = self.command_resource() == Some(old);
-        let new = self.ensure_tab(&key);
-        self.move_draft(&from, &key, incarnation);
+        let new = self.ensure_tab(&to);
+        self.move_draft(&from, &to, incarnation);
         self.assistants.current.retain(|old| *old != from);
-        self.assistants.current.push(key.clone());
+        self.assistants.current.push(to);
         self.panes.replace(old, new);
         if shown {
             self.panes.select(new);
@@ -390,12 +529,7 @@ impl Desk {
         if shown {
             self.focus_selected();
         }
-    }
-
-    fn box_can_move(&self, from: &SessionKey, to: &SessionKey) -> bool {
-        let composer = |key| self.tabs.find(key).and_then(|at| self.tabs.get(at));
-        composer(from).is_some_and(|tab| tab.data.composer.can_hand_on())
-            && composer(to).is_none_or(|tab| !tab.data.composer.has_local_work())
+        self.again = true;
     }
 
     /// The draft belongs to the conversation, not to one of its sessions.
@@ -403,6 +537,11 @@ impl Desk {
         let Some(at) = self.tabs.find(from) else {
             return;
         };
+        // the box there can hold what was typed since: it stays
+        let next = self.tabs.find(to).and_then(|at| self.tabs.get(at));
+        if next.is_some_and(|tab| tab.data.composer.has_local_work()) {
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(at) else {
             return;
         };

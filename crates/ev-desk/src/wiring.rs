@@ -148,10 +148,10 @@ pub enum Mail {
     Created(String, Result<ev_live::CreatedSession, RequestError>),
     /// Whether a machine's server has an assistant.
     HasAssistant(Arc<str>, u64, Result<bool, RequestError>),
-    /// The machine's assistant, and whether a reader waits for it to open.
+    /// The machine's assistant, and why it was asked for.
     Assistant(
         Arc<str>,
-        bool,
+        crate::assistant_ops::Ask,
         Result<ev_live::CreatedSession, RequestError>,
     ),
     /// The saved payload read for this tab's one restore request.
