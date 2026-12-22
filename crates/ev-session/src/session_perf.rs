@@ -1202,9 +1202,7 @@ fn skill_prepare_reader_wait(session: &Session, cancel: &AtomicBool, case: &str)
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_turn_prepare() {
-    perf::header(
-        "what each provider call prepares under the session lock: context, recall query, recall",
-    );
+    perf::header("what each provider call prepares under the session lock: context");
     let root = perf::scratch("prepare");
     let directory = root.join("sessions");
     fs::create_dir_all(&directory).unwrap();
@@ -1215,12 +1213,7 @@ fn bench_server_turn_prepare() {
         perf::write(&directory, &id, &bytes);
         let (count, size) = (records.len() as u64, bytes.len() as u64);
         drop(records);
-        let mut config = config(&root);
-        // an empty store: recall reads the history and finds nothing to add.
-        config.memory = Some(Arc::new(
-            ev_store::memory::Store::open(root.join(format!("memory-{n}")), "perf").unwrap(),
-        ));
-        let manager = Manager::open(config).unwrap();
+        let manager = Manager::open(config(&root)).unwrap();
         let session = manager.get(&id).unwrap();
         let added = open_turn(&session);
         let cancel = AtomicBool::new(false);
@@ -1229,68 +1222,11 @@ fn bench_server_turn_prepare() {
         let samples = perf::repeat(2, 10, budget, || {
             let timer = Timer::start();
             session.prepare_context(&cancel).unwrap();
-            let query = session.recall_query();
-            session
-                .recall(
-                    ev_protocol::authority::ReplayTarget::Native {
-                        provider: "codex",
-                        model: "gpt-5.5",
-                    },
-                    &query,
-                    false,
-                )
-                .unwrap();
-            timer.stop()
-        });
-        perf::report(
-            "turn.prepare",
-            &format!("{case} total"),
-            count,
-            size,
-            &samples,
-        );
-        let samples = perf::repeat(2, 10, budget, || {
-            let timer = Timer::start();
-            session.prepare_context(&cancel).unwrap();
             timer.stop()
         });
         perf::report(
             "turn.prepare",
             &format!("{case} prepare_context"),
-            count,
-            size,
-            &samples,
-        );
-        let samples = perf::repeat(2, 10, budget, || {
-            let timer = Timer::start();
-            black_box(session.recall_query());
-            timer.stop()
-        });
-        perf::report(
-            "turn.prepare",
-            &format!("{case} query"),
-            count,
-            size,
-            &samples,
-        );
-        let query = session.recall_query();
-        let samples = perf::repeat(2, 10, budget, || {
-            let timer = Timer::start();
-            session
-                .recall(
-                    ev_protocol::authority::ReplayTarget::Native {
-                        provider: "codex",
-                        model: "gpt-5.5",
-                    },
-                    &query,
-                    false,
-                )
-                .unwrap();
-            timer.stop()
-        });
-        perf::report(
-            "turn.prepare",
-            &format!("{case} recall"),
             count,
             size,
             &samples,

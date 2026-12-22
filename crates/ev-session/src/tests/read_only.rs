@@ -117,7 +117,6 @@ struct Fixture {
     session: Arc<Session>,
     acts: Arc<Acts>,
     reports: Arc<Reports>,
-    memory: Arc<ev_store::memory::Store>,
 }
 impl Fixture {
     fn new(script: &Script) -> Self {
@@ -132,8 +131,6 @@ impl Fixture {
         let mut config = private_config(root.join("sessions"));
         config.runtime = Some(Arc::new(script.clone()));
         config.bugs = Some(crate::bugs::BugService::new(reports.clone()));
-        let memory = Arc::new(ev_store::memory::Store::open(root.join("memory"), "here").unwrap());
-        config.memory = Some(memory.clone());
         let extension = acts.clone();
         config.tool_extensions = Some(Arc::new(move |_| {
             vec![extension.clone() as Arc<dyn ev_tools::ToolExtension>]
@@ -154,7 +151,6 @@ impl Fixture {
             session,
             acts,
             reports,
-            memory,
         }
     }
     /// Runs one turn to its end.
@@ -374,59 +370,6 @@ fn a_program_reads_but_its_calls_with_effects_are_refused_unasked() {
 }
 
 #[test]
-fn memory_is_searched_but_not_changed() {
-    let script = Script::new(vec![calls(&[
-        (
-            "add",
-            "memory",
-            json!({"action":"add","text":"the build uses nightly"}),
-        ),
-        (
-            "add-machine",
-            "memory",
-            json!({"action":"add","level":"machine","text":"the box has eight cores"}),
-        ),
-        (
-            "update",
-            "memory",
-            json!({"action":"update","id":"m00000000a1","text":"changed"}),
-        ),
-        (
-            "forget",
-            "memory",
-            json!({"action":"forget","id":"m00000000a1"}),
-        ),
-        (
-            "search",
-            "memory",
-            json!({"action":"search","query":"build"}),
-        ),
-    ])]);
-    let fixture = Fixture::new(&script);
-    fixture.turn();
-    for id in ["add", "add-machine", "update", "forget"] {
-        fixture.refused(id);
-    }
-    fixture.asked_no_one();
-    assert!(
-        !fixture
-            .session
-            .events()
-            .iter()
-            .any(|e| text(e, "type") == "memory"),
-        "a refused change leaves no fact in the journal"
-    );
-    assert_eq!(
-        fixture.memory.facts("machine", "", true).unwrap().len(),
-        0,
-        "no machine fact was written"
-    );
-    let search = fixture.result("search");
-    assert_eq!(search["failed"], false, "{search}");
-    fixture.end();
-}
-
-#[test]
 fn peer_mail_is_refused_and_peers_are_still_listed_and_read() {
     let peer = new_id();
     let script = Script::new(vec![calls(&[
@@ -628,7 +571,6 @@ fn effects(attachment_ref: &str) -> Vec<(&'static str, Option<Value>)> {
             "report_bug",
             Some(json!({"summary":"s","expected":"e","actual":"a"})),
         ),
-        ("memory", Some(json!({"action":"add","text":"a fact"}))),
         ("act", Some(json!({}))),
         ("act_independent", Some(json!({}))),
         ("act_resource", Some(json!({}))),
@@ -692,7 +634,7 @@ fn every_offered_tool_with_an_effect_is_refused() {
     let left: Vec<_> = fs::read_dir(&fixture.root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| !["sessions", "volumes", "memory", "home", "kept"].contains(&name.as_str()))
+        .filter(|name| !["sessions", "volumes", "home", "kept"].contains(&name.as_str()))
         .collect();
     assert_eq!(left, [] as [String; 0], "the directory is unchanged");
     assert_eq!(

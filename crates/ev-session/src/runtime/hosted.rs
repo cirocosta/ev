@@ -109,12 +109,6 @@ impl Session {
             if let Err(error) = self.steer().and_then(|_| self.prepare_context(cancel)) {
                 return (usage, Some(error.to_string()));
             }
-            let query = self.recall_query();
-            if let Err(error) =
-                self.recall(ev_protocol::authority::ReplayTarget::Text, &query, false)
-            {
-                return (usage, Some(error.to_string()));
-            }
             let request = self.request_for(settings, super::Offer::Hosted, None);
             if let Err(error) = self.capture_prompt(&request, "claude-system") {
                 return (usage, Some(error.to_string()));

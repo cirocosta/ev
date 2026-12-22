@@ -2,10 +2,8 @@
 use crate::error::store_unavailable;
 use crate::journal::AppendClass;
 mod audits;
-mod consolidate;
 #[cfg(test)]
 mod goal_supervisor;
-mod memory_sync;
 use crate::{
     Arc, AtomicBool, AuthoritativeState, Condvar, Duration, HashMap, Inner, Journal, Manager,
     Mutex, MutexGuard, Ordering, Result, Session, SessionError, Settings, Value, clip, fs, journal,
@@ -15,7 +13,6 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ev_protocol::{Jitter, Label, Time, model};
 use ev_provider::{Provider, Request, Response};
 use ev_store::routine::{RunResult, Store};
-pub use memory_sync::{MemoryPeer, MemoryPeers};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{TryLockError, atomic::AtomicU64},
@@ -48,10 +45,6 @@ pub struct BackgroundConfig {
     pub companion_timeout: Duration,
     pub policy: Option<Policy>,
     pub clock: Option<Clock>,
-    pub memory_peers: Option<Arc<dyn MemoryPeers>>,
-    pub memory_sync_start: Duration,
-    pub memory_sync_every: Duration,
-    pub memory_sync_timeout: Duration,
 }
 impl Default for BackgroundConfig {
     fn default() -> Self {
@@ -62,10 +55,6 @@ impl Default for BackgroundConfig {
             companion_timeout: Duration::from_secs(45),
             policy: None,
             clock: None,
-            memory_peers: None,
-            memory_sync_start: Duration::from_secs(10),
-            memory_sync_every: Duration::from_secs(60),
-            memory_sync_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -91,9 +80,6 @@ pub struct Background {
     wake_lock: Mutex<()>,
     wake_changed: Condvar,
     worker: Mutex<Option<JoinHandle<()>>>,
-    memory_worker: Mutex<Option<JoinHandle<()>>>,
-    memory_sync: Mutex<memory_sync::State>,
-    memory_sync_slot: Mutex<()>,
 }
 impl Background {
     pub fn new(manager: Arc<Manager>, results: Arc<Store>) -> Arc<Self> {
@@ -104,12 +90,6 @@ impl Background {
         results: Arc<Store>,
         config: BackgroundConfig,
     ) -> Arc<Self> {
-        let now = config
-            .clock
-            .as_ref()
-            .map_or_else(|| Utc::now().fixed_offset(), |clock| clock());
-        let sync_due =
-            now + ChronoDuration::from_std(config.memory_sync_start).unwrap_or(ChronoDuration::MAX);
         Arc::new(Self {
             manager,
             results,
@@ -124,9 +104,6 @@ impl Background {
             wake_lock: Mutex::new(()),
             wake_changed: Condvar::new(),
             worker: Mutex::new(None),
-            memory_worker: Mutex::new(None),
-            memory_sync: Mutex::new(memory_sync::State::new(sync_due)),
-            memory_sync_slot: Mutex::new(()),
         })
     }
     /// Starts one scheduler worker. Constructing a manager or this object starts
@@ -147,7 +124,7 @@ impl Background {
                     let mut jitter = Jitter::new();
                     while !background.stopped.load(Ordering::Acquire) {
                         let version = background.wake_version.load(Ordering::Acquire);
-                        if let Err(error) = background.tick_scheduled(&background.stopped) {
+                        if let Err(error) = background.tick(&background.stopped) {
                             eprintln!("ev background: {error}");
                         }
                         let guard = lock(&background.wake_lock);
@@ -167,44 +144,6 @@ impl Background {
                     }
                 })?,
         );
-        if self.config.memory_peers.is_some() && self.manager.config.memory.is_some() {
-            let background = self.clone();
-            let spawned = thread::Builder::new()
-                .name("ev-memory-sync".into())
-                .spawn(move || {
-                    while !background.stopped.load(Ordering::Acquire) {
-                        if let Err(error) = background.tick_memory_sync(&background.stopped)
-                            && !background.stopped.load(Ordering::Acquire)
-                        {
-                            eprintln!("ev memory sync: {error}");
-                        }
-                        let due = lock(&background.memory_sync).due;
-                        let wait = due
-                            .signed_duration_since(background.now())
-                            .to_std()
-                            .unwrap_or_default()
-                            .max(Duration::from_millis(10));
-                        let guard = lock(&background.wake_lock);
-                        if !background.stopped.load(Ordering::Acquire) {
-                            let _ = background
-                                .wake_changed
-                                .wait_timeout(guard, wait)
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        }
-                    }
-                });
-            match spawned {
-                Ok(handle) => *lock(&self.memory_worker) = Some(handle),
-                Err(error) => {
-                    self.stopped.store(true, Ordering::Release);
-                    self.wake();
-                    if let Some(handle) = worker.take() {
-                        let _ = handle.join();
-                    }
-                    return Err(error.into());
-                }
-            }
-        }
         Ok(())
     }
     pub fn wake(&self) {
@@ -216,17 +155,9 @@ impl Background {
         self.stopped.store(true, Ordering::Release);
         self.wake();
         let mut failure = None;
-        let workers = [
-            (lock(&self.worker).take(), "background worker failed"),
-            (
-                lock(&self.memory_worker).take(),
-                "memory sync worker failed",
-            ),
-        ];
-        for (worker, message) in workers {
-            if worker.is_some_and(|worker| worker.join().is_err()) {
-                failure.get_or_insert_with(|| SessionError::unavailable(message));
-            }
+        let worker = lock(&self.worker).take();
+        if worker.is_some_and(|worker| worker.join().is_err()) {
+            failure = Some(SessionError::unavailable("background worker failed"));
         }
         let companions = std::mem::take(&mut *lock(&self.companions));
         for companion in companions.into_values() {
@@ -346,10 +277,6 @@ impl Background {
     /// One bounded pass, with policy checked before each target. Failures are
     /// retained per target so unrelated sessions continue.
     pub fn tick(&self, cancel: &AtomicBool) -> Result<()> {
-        self.tick_scheduled(cancel)?;
-        self.tick_memory_sync(cancel)
-    }
-    fn tick_scheduled(&self, cancel: &AtomicBool) -> Result<()> {
         self.check_cancel(cancel)?;
         let unloaded = self.manager.unload_idle(self.manager.config.unload_after);
         let resumed = self.manager.resume_bug_reports();
@@ -434,7 +361,6 @@ impl Background {
                 self.save_result("label", id, &marker, previous.as_ref(), result)?;
             }
         }
-        self.tick_consolidation(cancel)?;
         self.tick_audits(&sessions, cancel)?;
         Ok(())
     }

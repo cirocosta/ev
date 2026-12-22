@@ -539,38 +539,26 @@ fn archive_does_not_repair_or_run_an_uncertain_turn_opening() {
 
 #[test]
 fn a_repaired_turn_opening_runs_its_turn_whatever_repairs_it() {
-    for repair in ["submit", "decide", "memory"] {
+    for repair in ["submit", "decide"] {
         let script = Script::new(vec![]);
         let (root, manager, session, first) = failed_opening(&script);
         // the opening becomes durable as one unit and its turn runs.
-        let turns = match repair {
-            "submit" => {
-                // queued, so it waits for the repaired turn to end.
-                let second = Input {
-                    mode: "queue".into(),
-                    ..input("second")
-                };
-                session.submit("client", second).unwrap();
-                2
-            }
-            "decide" => {
-                let decision = Decision {
-                    approval: "none".into(),
-                    approved: true,
-                    reason: String::new(),
-                };
-                assert!(session.decide("client", decision).is_err());
-                1
-            }
-            _ => {
-                session
-                    .memory_add(
-                        "client",
-                        json!({"level":"session","text":"A repaired fact."}),
-                    )
-                    .unwrap();
-                1
-            }
+        let turns = if repair == "submit" {
+            // queued, so it waits for the repaired turn to end.
+            let second = Input {
+                mode: "queue".into(),
+                ..input("second")
+            };
+            session.submit("client", second).unwrap();
+            2
+        } else {
+            let decision = Decision {
+                approval: "none".into(),
+                approved: true,
+                reason: String::new(),
+            };
+            assert!(session.decide("client", decision).is_err());
+            1
         };
         wait(|| {
             kinds(&session.events(), "turn.end") == turns && session.info()["status"] == "idle"

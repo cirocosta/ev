@@ -1361,6 +1361,17 @@ mod tests {
         );
     }
 
+    /// Repairs a journal whose sync failed: a decision for an unknown
+    /// approval commits what is pending before it is refused.
+    fn repair(session: &Arc<Session>) {
+        let decision = ev_protocol::Decision {
+            approval: "none".into(),
+            approved: true,
+            reason: String::new(),
+        };
+        session.decide("human", decision).unwrap_err();
+    }
+
     #[test]
     fn planning_noop_cannot_acknowledge_unresolved_storage() {
         let f = Fixture::new();
@@ -1375,12 +1386,7 @@ mod tests {
             f.session.planning("human", false).unwrap_err().code,
             crate::ErrorCode::Unavailable
         );
-        f.session
-            .memory_add(
-                "human",
-                json!({"level":"session","text":"repair the journal"}),
-            )
-            .unwrap();
+        repair(&f.session);
         let owner = lock(&f.session.inner);
         assert!(owner.state.view.planning_enabled());
         assert_eq!(owner.state.view.planning_pending, None);
@@ -1414,12 +1420,7 @@ mod tests {
             if closing {
                 f.session.close("human").unwrap();
             } else {
-                f.session
-                    .memory_add(
-                        "human",
-                        json!({"level":"session","text":"A repaired plan."}),
-                    )
-                    .unwrap();
+                repair(&f.session);
                 // no new input or retry should be needed to wake the worker.
                 assert!(
                     lock(&f.session.inner).state.turn.is_some() || !script.requests().is_empty(),

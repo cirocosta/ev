@@ -1018,20 +1018,10 @@ fn an_input_names_who_wrote_it_and_an_unmarked_one_is_a_persons() {
 }
 
 #[test]
-fn a_childs_task_and_the_fact_its_turn_writes_are_not_a_persons() {
-    let fixture = Fixture::with(|config| {
-        let store = config.directory.with_file_name("memory");
-        config.memory = Some(Arc::new(
-            ev_store::memory::Store::open(store, "here").unwrap(),
-        ));
-    });
+fn a_childs_task_is_not_a_persons() {
+    let fixture = Fixture::new();
     let parent = fixture.session("reader", &new_id(), None);
     let child_id = subagents::child_of(&parent, "child");
-    fixture.script("child").reply(call(
-        "note",
-        "memory",
-        json!({"action":"add","text":"the bench needs quiet"}),
-    ));
     fixture.script("child").reply(Message {
         role: "assistant".into(),
         text: "noted".into(),
@@ -1045,15 +1035,8 @@ fn a_childs_task_and_the_fact_its_turn_writes_are_not_a_persons() {
     let child = fixture.manager.get(&child_id).unwrap();
     idle_after_turns(&child, 1);
     let events = child.events();
-    let fact = &kinds(&child, "memory")[0]["memory"];
-    assert_eq!(text(fact, "text"), "the bench needs quiet");
-    // the tool wrote it in the child's turn, for no client.
-    assert_eq!(text(&fact["by"], "client"), "");
-    assert_eq!(text(&fact["by"], "session"), child_id);
-    let turn = text(&fact["by"], "turn");
     let task = events
         .iter()
-        .skip_while(|e| text(&e["turn_start"], "id") != turn)
         .find(|e| !text(&e["message"], "input").is_empty())
         .unwrap();
     assert_eq!(text(&task["message"], "text"), "work");

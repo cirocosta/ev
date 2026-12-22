@@ -567,33 +567,20 @@ fn mentions(request: &Request, text: &str) -> bool {
 }
 
 #[test]
-fn steering_memory_and_planning_add_to_the_end() {
-    let mut scene = Scene::with(|config, root| {
-        config.memory = Some(Arc::new(
-            ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),
-        ));
-    });
+fn steering_and_planning_add_to_the_end() {
+    let mut scene = Scene::with(|_, _| {});
     scene.turn(
         input("start"),
         vec![calls(&[("interrupted", json!({}))]), reply("done")],
     );
     assert!(mentions(scene.requests().last().unwrap(), "steered"));
-    let id = text(&scene.session.info(), "id").to_owned();
-    for (key, note) in [("a", "alpha note"), ("b", "bravo note")] {
-        scene.record(
-            "memory",
-            json!({"id":key,"level":"session","scope":id,"text":note}),
-        );
-        scene.turn(input(note), vec![reply("noted")]);
-        assert!(mentions(scene.requests().last().unwrap(), note));
-    }
     for enabled in [true, false] {
         scene.record("planning", json!({"enabled":enabled,"client":"human"}));
         scene.turn(input("next"), vec![reply("next")]);
     }
     let requests = scene.requests();
     assert!(mentions(requests.last().unwrap(), "Planning mode is off"));
-    // a break names its request: steering ends at 1, memory at 3.
+    // a break names its request: steering ends at 1.
     assert_no_breaks(&requests);
     scene.end();
 }

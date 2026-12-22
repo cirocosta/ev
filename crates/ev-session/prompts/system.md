@@ -188,7 +188,7 @@ when none is specified). Check ignore status; do not assume any scratch path is
 globally ignored. Keep local artifacts untracked unless the user asks to include
 them. Native plan/session state, when available, owns progress; scratch files are
 not a second task tracker. User deliverables such as teaching records, design
-plans, and review bundles are legitimate documents, not agent-memory substitutes.
+plans, and review bundles are legitimate documents.
 
 ## Conventions
 

@@ -31,11 +31,11 @@ pub(crate) const INTERRUPTED: &str = "interrupted before a decision; the action 
 /// What a read-only session answers a call that would change something or
 /// that needs a person's approval. It names the mode, so the model plans
 /// around it instead of retrying.
-pub(crate) const READ_ONLY: &str = "this session is read-only: its permission mode refuses every call that would change files, run or stop commands, change memory, or message other sessions, and every call that needs a person's approval; no one is asked. Do not retry it; read, search, and report instead";
+pub(crate) const READ_ONLY: &str = "this session is read-only: its permission mode refuses every call that would change files, run or stop commands, or message other sessions, and every call that needs a person's approval; no one is asked. Do not retry it; read, search, and report instead";
 
 /// Why the permission mode refuses a call before anyone is asked: only
 /// read-only does. Every approval decides here, and so does a site whose
-/// effect no mode asks a person about, such as a memory write.
+/// effect no mode asks a person about, such as peer mail.
 pub(crate) fn refuses(settings: &Settings) -> Option<&'static str> {
     (settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY).then_some(READ_ONLY)
 }
@@ -598,9 +598,6 @@ impl Session {
         if !pod && self.config.bugs.is_some() {
             specs.push(crate::bugs::spec());
         }
-        if self.config.memory.is_some() {
-            specs.push(memory_spec());
-        }
         tools.add_specs(&mut specs);
         if read_only {
             specs.retain(|tool| allowed(&tool.name));
@@ -837,10 +834,6 @@ impl Session {
             if let Err(error) = self.prepare_context(cancel) {
                 return (usage, Some(error.to_string()));
             }
-            let query = self.recall_query();
-            if let Err(error) = self.recall(target, &query, false) {
-                return (usage, Some(error.to_string()));
-            }
             let (mut request, mut records, mut through) =
                 self.request_snapshot(target, Offer::Tools(&tools), Some(&mut decoded));
             request.reasoning_base = reasoning_base;
@@ -856,9 +849,6 @@ impl Session {
                     return (usage, Some(format!("compaction failed: {error}")));
                 }
                 if let Err(error) = self.prepare_context(cancel) {
-                    return (usage, Some(error.to_string()));
-                }
-                if let Err(error) = self.recall(target, &query, true) {
                     return (usage, Some(error.to_string()));
                 }
                 (request, records, through) =
@@ -1151,11 +1141,6 @@ impl Session {
         if cancel.load(Ordering::Acquire) {
             return (usage, None);
         }
-        // retain pending corrections in the raw suffix for the next completion.
-        if let Err(error) = self.recall_corrections(target) {
-            return (usage, Some(error.to_string()));
-        }
-        // re-deliver context for the next turn after compaction.
         let (mut request, records, _) = self.request_snapshot(target, Offer::Tools(tools), None);
         if request.messages.len() < 4 {
             return (
@@ -1181,22 +1166,11 @@ impl Session {
             }
             return (usage, Some(format!("compaction failed: {error}")));
         }
+        // re-deliver context for the next turn after compaction.
         if let Err(error) = self.prepare_context(cancel) {
             return (usage, Some(error.to_string()));
         }
-        if let Err(error) = self.recall(target, &self.recall_query(), true) {
-            return (usage, Some(error.to_string()));
-        }
         (usage, None)
-    }
-    /// The text of the latest user input, which memory recall ranks by.
-    pub(crate) fn recall_query(&self) -> String {
-        let owner = lock(&self.inner);
-        owner
-            .state
-            .last_input()
-            .map(|message| text(&message.value(), "text").to_owned())
-            .unwrap_or_default()
     }
     pub(crate) fn capture_prompt(&self, request: &Request, scope: &str) -> Result<()> {
         // a recorded tool is the text of its value, as the journal wrote it;
@@ -1352,13 +1326,6 @@ impl Session {
         // checkpoints and summaries precede the raw records, so count back
         // from the end to map the tool-safe split to the journal.
         let start = records.end.saturating_sub(keep);
-        if let Some(text) = self.compaction_memory_corrections(records.start, start, records.end) {
-            prefix.messages.push(Arc::new(Message {
-                role: "user".into(),
-                text,
-                ..Default::default()
-            }));
-        }
         // its own text and reasoning are not the turn's. a retry's status
         // lasts until the attempt after it answers.
         let mut retrying = false;
@@ -1541,12 +1508,6 @@ impl Session {
                     Ok(()) => self.bug_tool(call, cancel),
                     Err(reason) => ev_tools::ToolResult::failure(reason),
                 },
-            }
-        } else if call.name == "memory" {
-            // a fact outlives the turn, and other sessions recall it.
-            match refuses(settings).filter(|_| text(&call.arguments, "action") != "search") {
-                Some(reason) => ev_tools::ToolResult::failure(reason),
-                None => self.memory_tool(call),
             }
         } else if call.name == "subagent" {
             self.subagent(call, cancel)
@@ -2132,10 +2093,6 @@ pub(crate) fn tool_message(call: &ToolCall, result: ev_tools::ToolResult) -> Val
 
 fn question_spec() -> ToolSpec {
     ToolSpec {name:"ask".into(),description:"Ask the user one to four focused questions and wait. Options are suggestions; the user can always enter free text.".into(),parameters:json!({"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"question":{"type":"string","maxLength":500},"hint":{"type":"string","maxLength":4000},"multiple":{"type":"boolean"},"options":{"type":"array","minItems":2,"maxItems":5,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":100},"description":{"type":"string","maxLength":1000},"recommended":{"type":"boolean"}},"required":["title"]}}},"required":["question","options"]}}},"required":["questions"]})}
-}
-
-fn memory_spec() -> ToolSpec {
-    ToolSpec {name:"memory".into(),description:"Keep short durable facts at session, project, or machine scope. For add, update, and forget, level defaults to session; update/forget must match the fact's level and current scope, so pass the level that search returned with the fact. Update changes only the text or tags it names and keeps the rest; update and forget take an optional reason. Text has at most 300 characters after whitespace normalization; use at most 5 tags, each one word of at most 32 characters after trimming and lowercasing. Search existing facts first; update duplicates, forget disproven facts. Search without level reads every level; it returns up to 20 facts with limited/limit metadata. This tool is direct-only: call it normally, never inside codemode. Never store secrets or temporary task progress.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["add","update","forget","search"]},"level":{"type":"string","enum":["session","project","machine"],"description":"Defaults to session for add, update, and forget. Search without it reads every level."},"id":{"type":"string"},"text":{"type":"string","description":"At most 300 characters after whitespace normalization."},"query":{"type":"string"},"reason":{"type":"string","description":"Why an update or forget changes the fact; kept in its history. At most 300 characters."},"tags":{"type":"array","maxItems":5,"items":{"type":"string","description":"Trimmed and lowercased before validation; each normalized tag is one word of at most 32 characters."}}},"required":["action"]})}
 }
 
 /// What a call to a name this request does not offer says: name the tool that
@@ -2819,40 +2776,6 @@ mod compaction_tests {
         lock(&session.inner).cancel = None;
         let _ = manager.shutdown();
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn memory_schema_advertises_scope_and_limits() {
-        let spec = memory_spec();
-        let properties = &spec.parameters["properties"];
-        assert!(properties["text"].get("maxLength").is_none());
-        assert_eq!(properties["tags"]["maxItems"], 5);
-        assert!(properties["tags"]["items"].get("maxLength").is_none());
-        assert!(properties["tags"]["items"].get("pattern").is_none());
-        // the default depends on the action, so the schema declares none.
-        assert!(properties["level"].get("default").is_none());
-        assert!(
-            spec.description
-                .contains("Search without level reads every level")
-        );
-        assert_eq!(properties["reason"]["type"], "string");
-        assert!(spec.description.contains("keeps the rest"));
-        assert!(spec.description.contains("direct-only"));
-        assert!(spec.description.contains("match the fact's level"));
-        for text in [format!("{}a", " ".repeat(301)), "界".repeat(300)] {
-            assert!(ev_store::memory::check_text(&text).is_ok());
-        }
-        assert!(ev_store::memory::check_text(&"界".repeat(301)).is_err());
-        assert_eq!(
-            ev_store::memory::normalize_tags(&[
-                format!("{}Docs{}", " ".repeat(40), " ".repeat(40)),
-                " ".into(),
-                "DOCS".into(),
-            ])
-            .unwrap(),
-            ["docs"]
-        );
-        assert!(ev_store::memory::normalize_tags(&["t".repeat(33)]).is_err());
     }
 
     #[test]

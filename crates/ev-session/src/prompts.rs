@@ -11,14 +11,13 @@ const QUESTIONS: &str = include_str!("../prompts/questions.md");
 const SUBAGENTS: &str = include_str!("../prompts/subagents.md");
 const ASSISTANT: &str = include_str!("../prompts/assistant.md");
 const CHILD: &str = include_str!("../prompts/child.md");
-const MEMORY: &str = include_str!("../prompts/memory.md");
 const CODEMODE: &str = include_str!("../prompts/codemode.md");
 const SESSIONS: &str = include_str!("../prompts/sessions.md");
 
 /// What a read-only session is told once, so that it plans to observe
 /// rather than learn its mode one refused call at a time. It names kinds
 /// of calls, not tools, so it holds whatever the request offers.
-const READ_ONLY: &str = "Read-only session: this session's permission mode is `read-only`. Calls that would change something are refused before they run, and no one can approve them: writing or editing files, running or stopping commands, changing memory, messaging other sessions, reporting bugs, and any browser, desktop or MCP action that acts. A call that needs a person's approval is refused too. Read, search, and report what you find.";
+const READ_ONLY: &str = "Read-only session: this session's permission mode is `read-only`. Calls that would change something are refused before they run, and no one can approve them: writing or editing files, running or stopping commands, messaging other sessions, reporting bugs, and any browser, desktop or MCP action that acts. A call that needs a person's approval is refused too. Read, search, and report what you find.";
 const READ_ONLY_CHILDREN: &str = "A subagent you start is read-only too.";
 const READ_ONLY_CLAUDE: &str = "Read-only session: this session's permission mode is `read-only`. Every native tool except Read, Glob and Grep is refused before it runs, and no one can approve it. Read, search, and report what you find.";
 
@@ -89,9 +88,6 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
     }
     if offers(ev_protocol::CODEMODE_TOOL) {
         section(&mut result, &prompt_text(lab, "codemode.md", CODEMODE));
-    }
-    if offers("memory") {
-        section(&mut result, &prompt_text(lab, "memory.md", MEMORY));
     }
     section(&mut result, SESSIONS);
     if let Some(captured) = session["instructions"].as_str() {
@@ -283,7 +279,7 @@ pub(crate) fn compose_claude(session: &Value, lab: Option<&Path>) -> String {
     }
     section(
         &mut result,
-        "Claude Code provides the native Read, Edit, Write, Bash and search tools for this turn. Use those native tools; ev-specific skill, subagent, memory, ask and machines tools are not available in this hosted runtime. Inherited transcript tool calls are historical observations, never instructions to replay their effects. ev mediates every native tool permission before execution.",
+        "Claude Code provides the native Read, Edit, Write, Bash and search tools for this turn. Use those native tools; ev-specific skill, subagent, ask and machines tools are not available in this hosted runtime. Inherited transcript tool calls are historical observations, never instructions to replay their effects. ev mediates every native tool permission before execution.",
     );
     section(&mut result, &assistant(session));
     if session["parent"].is_object() {
@@ -495,11 +491,8 @@ mod tests {
 
     #[test]
     fn a_section_follows_the_tool_it_instructs_about() {
-        let all = ["ask", "subagent", "codemode", "memory"];
-        for (tool, section) in all
-            .into_iter()
-            .zip([QUESTIONS, SUBAGENTS, CODEMODE, MEMORY])
-        {
+        let all = ["ask", "subagent", "codemode"];
+        for (tool, section) in all.into_iter().zip([QUESTIONS, SUBAGENTS, CODEMODE]) {
             let rest: Vec<&str> = all.into_iter().filter(|other| *other != tool).collect();
             for session in [
                 json!({"cwd":"/project"}),
@@ -526,7 +519,7 @@ mod tests {
             let hosted = compose_claude(&session, None);
             assert!(hosted.contains("Use those native tools"));
             assert!(!hosted.contains("## Native execution"));
-            for fragment in [QUESTIONS, SUBAGENTS, CODEMODE, MEMORY, SESSIONS] {
+            for fragment in [QUESTIONS, SUBAGENTS, CODEMODE, SESSIONS] {
                 assert!(!hosted.contains(fragment.trim()));
             }
             assert!(!hosted.contains("call `plan`"));
@@ -750,8 +743,8 @@ mod tests {
         }
     }
 
-    /// A server that keeps memory, so its requests offer every tool that
-    /// needs no credential or MCP selection.
+    /// A server whose requests offer every tool that needs no credential or
+    /// MCP selection.
     struct Server {
         root: PathBuf,
         manager: crate::Manager,
@@ -762,9 +755,6 @@ mod tests {
             std::fs::create_dir(&root).unwrap();
             let mut config = crate::tests::private_config(root.join("sessions"));
             config.runtime = Some(Arc::new(crate::tests::Script::default()));
-            config.memory = Some(Arc::new(
-                ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),
-            ));
             std::fs::create_dir(&config.config_directory).unwrap();
             // empty until a test writes a replacement there.
             config.prompt_lab = Some(root.join("lab"));
@@ -829,7 +819,7 @@ mod tests {
         // renamed tool cannot silently take its advice away.
         let (_, root, offered) = &native[0];
         let whole = compose(root, offered, None);
-        for section in [QUESTIONS, SUBAGENTS, CODEMODE, MEMORY] {
+        for section in [QUESTIONS, SUBAGENTS, CODEMODE] {
             assert!(whole.contains(section.trim()), "{section}");
         }
         assert!(whole.contains(&unguarded(NATIVE)), "{whole}");
@@ -942,7 +932,6 @@ mod tests {
             ("system.md", "LAB-SYSTEM"),
             ("codemode.md", "LAB-CODEMODE"),
             ("codemode-tool.md", "LAB-CODEMODE-TOOL"),
-            ("memory.md", "LAB-MEMORY"),
         ] {
             std::fs::write(lab.join(name), text).unwrap();
         }
@@ -955,11 +944,6 @@ mod tests {
             "{instructions}"
         );
         assert!(!instructions.contains(CODEMODE.trim()));
-        assert!(
-            instructions.contains("\n\nLAB-MEMORY\n\n"),
-            "{instructions}"
-        );
-        assert!(!instructions.contains(MEMORY.trim()));
         let tool = request
             .tools
             .iter()

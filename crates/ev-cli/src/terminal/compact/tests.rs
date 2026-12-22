@@ -440,7 +440,7 @@ fn compact_test_failures_name_the_case_before_runner_output() {
 
 #[test]
 fn long_failures_keep_the_command_and_a_bounded_diagnostic() {
-    let error = "error: this session is read-only: its permission mode refuses every call that would change files, run or stop commands, change memory, or message other sessions, and every call that needs a person's approval; no one is asked. Do not retry it; read, search, and report instead";
+    let error = "error: this session is read-only: its permission mode refuses every call that would change files, run or stop commands, or message other sessions, and every call that needs a person's approval; no one is asked. Do not retry it; read, search, and report instead";
     for width in [30, 60, 94] {
         for (parent, name, args, hint) in [
             ("", "shell", json!({"command":"pwd"}), "pwd"),

@@ -2361,9 +2361,9 @@ fn model_cannot_execute_host_tool_that_was_not_offered() {
     let script = Script::new(vec![Message {
         role: "assistant".into(),
         tool_calls: vec![ToolCall {
-            id: "hidden-memory".into(),
-            name: "memory".into(),
-            arguments: json!({"action":"write","text":"unoffered mutation"}),
+            id: "hidden-decide".into(),
+            name: "decide".into(),
+            arguments: json!({}),
         }],
         ..Default::default()
     }]);
@@ -2374,11 +2374,10 @@ fn model_cannot_execute_host_tool_that_was_not_offered() {
     assert!(
         events
             .iter()
-            .any(|event| event["message"]["tool_call_id"] == "hidden-memory"
+            .any(|event| event["message"]["tool_call_id"] == "hidden-decide"
                 && event["message"]["failed"] == true
                 && text(&event["message"], "text").contains("not offered"))
     );
-    assert!(!events.iter().any(|event| event["type"] == "memory"));
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

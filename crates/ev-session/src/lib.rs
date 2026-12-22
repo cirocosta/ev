@@ -24,7 +24,6 @@ mod journal;
 mod lifecycle;
 mod transcript_read;
 use lifecycle::CreateIdentity;
-mod memory;
 mod operations;
 mod origins;
 mod peers;
@@ -46,7 +45,7 @@ mod unload;
 mod voice;
 mod volumes;
 pub(crate) use background::AuditBudget;
-pub use background::{Background, BackgroundConfig, MemoryPeer, MemoryPeers};
+pub use background::{Background, BackgroundConfig};
 pub(crate) use unload::UNLOAD_AFTER;
 
 pub use error::{ErrorCode, Result, SessionError};
@@ -103,7 +102,6 @@ pub struct Config {
     pub(crate) prompt_lab: Option<PathBuf>,
     pub(crate) claude_executable: Option<PathBuf>,
     pub(crate) bugs: Option<Arc<bugs::BugService>>,
-    pub memory: Option<Arc<ev_store::memory::Store>>,
     #[cfg(test)]
     pub(crate) background_auditor: Option<Arc<background::TestAuditor>>,
     pub changed: Option<Changed>,
@@ -140,7 +138,6 @@ impl Config {
                 environment: std::env::vars().collect(),
             }),
             runtime: None,
-            memory: None,
             #[cfg(test)]
             background_auditor: None,
             changed: None,
@@ -1515,7 +1512,6 @@ pub struct Session {
     /// Optional decoder help, used only after releasing the owner lock.
     skill_matches: Mutex<ev_protocol::authority::SkillMatches>,
     blob_lock: Mutex<()>,
-    memory_edits: Mutex<()>,
     lifecycle: Mutex<()>,
     /// Held while a pod session's workspace is copied into its volume.
     checkpoint: Mutex<()>,
@@ -1780,7 +1776,6 @@ impl Session {
             ask_answered: AtomicBool::new(false),
             pod_freed: AtomicBool::new(false),
             pod_freeing: std::sync::RwLock::new(()),
-            memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
             manager: Mutex::new(Some(Arc::downgrade(&manager.0))),
             follower: Mutex::default(),

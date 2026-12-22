@@ -809,22 +809,12 @@ fn shutdown_cancels_provider_preparation_even_for_a_manual_call() {
 }
 
 #[test]
-fn failed_scheduler_join_still_joins_sync_worker_and_closes_companions() {
+fn failed_scheduler_join_still_closes_companions() {
     let (root, manager, background) = fixture(Script::default(), 10);
     let id = new_id();
     drop(background.companion(&id).unwrap());
-    let joined = Arc::new(AtomicBool::new(false));
-    let completed = joined.clone();
-    let stopped = background.clone();
     *lock(&background.worker) = Some(thread::spawn(|| panic!("injected scheduler failure")));
-    *lock(&background.memory_worker) = Some(thread::spawn(move || {
-        while !stopped.stopped.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(2));
-        }
-        completed.store(true, Ordering::Release);
-    }));
     assert!(background.shutdown().is_err());
-    assert!(joined.load(Ordering::Acquire));
     assert_eq!(lock(&background.companions).len(), 0);
     let path = manager
         .config
