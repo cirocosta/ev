@@ -87,6 +87,8 @@ pub struct PullActions {
 pub struct PullWrite {
     pub id: String,
     pub number: u64,
+    /// The GitHub account the reader saw when asking for this write.
+    pub expected_login: String,
     #[serde(flatten)]
     pub change: PullChange,
 }
@@ -252,13 +254,14 @@ mod tests {
             serde_json::to_value(PullWrite {
                 id: "a".into(),
                 number: 3,
+                expected_login: "me".into(),
                 change,
             })
             .unwrap()
         };
         assert_eq!(
             write(PullChange::Comment { body: "hi".into() }),
-            json!({"id": "a", "number": 3, "kind": "comment.create", "body": "hi"})
+            json!({"id": "a", "number": 3, "expected_login":"me", "kind": "comment.create", "body": "hi"})
         );
         assert_eq!(
             write(PullChange::Review {
@@ -267,7 +270,7 @@ mod tests {
                 review_login: "me".into(),
                 body: String::new(),
             }),
-            json!({"id": "a", "number": 3, "kind": "review.create", "event": "APPROVE",
+            json!({"id": "a", "number": 3, "expected_login":"me", "kind": "review.create", "event": "APPROVE",
                 "commit_id": "c", "review_login": "me"})
         );
         assert_eq!(
@@ -276,7 +279,7 @@ mod tests {
                 base: "main".into(),
                 merge_method: "squash".into(),
             }),
-            json!({"id": "a", "number": 3, "kind": "pull.merge", "commit_id": "c", "base": "main",
+            json!({"id": "a", "number": 3, "expected_login":"me", "kind": "pull.merge", "commit_id": "c", "base": "main",
                 "merge_method": "squash"})
         );
     }

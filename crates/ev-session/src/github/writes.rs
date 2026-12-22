@@ -48,6 +48,9 @@ pub struct OperationRequest {
     pub event: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_login: Option<String>,
+    /// The viewer an interactive client based its write on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_login: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,6 +299,15 @@ impl Service {
                 Some(access) => access,
                 None => self.access(owner, name).await?,
             };
+            if request
+                .expected_login
+                .as_ref()
+                .is_some_and(|expected| !expected.eq_ignore_ascii_case(&access.login))
+            {
+                return Err(SessionError::conflict(
+                    "the GitHub account changed; nothing was sent",
+                ));
+            }
             let record = Record {
                 repository: access.repository(),
                 request,
@@ -351,7 +363,7 @@ impl Service {
                     Err(error) => result["ready_observation_error"] = json!(error.message),
                 }
             }
-        } else if record.phase == Phase::Unknown
+        } else if matches!(record.phase, Phase::Claimed | Phase::Unknown)
             && let Some(receipt) = self.reconcile(&record).await
         {
             result["observed_receipt"] = receipt;
@@ -586,6 +598,10 @@ impl Service {
                 ErrorCode::Forbidden,
                 "the server's GitHub credential or API address changed after this write was submitted; nothing was sent",
             );
+            return self.reject(record, &error).await.map(ControlFlow::Break);
+        }
+        if !access.login.eq_ignore_ascii_case(&record.login) {
+            let error = SessionError::conflict("the GitHub account changed; nothing was sent");
             return self.reject(record, &error).await.map(ControlFlow::Break);
         }
         if record.request.explicit_labels() || record.request.labeled_create() {
@@ -1755,10 +1771,17 @@ pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
         "issue.update" | "pull.update" => {
             (&["number", "title", "body", "state", "expect"], &["number"])
         }
-        "comment.create" => (&["number", "body"], &["number", "body"]),
+        "comment.create" => (&["number", "body", "expected_login"], &["number", "body"]),
         "comment.update" => (&["comment_id", "body", "expect"], &["comment_id", "body"]),
         "review.create" => (
-            &["number", "commit_id", "event", "body", "review_login"],
+            &[
+                "number",
+                "commit_id",
+                "event",
+                "body",
+                "review_login",
+                "expected_login",
+            ],
             &["number", "commit_id", "event", "review_login"],
         ),
         "review_comment.create" => {
@@ -1769,10 +1792,16 @@ pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
             &["number", "comment_id", "body"],
             &["number", "comment_id", "body"],
         ),
-        "pull.merge" => {
-            let fields = &["number", "commit_id", "base", "merge_method"];
-            (fields, fields)
-        }
+        "pull.merge" => (
+            &[
+                "number",
+                "commit_id",
+                "base",
+                "merge_method",
+                "expected_login",
+            ],
+            &["number", "commit_id", "base", "merge_method"],
+        ),
         "pull.mark_ready" => {
             let fields = &["number", "pull_node_id", "viewer_node_id"];
             (fields, fields)
@@ -1799,6 +1828,12 @@ fn check_review_summary(r: &OperationRequest) -> Result<()> {
 #[allow(clippy::too_many_lines)] // one line per field, in one table
 fn validate_fields(r: &OperationRequest) -> Result<()> {
     let (takes, needs) = write_fields(&r.kind)?;
+    if r.expected_login
+        .as_ref()
+        .is_some_and(|login| login.trim().is_empty())
+    {
+        return Err(SessionError::invalid("expected_login must be nonempty"));
+    }
     check_review_summary(r)?;
     let filled = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
     let fields = [
@@ -1851,6 +1886,11 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
             "review_login",
             r.review_login.is_some(),
             filled(&r.review_login),
+        ),
+        (
+            "expected_login",
+            r.expected_login.is_some(),
+            filled(&r.expected_login),
         ),
         ("state", r.state.is_some(), r.state.is_some()),
         ("head", r.head.is_some(), filled(&r.head)),

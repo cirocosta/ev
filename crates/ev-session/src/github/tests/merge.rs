@@ -139,6 +139,28 @@ fn a_lost_reply_counts_only_a_merge_by_the_same_account() {
 }
 
 #[test]
+fn a_desk_write_does_not_enter_the_ledger_under_another_account() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    for mut write in [merge(), comment_request(&"d4".repeat(16), "hello")] {
+        write.expected_login = Some("old-viewer".into());
+        let id = write.id.clone();
+        let error = run(owner.submit(OWNER, REPO, "desk", write)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(
+            !home
+                .path()
+                .join("state/operations")
+                .join(format!("{id}.json"))
+                .exists()
+        );
+    }
+    assert_eq!(fixture.count("PUT", MERGE), 0);
+    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 0);
+}
+
+#[test]
 fn a_merge_needs_its_head_and_a_method_github_has() {
     let fixture = Fixture::start(route);
     let home = home();
@@ -244,11 +266,25 @@ fn an_observed_merge_receipt_does_not_send_or_settle_the_ledger() {
         .path()
         .join("state/operations")
         .join(format!("{}.json", merge().id));
-    let before = std::fs::read(&path).unwrap();
+    for phase in ["unknown", "claimed"] {
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        record["phase"] = json!(phase);
+        ev_store::fs::replace(&path, record.to_string().as_bytes()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let observed = run(owner.observe_operation(OWNER, REPO, &merge().id)).unwrap();
+        assert_eq!(observed["phase"], phase);
+        assert_eq!(observed["observed_receipt"]["merged"], true);
+        assert_eq!(
+            observed["observed_receipt"]["requested_merge_method"],
+            "squash"
+        );
+        assert!(observed["observed_receipt"].get("merge_method").is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    fixture.world.lock().unwrap().extra["pull"]["base"] =
+        json!({"ref":"other","repo":{"full_name":"o/r"}});
     let observed = run(owner.observe_operation(OWNER, REPO, &merge().id)).unwrap();
-    assert_eq!(observed["phase"], "unknown");
-    assert_eq!(observed["observed_receipt"]["merged"], true);
-    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(observed.get("observed_receipt").is_none());
     assert_eq!(fixture.count("PUT", MERGE), 1);
 }
 
