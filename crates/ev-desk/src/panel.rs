@@ -151,12 +151,17 @@ fn page_scope(serial: u64) -> Id {
 }
 
 /// Moves the unsent words of `key` from one window to the other: they are
-/// the conversation's, and the main window keeps them through a quit.
+/// the conversation's, and the main window keeps them through a quit. It can
+/// have gone on in `key` since they were left in the session before.
 pub(crate) fn move_words(from: &mut Desk, to: &mut Desk, key: &SessionKey) {
-    if let Some(text) = from.take_words(key)
-        && let Some(text) = to.give_words(key, text)
-    {
-        from.give_words(key, text);
+    for left in [Some(key.clone()), from.earlier_chapter(key)] {
+        let Some(left) = left else { return };
+        if let Some(text) = from.take_words(&left) {
+            if let Some(text) = to.give_words(key, text) {
+                from.give_words(&left, text);
+            }
+            return;
+        }
     }
 }
 
@@ -245,7 +250,11 @@ impl Desk {
     /// keeps them. A box that holds something else gives them back.
     pub(crate) fn give_words(&mut self, key: &SessionKey, text: String) -> Option<String> {
         match self.tabs.find(key).and_then(|at| self.tabs.get_mut(at)) {
-            Some(tab) if tab.data.composer.has_local_work() => return Some(text),
+            Some(tab)
+                if tab.data.composer.has_local_work() || tab.data.composer.draft_unavailable =>
+            {
+                return Some(text);
+            }
             Some(tab) => tab.data.composer.field.set_text(&text),
             None => {
                 let kept = self.restored.session_for_tab(key);

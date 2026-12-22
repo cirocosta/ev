@@ -140,7 +140,8 @@ impl Shell {
         desk.keys = main.keys.clone();
         desk.set_compact(main.compact());
         desk.keep_questions_with(main);
-        if let Some(key) = desk.own_assistant() {
+        // the first time, the panel has no list of the sessions yet
+        if let Some(key) = main.own_assistant() {
             panel::move_words(main, desk, &key);
         }
         desk.panel_shown(true);
@@ -169,7 +170,7 @@ impl Shell {
             if let Some((window, main)) = &mut self.main {
                 let main = main.app_mut();
                 main.set_compact(desk.compact());
-                if let Some(key) = desk.own_assistant() {
+                if let Some(key) = desk.panel_session().or_else(|| main.own_assistant()) {
                     panel::move_words(desk, main, &key);
                 }
                 frame(host, *window);
@@ -204,6 +205,15 @@ impl Shell {
             .and_then(|(_, main)| main.app_mut().take_panel_place());
         if let Some(place) = place {
             self.toggle(host, &place);
+        }
+        // only the main window saves what is not sent, and it looks for
+        // changes again before it ends
+        if self
+            .main
+            .as_ref()
+            .is_some_and(|(_, main)| main.app().quitting())
+        {
+            self.hide(host);
         }
         let Some(pane) = &mut self.pane else { return };
         for act in pane.driver.app_mut().panel_acts() {

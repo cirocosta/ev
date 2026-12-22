@@ -394,6 +394,17 @@ fn a_fork_of_the_panel_does_not_take_another_draft() {
     assert!(said.contains("draft"), "{said:?}");
 }
 
+/// A saved draft that is not read yet looks like an empty box.
+#[test]
+fn words_do_not_replace_a_draft_that_is_still_read() {
+    let own = SessionKey::new("local", "assistant");
+    let mut main = main_with("");
+    composer(&mut main).draft_unavailable = true;
+    let back = main.desk().give_words(&own, "from the panel".into());
+    assert_eq!(back.as_deref(), Some("from the panel"));
+    assert_eq!(composer(&mut main).field.text(), "");
+}
+
 /// A job waits for its session. If the reader goes elsewhere meanwhile, it
 /// must not be done to what they look at then.
 #[test]
@@ -405,6 +416,29 @@ fn a_job_is_dropped_when_its_session_left_the_screen() {
     main.desk().run_panel_job();
     settle(&mut main);
     assert_eq!(main.desk().views().iter().count(), 0);
+}
+
+/// The words were left in a session that closed since: they are the
+/// conversation's, and go on where it does.
+#[test]
+fn unsent_words_follow_the_conversation_to_its_next_session() {
+    let (old, new) = (
+        SessionKey::new("local", "assistant"),
+        SessionKey::new("local", "later"),
+    );
+    let setup = Setup::new(Arc::new(Fixture(Talk::Later)));
+    let mut main = Window::new(setup, 900, 700, false);
+    settle(&mut main);
+    assert_eq!(main.desk().own_assistant().as_ref(), Some(&new));
+    assert!(main.desk().give_words(&old, "look at".into()).is_none());
+    // the panel opens for the first time: it knows no sessions yet
+    let mut setup = Setup::new(Arc::new(Fixture(Talk::Later)));
+    setup.panel = true;
+    let mut panel = Window::new(setup, 464, 694, false);
+    crate::panel::move_words(main.desk(), panel.desk(), &new);
+    assert_eq!(main.desk().restored.session_for_tab(&old).draft, "");
+    let kept = panel.desk().restored.session_for_tab(&new).draft;
+    assert_eq!(kept, "look at");
 }
 
 #[test]

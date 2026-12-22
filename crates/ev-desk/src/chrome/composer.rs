@@ -894,6 +894,9 @@ impl Composer {
     /// All there is here is words in the box, which any box can take.
     pub(crate) fn only_words(&self) -> bool {
         self.can_hand_on()
+            // it may be sent already: only this box can ask for the same
+            // input again
+            && !self.has_uncertain_input_retry()
             && self.attach.is_empty()
             && self.draft.is_none()
             && self.aim.is_none()

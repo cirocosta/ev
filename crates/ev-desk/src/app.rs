@@ -1192,6 +1192,11 @@ impl Desk {
         self.sidebar_width
     }
 
+    /// A quit has begun, and saves what is open.
+    pub(crate) fn quitting(&self) -> bool {
+        self.system_quit.is_some()
+    }
+
     /// Whether the window asked to quit (headless runs record it).
     pub fn quit_requested(&self) -> bool {
         self.quit_requested
