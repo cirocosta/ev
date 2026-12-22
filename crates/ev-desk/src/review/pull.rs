@@ -217,7 +217,8 @@ impl Pull {
             return None;
         }
         let scope = self.start_scope()?.clone();
-        Some(Request::Write(scope, self.act.send(ticket)?))
+        let write = self.act.send(ticket, &scope)?;
+        Some(Request::Write(scope, write))
     }
 
     /// Adopts one reply. The ticket, the target and the route are the fences:
@@ -285,7 +286,10 @@ impl Pull {
                         if let (Some(overview), Some(url)) = (&mut overview, &self.url) {
                             overview.keep_links(url);
                         }
-                        self.act.offer(Offer::new(conversation));
+                        self.act.offer(
+                            Offer::new(conversation),
+                            self.scope.as_ref().expect("validated scope").clone(),
+                        );
                         self.detail = Some(Arc::clone(&reply));
                         self.overview = overview;
                         self.target_confirmed = true;
@@ -1091,6 +1095,70 @@ mod tests {
             overview: None,
             files: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_lost_write_cannot_be_retried_on_a_replacement_route() {
+        let mut pull = loaded();
+        pull.act.queue_fixture_comment();
+        let Some(Request::Write(original, first)) = pull.write(10) else {
+            panic!("first write");
+        };
+        let uncertain = |id: &str| PullsAnswer {
+            reply: Ok(Arc::new(Reply::Written(
+                serde_json::from_value(serde_json::json!({"id":id,"phase":"unknown"})).unwrap(),
+            ))),
+            overview: None,
+            files: Vec::new(),
+        };
+        assert!(pull.answer(10, uncertain(&first.id)));
+        pull.act.retry_fixture_write();
+        let Some(Request::Write(scope, retry)) = pull.write(11) else {
+            panic!("same-route retry");
+        };
+        assert_eq!(scope, original);
+        assert_eq!(retry, first);
+        assert!(pull.answer(11, uncertain(&first.id)));
+
+        // The checkout resolves to the same GitHub repo on a replacement
+        // endpoint. Its write ledger may not have the first operation.
+        pull.request_refresh();
+        assert!(matches!(
+            pull.request("root", 12),
+            Some(Request::Resolve(_))
+        ));
+        let (replacement, _retire) = ev_live::DirectoryRoute::staged();
+        let newer = Scope {
+            route: replacement,
+            ..original
+        };
+        assert!(pull.answer(
+            12,
+            PullsAnswer {
+                reply: Ok(Arc::new(Reply::Resolved(newer))),
+                overview: None,
+                files: Vec::new(),
+            }
+        ));
+        assert!(matches!(
+            pull.request("root", 13),
+            Some(Request::Conversation(_, 42))
+        ));
+        assert!(pull.answer(
+            13,
+            PullsAnswer {
+                reply: Ok(Arc::new(Reply::Conversation(Box::new(
+                    serde_json::from_value(conversation_value()).unwrap()
+                )))),
+                overview: None,
+                files: Vec::new(),
+            }
+        ));
+        pull.act.retry_fixture_write();
+        assert!(
+            pull.write(14).is_none(),
+            "never send the ambiguous write through a new ledger"
+        );
     }
 
     #[test]
