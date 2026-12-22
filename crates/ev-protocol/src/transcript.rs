@@ -2,12 +2,11 @@ use std::collections::HashMap;
 use std::ops::Bound::{Included, Unbounded};
 
 use crate::event::{
-    Answer, Approval, Attachment, Decision, Event, Fact, Facts, MEMORY_HEADER, MEMORY_SEARCH, Mark,
-    MemoryFacts, Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall,
-    Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD,
-    TYPE_INPUT, TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START,
-    TYPE_VOICE, Time, ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE, Voice,
-    VoiceInput, WorkspaceError,
+    Answer, Approval, Attachment, Decision, Event, Facts, Mark, Message, ModelCall, Plan, Question,
+    ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE,
+    TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_QUESTION,
+    TYPE_TURN_END, TYPE_TURN_START, TYPE_VOICE, Time, ToolCall, TurnEnd, VOICE_END, VOICE_START,
+    VOICE_UTTERANCE, Voice, VoiceInput, WorkspaceError,
 };
 use crate::state::{FoldError, Moved, State};
 
@@ -25,8 +24,6 @@ pub struct Transcript {
     pub prompts: Vec<(u64, Time, std::sync::Arc<crate::Prompt>)>,
     /// The reviews that inputs carried, by input id, in order.
     pub reviews: Vec<(String, Review)>,
-    /// The facts the session saw or wrote, in the order it met them.
-    pub memory: Vec<MemoryUse>,
     /// The voice delegations that inputs carried out, by input id.
     pub voice: HashMap<String, VoiceInput>,
     /// Immutable plan evidence for the active goal, derived from its input event.
@@ -160,36 +157,6 @@ struct Spawn {
     entry: usize,
     item: usize,
     delegation: Option<usize>,
-}
-
-/// How a session met one fact: the fact as its log last showed it, where
-/// a memory message or search first showed it to the model, and where a
-/// memory call of the session last wrote it, by entry and item.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MemoryUse {
-    pub fact: Fact,
-    pub recalled: Option<(usize, usize)>,
-    pub written: Option<(usize, usize)>,
-    /// The action of that last memory call: add, update, or forget.
-    pub action: String,
-}
-
-impl MemoryUse {
-    fn new(fact: Fact) -> Self {
-        Self {
-            fact,
-            recalled: None,
-            written: None,
-            action: String::new(),
-        }
-    }
-
-    fn recalled(fact: Fact, at: (usize, usize)) -> Self {
-        Self {
-            recalled: Some(at),
-            ..Self::new(fact)
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -410,12 +377,6 @@ pub enum Item {
         time: Time,
         question: Question,
         answer: Option<Answer>,
-    },
-    /// What ev showed the model of its memory before a turn's input or
-    /// after a compaction.
-    Memory {
-        time: Time,
-        recall: Recall,
     },
     Note(Note),
 }
@@ -905,11 +866,6 @@ impl Transcript {
                 }
                 return Rest::Message;
             }
-            TYPE_MEMORY => {
-                if let Some(v) = &e.memory {
-                    self.met(MemoryUse::new(v.fact.clone()));
-                }
-            }
             crate::TYPE_DELEGATION => self.delegation(e),
             crate::TYPE_CODEMODE_CALL => {
                 if let Some(c) = &e.codemode_call {
@@ -1025,57 +981,6 @@ impl Transcript {
                 time: e.time,
                 origin: origin.clone(),
             }));
-        }
-    }
-
-    /// Notes the facts that a memory message or a memory call's result
-    /// showed or wrote: the last item of the open turn, or the call whose
-    /// result just arrived.
-    fn index_memory(&mut self, recall: Vec<Fact>, result: Option<(String, MemoryFacts)>) {
-        let entry = self.entries.len().saturating_sub(1);
-        let Some(Entry::Turn(turn)) = self.entries.last() else {
-            return;
-        };
-        if turn.end.is_some() {
-            return;
-        }
-        let recalled = (entry, turn.items.len().saturating_sub(1));
-        let matched = result.and_then(|(call, facts)| {
-            turn.items
-                .iter()
-                .rposition(|it| matches!(it, Item::Tool(tool) if tool.call.id == call))
-                .map(|item| ((entry, item), facts))
-        });
-        for fact in recall {
-            self.met(MemoryUse::recalled(fact, recalled));
-        }
-        if let Some((at, facts)) = matched {
-            for fact in facts.facts {
-                self.met(if facts.action == MEMORY_SEARCH {
-                    MemoryUse::recalled(fact, at)
-                } else {
-                    MemoryUse {
-                        written: Some(at),
-                        action: facts.action.clone(),
-                        ..MemoryUse::new(fact)
-                    }
-                });
-            }
-        }
-    }
-
-    /// Keeps the newest sight of a fact, where the session first saw it,
-    /// and where and how it last wrote it.
-    fn met(&mut self, seen: MemoryUse) {
-        let Some(u) = self.memory.iter_mut().find(|u| u.fact.id == seen.fact.id) else {
-            self.memory.push(seen);
-            return;
-        };
-        u.fact = seen.fact;
-        u.recalled = u.recalled.or(seen.recalled);
-        u.written = seen.written.or(u.written);
-        if !seen.action.is_empty() {
-            u.action = seen.action;
         }
     }
 
@@ -1449,28 +1354,14 @@ impl Transcript {
         }));
     }
 
-    /// Adds a message, then notes the memory it showed or wrote.
+    /// Adds a message, then settles the spawns and delegations it moved.
     fn message(&mut self, seq: u64, time: Time, m: Message) {
-        // keep just the facts the index needs once the items are in place.
-        let recall = m
-            .memory
-            .as_ref()
-            .map_or_else(Vec::new, |recall| recall.facts.clone());
-        let result = m
-            .facts
-            .as_ref()
-            .and_then(|facts| facts.memory.as_ref())
-            .filter(|_| !m.failed)
-            .map(|facts| (m.tool_call_id.clone(), facts.clone()));
         let spawns = self.spawns.len();
         // a delivered report is no longer paused.
         let delivered = (!m.delegation.is_empty())
             .then(|| self.delegation_children.get(&m.delegation).copied())
             .flatten();
         self.add_message(seq, time, m);
-        if !recall.is_empty() || result.is_some() {
-            self.index_memory(recall, result);
-        }
         // a call that comes after its delegation shows it at once, so a
         // raw result never lands on a spawn that has a delegation.
         self.match_spawns(spawns, time);
@@ -1680,13 +1571,6 @@ impl Transcript {
             .then(|| self.state.input_source(&m.input))
             .flatten();
         match m.role.as_str() {
-            ROLE_USER if m.memory.is_some() || m.text.starts_with(MEMORY_HEADER) => {
-                turn.items.push(Item::Memory {
-                    time,
-                    recall: m.memory.unwrap_or_default(),
-                });
-                self.changes.mark(entry, Some(turn.items.len() - 1));
-            }
             ROLE_USER => {
                 turn.items.push(Item::User {
                     seq,

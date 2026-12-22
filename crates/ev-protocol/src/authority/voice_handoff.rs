@@ -88,7 +88,6 @@ impl AuthoritativeState {
                 || value.is_empty()
                 || message["interrupted"] == true
                 || message["voice"] == true
-                || message["memory"].is_object()
                 || !text(message, "skill").is_empty()
             {
                 continue;
@@ -137,7 +136,6 @@ mod tests {
         state.message_records = vec![
             json!({"role":"user","text":"compacted old"}),
             json!({"role":"tool","text":"tool secret"}),
-            json!({"role":"user","text":"memory secret","memory":{}}),
             json!({"role":"user","text":"voice secret","voice":true}),
             json!({"role":"user","text":"skill secret","skill":"s"}),
             json!({"role":"assistant","text":"interrupted secret","interrupted":true}),

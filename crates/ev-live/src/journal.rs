@@ -37,8 +37,6 @@ pub struct JournalLine {
     pub parts: Box<[Part]>,
     /// The skill whose text the line has.
     skill: Option<Box<str>>,
-    /// Memories that matched and did not fit.
-    held_back: u32,
     /// The model that a reply's reasoning goes back to.
     reasoner: Option<Box<str>>,
     /// The input it is, or that it delivers.
@@ -402,18 +400,6 @@ impl Journal {
                 });
             }
         }
-        for line in had().filter(|line| line.held_back > 0) {
-            let count = line.held_back;
-            absent.push(Absent {
-                label: format!("Memories left out ({count})"),
-                detail: "they matched, but did not fit".into(),
-                note: format!(
-                    "{count} matching memor{} left out to save room.",
-                    if count == 1 { "y was" } else { "ies were" }
-                ),
-                seq: line.seq,
-            });
-        }
         if request.images_left_out > 0 {
             let count = request.images_left_out;
             absent.push(Absent {
@@ -577,7 +563,6 @@ impl JournalReader {
             role: told.role,
             parts: told.parts.into(),
             skill: told.skill,
-            held_back: told.held_back,
             reasoner: told.reasoner,
             input: told.input,
             words: Box::default(),
@@ -668,7 +653,6 @@ struct Told {
     role: Role,
     parts: Vec<Part>,
     skill: Option<Box<str>>,
-    held_back: u32,
     reasoner: Option<Box<str>>,
     input: Option<Box<str>>,
 }
@@ -746,7 +730,6 @@ fn tell(value: &Value) -> Told {
         role: Role::Own,
         parts: Vec::new(),
         skill: None,
-        held_back: 0,
         reasoner: None,
         input: None,
     };
@@ -849,11 +832,8 @@ pub fn grouped(n: u64) -> String {
 
 fn message(body: &Value, told: &mut Told) {
     let (role, text) = (str_of(body, "role"), str_of(body, "text"));
-    let facts = body["memory"]["facts"].as_array();
     let what = if body["human_shell"] == true {
         "your shell"
-    } else if facts.is_some() || body["memory"]["forgotten"].is_array() {
-        "memory"
     } else if !str_of(body, "skill").is_empty() {
         "skill"
     } else if body["planning"] == true {
@@ -872,29 +852,16 @@ fn message(body: &Value, told: &mut Told) {
         Role::Record
     };
     told.input = id_of(body, "input");
-    told.held_back =
-        size(usize::try_from(body["memory"]["more"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX));
     let calls = body["tool_calls"].as_array().map_or(&[][..], Vec::as_slice);
     let mut words = vec![text.to_owned()];
-    match what {
-        "memory" => {
-            let count = facts.map_or(0, Vec::len);
-            words = vec![format!(
-                "{count} memor{}",
-                if count == 1 { "y" } else { "ies" }
-            )];
-        }
-        "skill" => {
-            told.skill = Some(str_of(body, "skill").into());
-            words = vec![str_of(body, "skill").into()];
-        }
-        _ => {}
+    if what == "skill" {
+        told.skill = Some(str_of(body, "skill").into());
+        words = vec![str_of(body, "skill").into()];
     }
     let label = match what {
         "user" => "You",
         "assistant" => "Reply",
         "tool" => "Tool result",
-        "memory" => "Memory",
         "skill" => "Skill",
         "planning" => "Planning",
         "subagent" => "Subagent",

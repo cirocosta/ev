@@ -508,20 +508,6 @@ fn body(body: &RowBody, out: &mut String) {
                 let _ = write!(out, " blob:{}", item.blob.get(..12).unwrap_or(&item.blob));
             }
         }
-        RowBody::Memory(memory) => {
-            let _ = write!(out, "[memory] {}", memory.label);
-            if let Some(available) = &memory.available {
-                let _ = write!(out, "  {available}");
-            }
-        }
-        RowBody::MemoryFact(fact) => {
-            let level = if fact.range.start == 0 {
-                &*fact.level
-            } else {
-                "continued"
-            };
-            let _ = write!(out, "[memory fact] {level}: {}", escape(fact.text()));
-        }
         RowBody::Note(n) => {
             let _ = write!(out, "[note {:?}] {}", n.kind, escape(&n.text));
             if !n.detail.is_empty() {

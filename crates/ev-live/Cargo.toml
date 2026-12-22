@@ -31,7 +31,6 @@ memchr = "2"
 parking_lot = "0.12"
 pulldown-cmark.workspace = true
 rustc-hash = "2.1"
-unicode-segmentation.workspace = true
 # the product reads a shell script with a Bash grammar to preview it.
 # a table column is as wide as its widest cell in display columns.
 unicode-width = "0.2"

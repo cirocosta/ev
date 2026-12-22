@@ -89,10 +89,6 @@ pub enum RowBody {
     /// The images a user message or a tool result carries, up to 40 to a
     /// row; the bytes are not here.
     Attachments(AttachmentsRow),
-    /// How many memories ev showed the model and how many it could search.
-    Memory(MemoryRow),
-    /// One bounded piece of a recorded recall's fact.
-    MemoryFact(MemoryFact),
     /// Errors, compaction, mail, discards, interruptions.
     Note(NoteRow),
     /// "Worked for 2m 5s" with its tokens, or the error that ended a turn.
@@ -591,7 +587,7 @@ impl DiffChunk {
 
 #[derive(Debug, PartialEq)]
 pub struct GroupHead {
-    /// "3 commands", "5 tool calls", "2 memory actions", or "2 thoughts"
+    /// "3 commands", "5 tool calls", or "2 thoughts"
     /// for a run with no calls.
     pub label: Arc<str>,
     /// One model progress note covering every displayed call.
@@ -815,40 +811,6 @@ pub struct ChildRef {
     pub task: Arc<str>,
     /// The delegation's status, such as `running` or `done`.
     pub status: Arc<str>,
-}
-
-#[derive(Debug)]
-pub struct MemoryFact {
-    pub level: Arc<str>,
-    pub source: Arc<str>,
-    pub range: Range<usize>,
-}
-
-impl PartialEq for MemoryFact {
-    fn eq(&self, other: &Self) -> bool {
-        // a rebuilt recall can allocate a fresh source for every fact.
-        // compare this piece once, regardless of the full fact's size.
-        self.range == other.range
-            && self.level == other.level
-            && (Arc::ptr_eq(&self.source, &other.source) || self.text() == other.text())
-    }
-}
-
-impl Eq for MemoryFact {}
-
-impl MemoryFact {
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.source[self.range.clone()]
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct MemoryRow {
-    /// "Recalled 3 memories".
-    pub label: Arc<str>,
-    /// Other searchable memories that were not part of this recall.
-    pub available: Option<Arc<str>>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

@@ -236,18 +236,6 @@ impl Deriver<'_> {
             for item in from..turn.items.len() {
                 self.rebuild_approved_call(entry, item);
             }
-            // a new recall adds its facts to the turn's first recall line;
-            // only the appended items are looked at for one
-            let first = self.index.entries[entry].turn.first_recall;
-            if let Some(first) = first.map(|f| f as usize)
-                && first < from
-                && turn.items[from..]
-                    .iter()
-                    .any(|item| matches!(item, Item::Memory { .. }))
-                && entries::recalls_change(turn, first, from)
-            {
-                self.rebuild_item(entry, first);
-            }
         }
     }
 
@@ -628,8 +616,7 @@ fn attachment(preamble: Preamble) -> Option<u64> {
 }
 
 /// Notes what item `i` tells the turn's rows about the turn: whether it
-/// is the latest user message with rows, and whether it is the turn's
-/// first recall.
+/// is the latest user message with rows.
 fn note_item(st: &mut TurnRows, i: usize, user: bool, item: &Item, preamble: Preamble) {
     if preamble == Preamble::Pending {
         st.pending_note = Some(i);
@@ -638,8 +625,5 @@ fn note_item(st: &mut TurnRows, i: usize, user: bool, item: &Item, preamble: Pre
     }
     if user {
         st.last_user = Some(i as u32);
-    }
-    if st.first_recall.is_none() && matches!(item, Item::Memory { .. }) {
-        st.first_recall = Some(i as u32);
     }
 }

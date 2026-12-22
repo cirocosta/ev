@@ -276,8 +276,6 @@ fn kind(row: &FeedRow) -> &'static str {
         RowBody::TestFile(_) => "test file",
         RowBody::TestCase(_) => "test case",
         RowBody::Child(_) => "child",
-        RowBody::Memory(_) => "memory",
-        RowBody::MemoryFact(_) => "memory-fact",
         RowBody::Originals(_) => "originals",
         RowBody::Attachments(_) => "attachments",
         RowBody::Note(_) => "note",
@@ -1268,7 +1266,7 @@ fn approvals_and_questions_show_the_request_and_then_the_outcome() {
 }
 
 #[test]
-fn plans_tests_children_memories_notes_and_the_setup_line_paint() {
+fn plans_tests_children_notes_and_the_setup_line_paint() {
     let bench = Bench::new();
     let plan = find(|r| matches!(r.body(), RowBody::Plan(_)));
     let closed = bench.paint(&plan, 780.0, 1.0);
@@ -1299,8 +1297,6 @@ fn plans_tests_children_memories_notes_and_the_setup_line_paint() {
     let child = find(|r| matches!(r.body(), RowBody::Child(_)));
     let painted = bench.paint(&child, 780.0, 1.0);
     assert!(painted.has_text("Open") && painted.can_hit(Hit::OpenChild));
-    let memory = find(|r| matches!(r.body(), RowBody::Memory(_)));
-    assert!(bench.paint(&memory, 780.0, 1.0).has_text("Recalled"));
     let note = find(|r| matches!(r.body(), RowBody::Note(n) if n.kind == NoteKind::Close));
     assert!(bench.paint(&note, 780.0, 1.0).height > 10.0);
 }

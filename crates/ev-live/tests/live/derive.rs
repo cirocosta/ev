@@ -648,15 +648,6 @@ fn a_question_names_its_ask_call() {
     assert!(shown.rows.iter().all(|r| r.id != call));
 }
 
-/// A recall message of facts `ids`, as the server records before a step.
-fn recall(ids: &[&str], more: usize) -> Value {
-    let facts: Vec<Value> = ids
-        .iter()
-        .map(|id| json!({"id":id,"level":"project","text":format!("fact {id}")}))
-        .collect();
-    json!({"role":"user","text":"[ev memory] notes","memory":{"facts":facts,"more":more}})
-}
-
 fn shell_step(call: &str) -> [(&'static str, Value); 2] {
     [
         (
@@ -671,143 +662,39 @@ fn shell_step(call: &str) -> [(&'static str, Value); 2] {
 }
 
 #[test]
-fn a_turn_shows_one_recall_line_with_the_union_of_its_facts() {
+fn a_thought_too_short_to_show_does_not_split_a_run_of_calls() {
+    let thought = |segment: &str| {
+        let told = json!({"op":"delta","turn":"t1","segment":segment,"delta":" "});
+        let end = json!({"op":"end","turn":"t1","segment":segment,"duration_ms":10,"truncated":false,"interrupted":false});
+        [("thinking", told), ("thinking", end)]
+    };
     let mut events = vec![
         ("session", json!({"id":"s","cwd":"/tmp"})),
         ("turn.start", json!({"id":"t1"})),
-        ("message", recall(&["a", "b"], 0)),
         ("message", json!({"role":"user","text":"go"})),
     ];
     events.extend(shell_step("c1"));
-    events.push(("message", recall(&["b", "c"], 0)));
+    events.extend(thought("s1"));
     events.extend(shell_step("c2"));
-    events.push(("message", recall(&["a"], 2)));
+    events.extend(thought("s2"));
     events.extend(shell_step("c3"));
     events.push(("turn.end", json!({"id":"t1","status":"done"})));
-    let events = number(events);
-    let whole = same_every_way("recalls", &events);
+    let whole = same_every_way("short thoughts", &number(events));
+    let labels: Vec<_> = whole
+        .rows
+        .iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Group(head) => Some(head.label.to_string()),
+            _ => None,
+        })
+        .collect();
     let mut dump = String::new();
     ev_live::row::dump(&whole.rows, &mut dump);
-    let heads: Vec<_> = whole
-        .rows
-        .iter()
-        .filter_map(|r| match &*r.body {
-            RowBody::Memory(m) => Some((r.id, m.label.to_string(), m.available.clone())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(heads.len(), 1, "{dump}");
-    assert_eq!(heads[0].1, "Recalled 3 memories");
-    assert_eq!(heads[0].2.as_deref(), Some("2 other memories available"));
-    let facts: Vec<String> = whole
-        .rows
-        .iter()
-        .filter_map(|r| match &*r.body {
-            RowBody::MemoryFact(f) => Some(f.source[f.range.clone()].to_string()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(facts, ["fact a", "fact b", "fact c"]);
-    // a hidden recall does not split the turn's calls into groups.
-    let groups = whole
-        .rows
-        .iter()
-        .filter(|r| matches!(&*r.body, RowBody::Group(_)))
-        .count();
-    assert_eq!(groups, 1, "{dump}");
-    // every recall's "in this session" names the one line.
-    let places = &whole.facts.memory_rows;
-    assert!(!places.is_empty(), "{dump}");
-    assert!(places.iter().all(|p| *p == Some(heads[0].0)), "{places:?}");
-}
-
-/// The texts and ids of the recalled fact rows, in order.
-fn fact_rows(rows: &Tree<Row>) -> Vec<(RowId, String)> {
-    rows.iter()
-        .filter_map(|r| match &*r.body {
-            RowBody::MemoryFact(f) => Some((r.id, f.source[f.range.clone()].to_string())),
-            _ => None,
-        })
-        .collect()
-}
-
-#[test]
-fn a_fact_revised_between_steps_shows_both_versions_under_one_line() {
-    let fact = |text: &str| json!({"id":"a","level":"project","text":text});
-    let recall = |facts: Vec<Value>| json!({"role":"user","text":"[ev memory] notes","memory":{"facts":facts}});
-    let mut events = vec![
-        ("session", json!({"id":"s","cwd":"/tmp"})),
-        ("turn.start", json!({"id":"t1"})),
-        ("message", recall(vec![fact("old words")])),
-        ("message", json!({"role":"user","text":"go"})),
-    ];
-    events.extend(shell_step("c1"));
-    // the same recall again changes nothing
-    events.push(("message", recall(vec![fact("old words")])));
-    events.extend(shell_step("c2"));
-    events.push(("message", recall(vec![fact("new words")])));
-    events.extend(shell_step("c3"));
-    let events = number(events);
-    let whole = same_every_way("revised", &events);
-    let facts = fact_rows(&whole.rows);
-    let texts: Vec<_> = facts.iter().map(|(_, t)| t.as_str()).collect();
-    assert_eq!(texts, ["old words", "new words"]);
-    // the first version keeps the row it had before the revision came
-    let mut folder = Folder::new(Arc::from("s"));
-    folder.apply(signals(&events[..events.len() - 3]));
-    let before = fact_rows(&snap(&mut folder).rows);
-    assert_eq!(before, facts[..1]);
-    let heads = whole
-        .rows
-        .iter()
-        .filter(|r| matches!(&*r.body, RowBody::Memory(_)))
-        .count();
-    assert_eq!(heads, 1);
-}
-
-/// One open turn of `steps` shell calls appended one event at a time,
-/// with a snapshot after each, as a live window takes them; `recall`
-/// says what each step recalls first. A measurement, not a gate:
-/// `cargo test --release -p ev-live --test live -- --ignored --nocapture recall_steps`
-#[test]
-#[ignore = "a measurement; run it in Release with --nocapture"]
-#[allow(clippy::cast_precision_loss)] // counts far below 2^52
-fn recall_steps_cost_the_same_per_append_at_any_length() {
-    use std::time::Instant;
-    type Recall = fn(usize) -> Option<Value>;
-    let cases: [(&str, Recall); 4] = [
-        ("no recall", |_| None),
-        ("same facts", |_| Some(recall(&["a", "b"], 0))),
-        ("all new", |step| {
-            let id = format!("f{step}");
-            Some(recall(&[id.as_str()], 0))
-        }),
-        ("late first", |step| {
-            (step == 400).then(|| recall(&["a"], 0))
-        }),
-    ];
-    for steps in [500, 2000] {
-        for (name, recall_at) in cases {
-            let mut events = vec![
-                ("session", json!({"id":"s","cwd":"/tmp"})),
-                ("turn.start", json!({"id":"t1"})),
-                ("message", json!({"role":"user","text":"go"})),
-            ];
-            for step in 0..steps {
-                if let Some(r) = recall_at(step) {
-                    events.push(("message", r));
-                }
-                events.extend(shell_step(&format!("c{step}")));
-            }
-            let events = number(events);
-            let mut folder = Folder::new(Arc::from("s"));
-            let started = Instant::now();
-            for event in &events {
-                folder.apply(vec![Signal::Event(Box::new(event.clone()))]);
-                let _ = folder.snapshot(Duration::ZERO);
-            }
-            let per = started.elapsed().as_secs_f64() * 1e6 / events.len() as f64;
-            println!("{steps:>5} steps, {name:<10}: {per:>7.2} us per append");
-        }
-    }
+    assert_eq!(labels, ["Ran 3 commands"], "{dump}");
+    assert!(
+        !whole
+            .rows
+            .iter()
+            .any(|r| matches!(&*r.body, RowBody::Thinking(_)))
+    );
 }

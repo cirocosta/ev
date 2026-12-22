@@ -457,7 +457,6 @@ fn shape(snap: &SessionSnap) -> String {
                 RowBody::Child(_) => 'C',
                 RowBody::Attachments(_) => 'F',
                 RowBody::Originals(_) => 'g',
-                RowBody::Memory(_) | RowBody::MemoryFact(_) => 'M',
                 RowBody::Note(_) => 'N',
                 RowBody::TurnEnd(_) => 'E',
             };
@@ -586,31 +585,6 @@ fn every_tools_verbs_follow_the_outcome() {
             "Scheduled agent",
         ),
         ("subagent", json!({}), "Waiting for", "Waited for"),
-        (
-            "memory",
-            json!({"action": "add"}),
-            "Remembering",
-            "Remembered",
-        ),
-        (
-            "memory",
-            json!({"action": "update"}),
-            "Updating memory",
-            "Updated memory",
-        ),
-        (
-            "memory",
-            json!({"action": "forget"}),
-            "Removing memory",
-            "Removed memory",
-        ),
-        (
-            "memory",
-            json!({"action": "search"}),
-            "Searching memory",
-            "Searched memory",
-        ),
-        ("memory", json!({}), "Using memory", "Used memory"),
         (
             "get_goal",
             json!({}),
@@ -1253,26 +1227,22 @@ fn a_missing_thinking_end_does_not_keep_a_finished_turns_group_running() {
 }
 
 #[test]
-fn group_labels_name_memory_actions_and_mixed_calls() {
+fn group_labels_name_mixed_calls() {
     let mut feed = Feed::new();
-    for (id, action) in [("m1", "add"), ("m2", "search")] {
-        feed.call(id, "memory", json!({"action": action, "text": "t"}));
-        feed.push(
-            "message",
-            json!({"role": "tool", "tool_call_id": id, "text": "ok",
-                "facts": {"memory": {"action": action, "facts": []}}}),
-        );
+    for id in ["b1", "b2"] {
+        feed.call(id, "browser", json!({"action": "snapshot"}));
+        feed.result(id, "ok");
     }
     let snap = feed.snap();
     let head = group(&snap, 2);
     // one sentence, as the iOS app says a run of tools
-    assert_eq!(head.label.as_ref(), "Added a memory, searched memory");
+    assert_eq!(head.label.as_ref(), "Used the browser 2 times");
     assert_eq!(head.tally.as_ref(), "");
     feed.call("r1", "read_file", json!({"path": "/work/a"}));
     feed.result("r1", "x");
     let snap = feed.snap();
     let head = group(&snap, 2);
-    assert_eq!(head.label.as_ref(), "Used memory 2 times, read a file");
+    assert_eq!(head.label.as_ref(), "Used the browser 2 times, read a file");
     assert_eq!(head.tally.as_ref(), "");
 }
 

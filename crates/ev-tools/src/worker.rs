@@ -351,12 +351,11 @@ impl Remote {
         self
     }
 
-    /// Keep what a worker may say about its own tool call: no memory, plan
-    /// or subagent facts, and files only below the root, named by their
+    /// Keep what a worker may say about its own tool call: no plan or
+    /// subagent facts, and files only below the root, named by their
     /// server paths.
     fn sanitize(&self, facts: Option<Box<Facts>>) -> Option<Facts> {
         let mut facts = *facts?;
-        facts.memory = None;
         facts.plan = None;
         facts.subagent = None;
         facts.subagents.clear();

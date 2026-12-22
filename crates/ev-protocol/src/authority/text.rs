@@ -165,7 +165,6 @@ fn decodes_alike(e: &Event) -> bool {
         observation,
         goal,
         planning: _,
-        memory,
         voice,
         diagram_repair,
         codemode_call,
@@ -192,7 +191,6 @@ fn decodes_alike(e: &Event) -> bool {
         && turn_end.is_none()
         && compact.is_none()
         && settings.is_none()
-        && memory.is_none()
         && voice.is_none()
         && diagram_repair.is_none()
         && codemode_call.is_none()

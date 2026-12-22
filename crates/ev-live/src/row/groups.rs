@@ -14,11 +14,9 @@ use super::model::{Fold, GroupHead};
 use super::tools::{count_tests, plural};
 
 /// How many nouns activity counts tell apart.
-const NOUNS: usize = 15;
+const NOUNS: usize = 14;
 /// The parts a tally keeps before it sums the rest.
 const PARTS: usize = 3;
-/// The memory actions a memory group tallies apart.
-const ACTIONS: [&str; 4] = ["add", "update", "forget", "search"];
 
 /// The index of a tool's noun, in the order of [`NOUN_WORDS`].
 fn noun_index(name: &str) -> u8 {
@@ -31,13 +29,12 @@ fn noun_index(name: &str) -> u8 {
         "subagent" => 5,
         "codemode" => 6,
         "skill" => 7,
-        "memory" => 8,
-        "browser" => 9,
-        "mcp_search" => 10,
-        "mcp_select_tool" => 11,
-        n if n.starts_with("mcp__") => 12,
-        "plan" => 13,
-        _ => 14,
+        "browser" => 8,
+        "mcp_search" => 9,
+        "mcp_select_tool" => 10,
+        n if n.starts_with("mcp__") => 11,
+        "plan" => 12,
+        _ => 13,
     }
 }
 
@@ -53,7 +50,6 @@ const NOUN_WORDS: [(&str, &str); NOUNS] = [
     ("used an agent", "used {} agents"),
     ("ran a program", "ran {} programs"),
     ("loaded a skill", "loaded {} skills"),
-    ("used memory", "used memory {} times"),
     ("used the browser", "used the browser {} times"),
     ("searched for tools", "searched for tools {} times"),
     ("selected a tool", "selected {} tools"),
@@ -65,7 +61,7 @@ const NOUN_WORDS: [(&str, &str); NOUNS] = [
 /// Which kinds a long run names, lowest first, in the order of
 /// [`NOUN_WORDS`]. A program comes after what it called, which the run
 /// counts too: "ran a program" alone says little.
-const RANK: [u8; NOUNS] = [1, 4, 0, 6, 5, 2, 6, 6, 6, 3, 6, 6, 3, 7, 5];
+const RANK: [u8; NOUNS] = [1, 4, 0, 6, 5, 2, 6, 6, 3, 6, 6, 3, 7, 5];
 
 /// What one item adds to its group.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -74,15 +70,12 @@ pub struct Contrib {
     pub kind: Member,
     noun: u8,
     shell: bool,
-    memory: bool,
     pub failed: bool,
     pub live: bool,
     skipped: bool,
     /// When the call ran by the server's measure; none for a call that
     /// has not finished or has no measure.
     pub run: Option<(Time, Time)>,
-    /// 1 to 4 for a memory action that succeeded, as in `ACTIONS`.
-    mem_action: u8,
     pub added: u64,
     pub removed: u64,
     pub tests: (u64, u64),
@@ -107,23 +100,13 @@ impl Contrib {
         }
     }
 
-    /// A call's share. `ok` says it ran and took effect.
-    pub fn call(name: &str, action: &str, ok: bool, skipped: bool) -> Self {
-        let mem_action = if name == "memory" && ok {
-            ACTIONS
-                .iter()
-                .position(|a| *a == action)
-                .map_or(0, |at| u8::try_from(at).map_or(0, |n| n + 1))
-        } else {
-            0
-        };
+    /// A call's share.
+    pub fn call(name: &str, skipped: bool) -> Self {
         Self {
             kind: Member::Call,
             noun: noun_index(name),
             shell: matches!(name, "shell" | "experiment"),
-            memory: name == "memory",
             skipped,
-            mem_action,
             ..Self::default()
         }
     }
@@ -135,7 +118,6 @@ pub struct Agg {
     pub calls: u32,
     pub thoughts: u32,
     non_shell: u32,
-    non_memory: u32,
     pub failed: u32,
     pub live: u32,
     skipped: u32,
@@ -145,9 +127,6 @@ pub struct Agg {
     nouns: [u32; NOUNS],
     /// The nouns that have calls, in order of first appearance.
     order: Vec<u8>,
-    actions: [u32; 4],
-    other: u32,
-    other_skipped: u32,
     /// Calls with no measured run, which leave the group untimed.
     untimed: u32,
     /// The earliest start and the latest end of the measured runs. A
@@ -162,7 +141,6 @@ impl Agg {
             Member::Call => {
                 self.calls += 1;
                 self.non_shell += u32::from(!c.shell);
-                self.non_memory += u32::from(!c.memory);
                 self.skipped += u32::from(c.skipped);
                 match c.run {
                     Some((a, b)) => {
@@ -178,12 +156,6 @@ impl Agg {
                         self.order.push(c.noun);
                     }
                     self.nouns[n] += 1;
-                }
-                if c.mem_action > 0 {
-                    self.actions[c.mem_action as usize - 1] += 1;
-                } else if c.memory {
-                    self.other += 1;
-                    self.other_skipped += u32::from(c.skipped);
                 }
             }
             Member::Thought => self.thoughts += 1,
@@ -211,7 +183,6 @@ impl Agg {
             Member::Call => {
                 self.calls -= 1;
                 self.non_shell -= u32::from(!c.shell);
-                self.non_memory -= u32::from(!c.memory);
                 self.skipped -= u32::from(c.skipped);
                 self.untimed -= u32::from(c.run.is_none());
                 if !c.skipped {
@@ -219,12 +190,6 @@ impl Agg {
                     // the noun stays in `order` until `replace` has
                     // seen whether it came back.
                     self.nouns[n] -= 1;
-                }
-                if c.mem_action > 0 {
-                    self.actions[c.mem_action as usize - 1] -= 1;
-                } else if c.memory {
-                    self.other -= 1;
-                    self.other_skipped -= u32::from(c.skipped);
                 }
             }
             Member::Thought => self.thoughts -= 1,
@@ -262,7 +227,7 @@ impl Agg {
             return plural(self.thoughts, "thought", "thoughts");
         }
         // the parts as counts with their words; written once below
-        let mut parts = [(("", ""), 0u32); NOUNS + 2];
+        let mut parts = [(("", ""), 0u32); NOUNS + 1];
         let mut len = 0;
         let mut add = |words: (&'static str, &'static str), count: u32| {
             if count > 0 {
@@ -270,26 +235,18 @@ impl Agg {
                 len += 1;
             }
         };
-        if self.non_memory == 0 {
-            for (verb, count) in ACTIONS.iter().zip(self.actions) {
-                add(memory_words(verb), count);
-            }
-            add(memory_words(""), self.other - self.other_skipped);
-            add(SKIPPED, self.other_skipped);
-        } else {
-            // when not every kind has room, what changed the work comes
-            // before what only looked at it, and the plan after both
-            let mut order = [0; NOUNS];
-            let order = &mut order[..self.order.len()];
-            order.copy_from_slice(&self.order);
-            if self.order.len() + usize::from(self.skipped > 0) > PARTS {
-                order.sort_by_key(|&n| RANK[n as usize]);
-            }
-            for &n in &*order {
-                add(NOUN_WORDS[n as usize], self.nouns[n as usize]);
-            }
-            add(SKIPPED, self.skipped);
+        // when not every kind has room, what changed the work comes
+        // before what only looked at it, and the plan after both
+        let mut order = [0; NOUNS];
+        let order = &mut order[..self.order.len()];
+        order.copy_from_slice(&self.order);
+        if self.order.len() + usize::from(self.skipped > 0) > PARTS {
+            order.sort_by_key(|&n| RANK[n as usize]);
         }
+        for &n in &*order {
+            add(NOUN_WORDS[n as usize], self.nouns[n as usize]);
+        }
+        add(SKIPPED, self.skipped);
         let parts = &parts[..len];
         let mut out = String::with_capacity(64);
         let (shown, rest) = if parts.len() <= PARTS {
@@ -382,18 +339,6 @@ fn put(out: &mut String, (one, many): (&str, &str), count: u32) {
     }
     let (before, after) = many.split_once("{}").unwrap_or((many, ""));
     let _ = write!(out, "{before}{count}{after}");
-}
-
-/// What memory actions of the kind `verb` did; an empty `verb` is any
-/// other action.
-fn memory_words(verb: &str) -> (&'static str, &'static str) {
-    match verb {
-        "add" => ("added a memory", "added {} memories"),
-        "update" => ("updated a memory", "updated {} memories"),
-        "forget" => ("forgot a memory", "forgot {} memories"),
-        "search" => ("searched memory", "searched memory {} times"),
-        _ => ("used memory", "used memory {} times"),
-    }
 }
 
 /// The tally of a group with no test results, shared by every head.

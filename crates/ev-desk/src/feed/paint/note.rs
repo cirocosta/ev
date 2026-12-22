@@ -1,12 +1,11 @@
-//! Quiet rows: notes of the system, recalled memories, the workspace
+//! Quiet rows: notes of the system, the workspace
 //! line before the first turn, and a thinking segment's head.
 
 use std::fmt::Write as _;
 
 use ev_draw::geom::{Point, Rect};
 use ev_live::row::{
-    MemoryFact, MemoryRow, NoteKind, NoteRow, SetupLine, SetupState, SourcesLine, ThinkingHead,
-    ThinkingState,
+    NoteKind, NoteRow, SetupLine, SetupState, SourcesLine, ThinkingHead, ThinkingState,
 };
 use ev_ui::surface::{Prepare, RowList, Surface};
 use ev_ui::{Align, Anchor, Id, Style, Ui, slot};
@@ -19,7 +18,7 @@ use crate::theme::{Styles, height, slots, space};
 
 /// The workspace line's height.
 pub const ESTIMATE_SETUP: f32 = LABEL;
-/// The height of a head line (a thinking segment, a memory recall).
+/// The height of a head line (a thinking segment).
 pub const HEAD: f32 = LABEL;
 
 pub fn estimate_note(n: &NoteRow, width: f32) -> f32 {
@@ -29,13 +28,6 @@ pub fn estimate_note(n: &NoteRow, width: f32) -> f32 {
         lines_guess(&n.detail, width - LEVEL, 6.4) * 16.0 + 4.0
     };
     lines_guess(&n.text, width - LEVEL, 6.4) * 16.0 + detail
-}
-
-/// Room for the level label and the gap before a fact's text.
-const FACT_INSET: f32 = space::S48 + space::S16;
-
-pub fn estimate_fact(fact: &MemoryFact, width: f32) -> f32 {
-    (lines_guess(fact.text(), width - FACT_INSET, 6.4) * 16.0).max(LABEL)
 }
 
 /// A note: what the system did, in small ink, with its detail under it.
@@ -104,47 +96,6 @@ fn rule_note(c: &mut Canvas, text: &str) -> f32 {
     let after = x + STUB + AIR + words + AIR;
     c.rule(after, middle, right - after);
     top + LABEL
-}
-
-/// A recall's one line, as quiet as a thinking head: the chevron, "Recalled
-/// 3 memories" and the count of other searchable memories, cut to the room.
-pub fn memory(c: &mut Canvas, memory: &MemoryRow) -> f32 {
-    let st = c.st;
-    let (x, right) = (c.left, c.right());
-    let foldable = c.row.foldable();
-    if foldable {
-        c.gutter_chevron(c.row.open(), x, (0.0, HEAD));
-    }
-    let at = x + LEVEL;
-    let at = at + c.label(&memory.label, tint(st.row_title, slot::TEXT_DIM), at, 0.0) + space::S8;
-    if let Some(text) = memory.available.as_deref() {
-        let shown = c.fit(text, st.faint, (right - at).max(0.0));
-        c.label(&shown, st.faint, at, 0.0);
-    }
-    if foldable {
-        c.hit(Rect::new(x - 4.0, -2.0, c.w + 8.0, HEAD + 4.0), Hit::Fold);
-    }
-    HEAD
-}
-
-pub fn memory_fact(c: &mut Canvas, fact: &MemoryFact) -> f32 {
-    let st = c.st;
-    let text = fact.text();
-    if fact.range.start == 0 {
-        let level = c.fit(&fact.level, st.mono_dim, FACT_INSET - space::S8);
-        c.label(&level, st.mono_dim, c.left, 0.0);
-    }
-    if text.is_empty() {
-        return LABEL;
-    }
-    let used = c.put(
-        text,
-        st.muted,
-        Point::new(c.left + FACT_INSET, 0.0),
-        Some((c.w - FACT_INSET).max(24.0)),
-    );
-    c.cx.builder.select_last_text(0);
-    used.max(LABEL)
 }
 
 /// Between the lines of a failure and its actions.

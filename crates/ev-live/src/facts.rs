@@ -1,21 +1,19 @@
 //! What a session's details panel shows besides its rows: provider and
-//! permissions, when it started, the goal, the label, the memory it met,
+//! permissions, when it started, the goal, the label,
 //! the skills it was offered, and the inputs of its state line.
 //!
 //! Contract: [`SessionSnap::facts`](crate::SessionSnap) is one
 //! `Arc<SessionFacts>` that consecutive snapshots share while no
 //! persisted event was folded between them. When one was, the facts are
 //! built again from the transcript's state, and each part that is large
-//! (the goal, the label, the memory, the skills) reuses the previous
+//! (the goal, the label, the skills) reuses the previous
 //! snapshot's `Arc` while equal, so a publish clones only what changed.
 //! Every fact comes from persisted events, so streamed text, the
 //! activity line and the controller never rebuild them.
 
 use std::sync::Arc;
 
-use ev_protocol::{
-    CompanionUsage, Goal, Item, Label, MemoryUse, PlanningState, Skill, Time, Transcript,
-};
+use ev_protocol::{CompanionUsage, Goal, Item, Label, PlanningState, Skill, Time, Transcript};
 
 use crate::row::hints;
 
@@ -71,12 +69,6 @@ pub struct SessionFacts {
     pub source_seq: u64,
     /// What the label routine's calls used; `None` before it made one.
     pub companion_usage: Option<Arc<CompanionUsage>>,
-    /// The facts the session met, in the order it met them.
-    pub memory: Arc<[MemoryUse]>,
-    /// For each of `memory`, the feed row where the session last wrote
-    /// the fact, else where it first met it: where its memory panel's
-    /// "in this session" jumps.
-    pub memory_rows: Arc<[Option<crate::RowId>]>,
     /// How many instruction files were loaded.
     pub instruction_sources: u32,
     pub skills: Arc<SkillCatalog>,
@@ -142,19 +134,6 @@ impl SessionFacts {
                 Some(&state.companion_usage).filter(|usage| usage.calls > 0),
                 prev.and_then(|p| p.companion_usage.as_ref()),
             ),
-            memory_rows: match prev {
-                Some(p) if *p.memory == *transcript.memory => Arc::clone(&p.memory_rows),
-                _ => transcript
-                    .memory
-                    .iter()
-                    .map(|u| {
-                        u.written
-                            .or(u.recalled)
-                            .and_then(|at| crate::row::memory_place(transcript, at))
-                    })
-                    .collect(),
-            },
-            memory: shared_slice(&transcript.memory, prev.map(|p| &p.memory)),
             instruction_sources: u32::try_from(sources.len()).unwrap_or(u32::MAX),
             skills: shared_skills(root, skills, prev.map(|p| &p.skills)),
             planning: shared(
@@ -231,13 +210,6 @@ pub(crate) fn shared<T: PartialEq + Clone>(
     match prev {
         Some(prev) if **prev == *now => Some(Arc::clone(prev)),
         _ => Some(Arc::new(now.clone())),
-    }
-}
-
-fn shared_slice<T: PartialEq + Clone>(now: &[T], prev: Option<&Arc<[T]>>) -> Arc<[T]> {
-    match prev {
-        Some(prev) if **prev == *now => Arc::clone(prev),
-        _ => now.into(),
     }
 }
 

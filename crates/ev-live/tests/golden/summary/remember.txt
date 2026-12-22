@@ -1,5 +1,0 @@
-time: model 17468ms, tools 76ms
-bar: Model 1.000
-tool plan 3
-tool shell 3
-tool memory 1

@@ -596,7 +596,7 @@ fn hint(call: &ToolCall) -> String {
         "shell" => &["command", "id"],
         "skill" => &["location", "resource"],
         "subagent" => &["action", "name", "id"],
-        "memory" | "plan" => &["action"],
+        "plan" => &["action"],
         _ => &[],
     };
     keys.iter()

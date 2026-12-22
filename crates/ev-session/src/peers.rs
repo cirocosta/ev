@@ -599,9 +599,6 @@ pub(crate) fn origin(m: &Value) -> &'static str {
         "tool" => "tool",
         _ if !text(m, "mail").is_empty() => "peer",
         _ if !text(m, "delegation").is_empty() => "child_result",
-        _ if m["memory"].is_object() || text(m, "text").starts_with(ev_protocol::MEMORY_HEADER) => {
-            "memory"
-        }
         _ if !text(m, "skill").is_empty() => "skill",
         _ if m["planning"] == true => "planning",
         _ if m["voice"] == true => "voice",

@@ -59,7 +59,7 @@ fn fold_at_once(events: &[Event]) -> SessionSnap {
 /// One letter per row: G setup, T turn, U user text, A answer text, k
 /// thinking text, K thinking head, X tool, R group, o output, d diff, P
 /// approval, Q question, L plan, e tests, f test file, c test case, C
-/// child, M memory, N note, E turn end.
+/// child, N note, E turn end.
 fn shape(rows: &Tree<Row>) -> String {
     rows.iter()
         .map(|row| match &*row.body {
@@ -86,7 +86,6 @@ fn shape(rows: &Tree<Row>) -> String {
             RowBody::Child(_) => 'C',
             RowBody::Attachments(_) => 'F',
             RowBody::Originals(_) => 'g',
-            RowBody::Memory(_) | RowBody::MemoryFact(_) => 'M',
             RowBody::Note(_) => 'N',
             RowBody::TurnEnd(_) => 'E',
         })

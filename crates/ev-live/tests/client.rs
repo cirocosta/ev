@@ -1094,8 +1094,6 @@ fn every_fixture_reaches_live_with_the_journals_last_sequence() {
         "multiturn",
         "plan",
         "question",
-        "recall",
-        "remember",
         "shell",
         "subagent",
         "tests",

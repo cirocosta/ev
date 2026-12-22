@@ -59,7 +59,6 @@ pub(crate) fn affects(kind: &str) -> bool {
             | "file.edit"
             | "delegation"
             | "diagram.repair"
-            | "memory"
             | "mail"
             | "mail.sent"
     )

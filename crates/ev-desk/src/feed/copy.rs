@@ -280,8 +280,6 @@ pub fn row_text(body: &RowBody) -> String {
         RowBody::Tests(head) => head.label.to_string(),
         RowBody::TestFile(file) => file.name.to_string(),
         RowBody::TestCase(case) => case.name.to_string(),
-        RowBody::Memory(memory) => memory.label.to_string(),
-        RowBody::MemoryFact(fact) => fact.text().to_owned(),
         RowBody::Setup(setup) => match &setup.sources {
             Some(line) => [&*line.text, setup.error.as_deref().unwrap_or(&line.detail)]
                 .join("\n")

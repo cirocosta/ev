@@ -1,4 +1,4 @@
-//! The keyboard's place among the feed's fold headings: a recall, a
+//! The keyboard's place among the feed's fold headings: a
 //! group, a thought, a call. The feed keeps the keyboard; the place is
 //! the stable id of one heading row, so it survives snapshots, scrolling
 //! and new turns. Tab and Shift-Tab step through the headings in view,

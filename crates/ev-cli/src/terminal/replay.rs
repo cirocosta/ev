@@ -286,7 +286,7 @@ mod tests {
             replay.turn();
             for (kind, text) in [
                 (Kind::Submission, "> human"),
-                (Kind::Context, "· memory receipt"),
+                (Kind::Context, "· skill receipt"),
                 (Kind::Detail, "· tool"),
                 (
                     Kind::Assistant {
@@ -316,11 +316,11 @@ mod tests {
             [
                 "\x1b[90m  [4 earlier items omitted]\x1b[0m\n\x1b[90m  ev show --transcript session\x1b[0m",
                 "\n\x1b[1;36m>\x1b[0m human",
-                "\n\x1b[90m· memory receipt\x1b[0m",
+                "\n\x1b[90m· skill receipt\x1b[0m",
                 "\x1b[90m·\x1b[0m tool",
                 "\n  answer",
                 "\n\x1b[1;36m>\x1b[0m human",
-                "\n\x1b[90m· memory receipt\x1b[0m",
+                "\n\x1b[90m· skill receipt\x1b[0m",
                 "\x1b[90m·\x1b[0m tool",
                 "\n  answer",
             ]

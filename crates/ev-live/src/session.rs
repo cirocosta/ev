@@ -260,7 +260,7 @@ pub struct SessionSnap {
     pub plan: Option<Arc<Plan>>,
     pub totals: Totals,
     /// The slow facts of the session: provider, permissions, goal, label,
-    /// memory, skills, and the inputs of its state line. Shared while no
+    /// skills, and the inputs of its state line. Shared while no
     /// persisted event arrived.
     pub facts: Arc<SessionFacts>,
     /// Where the time went, the tools used, the files touched and the

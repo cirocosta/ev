@@ -169,7 +169,6 @@ fn trusted_objective(records: &[impl std::borrow::Borrow<Value>], start: usize) 
                 || !text(message, "delegation").is_empty()
                 || message["planning"].as_bool() == Some(true)
                 || message["voice"].as_bool() == Some(true)
-                || message["memory"].is_object()
             {
                 return None;
             }

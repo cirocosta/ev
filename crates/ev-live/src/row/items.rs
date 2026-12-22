@@ -10,7 +10,7 @@ use ev_protocol::{Item, ToolCallItem, Transcript, Turn};
 
 use super::blocks;
 use super::detail;
-use super::entries::{memory_rows, note_row, query_row};
+use super::entries::{note_row, query_row};
 use super::groups::Contrib;
 use super::hints;
 use super::links;
@@ -125,14 +125,6 @@ fn is_plan(item: &Item) -> bool {
 
 pub(super) fn first_plan(turn: &Turn) -> Option<usize> {
     turn.items.iter().position(is_plan)
-}
-
-/// The turn's first recall, whose line shows the recalls of the whole
-/// turn. Recalls open a model step, so the walk stops early.
-pub(crate) fn first_memory(turn: &Turn) -> Option<usize> {
-    turn.items
-        .iter()
-        .position(|item| matches!(item, Item::Memory { .. }))
 }
 
 fn question_call(tool: &ToolCallItem) -> bool {
@@ -517,26 +509,6 @@ pub fn build(
                 start,
             )
         }
-        Item::Memory { .. } => {
-            // a later recall shows in the first one's line and is not
-            // a member of a run.
-            let class = if first_memory(turn) == Some(at) {
-                let recalls = turn.items[at..].iter().filter_map(|item| match item {
-                    Item::Memory { recall, .. } => Some(recall),
-                    _ => None,
-                });
-                memory_rows(recalls, out);
-                Class::Barrier
-            } else {
-                Class::Hidden
-            };
-            Built::new(
-                RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
-                class,
-                out,
-                start,
-            )
-        }
         Item::Note(note) => {
             let body = match note {
                 ev_protocol::Note::AsyncQuestion { id } => {
@@ -836,12 +808,7 @@ fn build_tool(
 
 fn call_contrib(tool: &ToolCallItem, state: ToolState) -> Contrib {
     let result = tool.result.as_ref();
-    let mut contrib = Contrib::call(
-        &tool.call.name,
-        tools::argument(&tool.call, "action"),
-        tools::succeeded(result).is_some(),
-        result.is_some_and(|r| r.skipped),
-    );
+    let mut contrib = Contrib::call(&tool.call.name, result.is_some_and(|r| r.skipped));
     contrib.failed = tools::failed(state);
     contrib.run = result.and_then(tools::run_span);
     contrib.live = matches!(state, ToolState::Running | ToolState::Background);

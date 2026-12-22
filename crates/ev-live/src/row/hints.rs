@@ -395,15 +395,6 @@ pub fn full_hint(call: &ToolCall, cwd: &str) -> String {
         "write_file" | "edit_file" => path(),
         "codemode" => argument(call, "source").trim().to_string(),
         "skill" => skill_hint(call),
-        "memory" => [
-            argument(call, "text"),
-            argument(call, "query"),
-            argument(call, "id"),
-        ]
-        .into_iter()
-        .find(|a| !a.is_empty())
-        .unwrap_or_default()
-        .to_string(),
         "experiment" => argument(call, "hypothesis").to_string(),
         "session_self" | "get_goal" | "present_plan" => String::new(),
         // why the goal stands as it does, not the call's JSON

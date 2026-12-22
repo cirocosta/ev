@@ -9,7 +9,7 @@
 //! | [`group`] | `Group` |
 //! | [`message`] | The rows of one prompt or answer together |
 //! | [`ask`] | `Approval`, `Question`, `Plan` |
-//! | [`note`] | `Note`, `Memory`, `Setup`, `Thinking` |
+//! | [`note`] | `Note`, `Setup`, `Thinking` |
 //! | [`shell`] | `Originals` |
 //! | [`attach`] | `Attachments` |
 //!
@@ -162,16 +162,13 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             _ => S16,
         },
         RowBody::Plan(_) if row.nesting() > 1 => S8,
-        RowBody::Tool(_)
-        | RowBody::Child(_)
-        | RowBody::Group(_)
-        | RowBody::Thinking(_)
-        | RowBody::Memory(_) => match before {
-            Before::Plan if row.nesting() > 1 => S8,
-            Before::Call | Before::Detail if row.nesting() > 1 => S4,
-            _ => S24,
-        },
-        RowBody::MemoryFact(_) if matches!(before, Before::Call | Before::Detail) => S4,
+        RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) | RowBody::Thinking(_) => {
+            match before {
+                Before::Plan if row.nesting() > 1 => S8,
+                Before::Call | Before::Detail if row.nesting() > 1 => S4,
+                _ => S24,
+            }
+        }
         RowBody::Output(o) if o.more => 0.0,
         RowBody::Diff(d) if d.more => 0.0,
         RowBody::Output(_) | RowBody::Diff(_) | RowBody::Tests(_) => S8,
@@ -646,7 +643,6 @@ fn has_text_gutter(body: &RowBody) -> bool {
                 | RowBody::Child(_)
                 | RowBody::Group(_)
                 | RowBody::Thinking(_)
-                | RowBody::Memory(_)
                 | RowBody::Plan(_)
                 | RowBody::Originals(_)
         )
@@ -666,7 +662,6 @@ pub fn is_activity(body: &RowBody) -> bool {
             | RowBody::TestFile(_)
             | RowBody::TestCase(_)
             | RowBody::Thinking(_)
-            | RowBody::Memory(_)
     )
 }
 
@@ -740,12 +735,11 @@ impl FeedPrepare {
             RowBody::Question(q) => ask::estimate_question_row(row, q, w),
             RowBody::AsyncQuestion(q) => ask::estimate_card(row, q, w),
             RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown, st),
-            RowBody::MemoryFact(f) => note::estimate_fact(f, w),
             RowBody::Note(n) => note::estimate_note(n, w),
             RowBody::Setup(setup) => note::estimate_setup(row, setup, w),
             RowBody::Originals(_) => shell::HEIGHT,
             RowBody::Attachments(a) => attach::estimate(a, w),
-            RowBody::Memory(_) | RowBody::Thinking(_) => note::HEAD,
+            RowBody::Thinking(_) => note::HEAD,
         }
     }
 
@@ -768,8 +762,6 @@ impl FeedPrepare {
             RowBody::Question(question) => ask::question(c, question),
             RowBody::AsyncQuestion(card) => ask::card(c, card),
             RowBody::Plan(plan) => ask::plan(c, plan),
-            RowBody::Memory(memory) => note::memory(c, memory),
-            RowBody::MemoryFact(fact) => note::memory_fact(c, fact),
             RowBody::Note(n) => note::note(c, n),
             RowBody::Setup(setup) => note::setup(c, setup),
             RowBody::Originals(head) => shell::originals(c, head),

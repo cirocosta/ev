@@ -24,25 +24,21 @@ fn only_turn(t: &Transcript) -> &Turn {
 
 #[test]
 fn skill_context_is_not_a_user_bubble() {
-    let mut events = load("recall");
-    let mut generated = events
+    let transcript = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":3,"time":"2026-10-19T10:00:01Z","type":"message","message":{"role":"user","text":"SKILL_BODY","skill":"/skills/review/SKILL.md"}}"#,
+        r#"{"seq":4,"time":"2026-10-19T10:00:01Z","type":"message","message":{"role":"user","text":"hi"}}"#,
+    ]));
+    let users: Vec<_> = only_turn(&transcript)
+        .items
         .iter()
-        .find(|e| e.message.as_ref().is_some_and(|m| m.memory.is_some()))
-        .unwrap()
-        .clone();
-    let message = generated.message.as_mut().unwrap();
-    message.memory = None;
-    message.skill = "/skills/review/SKILL.md".into();
-    message.text = "SKILL_BODY".into();
-    let index = events.iter().position(|e| e.seq == generated.seq).unwrap();
-    events[index] = generated;
-    let transcript = Transcript::from_events(&events);
-    assert!(
-        transcript
-            .turns()
-            .flat_map(|t| &t.items)
-            .all(|item| !matches!(item, Item::User {text, ..} if text == "SKILL_BODY"))
-    );
+        .filter_map(|item| match item {
+            Item::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, ["hi"]);
 }
 
 fn tools(turn: &Turn) -> Vec<&ev_protocol::ToolCallItem> {
@@ -84,8 +80,6 @@ fn real_logs_fold_without_errors() {
         "timed-child",
         "idle",
         "multiturn",
-        "remember",
-        "recall",
     ] {
         let mut state = State::default();
         for e in load(name) {
@@ -184,8 +178,6 @@ fn owned_events_fold_as_borrowed_ones_do() {
         "multiturn",
         "plan",
         "question",
-        "recall",
-        "remember",
         "shell",
         "subagent",
         "tests",
@@ -209,11 +201,6 @@ fn owned_events_fold_as_borrowed_ones_do() {
         assert_eq!(borrowed.state.last_seq, owned.state.last_seq, "{name}");
         assert_eq!(borrowed.reviews, owned.reviews, "{name}");
         assert_eq!(borrowed.voice, owned.voice, "{name}");
-        assert_eq!(
-            format!("{:?}", borrowed.memory),
-            format!("{:?}", owned.memory),
-            "{name}"
-        );
     }
 }
 
@@ -894,7 +881,7 @@ fn meta_edits_fold_one_field_at_a_time() {
 }
 
 #[test]
-fn memory_messages_are_not_prompts() {
+fn a_journal_of_a_build_with_a_memory_still_folds() {
     let lines = [
         r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}"#,
         r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"input","input":{"id":"i","text":"hi","mode":"queue"}}"#,
@@ -912,51 +899,9 @@ fn memory_messages_are_not_prompts() {
             _ => None,
         })
         .collect();
-    assert_eq!(users, ["hi"]);
-}
-
-#[test]
-fn a_session_that_remembers_indexes_the_call() {
-    let t = Transcript::from_events(&load("remember"));
-    assert_eq!(t.memory.len(), 1);
-    let u = &t.memory[0];
-    assert_eq!(
-        (u.fact.level.as_str(), u.action.as_str()),
-        ("project", "add")
-    );
-    assert!(u.fact.text.contains("TZ=UTC"));
-    let (entry, item) = u.written.expect("written by a call");
-    let Entry::Turn(turn) = &t.entries[entry] else {
-        panic!("not a turn")
-    };
-    let Item::Tool(tool) = &turn.items[item] else {
-        panic!("not a call")
-    };
-    assert_eq!(tool.call.name, "memory");
-    assert!(u.recalled.is_none());
-}
-
-#[test]
-fn a_session_that_recalls_shows_memory_apart() {
-    let t = Transcript::from_events(&load("recall"));
-    let turn = only_turn(&t);
-    let recalled: Vec<_> = turn
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Memory { recall, .. } => Some(recall),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(recalled.len(), 1);
-    assert_eq!(recalled[0].facts.len(), 1);
-    assert!(
-        turn.items
-            .iter()
-            .all(|i| !matches!(i, Item::User { text, .. } if text.starts_with("[ev memory]")))
-    );
-    assert_eq!(t.memory.len(), 1);
-    assert!(t.memory[0].recalled.is_some() && t.memory[0].written.is_none());
+    // the record and the fields are unknown now, and the text is text.
+    assert_eq!(t.state.last_seq, 6);
+    assert_eq!(users, ["[ev memory] Notes kept from earlier work.", "hi"]);
 }
 
 /// A voice attachment: start and end bracket it, final lines become
@@ -1110,7 +1055,7 @@ fn settings_switch_the_provider() {
 
 #[test]
 fn fork_boundaries_preserve_message_event_sequences_in_both_fold_paths() {
-    let log = load("recall");
+    let log = load("multiturn");
     let borrowed = Transcript::from_events(&log);
     let mut owned = Transcript::default();
     for e in &log {
@@ -1138,7 +1083,7 @@ fn fork_boundaries_preserve_message_event_sequences_in_both_fold_paths() {
 
 #[test]
 fn fork_provenance_is_separate_from_subagent_parent_and_optional_on_old_logs() {
-    let log = load("recall");
+    let log = load("multiturn");
     assert!(Transcript::from_events(&log).state.session.fork.is_none());
     let header = event(
         r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","fork":{"session":"source","seq":987654321}}}"#,

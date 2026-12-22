@@ -365,16 +365,6 @@ fn context_receipt(
     if let Some(label) = generated_work_input(message.from) {
         return Some(label.into());
     }
-    if let Some(recall) = &message.memory {
-        let mut receipt = format!("memory: {} recalled", recall.facts.len());
-        if !recall.forgotten.is_empty() {
-            let _ = write!(receipt, " | {} forgotten", recall.forgotten.len());
-        }
-        if recall.more > 0 {
-            let _ = write!(receipt, " | {} more available", recall.more);
-        }
-        return Some(receipt);
-    }
     if message.planning {
         return Some("plan mode context".to_owned());
     }
@@ -1997,8 +1987,7 @@ impl<'a> Ui<'a> {
                     }
                 });
                 let text = text.trim_matches('\n');
-                let generated = message.memory.is_some()
-                    || !message.mail.is_empty()
+                let generated = !message.mail.is_empty()
                     || !message.skill.is_empty()
                     || message.planning
                     || message.voice

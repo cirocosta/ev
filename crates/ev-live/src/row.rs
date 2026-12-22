@@ -55,31 +55,8 @@ pub use hints::{scoped_hint, tool_label};
 pub(crate) use items::tool_id;
 pub use model::*;
 
-/// The feed row of item `item` of entry `entry`, when it is a tool call or
-/// a recall of memory: where a memory panel's "in this session" names.
-/// Every recall of a turn names its first, the turn's one recall line.
-/// The ids are those `items::build` gives the two kinds.
-pub(crate) fn memory_place(
-    transcript: &ev_protocol::Transcript,
-    (entry, item): (usize, usize),
-) -> Option<RowId> {
-    let ev_protocol::Entry::Turn(turn) = transcript.entries.get(entry)? else {
-        return None;
-    };
-    let key = turn_key(&turn.id, entry);
-    match turn.items.get(item)? {
-        ev_protocol::Item::Tool(tool) => Some(tool_id(key, &tool.call.id)),
-        // the turn's recalls show as the line of its first
-        ev_protocol::Item::Memory { .. } => {
-            let first = items::first_memory(turn).unwrap_or(item);
-            Some(RowId::of(Kind::Note, mix(key, first as u64 + 1)))
-        }
-        _ => None,
-    }
-}
-
 /// The words of `src` as one paragraph of inline Markdown shows them,
-/// without the marks: what a line that quotes a fact says.
+/// without the marks: what a line that quotes a question says.
 pub fn inline_words(src: &str) -> Arc<str> {
     inline_paragraph(src).map_or_else(|| src.into(), |(text, _)| text)
 }

@@ -38,7 +38,7 @@ fn icon_of(name: &str) -> Icon {
         "grep_files" | "mcp_search" => Icon::Search,
         "subagent" => Icon::Users,
         "machines" => Icon::Server,
-        "memory" | "skill" => Icon::Bookmark,
+        "skill" => Icon::Bookmark,
         "browser" => Icon::Globe,
         other if other == "mcp_select_tool" || other.starts_with("mcp__") => Icon::Plug,
         _ => Icon::CircleCheck,

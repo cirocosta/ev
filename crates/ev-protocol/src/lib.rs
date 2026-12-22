@@ -157,8 +157,8 @@ pub use shells::{ShellObservation, ShellOutput, ShellProcess, Shells};
 pub use state::{FoldError, MetaRequest, State, title};
 pub use steps::{Step as TurnStep, StepKind};
 pub use transcript::{
-    Child, Entry, Item, MemoryUse, ModeTransition, Note, Response, Setup, ToolCallItem, ToolResult,
-    Touched, Transcript, Turn, child_id,
+    Child, Entry, Item, ModeTransition, Note, Response, Setup, ToolCallItem, ToolResult, Touched,
+    Transcript, Turn, child_id,
 };
 
 pub mod providers;

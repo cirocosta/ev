@@ -215,32 +215,6 @@ fn a_connection_that_is_not_live_says_so() {
 }
 
 #[test]
-fn the_memory_a_session_met_is_shared_until_it_changes() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../ev-protocol/tests/fixtures/remember.jsonl"
-    );
-    let events: Vec<Signal> = std::fs::read_to_string(path)
-        .expect("fixture")
-        .lines()
-        .map(|line| Signal::Event(Box::new(serde_json::from_str(line).expect("event"))))
-        .collect();
-    let mut folder = Folder::new("s".into());
-    let (head, tail) = events.split_at(events.len() / 2);
-    folder.apply(head.iter().cloned());
-    let early = snap(&mut folder);
-    folder.apply(tail.iter().cloned());
-    let late = snap(&mut folder);
-    assert!(late.facts.memory.len() >= early.facts.memory.len());
-    assert!(
-        !late.facts.memory.is_empty(),
-        "the fixture remembers a fact"
-    );
-    let again = snap(&mut folder);
-    assert!(Arc::ptr_eq(&late.facts.memory, &again.facts.memory));
-}
-
-#[test]
 fn an_observation_gives_the_label_and_the_companions_usage() {
     let mut folder = Folder::new("s".into());
     folder.apply(start());

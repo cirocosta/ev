@@ -144,7 +144,7 @@ pub enum Before {
     Item,
     /// A row of a table in an answer.
     Table,
-    /// A tool call, a group, a thinking head, a recall.
+    /// A tool call, a group, a thinking head.
     Call,
     /// What is nested under a call: its output, a diff, a test run, the
     /// text of a thought.
@@ -172,13 +172,10 @@ impl Before {
             | RowBody::Diff(_)
             | RowBody::Tests(_)
             | RowBody::TestFile(_)
-            | RowBody::TestCase(_)
-            | RowBody::MemoryFact(_) => Self::Detail,
-            RowBody::Tool(_)
-            | RowBody::Child(_)
-            | RowBody::Group(_)
-            | RowBody::Thinking(_)
-            | RowBody::Memory(_) => Self::Call,
+            | RowBody::TestCase(_) => Self::Detail,
+            RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) | RowBody::Thinking(_) => {
+                Self::Call
+            }
             RowBody::Plan(_) => Self::Plan,
             _ => Self::Card,
         }

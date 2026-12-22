@@ -1390,9 +1390,6 @@ pub fn short(id: &str) -> &str {
 /// Names a row for the layout dump: the kind of its body (the variant's
 /// name) and the start of its text.
 fn describe(row: &crate::feed::FeedRow) -> String {
-    if let ev_live::RowBody::MemoryFact(fact) = row.body() {
-        return format!("MemoryFact {}", fact.text().replace('\n', " "));
-    }
     let debug = format!("{:?}", row.body());
     let kind: String = debug.chars().take_while(|c| c.is_alphanumeric()).collect();
     let text = super::copy::row_text(row.body()).replace('\n', " ");

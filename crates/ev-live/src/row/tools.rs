@@ -161,7 +161,6 @@ pub fn verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
         "mcp_select_tool" => ("select", "Selecting", "Selected"),
         "mcp__atlassian__editJiraIssue" => ("update", "Updating", "Updated"),
         "subagent" => subagent(call),
-        "memory" => memory(argument(call, "action")),
         "browser" => browser(
             argument(call, "action"),
             !argument(call, "selector").is_empty(),
@@ -240,16 +239,6 @@ fn subagent(call: &ToolCall) -> Words {
         ),
         (_, true) => ("wait for", "Waiting for", "Waited for"),
         _ => ("schedule agent", "Scheduling agent", "Scheduled agent"),
-    }
-}
-
-fn memory(action: &str) -> Words {
-    match action {
-        "add" => ("remember", "Remembering", "Remembered"),
-        "update" => ("update memory", "Updating memory", "Updated memory"),
-        "forget" => ("remove memory", "Removing memory", "Removed memory"),
-        "search" => ("search memory", "Searching memory", "Searched memory"),
-        _ => ("use memory", "Using memory", "Used memory"),
     }
 }
 

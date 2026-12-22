@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn every_fixture_folds_with_one_answer_for_each_line() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
-        for name in ["idle", "multiturn", "shell", "recall", "subagent", "timed"] {
+        for name in ["idle", "multiturn", "shell", "subagent", "timed"] {
             let journal = std::fs::read(format!("{root}/{name}.jsonl")).unwrap();
             let mut index = RequestIndex::default();
             let mut state = AuthoritativeState::default();

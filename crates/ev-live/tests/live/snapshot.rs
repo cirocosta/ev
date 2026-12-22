@@ -54,7 +54,6 @@ fn fork_sequence_uses_recorded_main_chat_and_resets_for_replay() {
     assert_eq!(snap(&mut folder).fork_seq(), Some(9));
     for (seq, message) in [
         json!({"role":"user","text":"generated instructions","planning":true}),
-        json!({"role":"user","text":"memory context","memory":{}}),
         json!({"role":"assistant","text":" \n"}),
     ]
     .iter()

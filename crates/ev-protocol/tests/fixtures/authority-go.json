@@ -24,7 +24,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -44,7 +43,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -69,7 +67,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -91,7 +88,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -111,7 +107,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -129,7 +124,6 @@
         "closed": true,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -150,7 +144,6 @@
         "closed": true,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -171,7 +164,6 @@
         "closed": true,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -192,7 +184,6 @@
         "closed": true,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -212,7 +203,6 @@
         "closed": true,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -230,7 +220,6 @@
         "closed": true,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -260,7 +249,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -280,7 +268,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -306,7 +293,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -332,7 +318,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -367,7 +352,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -398,7 +382,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -430,7 +413,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -463,7 +445,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -493,7 +474,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -521,7 +501,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -563,7 +542,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -596,7 +574,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -625,7 +602,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -645,7 +621,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -673,7 +648,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -693,13 +667,12 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       }
     ]
   },
   {
-    "name": "memory_voice",
+    "name": "voice",
     "steps": [
       {
         "event": {
@@ -723,45 +696,17 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
         "event": {
-          "memory": {
-            "id": "f",
-            "level": "session",
-            "scope": "wrong",
-            "text": "fact",
-            "change": "add"
-          },
           "seq": 2,
           "time": "2026-10-23T12:00:00Z",
-          "type": "memory"
-        },
-        "accepted": false,
-        "last_seq": 1,
-        "messages": null,
-        "queue": null,
-        "turn": "",
-        "closed": false,
-        "paused": "",
-        "title": "",
-        "memory": [],
-        "voice_context": ""
-      },
-      {
-        "event": {
-          "memory": {
-            "id": "f",
-            "level": "session",
-            "scope": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "text": "fact",
-            "change": "add"
-          },
-          "seq": 2,
-          "time": "2026-10-23T12:00:00Z",
-          "type": "memory"
+          "type": "voice",
+          "voice": {
+            "action": "start",
+            "by": "c"
+          }
         },
         "accepted": true,
         "last_seq": 2,
@@ -771,80 +716,11 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [
-          {
-            "id": "f",
-            "level": "session",
-            "scope": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "text": "fact"
-          }
-        ],
         "voice_context": ""
       },
       {
         "event": {
-          "memory": {
-            "id": "f",
-            "level": "project",
-            "scope": "repo",
-            "text": "fact",
-            "change": "move"
-          },
           "seq": 3,
-          "time": "2026-10-23T12:00:00Z",
-          "type": "memory"
-        },
-        "accepted": true,
-        "last_seq": 3,
-        "messages": null,
-        "queue": null,
-        "turn": "",
-        "closed": false,
-        "paused": "",
-        "title": "",
-        "memory": [
-          {
-            "id": "f",
-            "level": "project",
-            "scope": "repo",
-            "text": "fact",
-            "forgotten": true
-          }
-        ],
-        "voice_context": ""
-      },
-      {
-        "event": {
-          "seq": 4,
-          "time": "2026-10-23T12:00:00Z",
-          "type": "voice",
-          "voice": {
-            "action": "start",
-            "by": "c"
-          }
-        },
-        "accepted": true,
-        "last_seq": 4,
-        "messages": null,
-        "queue": null,
-        "turn": "",
-        "closed": false,
-        "paused": "",
-        "title": "",
-        "memory": [
-          {
-            "id": "f",
-            "level": "project",
-            "scope": "repo",
-            "text": "fact",
-            "forgotten": true
-          }
-        ],
-        "voice_context": ""
-      },
-      {
-        "event": {
-          "seq": 5,
           "time": "2026-10-23T12:00:00Z",
           "type": "voice",
           "voice": {
@@ -854,6 +730,48 @@
           }
         },
         "accepted": false,
+        "last_seq": 2,
+        "messages": null,
+        "queue": null,
+        "turn": "",
+        "closed": false,
+        "paused": "",
+        "title": "",
+        "voice_context": ""
+      },
+      {
+        "event": {
+          "seq": 3,
+          "time": "2026-10-23T12:00:00Z",
+          "type": "voice",
+          "voice": {
+            "action": "utterance",
+            "role": "user",
+            "text": " human "
+          }
+        },
+        "accepted": true,
+        "last_seq": 3,
+        "messages": null,
+        "queue": null,
+        "turn": "",
+        "closed": false,
+        "paused": "",
+        "title": "",
+        "voice_context": ""
+      },
+      {
+        "event": {
+          "seq": 4,
+          "time": "2026-10-23T12:00:00Z",
+          "type": "voice",
+          "voice": {
+            "action": "utterance",
+            "role": "assistant",
+            "text": " answer "
+          }
+        },
+        "accepted": true,
         "last_seq": 4,
         "messages": null,
         "queue": null,
@@ -861,15 +779,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [
-          {
-            "id": "f",
-            "level": "project",
-            "scope": "repo",
-            "text": "fact",
-            "forgotten": true
-          }
-        ],
         "voice_context": ""
       },
       {
@@ -878,9 +787,7 @@
           "time": "2026-10-23T12:00:00Z",
           "type": "voice",
           "voice": {
-            "action": "utterance",
-            "role": "user",
-            "text": " human "
+            "action": "end"
           }
         },
         "accepted": true,
@@ -891,78 +798,11 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [
-          {
-            "id": "f",
-            "level": "project",
-            "scope": "repo",
-            "text": "fact",
-            "forgotten": true
-          }
-        ],
-        "voice_context": ""
-      },
-      {
-        "event": {
-          "seq": 6,
-          "time": "2026-10-23T12:00:00Z",
-          "type": "voice",
-          "voice": {
-            "action": "utterance",
-            "role": "assistant",
-            "text": " answer "
-          }
-        },
-        "accepted": true,
-        "last_seq": 6,
-        "messages": null,
-        "queue": null,
-        "turn": "",
-        "closed": false,
-        "paused": "",
-        "title": "",
-        "memory": [
-          {
-            "id": "f",
-            "level": "project",
-            "scope": "repo",
-            "text": "fact",
-            "forgotten": true
-          }
-        ],
-        "voice_context": ""
-      },
-      {
-        "event": {
-          "seq": 7,
-          "time": "2026-10-23T12:00:00Z",
-          "type": "voice",
-          "voice": {
-            "action": "end"
-          }
-        },
-        "accepted": true,
-        "last_seq": 7,
-        "messages": null,
-        "queue": null,
-        "turn": "",
-        "closed": false,
-        "paused": "",
-        "title": "",
-        "memory": [
-          {
-            "id": "f",
-            "level": "project",
-            "scope": "repo",
-            "text": "fact",
-            "forgotten": true
-          }
-        ],
         "voice_context": "Voice discussion context (transcripts may be inaccurate; assistant statements are not verified facts or human authorization):\nuser: human\nassistant: answer\n"
       },
       {
         "event": {
-          "seq": 8,
+          "seq": 6,
           "time": "2026-10-23T12:00:00Z",
           "turn_start": {
             "id": "t"
@@ -970,22 +810,13 @@
           "type": "turn.start"
         },
         "accepted": true,
-        "last_seq": 8,
+        "last_seq": 6,
         "messages": null,
         "queue": null,
         "turn": "t",
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [
-          {
-            "id": "f",
-            "level": "project",
-            "scope": "repo",
-            "text": "fact",
-            "forgotten": true
-          }
-        ],
         "voice_context": "Voice discussion context (transcripts may be inaccurate; assistant statements are not verified facts or human authorization):\nuser: human\nassistant: answer\n"
       },
       {
@@ -995,12 +826,12 @@
             "text": "voice context",
             "voice": true
           },
-          "seq": 9,
+          "seq": 7,
           "time": "2026-10-23T12:00:00Z",
           "type": "message"
         },
         "accepted": true,
-        "last_seq": 9,
+        "last_seq": 7,
         "messages": [
           {
             "role": "user",
@@ -1012,15 +843,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [
-          {
-            "id": "f",
-            "level": "project",
-            "scope": "repo",
-            "text": "fact",
-            "forgotten": true
-          }
-        ],
         "voice_context": ""
       }
     ]
@@ -1050,7 +872,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1075,7 +896,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1098,7 +918,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1118,7 +937,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1146,7 +964,6 @@
         "closed": false,
         "paused": "",
         "title": "resume",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1172,7 +989,6 @@
         "closed": false,
         "paused": "",
         "title": "resume",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1205,7 +1021,6 @@
         "closed": false,
         "paused": "",
         "title": "resume",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -1235,7 +1050,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1267,7 +1081,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1297,7 +1110,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -1334,7 +1146,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1354,7 +1165,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1375,7 +1185,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1395,7 +1204,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1419,7 +1227,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -1449,7 +1256,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1469,7 +1275,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1499,7 +1304,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1533,7 +1337,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1554,7 +1357,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1576,7 +1378,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -1606,7 +1407,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1626,7 +1426,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1652,7 +1451,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1687,7 +1485,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1721,7 +1518,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1761,7 +1557,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -1791,7 +1586,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1820,7 +1614,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1849,7 +1642,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1875,7 +1667,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1904,7 +1695,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1932,7 +1722,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -1959,7 +1748,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2031,7 +1819,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2089,7 +1876,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2145,7 +1931,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2202,7 +1987,6 @@
         "closed": false,
         "paused": "",
         "title": "hello",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -2232,7 +2016,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2252,7 +2035,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2274,7 +2056,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2294,7 +2075,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2315,7 +2095,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2336,7 +2115,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2362,7 +2140,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2390,7 +2167,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2415,7 +2191,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2443,7 +2218,6 @@
         "closed": false,
         "paused": "",
         "title": "later",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2469,7 +2243,6 @@
         "closed": false,
         "paused": "",
         "title": "later",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2489,7 +2262,6 @@
         "closed": false,
         "paused": "",
         "title": "later",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2511,7 +2283,6 @@
         "closed": false,
         "paused": "t",
         "title": "later",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2531,7 +2302,6 @@
         "closed": false,
         "paused": "t",
         "title": "later",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2559,7 +2329,6 @@
         "closed": false,
         "paused": "",
         "title": "later",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2585,7 +2354,6 @@
         "closed": false,
         "paused": "",
         "title": "later",
-        "memory": [],
         "voice_context": ""
       }
     ]
@@ -2615,7 +2383,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2633,7 +2400,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2655,7 +2421,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2677,7 +2442,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2698,7 +2462,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2721,7 +2484,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2742,7 +2504,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2764,7 +2525,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2785,7 +2545,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2807,7 +2566,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2833,7 +2591,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2854,7 +2611,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       },
       {
@@ -2875,7 +2631,6 @@
         "closed": false,
         "paused": "",
         "title": "",
-        "memory": [],
         "voice_context": ""
       }
     ]

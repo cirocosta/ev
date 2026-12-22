@@ -364,14 +364,4 @@ fn what_a_request_left_out_reads_as_plain_words() {
         journal.place(first, 1),
         "Not sent. The checkpoint at line 8 summarizes it."
     );
-    let mut events = two_requests();
-    events[3].1["memory"] = json!({"facts":[],"more":2});
-    let journal = read(&lines(&events));
-    let absent = journal.absent(1);
-    let memories = absent.last().unwrap();
-    assert_eq!(memories.label, "Memories left out (2)");
-    assert_eq!(
-        memories.note,
-        "2 matching memories were left out to save room."
-    );
 }

@@ -17,7 +17,7 @@ use crate::{Event, Plan, Run, SearchFacts, SubagentFacts, Time};
 
 /// What admission, retention and the view read of an admitted message:
 /// read from its `Value` by [`MessageFields::of`], or decoded from its
-/// line by [`decode`]. Mail, delegation results and memory facts are
+/// line by [`decode`]. Mail and delegation results are
 /// read from the `Value` alone, which [`decode`] leaves to it.
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)] // independent flags read from journal messages.
@@ -93,8 +93,8 @@ pub(super) struct CallLine<'a> {
 /// The message record `text`, one JSON value as a `Value` decodes it, as
 /// its event for the view and the fields the fold reads, when the text
 /// decodes so as a `Value` of it would: every field both decoders read
-/// it as, objects where the `Value` path reads keys, and no mail,
-/// delegation result, or memory facts. Anything else is `None`, for the
+/// it as, objects where the `Value` path reads keys, and no mail or
+/// delegation result. Anything else is `None`, for the
 /// `Value` path to decide. The text must hold none of `serde_json`'s
 /// private tokens, which a `Value` reads as numbers or raw JSON. Being
 /// valid, values whose type alone matters are skipped, not decoded.
@@ -174,7 +174,6 @@ fn view_message(
         run: None,
         marks: Vec::new(),
         attachments: Vec::new(),
-        memory: None,
         skill: String::new(),
         planning: fields.planning,
         voice: fields.voice,
@@ -219,7 +218,6 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         observation: None,
         goal: None,
         planning: None,
-        memory: None,
         voice: None,
         diagram_repair: None,
         codemode_call: None,
@@ -276,14 +274,12 @@ struct MessageLine<'a> {
     human_shell: bool,
     #[serde(default, borrow)]
     facts: Option<Map<FactsLine<'a>>>,
-    // mail and delegation results are checked against their text, and
-    // memory facts are kept as values: the `Value` path reads those.
+    // mail and delegation results are checked against their text: the
+    // `Value` path reads those.
     #[serde(default)]
     mail: Blank,
     #[serde(default)]
     delegation: Blank,
-    #[serde(default)]
-    memory: Option<Unread>,
     #[serde(default)]
     text: Quoted,
     #[serde(default, deserialize_with = "deserialize_default")]
@@ -322,7 +318,6 @@ struct FactsLine<'a> {
     subagents: Each<SubagentFacts>,
     plan: Option<Plan>,
     proposal: Option<crate::PlanProposal>,
-    memory: Option<Unread>,
 }
 /// `crate::ShellFacts`, checked.
 #[derive(Default, Deserialize)]
@@ -454,7 +449,6 @@ fn lines_cover_every_field(
         run: _,
         marks: _,
         attachments: _,
-        memory: _,
         skill: _,
         planning: _,
         voice: _,
@@ -482,7 +476,6 @@ fn lines_cover_every_field(
         subagents: _,
         plan: _,
         proposal: _,
-        memory: _,
     } = facts;
     let crate::ShellFacts {
         id: _,
@@ -607,15 +600,6 @@ impl<'de> Deserialize<'de> for Blank {
             }
         }
         deserializer.deserialize_str(Check)
-    }
-}
-
-/// A value [`decode`] leaves to the `Value` path; only null, as `None`,
-/// decodes.
-struct Unread;
-impl<'de> Deserialize<'de> for Unread {
-    fn deserialize<D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
-        Err(de::Error::custom("read from a Value"))
     }
 }
 
@@ -764,7 +748,7 @@ mod tests {
             ),
             record(
                 json!({"role": "tool", "tool_call_id": call, "text": "out\n", "failed": false,
-                "attachments": [], "facts": {"diff": null, "edit": null, "memory": null, "plan": null,
+                "attachments": [], "facts": {"diff": null, "edit": null, "plan": null,
                     "read": null, "search": null, "shell": {"id": "7", "exit_code": 0, "duration_ms": 5,
                         "output_bytes": 4, "output_lines": 1}, "subagent": null, "tests": null},
                 "run": {"start": time, "duration_ms": 5}}),
@@ -804,19 +788,15 @@ mod tests {
             record(json!({"role": "user", "text": "look", "attachments": "bad"})),
             record(json!({"role": "user", "text": "plan", "planning": true})),
             record(json!({"role": "user", "text": "Voice discussion context (", "voice": true})),
-            record(
-                json!({"role": "user", "text": "[ev memory]", "memory": {"facts": [], "forgotten": []}}),
-            ),
-            record(json!({"role": "user", "text": "[ev memory]", "memory": null})),
+            // what builds that had a memory wrote: unknown fields now.
+            record(json!({"role": "user", "text": "notes", "memory": {"facts": []}})),
             record(json!({"role": "user", "text": "mail", "mail": "m1"})),
             record(json!({"role": "user", "text": "mail", "mail": ""})),
             record(json!({"role": "user", "text": "done", "delegation": "child"})),
             record(json!({"role": "user", "text": "done", "delegation": ""})),
             record(
-                json!({"role": "tool", "tool_call_id": call, "facts": {"memory": {"action": "remember",
-                "facts": [{"id": "f", "level": "session", "text": "x"}]}}}),
+                json!({"role": "tool", "tool_call_id": call, "facts": {"memory": {"facts": []}}}),
             ),
-            record(json!({"role": "tool", "tool_call_id": call, "facts": {"memory": null}})),
             record(json!({"role": "tool", "tool_call_id": call, "facts": {"future": 1}})),
             record(json!({"role": "tool", "tool_call_id": call, "facts": ["shell"]})),
             record(json!({"role": "tool", "tool_call_id": call, "facts": {"edit": ["/w/a"]}})),
@@ -970,10 +950,7 @@ mod tests {
                     }
                     let m = &record["message"];
                     // every message the `Value` path need not read decodes.
-                    let plain = text(m, "mail").is_empty()
-                        && text(m, "delegation").is_empty()
-                        && m["memory"].is_null()
-                        && m["facts"]["memory"].is_null();
+                    let plain = text(m, "mail").is_empty() && text(m, "delegation").is_empty();
                     messages += usize::from(plain);
                     decoded += usize::from(decode(line).is_some());
                 }

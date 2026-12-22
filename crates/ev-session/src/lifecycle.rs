@@ -2031,19 +2031,6 @@ fn fork_events(
                 }
             }
         }
-        // a journaled version holds its fact's fields itself.
-        if let Some(fact) = event.get_mut("memory") {
-            adopt_fact(fact, &source_id, target);
-        }
-        // a recall and a memory tool result copy facts into their message;
-        // a copy left with the source's scope reads as a changed fact.
-        for facts in ["/message/memory/facts", "/message/facts/memory/facts"] {
-            if let Some(facts) = event.pointer_mut(facts).and_then(Value::as_array_mut) {
-                for fact in facts {
-                    adopt_fact(fact, &source_id, target);
-                }
-            }
-        }
         event["seq"] = json!(events.len() + 1);
         events.push(event);
     }
@@ -2187,12 +2174,6 @@ fn rewrite_fork_header(
         object.remove(field);
     }
     Ok(())
-}
-
-fn adopt_fact(fact: &mut Value, source: &str, target: &str) {
-    if text(fact, "level") == "session" && text(fact, "scope") == source {
-        fact["scope"] = json!(target);
-    }
 }
 fn branch_event(
     events: &mut Vec<Value>,

@@ -66,7 +66,7 @@ pub enum Icon {
     Users,
     /// A machine.
     Server,
-    /// Memory and skills.
+    /// Skills.
     Bookmark,
     /// The browser.
     Globe,

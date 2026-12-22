@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::{Event, Fact, Input, State, Time, is_lower_hex as hex, model, peer};
+use crate::{Event, Input, State, Time, is_lower_hex as hex, model, peer};
 use message::MessageFields;
 pub use requests::{Indexed, RequestIndex, RequestSpan};
 pub use shape::Any;
@@ -75,8 +75,6 @@ pub struct AuthoritativeState {
     pub companion_exchanges: Vec<Value>,
     pub companion_context: usize,
     pub companion_grounding: String,
-    pub memory: BTreeMap<String, Value>,
-    pub memory_order: Vec<String>,
     pub touched: BTreeSet<String>,
     pub voice_live: Option<Value>,
     pub(crate) voice_pending: String,
@@ -94,8 +92,6 @@ pub struct AuthoritativeState {
     input_records: Vec<usize>,
     last_planning: Option<usize>,
     skill_records: BTreeMap<Arc<str>, Vec<usize>>,
-    memory_records: Vec<usize>,
-    checkpoint_memory: Option<Arc<BTreeMap<String, Fact>>>,
     /// Open nested calls in durable admission order.
     nested: Vec<crate::CodeModeCall>,
     /// Recipe identities stay used after their results close.
@@ -163,36 +159,6 @@ impl MessageRecord {
     /// Whether this record delivered attachments from a matching human input.
     pub fn has_human_attachments(&self) -> bool {
         self.2
-    }
-
-    /// Fold facts shown to the model and explicit forget notices in journal order.
-    pub fn observe_memory(
-        &self,
-        seen: &mut BTreeMap<String, Fact>,
-        mut supersede: impl FnMut(&str),
-    ) {
-        let message = self.value();
-        if let Some(facts) = message["memory"]["facts"]
-            .as_array()
-            .or_else(|| message["facts"]["memory"]["facts"].as_array())
-        {
-            for value in facts {
-                if let Ok(fact) = Fact::deserialize(value) {
-                    supersede(&fact.id);
-                    if fact.forgotten {
-                        seen.remove(&fact.id);
-                    } else {
-                        seen.insert(fact.id.clone(), fact);
-                    }
-                }
-            }
-        }
-        if let Some(forgotten) = message["memory"]["forgotten"].as_array() {
-            for id in forgotten.iter().filter_map(Value::as_str) {
-                supersede(id);
-                seen.remove(id);
-            }
-        }
     }
 }
 #[derive(Debug, Clone)]
@@ -794,7 +760,7 @@ impl AuthoritativeState {
     }
 
     /// The last delivered input in this part of the original journal.
-    /// Other user-role messages can be harness context or memory updates.
+    /// Other user-role messages can be harness context.
     pub fn last_input_in(&self, range: std::ops::Range<usize>) -> Option<usize> {
         let end = self
             .input_records
@@ -841,26 +807,6 @@ impl AuthoritativeState {
             .collect()
     }
 
-    /// The retained records at or after `start` that carry memory facts
-    /// or forgotten ids, in order.
-    pub fn memory_records(&self, start: usize) -> impl Iterator<Item = &MessageRecord> {
-        self.memory_records_in(start..self.message_records.len())
-    }
-
-    /// Memory-bearing records within a snapshotted conversation range.
-    pub fn memory_records_in(
-        &self,
-        range: std::ops::Range<usize>,
-    ) -> impl Iterator<Item = &MessageRecord> {
-        let first = self
-            .memory_records
-            .partition_point(|index| *index < range.start);
-        self.memory_records[first..]
-            .iter()
-            .take_while(move |index| **index < range.end)
-            .map(|index| &self.message_records[*index])
-    }
-
     /// The model messages of the open turn, or since the last turn.
     fn turn_messages(&self) -> impl Iterator<Item = model::Message> {
         self.message_records[self.turn_messages..]
@@ -872,43 +818,6 @@ impl AuthoritativeState {
     /// boundary, or 0 when its checkpoint belongs to another model.
     pub fn conversation_start(&self, target: ReplayTarget<'_>) -> usize {
         self.compaction(target).0
-    }
-
-    /// Fact versions represented by the selected native checkpoint's prefix,
-    /// not a claim about what the provider retained. A full raw replay starts
-    /// at zero and needs no seed.
-    pub fn checkpoint_memory(&self, start: usize) -> Option<Arc<BTreeMap<String, Fact>>> {
-        if start == 0 || self.compact["start"].as_u64() != Some(start as u64) {
-            return None;
-        }
-        self.checkpoint_memory.clone()
-    }
-
-    fn retain_checkpoint_memory(&mut self, compact: &Value) {
-        let previous = self.checkpoint_memory.take();
-        let replay = &compact["replay"];
-        if !replay.is_object() {
-            return;
-        }
-        let end = usize::try_from(number(compact, "start")).expect("validated compaction boundary");
-        let (mut start, replayed) = self.compaction(ReplayTarget::Native {
-            provider: text(replay, "provider"),
-            model: text(replay, "model"),
-        });
-        let mut seen = if start <= end && replayed.is_some() {
-            previous
-        } else {
-            if start > end {
-                start = 0;
-            }
-            None
-        };
-        // the journal keeps the original messages. Derive once at the cut,
-        // never by scanning compacted history on a request.
-        for record in self.memory_records_in(start..end) {
-            record.observe_memory(Arc::make_mut(seen.get_or_insert_with(Arc::default)), |_| {});
-        }
-        self.checkpoint_memory = seen.filter(|seen| !seen.is_empty());
     }
 
     /// Whether the request must replay records hidden by a native checkpoint.
@@ -1026,15 +935,6 @@ impl AuthoritativeState {
         self.session["pod"].is_object()
     }
 
-    pub fn session_facts(&self) -> Vec<Value> {
-        self.memory_order
-            .iter()
-            .filter_map(|id| self.memory.get(id))
-            .filter(|f| text(f, "level") == "session" && !flag(f, "forgotten"))
-            .cloned()
-            .collect()
-    }
-
     pub fn voice_context(&self) -> String {
         if self.voice_pending.is_empty() {
             return String::new();
@@ -1127,7 +1027,6 @@ impl AuthoritativeState {
             }
             "compact" => self.check_compact(payload(raw, "compact")?),
             "compact.attempt" => self.check_compact_attempt(payload(raw, "compact_attempt")?),
-            "memory" => self.check_memory(payload(raw, "memory")?),
             "voice" => check_voice(payload(raw, "voice")?),
             "diagram.repair" => self.check_diagram(payload(raw, "diagram_repair")?),
             "close" if self.archive_reclaim.is_some() => {
@@ -1399,27 +1298,6 @@ impl AuthoritativeState {
                 }
             }
             _ => return Err("compaction attempt phase must be started or finished".into()),
-        }
-        Ok(())
-    }
-
-    fn check_memory(&self, v: &Value) -> Result<()> {
-        // decode independently of the viewer's tolerant optional payload decoder.
-        crate::Version::deserialize(v).map_err(|e| format!("invalid memory: {e}"))?;
-        let id = text(v, "id");
-        if id.is_empty() {
-            return Err("missing fact".into());
-        }
-        if text(v, "level") == "session" && text(v, "scope") != text(&self.session, "id") {
-            return Err("a session fact of another session".into());
-        }
-        if text(v, "level") != "session"
-            && self
-                .memory
-                .get(id)
-                .is_none_or(|f| text(f, "level") != "session")
-        {
-            return Err("a fact of another level that was never this session's".into());
         }
         Ok(())
     }
@@ -1719,12 +1597,10 @@ impl AuthoritativeState {
             }
             "compact" => {
                 self.reasoning_pin = None;
-                self.retain_checkpoint_memory(&raw["compact"]);
                 self.compact = raw["compact"].clone();
                 self.compacted_reasoning_updates = self.reasoning_updates.len();
             }
             "turn.end" => self.retain_turn_end(raw, e),
-            "memory" => self.remember(raw["memory"].clone()),
             "voice" => self.retain_voice(&raw["voice"]),
             "diagram.repair" => self.retain_diagram(&raw["diagram_repair"], e.seq),
             "close" => {
@@ -1782,7 +1658,7 @@ impl AuthoritativeState {
         message: &MessageFields<'_>,
     ) {
         // null for a message folded from its line. no-op receipts, like
-        // mail and memory facts, use the Value path.
+        // mail, use the Value path.
         let record = &raw["message"];
         if message.role == "tool"
             && !message.failed
@@ -1814,7 +1690,7 @@ impl AuthoritativeState {
             self.voice_pending.clear();
         }
         self.remember_message(record, message);
-        self.index_message(record, message);
+        self.index_message(message);
         self.track_calls(message);
         self.retain_message_record(record, line, message);
         self.model_delegation_result(e);
@@ -2093,9 +1969,8 @@ impl AuthoritativeState {
     }
 
     /// Index the record about to be retained at the end of
-    /// `message_records`, `message` read from `m`. Synthetic records carry
-    /// none of these fields.
-    fn index_message(&mut self, m: &Value, message: &MessageFields<'_>) {
+    /// `message_records`. Synthetic records carry none of these fields.
+    fn index_message(&mut self, message: &MessageFields<'_>) {
         let index = self.message_records.len();
         if !message.input.is_empty() {
             self.input_records.push(index);
@@ -2108,12 +1983,6 @@ impl AuthoritativeState {
                 .entry(Arc::from(message.skill.as_ref()))
                 .or_default()
                 .push(index);
-        }
-        if m["memory"]["facts"].is_array()
-            || m["facts"]["memory"]["facts"].is_array()
-            || m["memory"]["forgotten"].is_array()
-        {
-            self.memory_records.push(index);
         }
     }
     /// Track the tool calls and answers of a retained message, as
@@ -2160,42 +2029,6 @@ impl AuthoritativeState {
         if let Some(path) = &message.edit {
             self.touched.insert(path.as_ref().into());
         }
-        let memory = &m["facts"]["memory"];
-        if message.failed || text(memory, "action") == "search" {
-            return;
-        }
-        for fact in list(memory, "facts") {
-            if text(fact, "level") == "session" || self.memory.contains_key(text(fact, "id")) {
-                self.remember(fact.clone());
-            }
-        }
-    }
-    fn remember(&mut self, mut fact: Value) {
-        if let Some(fields) = fact.as_object_mut() {
-            fields.retain(|key, _| {
-                matches!(
-                    key.as_str(),
-                    "id" | "level"
-                        | "scope"
-                        | "text"
-                        | "tags"
-                        | "pinned"
-                        | "source"
-                        | "created"
-                        | "updated"
-                        | "verified"
-                        | "forgotten"
-                )
-            });
-        }
-        let id = text(&fact, "id").to_owned();
-        if !self.memory.contains_key(&id) {
-            self.memory_order.push(id.clone());
-        }
-        if text(&fact, "level") != "session" {
-            fact["forgotten"] = json!(true);
-        }
-        self.memory.insert(id, fact);
     }
     fn retain_voice(&mut self, v: &Value) {
         match text(v, "action") {
@@ -3114,10 +2947,6 @@ fn check_message(message: &Value) -> Result<MessageShape<'_>> {
     if let Some(marks) = message.get("marks").filter(|value| !value.is_null()) {
         let _ = Vec::<crate::Mark>::deserialize(marks)
             .map_err(|error| format!("invalid message marks: {error}"))?;
-    }
-    if let Some(memory) = message.get("memory").filter(|value| !value.is_null()) {
-        let _ = crate::Recall::deserialize(memory)
-            .map_err(|error| format!("invalid message memory: {error}"))?;
     }
     Ok(shape)
 }

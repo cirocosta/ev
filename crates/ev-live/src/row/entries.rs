@@ -1,19 +1,18 @@
 //! The rows that are not items of a turn: a turn's head and end, a setup
-//! or a note between turns, and the rows of the notes, memory recalls and
-//! questions items carry.
+//! or a note between turns, and the rows of the notes and questions items
+//! carry.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use ev_protocol::{EndReason, Entry, Fact, Item, Note, Query, Recall, State, Transcript, Turn};
-use unicode_segmentation::UnicodeSegmentation;
+use ev_protocol::{EndReason, Entry, Item, Note, Query, State, Transcript, Turn};
 
+use super::hints;
 use super::model::{
-    AsyncQuestionRow, MemoryFact, MemoryRow, NoteKind, NoteRow, QueryOption, QueryRow, RowBody,
-    TurnEndRow, TurnHead, TurnState,
+    AsyncQuestionRow, NoteKind, NoteRow, QueryOption, QueryRow, RowBody, TurnEndRow, TurnHead,
+    TurnState,
 };
 use super::tools;
-use super::{Fold, Piece, hints};
 
 pub(super) fn query_row(query: &Query, reply: Option<&ev_protocol::Reply>) -> QueryRow {
     QueryRow {
@@ -48,136 +47,6 @@ fn clipped(text: &str, chars: usize) -> std::borrow::Cow<'_, str> {
         Some((at, _)) => format!("{}...", &text[..at]).into(),
         None => text.into(),
     }
-}
-
-/// A recall is one closed line, "Recalled 3 memories", as quiet as the
-/// iOS app, which shows none: its facts nest under it and show when the
-/// reader opens it. The heading keeps key 0 and the facts' keys start
-/// at 2, the ids they had beside the old disclosure.
-///
-/// The server recalls before each model step, so a long turn has many
-/// recalls, `recalls` in order, and its first is its one line: the union
-/// of their facts in the order first met, so a later recall appends
-/// facts and keeps the keys of those before. A fact recalled again is
-/// one row; one revised between steps (same id, new words) shows both
-/// versions. What else is available is the newest recall's word.
-pub(super) fn memory_rows<'a>(recalls: impl Iterator<Item = &'a Recall>, out: &mut Vec<Piece>) {
-    let mut facts: Vec<&Fact> = Vec::new();
-    let mut more = 0;
-    for recall in recalls {
-        more = recall.more;
-        for fact in &recall.facts {
-            let seen = facts.iter().any(|known| same_fact(known, fact));
-            if !seen {
-                facts.push(fact);
-            }
-        }
-    }
-    let count = tools::plural(facts.len(), "memory", "memories");
-    out.push(Piece {
-        key: 0,
-        depth: 0,
-        fold: if facts.is_empty() {
-            Fold::None
-        } else {
-            Fold::Closed
-        },
-        body: RowBody::Memory(MemoryRow {
-            label: format!("Recalled {count}").into(),
-            available: (more > 0).then(|| {
-                let noun = if more == 1 { "memory" } else { "memories" };
-                format!("{more} other {noun} available").into()
-            }),
-        }),
-    });
-    let mut key = 2;
-    for fact in facts {
-        let level: Arc<str> = fact.level.as_str().into();
-        let source: Arc<str> = fact.text.as_str().into();
-        let mut start = 0;
-        loop {
-            let end = start + fact_piece_end(&source[start..]);
-            out.push(Piece {
-                key,
-                depth: 1,
-                fold: Fold::None,
-                body: RowBody::MemoryFact(MemoryFact {
-                    level: Arc::clone(&level),
-                    source: Arc::clone(&source),
-                    range: start..end,
-                }),
-            });
-            key += 1;
-            if end == source.len() {
-                break;
-            }
-            start = end;
-        }
-    }
-}
-
-/// The same recorded fact: its id, level and words. A fact with no id is
-/// never taken for another.
-fn same_fact(a: &Fact, b: &Fact) -> bool {
-    !a.id.is_empty() && a.id == b.id && a.level == b.level && a.text == b.text
-}
-
-/// Whether the recalls among the turn's items from `from` on may change
-/// the line of its first recall, `first`. A long turn recalls before every
-/// step, mostly what the step before recalled: a recall whose facts the
-/// recall before it had, with the same word on what else is available,
-/// leaves the line as it is. Comparing with the one recall before keeps
-/// the check to a recall's own facts; a fact met further back reads as a
-/// change, and rebuilding then keeps the rows as they were.
-pub(super) fn recalls_change(turn: &Turn, first: usize, from: usize) -> bool {
-    fn recall_of(item: &Item) -> Option<&Recall> {
-        match item {
-            Item::Memory { recall, .. } => Some(recall),
-            _ => None,
-        }
-    }
-    let Some(mut before) = turn.items[first..from].iter().rev().find_map(recall_of) else {
-        return true;
-    };
-    for recall in turn.items[from..].iter().filter_map(recall_of) {
-        let known = |fact: &Fact| before.facts.iter().any(|k| same_fact(k, fact));
-        if recall.more != before.more || !recall.facts.iter().all(known) {
-            return true;
-        }
-        before = recall;
-    }
-    false
-}
-
-/// A current stored fact fits one piece. Imported or historical text can be
-/// longer. Bound the slice before searching for a break, and keep every byte.
-fn fact_piece_end(text: &str) -> usize {
-    const BYTES: usize = 1200;
-    let end = text.floor_char_boundary(text.len().min(BYTES));
-    let piece = &text[..end];
-    if let Some((newline, _)) = piece.match_indices('\n').nth(super::blocks::MAX_LINES - 1) {
-        return newline + 1;
-    }
-    if end == text.len() {
-        return end;
-    }
-    // Include the next scalar so the window does not invent a break at the cap.
-    let window = &text[..text.ceil_char_boundary(end + 1)];
-    let mut last = 0;
-    let mut space = None;
-    for (at, grapheme) in window.grapheme_indices(true) {
-        let next = at + grapheme.len();
-        if next > end {
-            break;
-        }
-        last = next;
-        if next >= BYTES / 2 && grapheme.ends_with(char::is_whitespace) {
-            space = Some(next);
-        }
-    }
-    // One pathological cluster can exceed the whole budget. Keep its bytes
-    // and make progress at a scalar boundary in that case.
-    space.unwrap_or(if last == 0 { end } else { last })
 }
 
 pub(super) fn note(kind: NoteKind, text: impl Into<Arc<str>>, detail: &str) -> NoteRow {

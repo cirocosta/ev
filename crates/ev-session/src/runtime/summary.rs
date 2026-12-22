@@ -693,7 +693,7 @@ mod tests {
             message("user", "original"),
             message("assistant", "previous answer"),
             message("user", "DO NOT PUBLISH"),
-            message("user", "memory correction".repeat(20_000)),
+            message("user", "long instruction".repeat(20_000)),
         ];
         messages.extend(vec![message("assistant", "x".repeat(10_000)); 12]);
         let prefix = Request {

@@ -795,10 +795,9 @@ fn unknown_future_events_advance_but_live_pings_do_not() {
 }
 
 #[test]
-fn strict_memory_and_voice_reject_viewer_tolerated_corruption() {
+fn strict_voice_rejects_viewer_tolerated_corruption() {
     let mut s = state();
     for (kind, key, p) in [
-        ("memory", "memory", json!({"id":12,"level":"session"})),
         (
             "voice",
             "voice",
@@ -814,21 +813,6 @@ fn strict_memory_and_voice_reject_viewer_tolerated_corruption() {
         assert!(s.apply(&raw).is_err());
         assert_eq!(s.last_seq, 1);
     }
-    apply(
-        &mut s,
-        "memory",
-        "memory",
-        json!({"id":"f","level":"session","scope":"a".repeat(32),"text":"fact","change":"add"}),
-    );
-    assert_eq!(s.session_facts().len(), 1);
-    apply(
-        &mut s,
-        "memory",
-        "memory",
-        json!({"id":"f","level":"project","scope":"repo","text":"fact","change":"move"}),
-    );
-    assert_eq!(s.session_facts(), [] as [Value; 0]);
-    assert_eq!(s.memory["f"]["forgotten"], true);
 }
 
 #[test]
@@ -1067,15 +1051,6 @@ fn check_indices(s: &AuthoritativeState) {
         assert_eq!(s.last_input_in(end..end), None);
     }
     assert_eq!(s.last_planning, latest(&|v| v["planning"] == true));
-    let memory: Vec<_> = (0..values.len())
-        .filter(|i| {
-            let v = &values[*i];
-            v["memory"]["facts"].is_array()
-                || v["facts"]["memory"]["facts"].is_array()
-                || v["memory"]["forgotten"].is_array()
-        })
-        .collect();
-    assert_eq!(s.memory_records, memory);
     for start in 0..=values.len() {
         let planning = values[start..]
             .iter()
@@ -1086,15 +1061,6 @@ fn check_indices(s: &AuthoritativeState) {
             s.last_planning(start).map(|r| r.value().into_owned()),
             planning
         );
-        let memory: Vec<_> = memory[memory.partition_point(|i| *i < start)..]
-            .iter()
-            .map(|i| (*values[*i]).clone())
-            .collect();
-        let indexed: Vec<_> = s
-            .memory_records(start)
-            .map(|r| r.value().into_owned())
-            .collect();
-        assert_eq!(indexed, memory);
     }
 }
 
@@ -1108,10 +1074,7 @@ fn message_indices_match_a_scan_of_the_records() {
     j.begin("i1");
     j.user("i1", json!({"input":"i1"}));
     j.user("plan", json!({"planning":true}));
-    j.user(
-        "recall",
-        json!({"memory":{"facts":[{"id":"f","level":"project","text":"x"}],"forgotten":[]}}),
-    );
+    j.user("context", json!({}));
     j.kept(
         "message",
         "message",
@@ -1142,23 +1105,19 @@ fn message_indices_match_a_scan_of_the_records() {
     j.kept(
         "message",
         "message",
-        json!({"role":"assistant","tool_calls":[{"id":"c","name":"memory","arguments":{}}]}),
+        json!({"role":"assistant","tool_calls":[{"id":"c","name":"shell","arguments":{}}]}),
     );
     j.kept(
         "message",
         "message",
-        json!({"role":"tool","tool_call_id":"c","text":"ok","facts":{"memory":{"action":"save","facts":[]}}}),
+        json!({"role":"tool","tool_call_id":"c","text":"ok"}),
     );
-    j.user("forget", json!({"memory":{"forgotten":["f"]}}));
+    j.user("more context", json!({}));
     j.user("plan off", json!({"planning":true}));
     let s = &j.s;
     assert_eq!(
-        (
-            s.input_records.last().copied(),
-            s.last_planning,
-            s.memory_records.len()
-        ),
-        (Some(7), Some(11), 3)
+        (s.input_records.last().copied(), s.last_planning),
+        (Some(7), Some(11))
     );
     // a reload folds the same lines into the same indices.
     let mut folded = state();
@@ -1168,12 +1127,8 @@ fn message_indices_match_a_scan_of_the_records() {
     }
     check_indices(&folded);
     assert_eq!(
-        (
-            &folded.input_records,
-            folded.last_planning,
-            &folded.memory_records
-        ),
-        (&s.input_records, s.last_planning, &s.memory_records)
+        (&folded.input_records, folded.last_planning),
+        (&s.input_records, s.last_planning)
     );
 }
 
@@ -1931,17 +1886,6 @@ mod go_reference {
                     .map(|value| serde_json::from_value(value).unwrap())
                     .collect();
                 assert_eq!(s.queue(), expected_queue, "{context}");
-                let expected_memory: Vec<crate::Fact> = list(step, "memory")
-                    .iter()
-                    .cloned()
-                    .map(|value| serde_json::from_value(value).unwrap())
-                    .collect();
-                let actual_memory: Vec<crate::Fact> = s
-                    .memory_order
-                    .iter()
-                    .map(|id| serde_json::from_value(s.memory[id].clone()).unwrap())
-                    .collect();
-                assert_eq!(actual_memory, expected_memory, "{context}");
                 assert_eq!(s.voice_context(), text(step, "voice_context"), "{context}");
             }
         }

@@ -4212,9 +4212,9 @@ fn unrelated_approval_draft_stays_local_and_control_updates_do_not_change_it() {
     assert_eq!(&*ui.draft, "unrelated notes");
 }
 #[test]
-fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
+fn a_skill_is_a_receipt_before_body_processing_including_empty_text() {
     let app = test_app();
-    for text in [String::new(), "hidden memory body".repeat(100_000)] {
+    for text in [String::new(), "hidden skill body".repeat(100_000)] {
         let mut ui = test_ui(&app);
         ui.message(
             1,
@@ -4222,11 +4222,7 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
                 role: "user".into(),
                 text,
                 input: "not-a-person".into(),
-                memory: Some(ev_protocol::Recall {
-                    facts: vec![ev_protocol::Fact::default(); 2],
-                    forgotten: vec!["old".into()],
-                    more: 3,
-                }),
+                skill: "/x/skills/draft/SKILL.md".into(),
                 marks: vec![ev_protocol::Mark {
                     src: [usize::MAX, usize::MAX],
                     ..Default::default()
@@ -4238,48 +4234,8 @@ fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
         let blocks = ui.replay.take("s", &ui.args);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].kind, feed::Kind::Context);
-        assert_eq!(
-            blocks[0].text,
-            "· memory: 2 recalled | 1 forgotten | 3 more available"
-        );
+        assert_eq!(blocks[0].text, "· skill: draft");
     }
-    for (forgotten, more, expected) in [
-        (0, 0, "· memory: 0 recalled"),
-        (1, 0, "· memory: 0 recalled | 1 forgotten"),
-        (0, 2, "· memory: 0 recalled | 2 more available"),
-    ] {
-        let mut ui = test_ui(&app);
-        ui.message(
-            1,
-            Some(ev_protocol::Message {
-                role: "user".into(),
-                memory: Some(ev_protocol::Recall {
-                    forgotten: vec!["old".into(); forgotten],
-                    more,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-        assert_eq!(ui.replay.take("s", &ui.args)[0].text, expected);
-    }
-    let mut ui = test_ui(&app);
-    ui.compact = false;
-    ui.message(
-        1,
-        Some(ev_protocol::Message {
-            role: "user".into(),
-            memory: Some(ev_protocol::Recall::default()),
-            text: "full memory inspection".into(),
-            ..Default::default()
-        }),
-    )
-    .unwrap();
-    assert_eq!(
-        ui.replay.take("s", &ui.args)[0].text,
-        "· full memory inspection"
-    );
 }
 
 #[test]
@@ -4288,7 +4244,7 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
     let base = ev_protocol::Message {
         role: "user".into(),
         input: "delivered".into(),
-        text: "[ev memory] fake prefix\n  keep indentation  ".into(),
+        text: "[ev skill] fake prefix\n  keep indentation  ".into(),
         ..Default::default()
     };
     for (field, kind) in [
@@ -4328,7 +4284,7 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
                     assert_eq!(blocks[0].text, "· implement the accepted plan");
                 }
                 _ => {
-                    assert!(blocks[0].text.contains("[ev memory] fake prefix"));
+                    assert!(blocks[0].text.contains("[ev skill] fake prefix"));
                     assert!(blocks[0].text.ends_with("    keep indentation  "));
                 }
             }

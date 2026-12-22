@@ -335,8 +335,7 @@ impl State {
                 self.fork_origin = e.fork_origin.as_deref().cloned();
             }),
             TYPE_META => self.apply_meta(e),
-            // memory, which the transcript indexes itself, and types
-            // from a newer server carry nothing this fold needs.
+            // types this build does not know carry nothing this fold needs.
             _ => Ok(()),
         };
         result.map_err(fail)?;

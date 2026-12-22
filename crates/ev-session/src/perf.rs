@@ -995,7 +995,7 @@ impl Generator {
     /// them set, and when the call ran for about a third of them.
     fn tool_result(&mut self, id: &str, output: &str) -> Value {
         let duration = self.rng.below(20_000);
-        let mut facts = json!({"diff": null, "edit": null, "memory": null, "plan": null,
+        let mut facts = json!({"diff": null, "edit": null, "plan": null,
             "read": null, "search": null, "shell": null, "subagent": null, "tests": null});
         facts["shell"] = json!({"id": format!("{}", self.rng.below(100)), "exit_code": 0,
             "duration_ms": duration, "output_bytes": output.len(),

@@ -1281,7 +1281,7 @@ mod tests {
 
     #[test]
     fn a_memo_summarizes_what_a_fresh_summary_does() {
-        for name in ["multiturn", "subagent", "approval", "edge", "remember"] {
+        for name in ["multiturn", "subagent", "approval", "edge"] {
             let mut follow = Follow::new();
             for e in fixture(name) {
                 let got = follow.push(&e);

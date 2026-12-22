@@ -1,4 +1,4 @@
-use ev_protocol::{Event, State, Transcript, companion_id};
+use ev_protocol::{Event, State, companion_id};
 use serde_json::{Value, json};
 
 const ROOT: &str = "11111111111111111111111111111111";
@@ -98,83 +98,6 @@ fn duplicate_checks_keep_milestone_error_precedence() {
         .apply(&event(3, "observation", publication))
         .unwrap_err();
     assert!(error.message.contains("source evidence"), "{error}");
-}
-
-fn fact(id: &str, text: &str) -> Value {
-    json!({"id": id, "level": "session", "scope": ROOT, "text": text})
-}
-
-#[test]
-fn memory_index_keeps_first_recall_last_write_and_order() {
-    let events = [
-        event(1, "session", json!({"id": ROOT, "cwd": "/work"})),
-        event(2, "turn.start", json!({"id": "turn"})),
-        event(
-            3,
-            "message",
-            json!({"role": "assistant", "tool_calls": [
-            {"id": "write-a", "name": "memory", "arguments": {}},
-            {"id": "write-b", "name": "memory", "arguments": {}}]}),
-        ),
-        event(
-            4,
-            "message",
-            json!({"role": "user", "memory": {"facts": [fact("a", "first"), fact("b", "unchanged")]}}),
-        ),
-        event(
-            5,
-            "message",
-            json!({"role": "tool", "tool_call_id": "write-a", "text": "written",
-            "facts": {"memory": {"action": "add", "facts": [fact("a", "written"), fact("c", "created")]}}}),
-        ),
-        event(
-            6,
-            "message",
-            json!({"role": "user", "memory": {"facts": [fact("a", "latest"), fact("d", "new recall")]}}),
-        ),
-        event(
-            7,
-            "message",
-            json!({"role": "tool", "tool_call_id": "write-b", "failed": true,
-            "facts": {"memory": {"action": "add", "facts": [fact("b", "must not replace")]}}}),
-        ),
-        event(
-            8,
-            "message",
-            json!({"role": "assistant", "tool_calls": [
-            {"id": "find", "name": "memory", "arguments": {}}]}),
-        ),
-        event(
-            9,
-            "message",
-            json!({"role": "tool", "tool_call_id": "find", "text": "search results",
-            "facts": {"memory": {"action": "search", "facts": [fact("a", "latest"), fact("e", "search match")]}}}),
-        ),
-    ];
-    let transcript = Transcript::from_events(&events);
-    assert_eq!(transcript.state.last_seq, 9);
-    assert_eq!(
-        transcript
-            .memory
-            .iter()
-            .map(|seen| seen.fact.id.as_str())
-            .collect::<Vec<_>>(),
-        ["a", "b", "c", "d", "e"]
-    );
-    let first = &transcript.memory[0];
-    assert_eq!(first.fact.text, "latest");
-    assert_eq!(first.recalled, Some((0, 2)));
-    assert_eq!(first.written, Some((0, 0)));
-    assert_eq!(first.action, "add");
-    assert_eq!(transcript.memory[1].fact.text, "unchanged");
-    assert_eq!(transcript.memory[1].written, None);
-    assert_eq!(transcript.memory[2].recalled, None);
-    assert_eq!(transcript.memory[2].written, Some((0, 0)));
-    let found = &transcript.memory[4];
-    assert_eq!(found.fact.text, "search match");
-    assert_eq!(found.recalled, Some((0, 4)));
-    assert_eq!(found.written, None);
-    assert_eq!(found.action, "");
 }
 
 #[test]
