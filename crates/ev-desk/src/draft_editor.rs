@@ -383,12 +383,18 @@ impl Draft {
         field: &mut ev_ui::TextFieldState,
         focus: &mut bool,
         slot: Slot<'_>,
+        answer_focus: Option<bool>,
     ) -> Step {
         let Slot {
             pane_height,
             frame,
             marks,
         } = slot;
+        // An answered question supplies a more recent focus owner than the
+        // editor's remembered owner from before it appeared.
+        if answer_focus.is_some() {
+            self.keyboard = false;
+        }
         let owner = self.keyboard_owner(ui, focus, frame);
         let room =
             (pane_height - crate::chrome::metrics::TOP - crate::chrome::metrics::BOTTOM).max(0.0);
@@ -445,6 +451,9 @@ impl Draft {
                     }
                     save_close |= save_and_close_pressed(ui, owner);
                     ended = self.host.show_dressed(ui, styles, marks) == Step::Close;
+                    if answer_focus == Some(true) && !ended {
+                        ui.restore_control(self.host.editor().node(), None);
+                    }
                     // after the editor took this frame's keys and text: a
                     // save asked before them would send the text as it was
                     if save_close {
