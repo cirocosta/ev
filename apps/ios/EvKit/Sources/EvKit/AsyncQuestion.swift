@@ -275,8 +275,8 @@ public struct AsyncCards: Sendable {
     private var index: [String: Int] = [:]
     /// The queued inputs that carry a card's answer, to their card.
     private var attempts: [String: String] = [:]
-    /// The card whose answer the running turn took, until it ends.
-    private var taken: String?
+    /// The cards whose answers the running turn took, until it ends.
+    private var taken: [String] = []
 
     public init() {}
 
@@ -349,7 +349,7 @@ public struct AsyncCards: Sendable {
         var moved = Moved()
         guard let question = attempts.removeValue(forKey: input) else { return moved }
         moved.queued -= 1
-        taken = question
+        taken.append(question)
         update(question, &items, &moved) { $0.status = .journaled }
         return moved
     }
@@ -366,9 +366,12 @@ public struct AsyncCards: Sendable {
     /// A turn that took an answer and failed leaves its delivery uncertain.
     private mutating func turnEnded(done: Bool, in items: inout [FeedItem]) -> Moved {
         var moved = Moved()
-        if let question = taken.take(), !done {
-            update(question, &items, &moved) { $0.deliveryUncertain = true }
+        if !done {
+            for question in taken {
+                update(question, &items, &moved) { $0.deliveryUncertain = true }
+            }
         }
+        taken.removeAll(keepingCapacity: true)
         return moved
     }
 
