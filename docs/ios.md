@@ -70,9 +70,10 @@ list. The row names the machine when you have more than one. The first tap
 creates the conversation; later taps go on in it, on any device. It has no
 **Archive** action, and the search does not look at it.
 
-A long conversation goes on in a new chapter, which starts empty. **Earlier
-messages** at its top opens the one before. If another client starts the
-chapter while its page is open here, the page moves with the text you typed.
+A long conversation goes on in a new chapter, which starts empty. **Show
+earlier messages** at its top opens the one before. If another client starts
+the chapter while you type here, the page moves with your text. If you only
+read, the page stays, and **Continue conversation** goes to the new chapter.
 
 ## Send and recover safely
 

@@ -122,7 +122,7 @@ struct AssistantRow: View {
     }
 
     private var preview: String {
-        guard let session = assistant.session else { return "One conversation that stays open" }
+        guard let session = assistant.session else { return "One conversation that never ends" }
         if let detail = session.detail {
             return detail
         }
@@ -156,8 +156,8 @@ struct AssistantMark: View {
 
 /// Opens a machine's assistant: asks the server which session it goes on
 /// in, since a long conversation moves to a new one, then shows that. The
-/// open page asks again when its session closes, which is how a chapter ends,
-/// and moves on with what is typed.
+/// open page asks again when its session closes, which is how a chapter ends:
+/// it moves on with what is typed, or offers to.
 struct AssistantPage<Page: View>: View {
     let client: EvClient
     /// The session the lists have for it, shown when the server does not
@@ -224,17 +224,17 @@ extension EnvironmentValues {
 }
 
 /// Asks for the next chapter once this one is closed, as another device's
-/// request can do. It goes there when nothing on the page belongs to this
-/// session alone. A page nobody else moved stays, with the answer that is
-/// being read on it.
+/// request can do. It goes there with what is typed, when nothing else on the
+/// page belongs to this session alone. The next chapter starts empty, so a
+/// page that is only read stays, and `ChapterBar` offers the way on.
 struct FollowsChapters: ViewModifier {
     let model: SessionModel
     @Binding var draft: String
     /// Nothing but text is in the composer, and nothing is open over it.
     let free: Bool
+    @Binding var next: SessionInfo?
     @Environment(\.nextChapter) private var chapters
     @Environment(\.scenePhase) private var scene
-    @State private var next: SessionInfo?
 
     private struct Ask: Equatable {
         let closed: Bool
@@ -242,20 +242,59 @@ struct FollowsChapters: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let ready = free && model.outgoing.isEmpty && !model.state.isRunning
+        let ready = next != nil && free && model.outgoing.isEmpty && !model.state.isRunning
+            && (!draft.isEmpty || model.lines.isEmpty)
         content
-            // back in front, it asks again: a request may have failed.
             .task(id: Ask(closed: model.info?.status == "closed", front: scene == .active)) {
-                guard model.info?.status == "closed", let chapters,
-                      let answer = try? await chapters.ask(), answer.id != model.id else { return }
-                next = answer
+                guard model.info?.status == "closed", scene == .active, let chapters else { return }
+                var wait = 1
+                while !Task.isCancelled {
+                    if let answer = try? await chapters.ask() {
+                        next = answer.id == model.id ? nil : answer
+                        return
+                    }
+                    try? await Task.sleep(for: .seconds(wait))
+                    wait = min(wait * 2, 60)
+                }
             }
             // decided here and not where the answer lands: that task holds the
             // composer as it was when it asked.
-            .onChange(of: ready && next != nil) { _, goes in
+            .onChange(of: ready, initial: true) { _, goes in
                 guard goes, let next else { return }
                 chapters?.go(next, draft)
             }
+    }
+}
+
+/// The composer, or on a chapter that ended, where nothing more can be said,
+/// the way to the one the conversation is in. Something typed keeps the
+/// composer: it goes along by itself.
+struct ChapterBar<Bar: View>: View {
+    let model: SessionModel
+    @Binding var draft: String
+    /// Nothing but text is in the composer.
+    let free: Bool
+    let next: SessionInfo?
+    @ViewBuilder let bar: Bar
+    @Environment(\.nextChapter) private var chapters
+
+    var body: some View {
+        if free, draft.isEmpty, model.info?.status == "closed", model.info?.assistant != nil {
+            VStack(spacing: Space.close) {
+                Text("This conversation has moved on.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.inkDim)
+                if let next, let chapters {
+                    Button("Continue conversation") { chapters.go(next, "") }
+                        .buttonStyle(.glass)
+                        .controlSize(.large)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, Space.block)
+        } else {
+            bar
+        }
     }
 }
 
@@ -270,7 +309,7 @@ struct EarlierChapter: View {
             Button {
                 openSession(SessionRef(server: server, id: previous))
             } label: {
-                Label("Earlier messages", systemImage: "clock.arrow.circlepath")
+                Label("Show earlier messages", systemImage: "clock.arrow.circlepath")
                     .font(.subheadline)
                     .foregroundStyle(Theme.inkDim)
                     .frame(maxWidth: .infinity, minHeight: 44)

@@ -11,6 +11,9 @@ struct SessionView: View {
     @State private var forwarded: Forwarded?
     /// A long message opened whole.
     @State private var reading: Reading?
+    /// The session the assistant's conversation went on in, once this one
+    /// closed.
+    @State private var next: SessionInfo?
     @Environment(\.openSession) private var openSession
     @Environment(\.openGitHub) private var openGitHub
     private let sessions: SessionsModel
@@ -74,6 +77,11 @@ struct SessionView: View {
             .supportsSessionInputs
     }
 
+    /// Nothing but text waits to be sent.
+    private var onlyText: Bool {
+        attachments.isEmpty && uploads == 0 && answering == nil && !live.isOn
+    }
+
     var body: some View {
         _ = HangWatch.note(
             "body anchor=\(anchor ?? "-") at=\(anchorAt.map { "\($0.y)" } ?? "-") visible=\(visible) "
@@ -133,11 +141,14 @@ struct SessionView: View {
                         Task { await model.discardRecovered() }
                     }
                 }
-                SessionBar(
-                    model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
-                    uploads: $uploads,
-                    startLive: startLive
-                )
+                ChapterBar(model: model, draft: $draft, free: onlyText, next: next) {
+                    SessionBar(
+                        model: model, live: live, draft: $draft, attachments: $attachments,
+                        answering: $answering,
+                        uploads: $uploads,
+                        startLive: startLive
+                    )
+                }
             }
             // the composer under the column it writes into.
             .readingWidth()
@@ -167,7 +178,8 @@ struct SessionView: View {
         .modifier(GoalDetailsSheet(model: model))
         .modifier(FollowsChapters(
             model: model, draft: $draft,
-            free: attachments.isEmpty && uploads == 0 && answering == nil && !live.isOn
+            free: onlyText && reading == nil && forwarded == nil && model.asks.replying == nil,
+            next: $next
         ))
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }
