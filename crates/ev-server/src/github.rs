@@ -285,6 +285,18 @@ pub(crate) fn ready_status(call: Call) -> Pending {
     })
 }
 
+/// Checks a repository's operation without driving the write ledger.
+pub(crate) fn observe_operation(call: Call) -> Pending {
+    Box::pin(async move {
+        let github = &call.app.github;
+        Ok(json_response(
+            github
+                .observe_operation(call.param(0), call.param(1), call.param(2))
+                .await?,
+        ))
+    })
+}
+
 pub(crate) fn operation(call: Call) -> Pending {
     Box::pin(async move {
         let github = call.app.github.clone();

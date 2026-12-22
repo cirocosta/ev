@@ -1414,7 +1414,11 @@ pub(super) async fn github_pulls(
             )
         }
         Request::Operation(scope, id) if scope.machine == machine && scope.route == current => {
-            return match route.transport.github_pull_operation(&id).await {
+            return match route
+                .transport
+                .github_pull_operation(&scope.repository, &id)
+                .await
+            {
                 Ok(operation) => Ok(Reply::Written(operation)),
                 Err(error) if error.code() == Some("not_found") => Ok(Reply::NeverWritten),
                 Err(error) => Err(client_error(error)),

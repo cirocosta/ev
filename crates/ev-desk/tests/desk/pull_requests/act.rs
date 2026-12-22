@@ -192,7 +192,7 @@ fn lose(rig: &mut Rig, server: &FakeServer) -> String {
     assert!(rig.center_of("Comment").is_none());
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
     let write = sent(rig, server, 1).remove(0);
-    format!("/v1/github/operations/{}", write["id"].as_str().unwrap())
+    format!("{OPERATIONS}/{}", write["id"].as_str().unwrap())
 }
 
 #[test]
@@ -209,7 +209,8 @@ fn a_lost_answer_is_asked_about_and_never_sent_again() {
         "The comment may have been posted: the token was refused",
     );
     let id = asked.rsplit('/').next().unwrap();
-    let applied = json!({"id": id, "phase": "applied", "error": null});
+    let applied =
+        json!({"id": id, "phase": "unknown", "observed_receipt": {"id": 19}, "error": null});
     server.set_route("GET", &asked, 200, applied);
     rig.click_label("Check again");
     wait_label(&mut rig, "Comment posted");
