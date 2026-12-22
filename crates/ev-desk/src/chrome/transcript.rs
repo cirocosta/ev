@@ -738,16 +738,11 @@ impl Page {
         }
     }
 
-    /// Goes to the next match, or the one before, around the ends.
+    /// Goes to the next match, or the one before, around the ends. Only the
+    /// journal has a find field, and each of its rows is a match.
     fn jump(&mut self, forward: bool) {
-        let pick = if self.lens == Lens::Journal {
-            match_in_direction(self.rows.len(), self.picked_row(), forward)
-                .and_then(|at| self.rows[at].pick())
-        } else {
-            let picks: Vec<Picked> = self.rows.iter().filter_map(Row::pick).collect();
-            let at = picks.iter().position(|&pick| Some(pick) == self.picked);
-            match_in_direction(picks.len(), at, forward).map(|at| picks[at])
-        };
+        let pick = match_in_direction(self.rows.len(), self.picked_row(), forward)
+            .and_then(|at| self.rows[at].pick());
         let Some(pick) = pick else {
             return;
         };
@@ -763,15 +758,7 @@ impl Page {
         if self.query.is_empty() {
             return;
         }
-        let (total, at) = if self.lens == Lens::Journal {
-            (self.rows.len(), self.picked_row())
-        } else {
-            let mut picks = self.rows.iter().filter_map(Row::pick);
-            (
-                picks.clone().count(),
-                picks.position(|pick| Some(pick) == self.picked),
-            )
-        };
+        let (total, at) = (self.rows.len(), self.picked_row());
         let _ = if total == 0 {
             self.matched.write_str("No matches")
         } else {

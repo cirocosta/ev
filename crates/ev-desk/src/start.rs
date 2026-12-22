@@ -1063,10 +1063,6 @@ impl Desk {
             permissions: start.permission.clone(),
             ..Create::default()
         };
-        let repository = start.mentions.iter().find_map(|mention| match mention {
-            Mention::Repository(spec) => Some(spec.as_str()),
-            _ => None,
-        });
         let (mut create, status) = if inputs.is_empty() {
             (StartRequest::Plain(create), status)
         } else {
@@ -1084,10 +1080,8 @@ impl Desk {
             };
             (
                 StartRequest::Volume(request),
-                match repository {
-                    Some(spec) => format!("Preparing {spec} on {machine}\u{2026}"),
-                    None => format!("Preparing sources on {machine}\u{2026}"),
-                },
+                // its page says what the server does
+                String::new(),
             )
         };
         if let Some(old) = &start.prep
@@ -2343,8 +2337,7 @@ impl Desk {
                 let key = created.key;
                 let home = start.kind == Kind::Home;
                 let has_draft = start.has_local_work(home && !self.home_images.is_empty());
-                let route = start.pull.as_ref().map(|(scope, _)| &scope.route);
-                if let Some(error) = self.handoff_error(&key, has_draft, route) {
+                if let Some(error) = self.handoff_error(&key, has_draft, None) {
                     let start = self.start.as_mut().expect("matching start");
                     let prep = start.prep.as_mut().expect("matching request");
                     prep.uncertain = true;

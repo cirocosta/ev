@@ -98,10 +98,10 @@ const FIRST_AGAIN: Duration = Duration::from_secs(1);
 /// again: over eight minutes, and no wakeups after it.
 const GIVE_UP: u32 = 10;
 
-/// What a row says of its session, in the words of the sessions' rows.
 /// The name of the machine the window runs on.
 pub(crate) const LOCAL: &str = "local";
 
+/// What a row says of its session, in the words of the sessions' rows.
 fn state(status: SessionStatus) -> Option<(&'static str, u8)> {
     match status {
         SessionStatus::Approval => Some(("Approval", role::ACCENT)),
