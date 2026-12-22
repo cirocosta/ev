@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_dictation::{Place, mouse_down};
-use ev_host::{Appearance, Command, Event, Handler, Host, WindowId, WindowOptions};
+use ev_host::{
+    Appearance, Command, Event, Handler, Host, Pointer, PointerKind, WindowId, WindowOptions,
+};
 use ev_ui::{Driver, MetalPresenter, WindowConfig};
 use objc2::MainThreadMarker;
 
@@ -156,6 +158,11 @@ impl Shell {
             pane.native.hide();
             let desk = pane.driver.app_mut();
             desk.panel_shown(false);
+            // no event says so when a window goes from under the pointer, and
+            // what was pressed would still be lit when it opens again
+            let left = Pointer::new(PointerKind::Left, (-1.0, -1.0));
+            pane.driver.event(host, pane.window, Event::Pointer(left));
+            let desk = pane.driver.app_mut();
             // for the next chapter of the conversation, which it may ask for
             frame(host, pane.window);
             ev_dictation::highlight(false);
