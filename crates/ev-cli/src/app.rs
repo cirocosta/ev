@@ -148,6 +148,11 @@ pub struct App {
 /// The server's assistant. Only a server that has one is asked, so that an
 /// older one is named as the reason.
 fn assistant(client: &Client) -> Result<SessionInfo> {
+    require_assistant(client)?;
+    Ok(client.assistant()?)
+}
+
+fn require_assistant(client: &Client) -> Result<()> {
     let info = client.info()?;
     if !info
         .capabilities
@@ -158,7 +163,21 @@ fn assistant(client: &Client) -> Result<SessionInfo> {
             "that server has no assistant; upgrade ev there and restart it".into(),
         ));
     }
-    Ok(client.assistant()?)
+    Ok(())
+}
+
+fn open_assistant(client: &Client) -> Result<SessionInfo> {
+    let listed = client.list()?;
+    if let Some(session) = listed
+        .into_iter()
+        .find(|session| session.assistant.is_some() && session.status != "closed")
+    {
+        return Ok(session);
+    }
+    require_assistant(client)?;
+    Err(Error::Message(
+        "no open assistant chapter on the selected server".into(),
+    ))
 }
 
 /// A session found by reference: the client that reaches it, the session,
@@ -398,15 +417,11 @@ impl App {
             },
         )?;
         if reference == ASSISTANT {
-            let open = if reads || args.flag("observe") {
-                let listed = client.list()?.into_iter();
-                listed
-                    .filter(|session| session.assistant.is_some())
-                    .find(|session| session.status != "closed")
+            let session = if reads || args.flag("observe") {
+                open_assistant(&client)?
             } else {
-                None
+                assistant(&client)?
             };
-            let session = open.map_or_else(|| assistant(&client), Ok)?;
             return Ok((client, session, remote.to_owned()));
         }
         let cwd = if reference == "last" {
