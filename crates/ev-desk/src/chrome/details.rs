@@ -43,6 +43,13 @@ pub(super) const COLUMN: f32 = 736.0;
 /// those 8 points.
 pub(super) const GUTTER: f32 = 40.0;
 
+/// What a field of the view says under it.
+pub const HINT: &str = if cfg!(target_os = "macos") {
+    "↩ to save \u{b7} ⎋ to cancel"
+} else {
+    "Enter to save \u{b7} Esc to cancel"
+};
+
 /// What a person edits in place.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -1132,7 +1139,7 @@ pub(super) fn edit_box(
             let text = if edit.saving {
                 "Saving"
             } else {
-                blocked.unwrap_or(crate::chrome::memory::HINT)
+                blocked.unwrap_or(HINT)
             };
             ui.label(Id::new("h"), text, &look.small, false);
         });

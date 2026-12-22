@@ -14,26 +14,26 @@ fn a_live_group_keeps_its_failure_ink_when_the_failure_count_does_not_fit() {
     j.push(
         0,
         "input",
-        json!({"id": "i", "text": "remember", "mode": "queue"}),
+        json!({"id": "i", "text": "read", "mode": "queue"}),
     );
     j.push(0, "turn.start", json!({"id": "t"}));
     j.push(
         0,
         "message",
-        json!({"role": "user", "text": "remember", "input": "i"}),
+        json!({"role": "user", "text": "read", "input": "i"}),
     );
     j.call(
         1,
         "a",
-        "memory",
-        json!({"action": "add", "text": "first"}),
+        "skill",
+        json!({"name": "first"}),
         json!({"text": "broken", "failed": true}),
     );
     j.call(
         2,
         "b",
-        "memory",
-        json!({"action": "search", "text": "second"}),
+        "browser",
+        json!({"action": "navigate", "url": "https://example.com/second"}),
         Value::Null,
     );
     let mut rig = Rig::with_journal(&j.text());

@@ -177,15 +177,20 @@ fn merged_shell_reports_count_as_calls_but_a_diff_does_not() {
 fn a_headers_label_says_what_ran_in_one_sentence() {
     let mut j = Journal::new(json!({}));
     open_turn(&mut j);
-    for (id, action) in [("m1", "add"), ("m2", "search")] {
-        j.call(
-            1,
-            id,
-            "memory",
-            json!({"action": action, "text": "t"}),
-            json!({"text": "ok"}),
-        );
-    }
+    j.call(
+        1,
+        "w",
+        "skill",
+        json!({"name": "review"}),
+        json!({"text": "ok"}),
+    );
+    j.call(
+        1,
+        "f",
+        "browser",
+        json!({"action": "navigate", "url": "https://example.com"}),
+        json!({"text": "ok"}),
+    );
     j.push(2, "message", json!({"role": "assistant", "text": "one"}));
     think(&mut j, "s0", "first", Some(json!({"duration_ms": 2500})));
     shell(&mut j, 3, "a", "ls", 0, None);
@@ -206,7 +211,7 @@ fn a_headers_label_says_what_ran_in_one_sentence() {
     assert_eq!(lines.len(), 3, "{lines:#?}");
     // one sentence each, as the iOS app's tool groups say it
     assert!(
-        lines[0].starts_with("Added a memory, searched memory"),
+        lines[0].starts_with("Loaded a skill, used the browser"),
         "{lines:#?}"
     );
     assert!(

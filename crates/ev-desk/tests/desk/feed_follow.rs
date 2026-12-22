@@ -210,7 +210,7 @@ fn a_drag_keeps_the_presented_tail_when_output_arrives_in_its_first_frame() {
 
     let seen = slot.load().seq;
     bus.append(&common::more_turns(12, &[("next", "This is new output.")]));
-    common::memory_cache::wait(&slot, |snap| snap.seq > seen);
+    common::slots::wait(&slot, |snap| snap.seq > seen);
     rig.send(Event::Pointer(Pointer::new(
         PointerKind::Moved,
         (start.x + 40.0, start.y),

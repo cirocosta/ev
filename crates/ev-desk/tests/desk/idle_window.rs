@@ -341,8 +341,7 @@ fn the_memory_panel_rests_and_its_forgot_line_is_a_timer() {
 /// draws one.
 #[test]
 fn a_machine_page_between_polls_rests_and_a_poll_draws_one_frame() {
-    use crate::memory_rig::{self, Store};
-    let (mut rig, server) = memory_rig::rig(Store::default());
+    let (mut rig, server) = crate::machine_rig::rig();
     rig.desk().open_machine_page("alpha");
     rig.nudge();
     rig.settle("the first poll is in", |desk| {

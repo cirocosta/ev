@@ -3,13 +3,13 @@
 //! "Back to app" closes it.
 
 use crate::common;
+use crate::machine_rig;
 use crate::memory_rig::{self, HINT, Store, fact};
 
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use common::Rig;
-use ev_desk::chrome::machine::MEMORY_HELP;
 use ev_draw::geom::Rect;
 use ev_live::MemoryRequest;
 use ev_protocol::{LEVEL_MACHINE, LEVEL_SESSION};
@@ -171,8 +171,8 @@ fn store() -> Store {
 }
 
 #[test]
-fn the_machine_filter_opens_the_page_of_its_machine_with_its_memory() {
-    let (mut rig, _server) = memory_rig::rig(store());
+fn the_machine_filter_opens_the_page_of_its_machine() {
+    let (mut rig, _server) = machine_rig::rig();
     rig.settle("the machine is listed", |desk| {
         !desk.sidebar().snapshot().machines.is_empty()
     });
@@ -183,15 +183,16 @@ fn the_machine_filter_opens_the_page_of_its_machine_with_its_memory() {
     click(&mut rig, "Filter sessions");
     click(&mut rig, "Machine page");
     assert_eq!(rig.desk().machine_page(), Some("alpha"));
-    rig.settle("the page's memory is listed", |desk| desk.memory_listed());
+    rig.settle("the host is polled", |desk| desk.machine_page_polls() >= 1);
     rig.pump();
-    assert!(labelled(&rig, MEMORY_HELP));
-    assert!(labelled(&rig, MACHINE_FACT), "the machine's fact");
-    assert!(!labelled(&rig, SESSION_FACT), "not a session's");
+    assert!(labelled(&rig, "Server build 2026.11.1"));
     common::rest::assert_rests(&mut rig, "the machine page");
     click(&mut rig, "Back to app");
     assert_eq!(rig.desk().machine_page(), None);
-    assert!(!labelled(&rig, MACHINE_FACT), "the page is gone");
+    assert!(
+        !labelled(&rig, "Server build 2026.11.1"),
+        "the page is gone"
+    );
 }
 
 #[test]

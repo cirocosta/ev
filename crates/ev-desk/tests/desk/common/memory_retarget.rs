@@ -272,7 +272,7 @@ pub fn details() -> (Rig, Server) {
     let (mut rig, server) = rig(false);
     let key = ev_live::SessionKey::new("alpha", "fixture");
     let slot = rig.desk().hub().open(key.clone());
-    memory_cache::wait(&slot, |snap| snap.status == ev_live::Status::Live);
+    super::slots::wait(&slot, |snap| snap.status == ev_live::Status::Live);
     rig.desk().hub().close(&key);
     rig.nudge();
     rig.desk().show_details();
@@ -295,7 +295,7 @@ pub fn listed(rig: &mut Rig, answer: ListAnswer, facts: Vec<ev_protocol::Fact>) 
     answer
         .send(memory_cache::list(facts))
         .expect("listing waits");
-    memory_cache::wait(&slot, |snap| snap.listed);
+    super::slots::wait(&slot, |snap| snap.listed);
     rig.nudge();
 }
 

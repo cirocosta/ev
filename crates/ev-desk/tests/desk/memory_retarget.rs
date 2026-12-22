@@ -87,7 +87,7 @@ fn a_moved_endpoint_keeps_the_orphaned_editor_and_rejects_old_stream_and_write()
             .is_some()
     );
     assert!(rig.rect_of(CONNECTION_WARNING).is_some());
-    memory_cache::wait(
+    crate::common::slots::wait(
         &rig.desk().memory_panel_slot().expect("new watch"),
         |snap| snap.listed,
     );
@@ -378,7 +378,7 @@ fn a_failed_reopen_retires_old_outcomes_and_keeps_its_notice_after_recovery() {
         .expect("old write waits");
     world::answer_consumed(&mut rig);
     fresh.fail("reopen binding refused");
-    memory_cache::wait(
+    crate::common::slots::wait(
         &rig.desk().memory_panel_slot().expect("reopened watch"),
         |snap| snap.error.is_some(),
     );
@@ -495,7 +495,7 @@ fn completed_undo_is_disabled_during_pending_and_failed_route_verification() {
         "pending verification cannot restore on either endpoint"
     );
     fresh.fail("binding refused");
-    memory_cache::wait(&rig.desk().memory_panel_slot().expect("watch"), |snap| {
+    crate::common::slots::wait(&rig.desk().memory_panel_slot().expect("watch"), |snap| {
         snap.error.is_some()
     });
     rig.nudge();
@@ -536,7 +536,7 @@ fn an_old_answer_in_the_refresh_completion_frame_cannot_close_the_draft() {
     rig.click_label("Refresh");
     server.bind().ready();
     let health = rig.desk().machine_page_slot().expect("machine watch");
-    memory_cache::wait(&health, |snap| snap.refreshed == 1);
+    crate::common::slots::wait(&health, |snap| snap.refreshed == 1);
     // both completion and old memory answer wait for the very same UI frame
     old.answer
         .send(Ok(MemoryAnswer::Fact(std::sync::Arc::new(

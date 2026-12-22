@@ -3,16 +3,14 @@
 //! the column (48 under the strip), "Back to app" on the title's row
 //! ending on the column's right edge, the column's words on one edge and
 //! the sections 24 under the title's block. The machine page's column
-//! keeps its words a chrome bleed in (its memory rows hang their fill
-//! that far); Settings' a reading bleed.
+//! keeps its words a chrome bleed in; Settings' a reading bleed.
 
 use crate::common;
+use crate::machine_rig;
 use crate::memory_rig::{self, Store, fact};
 
 use common::Rig;
-use ev_desk::chrome::machine::MEMORY_HELP;
 use ev_draw::geom::Rect;
-use ev_protocol::LEVEL_MACHINE;
 use ev_ui::Role;
 
 fn near(a: f32, b: f32) -> bool {
@@ -30,14 +28,9 @@ fn node(rig: &Rig, role: Role, label: &str) -> Rect {
 
 #[test]
 fn the_machine_page_is_a_page_of_the_shell() {
-    let store = Store {
-        facts: vec![fact("m1", LEVEL_MACHINE, "The deploy host is on the VPN.")],
-        ..Store::default()
-    };
-    let (mut rig, _server) = memory_rig::rig(store);
+    let (mut rig, _server) = machine_rig::rig();
     rig.desk().open_machine_page("alpha");
     rig.nudge();
-    rig.settle("the page's memory is listed", |desk| desk.memory_listed());
     rig.settle("the host is polled", |desk| desk.machine_page_polls() >= 1);
     rig.pump();
     let title = node(&rig, Role::Label, "alpha");
@@ -46,8 +39,9 @@ fn the_machine_page_is_a_page_of_the_shell() {
     // section is the first
     let system = node(&rig, Role::Label, "macos/arm64 \u{b7} up 1d 1h");
     let heading = node(&rig, Role::Label, "Host");
-    let memory = node(&rig, Role::Label, "Memory");
-    let help = node(&rig, Role::Label, MEMORY_HELP);
+    // a host row's name and the build line, under it
+    let load = node(&rig, Role::Label, "load");
+    let build = node(&rig, Role::Label, "Server build 2026.11.1");
     let mut off = Vec::new();
     // the strip is 36: the title 48 under it, nothing between
     if !near(title.y, 36.0 + 48.0) || !near(title.h, 28.0) {
@@ -57,7 +51,7 @@ fn the_machine_page_is_a_page_of_the_shell() {
         off.push(format!("Back to app {back:?} beside {title:?}"));
     }
     // one text edge; the first section 24 under the title's block
-    let edges = [system.x, heading.x, memory.x, help.x];
+    let edges = [system.x, heading.x, load.x, build.x];
     if edges.iter().any(|x| !near(*x, title.x)) {
         off.push(format!("edges {title:?} {edges:?}"));
     }

@@ -73,7 +73,7 @@ fn a_panel_prepares_the_rows_it_shows_and_only_those_that_changed() {
     listing
         .send(memory_cache::list(facts))
         .expect("relisting waits");
-    memory_cache::wait(&slot, |snap| {
+    crate::common::slots::wait(&slot, |snap| {
         snap.rows
             .iter()
             .any(|r| r.fact.text == text(3, " (edited)"))

@@ -5,7 +5,7 @@
 //! guard, `idle_window.rs`, holds that a page between polls rests).
 
 use crate::common;
-use crate::memory_rig::{self, Server, Store};
+use crate::machine_rig::{self, Server};
 
 use common::Rig;
 
@@ -18,7 +18,7 @@ fn says(rig: &Rig, text: &str) -> bool {
 
 /// The page of `alpha`, its first poll shown.
 fn page() -> (Rig, Server) {
-    let (mut rig, server) = memory_rig::rig(Store::default());
+    let (mut rig, server) = machine_rig::rig();
     rig.desk().open_machine_page("alpha");
     rig.nudge();
     rig.settle("the first poll is in", |desk| {
@@ -56,7 +56,7 @@ fn the_host_rows_show_their_values_charts_and_the_server_build() {
 #[test]
 fn a_failed_poll_keeps_the_last_report_with_the_error() {
     let (mut rig, server) = page();
-    server.store.lock().expect("store").machine_down = true;
+    server.go_down();
     rig.desk().refresh_machine_page();
     rig.settle("the failed poll is in", |desk| {
         desk.machine_page_polls() >= 2
@@ -72,7 +72,7 @@ fn a_failed_poll_keeps_the_last_report_with_the_error() {
 
 #[test]
 fn the_poll_runs_only_while_the_page_shows() {
-    let (mut rig, server) = memory_rig::rig(Store::default());
+    let (mut rig, server) = machine_rig::rig();
     let idle = rig.desk().hub().tasks();
     assert_eq!(server.polls(), 0, "no page, no poll");
     rig.desk().open_machine_page("alpha");

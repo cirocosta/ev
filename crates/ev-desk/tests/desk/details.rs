@@ -815,7 +815,7 @@ fn set_a_goal_opens_the_description_editor() {
     assert!(labelled(&rig, "What is this session for?"));
 }
 
-const HINT: &str = ev_desk::chrome::memory::HINT;
+const HINT: &str = ev_desk::chrome::details::HINT;
 
 fn session() -> ev_live::SessionKey {
     ev_live::SessionKey::new("alpha", "fixture")

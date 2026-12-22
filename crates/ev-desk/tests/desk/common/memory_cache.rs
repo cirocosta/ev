@@ -2,6 +2,7 @@
 //! stream. Initial and replacement listings stay held until the test
 //! chooses the exact frame that will consume their published snapshot.
 
+use super::slots::wait;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -113,26 +114,6 @@ impl Server {
             .recv_timeout(Duration::from_secs(10))
             .expect("the memory stream entered")
     }
-}
-
-pub fn wait<T>(slot: &ev_live::Slot<T>, ready: impl Fn(&T) -> bool) -> (Arc<T>, u64) {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("test runtime");
-    runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let (snap, generation) = slot.load_with_generation();
-                if ready(&snap) {
-                    return (snap, generation);
-                }
-                slot.changed(generation).await;
-            }
-        })
-        .await
-        .expect("the snapshot was published")
-    })
 }
 
 /// Details open with the initial listing still held, and the empty

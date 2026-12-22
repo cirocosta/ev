@@ -155,8 +155,8 @@ fn folding_a_group_preserves_the_call_result_opened_inside_it() {
 }
 
 #[test]
-fn approvals_questions_recall_notes_and_user_messages_end_a_group_on_screen() {
-    for boundary in ["approval", "question", "recall", "note", "user"] {
+fn approvals_questions_notes_and_user_messages_end_a_group_on_screen() {
+    for boundary in ["approval", "question", "note", "user"] {
         let mut j = turn();
         call(&mut j, "a", json!({"text": "one"}));
         call(&mut j, "b", json!({"text": "two"}));
@@ -187,9 +187,6 @@ fn approvals_questions_recall_notes_and_user_messages_end_a_group_on_screen() {
                     "answer",
                     json!({"question": "qq", "answers": [{"text": "yes"}]}),
                 );
-            }
-            "recall" => {
-                j.push(2, "message", json!({"role": "user", "text": "remember", "memory": {"facts": [{"id": "m", "level": "project", "scope": "p", "text": "remember this"}]}}));
             }
             "note" => {
                 j.push(2, "voice", json!({"action": "start", "by": "me"}));

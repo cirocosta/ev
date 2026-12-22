@@ -6,13 +6,23 @@
 use crate::common;
 
 use common::Rig;
+use common::events::two_groups;
 use common::screen::{self, rows_where};
 use ev_host::{Key, Modifiers, code};
 use ev_live::RowBody;
 
-fn fixture(name: &str) -> String {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
-    std::fs::read_to_string(format!("{dir}/{name}.jsonl")).expect("fixture")
+const PROMPT: &str = "Read them., expanded";
+const CLOSED: &str = "Read 2 files, collapsed";
+const OPEN: &str = "Read 2 files, expanded";
+
+/// Two turns, each of a prompt, a group of two reads and an answer.
+fn rig() -> Rig {
+    Rig::with_journal(&two_groups(2).text())
+}
+
+/// The first group: its place and id.
+fn group(rig: &mut Rig) -> (usize, u64) {
+    rows_where(rig, |b| matches!(b, RowBody::Group(_)))[0]
 }
 
 /// The label of the ring around the keyboard's heading, if one shows.
@@ -38,9 +48,9 @@ fn feed_node(rig: &mut Rig) -> Option<ev_ui::Id> {
 }
 
 #[test]
-fn tab_reaches_a_recall_and_enter_opens_it_with_focus_kept() {
-    let mut rig = Rig::with_journal(&fixture("recall"));
-    let fact = rows_where(&mut rig, |b| matches!(b, RowBody::MemoryFact(_)))[0].1;
+fn tab_reaches_a_group_and_enter_opens_it_with_focus_kept() {
+    let mut rig = rig();
+    let call = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)))[0].1;
     rig.desk().focus_feed();
     rig.nudge();
     let feed = feed_node(&mut rig).expect("the feed is on screen");
@@ -49,36 +59,35 @@ fn tab_reaches_a_recall_and_enter_opens_it_with_focus_kept() {
 
     // the turn's prompt folds its turn: the first stop
     tab(&mut rig, false);
-    assert_eq!(ring(&rig).as_deref(), Some("Run the tests., expanded"));
+    assert_eq!(ring(&rig).as_deref(), Some(PROMPT));
     tab(&mut rig, false);
-    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, collapsed"));
+    assert_eq!(ring(&rig).as_deref(), Some(CLOSED));
     assert_eq!(rig.script.handler().focused_node_id(), Some(feed));
 
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
     rig.nudge();
     assert!(
-        screen::row(&mut rig, fact).is_some(),
-        "Enter opened the recall"
+        screen::row(&mut rig, call).is_some(),
+        "Enter opened the group"
     );
-    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, expanded"));
+    assert_eq!(ring(&rig).as_deref(), Some(OPEN));
     assert_eq!(rig.script.handler().focused_node_id(), Some(feed));
 
     rig.key(Key::Space, Modifiers::NONE, code::SPACE);
     rig.nudge();
-    assert!(screen::row(&mut rig, fact).is_none(), "Space closed it");
-    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, collapsed"));
+    assert!(screen::row(&mut rig, call).is_none(), "Space closed it");
+    assert_eq!(ring(&rig).as_deref(), Some(CLOSED));
     assert!(
         rig.desk().feed().unwrap().composer.field.text().is_empty(),
         "the keys did not reach the message box"
     );
 
-    // the next stop is another heading of the feed, not the recall
+    // the next stop is another heading of the feed, not the group
     tab(&mut rig, false);
-    let next = ring(&rig).expect("the group or a call is the next heading");
-    assert!(!next.starts_with("Recalled"), "{next}");
+    assert_eq!(ring(&rig).as_deref(), Some("And these., expanded"));
     // Shift-Tab comes back, and past the first heading leaves the feed
     tab(&mut rig, true);
-    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, collapsed"));
+    assert_eq!(ring(&rig).as_deref(), Some(CLOSED));
     tab(&mut rig, true);
     tab(&mut rig, true);
     rig.nudge();
@@ -88,29 +97,25 @@ fn tab_reaches_a_recall_and_enter_opens_it_with_focus_kept() {
 
 #[test]
 fn a_heading_a_closed_fold_hides_hands_the_keyboard_to_that_fold() {
-    let mut rig = Rig::with_journal(&fixture("recall"));
-    let group = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0];
+    let mut rig = rig();
+    let group = group(&mut rig);
     rig.desk().focus_feed();
     rig.nudge();
-    // the prompt, the recall, the group (opened), then its first call
-    for _ in 0..3 {
-        tab(&mut rig, false);
-    }
-    let head = ring(&rig).expect("the group has the keyboard");
-    if head.ends_with(", collapsed") {
-        rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
-        rig.nudge();
-    }
+    // the prompt, the group (opened), then its first call
     tab(&mut rig, false);
-    let call = ring(&rig).unwrap_or_else(|| panic!("a call after {head:?}"));
-    assert!(call.starts_with("Ran pwd"), "{call}");
+    tab(&mut rig, false);
+    assert_eq!(ring(&rig).as_deref(), Some(CLOSED));
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.nudge();
+    tab(&mut rig, false);
+    let call = ring(&rig).expect("a call after the group");
+    assert!(
+        call.starts_with("Read") && call.contains("file-1"),
+        "{call}"
+    );
     rig.desk().toggle_fold(group.0).expect("close the group");
     rig.nudge();
-    let now = ring(&rig).expect("the group has the keyboard");
-    assert!(
-        now.starts_with("Ran 2 commands") && now.ends_with(", collapsed"),
-        "{now}"
-    );
+    assert_eq!(ring(&rig).as_deref(), Some(CLOSED));
 }
 
 #[test]
@@ -157,7 +162,7 @@ fn a_focused_group_refreshes_its_label_without_changing_its_fold() {
 
 #[test]
 fn escape_takes_the_keyboard_off_the_heading_back_to_the_feed() {
-    let mut rig = Rig::with_journal(&fixture("recall"));
+    let mut rig = rig();
     rig.desk().focus_feed();
     rig.nudge();
     let feed = feed_node(&mut rig).expect("the feed is on screen");
@@ -181,48 +186,46 @@ fn press(key: Key, hardware: u16) -> ev_host::Event {
 #[test]
 fn keys_in_one_frame_act_in_the_order_pressed() {
     let (tab_key, enter) = ((Key::Tab, code::TAB), (Key::Enter, code::RETURN));
-    let mut rig = Rig::with_journal(&fixture("recall"));
+    let mut rig = rig();
     rig.desk().focus_feed();
     rig.nudge();
     // from no heading, Tab Tab Enter in one frame opens the heading the
-    // second Tab reached: the recall
+    // second Tab reached: the group
     for (key, hardware) in [tab_key, tab_key, enter] {
         rig.send(press(key, hardware));
     }
     rig.pump();
     rig.nudge();
-    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, expanded"));
-    // three Enters then Tab: three toggles of the recall, then the step
+    assert_eq!(ring(&rig).as_deref(), Some(OPEN));
+    // three Enters then Tab: three toggles of the group, then the step
     for (key, hardware) in [enter, enter, enter, tab_key] {
         rig.send(press(key, hardware));
     }
     rig.pump();
     rig.nudge();
-    let memory = rows_where(&mut rig, |b| matches!(b, RowBody::Memory(_)))[0].0;
-    assert_eq!(rig.desk().feed().unwrap().fold_open(memory), Some(false));
-    let next = ring(&rig).expect("the next heading");
-    assert!(!next.starts_with("Recalled"), "{next}");
+    let group = group(&mut rig).0;
+    assert_eq!(rig.desk().feed().unwrap().fold_open(group), Some(false));
+    assert_eq!(ring(&rig).as_deref(), Some("And these., expanded"));
 }
 
 #[test]
 fn a_heading_scrolled_out_of_view_lets_the_keyboard_go() {
-    use ev_desk::staged_feed::{FeedWorld, journal};
-    let mut rig = Rig::with_journal(&journal(FeedWorld::Recalls).text());
-    let heads = rows_where(&mut rig, |b| matches!(b, RowBody::Memory(_)));
+    let mut rig = Rig::with_journal(&two_groups(256).text());
+    let group = group(&mut rig).0;
     rig.desk().focus_feed();
     rig.nudge();
     for _ in 0..4 {
-        if ring(&rig).is_some_and(|r| r.starts_with("Recalled 256")) {
+        if ring(&rig).is_some_and(|r| r.starts_with("Read 256 files")) {
             break;
         }
         tab(&mut rig, false);
     }
-    assert!(ring(&rig).is_some_and(|r| r.starts_with("Recalled 256")));
+    assert!(ring(&rig).is_some_and(|r| r.starts_with("Read 256 files")));
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
     rig.nudge();
-    let open = |rig: &mut Rig| rig.desk().feed().unwrap().fold_open(heads[0].0);
+    let open = |rig: &mut Rig| rig.desk().feed().unwrap().fold_open(group);
     assert_eq!(open(&mut rig), Some(true));
-    // its 256 facts push it out of view
+    // its 256 calls push it out of view
     rig.desk()
         .feed()
         .unwrap()
@@ -244,7 +247,7 @@ fn a_heading_scrolled_out_of_view_lets_the_keyboard_go() {
 #[test]
 fn enter_then_a_letter_in_one_frame_toggles_then_types() {
     let tab_key = (Key::Tab, code::TAB);
-    let mut rig = Rig::with_journal(&fixture("recall"));
+    let mut rig = rig();
     rig.desk().focus_feed();
     rig.nudge();
     for (key, hardware) in [tab_key, tab_key] {
@@ -252,8 +255,8 @@ fn enter_then_a_letter_in_one_frame_toggles_then_types() {
     }
     rig.pump();
     rig.nudge();
-    assert_eq!(ring(&rig).as_deref(), Some("Recalled 1 memory, collapsed"));
-    // Enter on the recall, then `x`, before one frame: the toggle happens,
+    assert_eq!(ring(&rig).as_deref(), Some(CLOSED));
+    // Enter on the group, then `x`, before one frame: the toggle happens,
     // then the box takes the keyboard and the letter
     rig.send(press(Key::Enter, code::RETURN));
     let mut x = ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char('x')).with_code(code::X);
@@ -261,7 +264,7 @@ fn enter_then_a_letter_in_one_frame_toggles_then_types() {
     rig.send(ev_host::Event::Key(x));
     rig.pump();
     rig.nudge();
-    let memory = rows_where(&mut rig, |b| matches!(b, RowBody::Memory(_)))[0].0;
-    assert_eq!(rig.desk().feed().unwrap().fold_open(memory), Some(true));
+    let group = group(&mut rig).0;
+    assert_eq!(rig.desk().feed().unwrap().fold_open(group), Some(true));
     assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "x");
 }

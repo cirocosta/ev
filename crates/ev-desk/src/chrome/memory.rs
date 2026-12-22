@@ -47,12 +47,6 @@ pub const UNDO_FOR: Duration = Duration::from_secs(10);
 
 /// What the field asks for.
 const PLACEHOLDER: &str = "A fact in one or two sentences";
-/// What the field says under it.
-pub const HINT: &str = if cfg!(target_os = "macos") {
-    "↩ to save \u{b7} ⎋ to cancel"
-} else {
-    "Enter to save \u{b7} Esc to cancel"
-};
 
 /// The empty session panel's line.
 pub const EMPTY_SESSION: &str = "This session used no memory yet.";
@@ -1501,7 +1495,11 @@ fn field(ui: &mut Ui, look: &Look, panel: &mut Panel, out: &mut Out) {
         } else if response.escaped {
             done = Some(false);
         }
-        let hint = if edit.saving { "Saving" } else { HINT };
+        let hint = if edit.saving {
+            "Saving"
+        } else {
+            super::details::HINT
+        };
         padded(ui, Id::new("hint"), |ui| {
             ui.label(Id::new("t"), hint, &look.label, false);
         });

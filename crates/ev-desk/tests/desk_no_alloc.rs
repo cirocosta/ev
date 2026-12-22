@@ -1732,7 +1732,7 @@ fn memory_samples() -> (ev_gauge::Sample, ev_gauge::Sample) {
     initial
         .send(memory_cache::list(facts.clone()))
         .expect("the initial listing was held");
-    memory_cache::wait(&slot, |snap| snap.listed && snap.rows.len() == 200);
+    common::slots::wait(&slot, |snap| snap.listed && snap.rows.len() == 200);
     let listing = take_memory(&mut rig);
     rig.nudge();
     let stream = server.stream();
@@ -1749,7 +1749,7 @@ fn memory_samples() -> (ev_gauge::Sample, ev_gauge::Sample) {
     replacement
         .send(memory_cache::list(facts))
         .expect("the replacement listing was held");
-    memory_cache::wait(&slot, |snap| {
+    common::slots::wait(&slot, |snap| {
         snap.rows
             .iter()
             .any(|row| row.fact.text == long_fact(3, " (edited)").text)

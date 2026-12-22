@@ -18,7 +18,7 @@ use ev_protocol::{LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, Version};
 
 use super::common::{Fixture, Rig, calm, journal_titled};
 
-pub use ev_desk::chrome::memory::HINT;
+pub use ev_desk::chrome::details::HINT;
 
 /// The session of the window.
 pub const SESSION: &str = "fixture";

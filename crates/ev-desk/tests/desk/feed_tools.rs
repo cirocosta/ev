@@ -1,7 +1,7 @@
 //! Tool calls as the window paints them: the verb by outcome, a call
 //! skipped for new input, the output preview and its controls, the cap
 //! of an expanded result, diffs and when they open, test runs, the plan,
-//! subagents, recalled memories and remote tools (`docs/desk.md`,
+//! subagents, groups and remote tools (`docs/desk.md`,
 //! "Tool calls").
 
 use std::fmt::Write as _;
@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use crate::common;
 
 use common::Rig;
-use common::events::Journal;
+use common::events::{Journal, two_groups};
 use common::screen::{self, click_on, painted, rows_where};
 use ev_desk::feed::hit::Hit;
 use ev_live::RowBody;
@@ -381,39 +381,15 @@ fn a_subagent_row_says_what_was_delegated_and_how_it_stands() {
 }
 
 #[test]
-fn recalled_memories_take_one_closed_line_that_opens_to_the_facts() {
-    let mut rig = Rig::with_journal(&fixture("recall"));
-    let memory = rows_where(&mut rig, |b| matches!(b, RowBody::Memory(_)))[0];
-    let row = painted(&mut rig, memory.1);
-    assert_eq!(row.texts[0].text, "Recalled 1 memory", "{}", row.line());
-    let fact = rows_where(&mut rig, |b| matches!(b, RowBody::MemoryFact(_)))[0].1;
-    assert!(
-        screen::row(&mut rig, fact).is_none(),
-        "a recall starts closed"
-    );
-    rig.desk().toggle_fold(memory.0).expect("open the recall");
-    let row = painted(&mut rig, fact);
-    assert!(row.has("project"), "the fact's level: {}", row.line());
-    assert!(row.has("Tests require UTC"), "the fact: {}", row.line());
-}
-
-#[test]
-fn recall_folds_are_independent_and_preserve_historical_text() {
-    use ev_desk::staged_feed::{FeedWorld, journal};
-
-    let (mut rig, bus) = Rig::with_bus(&journal(FeedWorld::Recalls).text());
-    let heads = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)));
-    let facts = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)));
+fn group_folds_are_independent_and_a_long_one_opens_in_bounded_work() {
+    let (mut rig, bus) = Rig::with_bus(&two_groups(256).text());
+    let heads = rows_where(&mut rig, |body| matches!(body, RowBody::Group(_)));
+    let calls = tools(&mut rig);
     assert_eq!(heads.len(), 2);
-    let last_first = facts
-        .iter()
-        .take_while(|(at, _)| *at < heads[1].0)
-        .last()
-        .unwrap();
+    let last_first = calls[255];
     let head = painted(&mut rig, heads[0].1);
-    assert!(head.has("Recalled 256 memories"), "{}", head.line());
-    assert!(head.has("13 other memories available"), "{}", head.line());
-    assert!(screen::row(&mut rig, facts[0].1).is_none());
+    assert!(head.has("Read 256 files"), "{}", head.line());
+    assert!(screen::row(&mut rig, calls[0].1).is_none());
 
     let prepares = |rig: &mut Rig| {
         rig.desk()
@@ -425,12 +401,11 @@ fn recall_folds_are_independent_and_preserve_historical_text() {
             .prepares_inline
     };
     let baseline = prepares(&mut rig);
-    let rect = screen::row(&mut rig, heads[0].1).unwrap().rect;
-    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h - 6.0);
+    click_on(&mut rig, heads[0].1, Hit::Fold);
     let open = |rig: &mut Rig, at| rig.desk().feed().unwrap().fold_open(at);
     assert_eq!(open(&mut rig, heads[0].0), Some(true));
     assert_eq!(open(&mut rig, heads[1].0), Some(false));
-    assert!(screen::row_with(&mut rig, "Recorded test note 4.").is_some());
+    assert!(screen::row(&mut rig, calls[0].1).is_some());
     let added = prepares(&mut rig) - baseline;
     assert!(added < 64, "opening prepared {added} rows on the UI thread");
     rig.desk()
@@ -443,40 +418,42 @@ fn recall_folds_are_independent_and_preserve_historical_text() {
             offset: 0.0,
         });
     rig.nudge();
-    assert!(screen::row(&mut rig, last_first.1).is_some_and(|row| row.has("Final recorded byte.")));
+    assert!(screen::row(&mut rig, last_first.1).is_some_and(|row| row.has("last")));
 
     // an incoming event does not rebuild the reader's separate folds.
-    bus.append(
-        r#"{"seq":12,"time":"2026-10-18T10:00:09Z","type":"turn.start","turn_start":{"id":"t3"}}"#,
-    );
+    let seq = rig.desk().feed().unwrap().snapshot().seq + 1;
+    let event = json!({"seq": seq, "time": "2026-10-18T10:01:09Z", "type": "turn.start",
+        "turn_start": {"id": "t3"}});
+    bus.append(&event.to_string());
     rig.settle("the next turn arrives", |desk| {
-        desk.feed().is_some_and(|feed| feed.snapshot().seq >= 12)
+        desk.feed().is_some_and(|feed| feed.snapshot().seq >= seq)
     });
     assert_eq!(open(&mut rig, heads[0].0), Some(true));
     assert_eq!(open(&mut rig, heads[1].0), Some(false));
 }
 
 #[test]
-fn visible_recalled_facts_copy_and_hidden_selection_cannot_be_reused() {
-    use ev_desk::staged_feed::{FeedWorld, journal};
+fn visible_output_copies_and_a_hidden_selection_cannot_be_reused() {
     use ev_host::{Event, Pointer, PointerKind, code};
 
-    let mut rig = Rig::with_journal(&journal(FeedWorld::Recalls).text());
-    let control = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)))[0];
-    let first_hidden = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)))[3];
-    rig.desk()
-        .toggle_fold(control.0)
-        .expect("expand first recall");
-    let fact = painted(&mut rig, first_hidden.1);
-    assert!(fact.has("Recorded test note 4."));
+    let mut rig = Rig::with_journal(&calls(
+        &[(
+            "c1",
+            "read_file",
+            json!({"path": "/w/a.txt"}),
+            json!({"text": "Recorded test note 4."}),
+        )],
+        true,
+    ));
+    let control = tools(&mut rig)[0];
+    let hidden = rows_where(&mut rig, |body| matches!(body, RowBody::Output(_)))[0];
+    rig.desk().toggle_fold(control.0).expect("open the call");
+    assert!(painted(&mut rig, hidden.1).has("Recorded test note 4."));
     let points = {
         let feed = rig.desk().feed().unwrap();
         let surface = feed.view().surface();
         let point = |byte| {
-            let row = surface
-                .shown_rows()
-                .find(|row| row.id == first_hidden.1)
-                .unwrap();
+            let row = surface.shown_rows().find(|row| row.id == hidden.1).unwrap();
             common::text_point(&row, byte)
         };
         (point(0), point(18))
@@ -494,9 +471,7 @@ fn visible_recalled_facts_copy_and_hidden_selection_cannot_be_reused() {
         PointerKind::Moved,
         (10.0, 12.0),
     )));
-    rig.desk()
-        .toggle_fold(control.0)
-        .expect("collapse first recall");
+    rig.desk().toggle_fold(control.0).expect("close the call");
     rig.nudge();
     rig.script.host_mut().clipboard = None;
     rig.cmd('c', code::C);
@@ -504,36 +479,26 @@ fn visible_recalled_facts_copy_and_hidden_selection_cannot_be_reused() {
 }
 
 #[test]
-fn recall_drag_copy_keeps_a_grapheme_at_a_piece_boundary() {
-    let prefix = "a".repeat(1199);
-    let mut journal = Journal::new(json!({}));
-    journal.push(1, "turn.start", json!({"id": "t1"}));
-    journal.push(
-        2,
-        "message",
-        json!({
-            "role": "user",
-            "text": "[ev memory] Recorded synthetic fact.",
-            "memory": {"facts": [{
-                "id": "memory-1",
-                "level": "project",
-                "text": format!("{prefix}e\u{301}zthen"),
-            }]},
-        }),
-    );
-    journal.push(
-        3,
-        "message",
-        json!({"role": "user", "text": "Review the changes."}),
-    );
-
-    let mut rig = Rig::with_journal(&journal.text());
+fn a_drag_over_the_cut_of_a_long_line_copies_it_whole() {
+    // a command's preview ends at 1,600 bytes, here inside `e\u{301}`
+    let line = format!("{}e\u{301}zthen", "a".repeat(1599));
+    let result = json!({"id": "sh1", "running": false, "exit_code": 0, "output": line});
+    let mut rig = Rig::with_journal(&calls(
+        &[(
+            "c1",
+            "shell",
+            json!({"action": "run", "command": "cat long"}),
+            json!({"text": result.to_string(), "facts": {"shell": {"id": "sh1", "exit_code": 0}}}),
+        )],
+        true,
+    ));
     rig.resize(1400.0, 1200.0);
-    let head = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)))[0];
-    rig.desk().toggle_fold(head.0).expect("open the recall");
+    let call = tools(&mut rig)[0];
+    rig.desk().toggle_fold(call.0).expect("open the call");
     rig.nudge();
-    assert_eq!(rig.desk().feed().unwrap().fold_open(head.0), Some(true));
-    let pieces = rows_where(&mut rig, |body| matches!(body, RowBody::MemoryFact(_)));
+    // the command's own row, then what it printed
+    let pieces = rows_where(&mut rig, |body| matches!(body, RowBody::Output(_)))[1..].to_vec();
+    click_on(&mut rig, pieces[0].1, Hit::ShowMore);
     assert_eq!(pieces.len(), 2);
     rig.settle("both pieces are painted", |desk| {
         let surface = desk.feed().unwrap().view().surface();
@@ -545,25 +510,14 @@ fn recall_drag_copy_keeps_a_grapheme_at_a_piece_boundary() {
     });
     let (left, right) = {
         let surface = rig.desk().feed().unwrap().view().surface();
-        let piece = |index: usize, expected| {
+        let point = |index: usize, byte| {
             let row = surface
                 .shown_rows()
                 .find(|row| row.id == pieces[index].1)
                 .unwrap();
-            let text = row
-                .chunk
-                .unwrap()
-                .texts()
-                .iter()
-                .find(|t| t.selection_start == Some(0))
-                .unwrap();
-            assert_eq!(text.shaped.source(), Some(expected));
-            row
+            common::text_point(&row, byte)
         };
-        (
-            common::text_point(&piece(0, prefix.as_str()), 1197),
-            common::text_point(&piece(1, "e\u{301}zthen"), 4),
-        )
+        (point(0, 1597), point(1, 3))
     };
     for (start, end) in [(left, right), (right, left)] {
         rig.drag_text(start, end);
@@ -573,14 +527,12 @@ fn recall_drag_copy_keeps_a_grapheme_at_a_piece_boundary() {
 }
 
 #[test]
-fn an_open_recall_restores_by_its_recorded_row_id() {
-    use ev_desk::staged_feed::{FeedWorld, journal};
-
-    let journal = journal(FeedWorld::Recalls).text();
+fn an_open_group_restores_by_its_recorded_row_id() {
+    let journal = two_groups(3).text();
     let records = tempfile::tempdir().expect("records");
     let open = || {
         let (mut rig, _) = Rig::with_records(&journal, records.path());
-        rig.settle("recall journal is live", |desk| {
+        rig.settle("the journal is live", |desk| {
             desk.feed()
                 .is_some_and(|feed| matches!(feed.snapshot().status, ev_live::Status::Live))
         });
@@ -588,14 +540,14 @@ fn an_open_recall_restores_by_its_recorded_row_id() {
     };
     let id = {
         let mut rig = open();
-        let first = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)))[0];
+        let first = rows_where(&mut rig, |body| matches!(body, RowBody::Group(_)))[0];
         assert_eq!(rig.desk().toggle_fold(first.0), Some((first.1, true)));
         rig.nudge();
         rig.desk().shutdown();
         first.1
     };
     let mut rig = open();
-    let controls = rows_where(&mut rig, |body| matches!(body, RowBody::Memory(_)));
+    let controls = rows_where(&mut rig, |body| matches!(body, RowBody::Group(_)));
     assert_eq!(controls[0].1, id);
     assert_eq!(
         rig.desk().feed().unwrap().fold_open(controls[0].0),

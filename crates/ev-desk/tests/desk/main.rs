@@ -127,6 +127,7 @@ mod machine_host;
 mod machine_ownership;
 mod machine_page;
 mod machine_refresh;
+mod machine_rig;
 mod mail_budget;
 mod md_preview;
 mod md_preview_adoption;
