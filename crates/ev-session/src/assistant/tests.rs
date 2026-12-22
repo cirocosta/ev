@@ -180,6 +180,47 @@ fn a_full_chapter_gives_way_to_the_next_once_it_is_idle() {
     assert!(Arc::ptr_eq(&second, &get(&fixture.manager, CHAPTER_BYTES)));
 }
 
+#[test]
+fn a_question_that_waits_keeps_its_chapter_only_so_long() {
+    let fixture = fixture();
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    first.claim("phone").unwrap();
+    record(&first, "turn.start", "turn_start", json!({"id":"t1"}));
+    let call = ev_protocol::model::ToolCall {
+        id: "question-call".into(),
+        name: "ask_async".into(),
+        arguments: json!({"questions":[{"question":"Who is the audience?"}]}),
+    };
+    first
+        .record(json!({"role":"assistant","tool_calls":[call]}))
+        .unwrap();
+    let posted = first.ask_async(&call, &false.into()).unwrap();
+    first
+        .record(json!({"role":"tool","tool_call_id":call.id,"text":posted.text}))
+        .unwrap();
+    let ended = json!({"id":"t1","status":"interrupted"});
+    record(&first, "turn.end", "turn_end", ended);
+    let waiting = || {
+        let owner = lock(&first.inner);
+        owner.state.view.outstanding_questions().count()
+    };
+    assert_eq!(waiting(), 1);
+
+    // the chapter is over its limit, but its card can still be answered.
+    assert!(Arc::ptr_eq(&first, &get(&fixture.manager, 1)));
+    assert_eq!(waiting(), 1);
+
+    // a card that nobody answers gives way before the journal is full.
+    let filler = "x".repeat(1 << 20);
+    while lock(&first.inner).journal.size <= CARD_BYTES {
+        record(&first, "status", "status", json!({"text":filler}));
+    }
+    let second = get(&fixture.manager, 1);
+    assert_eq!(second.info()["assistant"]["chapter"], 2);
+    assert!(first.is_closed());
+    assert_eq!(waiting(), 0);
+}
+
 type Interruption = Box<dyn FnOnce(&Session)>;
 
 thread_local! {

@@ -15,6 +15,11 @@ use ev_protocol::Settings;
 /// journal's limit, since one long turn can write several MiB.
 const CHAPTER_BYTES: u64 = 48 << 20;
 
+/// How far past its limit a chapter goes on for a question that waits, as
+/// ending it closes the question. The bound leaves the journal room for a
+/// long turn, since nobody may ever answer.
+const CARD_BYTES: u64 = 8 << 20;
+
 /// The id of a chapter: the same for every client that asks, so that two
 /// that ask at once create one session, and different on each server.
 fn chapter_id(server: &str, chapter: u64) -> String {
@@ -139,12 +144,14 @@ impl Manager {
 
 impl Session {
     /// Closes this chapter when it is over `limit` and nothing in it is
-    /// running or waiting. Answers whether it is closed.
+    /// running or waiting, but for a question that waited too long. Answers
+    /// whether it is closed.
     fn end_chapter(&self, client: &str, limit: u64) -> Result<bool> {
         let _lifecycle = lock(&self.lifecycle);
         let stays = |owner: &crate::Inner| {
             let state = &owner.state;
-            owner.journal.size < limit
+            let asks = state.view.outstanding_questions().next().is_some();
+            owner.journal.size < limit + if asks { CARD_BYTES } else { 0 }
                 || state.turn.is_some()
                 || !state.queue().is_empty()
                 || state

@@ -122,7 +122,7 @@ After an error, refresh: only closure of the selected incarnation confirms archi
 ### Assistant
 Each server has one conversation that never ends. `PUT /v1/assistant` returns its open session, whose entry has `assistant: {chapter, previous, title}`; check the `assistant-v1` capability first. Closing or archiving that session answers `409` with reason `assistant`.
 
-A journal has a size limit, so the conversation is kept in chapters. When an idle chapter passes 48 MiB, the next request creates chapter N+1 with the same settings and directory, closes the one before, and names it in `previous`. `title` is the name a person gave the assistant in an earlier chapter. Closed chapters stay readable. Ask again when a client opens the assistant, or when the session it shows closes, and use the ID in the answer. Do not ask while a person reads the last answer: the next chapter starts empty.
+A journal has a size limit, so the conversation is kept in chapters. When an idle chapter passes 48 MiB, the next request creates chapter N+1 with the same settings and directory, closes the one before, and names it in `previous`. While an `ask_async` card waits for an answer, the chapter goes on up to 56 MiB, as closing it closes the card. `title` is the name a person gave the assistant in an earlier chapter. Closed chapters stay readable. Ask again when a client opens the assistant, or when the session it shows closes, and use the ID in the answer. Do not ask while a person reads the last answer: the next chapter starts empty.
 
 ### Creating a session
 `POST /v1/sessions` returns `200` with the [session entry](http-api.md#the-session-entry) after the first journal record is durable. It does not send a prompt or start a turn. Only `id` is required.
