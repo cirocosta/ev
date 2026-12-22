@@ -280,7 +280,8 @@ For issue-to-PR work:
    entries, unresolved threads, and pagination before calling it clear.
    `get_discussion_page` can follow GitHub's upstream pages when the
    snapshot is incomplete, and `get_body` returns longer text by byte
-   window. Use `get_checks` to identify Actions jobs, `get_job_log` to
+   window; a next window needs the `body_version` of the one before, and
+   is refused if the body was edited. Use `get_checks` to identify Actions jobs, `get_job_log` to
    read failure windows, and `list_pull_files` to inspect changed files
    and a patch for a selected path.
 4. When a fix is needed, patch, test, and push as a separate action. Verify

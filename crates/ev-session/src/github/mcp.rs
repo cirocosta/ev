@@ -3,6 +3,7 @@ use super::{Access, Kind, OperationRequest, Service, writes};
 use ev_mcp::{Builtin, Error, Result, ToolDefinition, ToolResult, tool_name};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{
     Arc, Mutex,
@@ -177,6 +178,13 @@ impl GithubMcp {
                 } else {
                     super::strip_marker(body)
                 };
+                // reviews carry no edit time, so the text names its own version.
+                let version = format!("{:x}", Sha256::digest(&body));
+                if a.body_version.as_ref().is_some_and(|v| *v != version) {
+                    return Err(crate::SessionError::conflict(
+                        "the body was edited since that window; read it again from offset 0",
+                    ));
+                }
                 let start = usize::try_from(a.offset.unwrap_or(0)).unwrap_or(usize::MAX);
                 if start > body.len() || !body.is_char_boundary(start) {
                     return Err(crate::SessionError::invalid(
@@ -185,7 +193,7 @@ impl GithubMcp {
                 }
                 let end = body.floor_char_boundary(start.saturating_add(8192).min(body.len()));
                 Ok(
-                    json!({"repository":a.repository,"body":&body[start..end],"offset":start,"next_offset":(end < body.len()).then_some(end),"updated_at":answer.body["updated_at"]}),
+                    json!({"repository":a.repository,"body":&body[start..end],"offset":start,"next_offset":(end < body.len()).then_some(end),"body_version":version,"updated_at":answer.body["updated_at"]}),
                 )
             }
             "get_checks" => service.checks(owner, repo, number).await,
@@ -316,6 +324,7 @@ struct ReadArgs {
     comment_id: Option<u64>,
     offset: Option<u64>,
     before: Option<u64>,
+    body_version: Option<String>,
     operation_id: Option<String>,
     wait_seconds: Option<u64>,
     section: Option<String>,
@@ -336,8 +345,8 @@ const READS: &[Read] = &[
     ),
     (
         "get_body",
-        "Read a body in UTF-8 byte windows. For issue or pull provide number; for comments or threads provide comment_id; for reviews provide both. Pass next_offset back for remaining text.",
-        &["section", "number", "comment_id", "offset"],
+        "Read a body in UTF-8 byte windows. For issue or pull provide number; for comments or threads provide comment_id; for reviews provide both. For remaining text pass next_offset back as offset, with body_version; an edited body is refused, so start again.",
+        &["section", "number", "comment_id", "offset", "body_version"],
         &["section"],
     ),
     (
@@ -581,9 +590,12 @@ fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
             && matches!(tool, "get_issue" | "get_pull_request")
             && out.section.is_none())
         || (out.offset.is_some() && out.before.is_some())
+        || (tool == "get_body"
+            && out.offset.is_some_and(|offset| offset > 0)
+            && out.body_version.is_none())
     {
         return Err(Error(
-            "invalid number, page, job, log window, or wait_seconds (0–30)".into(),
+            "invalid number, page, job, log window, body_version, or wait_seconds (0-30)".into(),
         ));
     }
     Ok(out)

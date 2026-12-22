@@ -168,7 +168,7 @@ fn github_mcp_reads_long_bodies_and_late_upstream_comments() {
     );
     let rest = read(
         "get_body",
-        json!({"repository":"o/r","section":"issue","number":8,"offset":body["next_offset"]}),
+        json!({"repository":"o/r","section":"issue","number":8,"offset":body["next_offset"],"body_version":body["body_version"]}),
     );
     assert!(text(&rest, "body").ends_with("tail marker"));
     let page = read(
@@ -216,6 +216,38 @@ fn github_mcp_an_unreadable_body_is_not_an_empty_one() {
     }
     assert_eq!(issue(23).unwrap()["body"], "");
     assert_eq!(issue(24).unwrap()["body"], "short");
+}
+
+#[test]
+fn github_mcp_body_windows_belong_to_one_body() {
+    use crate::github::tests::{Reply, Request, World};
+    fn upstream(world: &mut World, request: &Request, url: &str) -> Reply {
+        if request.path == "/repos/o/r/pulls/3/reviews/19" {
+            // an edited review keeps its submitted_at and has no updated_at.
+            return Reply::Json(
+                200,
+                json!({"id":19,"submitted_at":"2026-12-22T00:00:00Z","body":world.extra["body"]}),
+            );
+        }
+        github(world, request, url)
+    }
+    let fixture = Fixture::start(upstream);
+    let write = |body: String| fixture.world.lock().unwrap().extra = json!({"body":body});
+    write("a".repeat(9000));
+    let mut next = json!({"repository":"o/r","section":"reviews","number":3,"comment_id":19});
+    let first = read_body(&fixture, &next).unwrap();
+    next["offset"] = first["next_offset"].clone();
+    // without the version, nothing would tell the two bodies apart.
+    assert!(read_body(&fixture, &next).is_err());
+    next["body_version"] = first["body_version"].clone();
+    let rest = read_body(&fixture, &next).unwrap();
+    assert_eq!(
+        format!("{}{}", text(&first, "body"), text(&rest, "body")),
+        "a".repeat(9000)
+    );
+    write("b".repeat(9000));
+    let error = read_body(&fixture, &next).expect_err("the body was edited between windows");
+    assert!(error.contains("offset 0"), "{error}");
 }
 
 #[test]
