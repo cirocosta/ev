@@ -102,6 +102,54 @@ private func card(_ t: Transcript) throws -> AsyncQuestionItem {
     #expect(c.deliveryUncertain)
 }
 
+@Test func everyReplyAFailedTurnTakesIsDeliveryUncertain() throws {
+    let second = String(repeating: "a", count: 32)
+    let third = String(repeating: "d", count: 32)
+    func cardLine(_ line: String, id: String, operation: String, input: String, call: String) -> String {
+        line.replacingOccurrences(of: q, with: id)
+            .replacingOccurrences(of: op, with: String(repeating: operation, count: 32))
+            .replacingOccurrences(of: attempt, with: String(repeating: input, count: 32))
+            .replacingOccurrences(of: "\"c1\"", with: call)
+    }
+    func secondCard(_ line: String) -> String { cardLine(line, id: second, operation: "b", input: "c", call: "\"c2\"") }
+    func thirdCard(_ line: String) -> String { cardLine(line, id: third, operation: "e", input: "f", call: "\"c3\"") }
+    let records = [
+        turnStart, askCall, posted, askResult, secondCard(askCall), secondCard(posted),
+        secondCard(askResult), thirdCard(askCall), thirdCard(posted), thirdCard(askResult),
+        reply, taken, secondCard(reply), secondCard(taken), thirdCard(reply),
+    ]
+    for status in ["done", "error"] {
+        var t = try folded(records)
+        let firstCard = try #require(t.items.firstIndex { $0.id == AsyncCards.itemID(q) })
+        let end = try JSONDecoder().decode(Event.self, from: Data(#"{"seq":99,"time":"",\#(turnEnd(status))}"#.utf8))
+        let change = t.apply(end)
+        for id in [q, second] {
+            let card = try #require(t.cards.card(id, in: t.items))
+            #expect(card.status == .journaled)
+            #expect(card.deliveryUncertain == (status == "error"), "every taken reply follows the turn result")
+        }
+        let waiting = try #require(t.cards.card(third, in: t.items))
+        #expect(waiting.status == .replyQueued)
+        #expect(!waiting.deliveryUncertain, "a reply not taken by this turn is unchanged")
+        #expect(t.waiting == 1)
+        if status == "error" {
+            #expect(change.contains(.rows))
+            #expect(t.touched == firstCard, "the earliest affected card must be invalidated")
+        } else {
+            // Ending another turn must not mark the previous successful replies uncertain.
+            for (seq, line) in [
+                (100, #""type":"turn.start","turn_start":{"id":"t2"}"#),
+                (101, #""type":"turn.end","turn_end":{"id":"t2","status":"error"}"#),
+            ] {
+                t.apply(try JSONDecoder().decode(Event.self, from: Data(#"{"seq":\#(seq),"time":"",\#(line)}"#.utf8)))
+            }
+            for id in [q, second] {
+                #expect(t.cards.card(id, in: t.items)?.deliveryUncertain == false)
+            }
+        }
+    }
+}
+
 @Test func anInterruptedReplyWaitsForResumeAndResumeQueuesAgain() throws {
     let interrupted = #""type":"question.async","async_question":{"kind":"interrupted","input":"\#(attempt)","#
         + #""reason":"owner restarted"}"#
