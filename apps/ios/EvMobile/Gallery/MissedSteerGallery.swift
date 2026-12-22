@@ -12,6 +12,7 @@
         @State private var draft = ""
         @State private var attachments: [Attachment] = []
         @State private var uploads = 0
+        @State private var intent = Composer.DraftIntent()
         @State private var answering: Question?
         @State private var live = LiveVoice()
 
@@ -24,7 +25,7 @@
                 if let model {
                     SessionBar(
                         model: model, live: live, draft: $draft, attachments: $attachments, answering: $answering,
-                        uploads: $uploads
+                        uploads: $uploads, intent: $intent
                     ) {}
                 }
             }

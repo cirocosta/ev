@@ -241,9 +241,15 @@ struct FollowsChapters: ViewModifier {
         let front: Bool
     }
 
-    func body(content: Content) -> some View {
-        let ready = next != nil && free && model.canAdvanceAssistantChapter
+    // The composer carries its mode separately from the text.
+    let intent: Composer.DraftIntent
+
+    var ready: Bool {
+        next != nil && free && intent.isPlainText && model.canAdvanceAssistantChapter
             && (!draft.isEmpty || model.lines.isEmpty)
+    }
+
+    func body(content: Content) -> some View {
         content
             .task(id: Ask(closed: model.info?.status == "closed", front: scene == .active)) {
                 guard model.info?.status == "closed", scene == .active, let chapters else { return }

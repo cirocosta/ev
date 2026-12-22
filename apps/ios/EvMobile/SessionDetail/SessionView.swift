@@ -4,6 +4,7 @@ import SwiftUI
 struct SessionView: View {
     @State private var model: SessionModel
     @State private var draft = ""
+    @State private var intent = Composer.DraftIntent()
     @State private var attachments: [Attachment] = []
     @State private var uploads = 0
     @State private var answering: Question?
@@ -141,11 +142,14 @@ struct SessionView: View {
                         Task { await model.discardRecovered() }
                     }
                 }
-                ChapterBar(model: model, draft: $draft, free: onlyText, next: next) { showsComposer in
+                ChapterBar(
+                    model: model, draft: $draft, free: onlyText && intent.isPlainText, next: next
+                ) { showsComposer in
                     SessionBar(
                         model: model, live: live, draft: $draft, attachments: $attachments,
                         answering: $answering,
                         uploads: $uploads,
+                        intent: $intent,
                         showsComposer: showsComposer,
                         startLive: startLive
                     )
@@ -180,7 +184,7 @@ struct SessionView: View {
         .modifier(FollowsChapters(
             model: model, draft: $draft,
             free: onlyText && reading == nil && forwarded == nil && model.asks.replying == nil,
-            next: $next
+            next: $next, intent: intent
         ))
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }

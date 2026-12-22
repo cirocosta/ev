@@ -111,11 +111,52 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     #expect(!shows(next), "unresolved send must keep recovery")
     receipts.reject(id)
     try #require(await waitForDelivery { model.failed(id) })
-    #expect(!shows(next), "failed send must keep Retry, Edit, and Dismiss")
+    #expect(!shows(next), "failed text must keep Retry and Edit")
     let item = try #require(model.outgoing.first)
-    #expect(model.takeBack(item, forEditing: false)?.text == "unsettled")
-    #expect(shows(next), "an ordinary reader can move on after resolution")
+    let taken = try #require(model.takeBack(item))
+    #expect(taken.text == "unsettled")
+    let editing = ChapterBar(model: model, draft: .constant(taken.text), free: true, next: next) { _ in EmptyView() }
+    #expect(editing.showsComposer, "an ordinary edit restores the draft")
     #expect(receipts.posted == [id], "only the original chapter's send was attempted")
+}
+
+/// Editing a failed Plan or Go send restores text and a chapter-specific
+/// receipt. Only an explicit mode reset can make this a portable text draft.
+@MainActor @Test func recoveredModeStaysOnItsChapterUntilCleared() async throws {
+    for planning in [true, false] {
+        let client = ChapterStatusStub.makeClient()
+        let receipts = Receipts()
+        let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"idle","assistant":{"chapter":1}}]"#).first)
+        let next = try #require(rows(#"[{"id":"next","status":"idle","assistant":{"chapter":2,"previous":"s"}}]"#).first)
+        let model = SessionModel(client: client, id: "s", info: old, submit: receipts.submit)
+        fixtureLife(model)
+        model.receive(.named("l"))
+        try model.receive(planningFrame(planning, seq: 1))
+        model.receive(liveFrame())
+        let proof = SessionModel.PlanningReceipt(lineage: "l", sequence: 1)
+        try #require(model.confirmsPlanning(proof, enabled: planning))
+        let id = try #require(model.send("keep my words", mode: .queue, planningReceipt: proof, expectedPlanning: planning))
+        defer { receipts.deliver(id) }
+        await receipts.settle(posts: 1)
+        await model.refreshInfo()
+        try #require(model.info?.status == "closed")
+        receipts.reject(id)
+        try #require(await waitForDelivery { model.failed(id) })
+        let failed = try #require(model.outgoing.first)
+        let taken = try #require(model.takeBack(failed))
+        var intent = Composer.DraftIntent()
+        intent.restore(taken)
+        #expect(intent.planDraft == .receipt(proof, enabled: planning))
+        func mayMove(_ intent: Composer.DraftIntent) -> Bool {
+            FollowsChapters(
+                model: model, draft: .constant(taken.text), free: true, next: .constant(next), intent: intent
+            ).ready
+        }
+        #expect(!mayMove(intent), "automatic rollover would drop the restored mode")
+        intent.planDraft = nil
+        #expect(mayMove(intent), "explicitly cleared intention leaves ordinary text")
+        #expect(receipts.posted == [id])
+    }
 }
 
 private final class ChapterStatusStub: URLProtocol, @unchecked Sendable {
