@@ -402,14 +402,14 @@ These routes act with the server's GitHub credential on the repositories that `$
 | `GET /v1/github/repos/{owner}/{name}/issues` | client | A page of issues. Query: `state` (`open`, `closed`, `all`), `page`. |
 | `GET /v1/github/repos/{owner}/{name}/issues/{n}` | client | An issue with its comments and the actions the account may take. |
 | `GET /v1/github/repos/{owner}/{name}/pulls` | client | A page of pull requests; the same query. Open pulls also support the opt-in [warm list](http-api.md#warm-github-pull-requests). |
-| `GET /v1/github/repos/{owner}/{name}/pulls/{n}` | client | A pull request with comments, reviews, and inline threads, and, when GitHub gives them, its commits and the head's checks. |
+| `GET /v1/github/repos/{owner}/{name}/pulls/{n}` | client | A pull request with comments, reviews, and inline threads, and, when GitHub gives them, its commits and the head's checks. `actions` says whether the account may comment, approve and merge; `merge_methods` how the repository merges. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/ready` | client | Check whether the account can mark the draft ready. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/files` | client | Changed files with bounded patches and diff revisions. Query: `page`. |
 | `GET /v1/github/repos/{owner}/{name}/pulls/{n}/checks` | client | Check runs and statuses of the head, with their coverage. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}` | client | An Actions job: attempt, steps, annotations. |
 | `GET /v1/github/repos/{owner}/{name}/jobs/{job}/log` | client | A job log segment. Query: `offset` (forward) or `before` (backward), optional `limit`. |
 | `GET /v1/github/repos/{owner}/{name}/runs/{run}/jobs` | client | The jobs of one attempt. Query: `attempt`. |
-| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes review thread resolution. |
+| `POST /v1/github/repos/{owner}/{name}/operations` | client | Sends a write, or observes the one sent under its `id`; at most 256 KiB. Includes review thread resolution and `pull.merge`, which needs the head (`commit_id`) and a `merge_method`. |
 | `POST /v1/github/repos/{owner}/{name}/images` | client | Uploads a PNG, JPEG or GIF as raw bytes and returns its GitHub asset URL. Requires GitHub.com and repository write access. At most 10 MiB. |
 | `POST /v1/github/repos/{owner}/{name}/image-previews` | client | Fetch a repository-scoped GitHub image preview; body at most 1 KiB. |
 | `GET /v1/github/operations/{id}` | client | A write's status; an unknown one is looked for again. |

@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{ops::ControlFlow, path::PathBuf};
 
+pub(super) mod merge;
+
 /// The longest title and body the server sends.
 const MAX_TITLE: usize = 256;
 const MAX_BODY: usize = 60_000;
@@ -39,8 +41,8 @@ const STALE_QUEUE: chrono::TimeDelta = chrono::TimeDelta::hours(1);
 pub struct OperationRequest {
     pub id: String,
     /// `issue.create`, `issue.update`, `pull.create`, `pull.update`,
-    /// `comment.create`, `comment.update`, `review_comment.create` or
-    /// `review_comment.reply`.
+    /// `comment.create`, `comment.update`, `review_comment.create`,
+    /// `review_comment.reply`, `review.create` or `pull.merge`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
@@ -92,6 +94,9 @@ pub struct OperationRequest {
     pub add: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove: Option<Vec<String>>,
+    /// `squash`, `merge` or `rebase`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_method: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -183,7 +188,7 @@ impl OperationRequest {
             || self.labeled_create()
             || matches!(
                 self.kind.as_str(),
-                "review_thread.set_resolution" | "review.create"
+                "review_thread.set_resolution" | "review.create" | "pull.merge"
             )
     }
 
@@ -656,6 +661,11 @@ impl Service {
         {
             return self.reject(record, &error).await.map(ControlFlow::Break);
         }
+        if record.request.kind == "pull.merge"
+            && let Err(error) = self.prepare_merge(access, &mut record).await
+        {
+            return self.reject(record, &error).await.map(ControlFlow::Break);
+        }
         Ok(ControlFlow::Continue(record))
     }
 
@@ -853,7 +863,10 @@ impl Service {
     }
 
     fn invalidate_after_write(&self, record: &Record) {
-        if record.request.kind == "pull.mark_ready" {
+        if matches!(
+            record.request.kind.as_str(),
+            "pull.mark_ready" | "pull.merge"
+        ) {
             self.fence_ready_pull_list(&record.repository);
         } else if matches!(
             record.request.kind.as_str(),
@@ -1152,6 +1165,9 @@ impl Service {
         if request.kind == "review_thread.set_resolution" {
             return self.dispatch_thread(access, request).await;
         }
+        if request.kind == "pull.merge" {
+            return self.dispatch_merge(access, record).await;
+        }
         let (method, path, body) = upstream(request);
         let answer = self
             .request(
@@ -1206,6 +1222,9 @@ impl Service {
             let desired = request.resolved?;
             let target = self.review_thread(&access, request).await.ok()?;
             return (target["isResolved"] == desired).then(|| thread_receipt(request, desired));
+        }
+        if request.kind == "pull.merge" {
+            return self.find_merge(&access, record).await;
         }
         if request.kind == "review.create" {
             let path = format!("/pulls/{}/reviews", request.number?);
@@ -1659,6 +1678,10 @@ fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
             &["number", "comment_id", "body"],
             &["number", "comment_id", "body"],
         ),
+        "pull.merge" => {
+            let fields = &["number", "commit_id", "merge_method"];
+            (fields, fields)
+        }
         "pull.mark_ready" => {
             let fields = &["number", "pull_node_id", "viewer_node_id"];
             (fields, fields)
@@ -1682,6 +1705,7 @@ fn check_review_summary(r: &OperationRequest) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)] // one line per field, in one table
 fn validate_fields(r: &OperationRequest) -> Result<()> {
     let (takes, needs) = write_fields(&r.kind)?;
     check_review_summary(r)?;
@@ -1744,6 +1768,13 @@ fn validate_fields(r: &OperationRequest) -> Result<()> {
         ("labels", r.labels.is_some(), r.labels.is_some()),
         ("add", r.add.is_some(), r.add.is_some()),
         ("remove", r.remove.is_some(), r.remove.is_some()),
+        (
+            "merge_method",
+            r.merge_method.is_some(),
+            r.merge_method
+                .as_deref()
+                .is_some_and(|method| merge::METHODS.contains(&method)),
+        ),
         ("expect", r.expect.is_some(), r.expect.is_some()),
         (
             "path",

@@ -1,0 +1,198 @@
+use super::*;
+
+const PULL: &str = "/repos/o/r/pulls/3";
+const MERGE: &str = "/repos/o/r/pulls/3/merge";
+
+fn route(world: &mut World, request: &Request, url: &str) -> Reply {
+    match (request.method.as_str(), request.path.as_str()) {
+        ("GET", PULL) => {
+            let mut pull = json!({
+                "number": 3,
+                "state": "open",
+                "draft": false,
+                "merged": false,
+                "base": {"repo": {"full_name": "o/r"}},
+                "head": {"sha": HEAD},
+            });
+            for (key, value) in world.extra["pull"].as_object().into_iter().flatten() {
+                pull[key] = value.clone();
+            }
+            Reply::Json(200, pull)
+        }
+        ("PUT", MERGE) => {
+            world.extra["sent"] = request.body.clone();
+            if let Some(status) = world.extra["refuse"].as_u64() {
+                return Reply::Json(
+                    u16::try_from(status).unwrap(),
+                    json!({"message": "Pull Request is not mergeable"}),
+                );
+            }
+            world.extra["pull"] = json!({
+                "state": "closed",
+                "merged": true,
+                "merge_commit_sha": "9".repeat(40),
+                "merged_by": {"login": world.extra["by"].as_str().unwrap_or("owner")},
+            });
+            match world.after_apply {
+                Some("drop") => Reply::Drop,
+                _ => Reply::Json(200, json!({"merged": true, "sha": "9".repeat(40)})),
+            }
+        }
+        _ => github(world, request, url),
+    }
+}
+
+fn merge() -> OperationRequest {
+    serde_json::from_value(json!({
+        "id": "c4".repeat(16), "kind": "pull.merge", "number": 3,
+        "commit_id": HEAD, "merge_method": "squash",
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_merge_pins_the_head_and_applies_once() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    let status = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+    assert_eq!(status["phase"], "applied", "{status}");
+    assert_eq!(
+        status["receipt"],
+        json!({"number": 3, "merged": true, "sha": "9".repeat(40), "merge_method": "squash"})
+    );
+    assert_eq!(
+        fixture.world.lock().unwrap().extra["sent"],
+        json!({"sha": HEAD, "merge_method": "squash"})
+    );
+    // the same id observes; it never merges again.
+    let again = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+    assert_eq!(again["phase"], "applied");
+    assert_eq!(fixture.count("PUT", MERGE), 1);
+}
+
+#[test]
+fn a_pull_request_that_moved_is_not_merged() {
+    for (change, said) in [
+        (json!({"head": {"sha": "2".repeat(40)}}), "has new commits"),
+        (json!({"state": "closed"}), "is closed"),
+        (
+            json!({"state": "closed", "merged": true}),
+            "is already merged",
+        ),
+        (json!({"draft": true}), "is a draft"),
+        (json!({"mergeable": false}), "has conflicts"),
+        (
+            json!({"base": {"repo": {"full_name": "o/other"}}}),
+            "could not verify",
+        ),
+    ] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let owner = service(&fixture, home.path(), "t1");
+        fixture.world.lock().unwrap().extra["pull"] = change.clone();
+        let status = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+        assert_eq!(status["phase"], "rejected", "{change}: {status}");
+        let message = status["error"]["message"].as_str().unwrap();
+        assert!(message.contains(said), "{message}");
+        assert!(message.contains("nothing was sent"), "{message}");
+        assert_eq!(fixture.count("PUT", MERGE), 0, "{change}");
+    }
+}
+
+#[test]
+fn a_refused_merge_gives_githubs_reason() {
+    for refuse in [405, 409, 422] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let owner = service(&fixture, home.path(), "t1");
+        fixture.world.lock().unwrap().extra["refuse"] = json!(refuse);
+        let status = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+        assert_eq!(status["phase"], "rejected", "{refuse}: {status}");
+        assert_eq!(
+            status["error"]["message"],
+            "GitHub refused the merge: Pull Request is not mergeable"
+        );
+    }
+}
+
+#[test]
+fn a_lost_reply_counts_only_a_merge_by_the_same_account() {
+    for (by, phase) in [("owner", "applied"), ("someone", "unknown")] {
+        let fixture = Fixture::start(route);
+        let home = home();
+        let owner = service(&fixture, home.path(), "t1");
+        {
+            let mut world = fixture.world.lock().unwrap();
+            world.after_apply = Some("drop");
+            world.extra["by"] = json!(by);
+        }
+        let status = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+        assert_eq!(status["phase"], phase, "{by}: {status}");
+        assert_eq!(fixture.count("PUT", MERGE), 1, "a merge is sent once");
+    }
+}
+
+#[test]
+fn a_merge_needs_its_head_and_a_method_github_has() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    for (field, value) in [
+        ("commit_id", Value::Null),
+        ("merge_method", Value::Null),
+        ("merge_method", json!("octopus")),
+        ("body", json!("words")),
+    ] {
+        let mut request = serde_json::to_value(merge()).unwrap();
+        request[field] = value;
+        let request = serde_json::from_value(request).unwrap();
+        let error = run(owner.submit(OWNER, REPO, "desk", request)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Invalid, "{field}");
+    }
+    assert_eq!(fixture.count("PUT", MERGE), 0);
+}
+
+/// What the account may do, and how the repository merges, ride on the
+/// detail that a client already reads.
+#[test]
+fn the_detail_says_who_may_approve_and_merge_and_how() {
+    fn detail(world: &mut World, request: &Request, url: &str) -> Reply {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/repos/o/r") => Reply::Json(
+                200,
+                json!({"permissions": {"push": world.extra["push"] != false, "pull": true},
+                    "default_branch": "main", "allow_squash_merge": true,
+                    "allow_merge_commit": false, "allow_rebase_merge": true}),
+            ),
+            ("GET", PULL) => Reply::Json(
+                200,
+                json!({"number": 3, "state": world.extra["state"].as_str().unwrap_or("open"),
+                    "draft": world.extra["draft"] == true, "mergeable_state": "clean",
+                    "user": {"login": world.extra["author"].as_str().unwrap_or("maya")},
+                    "head": {"sha": HEAD}, "base": {"sha": "2".repeat(40)}}),
+            ),
+            ("GET", _) if request.path.starts_with(PULL) || request.path.ends_with("/comments") => {
+                Reply::Paged(json!([]), None)
+            }
+            _ => github(world, request, url),
+        }
+    }
+    for (extra, approve, merge) in [
+        (json!({}), true, true),
+        (json!({"author": "owner"}), false, true),
+        (json!({"draft": true}), true, false),
+        (json!({"push": false}), true, false),
+        (json!({"state": "closed"}), false, false),
+    ] {
+        let fixture = Fixture::start(detail);
+        let home = home();
+        let owner = service(&fixture, home.path(), "t1");
+        fixture.world.lock().unwrap().extra = extra.clone();
+        let read = run(owner.pull(OWNER, REPO, 3)).unwrap();
+        assert_eq!(read["item"]["actions"]["approve"], approve, "{extra}");
+        assert_eq!(read["item"]["actions"]["merge"], merge, "{extra}");
+        assert_eq!(read["item"]["mergeable_state"], "clean");
+        assert_eq!(read["merge_methods"], json!(["squash", "rebase"]));
+    }
+}

@@ -5,6 +5,7 @@ use super::*;
 
 mod formal_review;
 mod labels;
+mod merge;
 mod ready;
 mod review_comment;
 mod warm;

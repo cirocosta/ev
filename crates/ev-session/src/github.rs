@@ -720,17 +720,7 @@ impl Service {
 
     async fn viewer(&self, access: &Access) -> Result<Value> {
         let answer = self.get(access, "", &[], "the repository").await?;
-        let permissions = &answer.body["permissions"];
-        let role = ["admin", "maintain", "push", "triage", "pull"]
-            .into_iter()
-            .find(|role| permissions[*role].as_bool() == Some(true))
-            .unwrap_or("none");
-        Ok(json!({
-            "login": access.login,
-            "permission": match role { "push" => "write", "pull" => "read", other => other },
-            "private": answer.body["private"].as_bool().unwrap_or(false),
-            "default_branch": answer.body["default_branch"],
-        }))
+        Ok(viewer(access, &answer.body))
     }
 
     /// One bounded page of the repository's label catalog.
@@ -926,10 +916,11 @@ impl Service {
 
     async fn pull_detail(&self, access: Access, number: u64) -> Result<Value> {
         let path = format!("/pulls/{number}");
-        let (pull, viewer) = tokio::try_join!(
+        let (pull, repository) = tokio::try_join!(
             self.get(&access, &path, &[], "the pull request"),
-            self.viewer(&access),
+            self.get(&access, "", &[], "the repository"),
         )?;
+        let viewer = viewer(&access, &repository.body);
         let (head, base) = pull_pins(&pull.body)?;
         let paths = [
             format!("/issues/{number}/comments"),
@@ -966,9 +957,19 @@ impl Service {
         item["requested_reviewers"] = requested_reviewers(&pull.body);
         let merged = item["state"] == "merged";
         item["actions"] = actions(&viewer, &item, merged);
+        // GitHub refuses an approval of one's own pull request.
+        item["actions"]["approve"] = json!(
+            matches!(text(&item, "state"), "open" | "draft")
+                && item["author"]["login"] != viewer["login"]
+        );
+        item["actions"]["merge"] = json!(
+            text(&item, "state") == "open"
+                && matches!(text(&viewer, "permission"), "admin" | "maintain" | "write")
+        );
         let mut detail = json!({
             "repository": access.repository(),
             "viewer": viewer,
+            "merge_methods": writes::merge::allowed(&repository.body),
             "item": item,
             "comments": comments.0.iter().map(|c| preview_comment(c, &access.login)).collect::<Vec<_>>(),
             "head_sha": head,
@@ -1074,6 +1075,21 @@ fn summary(row: &Value, kind: Kind) -> Value {
         "updated_at": row["updated_at"],
         "html_url": row["html_url"],
         "labels": row["labels"].as_array().map(|labels| labels.iter().map(|l| text(l, "name")).collect::<Vec<_>>()).unwrap_or_default(),
+    })
+}
+
+/// The server's account in a repository GitHub described.
+fn viewer(access: &Access, repository: &Value) -> Value {
+    let permissions = &repository["permissions"];
+    let role = ["admin", "maintain", "push", "triage", "pull"]
+        .into_iter()
+        .find(|role| permissions[*role].as_bool() == Some(true))
+        .unwrap_or("none");
+    json!({
+        "login": access.login,
+        "permission": match role { "push" => "write", "pull" => "read", other => other },
+        "private": repository["private"].as_bool().unwrap_or(false),
+        "default_branch": repository["default_branch"],
     })
 }
 
