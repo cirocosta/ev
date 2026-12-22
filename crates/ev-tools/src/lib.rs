@@ -118,6 +118,10 @@ pub trait ToolExtension: Send + Sync {
     fn read_policy(&self, _call: &ToolCall) -> Option<ReadPolicy> {
         None
     }
+    /// Whether this effect needs a human decision even in full-access mode.
+    fn requires_approval(&self, _call: &ToolCall) -> bool {
+        false
+    }
     fn begin_turn(&self) {}
     fn end_turn(&self) {}
     /// Whether it holds a resource, such as an open browser, that closing
@@ -333,6 +337,12 @@ impl ToolSet {
             }
         }
         specs
+    }
+
+    pub fn requires_approval(&self, call: &ToolCall) -> bool {
+        self.extensions
+            .iter()
+            .any(|extension| extension.requires_approval(call))
     }
 
     pub fn effect(&self, call: &ToolCall) -> Result<Option<String>> {

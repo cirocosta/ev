@@ -413,6 +413,13 @@ impl McpTools {
             manager: Mutex::new(ev_mcp::Manager::new(config, environment)),
         }
     }
+    #[must_use]
+    pub fn with_builtin(mut self, builtin: Arc<dyn ev_mcp::Builtin>) -> Self {
+        let manager = self.manager.get_mut().expect("new MCP manager");
+        manager.set_builtin(builtin);
+        self
+    }
+
     /// Offer successful direct and nested selections in durable completion order.
     /// With no server, `selections` is not asked for.
     pub fn restore(&self, selections: impl FnOnce() -> Vec<McpSelection>) {
@@ -490,6 +497,9 @@ impl ToolExtension for McpTools {
         let Ok(manager) = self.manager.lock() else {
             return Some(Err(ToolError("MCP owner failed".into())));
         };
+        if let Some(effect) = manager.builtin_effect(&call.name, &call.arguments) {
+            return Some(effect.map_err(|error| ToolError(error.to_string())));
+        }
         manager
             .lookup(&call.name)
             .map(|(server, tool)| Ok(Some(format!("call MCP tool {tool} on {server}"))))
@@ -551,6 +561,11 @@ impl ToolExtension for McpTools {
             })()
             .unwrap_or_else(ToolResult::failure),
         )
+    }
+    fn requires_approval(&self, call: &ToolCall) -> bool {
+        self.manager
+            .lock()
+            .is_ok_and(|manager| manager.builtin_requires_approval(&call.name))
     }
     fn begin_turn(&self) {
         if let Ok(mut manager) = self.manager.lock() {

@@ -47,9 +47,19 @@ pub struct ToolResult {
     /// The server's `structuredContent`.
     pub data: Option<Value>,
 }
+/// An in-process catalog owned by ev, not by MCP configuration.
+pub trait Builtin: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn tools(&self) -> BTreeMap<String, ToolDefinition>;
+    fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>>;
+    fn requires_approval(&self, tool: &str) -> bool;
+    fn call(&self, tool: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult>;
+}
+
 #[derive(Clone)]
 struct Selection {
-    entry: Entry,
+    server: String,
+    entry: Option<Entry>,
     remote: String,
     spec: ToolDefinition,
 }
@@ -81,6 +91,7 @@ pub struct Manager {
     config: Config,
     environment: BTreeMap<String, String>,
     peers: BTreeMap<String, Peer>,
+    builtin: Option<std::sync::Arc<dyn Builtin>>,
     /// Selections in the order they were made; a model request lists
     /// tools in this order, so a new selection only adds to the end.
     pending: Vec<Selection>,
@@ -106,6 +117,7 @@ impl Manager {
             config,
             environment,
             peers: BTreeMap::new(),
+            builtin: None,
             pending: Vec::new(),
             active: Vec::new(),
             loaded: false,
@@ -114,6 +126,16 @@ impl Manager {
             omitted: 0,
         }
     }
+    pub fn set_builtin(&mut self, builtin: std::sync::Arc<dyn Builtin>) {
+        self.builtin = Some(builtin);
+    }
+
+    fn builtin(&self, name: &str) -> Option<&dyn Builtin> {
+        self.builtin
+            .as_deref()
+            .filter(|builtin| builtin.name() == name)
+    }
+
     fn load(&mut self) -> Result<()> {
         if self.closed {
             return Err(err("MCP turn is closed"));
@@ -128,7 +150,7 @@ impl Manager {
         let result: Result<()> = (|| {
             self.config.workspace = self.config.canonical_workspace()?;
             for entry in self.config.usable()? {
-                if entry.authorized() {
+                if entry.authorized() && self.builtin(&entry.name).is_none() {
                     self.peers.insert(
                         entry.name.clone(),
                         Peer {
@@ -158,7 +180,7 @@ impl Manager {
     }
     pub fn available(&mut self) -> bool {
         let loaded = self.load();
-        !self.closed && (!self.peers.is_empty() || loaded.is_err())
+        !self.closed && (self.builtin.is_some() || !self.peers.is_empty() || loaded.is_err())
     }
     /// Connect to server `name` if it is not, and list its tools if they
     /// are unknown or changed; returns whether it listed them.
@@ -233,8 +255,23 @@ impl Manager {
     }
     pub fn search(&mut self, query: &str, cancel: &AtomicBool) -> Result<Vec<Match>> {
         check_cancel(cancel)?;
-        self.load()?;
+        let loaded = self.load();
+        if self.builtin.is_none() || self.closed {
+            loaded?;
+        }
         let mut documents = Vec::new();
+        if let Some(builtin) = &self.builtin {
+            for (remote_name, spec) in builtin.tools() {
+                documents.push((
+                    Match {
+                        server: builtin.name().into(),
+                        remote_name,
+                        description: spec.description,
+                    },
+                    spec.parameters,
+                ));
+            }
+        }
         for name in self.peers.keys().cloned().collect::<Vec<_>>() {
             // an explicit search refreshes HTTP catalogs without a background GET stream.
             if self.peers[&name].entry.transport == "http" {
@@ -272,6 +309,22 @@ impl Manager {
         cancel: &AtomicBool,
     ) -> Result<ToolDefinition> {
         check_cancel(cancel)?;
+        if self.closed {
+            return Err(err("MCP turn is closed"));
+        }
+        if let Some(builtin) = self.builtin(server) {
+            let spec = builtin
+                .tools()
+                .remove(remote)
+                .ok_or_else(|| err("MCP tool not found"))?;
+            self.admit(Selection {
+                server: server.into(),
+                entry: None,
+                remote: remote.into(),
+                spec: spec.clone(),
+            })?;
+            return Ok(spec);
+        }
         self.load()?;
         self.ready(server, cancel)?;
         let peer = &self.peers[server];
@@ -283,7 +336,8 @@ impl Manager {
             )));
         };
         let selection = Selection {
-            entry: peer.entry.clone(),
+            server: server.into(),
+            entry: Some(peer.entry.clone()),
             remote: remote.into(),
             spec: spec.clone(),
         };
@@ -293,6 +347,17 @@ impl Manager {
     /// Select again what the session's log records, without connecting: the
     /// first call checks the schema against the server, as every call does.
     pub fn restore(&mut self, server: &str, remote: &str, spec: ToolDefinition) -> Result<()> {
+        if let Some(builtin) = self.builtin(server) {
+            if builtin.tools().get(remote) != Some(&spec) {
+                return Err(err("built-in MCP tool schema changed; select it again"));
+            }
+            return self.admit(Selection {
+                server: server.into(),
+                entry: None,
+                remote: remote.into(),
+                spec,
+            });
+        }
         self.load()?;
         let peer = self
             .peers
@@ -302,7 +367,8 @@ impl Manager {
             return Err(err("MCP selection does not name its tool"));
         }
         let selection = Selection {
-            entry: peer.entry.clone(),
+            server: server.into(),
+            entry: Some(peer.entry.clone()),
             remote: remote.into(),
             spec,
         };
@@ -335,7 +401,8 @@ impl Manager {
         // a server that is no longer usable takes its tools away.
         if self.loaded {
             let peers = &self.peers;
-            self.active.retain(|s| peers.contains_key(&s.entry.name));
+            self.active
+                .retain(|s| s.entry.is_none() || peers.contains_key(&s.server));
         }
         self.active.iter().map(|s| s.spec.clone()).collect()
     }
@@ -346,8 +413,23 @@ impl Manager {
         self.active
             .iter()
             .find(|s| s.spec.name == name)
-            .map(|s| (s.entry.name.as_str(), s.remote.as_str()))
+            .map(|s| (s.server.as_str(), s.remote.as_str()))
     }
+
+    pub fn builtin_requires_approval(&self, name: &str) -> bool {
+        self.lookup(name)
+            .and_then(|(server, tool)| {
+                self.builtin(server)
+                    .map(|builtin| builtin.requires_approval(tool))
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn builtin_effect(&self, name: &str, args: &Value) -> Option<Result<Option<String>>> {
+        let (server, tool) = self.lookup(name)?;
+        Some(self.builtin(server)?.effect(tool, args))
+    }
+
     pub fn call(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
         if !args.is_object() {
             return Err(err("MCP arguments must be a JSON object"));
@@ -362,15 +444,19 @@ impl Manager {
             .filter(|_| !self.closed)
             .ok_or_else(|| err("MCP tool was not advertised; select it for the next request"))?
             .clone();
+        let server = &selected.server;
+        let Some(entry) = &selected.entry else {
+            check_cancel(cancel)?;
+            return self
+                .builtin(server)
+                .ok_or_else(|| err("built-in MCP server unavailable"))?
+                .call(&selected.remote, args, cancel);
+        };
         self.load()?;
-        let listed = self.ready(&selected.entry.name, cancel)?;
-        self.config.revalidate(&selected.entry)?;
-        let peer = self
-            .peers
-            .get_mut(&selected.entry.name)
-            .expect("selected peer");
+        let listed = self.ready(server, cancel)?;
+        self.config.revalidate(entry)?;
+        let peer = self.peers.get_mut(server).expect("selected peer");
         let connection = peer.connection.as_mut().expect("ready connection");
-        let server = &selected.entry.name;
         let offers = |tools: &Option<Catalog>| {
             tools.as_ref().and_then(|c| c.tools.get(&selected.remote)) == Some(&selected.spec)
         };
@@ -388,7 +474,7 @@ impl Manager {
                 "MCP server {server}: tool schema changed; inspect configuration and reselect the tool",
             )));
         }
-        self.config.revalidate(&selected.entry)?;
+        self.config.revalidate(entry)?;
         let failure = match connection.call(
             json!({"name":selected.remote,"arguments":args}),
             peer.entry.server.operation_timeout(),
@@ -670,7 +756,7 @@ fn project_result(value: &Value) -> Result<ToolResult> {
         data: structured.cloned(),
     })
 }
-fn tool_name(server: &str, remote: &str) -> String {
+pub fn tool_name(server: &str, remote: &str) -> String {
     let prefix = format!("mcp__{server}__");
     let room = 64usize.saturating_sub(prefix.len());
     if !remote.is_empty()
@@ -835,6 +921,68 @@ done
             ..Default::default()
         }
     }
+    struct BuiltinFixture;
+    impl Builtin for BuiltinFixture {
+        fn name(&self) -> &'static str {
+            "ev_github"
+        }
+        fn tools(&self) -> BTreeMap<String, ToolDefinition> {
+            BTreeMap::from([(
+                "echo".into(),
+                ToolDefinition {
+                    name: tool_name(self.name(), "echo"),
+                    description: "built-in fixture".into(),
+                    parameters: json!({"type":"object"}),
+                },
+            )])
+        }
+        fn requires_approval(&self, _: &str) -> bool {
+            true
+        }
+        fn effect(&self, _: &str, _: &Value) -> Result<Option<String>> {
+            Ok(Some("fixture write".into()))
+        }
+        fn call(&self, _: &str, _: &Value, _: &AtomicBool) -> Result<ToolResult> {
+            Ok(ToolResult {
+                text: "built-in".into(),
+                failed: false,
+                data: None,
+            })
+        }
+    }
+
+    #[test]
+    fn builtin_mcp_selection_is_reserved_restorable_and_active_only_after_offer() {
+        let (dir, config) = fixture();
+        config.save("ev_github", stdio_server(dir.path())).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut manager = Manager::new(config.clone(), BTreeMap::new());
+        manager.set_builtin(std::sync::Arc::new(BuiltinFixture));
+        let hits = manager.search("ev_github echo", &cancel).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].description, "built-in fixture");
+        let spec = manager.select("ev_github", "echo", &cancel).unwrap();
+        assert!(manager.call(&spec.name, &json!({}), &cancel).is_err());
+        assert_eq!(manager.definitions(), vec![spec.clone()]);
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &cancel).unwrap().text,
+            "built-in"
+        );
+        manager.pause();
+        assert!(manager.call(&spec.name, &json!({}), &cancel).is_err());
+        manager.renew();
+        assert_eq!(manager.definitions(), vec![spec.clone()]);
+        let mut restored = Manager::new(config, BTreeMap::new());
+        restored.set_builtin(std::sync::Arc::new(BuiltinFixture));
+        let foreign = ToolDefinition {
+            description: "workspace copy".into(),
+            ..spec.clone()
+        };
+        assert!(restored.restore("ev_github", "echo", foreign).is_err());
+        restored.restore("ev_github", "echo", spec.clone()).unwrap();
+        assert_eq!(restored.definitions(), vec![spec]);
+    }
+
     #[test]
     fn structured_content_is_data_and_reaches_the_model_once() {
         let doc = json!({"result":{"page":1}});

@@ -424,6 +424,14 @@ impl Session {
                     },
                     self.config.provider.environment.clone(),
                 );
+                let mcp = if let Some(github) = &self.config.github {
+                    mcp.with_builtin(Arc::new(crate::github::mcp::GithubMcp::new(
+                        github.clone(),
+                        id,
+                    )))
+                } else {
+                    mcp
+                };
                 // the log keeps what a reload or a fork would otherwise lose.
                 mcp.restore(|| lock(&self.inner).state.mcp_selections.clone());
                 let lifecycle = self.shell_lifecycle_sink();
@@ -1520,15 +1528,17 @@ impl Session {
         } else {
             match tools.effect(call) {
                 Err(error) => ev_tools::ToolResult::failure(error),
-                Ok(effect) => match self.permit(call, effect.as_deref(), settings, &[cancel])? {
-                    Ok(()) => {
-                        if tools.local_file_mutation(call) {
-                            publication = Some(ev_tools::files::coordination::publication());
+                Ok(effect) => {
+                    match self.permit_tool(tools, call, effect.as_deref(), settings, &[cancel])? {
+                        Ok(()) => {
+                            if tools.local_file_mutation(call) {
+                                publication = Some(ev_tools::files::coordination::publication());
+                            }
+                            tools.execute(call, cancel)
                         }
-                        tools.execute(call, cancel)
+                        Err(reason) => ev_tools::ToolResult::failure(reason),
                     }
-                    Err(reason) => ev_tools::ToolResult::failure(reason),
-                },
+                }
             }
         };
         let recorded = self.record_tool(call, result);
@@ -1557,6 +1567,22 @@ impl Session {
         }
         Ok(owner.state.last_seq)
     }
+    pub(crate) fn permit_tool(
+        &self,
+        tools: &ev_tools::ToolSet,
+        call: &ToolCall,
+        effect: Option<&str>,
+        settings: &Settings,
+        cancels: &[&AtomicBool],
+    ) -> Result<std::result::Result<(), &'static str>> {
+        match effect {
+            Some(effect) if tools.requires_approval(call) => {
+                self.approve_any(call, effect, true, cancels)
+            }
+            _ => self.permit(call, effect, settings, cancels),
+        }
+    }
+
     /// Decides whether `call` may run, given the `effect` its tool names.
     /// Every site that can run an effect asks here: a call with no effect
     /// runs, full access runs the rest, and the others go to `approve_any`,

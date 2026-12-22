@@ -108,6 +108,7 @@ pub struct Config {
     pub(crate) audit_budget: Arc<AuditBudget>,
     pub(crate) read_budget: Arc<ReadBudget>,
     pub tool_extensions: Option<ToolExtensions>,
+    pub github: Option<Arc<github::Service>>,
     pub remote_children: Option<Arc<dyn RemoteChildren>>,
     pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     /// Where pod sessions' pods run.
@@ -144,6 +145,7 @@ impl Config {
             audit_budget: Arc::new(AuditBudget::default()),
             read_budget: Arc::new(ReadBudget::default()),
             tool_extensions: None,
+            github: None,
             remote_children: None,
             machine: None,
             pods: Arc::new(Compute::installed()),

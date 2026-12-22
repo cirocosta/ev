@@ -1,0 +1,166 @@
+use super::*;
+use crate::github::tests::{Fixture, github, home, service};
+
+fn call(id: &str, name: &str, arguments: Value) -> Message {
+    Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+        }],
+        ..Message::default()
+    }
+}
+
+#[test]
+fn github_mcp_reads_long_bodies_and_late_upstream_comments() {
+    use ev_mcp::Builtin as _;
+    let fixture = Fixture::start(github);
+    let home = home();
+    let tools = crate::github::mcp::GithubMcp::new(
+        Arc::new(service(&fixture, home.path(), "test-token")),
+        new_id(),
+    );
+    let read = |tool, arguments: Value| {
+        tools
+            .call(tool, &arguments, &AtomicBool::new(false))
+            .unwrap()
+            .data
+            .unwrap()
+    };
+    let body = read(
+        "get_body",
+        json!({"repository":"o/r","section":"issue","number":8}),
+    );
+    let rest = read(
+        "get_body",
+        json!({"repository":"o/r","section":"issue","number":8,"offset":body["next_offset"]}),
+    );
+    assert!(text(&rest, "body").ends_with("tail marker"));
+    let page = read(
+        "get_discussion_page",
+        json!({"repository":"o/r","section":"comments","number":3,"page":51}),
+    );
+    assert_eq!(page["items"][0]["id"], 1001);
+    assert_eq!(page["next"], 52);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one session follows the complete approval and observation workflow
+fn github_mcp_session_discovers_reads_approves_and_observes_without_reposting() {
+    let fixture = Fixture::start(github);
+    let home = home();
+    let mut config = private_config(home.path().join("sessions"));
+    config.config_directory = home.path().to_owned();
+    config.github = Some(Arc::new(service(&fixture, home.path(), "test-token")));
+    let id = "ae".repeat(16);
+    let repo = json!({"repository":"o/r","number":7});
+    let write = json!({"repository":"o/r","number":7,"operation_id":id,"body":"fixture reply"});
+    let select = |tool: &str| {
+        call(
+            tool,
+            "mcp_select_tool",
+            json!({"server":"ev_github","tool":tool}),
+        )
+    };
+    let nested = format!("(call \"mcp__ev_github__post_comment\" {write})");
+    let script = Script::new(vec![
+        call(
+            "search",
+            "mcp_search",
+            json!({"query":"ev_github GitHub issue"}),
+        ),
+        select("get_issue"),
+        select("watch_pull_request"),
+        select("post_comment"),
+        select("get_operation"),
+        call("issue", "mcp__ev_github__get_issue", repo),
+        call(
+            "watch",
+            "mcp__ev_github__watch_pull_request",
+            json!({"repository":"o/r","number":3}),
+        ),
+        call("nested", "codemode", json!({"source":nested})),
+        call("publish", "mcp__ev_github__post_comment", write.clone()),
+        call(
+            "observe",
+            "mcp__ev_github__get_operation",
+            json!({"repository":"o/r","operation_id":id}),
+        ),
+    ]);
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config).unwrap();
+    let mut settings = settings_for_test();
+    settings.permissions = "full-access".into();
+    let session = manager
+        .create(
+            &new_id(),
+            home.path().to_str().unwrap(),
+            vec![],
+            settings,
+            None,
+        )
+        .unwrap();
+    session.claim("client").unwrap();
+    session
+        .submit(
+            "client",
+            input("read the issue, watch the PR, and post a comment"),
+        )
+        .unwrap();
+    let decide = |previous: Option<&str>, approved| {
+        wait(|| {
+            let info = session.info();
+            text(&info, "status") == "approval" && info["approval"]["id"].as_str() != previous
+        });
+        let info = session.info();
+        assert_eq!(info["approval"]["required"], true, "{info}");
+        assert_eq!(info["approval"]["tool"], "mcp__ev_github__post_comment");
+        let effect = text(&info["approval"], "effect");
+        assert!(effect.contains("https://github.com/o/r"), "{effect}");
+        let (_, payload) = effect.split_once('\n').unwrap();
+        assert_eq!(serde_json::from_str::<Value>(payload).unwrap(), write);
+        assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 0);
+        let approval = info["approval"]["id"].as_str().unwrap().to_owned();
+        session
+            .decide(
+                "client",
+                Decision {
+                    approval: approval.clone(),
+                    approved,
+                    reason: String::new(),
+                },
+            )
+            .unwrap();
+        approval
+    };
+    let denied = decide(None, false);
+    decide(Some(&denied), true);
+    done(&session);
+    let events = session.events();
+    let result = |id: &str| {
+        let row = &events
+            .iter()
+            .find(|e| e["message"]["tool_call_id"] == id)
+            .unwrap()["message"];
+        assert_eq!(row["failed"], false, "{id}: {row}");
+        serde_json::from_str::<Value>(text(row, "text")).unwrap()
+    };
+    assert!(
+        result("search")["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["server"] == "ev_github")
+    );
+    assert_eq!(result("issue")["item"]["title"], "an issue");
+    let watch = result("watch");
+    assert_eq!(watch["head_sha"], watch["checks"]["head_sha"]);
+    assert_eq!(watch["checks"]["coverage"]["check_runs"], "complete");
+    assert!(watch["threads"].is_array());
+    assert_eq!(result("publish")["phase"], "applied");
+    assert_eq!(result("observe")["receipt"], result("publish")["receipt"]);
+    assert_eq!(fixture.count("POST", "/repos/o/r/issues/7/comments"), 1);
+    manager.shutdown().unwrap();
+}

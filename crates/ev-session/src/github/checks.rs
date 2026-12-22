@@ -31,10 +31,18 @@ impl Service {
                 "GitHub returned a pull request without a head commit",
             ));
         }
-        let (runs, statuses) = tokio::join!(
-            self.check_runs(&access, &head),
-            self.statuses(&access, &head)
-        );
+        self.checks_for_head(&access, number, &head, true).await
+    }
+
+    pub(super) async fn checks_for_head(
+        &self,
+        access: &Access,
+        number: u64,
+        head: &str,
+        include_attempts: bool,
+    ) -> Result<Value> {
+        let (runs, statuses) =
+            tokio::join!(self.check_runs(access, head), self.statuses(access, head));
         let mut missing = Vec::new();
         let (mut runs, runs_complete) = runs.unwrap_or_else(|(rows, error)| {
             missing.push(json!({"source": "check_runs", "error": error.message}));
@@ -44,7 +52,9 @@ impl Service {
             missing.push(json!({"source": "statuses", "error": error.message}));
             (rows, false)
         });
-        self.attach_attempts(&access, &mut runs).await;
+        if include_attempts {
+            self.attach_attempts(access, &mut runs).await;
+        }
         let summary = summarize(&runs, &statuses, runs_complete && statuses_complete);
         Ok(json!({
             "repository": access.repository(),

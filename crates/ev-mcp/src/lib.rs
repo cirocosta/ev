@@ -7,7 +7,7 @@ mod transport;
 
 pub use config::{Config, Entry, OAuthConfig, Server, decode};
 pub use oauth::Auth;
-pub use runtime::{Health, Manager, Match, ToolDefinition, ToolResult};
+pub use runtime::{Builtin, Health, Manager, Match, ToolDefinition, ToolResult, tool_name};
 
 use std::fmt;
 

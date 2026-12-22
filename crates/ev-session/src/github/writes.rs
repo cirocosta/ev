@@ -251,11 +251,34 @@ impl Service {
         client: &str,
         request: OperationRequest,
     ) -> Result<Value> {
+        self.submit_with_settings(owner, name, client, request, None)
+            .await
+    }
+
+    pub(super) async fn submit_with_settings(
+        &self,
+        owner: &str,
+        name: &str,
+        client: &str,
+        request: OperationRequest,
+        approved_generation: Option<[u8; 32]>,
+    ) -> Result<Value> {
         validate(&request)?;
         let repository = format!("{owner}/{name}");
         let fingerprint = fingerprint(&repository, &request)?;
         let claim = self.claim(&request.id);
         let _held = claim.lock().await;
+        let settings = if let Some(generation) = approved_generation {
+            let settings = self.settings()?;
+            if generation != settings.generation {
+                return Err(SessionError::conflict(
+                    "GitHub configuration changed since approval; nothing was sent by this call",
+                ));
+            }
+            Some(settings)
+        } else {
+            None
+        };
         let record = if let Some(record) = self.load(&request.id)? {
             let record = self.retained(record).await?;
             if record.fingerprint != fingerprint {
@@ -268,7 +291,10 @@ impl Service {
             }
             record
         } else {
-            let access = self.access(owner, name).await?;
+            let access = match settings {
+                Some(settings) => self.access_configured(owner, name, settings).await?,
+                None => self.access(owner, name).await?,
+            };
             let record = Record {
                 repository: access.repository(),
                 request,
@@ -292,6 +318,45 @@ impl Service {
         };
         let record = self.drive(record).await?;
         Ok(status(&record))
+    }
+
+    /// Observe a write without dispatching queued work or follow-up label steps.
+    pub(super) async fn observe_operation(
+        &self,
+        owner: &str,
+        name: &str,
+        id: &str,
+    ) -> Result<Value> {
+        if !valid_id(id) {
+            return Err(SessionError::invalid(
+                "operation ids are 32 lowercase hex characters",
+            ));
+        }
+        let access = self.access(owner, name).await?;
+        let record = self
+            .load(id)?
+            .filter(|record| record.repository.eq_ignore_ascii_case(&access.repository()))
+            .ok_or_else(|| {
+                SessionError::new(ErrorCode::NotFound, "no such operation in this repository")
+            })?;
+        self.authorized(&record).await?;
+        let mut result = status(&record);
+        // Look for positive evidence only; never drive a write from a read.
+        if record.request.kind == "pull.mark_ready" {
+            let target = self.ready_record_target(&record).await?;
+            result["ready_observation"] = json!(ready_state(&target));
+            if record.phase == Phase::Unknown
+                && target["state"] == "OPEN"
+                && target["isDraft"] == false
+            {
+                result["observed_receipt"] = ready_receipt(&record.request, "ready_on_github");
+            }
+        } else if record.phase == Phase::Unknown
+            && let Some(receipt) = self.reconcile(&record).await
+        {
+            result["observed_receipt"] = receipt;
+        }
+        Ok(result)
     }
 
     /// The status of an operation. An unknown outcome is looked for again.
@@ -886,9 +951,10 @@ impl Service {
 
     /// The remote values that contradict an edit's expectation, if any.
     async fn conflict(&self, access: &Access, request: &OperationRequest) -> Result<Option<Value>> {
-        let Some(expect) = &request.expect else {
+        let expect = request.expect.as_ref();
+        if expect.is_none() && request.kind != "issue.update" {
             return Ok(None);
-        };
+        }
         let path = match (request.kind.as_str(), request.number, request.comment_id) {
             ("issue.update", Some(number), _) => format!("/issues/{number}"),
             ("pull.update", Some(number), _) => format!("/pulls/{number}"),
@@ -896,6 +962,15 @@ impl Service {
             _ => return Ok(None),
         };
         let answer = self.get(access, &path, &[], "the item").await?;
+        if request.kind == "issue.update" && answer.body.get("pull_request").is_some() {
+            return Err(SessionError::new(
+                ErrorCode::NotFound,
+                "the issue number belongs to a pull request",
+            ));
+        }
+        let Some(expect) = expect else {
+            return Ok(None);
+        };
         let title = text(&answer.body, "title");
         let body = super::strip_marker(text(&answer.body, "body"));
         let differs = expect.title.as_deref().is_some_and(|t| t != title)
@@ -946,10 +1021,7 @@ impl Service {
         Ok(node.clone())
     }
 
-    async fn inspect_ready(&self, mut record: Record, reconcile: bool) -> Result<Value> {
-        if record.phase == Phase::Claimed {
-            record = self.interrupted(record).await?;
-        }
+    async fn ready_record_target(&self, record: &Record) -> Result<Value> {
         let (owner, name) = record.repository.split_once('/').unwrap_or_default();
         let access = self.access(owner, name).await.map_err(retryable)?;
         if access.credential != record.credential {
@@ -974,6 +1046,14 @@ impl Service {
                 "GitHub pull request changed; status withheld",
             ));
         }
+        Ok(target.clone())
+    }
+
+    async fn inspect_ready(&self, mut record: Record, reconcile: bool) -> Result<Value> {
+        if record.phase == Phase::Claimed {
+            record = self.interrupted(record).await?;
+        }
+        let target = self.ready_record_target(&record).await?;
         if record.phase == Phase::Queued || (!reconcile && record.phase == Phase::Unknown) {
             return Ok(status(&record));
         }
@@ -992,12 +1072,7 @@ impl Service {
             self.fence_ready_pull_list(&record.repository);
         }
         let mut result = status(&record);
-        result["ready_observation"] = json!(match target["state"].as_str() {
-            Some("CLOSED") => "closed",
-            Some("MERGED") => "merged",
-            _ if target["isDraft"] == true => "still_draft",
-            _ => "ready",
-        });
+        result["ready_observation"] = json!(ready_state(&target));
         Ok(result)
     }
 
@@ -1576,7 +1651,7 @@ fn upstream(request: &OperationRequest) -> (Method, String, Value) {
     (method, path, Value::Object(fields))
 }
 
-fn validate(request: &OperationRequest) -> Result<()> {
+pub(super) fn validate(request: &OperationRequest) -> Result<()> {
     if !valid_id(&request.id) {
         return Err(SessionError::invalid(
             "operation ids are 32 lowercase hex characters",
@@ -1641,6 +1716,15 @@ fn validate(request: &OperationRequest) -> Result<()> {
     Ok(())
 }
 
+fn ready_state(target: &Value) -> &'static str {
+    match target["state"].as_str() {
+        Some("CLOSED") => "closed",
+        Some("MERGED") => "merged",
+        _ if target["isDraft"] == true => "still_draft",
+        _ => "ready",
+    }
+}
+
 fn ready_receipt(request: &OperationRequest, outcome: &str) -> Value {
     json!({"number":request.number,"pull_node_id":request.pull_node_id,"viewer_node_id":request.viewer_node_id,"ready_outcome":outcome})
 }
@@ -1651,7 +1735,7 @@ fn thread_receipt(request: &OperationRequest, resolved: bool) -> Value {
 
 type FieldNames = &'static [&'static str];
 
-fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
+pub(super) fn write_fields(kind: &str) -> Result<(FieldNames, FieldNames)> {
     // the fields each kind takes, and those it needs.
     let fields: (FieldNames, FieldNames) = match kind {
         "issue.create" => (&["title", "body"], &["title"]),

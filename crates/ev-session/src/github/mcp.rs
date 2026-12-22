@@ -1,0 +1,663 @@
+//! Native session tools over the server's GitHub service.
+use super::{Kind, OperationRequest, Service, writes};
+use ev_mcp::{Builtin, Error, Result, ToolDefinition, ToolResult, tool_name};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
+
+const SERVER: &str = "ev_github";
+
+pub(crate) struct GithubMcp {
+    service: Arc<Service>,
+    session: String,
+    preview: Mutex<Option<(String, [u8; 32])>>,
+}
+
+impl GithubMcp {
+    pub(crate) fn new(service: Arc<Service>, session: String) -> Self {
+        Self {
+            service,
+            session,
+            preview: Mutex::new(None),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // keep the read dispatch and its projections together
+    async fn read(&self, tool: &str, a: &ReadArgs) -> crate::Result<Value> {
+        let (owner, repo) = repository(&a.repository)?;
+        let page = a.page.unwrap_or(1);
+        let number = a.number.unwrap_or(0);
+        let state = a.state.as_deref().unwrap_or("open");
+        let service = &self.service;
+        match tool {
+            "list_issues" => service.list(owner, repo, Kind::Issue, state, page).await,
+            "list_pull_requests" => service.list(owner, repo, Kind::Pull, state, page).await,
+            "list_labels" => service.labels(owner, repo, page).await,
+            "get_issue" => {
+                let mut result = service.issue(owner, repo, number).await?;
+                discussion(&mut result, a);
+                Ok(result)
+            }
+            "get_pull_request" => {
+                let mut result = service.pull(owner, repo, number).await?;
+                discussion(&mut result, a);
+                Ok(result)
+            }
+            "get_discussion_page" => {
+                let access = service.access(owner, repo).await?;
+                let section = a.section.as_deref().unwrap_or_default();
+                let path = match section {
+                    "comments" => format!("/issues/{number}/comments"),
+                    "reviews" => format!("/pulls/{number}/reviews"),
+                    "threads" => format!("/pulls/{number}/comments"),
+                    _ => return Err(crate::SessionError::invalid("unknown discussion section")),
+                };
+                let answer = service
+                    .get(
+                        &access,
+                        &path,
+                        &[("per_page", "20".into()), ("page", page.to_string())],
+                        "discussion",
+                    )
+                    .await?;
+                let rows = answer.body.as_array().ok_or_else(|| {
+                    crate::SessionError::unavailable(
+                        "GitHub returned an unreadable discussion page",
+                    )
+                })?;
+                let items: Vec<_> = rows.iter().map(|row| json!({"id":row["id"],"in_reply_to_id":row["in_reply_to_id"],"state":row["state"],"updated_at":row["updated_at"],"body":ev_tools::cap_at(super::text(row,"body"), 512),"html_url":row["html_url"]})).collect();
+                Ok(
+                    json!({"repository":a.repository,"number":number,"section":section,"page":page,"next":answer.next_page().filter(|next| *next > page),"items":items}),
+                )
+            }
+            "get_body" => {
+                let access = service.access(owner, repo).await?;
+                let path = match a.section.as_deref() {
+                    Some("issue") => format!("/issues/{number}"),
+                    Some("pull") => format!("/pulls/{number}"),
+                    Some("comments") => {
+                        format!("/issues/comments/{}", a.comment_id.unwrap_or_default())
+                    }
+                    Some("reviews") => format!(
+                        "/pulls/{number}/reviews/{}",
+                        a.comment_id.unwrap_or_default()
+                    ),
+                    Some("threads") => {
+                        format!("/pulls/comments/{}", a.comment_id.unwrap_or_default())
+                    }
+                    _ => return Err(crate::SessionError::invalid("unknown body section")),
+                };
+                let answer = service
+                    .get(&access, &path, &[], "the discussion item")
+                    .await?;
+                let body = super::strip_marker(super::text(&answer.body, "body"));
+                let start = usize::try_from(a.offset.unwrap_or(0)).unwrap_or(usize::MAX);
+                if start > body.len() || !body.is_char_boundary(start) {
+                    return Err(crate::SessionError::invalid(
+                        "offset is not a UTF-8 boundary in this body",
+                    ));
+                }
+                let end = body.floor_char_boundary(start.saturating_add(8192).min(body.len()));
+                Ok(
+                    json!({"repository":a.repository,"body":&body[start..end],"offset":start,"next_offset":(end < body.len()).then_some(end),"updated_at":answer.body["updated_at"]}),
+                )
+            }
+            "get_checks" => service.checks(owner, repo, number).await,
+            "get_job_log" => {
+                let id = a.job_id.unwrap_or(0);
+                if let Some(before) = a.before {
+                    service
+                        .job_log_before(owner, repo, id, before, Some(8 << 10))
+                        .await
+                } else {
+                    service
+                        .job_log(owner, repo, id, a.offset, Some(8 << 10))
+                        .await
+                }
+            }
+            "get_pull_ready_context" => service.pull_ready(owner, repo, number).await,
+            "get_operation" => {
+                service
+                    .observe_operation(owner, repo, a.operation_id.as_deref().unwrap_or_default())
+                    .await
+            }
+            "list_pull_files" => {
+                let mut result = service.pull_files(owner, repo, number, page).await?;
+                if let Some(items) = result["items"].as_array_mut() {
+                    for item in items {
+                        if item["path"].as_str() != a.path.as_deref() {
+                            item.as_object_mut().expect("file row").remove("patch");
+                        }
+                    }
+                }
+                Ok(result)
+            }
+            "watch_pull_request" => {
+                tokio::time::sleep(Duration::from_secs(a.wait_seconds.unwrap_or(0))).await;
+                let access = service.access(owner, repo).await?;
+                let mut result = service.pull_detail(&access, number).await?;
+                let pins = (
+                    super::text(&result, "head_sha"),
+                    super::text(&result, "base_sha"),
+                );
+                let checks = service
+                    .checks_for_head(&access, number, pins.0, false)
+                    .await?;
+                service
+                    .check_pull_pins(
+                        &access,
+                        &format!("/pulls/{number}"),
+                        pins,
+                        "the pull request changed during the watch; take a new snapshot",
+                    )
+                    .await?;
+                result["checks"] = checks;
+                result["observed_at"] = json!(crate::now());
+                discussion(&mut result, a);
+                Ok(result)
+            }
+            _ => Err(crate::SessionError::invalid("unknown GitHub read")),
+        }
+    }
+}
+
+fn repository(full: &str) -> crate::Result<(&str, &str)> {
+    super::split_repository(full)
+        .ok_or_else(|| crate::SessionError::invalid("repository must be owner/name"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadArgs {
+    repository: String,
+    number: Option<u64>,
+    page: Option<u32>,
+    state: Option<String>,
+    path: Option<String>,
+    job_id: Option<u64>,
+    comment_id: Option<u64>,
+    offset: Option<u64>,
+    before: Option<u64>,
+    operation_id: Option<String>,
+    wait_seconds: Option<u64>,
+    section: Option<String>,
+}
+
+type Read = (
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+const READS: &[Read] = &[
+    (
+        "get_discussion_page",
+        "Read a live GitHub discussion page, including beyond an incomplete snapshot: comments, reviews, or threads (raw inline comment rows). Follow next; use get_body for full text.",
+        &["number", "section", "page"],
+        &["number", "section"],
+    ),
+    (
+        "get_body",
+        "Read a body in UTF-8 byte windows. For issue or pull provide number; for comments or threads provide comment_id; for reviews provide both. Pass next_offset back for remaining text.",
+        &["section", "number", "comment_id", "offset"],
+        &["section"],
+    ),
+    (
+        "list_issues",
+        "List one page of repository issues (not PRs).",
+        &["state", "page"],
+        &[],
+    ),
+    (
+        "list_pull_requests",
+        "List one page of repository pull requests.",
+        &["state", "page"],
+        &[],
+    ),
+    (
+        "list_labels",
+        "List one page of repository GitHub labels.",
+        &["page"],
+        &[],
+    ),
+    (
+        "get_issue",
+        "Get an issue and its top-level comments. Set section to comments and page through earlier activity.",
+        &["number", "section", "page"],
+        &["number"],
+    ),
+    (
+        "get_pull_request",
+        "Get a PR with head/base SHAs and recent discussion. Select a section (comments, reviews, or threads) and page through earlier activity.",
+        &["number", "section", "page"],
+        &["number"],
+    ),
+    (
+        "list_pull_files",
+        "List a page of PR changed files, pinned to head and base. Pass an exact path on that page to include its patch, if available.",
+        &["number", "page", "path"],
+        &["number"],
+    ),
+    (
+        "get_checks",
+        "Get check runs and commit statuses for a PR head, with Actions job attempts when available. Check coverage and verify the SHA. This does not prove branch protection requirements.",
+        &["number"],
+        &["number"],
+    ),
+    (
+        "get_job_log",
+        "Read an Actions job log window; omit offsets to start near the failure. Use before or offset to navigate.",
+        &["job_id", "offset", "before"],
+        &["job_id"],
+    ),
+    (
+        "get_pull_ready_context",
+        "Get the PR and viewer node IDs required to mark a PR ready.",
+        &["number"],
+        &["number"],
+    ),
+    (
+        "get_operation",
+        "Observe an earlier GitHub operation by operation ID in its repository. Never dispatches writes. Unknown does not mean nothing was sent.",
+        &["operation_id"],
+        &["operation_id"],
+    ),
+    (
+        "watch_pull_request",
+        "Take one bounded PR watch snapshot: optionally wait up to 30 seconds, then read PR discussion and checks for its pinned head. Compare with the previous snapshot; do not infer branch protection or merge readiness. No background work.",
+        &["number", "wait_seconds"],
+        &["number"],
+    ),
+];
+
+const WRITES: &[(&str, &str, &str)] = &[
+    ("create_issue", "issue.create", "Create an issue"),
+    (
+        "update_issue",
+        "issue.update",
+        "Edit or change the state of an issue",
+    ),
+    (
+        "create_pull_request",
+        "pull.create",
+        "Create a PR from an already-pushed branch; does not push",
+    ),
+    (
+        "update_pull_request",
+        "pull.update",
+        "Edit or change the state of a PR; does not merge",
+    ),
+    (
+        "post_comment",
+        "comment.create",
+        "Post a top-level issue or PR conversation comment",
+    ),
+    (
+        "update_comment",
+        "comment.update",
+        "Edit an existing top-level issue or PR conversation comment",
+    ),
+    (
+        "submit_review",
+        "review.create",
+        "Submit a formal PR review at the named commit as review_login",
+    ),
+    (
+        "post_inline_comment",
+        "review_comment.create",
+        "Post an inline PR review comment at a pinned diff line",
+    ),
+    (
+        "reply_to_review_thread",
+        "review_comment.reply",
+        "Reply to an inline PR review comment; does not resolve the thread",
+    ),
+    (
+        "set_thread_resolution",
+        "review_thread.set_resolution",
+        "Resolve or reopen a PR review thread",
+    ),
+    (
+        "update_issue_labels",
+        "issue.labels.update",
+        "Add or remove issue labels",
+    ),
+    ("add_pull_labels", "pull.labels.add", "Add PR labels"),
+    (
+        "mark_pull_ready",
+        "pull.mark_ready",
+        "Mark a draft PR ready for review; does not request reviewers",
+    ),
+];
+
+fn property(name: &str) -> Value {
+    match name {
+        "number" | "job_id" | "line" | "comment_id" | "page" => {
+            json!({"type":"integer","minimum":1})
+        }
+        "offset" | "before" => json!({"type":"integer","minimum":0}),
+        "wait_seconds" => json!({"type":"integer","minimum":0,"maximum":30}),
+        "draft" | "resolved" => json!({"type":"boolean"}),
+        "labels" | "add" | "remove" => json!({"type":"array","items":{"type":"string"}}),
+        "operation_id" => {
+            json!({"type":"string","pattern":"^[0-9a-f]{32}$","description":"32 lowercase hex characters. Keep this ID for status lookup; never change it to retry an uncertain write."})
+        }
+        "repository" => {
+            json!({"type":"string","description":"An allowed repository as owner/name."})
+        }
+        "expect" => {
+            json!({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"additionalProperties":false})
+        }
+        "section" => {
+            json!({"type":"string","enum":["issue","pull","comments","reviews","threads"]})
+        }
+        "side" => json!({"type":"string","enum":["LEFT","RIGHT"]}),
+        "event" => json!({"type":"string","enum":["COMMENT","APPROVE","REQUEST_CHANGES"]}),
+        _ => json!({"type":"string"}),
+    }
+}
+
+fn definition(
+    tool: &str,
+    description: String,
+    fields: &[&str],
+    required: &[&str],
+    write: bool,
+) -> ToolDefinition {
+    let common = if write {
+        &["repository", "operation_id"][..]
+    } else {
+        &["repository"][..]
+    };
+    let properties: Map<_, _> = common
+        .iter()
+        .chain(fields)
+        .map(|&key| (key.into(), property(key)))
+        .collect();
+    let required: Vec<_> = common.iter().chain(required).copied().collect();
+    ToolDefinition {
+        name: tool_name(SERVER, tool),
+        description,
+        parameters: json!({"type":"object","additionalProperties":false,"required":required,"properties":properties}),
+    }
+}
+
+fn write_args(args: &Value, kind: &str) -> Result<(String, OperationRequest)> {
+    let mut fields = args
+        .as_object()
+        .cloned()
+        .ok_or_else(|| Error("expected an object".into()))?;
+    let repo: String = serde_json::from_value(fields.remove("repository").unwrap_or_default())?;
+    repository(&repo).map_err(|e| Error(e.to_string()))?;
+    if fields.contains_key("id") || fields.contains_key("kind") {
+        return Err(Error(
+            "use operation_id; the tool selects the write kind".into(),
+        ));
+    }
+    let id = fields.remove("operation_id").unwrap_or_default();
+    fields.insert("id".into(), id);
+    fields.insert("kind".into(), json!(kind));
+    let request = serde_json::from_value(Value::Object(fields))?;
+    writes::validate(&request).map_err(|e| Error(e.to_string()))?;
+    Ok((repo, request))
+}
+
+fn read_args(tool: &str, args: &Value) -> Result<ReadArgs> {
+    let (_, _, fields, required) = READS
+        .iter()
+        .find(|r| r.0 == tool)
+        .ok_or_else(|| Error("unknown GitHub tool".into()))?;
+    let keys = args
+        .as_object()
+        .ok_or_else(|| Error("expected an object".into()))?;
+    if keys
+        .keys()
+        .any(|key| key != "repository" && !fields.contains(&key.as_str()))
+        || required
+            .iter()
+            .any(|key| keys.get(*key).is_none_or(Value::is_null))
+    {
+        return Err(Error("unexpected or missing GitHub arguments".into()));
+    }
+    let out: ReadArgs = serde_json::from_value(args.clone())?;
+    repository(&out.repository).map_err(|e| Error(e.to_string()))?;
+    let section = out.section.as_deref();
+    let valid_section = match (tool, section) {
+        ("get_body", Some("issue" | "pull")) => out.number.is_some() && out.comment_id.is_none(),
+        ("get_body", Some("comments" | "threads")) => {
+            out.comment_id.is_some() && out.number.is_none()
+        }
+        ("get_body", Some("reviews")) => out.number.is_some() && out.comment_id.is_some(),
+        ("get_discussion_page" | "get_pull_request", Some("comments" | "reviews" | "threads"))
+        | ("get_issue", Some("comments"))
+        | (_, None) => true,
+        _ => false,
+    };
+    if out.number == Some(0)
+        || out.page == Some(0)
+        || out.job_id == Some(0)
+        || out.comment_id == Some(0)
+        || !valid_section
+        || out.wait_seconds.is_some_and(|wait| wait > 30)
+        || (out.page.is_some_and(|page| page > 1)
+            && matches!(tool, "get_issue" | "get_pull_request")
+            && out.section.is_none())
+        || (out.offset.is_some() && out.before.is_some())
+    {
+        return Err(Error(
+            "invalid number, page, job, log window, or wait_seconds (0–30)".into(),
+        ));
+    }
+    Ok(out)
+}
+
+impl Builtin for GithubMcp {
+    fn name(&self) -> &'static str {
+        SERVER
+    }
+
+    fn tools(&self) -> BTreeMap<String, ToolDefinition> {
+        let mut tools = BTreeMap::new();
+        for &(tool, description, fields, required) in READS {
+            tools.insert(
+                tool.into(),
+                definition(tool, description.into(), fields, required, false),
+            );
+        }
+        for &(tool, kind, description) in WRITES {
+            let (fields, required) = writes::write_fields(kind).expect("GitHub write kind");
+            tools.insert(tool.into(), definition(tool, format!("{description}. Requires human approval. Set operation_id before submitting; check get_operation if delivery is uncertain. Use ev attribution on generated GitHub content."), fields, required, true));
+        }
+        tools
+    }
+
+    fn requires_approval(&self, tool: &str) -> bool {
+        WRITES.iter().any(|entry| entry.0 == tool)
+    }
+
+    fn effect(&self, tool: &str, args: &Value) -> Result<Option<String>> {
+        if let Some(&(_, kind, description)) = WRITES.iter().find(|entry| entry.0 == tool) {
+            let (repo, request) = write_args(args, kind)?;
+            let settings = self.service.settings().map_err(|e| Error(e.to_string()))?;
+            if !settings
+                .repositories
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(&repo))
+            {
+                return Err(Error(format!(
+                    "{repo} is not a repository this server is configured for"
+                )));
+            }
+            *crate::lock(&self.preview) = Some((request.id.clone(), settings.generation));
+            return Ok(Some(format!(
+                "{description} in {}/{repo} (operation {})\n{}",
+                reqwest::Url::parse(&settings.web_url)
+                    .map_err(|e| Error(e.to_string()))?
+                    .origin()
+                    .ascii_serialization(),
+                request.id,
+                serde_json::to_string_pretty(args)?
+            )));
+        }
+        read_args(tool, args)?;
+        Ok(None)
+    }
+
+    fn call(&self, tool: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let value = if let Some(&(_, kind, _)) = WRITES.iter().find(|entry| entry.0 == tool) {
+            let (repo, request) = write_args(args, kind)?;
+            let (owner, name) = repository(&repo).map_err(|e| Error(e.to_string()))?;
+            if cancel.load(Ordering::Acquire) {
+                return Err(Error("GitHub write cancelled before submission".into()));
+            }
+            let id = request.id.clone();
+            let (_, generation) = crate::lock(&self.preview)
+                .take()
+                .filter(|(preview_id, _)| preview_id == &id)
+                .ok_or_else(|| {
+                    Error("GitHub approval preview is missing; nothing was sent".into())
+                })?;
+            // Once admitted, let the durable write service settle it rather than aborting its request.
+            runtime
+                .block_on(self.service.submit_with_settings(
+                    owner,
+                    name,
+                    &self.session,
+                    request,
+                    Some(generation),
+                ))
+                .map_err(|e| Error(format!("{e}; query get_operation for {id} before retrying")))?
+        } else {
+            let args = read_args(tool, args)?;
+            runtime.block_on(async {
+                tokio::select! {
+                    value = tokio::time::timeout(Duration::from_secs(60), self.read(tool, &args)) => match value {
+                        Ok(value) => value.map_err(|e| Error(e.to_string())),
+                        Err(_) => Err(Error("GitHub read exceeded its 60-second deadline; no snapshot was returned".into())),
+                    },
+                    () = cancelled(cancel) => Err(Error("GitHub read cancelled".into())),
+                }
+            })?
+        };
+        reply(value)
+    }
+}
+
+async fn cancelled(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn discussion(result: &mut Value, args: &ReadArgs) {
+    const PAGE: usize = 10;
+    let mut next = Map::new();
+    let mut trimmed = false;
+    trim_body(&mut result["item"], 8 << 10, &mut trimmed);
+    if let Some(object) = result.as_object_mut() {
+        object.remove("commits");
+        for key in ["comments", "reviews", "threads"] {
+            let Some(source) = object.get_mut(key) else {
+                continue;
+            };
+            if args
+                .section
+                .as_deref()
+                .is_some_and(|section| section != key)
+            {
+                object.remove(key);
+                continue;
+            }
+            let Some(rows) = source.as_array_mut() else {
+                continue;
+            };
+            if key == "threads" {
+                rows.sort_by_key(|thread| {
+                    thread["comments"]
+                        .as_array()
+                        .and_then(|comments| {
+                            comments
+                                .iter()
+                                .filter_map(|comment| comment["id"].as_u64())
+                                .max()
+                        })
+                        .unwrap_or_default()
+                });
+            }
+            let page = args.page.unwrap_or(1);
+            let end = rows.len().saturating_sub(
+                usize::try_from(page - 1)
+                    .unwrap_or(usize::MAX)
+                    .saturating_mul(PAGE),
+            );
+            let start = end.saturating_sub(PAGE);
+            let mut window: Vec<_> = rows.drain(start..end).collect();
+            if start > 0 {
+                next.insert(key.into(), json!(page.saturating_add(1)));
+            }
+            for row in &mut window {
+                trim_body(row, 768, &mut trimmed);
+                if let Some(comments) = row.get_mut("comments").and_then(Value::as_array_mut) {
+                    // Keep the root reply anchor and the most recent replies.
+                    if comments.len() > 4 {
+                        comments.drain(1..comments.len() - 3);
+                        row["replies_omitted"] = json!(true);
+                        trimmed = true;
+                    }
+                    if let Some(comments) = row["comments"].as_array_mut() {
+                        for comment in comments {
+                            if let Some(fields) = comment.as_object_mut() {
+                                fields.remove("diff_hunk");
+                            }
+                            trim_body(comment, 512, &mut trimmed);
+                        }
+                    }
+                }
+            }
+            *rows = window;
+        }
+    }
+    result["discussion_next"] = json!(next);
+    if result["complete"] == false {
+        result["discussion_coverage_note"] = json!(
+            "Snapshot did not read every upstream page. Use get_discussion_page and follow next; do not treat omitted activity as absent."
+        );
+    }
+    result["discussion_text_omitted"] = json!(trimmed);
+}
+
+fn trim_body(row: &mut Value, limit: usize, trimmed: &mut bool) {
+    if let Some(body) = row["body"].as_str().filter(|body| body.len() > limit) {
+        row["body"] = json!(ev_tools::cap_at(body, limit));
+        row["body_truncated"] = json!(true);
+        *trimmed = true;
+    }
+}
+
+fn reply(value: Value) -> Result<ToolResult> {
+    let text = serde_json::to_string(&value)?;
+    if text.len() <= ev_tools::MAX_OUTPUT {
+        return Ok(ToolResult {
+            text,
+            failed: false,
+            data: Some(value),
+        });
+    }
+    if text.len() > 2 << 20 {
+        return Err(Error("GitHub result exceeds 2 MiB; narrow the read".into()));
+    }
+    let summary = json!({"omitted":true,"repository":value["repository"],"head_sha":value["head_sha"],"base_sha":value["base_sha"],"complete":false,"next":value["next"],"check_coverage":value["checks"]["coverage"],"phase":value["phase"],"id":value["id"],"note":"Result too large for direct text; use codemode to select fields from data. Do not repeat a mutation to retrieve its result; use get_operation."});
+    Ok(ToolResult {
+        text: summary.to_string(),
+        failed: false,
+        data: Some(value),
+    })
+}

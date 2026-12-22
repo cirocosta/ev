@@ -26,6 +26,7 @@ mod checks;
 mod files;
 mod issue_input;
 mod logs;
+pub(crate) mod mcp;
 mod warm;
 mod writes;
 pub use attachments::{MAX_IMAGE_BYTES, PreviewRequest};
@@ -401,8 +402,8 @@ impl Service {
             .ok_or_else(unavailable)?;
         Ok(ev_protocol::git_review::GitHubRepository {
             web_url: settings.web_url.trim_end_matches('/').to_owned(),
-            owner,
-            name,
+            owner: owner.into(),
+            name: name.into(),
         })
     }
 
@@ -903,24 +904,24 @@ impl Service {
 
     /// A pull request with its conversation, reviews and inline threads.
     pub async fn pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
-        let access = self.access(owner, name).await?;
-        self.pull_detail(access, number).await
+        self.pull_detail(&self.access(owner, name).await?, number)
+            .await
     }
 
     pub async fn refresh_pull(&self, owner: &str, name: &str, number: u64) -> Result<Value> {
         let access = self
             .access_with_refresh(owner, name, self.settings()?, true)
             .await?;
-        self.pull_detail(access, number).await
+        self.pull_detail(&access, number).await
     }
 
-    async fn pull_detail(&self, access: Access, number: u64) -> Result<Value> {
+    async fn pull_detail(&self, access: &Access, number: u64) -> Result<Value> {
         let path = format!("/pulls/{number}");
         let (pull, repository) = tokio::try_join!(
-            self.get(&access, &path, &[], "the pull request"),
-            self.get(&access, "", &[], "the repository"),
+            self.get(access, &path, &[], "the pull request"),
+            self.get(access, "", &[], "the repository"),
         )?;
-        let viewer = viewer(&access, &repository.body);
+        let viewer = viewer(access, &repository.body);
         let (head, base) = pull_pins(&pull.body)?;
         let paths = [
             format!("/issues/{number}/comments"),
@@ -928,14 +929,14 @@ impl Service {
             format!("/pulls/{number}/comments"),
         ];
         let (comments, reviews, inline) = tokio::try_join!(
-            self.all_pages(&access, &paths[0], &[], "comments", DISCUSSION_PAGES),
-            self.all_pages(&access, &paths[1], &[], "reviews", DISCUSSION_PAGES),
-            self.all_pages(&access, &paths[2], &[], "review comments", DISCUSSION_PAGES),
+            self.all_pages(access, &paths[0], &[], "comments", DISCUSSION_PAGES),
+            self.all_pages(access, &paths[1], &[], "reviews", DISCUSSION_PAGES),
+            self.all_pages(access, &paths[2], &[], "review comments", DISCUSSION_PAGES),
         )?;
         // commits and checks ride on the thread query, so they cost no request
-        let (resolution, facts) = self.resolution_with_facts(&access, number).await;
+        let (resolution, facts) = self.resolution_with_facts(access, number).await;
         self.check_pull_pins(
-            &access,
+            access,
             &path,
             (head, base),
             "the pull request changed while reading discussion; reload the detail",
@@ -976,7 +977,7 @@ impl Service {
             "base_sha": base,
             "reviews": reviews.0.iter().map(review).collect::<Vec<_>>(),
             "threads": capture::threads(&inline.0, &access.login, resolution.as_deref().unwrap_or_default(), true),
-            "preview_generation": self.preview_generation(&access),
+            "preview_generation": self.preview_generation(access),
             "complete": comments.1 && reviews.1 && inline.1,
         });
         if let Some(commits) = facts.commits {
@@ -1372,9 +1373,9 @@ fn secure_url(url: &str) -> bool {
     }
 }
 
-fn split_repository(full: &str) -> Option<(String, String)> {
+fn split_repository(full: &str) -> Option<(&str, &str)> {
     let (owner, name) = full.split_once('/')?;
-    (valid_segment(owner) && valid_segment(name)).then(|| (owner.into(), name.into()))
+    (valid_segment(owner) && valid_segment(name)).then_some((owner, name))
 }
 
 #[cfg(test)]
