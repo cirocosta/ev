@@ -5,25 +5,12 @@ import XCTest
 @MainActor
 final class ChapterOutboxTests: XCTestCase {
     func testNewerChapterDoesNotReplaceUnsettledOriginal() async throws {
-        guard let address = ProcessInfo.processInfo.environment["EV_CHAPTER_FIXTURE"] else {
-            throw XCTSkip("Run scripts/ios-chapter-outbox-fixture.py and set TEST_RUNNER_EV_CHAPTER_FIXTURE")
-        }
-        let endpoint = try XCTUnwrap(URL(string: address))
-        XCTAssertEqual(endpoint.scheme, "http")
-        XCTAssertEqual(endpoint.host, "127.0.0.1")
-        guard endpoint.scheme == "http", endpoint.host == "127.0.0.1" else { return }
-        let app = XCUIApplication()
-        app.launchEnvironment = ["EV_URL": address, "EV_FRAMES": "list", "EV_PHRASES": "off"]
-        app.launch()
-        let assistant = app.descendants(matching: .any)["assistant-chapter-fixture"].firstMatch
-        guard assistant.waitForExistence(timeout: 15) else {
-            XCTFail("No Board assistant row")
-            return
-        }
-        assistant.tap()
+        let address = try await fixture(mode: "unconfirmed")
+        let app = openAssistant(address)
         let composer = app.textViews["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         composer.tap()
+        dismissKeyboardTip(in: app)
         composer.typeText("keep this on chapter A")
         app.buttons["Send"].firstMatch.tap()
         let retry = app.buttons["Retry"].firstMatch
@@ -58,6 +45,126 @@ final class ChapterOutboxTests: XCTestCase {
 
         let finalPosts = try await posts(address)
         XCTAssertEqual(finalPosts, initialPosts, "navigation must neither retry A nor send to B")
+    }
+
+    func testSettlementUnderNewerChapterKeepsIndependentDraft() async throws {
+        let address = try await fixture(mode: "late")
+        let app = openAssistant(address)
+        let composer = app.textViews["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        composer.tap()
+        dismissKeyboardTip(in: app)
+        composer.typeText("keep this on chapter A")
+        app.buttons["Send"].firstMatch.tap()
+        let retry = app.buttons["Retry"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        let initialPosts = try await posts(address)
+        XCTAssertEqual(initialPosts.count, 1)
+
+        // A different, ordinary draft makes automatic replacement observable.
+        composer.tap()
+        dismissKeyboardTip(in: app)
+        composer.typeText("independent unsent draft")
+        try await control("close", at: address)
+        let newer = app.buttons["View newer chapter"].firstMatch
+        XCTAssertTrue(newer.waitForExistence(timeout: 10))
+        newer.tap()
+        let b = app.navigationBars["Chapter B"]
+        XCTAssertTrue(b.waitForExistence(timeout: 10))
+        try await control("settle", at: address)
+        b.buttons.firstMatch.tap()
+        let a = app.navigationBars["Chapter A"]
+        XCTAssertTrue(a.waitForExistence(timeout: 10))
+        let continuation = app.buttons["Continue conversation"].firstMatch
+        XCTAssertTrue(continuation.waitForExistence(timeout: 10), "the old outbox settled")
+        XCTAssertFalse(retry.exists)
+        XCTAssertEqual(composer.value as? String, "independent unsent draft")
+        XCTAssertTrue(a.exists, "settlement must not replace the covered chapter")
+        keep("settled-original", of: app)
+        let finalPosts = try await posts(address)
+        XCTAssertEqual(finalPosts, initialPosts)
+        dismissKeyboardTip(in: app)
+        XCTAssertTrue(continuation.isHittable)
+        continuation.tap()
+        if !b.waitForExistence(timeout: 10) {
+            keep("continue-did-not-open", of: app)
+            XCTFail("Explicit Continue did not open chapter B")
+            return
+        }
+        XCTAssertEqual(composer.value as? String, "independent unsent draft")
+        let afterContinue = try await posts(address)
+        XCTAssertEqual(afterContinue, initialPosts, "explicit Continue carries text but sends nothing")
+    }
+
+    func testDismissRefusedPlanCommentOnOriginalChapter() async throws {
+        let address = try await fixture(mode: "plan-comment")
+        let app = openAssistant(address)
+        let plan = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Plan ready")).firstMatch
+        XCTAssertTrue(plan.waitForExistence(timeout: 10))
+        plan.tap()
+        let paragraph = app.textViews.matching(NSPredicate(format: "value == %@", "Verify the rollback.")).firstMatch
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 8))
+        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
+        let note = app.descendants(matching: .any)["plan-comment-note"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        note.typeText("Add a backup.")
+        app.buttons["Send Feedback"].tap()
+        let dismiss = app.buttons["Dismiss"].firstMatch
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 10), "definitive refusal must stay on the closed chapter")
+        XCTAssertFalse(app.buttons["Retry"].exists)
+        XCTAssertFalse(app.buttons["Edit"].exists)
+        let initial = try await posts(address)
+        XCTAssertEqual(initial.count, 1)
+        keep("refused-plan-comment", of: app)
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+        let continuation = app.buttons["Continue conversation"].firstMatch
+        XCTAssertTrue(continuation.waitForExistence(timeout: 10))
+        continuation.tap()
+        XCTAssertTrue(app.navigationBars["Chapter B"].waitForExistence(timeout: 10))
+        let final = try await posts(address)
+        XCTAssertEqual(final, initial, "dismissal and continuation send no feedback")
+    }
+
+    private func fixture(mode: String) async throws -> String {
+        guard let address = ProcessInfo.processInfo.environment["EV_CHAPTER_FIXTURE"] else {
+            throw XCTSkip("Run scripts/ios-chapter-outbox-fixture.py and set TEST_RUNNER_EV_CHAPTER_FIXTURE")
+        }
+        let endpoint = try XCTUnwrap(URL(string: address))
+        guard endpoint.scheme == "http", endpoint.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the local fixture")
+        }
+        let url = try XCTUnwrap(URL(string: address + "/fixture/mode"))
+        let (data, _) = try await URLSession.shared.data(from: url)
+        guard try JSONDecoder().decode(String.self, from: data) == mode else {
+            throw XCTSkip("Select the fixture mode for this test")
+        }
+        return address
+    }
+
+    private func openAssistant(_ address: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment = ["EV_URL": address, "EV_FRAMES": "list", "EV_PHRASES": "off"]
+        app.launch()
+        let assistant = app.descendants(matching: .any)["assistant-chapter-fixture"].firstMatch
+        XCTAssertTrue(assistant.waitForExistence(timeout: 15), "No Board assistant row")
+        assistant.tap()
+        return app
+    }
+
+    private func dismissKeyboardTip(in app: XCUIApplication) {
+        // A fresh simulator can show QuickPath onboarding over the app.
+        let tip = app.buttons["Continue"].firstMatch
+        if tip.waitForExistence(timeout: 1), tip.isHittable {
+            tip.tap()
+        }
+    }
+
+    private func control(_ action: String, at address: String) async throws {
+        var request = URLRequest(url: try XCTUnwrap(URL(string: address + "/fixture/" + action)))
+        request.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }
 
     private func posts(_ address: String) async throws -> [[String]] {

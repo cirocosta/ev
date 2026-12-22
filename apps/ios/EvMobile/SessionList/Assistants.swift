@@ -1,5 +1,6 @@
 import EvKit
 import SwiftUI
+import UIKit
 
 extension SessionsModel {
     /// A machine's assistant, as the lists show it.
@@ -336,6 +337,12 @@ struct ChapterBar<Bar: View>: View {
             if let next, let chapters {
                 if chapterEnded, !model.outgoing.isEmpty {
                     Button("View newer chapter") {
+                        // Resign before pushing, while this field is still
+                        // on screen; UIKit can otherwise restore its keyboard
+                        // over the old page on Back.
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                        )
                         keepsChapter = true
                         chapters.visit(next)
                     }
