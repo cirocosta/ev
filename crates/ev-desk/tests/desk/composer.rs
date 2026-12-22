@@ -990,6 +990,24 @@ fn enter_takes_the_option_with_the_keyboard_and_enter_again_goes_on() {
 }
 
 #[test]
+fn an_answered_question_gives_the_keyboard_to_the_message_box() {
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    rig.pump();
+    rig.enter(false);
+    rig.enter(false);
+    rig.click_label("Send answers");
+    settle_sent(&mut rig, &bus, 1);
+    let journal = head("question", 9);
+    let rest: Vec<_> = journal.lines().skip(6).collect();
+    bus.append(&rest.join("\n"));
+    rig.settle("the panel is gone", |desk| {
+        desk.feed().expect("feed").snapshot().question.is_none()
+    });
+    rig.type_text("and dark mode");
+    assert_eq!(composer_text(&mut rig), "and dark mode");
+}
+
+#[test]
 fn a_question_shows_its_code_without_the_marks() {
     let journal =
         head("question", 6).replace("Which framework?", "Add `--json` beside `--top` now?");

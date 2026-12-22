@@ -413,6 +413,9 @@ pub struct Composer {
     /// The nonblocking question card the reader chose to reply to: its
     /// panel takes the box's place until it is sent or put away.
     pub replying: Option<Arc<Question>>,
+    /// The question answered here. its panel holds the keyboard until the
+    /// server takes the answer; then the message box gets it.
+    answered: Option<String>,
     sent: Option<Sent>,
     retry: Option<Draft>,
     forget_input_confirm: bool,
@@ -2461,6 +2464,7 @@ impl Composer {
             },
         );
         self.form.sent = Some(id);
+        self.answered = Some(question.id.clone());
         self.error = None;
     }
 }
@@ -2547,6 +2551,15 @@ pub(crate) fn show(
         composer.confirm = None;
     }
     composer.form.track(view.question);
+    match (&composer.answered, view.question) {
+        (Some(_), None) => {
+            composer.answered = None;
+            composer.focus();
+        }
+        // the next question's options take the keyboard themselves
+        (Some(answered), Some(next)) if *answered != next.id => composer.answered = None,
+        _ => {}
+    }
     composer.field_id = None;
     if (view.closed || view.question.is_some())
         && let Some(slot) = &draft_slot
