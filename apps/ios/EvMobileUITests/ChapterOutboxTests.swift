@@ -48,6 +48,14 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["keep this on chapter A"].exists)
         keep("chapter-a-back", of: app)
 
+        newer.tap()
+        XCTAssertTrue(b.waitForExistence(timeout: 10))
+        let earlier = app.buttons["Show earlier messages"].firstMatch
+        XCTAssertTrue(earlier.waitForExistence(timeout: 10))
+        earlier.tap()
+        XCTAssertTrue(retry.waitForExistence(timeout: 10), "Earlier messages returns to A, not a duplicate page")
+        XCTAssertTrue(app.staticTexts["keep this on chapter A"].exists)
+
         let finalPosts = try await posts(address)
         XCTAssertEqual(finalPosts, initialPosts, "navigation must neither retry A nor send to B")
     }

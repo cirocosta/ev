@@ -163,6 +163,7 @@ struct AssistantPage<Page: View>: View {
     /// The session the lists have for it, shown when the server does not
     /// answer: its page says how the connection fares.
     let known: SessionInfo?
+    let visit: @MainActor (ChapterVisit) -> Void
     @ViewBuilder let page: (SessionInfo, _ draft: String) -> Page
     @State private var session: SessionInfo?
     /// What was typed on the page of the chapter before.
@@ -174,10 +175,20 @@ struct AssistantPage<Page: View>: View {
         Group {
             if let session {
                 page(session, draft).id(session.id)
-                    .environment(\.nextChapter, NextChapter(ask: client.assistant) { next, typed in
-                        draft = typed
-                        self.session = next
-                    })
+                    .environment(\.nextChapter, NextChapter(
+                        ask: client.assistant,
+                        go: { next, typed in
+                            draft = typed
+                            self.session = next
+                        },
+                        visit: { next in
+                            let server = client.endpoint.baseURL
+                            visit(ChapterVisit(
+                                from: SessionRef(server: server, id: session.id),
+                                to: SessionRef(server: server, id: next.id)
+                            ))
+                        }
+                    ))
             } else if let failure {
                 ContentUnavailableView {
                     Label("Can’t open the assistant", systemImage: "wifi.exclamationmark")
@@ -217,10 +228,18 @@ struct NextChapter {
     let ask: @MainActor () async throws -> SessionInfo
     /// Shows that session, with the text typed so far.
     let go: @MainActor (SessionInfo, _ draft: String) -> Void
+    /// Opens it over the old chapter without replacing it.
+    let visit: @MainActor (SessionInfo) -> Void
+}
+
+struct ChapterVisit: Hashable {
+    let from: SessionRef
+    let to: SessionRef
 }
 
 extension EnvironmentValues {
     @Entry var nextChapter: NextChapter?
+    @Entry var coveredChapter: SessionRef?
 }
 
 /// Asks for the next chapter once this one is closed, as another device's
@@ -285,7 +304,6 @@ struct ChapterBar<Bar: View>: View {
     @Binding var keepsChapter: Bool
     @ViewBuilder let bar: (Bool) -> Bar
     @Environment(\.nextChapter) private var chapters
-    @Environment(\.openSession) private var openSession
 
     private var chapterEnded: Bool {
         model.info?.status == "closed" && model.info?.assistant != nil
@@ -305,35 +323,31 @@ struct ChapterBar<Bar: View>: View {
     }
 
     var body: some View {
-        if showsContinuation {
-            VStack(spacing: Space.close) {
+        VStack(spacing: Space.close) {
+            if showsContinuation {
                 Text("This conversation has moved on.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.inkDim)
-                if let next, let chapters {
+            } else {
+                // A change in the successor or outbox must not replace the
+                // composer while it's holding focus or reconciling Plan.
+                bar(showsComposer)
+            }
+            if let next, let chapters {
+                if chapterEnded, !model.outgoing.isEmpty {
+                    Button("View newer chapter") {
+                        keepsChapter = true
+                        chapters.visit(next)
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityHint("Back returns to this chapter and its message")
+                } else if canContinue {
                     continueButton(next, chapters: chapters)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, Space.block)
-        } else if let next, chapters != nil, chapterEnded, !model.outgoing.isEmpty, let openSession {
-            VStack(spacing: Space.close) {
-                bar(showsComposer)
-                Button("View newer chapter") {
-                    keepsChapter = true
-                    openSession(SessionRef(server: model.client.endpoint.baseURL, id: next.id))
-                }
-                .buttonStyle(.glass)
-                .accessibilityHint("Back returns to this chapter and its message")
-            }
-        } else if let next, let chapters, canContinue {
-            VStack(spacing: Space.close) {
-                bar(showsComposer)
-                continueButton(next, chapters: chapters)
-            }
-        } else {
-            bar(showsComposer)
         }
+        .frame(maxWidth: showsContinuation ? .infinity : nil)
+        .padding(.vertical, showsContinuation ? Space.block : 0)
     }
 
     private func continueButton(_ next: SessionInfo, chapters: NextChapter) -> some View {
@@ -358,11 +372,18 @@ struct EarlierChapter: View {
     let model: SessionModel
     @Environment(\.openSession) private var openSession
     @Environment(\.sessionServer) private var server
+    @Environment(\.coveredChapter) private var coveredChapter
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         if let previous = model.info?.assistant?.previous, let server, let openSession {
+            let ref = SessionRef(server: server, id: previous)
             Button {
-                openSession(SessionRef(server: server, id: previous))
+                if ref == coveredChapter {
+                    dismiss()
+                } else {
+                    openSession(ref)
+                }
             } label: {
                 Label("Show earlier messages", systemImage: "clock.arrow.circlepath")
                     .font(.subheadline)
