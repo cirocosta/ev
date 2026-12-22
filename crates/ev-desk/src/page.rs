@@ -25,6 +25,7 @@ use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Side, Sizing, Styl
 
 use crate::app::{Desk, Notice, NoticeHost};
 use crate::chrome::composer::{self, Outcome, View, show};
+use crate::chrome::controls::{self, Button, Kind};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, composer_notice, status_bar};
@@ -608,6 +609,7 @@ impl Desk {
             .is_some_and(|tab| self.command_resource() == Some(Resource::Session(tab.serial)));
         let focus_feed = command && std::mem::take(&mut self.focus_feed);
         let unstarted = self.unstarted_assistant(index);
+        let mut go_earlier = false;
         if let Some(tab) = self.tabs.get_mut(index) {
             let below = tab.data.end_below();
             ui.scope(Id::new("tab").with(tab.serial), |ui| {
@@ -741,8 +743,10 @@ impl Desk {
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }
-                if unstarted && let Some(area) = ui.rect(Id::new("feed")) {
-                    assistant_words(ui, &self.styles, area.w);
+                if let Some(earlier) = unstarted
+                    && let Some(area) = ui.rect(Id::new("feed"))
+                {
+                    go_earlier = assistant_words(ui, &self.styles, area.w, earlier);
                 }
                 // where the find bar floats in the next frame
                 if let Some(area) = ui.rect(Id::new("feed")) {
@@ -755,6 +759,12 @@ impl Desk {
         }
         if let Some(click) = click {
             self.feed_click_at(index, &click);
+        }
+        if go_earlier
+            && let Some(key) = self.tabs.get(index).map(|tab| &tab.key)
+            && let Some(earlier) = self.earlier_chapter(key)
+        {
+            self.open_session(&earlier);
         }
         // opening a linked session can evict an earlier registry entry:
         // the actions below find this tab again
@@ -794,15 +804,22 @@ impl Desk {
     }
 
     /// Whether the tab holds an assistant nothing was said to yet: its
-    /// empty feed says nothing of what it is.
-    fn unstarted_assistant(&self, index: usize) -> bool {
-        self.tabs.get(index).is_some_and(|tab| {
-            let shown = tab.data.snapshot();
-            shown.status == ev_live::Status::Live
-                && shown.rows.is_empty()
-                && !shown.closed
-                && (self.wiring.directory().load().assistants.iter()).any(|s| s.key == tab.key)
-        })
+    /// empty feed says nothing of what it is. Then whether the conversation
+    /// was in another session before.
+    fn unstarted_assistant(&self, index: usize) -> Option<bool> {
+        let tab = self.tabs.get(index)?;
+        let shown = tab.data.snapshot();
+        if shown.status != ev_live::Status::Live || !shown.rows.is_empty() || shown.closed {
+            return None;
+        }
+        let snap = self.wiring.directory().load();
+        let summary = snap.assistants.iter().find(|s| s.key == tab.key)?;
+        Some(
+            summary
+                .extra
+                .as_ref()
+                .is_some_and(|extra| extra.earlier.is_some()),
+        )
     }
 
     /// The find bar of the active conversation, over the feed as the
@@ -1269,9 +1286,11 @@ impl Desk {
 const ASSISTANT_WORDS: f32 = 360.0;
 
 /// What an assistant is and what to ask it, in the middle of its empty
-/// feed. It takes no input.
-fn assistant_words(ui: &mut Ui, styles: &crate::theme::Styles, area: f32) {
+/// feed. One that was in another session before has a button that opens it:
+/// returns whether that was clicked.
+fn assistant_words(ui: &mut Ui, styles: &crate::theme::Styles, area: f32, earlier: bool) -> bool {
     use crate::theme::{role, space};
+    let mut clicked = false;
     let at = Float::Inside {
         id: Id::new("feed"),
         x: Align::Center,
@@ -1312,9 +1331,14 @@ fn assistant_words(ui: &mut Ui, styles: &crate::theme::Styles, area: f32) {
                     &quiet,
                     true,
                 );
+                if earlier {
+                    let look = Button::new(Kind::Ghost, "Show earlier messages");
+                    clicked = controls::button(ui, styles, None, Id::new("earlier"), look);
+                }
             });
         },
     );
+    clicked
 }
 
 /// What the list says besides its rows: a notice for each machine that

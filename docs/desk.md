@@ -131,9 +131,12 @@ conversation; the first click creates it. With more than one machine, the
 row names the machine. The row shows **Approval**, **Question**, **Working**,
 **Offline**, or a new result, and **Cmd-J** goes to it when it needs you.
 
-The assistant never ends, so it has no **Archive** action. When the server
-starts the next chapter, an open tab moves to it with your draft, images,
-and model choice.
+The assistant never ends, so it has no **Archive** action. A long
+conversation goes on in a new chapter, which starts empty. Desk asks for one
+only after you read the last answer and leave the page. The tab then moves
+with your draft, images, and model choice, and **Show earlier messages**
+opens the chapter before. If another client starts the chapter, the tab
+moves at once, because the old one takes no more messages.
 
 ## Send a message or run work
 

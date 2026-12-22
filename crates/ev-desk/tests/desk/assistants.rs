@@ -15,6 +15,8 @@ use ev_live::{Command, DirectoryUpdate, Firehose, Params, RequestError, SessionK
 pub struct Server {
     /// How many sessions the assistant went on in after its first.
     moved: AtomicU8,
+    /// The conversation is long: the next request moves it on.
+    long: AtomicBool,
     /// The status of the listed assistant.
     status: Mutex<Option<ev_live::SessionStatus>>,
     /// Its title, when a person gave it one.
@@ -55,6 +57,7 @@ impl Server {
                 project: None,
                 extra: Some(Arc::new(ev_live::Extra {
                     assistant: !self.plain.load(Ordering::SeqCst),
+                    earlier: (at > 1).then(|| chapter(at - 1).into()),
                     ..ev_live::Extra::default()
                 })),
             })
@@ -164,6 +167,9 @@ impl Source for Assisted {
         &self,
         machine: Arc<str>,
     ) -> ev_live::BoxFuture<'static, Result<ev_live::CreatedSession, RequestError>> {
+        if self.0.long.swap(false, Ordering::SeqCst) {
+            self.0.moved.fetch_add(1, Ordering::SeqCst);
+        }
         let id = chapter(1 + self.0.moved.load(Ordering::SeqCst));
         Box::pin(async move {
             Ok(ev_live::CreatedSession {
@@ -270,6 +276,10 @@ fn only_the_chapter_in_use_moves_on() {
     rig.desk().feed().unwrap().composer.staged.model = "gpt-6.2-sol".into();
     assert_eq!(staged(&mut rig), "gpt-6.2-sol");
     end_a_turn(&mut rig, &server);
+    rig.desk().open_session(&at(1));
+    rig.pump();
+    rig.desk().open_session(&at(2));
+    end_a_turn(&mut rig, &server);
     assert_eq!(rig.desk().active_key(), Some(&at(2)));
     assert_eq!(staged(&mut rig), "gpt-6.2-sol", "the pick left the box");
 
@@ -288,6 +298,74 @@ fn only_the_chapter_in_use_moves_on() {
     rig.desk().open_session(&at(1));
     end_a_turn(&mut rig, &server);
     assert_eq!(rig.desk().active_key(), Some(&at(1)));
+}
+
+/// The next chapter starts empty, so it does not take the place of an
+/// answer before that was read.
+#[test]
+fn an_answer_stays_until_it_was_read_and_left() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    let row = "Assistant, alpha";
+    let at = |at| SessionKey::new("alpha", &chapter(at));
+    let other = SessionKey::new("alpha", "b0000001");
+    rig.click_label(row);
+    rig.settle("the assistant is open", |desk| {
+        desk.active_key() == Some(&at(1))
+    });
+
+    // on screen: neither the turn's end nor a click on its row
+    server.long.store(true, Ordering::SeqCst);
+    end_a_turn(&mut rig, &server);
+    rig.click_label(row);
+    rig.nudge();
+    assert!(server.long.load(Ordering::SeqCst), "asked under the reader");
+
+    // the turn ends off the screen: the click opens what it said
+    server.long.store(false, Ordering::SeqCst);
+    rig.desk().open_session(&other);
+    end_a_turn(&mut rig, &server);
+    server.long.store(true, Ordering::SeqCst);
+    rig.click_label(row);
+    for _ in 0..10 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        server.long.load(Ordering::SeqCst),
+        "asked before it was read"
+    );
+    assert_eq!(rig.desk().active_key(), Some(&at(1)));
+
+    // read and left: the conversation goes on in the next session
+    rig.desk().open_session(&other);
+    rig.settle("the window asked", |_| !server.long.load(Ordering::SeqCst));
+    rig.click_label(row);
+    rig.settle("the next chapter is on screen", |desk| {
+        desk.active_key() == Some(&at(2))
+            && (desk.tabs().active_tab())
+                .is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
+    });
+    rig.nudge();
+    rig.click_label("Show earlier messages");
+    assert_eq!(rig.desk().active_key(), Some(&at(1)));
+}
+
+/// Nothing can be said in a session that closed.
+#[test]
+fn a_chapter_another_client_ended_is_followed() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    rig.click_label("Assistant, alpha");
+    rig.settle("the assistant is open", |desk| {
+        desk.active_key() == Some(&SessionKey::new("alpha", &chapter(1)))
+    });
+    rig.type_text("half a thought");
+    server.moved.store(1, Ordering::SeqCst);
+    rig.settle("the draft is in the next chapter", |desk| {
+        desk.active_key() == Some(&SessionKey::new("alpha", &chapter(2)))
+            && (desk.feed()).is_some_and(|tab| tab.composer.field.text() == "half a thought")
+    });
 }
 
 #[test]

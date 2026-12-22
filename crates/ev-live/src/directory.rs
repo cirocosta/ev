@@ -296,6 +296,8 @@ pub struct Extra {
     pub repository: Option<Arc<str>>,
     /// The session is its machine's assistant.
     pub assistant: bool,
+    /// The session the assistant's conversation was in before this one.
+    pub earlier: Option<Arc<str>>,
 }
 
 /// What a listing says of an archived session: whether its summary was
@@ -468,6 +470,9 @@ impl Extra {
             archive: ArchiveLine::of(info, strings),
             repository: repository_of(info).map(|r| strings.intern(r)),
             assistant: info.assistant.is_some(),
+            earlier: (info.assistant.as_ref())
+                .and_then(|assistant| assistant.previous.as_deref())
+                .map(Into::into),
         };
         (extra != Self::default()).then(|| Arc::new(extra))
     }

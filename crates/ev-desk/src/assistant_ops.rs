@@ -4,9 +4,9 @@
 //! A server says it has an assistant in its capabilities, which are asked
 //! for when the machine connects. The conversation itself exists once
 //! somebody opened it: until then its row asks the server for it. The
-//! server goes on in a new session when a conversation grows long, and says
-//! so to whoever asks, so a click asks even when the session is known, and
-//! so does the end of a turn in an open tab.
+//! server goes on in a new session when a conversation grows long, but only
+//! when it is asked. That empties the page, so nothing asks while an answer
+//! is on screen or unread: the window asks once it was read and left.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,12 +36,24 @@ pub(crate) struct Assistants {
     /// draft goes along when it goes on. An older one opened to read is
     /// not it.
     current: Vec<SessionKey>,
+    /// The ones whose turn ended since they were last asked for.
+    ended: Vec<Ended>,
+    /// The sessions the window asked to follow a conversation to, because
+    /// the one it was in closed: each is asked for once.
+    followed: Vec<SessionKey>,
     /// The snapshot last read.
     taken: u64,
     /// The rows of the header.
     pub(crate) rows: Vec<(side::Assistant, String)>,
     /// The name of one nobody opened yet, shared so that a frame makes none.
     unnamed: Option<Arc<str>>,
+}
+
+/// An assistant whose turn ended.
+struct Ended {
+    key: SessionKey,
+    /// It was on screen since.
+    seen: bool,
 }
 
 /// One machine's request for its capabilities.
@@ -86,11 +98,14 @@ impl Desk {
                 .collect();
             let ended = std::mem::replace(&mut self.assistants.running, running);
             for key in ended {
-                if !self.assistants.running.contains(&key) && self.tabs.find(&key).is_some() {
-                    self.ask_for_assistant(&key.machine, false);
+                if !self.assistants.running.contains(&key) {
+                    self.assistants.ended.retain(|ended| ended.key != key);
+                    self.assistants.ended.push(Ended { key, seen: false });
                 }
             }
+            self.follow_closed(&snap);
         }
+        self.ask_for_read();
         let tabs = &self.tabs;
         self.assistants
             .current
@@ -152,6 +167,53 @@ impl Desk {
             })
             .collect();
         self.assistants.rows = rows;
+    }
+
+    /// Whether the session's page is on screen.
+    fn assistant_on_screen(&self, key: &SessionKey) -> bool {
+        let tab = self.tabs.find(key).and_then(|at| self.tabs.get(at));
+        tab.is_some_and(|tab| self.resource_visible(Resource::Session(tab.serial)))
+    }
+
+    /// Asks for the assistants whose last answer was read and is off the
+    /// screen again.
+    fn ask_for_read(&mut self) {
+        let mut at = 0;
+        while let Some(ended) = self.assistants.ended.get(at) {
+            let on = self.assistant_on_screen(&ended.key);
+            if on || !ended.seen {
+                self.assistants.ended[at].seen |= on;
+                at += 1;
+                continue;
+            }
+            let ended = self.assistants.ended.swap_remove(at);
+            if !self.assistants.running.contains(&ended.key) {
+                self.ask_for_assistant(&ended.key.machine, false);
+            }
+        }
+    }
+
+    /// Follows the conversations another client moved on: nothing more can
+    /// be said in the session they were in.
+    fn follow_closed(&mut self, snap: &ev_live::DirectorySnap) {
+        for summary in snap.assistants.iter() {
+            let left = self.assistants.current.iter().any(|key| {
+                key.machine == summary.key.machine
+                    && *key != summary.key
+                    && (snap.session(key)).is_some_and(|old| old.status == SessionStatus::Closed)
+            });
+            if left && !self.assistants.followed.contains(&summary.key) {
+                self.assistants.followed.push(summary.key.clone());
+                self.ask_for_assistant(&summary.key.machine, false);
+            }
+        }
+    }
+
+    /// The session the assistant in `key` was in before.
+    pub(crate) fn earlier_chapter(&self, key: &SessionKey) -> Option<SessionKey> {
+        let snap = self.wiring.directory().load();
+        let earlier = snap.session(key)?.extra.as_ref()?.earlier.as_ref()?;
+        Some(SessionKey::new(&key.machine, earlier))
     }
 
     /// Asks each machine that connected whether it has an assistant. One
@@ -230,7 +292,13 @@ impl Desk {
         let known = self.wiring.directory().load();
         let known = known.assistants.iter().find(|s| s.key.machine == machine);
         if let Some(summary) = known {
+            // an answer on screen or not read yet stays to be read
+            let kept = self.assistant_on_screen(&summary.key)
+                || (self.assistants.ended.iter()).any(|e| e.key == summary.key && !e.seen);
             self.open_session(&summary.key);
+            if kept {
+                return;
+            }
         }
         self.ask_for_assistant(&machine, known.is_none());
     }

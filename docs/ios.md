@@ -70,6 +70,10 @@ list. The row names the machine when you have more than one. The first tap
 creates the conversation; later taps go on in it, on any device. It has no
 **Archive** action, and the search does not look at it.
 
+A long conversation goes on in a new chapter, which starts empty. **Earlier
+messages** at its top opens the one before. If another client starts the
+chapter while its page is open here, the page moves with the text you typed.
+
 ## Send and recover safely
 
 The app uses [HTTP API](http-api.md) version 9. Guarded sends also
