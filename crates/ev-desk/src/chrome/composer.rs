@@ -2567,15 +2567,22 @@ pub(crate) fn show(
         composer.confirm = None;
     }
     composer.form.track(view.question);
-    match (&composer.answered, view.question) {
+    let restore_answer_focus = match (&composer.answered, view.question) {
         (Some(_), None) => {
             composer.answered = None;
-            composer.focus();
+            let root = Id::within(
+                Id::within(ui.scoped(Id::new("composer")), Id::new("column")),
+                Id::new("question"),
+            );
+            ui.focused().is_none() || answer::owns_focus(ui, root)
         }
         // the next question's options take the keyboard themselves
-        (Some(answered), Some(next)) if *answered != next.id => composer.answered = None,
-        _ => {}
-    }
+        (Some(answered), Some(next)) if *answered != next.id => {
+            composer.answered = None;
+            false
+        }
+        _ => false,
+    };
     composer.field_id = None;
     if (view.closed || view.question.is_some())
         && let Some(slot) = &draft_slot
@@ -3108,6 +3115,12 @@ pub(crate) fn show(
             } else {
                 ui.text_field(id, &mut composer.field, placeholder, &style)
             };
+            // An answer panel that just left may return focus to the box.
+            // A newer focus request (including Find opened in this build)
+            // takes precedence over this restoration.
+            if restore_answer_focus {
+                ui.restore_control(field_id, None);
+            }
             // the voice button floats inside the box's trailing edge,
             // where the padding keeps text from running under it
             if view.voice {

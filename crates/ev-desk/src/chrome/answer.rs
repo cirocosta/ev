@@ -281,6 +281,19 @@ fn question_tint(alpha: u8) -> Paint {
     }
 }
 
+/// Whether the focused node in the presented tree belongs to this panel.
+pub(super) fn owns_focus(ui: &Ui, question_root: Id) -> bool {
+    let geometry = ui.geometry();
+    let mut node = ui.focused().and_then(|id| geometry.get(id));
+    while let Some(at) = node {
+        if at.id() == question_root {
+            return true;
+        }
+        node = at.parent().and_then(|parent| geometry.node(parent));
+    }
+    false
+}
+
 /// Declares the panel and returns what the reader did.
 // the parts of one panel, top to bottom
 #[allow(clippy::too_many_lines)]
@@ -308,14 +321,8 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
             form.focus_options = OptionFocus::Deferred;
         } else if ui.focus_requests_allowed() && form.focus_options == OptionFocus::Deferred {
             form.focus_options = OptionFocus::Pending;
-            let geometry = ui.geometry();
-            let mut node = ui.focused().and_then(|id| geometry.get(id));
-            while let Some(at) = node {
-                if at.id() == question_root {
-                    form.focus_options = OptionFocus::None;
-                    break;
-                }
-                node = at.parent().and_then(|parent| geometry.node(parent));
+            if owns_focus(ui, question_root) {
+                form.focus_options = OptionFocus::None;
             }
         }
         // header: where the reader is, and the way back to the message

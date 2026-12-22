@@ -1008,6 +1008,45 @@ fn an_answered_question_gives_the_keyboard_to_the_message_box() {
 }
 
 #[test]
+fn an_answered_question_does_not_take_the_keyboard_from_find() {
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    rig.pump();
+    rig.enter(false);
+    rig.enter(false);
+    rig.click_label("Send answers");
+    settle_sent(&mut rig, &bus, 1);
+
+    // The reply is still held back. The user deliberately moves to Find.
+    rig.cmd('f', code::F);
+    rig.type_text("frame");
+    rig.settle("the search is active", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.found().is_some_and(|(query, _)| query == "frame"))
+    });
+
+    let journal = head("question", 9);
+    let rest: Vec<_> = journal.lines().skip(6).collect();
+    bus.append(&rest.join("\n"));
+    rig.settle("the panel is gone", |desk| {
+        desk.feed().expect("feed").snapshot().question.is_none()
+    });
+    rig.type_text("work");
+    let found = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .search()
+        .unwrap()
+        .field
+        .text()
+        .to_owned();
+    assert_eq!(
+        (found, composer_text(&mut rig).to_owned()),
+        ("framework".into(), String::new())
+    );
+}
+
+#[test]
 fn a_question_shows_its_code_without_the_marks() {
     let journal =
         head("question", 6).replace("Which framework?", "Add `--json` beside `--top` now?");
