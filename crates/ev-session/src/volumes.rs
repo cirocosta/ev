@@ -611,22 +611,31 @@ impl Manager {
                 });
                 continue;
             }
+            let (base_branch, tip) = if request.branch.is_empty() {
+                run_project(provisioner.default_branch(&request.repository, cancellation))?
+            } else {
+                (request.branch.clone(), None)
+            };
             let definition = Definition {
                 repository: request.repository.clone(),
-                base_branch: if request.branch.is_empty() {
-                    run_project(provisioner.default_branch(&request.repository, cancellation))?
-                } else {
-                    request.branch.clone()
-                },
+                base_branch,
             };
             definition.validate_source().map_err(dirty_as_conflict)?;
-            // a pinned commit already pulled needs no fetch.
-            let cached = !request.commit.is_empty()
-                && cached_version(&volumes, &definition, &request.commit)
+            // a pinned commit already pulled needs no fetch, and neither does
+            // the tip that the remote just named for its default branch.
+            let known = if request.commit.is_empty() {
+                tip
+            } else {
+                Some(request.commit.clone())
+            };
+            let cached = match known {
+                Some(commit) => cached_version(&volumes, &definition, &commit)
                     .map_err(dirty_as_conflict)?
-                    .is_some();
-            let (commit, reused) = if cached {
-                (request.commit.clone(), false)
+                    .map(|_| commit),
+                None => None,
+            };
+            let (commit, reused) = if let Some(commit) = cached {
+                (commit, false)
             } else {
                 run_project(async {
                     if request.commit.is_empty()

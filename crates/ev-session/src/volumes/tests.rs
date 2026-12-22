@@ -981,6 +981,38 @@ fn prefetched_git_version_reuses_only_the_current_upstream_tip() {
 }
 
 #[test]
+fn a_default_branch_is_fetched_only_when_its_tip_is_new() {
+    let fixture = Fixture::new();
+    let inputs = json!([{"name":"api","repository":fixture.source}]);
+    let first = fixture.create(&new_id(), &inputs).unwrap();
+    let recorded = header(&first).inputs[0].clone();
+    assert_eq!(recorded.branch, "main");
+    let definition = Definition {
+        repository: recorded.repository.clone(),
+        base_branch: recorded.branch.clone(),
+    };
+    // every fetch writes this file.
+    let fetched = fixture
+        .root
+        .join("managed/repositories")
+        .join(format!("{}.git/FETCH_HEAD", definition.endpoint_hash()));
+    fs::remove_file(&fetched).unwrap();
+
+    let second = fixture.create(&new_id(), &inputs).unwrap();
+    assert_eq!(header(&second).inputs[0], recorded);
+    assert!(!fetched.exists(), "the remote's tip is already here");
+
+    fs::write(fixture.source.join("README"), "two\n").unwrap();
+    git(&fixture.source, &["commit", "-qam", "two"]);
+    let third = fixture.create(&new_id(), &inputs).unwrap();
+    assert_eq!(
+        header(&third).inputs[0].commit,
+        git(&fixture.source, &["rev-parse", "HEAD"])
+    );
+    assert!(fetched.exists());
+}
+
+#[test]
 fn outputs_become_inputs_once_their_session_closes() {
     let fixture = Fixture::new();
     let producer = fixture

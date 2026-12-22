@@ -185,12 +185,13 @@ impl Provisioner {
         .await
     }
 
-    /// Resolve the remote's symbolic HEAD, not the acquisition cache's HEAD.
+    /// Resolve the remote's symbolic HEAD, not the acquisition cache's HEAD:
+    /// its branch, and the commit it is at when that is a SHA-1.
     pub async fn default_branch(
         &self,
         repository: &str,
         cancellation: &CancellationToken,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<String>)> {
         Definition::validate_repository(repository)?;
         let output = run_git(
             &self.root,
@@ -215,7 +216,11 @@ impl Provisioner {
             .ok_or_else(|| {
                 invalid("Git repository has no default branch; select a branch explicitly")
             })?;
-        Ok(branch.to_owned())
+        let tip = output
+            .lines()
+            .filter_map(|line| line.strip_suffix("\tHEAD"))
+            .find(|tip| valid_hex(tip, 40));
+        Ok((branch.to_owned(), tip.map(str::to_owned)))
     }
 
     /// Resolve a definition's branch to its current commit, fetching it into
