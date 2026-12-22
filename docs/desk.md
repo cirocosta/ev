@@ -139,6 +139,25 @@ opens the chapter before. If another client starts the chapter while you
 type, the tab moves with what you typed. If you only read, the page stays,
 and **Continue conversation** goes to the new chapter.
 
+### The panel in the menu bar
+
+On macOS, ev's waves stay in the menu bar while Desk runs. Click them to open
+this machine's assistant in a small panel, over any application. It opens as
+high as your last message and its answer, and grows as an answer arrives.
+Scroll back for the rest. You can paste or drop images and files, as in any
+composer.
+
+- **Esc**, **Cmd-W**, or a click elsewhere hides the panel. A running turn goes
+  on; **Stop** in the header ends it.
+- **Open in ev** goes on in the main window. Files, changes, other sessions and
+  settings open there too.
+- Text you did not send follows you between the panel and the main window. A
+  draft with images stays in the window where you attached them.
+- **More**, or a right-click on the waves, opens the menu.
+
+**Window > Assistant Panel** opens it from the application. The command has no
+default shortcut; [bind one](#settings-and-shortcuts) to `app.assistant_panel`.
+
 ## Send a message or run work
 
 | Key | Result |
