@@ -265,7 +265,7 @@ fn pressed(mtm: MainThreadMarker) {
 }
 
 /// Opens the menu under the item, as a click on an item with a menu does.
-pub fn open_menu(mtm: MainThreadMarker) {
+fn open_menu(mtm: MainThreadMarker) {
     let mut bar = None;
     with_bar(|b| {
         b.rebuild(mtm);
@@ -280,6 +280,13 @@ pub fn open_menu(mtm: MainThreadMarker) {
         // with a menu of its own the item would never ask for the panel
         status_item.setMenu(None);
     }
+}
+
+/// Opens it after the running callback: it tracks in a run loop of its own.
+pub fn open_menu_soon() {
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        open_menu(MainThreadMarker::new().expect("menu on main queue"));
+    });
 }
 
 struct MenuBar {
@@ -327,6 +334,13 @@ pub fn install_status_menu(
     });
 }
 
+/// Where the item is, while there is one on a screen.
+pub fn item_place(mtm: MainThreadMarker) -> Option<Place> {
+    let mut place = None;
+    with_bar(|bar| place = bar.place(mtm));
+    place
+}
+
 /// Updates what the item says, also while the window is hidden. The menu
 /// takes it when it opens.
 pub fn set_status_menu(mtm: MainThreadMarker, state: StatusMenu) {
@@ -338,12 +352,16 @@ pub fn set_status_menu(mtm: MainThreadMarker, state: StatusMenu) {
     });
 }
 
-/// Keeps the item lit while its panel is open.
-pub fn highlight(mtm: MainThreadMarker, on: bool) {
-    with_bar(|bar| {
-        if let Some(button) = bar.status_item.button(mtm) {
-            button.highlight(on);
-        }
+/// Keeps the item lit while its panel is open. The click that opened the
+/// panel puts the light out when it ends, so this comes after it.
+pub fn highlight(on: bool) {
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let mtm = MainThreadMarker::new().expect("menu bar on main queue");
+        with_bar(|bar| {
+            if let Some(button) = bar.status_item.button(mtm) {
+                button.highlight(on);
+            }
+        });
     });
 }
 

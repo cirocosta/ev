@@ -25,6 +25,8 @@ mod mark;
 mod menu_bar;
 mod overlay;
 #[cfg(target_os = "macos")]
+mod panel;
+#[cfg(target_os = "macos")]
 mod permissions;
 mod status;
 mod sys;
@@ -35,8 +37,10 @@ pub use status::Status;
 #[cfg(target_os = "macos")]
 pub use menu_bar::{
     Entry, Place, StatusAction, StatusMenu, VoiceMenu, VoiceMenuAction, highlight,
-    install_status_menu, open_menu, set_status_menu,
+    install_status_menu, item_place, open_menu_soon, set_status_menu,
 };
+#[cfg(target_os = "macos")]
+pub use panel::{Panel, mouse_down};
 
 /// The synthetic overlay fixture behind `ev-view dictation-preview`.
 #[cfg(target_os = "macos")]
