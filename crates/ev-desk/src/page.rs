@@ -182,6 +182,7 @@ impl Desk {
                     .restore_to
                     .take()
                     .is_some_and(|node| ui.focus_node(node))
+                && !self.restore_selected_draft(ui)
             {
                 self.focus_selected();
                 self.again = true;

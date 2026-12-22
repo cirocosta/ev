@@ -241,11 +241,77 @@ fn answered_draft_focus(find: bool) {
             "framework"
         );
         assert!(!rig.desk().keyboard_in_draft());
+        rig.click_label("Close search");
+        assert!(rig.desk().keyboard_in_draft());
+        type_in(&mut rig, "X");
+        assert_eq!(draft_text(&mut rig).as_deref(), Some("Xdraft"));
     } else {
         assert!(rig.desk().keyboard_in_draft());
         type_in(&mut rig, "X");
         assert_eq!(draft_text(&mut rig).as_deref(), Some("Xdraft"));
     }
+}
+
+#[test]
+fn a_background_answer_returns_to_the_draft_without_stealing_the_other_pane() {
+    use ev_desk::keys::{Action, PaneAction};
+    let lines = fixture_lines("question");
+    let (mut rig, bus) = Rig::with_bus(&lines[..5].join("\n"));
+    rig.resize(1200.0, 800.0);
+    rig.desk().set_sidebar_open(false);
+    let parent = rig.desk().active_key().unwrap().clone();
+    open_with(&mut rig, "draft");
+    bus.append(&lines[5]);
+    rig.settle("the question shows", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().question.is_some())
+    });
+    rig.click_label("React");
+    rig.click_label("Next question");
+    rig.click_label("Theme");
+    rig.click_label("Send answers");
+    rig.settle("the answer is sent", |_| {
+        bus.sent()
+            .iter()
+            .any(|c| matches!(c, ev_live::Command::Answer { .. }))
+    });
+    rig.desk().open_file("notes.txt", 1);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    bus.answer_read(0, Ok(("", "v1")));
+    rig.settle("the file has the keyboard", |desk| desk.keyboard_in_file());
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    press(&mut rig, 'i');
+    rig.type_text("keep ");
+    bus.append(&lines[6]);
+    rig.settle("the background question cleared", |desk| {
+        let tab = desk.tabs().find(&parent).unwrap();
+        desk.tabs()
+            .get(tab)
+            .unwrap()
+            .data
+            .snapshot()
+            .question
+            .is_none()
+    });
+    rig.type_text("typing");
+    assert!(rig.desk().keyboard_in_file());
+    assert_eq!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .editor()
+            .text(),
+        "keep typing"
+    );
+    rig.desk().run(Action::Pane(PaneAction::Previous));
+    rig.nudge();
+    assert_eq!(rig.desk().active_key(), Some(&parent));
+    assert!(rig.desk().keyboard_in_draft());
+    type_in(&mut rig, "X");
+    assert_eq!(draft_text(&mut rig).as_deref(), Some("Xdraft"));
 }
 
 #[test]
