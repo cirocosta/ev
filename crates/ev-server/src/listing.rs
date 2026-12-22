@@ -62,14 +62,16 @@ struct Kept {
     origins_due: Option<Instant>,
     #[cfg(test)]
     clock: Option<(Instant, Time)>,
+    #[cfg(test)]
+    force_eager_body: bool,
 }
 impl Kept {
     fn body_builder(&self, key: Key) -> BodyBuilder {
+        let previous = self.listed.as_ref().filter(|listed| listed.key == key);
+        #[cfg(test)]
+        let previous = previous.filter(|_| !self.force_eager_body);
         BodyBuilder::new(
-            self.listed
-                .as_ref()
-                .filter(|listed| listed.key == key)
-                .map(|listed| listed.body.clone()),
+            previous.map(|listed| listed.body.clone()),
             self.listed.as_ref().map_or(0, |listed| listed.body.len()),
         )
     }
@@ -1004,6 +1006,8 @@ mod tests {
             );
         }
         let counts = std::env::var("EV_LISTING_SESSIONS").unwrap_or_else(|_| "10000,50000".into());
+        let eager_history = std::env::var_os("EV_LISTING_EAGER_HISTORY").is_some();
+        println!("eager expiry history: {eager_history}");
         for count in counts.split(',').map(|n| n.parse::<usize>().unwrap()) {
             let (_root, app) = finished(count);
             let started = Instant::now();
@@ -1024,6 +1028,10 @@ mod tests {
                     .until = started;
             };
             for case in ["warm", "expired", "changed"] {
+                // Change only the preceding expiry allocation history, not measured
+                // changed-row behavior; both modes use the same compiled binary.
+                app.listing.kept.lock().unwrap().force_eager_body =
+                    eager_history && case == "expired";
                 let mut times = Vec::new();
                 let mut materialized = 0;
                 for i in 0..34 {
@@ -1079,7 +1087,7 @@ mod tests {
             }
             report("paired 304 faster", &mut first, None);
             report("paired 304 slower", &mut concurrent, None);
-            report("paired 304 slower queue", &mut queued, None);
+            report("paired 304 max queue", &mut queued, None);
             app.sessions.shutdown().unwrap();
         }
     }
