@@ -203,6 +203,78 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     #expect(receipts.posted == [id])
 }
 
+/// An empty in-memory feed is not evidence of an empty chapter before replay.
+@MainActor @Test func aClosedChapterWaitsForItsJournalBeforeMoving() throws {
+    let client = ChapterStatusStub.makeClient()
+    let old = try #require(rows(#"[{"id":"s","incarnation":"fixture","status":"closed","assistant":{"chapter":1}}]"#).first)
+    let next = try #require(rows(#"[{"id":"next","status":"idle","assistant":{"chapter":2,"previous":"s"}}]"#).first)
+    for withHistory in [false, true] {
+        let model = SessionModel(client: client, id: "s", info: old)
+        fixtureLife(model)
+        model.receive(.named("l"))
+        func mayMove() -> Bool {
+            FollowsChapters(
+                model: model, draft: .constant(""), free: true, next: .constant(next), intent: .init()
+            ).ready
+        }
+        #expect(!mayMove(), "the journal has not arrived")
+        if withHistory {
+            let message = #"{"seq":2,"type":"message","message":{"role":"assistant","text":"An answer to read"}}"#
+            model.receive(.event(try JSONDecoder().decode(Event.self, from: Data(message.utf8))))
+            #expect(model.lines.isEmpty, "the rows are not published until the replay boundary")
+            #expect(!mayMove(), "unpublished history is not an empty chapter")
+        }
+        model.receive(liveFrame())
+        #expect(model.lines.isEmpty == !withHistory)
+        #expect(mayMove() == !withHistory, "advance only if the completed journal is actually empty")
+    }
+}
+
+/// The snapshot and covered-page shortcut belong to the pairing that got
+/// the successor. Re-pairing fetches that exact chapter, not the current one.
+@MainActor @Test func aChapterVisitResolvesItsExactTargetAfterRepairing() async throws {
+    let previous = ChapterVisitStub.makeClient(pairing: "before")
+    let repaired = ChapterVisitStub.makeClient(pairing: "after")
+    let ref = SessionRef(server: previous.endpoint.baseURL, id: "a")
+    let next = try #require(rows(#"[{"id":"b","status":"idle","assistant":{"title":"Before","previous":"a"}}]"#).first)
+    let visit = ChapterVisit(from: ref, next: next, pairing: previous.endpoint.pairing)
+    #expect(visit.covered(on: previous.endpoint) == ref)
+    #expect(visit.initial(on: previous.endpoint) == next)
+    #expect(try await visit.resolve(on: previous) == next)
+    #expect(visit.covered(on: repaired.endpoint) == nil)
+    #expect(visit.initial(on: repaired.endpoint) == nil)
+    let fetched = try await visit.resolve(on: repaired)
+    #expect(fetched.id == "b")
+    #expect(fetched.assistant?.title == "After")
+}
+
+private final class ChapterVisitStub: URLProtocol, @unchecked Sendable {
+    static func makeClient(pairing: String) -> EvClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChapterVisitStub.self]
+        return EvClient(
+            fixtureEndpoint: Endpoint(baseURL: URL(string: "http://chapter-visit.invalid:7448")!, token: "", pairing: pairing),
+            configuration: config
+        )
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let exact = request.httpMethod == "GET" && url.path == "/v1/sessions/b"
+        let json = exact
+            ? #"{"id":"b","status":"idle","assistant":{"title":"After","previous":"a"}}"#
+            : #"{"id":"c","status":"idle","assistant":{"title":"Current","previous":"b"}}"#
+        let reply = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                    headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 private final class ChapterStatusStub: URLProtocol, @unchecked Sendable {
     static func makeClient() -> EvClient {
         let config = URLSessionConfiguration.ephemeral

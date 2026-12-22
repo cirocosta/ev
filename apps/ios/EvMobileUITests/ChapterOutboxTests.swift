@@ -79,6 +79,43 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertEqual(sent.count, 1, "visiting B never resends work")
     }
 
+    func testClosedSuccessorWaitsForItsHeldHistory() async throws {
+        let address = try await fixture(mode: "held-replay")
+        let app = openAssistant(address)
+        let composer = app.textViews["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        composer.tap()
+        dismissKeyboardTip(in: app)
+        composer.typeText("keep this on chapter A")
+        app.buttons["Send"].firstMatch.tap()
+        let newer = app.buttons["View newer messages"].firstMatch
+        XCTAssertTrue(newer.waitForExistence(timeout: 10))
+        // B was returned to A, but closes before the user visits it.
+        try await control("close-successor", at: address)
+        newer.tap()
+        let b = app.navigationBars["Chapter B"]
+        let url = try XCTUnwrap(URL(string: address + "/fixture/successor-lookups"))
+        var lookups = 0
+        for _ in 0 ..< 100 {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            lookups = try JSONDecoder().decode(Int.self, from: data)
+            if lookups >= 2 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertGreaterThanOrEqual(lookups, 2, "B requested C while its replay was held")
+        XCTAssertTrue(app.buttons["Continue conversation"].firstMatch.waitForExistence(timeout: 10),
+            "B must apply C's response before its own replay is released")
+        XCTAssertTrue(b.exists, "do not skip B just because its history has not arrived")
+        XCTAssertFalse(app.navigationBars["Chapter C"].exists)
+        try await control("release-successor", at: address)
+        XCTAssertTrue(app.staticTexts["B answer to read"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Continue conversation"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(b.exists, "B has an answer to read before continuing to C")
+        keep("closed-successor-history", of: app)
+        let sent = try await posts(address)
+        XCTAssertEqual(sent.count, 1)
+    }
+
     func testSettlementUnderNewerChapterKeepsIndependentDraft() async throws {
         let address = try await fixture(mode: "late")
         let app = openAssistant(address)

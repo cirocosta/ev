@@ -164,8 +164,8 @@ struct AssistantPage<Page: View>: View {
     /// The session the lists have for it, shown when the server does not
     /// answer: its page says how the connection fares.
     let known: SessionInfo?
-    /// The authoritative session returned for this visit, independent of the list.
-    let opened: SessionInfo?
+    /// An explicit visit, distinct from asking for the current assistant.
+    let visiting: ChapterVisit?
     let visit: @MainActor (ChapterVisit) -> Void
     @ViewBuilder let page: (SessionInfo, _ draft: String) -> Page
     @State private var session: SessionInfo?
@@ -173,6 +173,8 @@ struct AssistantPage<Page: View>: View {
     @State private var draft = ""
     @State private var failure: ErrorText?
     @State private var attempt = 0
+
+    private var opened: SessionInfo? { visiting?.initial(on: client.endpoint) }
 
     var body: some View {
         Group {
@@ -188,7 +190,8 @@ struct AssistantPage<Page: View>: View {
                             let server = client.endpoint.baseURL
                             visit(ChapterVisit(
                                 from: SessionRef(server: server, id: session.id),
-                                next: next
+                                next: next,
+                                pairing: client.endpoint.pairing
                             ))
                         }
                     ))
@@ -214,7 +217,11 @@ struct AssistantPage<Page: View>: View {
             // once: a page come back to stays on its session, with its draft.
             guard session == nil, opened == nil else { return }
             do {
-                session = try await client.assistant()
+                if let visiting {
+                    session = try await visiting.resolve(on: client)
+                } else {
+                    session = try await client.assistant()
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 session = known
@@ -240,8 +247,32 @@ struct ChapterVisit: Hashable {
     /// The exact successor the server already returned. The catalogue can
     /// be behind it while a session is open.
     let next: SessionInfo
+    /// Like a session's other saved inputs, this snapshot belongs to one pairing.
+    let pairing: String
 
     var to: SessionRef { SessionRef(server: from.server, id: next.id) }
+
+    private func matches(_ endpoint: Endpoint) -> Bool {
+        from.server == endpoint.baseURL && pairing == endpoint.pairing
+    }
+
+    func initial(on endpoint: Endpoint) -> SessionInfo? { matches(endpoint) ? next : nil }
+
+    /// Only the original pairing can still have the covered page underneath.
+    func covered(on endpoint: Endpoint) -> SessionRef? { matches(endpoint) ? from : nil }
+
+    func resolve(on client: EvClient) async throws -> SessionInfo {
+        guard client.endpoint.baseURL == from.server else {
+            throw EvError(status: 502, code: "invalid_result", message: "The chapter belongs to another machine")
+        }
+        if let known = initial(on: client.endpoint) { return known }
+        // A new pairing must resolve the named chapter, not its current assistant.
+        let session = try await client.session(to.id)
+        guard session.assistant != nil else {
+            throw EvError(status: 502, code: "invalid_result", message: "The server answered with another session")
+        }
+        return session
+    }
 }
 
 extension EnvironmentValues {
@@ -272,8 +303,9 @@ struct FollowsChapters: ViewModifier {
     var keepsChapter = false
 
     var ready: Bool {
+        // An empty feed before the replay boundary does not mean the chapter is empty.
         next != nil && !keepsChapter && free && intent.isPlainText && model.canAdvanceAssistantChapter
-            && (!draft.isEmpty || model.lines.isEmpty)
+            && model.caughtUp && (!draft.isEmpty || model.lines.isEmpty)
     }
 
     func body(content: Content) -> some View {
