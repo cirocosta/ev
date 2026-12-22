@@ -693,7 +693,12 @@ mod session_clipboard {
         let left = rig.desk().panes().command();
         rig.desk()
             .open_session_beside(left, &SessionKey::new("alpha", OTHER));
-        rig.nudge();
+        // what it loads grows its details, which would move its chip
+        rig.settle("the neighbor is live", |desk| {
+            desk.feed().is_some_and(|feed| {
+                &*feed.key().id == OTHER && feed.snapshot().status == Status::Live
+            })
+        });
         let mut rig = details(rig);
 
         right_click(&mut rig, SHORT);
