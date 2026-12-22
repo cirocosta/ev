@@ -691,10 +691,30 @@ impl Transport {
     /// know it refuses with `not_found`.
     pub async fn github_pull_operation(
         &self,
+        repo: &ev_protocol::git_review::GitHubRepository,
         id: &str,
     ) -> Result<ev_protocol::github_pulls::PullOperation, Error> {
-        self.get_json(&format!("/v1/github/operations/{}", crate::escape(id)))
-            .await
+        use ev_protocol::github_pulls::{PullOperation, PullPhase};
+        #[derive(serde::Deserialize)]
+        struct Observation {
+            #[serde(flatten)]
+            operation: PullOperation,
+            observed_receipt: Option<serde_json::Value>,
+        }
+        let mut read: Observation = self
+            .get_json(&format!(
+                "/v1/github/repos/{}/{}/operations/{}",
+                crate::escape(&repo.owner),
+                crate::escape(&repo.name),
+                crate::escape(id),
+            ))
+            .await?;
+        // The observation reports positive evidence without settling the ledger.
+        if read.observed_receipt.is_some() {
+            read.operation.phase = PullPhase::Applied;
+            read.operation.error = None;
+        }
+        Ok(read.operation)
     }
 
     /// Sends one write, or learns what became of it when its id was sent

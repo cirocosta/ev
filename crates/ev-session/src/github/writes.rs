@@ -322,12 +322,7 @@ impl Service {
     }
 
     /// Observe a write without dispatching queued work or follow-up label steps.
-    pub(super) async fn observe_operation(
-        &self,
-        owner: &str,
-        name: &str,
-        id: &str,
-    ) -> Result<Value> {
+    pub async fn observe_operation(&self, owner: &str, name: &str, id: &str) -> Result<Value> {
         if !valid_id(id) {
             return Err(SessionError::invalid(
                 "operation ids are 32 lowercase hex characters",

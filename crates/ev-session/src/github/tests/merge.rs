@@ -195,6 +195,57 @@ fn a_merge_that_waited_is_never_sent() {
     }
 }
 
+#[test]
+fn checking_a_fresh_queued_merge_does_not_send_it() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    // Model a request which durably queued before the dispatcher failed.
+    fixture.world.lock().unwrap().extra["pull"] = json!({"draft": true});
+    run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+    fixture.world.lock().unwrap().extra["pull"] = Value::Null;
+    let path = home
+        .path()
+        .join("state/operations")
+        .join(format!("{}.json", merge().id));
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["phase"] = json!("queued");
+    record["error"] = Value::Null;
+    record["finished"] = json!("");
+    ev_store::fs::replace(&path, record.to_string().as_bytes()).unwrap();
+    let status = run(owner.observe_operation(OWNER, REPO, &merge().id)).unwrap();
+    assert_eq!(
+        fixture.count("PUT", MERGE),
+        0,
+        "status read sent a merge: {status}"
+    );
+    assert_eq!(status["phase"], "queued");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["phase"],
+        "queued"
+    );
+}
+
+#[test]
+fn an_observed_merge_receipt_does_not_send_or_settle_the_ledger() {
+    let fixture = Fixture::start(route);
+    let home = home();
+    let owner = service(&fixture, home.path(), "t1");
+    {
+        let mut world = fixture.world.lock().unwrap();
+        world.after_apply = Some("drop");
+        world.extra["by"] = json!("someone");
+    }
+    let status = run(owner.submit(OWNER, REPO, "desk", merge())).unwrap();
+    assert_eq!(status["phase"], "unknown");
+    assert_eq!(fixture.count("PUT", MERGE), 1);
+    fixture.world.lock().unwrap().extra["pull"]["merged_by"] = json!({"login":"owner"});
+    let observed = run(owner.observe_operation(OWNER, REPO, &merge().id)).unwrap();
+    assert_eq!(observed["phase"], "unknown");
+    assert_eq!(observed["observed_receipt"]["merged"], true);
+    assert_eq!(fixture.count("PUT", MERGE), 1);
+}
+
 /// What the account may do, and how the repository merges, ride on the
 /// detail that a client already reads.
 #[test]
