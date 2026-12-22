@@ -1092,6 +1092,155 @@ mod tests {
         }
     }
 
+    /// Read the current OS thread's page faults without allocating a String.
+    #[cfg(target_os = "linux")]
+    fn thread_faults() -> (u64, u64) {
+        use std::io::Read as _;
+        let mut bytes = [0; 4096];
+        let n = std::fs::File::open("/proc/thread-self/stat")
+            .unwrap()
+            .read(&mut bytes)
+            .unwrap();
+        let stat = std::str::from_utf8(&bytes[..n]).unwrap();
+        let mut fields = stat.rsplit_once(')').unwrap().1.split_ascii_whitespace();
+        let minor = fields.nth(7).unwrap().parse().unwrap();
+        let major = fields.nth(1).unwrap().parse().unwrap();
+        (minor, major)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Copy)]
+    struct ListingSample {
+        elapsed: Duration,
+        minor: u64,
+        major: u64,
+        body_bytes: usize,
+        #[cfg(feature = "perf")]
+        allocated: ev_session::perf::alloc::Count,
+    }
+    #[cfg(target_os = "linux")]
+    fn measure_listing(app: &App, previous: &mut String, expect_changed: bool) -> ListingSample {
+        BODY_MATERIALIZED.set(0);
+        let before = thread_faults();
+        #[cfg(feature = "perf")]
+        let allocation_before = ev_session::perf::alloc::counted();
+        let began = Instant::now();
+        let (body, tag, _) = listing(app).unwrap();
+        let elapsed = began.elapsed();
+        #[cfg(feature = "perf")]
+        let allocation_after = ev_session::perf::alloc::counted();
+        let after = thread_faults();
+        assert_eq!(&tag != previous, expect_changed);
+        *previous = tag;
+        std::hint::black_box(body);
+        ListingSample {
+            elapsed,
+            minor: after.0 - before.0,
+            major: after.1 - before.1,
+            body_bytes: BODY_MATERIALIZED.get(),
+            #[cfg(feature = "perf")]
+            allocated: ev_session::perf::alloc::Count {
+                allocs: allocation_after.allocs - allocation_before.allocs,
+                bytes: allocation_after.bytes - allocation_before.bytes,
+            },
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn report_listing_samples(case: &str, samples: &[ListingSample]) {
+        if samples.is_empty() {
+            return;
+        }
+        let mut times: Vec<_> = samples.iter().map(|s| s.elapsed).collect();
+        let mut faults: Vec<_> = samples.iter().map(|s| s.minor).collect();
+        times.sort_unstable();
+        faults.sort_unstable();
+        let middle = samples.len() / 2;
+        let tail = (samples.len() - 1) * 95 / 100;
+        let major: u64 = samples.iter().map(|s| s.major).sum();
+        let materialized = samples.iter().map(|s| s.body_bytes).max().unwrap();
+        println!(
+            "{case}: n={} p50={:?} p95={:?} minor_p50={} minor_p95={} major_total={major} bytes_max={materialized}",
+            samples.len(),
+            times[middle],
+            times[tail],
+            faults[middle],
+            faults[tail]
+        );
+        #[cfg(feature = "perf")]
+        {
+            let mut allocations: Vec<_> = samples.iter().map(|s| s.allocated.allocs).collect();
+            let mut requested: Vec<_> = samples.iter().map(|s| s.allocated.bytes).collect();
+            allocations.sort_unstable();
+            requested.sort_unstable();
+            println!(
+                "{case} allocations: median_count={} median_bytes={}",
+                allocations[middle], requested[middle]
+            );
+        }
+    }
+
+    /// Compare changed-only and interleaved refreshes in fresh processes:
+    /// no client holds the initial body. Run with --features perf on Linux
+    /// with a pinned CPU set to use the server's counting mimalloc.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "manual scoped performance comparison"]
+    async fn bench_listing_sequence() {
+        let count = std::env::var("EV_LISTING_SESSIONS").map_or(50_000, |n| n.parse().unwrap());
+        let every = std::env::var("EV_LISTING_EVERY").map_or(10, |n| n.parse::<usize>().unwrap());
+        let eager = std::env::var_os("EV_LISTING_EAGER_HISTORY").is_some();
+        println!(
+            "rows={count} expiry_every={every} eager_expiry={eager} counting_mimalloc={}",
+            cfg!(feature = "perf")
+        );
+        let (_root, app) = finished(count);
+        let started = Instant::now();
+        app.listing
+            .set_time(started, chrono::Utc::now().fixed_offset());
+        let (body, mut tag, _) = listing(&app).unwrap();
+        println!("body_bytes={}", body.len());
+        drop(body);
+        let mut changed = Vec::new();
+        let mut after_expiry = Vec::new();
+        let mut other = Vec::new();
+        let mut expired = Vec::new();
+        for i in 0..120 {
+            let refresh_due = every != 0 && i % every == 0;
+            if refresh_due {
+                {
+                    let mut kept = app.listing.kept.lock().unwrap();
+                    kept.force_eager_body = eager;
+                    kept.listed.as_mut().unwrap().until = started;
+                }
+                let sample = measure_listing(&app, &mut tag, false);
+                if i >= 20 {
+                    expired.push(sample);
+                }
+                app.listing.kept.lock().unwrap().force_eager_body = false;
+            }
+            put(
+                &app,
+                "jev",
+                &finished_id(count - 1),
+                if i % 2 == 0 { "verified" } else { "rejected" },
+            );
+            let sample = measure_listing(&app, &mut tag, true);
+            if i >= 20 {
+                changed.push(sample);
+                if refresh_due {
+                    after_expiry.push(sample);
+                } else {
+                    other.push(sample);
+                }
+            }
+        }
+        report_listing_samples("changed", &changed);
+        report_listing_samples("changed after expiry", &after_expiry);
+        report_listing_samples("changed other", &other);
+        report_listing_samples("expired", &expired);
+        app.sessions.shutdown().unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn other_routines_keep_the_listing_and_jev_redecorates_its_rows() {
         let (_root, app) = finished(2);
