@@ -99,6 +99,11 @@ thread_local! {
     pub(crate) static SYNCED: std::cell::RefCell<Vec<std::path::PathBuf>> = const {
         std::cell::RefCell::new(Vec::new())
     };
+    /// What was passed to the drive with no drain of its cache.
+    #[cfg(target_vendor = "apple")]
+    static PASSED: std::cell::RefCell<Vec<std::path::PathBuf>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
 }
 
 pub fn sync(path: &Path) -> Result<()> {
@@ -137,7 +142,11 @@ pub(crate) fn sync_tree(path: &Path) -> Result<()> {
         // is on one device, so its entries need only reach the drive here,
         // and the one drain below makes them all survive a power loss.
         #[cfg(target_vendor = "apple")]
-        rustix::fs::fsync(open_to_sync(path)?).map_err(std::io::Error::from)?;
+        {
+            rustix::fs::fsync(open_to_sync(path)?).map_err(std::io::Error::from)?;
+            #[cfg(test)]
+            PASSED.with(|passed| passed.borrow_mut().push(path.to_owned()));
+        }
         #[cfg(not(target_vendor = "apple"))]
         sync(path)?;
         Ok(())
@@ -314,9 +323,18 @@ mod tests {
         sync_tree(root.path()).unwrap();
         let synced = SYNCED.take();
         assert_eq!(synced.last().unwrap(), root.path());
-        if cfg!(target_vendor = "apple") {
+        let (directory, file) = (
+            root.path().join("directory"),
+            root.path().join("directory/file"),
+        );
+        #[cfg(target_vendor = "apple")]
+        let synced = {
             assert_eq!(synced.len(), 1, "one full sync covers the tree");
-        }
+            PASSED.take()
+        };
+        let place = |path| synced.iter().position(|synced| synced == path);
+        // a file is there before the directory that names it
+        assert!(place(&file).is_some() && place(&file) < place(&directory));
     }
 
     #[test]
