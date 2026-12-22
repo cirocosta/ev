@@ -249,10 +249,16 @@ fn code_fill(
     }
     let local = u32::try_from(start - range.start).unwrap_or(0)
         ..u32::try_from(end - range.start).unwrap_or(0);
-    let mut rects = Vec::new();
-    placed.lines.selection(&placed.shaped, local, &mut rects);
     let tall = size * 1.3;
-    for rect in &rects {
+    for line in &placed.lines.lines {
+        let Some(mut rect) = line.selection(&placed.shaped, local.clone()) else {
+            continue;
+        };
+        // not under the space a wrapped line ends with
+        rect.w = rect.w.min(line.left + line.width - rect.x);
+        if rect.w <= 0.0 {
+            continue;
+        }
         let middle = at.y + rect.y + rect.h / 2.0;
         let fill = Rect::new(
             at.x + rect.x - CHIP_REACH,

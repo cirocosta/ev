@@ -2846,12 +2846,8 @@ fn a_narrow_turn_end_cuts_its_words_to_the_column() {
 
 /// The chip of inline code reaches one point past its glyphs: at two, it
 /// all but closed the space to the words beside it.
-#[test]
-fn an_inline_code_chip_leaves_the_space_beside_it() {
-    let rig = crate::common::Rig::with_journal(&crate::common::journal(&[(
-        "say",
-        "run `ab` then `abcdef` now",
-    )]));
+/// The widths of the inline code chips on screen, narrowest first.
+fn chip_widths(rig: &crate::common::Rig) -> Vec<f32> {
     let mut widths: Vec<f32> = rig
         .script
         .handler()
@@ -2868,6 +2864,37 @@ fn an_inline_code_chip_leaves_the_space_beside_it() {
         .map(|i| i.rect().w)
         .collect();
     widths.sort_by(f32::total_cmp);
+    widths
+}
+
+/// A line of code that wraps ends its chip at its last word.
+#[test]
+fn a_wrapped_code_chip_has_no_space_at_its_end() {
+    let of = |text: &str| {
+        chip_widths(&crate::common::Rig::with_journal(&crate::common::journal(
+            &[("say", text)],
+        )))
+    };
+    let words = of("`abc` `abc abc`");
+    let [word, pair] = words[..] else {
+        panic!("two chips: {words:?}");
+    };
+    let lines = of(&format!("`{}`", ["abc"; 60].join(" ")));
+    assert!(lines.len() > 1, "one line: {lines:?}");
+    for width in lines {
+        // n words are one word and n - 1 more with a space before each
+        let more = (width - word) / (pair - word);
+        assert!((more - more.round()).abs() < 0.02, "{width}: {more}");
+    }
+}
+
+#[test]
+fn an_inline_code_chip_leaves_the_space_beside_it() {
+    let rig = crate::common::Rig::with_journal(&crate::common::journal(&[(
+        "say",
+        "run `ab` then `abcdef` now",
+    )]));
+    let widths = chip_widths(&rig);
     let [short, long] = widths[..] else {
         panic!("two chips: {widths:?}");
     };
