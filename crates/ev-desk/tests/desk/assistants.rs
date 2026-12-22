@@ -37,6 +37,8 @@ pub struct Server {
     plain: AtomicBool,
     /// The server has no assistant.
     without: AtomicBool,
+    /// Another machine, "beta", has one too.
+    two: AtomicBool,
     /// How many requests for the capabilities were answered.
     answered: std::sync::atomic::AtomicUsize,
     uploaded: Mutex<Vec<SessionKey>>,
@@ -136,6 +138,17 @@ impl Source for Assisted {
                         sessions: sessions.clone(),
                     };
                     let _ = out.send(update).await;
+                    if server.two.load(Ordering::SeqCst) {
+                        let mut theirs = sessions.clone();
+                        for summary in &mut theirs {
+                            summary.key = SessionKey::new("beta", &summary.key.id);
+                        }
+                        let update = DirectoryUpdate::Listing {
+                            machine: "beta".into(),
+                            sessions: theirs,
+                        };
+                        let _ = out.send(update).await;
+                    }
                     sent = Some(sessions);
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
@@ -235,7 +248,7 @@ fn rig(server: &Arc<Server>) -> Rig {
     }));
     let mut rig = Rig::with_setup(setup, firehose);
     rig.settle("the machine says it has an assistant", |desk| {
-        desk.sidebar().snapshot().machines.len() == 1
+        !desk.sidebar().snapshot().machines.is_empty()
     });
     for _ in 0..5 {
         rig.pump();
@@ -578,8 +591,9 @@ fn a_long_title_leaves_the_state_word_on_the_sidebar() {
     let server = Arc::new(Server::default());
     *server.title.lock().unwrap() = Some(title.into());
     *server.status.lock().unwrap() = Some(ev_live::SessionStatus::Approval);
-    let rig = rig(&server);
+    let mut rig = rig(&server);
     let row = format!("{title}, alpha, Approval");
+    rig.settle_frame("its row shows", |rig| rig.rect_of(&row).is_some());
     let (x, _, width, _) = rig.rect_of(&row).expect("the assistant's row");
     let (at, _, word, _) = rig.rect_of("Approval").expect("its state word");
     assert!(word > 0.0, "the word has no room");
@@ -725,6 +739,63 @@ fn an_assistant_with_no_messages_says_what_it_is() {
     rig.nudge();
     assert!(rig.rect_of(TITLE).is_some());
     assert!(rig.rect_of("One conversation that never ends.").is_some());
+}
+
+/// Whether the row or card at `label` has the fill of the session on screen.
+fn selected(rig: &Rig, label: &str) -> bool {
+    let (x, y, w, h) = rig.rect_of(label).expect("the row");
+    let fill = ev_draw::color::Paint::indexed(ev_desk::theme::slots::SELECTED);
+    let mut drawn = rig.script.handler().presenter().0.resolved();
+    drawn.any(|(instance, _)| {
+        let rect = instance.rect();
+        instance.fill_paint() == fill && (rect.x, rect.y, rect.w, rect.h) == (x, y, w, h)
+    })
+}
+
+/// "New session" is in no session, whichever was open before it.
+#[test]
+fn the_start_page_leaves_no_assistant_selected() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    rig.click_label("Assistant, alpha");
+    rig.settle("it is open", |desk| desk.active_key().is_some());
+    rig.nudge();
+    assert!(selected(&rig, "Assistant, alpha"));
+    rig.click_label("New session");
+    rig.nudge();
+    assert!(!selected(&rig, "Assistant, alpha"));
+}
+
+/// Two tabs that both say "Assistant" say on which machine.
+#[test]
+fn the_tabs_of_two_assistants_say_whose_they_are() {
+    // the strip is the window's first 36 points
+    let named = |rig: &Rig, machine: &str| rig.rects_of(machine).iter().any(|r| r.1 < 36.0);
+    let server = Arc::new(Server::default());
+    let mut one = rig(&server);
+    one.click_label("Assistant, alpha");
+    one.settle("it is open", |desk| desk.active_key().is_some());
+    one.nudge();
+    assert!(!named(&one, "alpha"), "one machine needs no name");
+
+    let server = Arc::new(Server::default());
+    server.two.store(true, Ordering::SeqCst);
+    let mut two = rig(&server);
+    two.settle("both machines are listed", |desk| {
+        desk.sidebar().snapshot().machines.len() == 2
+    });
+    for machine in ["alpha", "beta"] {
+        two.settle_frame("its row shows", |rig| {
+            rig.rect_of(&format!("Assistant, {machine}")).is_some()
+        });
+        two.click_label(&format!("Assistant, {machine}"));
+        two.settle("it is open", |desk| {
+            desk.active_key()
+                .is_some_and(|key| &*key.machine == machine)
+        });
+    }
+    two.nudge();
+    assert!(named(&two, "alpha") && named(&two, "beta"));
 }
 
 /// A session of one task is not the assistant.

@@ -188,6 +188,8 @@ pub struct FeedTab {
     glance_generation: u64,
     /// The title the tab bar shows, whole: the bar cuts it to its room.
     label: String,
+    /// The session is a machine's assistant, now or in an earlier chapter.
+    pub(crate) assistant: bool,
     /// The text field, drafts and requests of the session.
     pub composer: Composer,
     /// The `Child` rows whose sessions are shown inside this feed.
@@ -362,6 +364,7 @@ impl FeedTab {
             judged: FxHashMap::default(),
             watched: false,
             label: String::new(),
+            assistant: false,
             stand_in: None,
             setup_actions: super::paint::note::SetupActions::default(),
             ticked: None,

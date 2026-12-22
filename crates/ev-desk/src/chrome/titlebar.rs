@@ -68,6 +68,9 @@ pub struct Facts<'a> {
     pub width: f32,
     pub drag_pointer: Option<Point>,
     pub focused: bool,
+    /// How many machines have an assistant: with more than one, the tab of
+    /// each says whose it is.
+    pub assistants: usize,
     /// A page covers the conversation (Home, Settings, the empty page):
     /// no tab is selected.
     pub covered: bool,
@@ -94,6 +97,8 @@ struct One<'a> {
     entry: Resource,
     /// The end of the name matters (a file): cut in the middle.
     middle: bool,
+    /// The machine, after a name that several have.
+    aside: &'a str,
 }
 
 /// The stable local tab id and borrowed caption used by a drag.
@@ -130,6 +135,7 @@ fn one_of<'a>(
             selected: selected == Some(entry),
             entry,
             middle: false,
+            aside: "",
         }),
         Resource::Session(serial) => {
             let tab = tabs.get(tabs.find_serial(serial)?)?;
@@ -137,12 +143,18 @@ fn one_of<'a>(
                 id: Id::new("tab").with(tab.serial),
                 label: tab.data.label(),
                 lead: match tab.data.dot() {
+                    slots::IDLE if tab.data.assistant => Lead::Icon(Icon::Assistant),
                     slots::IDLE => Lead::None,
                     dot => Lead::Dot(dot),
                 },
                 selected: selected == Some(entry),
                 entry,
                 middle: false,
+                aside: if tab.data.assistant {
+                    &tab.key.machine
+                } else {
+                    ""
+                },
             })
         }
         Resource::View(serial) => {
@@ -162,6 +174,7 @@ fn one_of<'a>(
                     selected,
                     entry,
                     middle: true,
+                    aside: "",
                 },
                 Body::Terminal(tab) => One {
                     id: Id::new("term-tab").with(serial),
@@ -170,6 +183,7 @@ fn one_of<'a>(
                     selected,
                     entry,
                     middle: false,
+                    aside: "",
                 },
                 Body::Files(_)
                 | Body::Preview(_)
@@ -193,6 +207,7 @@ fn one_of<'a>(
                     selected,
                     entry,
                     middle: false,
+                    aside: "",
                 },
             })
         }
@@ -263,9 +278,12 @@ pub fn strip(
         ui.scroll(Id::new("tabs"), &row, |ui| {
             let mut ends = None;
             for entry in pane.tabs().iter().copied() {
-                let Some(one) = one_of(tabs, views, entry, selected) else {
+                let Some(mut one) = one_of(tabs, views, entry, selected) else {
                     continue;
                 };
+                if facts.assistants < 2 {
+                    one.aside = "";
+                }
                 ends.get_or_insert((one.id, one.id)).1 = one.id;
                 one_tab(ui, styles, marks, out, &one, width, facts.focused);
             }
@@ -504,6 +522,9 @@ fn one_tab(
                 ev_ui::Truncate::End
             };
             ui.label_truncating(Id::new("title"), tab.label, &text, how);
+            if !tab.aside.is_empty() {
+                ui.label_truncated(Id::new("aside"), tab.aside, &styles.row_meta);
+            }
         });
         let close = IconButton {
             size: (CLOSE, CLOSE),

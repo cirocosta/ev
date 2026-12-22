@@ -137,6 +137,10 @@ impl Desk {
         self.assistants
             .current
             .retain(|key| tabs.find(key).is_some());
+        for tab in self.tabs.iter_mut().filter(|tab| !tab.data.assistant) {
+            let session = snap.session(&tab.key);
+            tab.data.assistant = session.is_some_and(|session| session.is_assistant());
+        }
         for summary in snap.assistants.iter() {
             if let Some(at) = self.tabs.find(&summary.key)
                 && let Some(tab) = self.tabs.get_mut(at)
@@ -153,7 +157,7 @@ impl Desk {
                 .unnamed
                 .get_or_insert_with(|| ev_protocol::ASSISTANT_TITLE.into()),
         );
-        let active = self.tabs.active_tab().map(|tab| &tab.key);
+        let active = self.shown_tab().map(|tab| &tab.key);
         let seen = self.sidebar.seen_index();
         let rows = self.assistants.machines.iter().map(|machine| {
             let summary: Option<&Arc<Summary>> =

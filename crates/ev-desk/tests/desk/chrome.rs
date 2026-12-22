@@ -146,7 +146,7 @@ fn the_tab_strip_shows_for_one_tab_too() {
 
 #[test]
 fn the_selected_row_is_a_rounded_card_in_from_both_edges() {
-    let rig = rig_with_session();
+    let mut rig = rig_with_session();
     // the card is a transient instance: 8 points in on both sides of the
     // 272-point list (one chrome bleed outside the text at 16), 30 tall, a
     // corner of 6, in the selected fill
@@ -168,6 +168,15 @@ fn the_selected_row_is_a_rounded_card_in_from_both_edges() {
         near(r.x, 8.0) && near(r.w, 256.0) && near(r.h, 30.0),
         "{r:?}"
     );
+    // "New session" is in no session: the row is as the others
+    rig.click_label("New session");
+    rig.nudge();
+    let mut drawn = rig.script.handler().presenter().0.resolved();
+    assert!(!drawn.any(|(instance, _)| {
+        instance.fill_paint() == Paint::indexed(ev_desk::theme::slots::SELECTED)
+            && near(instance.rect().h, 30.0)
+            && near(instance.rect().w, 256.0)
+    }));
 }
 
 #[test]

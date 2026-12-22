@@ -1646,6 +1646,24 @@ impl Desk {
             .map(|tab| self.sidebar.row_id_of(&tab.key))
     }
 
+    /// The session the reader is in. A page such as "New session" is in
+    /// none, though commands still name the last one (see `derive_active`).
+    pub(crate) fn shown_tab(&self) -> Option<&crate::tabs::Tab<FeedTab>> {
+        let page = match self.command_resource() {
+            Some(crate::panes::Resource::Page(serial)) => self.pages.kind(serial),
+            _ => None,
+        };
+        self.tabs
+            .active_tab()
+            .filter(|_| page.is_none_or(|page| page == crate::pages::Page::Pending))
+    }
+
+    /// The id of the sidebar's row for the session the reader is in, or for
+    /// the one that started it.
+    pub(crate) fn shown_row_id(&self) -> Option<u64> {
+        self.shown_tab().map(|tab| self.sidebar.row_id_of(&tab.key))
+    }
+
     /// Applies what the user did in the tab bar.
     pub(crate) fn apply_tab_actions(&mut self) {
         let actions = std::mem::take(&mut self.actions);

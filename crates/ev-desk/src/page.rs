@@ -197,7 +197,7 @@ impl Desk {
     fn sidebar_column(&mut self, ui: &mut Ui) {
         // the rows on a card set their second line in the ink that reads
         // there
-        let carded = [self.active_row_id(), self.cursor_row_id()];
+        let carded = [self.shown_row_id(), self.cursor_row_id()];
         self.sidebar.set_lit(carded);
         let surface = ui.theme().surface;
         let facts = facts!(self);
@@ -477,6 +477,7 @@ impl Desk {
             width,
             drag_pointer: self.drag_scroll_pointer(),
             focused: self.panes.command() == id,
+            assistants: self.assistants.rows.len(),
             covered: self.covered(),
             edge,
             menu: MenuButton {
@@ -1211,7 +1212,7 @@ impl Desk {
     /// gets the hover fill, and the row the keyboard is on the selected
     /// one.
     fn paint_selection(&mut self, cx: &mut PaintCx) {
-        let selected = self.active_row_id();
+        let selected = self.shown_row_id();
         let cursor = self.cursor_row_id();
         // the row the keyboard is on and the one on screen are one row:
         // it takes the stronger fill alone (fills stacked would be darker
@@ -1245,7 +1246,7 @@ impl Desk {
         let Some(id) = self.cursor_row_id() else {
             return;
         };
-        let slot = if self.active_row_id() == Some(id) {
+        let slot = if self.shown_row_id() == Some(id) {
             crate::theme::role::FILL_3
         } else {
             slots::SELECTED
