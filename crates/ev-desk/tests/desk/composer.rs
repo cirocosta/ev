@@ -1047,6 +1047,54 @@ fn an_answered_question_does_not_take_the_keyboard_from_find() {
 }
 
 #[test]
+fn find_opened_in_the_frame_that_removes_an_answer_owns_the_keyboard() {
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    rig.pump();
+    rig.enter(false);
+    rig.enter(false);
+    rig.click_label("Send answers");
+    settle_sent(&mut rig, &bus, 1);
+
+    // Wait for the worker's newer snapshot without drawing a frame.
+    let key = rig.desk().feed().unwrap().key().clone();
+    let slot = rig.desk().hub().open(key.clone());
+    assert!(slot.load().question.is_some());
+    let journal = head("question", 9);
+    let rest: Vec<_> = journal.lines().skip(6).collect();
+    bus.append(&rest.join("\n"));
+    let started = std::time::Instant::now();
+    while slot.load().question.is_some() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "worker applied the answer"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(rig.desk().feed().unwrap().snapshot().question.is_some());
+    // Dispatch the Find action before building the first frame with the
+    // newer journal snapshot. Both focus requests meet in this build.
+    rig.desk().start_search();
+    assert!(rig.frame_once());
+    assert!(rig.desk().feed().unwrap().snapshot().question.is_none());
+    assert!(rig.desk().feed().unwrap().searching());
+    rig.type_text("framework");
+    let found = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .search()
+        .unwrap()
+        .field
+        .text()
+        .to_owned();
+    assert_eq!(
+        (found, composer_text(&mut rig)),
+        ("framework".into(), String::new())
+    );
+    rig.desk().hub().close(&key);
+}
+
+#[test]
 fn a_question_shows_its_code_without_the_marks() {
     let journal =
         head("question", 6).replace("Which framework?", "Add `--json` beside `--top` now?");
