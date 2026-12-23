@@ -10,7 +10,7 @@ use crate::common;
 
 use common::{Rig, calm};
 use ev_draw::geom::Rect;
-use ev_host::{Button, Event, Key, Modifiers, Pointer, PointerKind, code};
+use ev_host::{Key, Modifiers, code};
 use ev_ui::Role;
 
 fn near(a: f32, b: f32) -> bool {
@@ -69,25 +69,6 @@ fn escape(rig: &mut Rig) {
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
 }
 
-fn right_click(rig: &mut Rig, x: f32, y: f32) {
-    let at = |kind| {
-        Event::Pointer(Pointer {
-            kind,
-            position: (x, y),
-            button: Some(Button::Right),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        })
-    };
-    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
-    rig.pump();
-    rig.send(at(PointerKind::Down));
-    rig.pump();
-    rig.send(at(PointerKind::Up));
-    rig.pump();
-}
-
 #[test]
 fn every_popup_has_the_one_look() {
     let mut rig = Rig::new(calm(), 1);
@@ -108,7 +89,7 @@ fn every_popup_has_the_one_look() {
     check(&rig, "the view menu", 8.0);
     escape(&mut rig);
     let y = common::side_rows::row_y(&rig, 0);
-    right_click(&mut rig, 120.0, y);
+    rig.right_click(120.0, y);
     check(&rig, "the row menu", 8.0);
     escape(&mut rig);
     rig.click_label("Notification center");

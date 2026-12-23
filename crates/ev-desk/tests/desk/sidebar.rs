@@ -768,25 +768,6 @@ fn questions_are_blue_and_approvals_are_amber() {
     assert_eq!(mark_word(Mark::Approval), Some(("Approval", role::ACCENT)));
 }
 
-/// A right click at a window point.
-fn right_click(rig: &mut Rig, x: f32, y: f32) {
-    let at = |kind| {
-        Event::Pointer(Pointer {
-            kind,
-            position: (x, y),
-            button: Some(ev_host::Button::Right),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        })
-    };
-    pointer(rig, x, y);
-    rig.send(at(PointerKind::Down));
-    rig.pump();
-    rig.send(at(PointerKind::Up));
-    rig.pump();
-}
-
 #[test]
 fn sidebar_rename_cancel_returns_to_the_existing_composer_draft() {
     let session = summary("alpha", "fixture", SessionStatus::Idle, JUNE);
@@ -800,7 +781,7 @@ fn sidebar_rename_cancel_returns_to_the_existing_composer_draft() {
     rig.ready();
     rig.type_text("kept draft");
     let y = common::side_rows::row_y(&rig, 0);
-    right_click(&mut rig, 120.0, y);
+    rig.right_click(120.0, y);
     rig.click_label("Rename\u{2026}");
     assert!(rig.center_of("Name this session").is_some());
     rig.type_text("Discarded title");
@@ -836,7 +817,7 @@ fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
     let (mut rig, _later) = rig(vec![listing("alpha", vec![with_cwd, finished])]);
     // the first row ("mine", newer) has a new result
     let y = common::side_rows::row_y(&rig, 0);
-    right_click(&mut rig, 120.0, y);
+    rig.right_click(120.0, y);
     for label in [
         "Open",
         "Copy Session ID",
@@ -855,22 +836,22 @@ fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
     // marking it read clears the mark
     assert_eq!(mark_of(&mut rig, "mine"), Mark::NewResult);
     let y = common::side_rows::row_y(&rig, 0);
-    right_click(&mut rig, 120.0, y);
+    rig.right_click(120.0, y);
     rig.click_label("Mark as Read");
     assert_eq!(mark_of(&mut rig, "mine"), Mark::Quiet);
     // and as unread brings it back
     let y = common::side_rows::row_y(&rig, 0);
-    right_click(&mut rig, 120.0, y);
+    rig.right_click(120.0, y);
     assert!(rig.center_of("Mark as Read").is_none());
     rig.click_label("Mark as Unread");
     assert_eq!(mark_of(&mut rig, "mine"), Mark::NewResult);
     // a session with no directory dims that item; Open opens the session
     let y = common::side_rows::row_y(&rig, 1);
-    right_click(&mut rig, 120.0, y);
+    rig.right_click(120.0, y);
     rig.click_label("Copy Session ID");
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("old"));
     let y = common::side_rows::row_y(&rig, 1);
-    right_click(&mut rig, 120.0, y);
+    rig.right_click(120.0, y);
     rig.click_label("Open");
     assert_eq!(
         rig.desk().active_key(),
@@ -878,7 +859,7 @@ fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
     );
     // Escape closes a menu without a pick
     let y = common::side_rows::row_y(&rig, 0);
-    right_click(&mut rig, 120.0, y);
+    rig.right_click(120.0, y);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(rig.center_of("Open").is_none());
 }
@@ -1037,7 +1018,7 @@ fn pane_origins_sidebar_open_uses_the_captured_pane_and_rejects_a_closed_origin(
         rig.desk().open_session(&a);
         rig.nudge();
         let y = common::side_rows::row_y(&rig, 0);
-        right_click(&mut rig, 120.0, y);
+        rig.right_click(120.0, y);
         assert!(rig.center_of("Open").is_some());
         rig.key(
             Key::char(']'),

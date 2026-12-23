@@ -324,6 +324,25 @@ impl Rig {
         self.pump();
     }
 
+    pub fn right_click(&mut self, x: f32, y: f32) {
+        let at = |kind| {
+            Event::Pointer(Pointer {
+                kind,
+                position: (x, y),
+                button: Some(Button::Right),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: ev_host::Time::default(),
+            })
+        };
+        self.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
+        self.pump();
+        self.send(at(PointerKind::Down));
+        self.pump();
+        self.send(at(PointerKind::Up));
+        self.pump();
+    }
+
     /// A click of the middle button at a window point.
     pub fn middle_click(&mut self, x: f32, y: f32) {
         let at = |kind| {

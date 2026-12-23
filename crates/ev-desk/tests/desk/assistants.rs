@@ -735,7 +735,7 @@ fn an_assistant_offers_no_archive() {
     rig.pump();
     for label in ["Assistant, alpha", "Assistant"] {
         for (x, y, w, h) in rig.rects_of(label) {
-            right_click(&mut rig, x + w / 2.0, y + h / 2.0);
+            rig.right_click(x + w / 2.0, y + h / 2.0);
             assert!(rig.rect_of("Archive").is_none(), "{label}");
             rig.key(
                 ev_host::Key::Escape,
@@ -743,23 +743,6 @@ fn an_assistant_offers_no_archive() {
                 ev_host::code::ESCAPE,
             );
         }
-    }
-}
-
-fn right_click(rig: &mut Rig, x: f32, y: f32) {
-    use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
-    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
-    rig.pump();
-    for kind in [PointerKind::Down, PointerKind::Up] {
-        rig.send(Event::Pointer(Pointer {
-            kind,
-            position: (x, y),
-            button: Some(Button::Right),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        }));
-        rig.pump();
     }
 }
 

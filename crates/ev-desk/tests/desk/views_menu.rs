@@ -102,30 +102,10 @@ fn escape_gives_the_keyboard_back_to_the_box() {
     assert_eq!(text, "ab", "typing goes on where it was");
 }
 
-fn right_click(rig: &mut Rig, x: f32, y: f32) {
-    use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
-    let at = |kind| {
-        Event::Pointer(Pointer {
-            kind,
-            position: (x, y),
-            button: Some(Button::Right),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        })
-    };
-    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
-    rig.pump();
-    rig.send(at(PointerKind::Down));
-    rig.pump();
-    rig.send(at(PointerKind::Up));
-    rig.pump();
-}
-
 #[test]
 fn a_right_click_on_a_tab_names_it_in_full_and_offers_close() {
     let mut rig = rig();
-    right_click(&mut rig, 300.0, 18.0);
+    rig.right_click(300.0, 18.0);
     rig.pump();
     // the full title as the menu's first line, then where the session is
     assert!(shown(&rig, "alpha"), "machine");
@@ -232,7 +212,7 @@ fn copying_an_inactive_remote_file_uses_its_captured_identity() {
     let before = files(&mut rig);
     let requests = bus.file_calls();
     let commands = bus.sent();
-    right_click(&mut rig, at.x + at.w / 2.0, at.y + at.h / 2.0);
+    rig.right_click(at.x + at.w / 2.0, at.y + at.h / 2.0);
     rig.pump();
     assert!(
         shown(&rig, "remote-machine"),
@@ -297,7 +277,7 @@ fn copying_from_another_pane_keeps_the_command_pane_and_its_composer() {
     assert_ne!(left, right);
     let focus = rig.script.handler().focused_node_id().unwrap();
     let at = rig.center_of("notes.txt").unwrap();
-    right_click(&mut rig, at.x, at.y);
+    rig.right_click(at.x, at.y);
     let row = common::views::tree_node(&rig, COPY_PATH).unwrap();
     rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
 
@@ -323,7 +303,7 @@ fn closing_the_clean_file_by_shortcut_dismisses_its_menu() {
     assert!(!tab.dirty());
     let serial = tab.serial;
     let at = rig.center_of("notes.md").unwrap();
-    right_click(&mut rig, at.x, at.y);
+    rig.right_click(at.x, at.y);
     assert!(shown(&rig, COPY_PATH));
 
     rig.cmd('w', ev_host::code::W);
@@ -351,7 +331,7 @@ fn an_absolute_file_path_is_copied_in_each_markdown_mode() {
         assert_eq!(rig.desk().file_tabs().shown_tab().unwrap().mode, mode);
         rig.script.host_mut().clipboard = Some("sentinel".into());
         let at = rig.center_of("notes.md").unwrap();
-        right_click(&mut rig, at.x, at.y);
+        rig.right_click(at.x, at.y);
         let row = common::views::tree_node(&rig, COPY_PATH).unwrap();
         rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
         rig.pump();
@@ -371,7 +351,7 @@ fn a_missing_absolute_root_explains_why_copy_is_disabled() {
     rig.settle("the file is requested", |_| bus.file_calls().len() == 1);
     super::md_preview::load(&mut rig, &bus, 0, "Notes\n");
     let at = rig.center_of("notes.txt").unwrap();
-    right_click(&mut rig, at.x, at.y);
+    rig.right_click(at.x, at.y);
     assert!(shown(&rig, "No absolute root"));
     let row = common::views::tree_node(&rig, COPY_PATH).unwrap();
     rig.script.host_mut().clipboard = Some("sentinel".into());
@@ -390,7 +370,7 @@ fn a_non_file_view_tab_does_not_offer_copy_path() {
     rig.pump();
     rig.click_label("Details");
     let at = rig.center_of("Details").unwrap();
-    right_click(&mut rig, at.x, at.y);
+    rig.right_click(at.x, at.y);
     assert!(common::views::tree_node(&rig, "Close Tab").is_some());
     assert!(!shown(&rig, COPY_PATH));
 }
@@ -415,7 +395,7 @@ fn a_queued_tab_menu_close_keeps_its_resource_after_an_earlier_tab_vanishes() {
             .to_owned()
     };
     let at = rig.center_of(&label).expect("the middle tab");
-    right_click(&mut rig, at.x, at.y);
+    rig.right_click(at.x, at.y);
     rig.pump();
     let at = rig.desk().tabs().find(&keys[0]).unwrap();
     rig.desk().close_tab(at);

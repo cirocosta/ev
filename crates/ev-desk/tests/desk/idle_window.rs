@@ -13,7 +13,7 @@ use common::rest::assert_rests;
 use common::{Bus, Rig, calm};
 use ev_desk::app::Setup;
 use ev_draw::geom::Rect;
-use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
+use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
 use ev_live::{Firehose, Params, SessionKey, Status, SyntheticTerminals};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -67,25 +67,6 @@ fn escape(rig: &mut Rig) {
 
 fn click_at(rig: &mut Rig, rect: Rect) {
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-}
-
-fn right_click(rig: &mut Rig, x: f32, y: f32) {
-    let at = |kind| {
-        Event::Pointer(Pointer {
-            kind,
-            position: (x, y),
-            button: Some(Button::Right),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        })
-    };
-    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
-    rig.pump();
-    rig.send(at(PointerKind::Down));
-    rig.pump();
-    rig.send(at(PointerKind::Up));
-    rig.pump();
 }
 
 /// Moves the pointer off every control, where it rests in the real
@@ -179,7 +160,7 @@ fn an_open_menu_panel_or_picker_rests() {
     rig.click_label("Notification center");
 
     let y = common::side_rows::row_y(&rig, 0);
-    right_click(&mut rig, 120.0, y);
+    rig.right_click(120.0, y);
     assert!(
         rig.center_of("Copy Session ID").is_some(),
         "the row menu is open"
