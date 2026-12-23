@@ -28,6 +28,8 @@ pub struct Args {
     values: BTreeMap<String, String>,
     booleans: BTreeSet<String>,
     present: BTreeSet<String>,
+    /// Number of positional words before the actual `--` delimiter.
+    literal_from: Option<usize>,
 }
 
 impl Args {
@@ -60,6 +62,7 @@ impl Args {
                 continue;
             }
             if word == "--" {
+                parsed.literal_from = Some(parsed.words.len());
                 literal = true;
                 continue;
             }
@@ -182,6 +185,11 @@ impl Args {
         self.values.insert("remote".into(), machine);
     }
 
+    /// Only a parsed separator (not a flag value) makes a prompt literal.
+    pub fn literal_from(&self) -> Option<usize> {
+        self.literal_from
+    }
+
     pub fn get(&self, name: &str) -> &str {
         self.values.get(name).map_or("", String::as_str)
     }
@@ -264,6 +272,17 @@ mod tests {
             &["status"],
             &["top-level"],
         )
+    }
+
+    #[test]
+    fn the_literal_boundary_is_not_an_option_value() {
+        let parsed = parse(&["--model", "--", "projects", "list"]).unwrap();
+        assert_eq!(parsed.get("model"), "--");
+        assert_eq!(parsed.literal_from(), None);
+        let parsed = parse(&["--model", "m", "--", "projects", "list"]).unwrap();
+        assert_eq!(parsed.literal_from(), Some(0));
+        let parsed = parse(&["projects", "--", "list"]).unwrap();
+        assert_eq!(parsed.literal_from(), Some(1));
     }
 
     #[test]

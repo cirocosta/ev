@@ -8,6 +8,7 @@ ev: a coding agent whose sessions live on a server
 
 Usage:
   ev [flags] [PROMPT]                Start an interactive session
+  Without a terminal, use ev ask, a quoted prompt, or ev -- ...
   ev ask \"Explain this repository\"   Print one answer
   ev show --answer last              Read the latest answer
   ev resume last                     Return to the latest session
