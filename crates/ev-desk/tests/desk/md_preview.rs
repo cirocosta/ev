@@ -303,6 +303,33 @@ fn opening_a_source_location_leaves_a_visible_companion_in_place() {
 }
 
 #[test]
+fn returning_before_the_preview_has_the_edit_leaves_the_editor() {
+    let (mut rig, _) = with_file("notes.md", &sectioned_text());
+    let editor = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    wait_for_draw(&mut rig, "companion paints");
+    rig.preview_shortcut();
+    let gate = rig.desk().md_gate().clone();
+    gate.hold(true);
+    let edited = format!("{}\nA new ending.\n", sectioned_text());
+    common::editor::replace_file_text(&mut rig, edited).goto_line(0);
+    rig.nudge();
+    let tab = rig.desk().shown_file_tab_mut().unwrap();
+    tab.host.editor_mut().scroll_to_line(200);
+    rig.nudge();
+    rig.preview_shortcut();
+    rig.preview_shortcut();
+    rig.nudge();
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    let top = |rig: &mut Rig| {
+        let tab = rig.desk().shown_file_tab_mut().unwrap();
+        tab.host.editor().visible_lines().start
+    };
+    assert_eq!(top(&mut rig), 200);
+    gate.hold(false);
+}
+
+#[test]
 fn returning_to_the_editor_near_eof_does_not_move_the_companion() {
     let (mut rig, _) = with_file("notes.md", &sectioned_text());
     rig.preview_shortcut();

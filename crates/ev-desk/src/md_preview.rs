@@ -843,8 +843,11 @@ impl MdPreview {
     }
 
     /// The line of the file at the top of the view: the piece the view is
-    /// anchored on.
+    /// anchored on. None while it still waits to show another line.
     pub fn top_line(&self) -> Option<u32> {
+        if self.want_line.is_some() {
+            return None;
+        }
         let doc = self.document();
         let surface = self.view.surface();
         match surface.anchor() {
