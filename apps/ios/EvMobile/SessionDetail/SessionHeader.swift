@@ -18,21 +18,11 @@ struct SessionHeader: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // the accessory buttons can fill the navigation bar; give the
-            // title and model a full-width row that does not compete with them.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                title
-                    .padding(.horizontal, Space.card)
-                    .padding(.vertical, Space.tight)
-                    .background(Theme.background)
-            }
             .toolbar {
-                // stands where the bar would repeat the title. removing the
-                // title is not enough: a page that showed one while it
-                // loaded, as the assistant's does, keeps it.
-                ToolbarItem(placement: .principal) {
-                    Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
-                }
+                // everything between the back button and the buttons at the
+                // right is the title's: it starts at the left of that room,
+                // so a long one is cut late and no line is spent on it.
+                ToolbarItem(placement: .principal) { title }
                 ToolbarItem(placement: .topBarTrailing) {
                     SessionMenu(
                         model: model,
@@ -41,6 +31,13 @@ struct SessionHeader: ViewModifier {
                         rename: { renaming = true }
                     )
                 }
+            }
+            // the bar lets the text that scrolls under it show faintly, right
+            // around the title: the page's own color stands behind the bar.
+            .overlay(alignment: .top) {
+                Color.clear.frame(height: 0)
+                    .background(Theme.background, ignoresSafeAreaEdges: .top)
+                    .accessibilityHidden(true)
             }
             // a sheet, not a pushed page: the session's page stays where
             // it is beneath it, so its stream, a turn at work, a live
@@ -66,7 +63,7 @@ struct SessionHeader: ViewModifier {
         Button {
             showing = true
         } label: {
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: Space.tight) {
                     Text(model.title)
                         .font(.headline)
@@ -83,7 +80,7 @@ struct SessionHeader: ViewModifier {
                         .lineLimit(1)
                 }
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

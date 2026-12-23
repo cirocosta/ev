@@ -42,7 +42,10 @@ final class ChapterOutboxTests: XCTestCase {
             feed.swipeUp(velocity: .slow)
             keep("session-bottom-edge-\(look)", of: app)
             XCTAssertFalse(title.frame.intersects(badge.frame), "The title should not sit under the question badge")
-            XCTAssertGreaterThan(title.frame.width, 240, "The title and model need room to be read")
+            let back = app.navigationBars.buttons.firstMatch.frame
+            XCTAssertLessThan(title.frame.minX - back.maxX, 24, "The title starts beside the back button")
+            XCTAssertEqual(title.frame.midY, back.midY, accuracy: 4, "on the same line")
+            XCTAssertGreaterThan(title.frame.width, 100, "and takes the room up to the badge")
             app.terminate()
         }
     }
