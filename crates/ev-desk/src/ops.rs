@@ -623,7 +623,7 @@ impl Desk {
                 }
             }
             Action::FocusComposer => {
-                if let Some(start) = &mut self.start {
+                if let Some(start) = self.start.as_mut().filter(|_| self.home_shown) {
                     // Home's message box is the box on screen
                     start.focus = true;
                     self.again = true;

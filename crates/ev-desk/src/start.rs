@@ -362,6 +362,15 @@ impl Start {
                 .all(|m| m.kind() == MentionKind::Machine)
     }
 
+    /// Where the words that are not sent yet begin: after the message of a
+    /// session on its way.
+    pub(crate) fn next_message_at(&self) -> usize {
+        self.sent
+            .as_ref()
+            .filter(|(sent, _)| self.message.text().starts_with(sent.as_str()))
+            .map_or(0, |(sent, _)| sent.len())
+    }
+
     /// The picks Home starts from on the machine it now targets: the
     /// ones last made there, else none, so that machine's defaults apply.
     /// A permission picked on another machine would override them in the
@@ -1083,10 +1092,15 @@ impl Desk {
         self.keep_start_text(start);
     }
 
-    /// Puts a blank Home away as another tab is shown. One with words,
-    /// images or a session on its way stays in its tab.
+    /// Puts a blank Home away as another tab is shown, and the directory
+    /// page, whose path comes back. One with words, images or a session on
+    /// its way stays in its tab.
     pub(crate) fn drop_blank_start(&mut self) {
-        if self.home_is_blank() {
+        let directory = self
+            .start
+            .as_ref()
+            .is_some_and(|start| start.kind == Kind::Directory && start.prep.is_none());
+        if directory || self.home_is_blank() {
             self.drop_start();
         }
     }
@@ -3119,9 +3133,19 @@ impl Desk {
 }
 
 #[cfg(test)]
-mod picks_tests {
+mod tests {
     use super::{Kind, Start};
     use crate::record::workbench::HomePicks;
+
+    #[test]
+    fn a_block_goes_after_the_message_that_is_on_its_way() {
+        let mut start = Start::new(Kind::Home);
+        start.message.set_text("fix the bug");
+        assert_eq!(start.next_message_at(), 0);
+        start.sent = Some(("fix the bug".into(), "fix the bug".into()));
+        start.message.set_text("fix the bug and more");
+        assert_eq!(start.next_message_at(), "fix the bug".len());
+    }
 
     #[test]
     fn home_takes_only_the_picks_of_the_machine_it_targets() {

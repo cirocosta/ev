@@ -481,7 +481,8 @@ impl Desk {
     fn start_from_context(&mut self, record: &ev_live::ArchiveRecord) {
         self.open_home();
         if let Some(start) = &mut self.start {
-            start.message.select(0, 0);
+            let at = start.next_message_at();
+            start.message.select(at, at);
             start.message.insert(&crate::archives::context(record));
             start.refs.follow_edits(&start.message);
             let end = start.message.text().len();

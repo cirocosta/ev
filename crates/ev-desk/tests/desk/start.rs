@@ -1797,12 +1797,16 @@ fn a_first_message_goes_out_when_the_reader_shows_another_tab_meanwhile() {
 }
 
 /// Words on Home stay in their tab when another one is shown; a blank
-/// Home still makes way.
+/// Home, or the directory page, still makes way.
 #[test]
-fn only_a_blank_home_closes_when_another_tab_is_shown() {
+fn only_a_page_without_words_closes_when_another_tab_is_shown() {
     let (mut rig, _ledger) = rig();
     let first = SessionKey::new("alpha", "first");
     rig.desk().open_session(&first);
+    rig.desk().open_directory_page();
+    rig.nudge();
+    rig.desk().activate_tab(0);
+    assert_eq!(page(&mut rig), None);
     for (words, left) in [("", None), ("half a thought", Some("home"))] {
         rig.cmd('n', code::N);
         rig.type_text(words);
@@ -1811,6 +1815,11 @@ fn only_a_blank_home_closes_when_another_tab_is_shown() {
         rig.nudge();
         assert_eq!(page(&mut rig), left, "{words:?}");
     }
+    // Home is behind the conversation, whose box has the keyboard
+    rig.cmd('l', code::L);
+    rig.type_text("for the session");
+    assert_eq!(rig.composer_text(), "for the session");
+    assert_eq!(rig.desk().start_message(), Some("half a thought"));
 }
 
 /// The events of turn `n` of a started session: `prompt` and `answer`.
