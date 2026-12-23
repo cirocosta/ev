@@ -79,6 +79,7 @@ async fn input_route(
     inner: &Inner,
     session: &SessionKey,
     binding: Option<&crate::SubmitBinding>,
+    guarded_answer: bool,
 ) -> Result<super::registry::Routed, RequestError> {
     let machine = &session.machine;
     let route = if let Some(binding) = binding {
@@ -107,6 +108,12 @@ async fn input_route(
     }
     if !inner.registry.holds_capabilities(machine, &route) {
         return Err(RequestError::new(crate::source::START_ROUTE_LOST));
+    }
+    if guarded_answer && !support.guarded_answer {
+        inner.registry.recheck_capabilities(machine, &route);
+        return Err(RequestError::new(
+            "Upgrade the server to decline this question safely; nothing was sent",
+        ));
     }
     Ok(route)
 }
@@ -144,7 +151,8 @@ pub(super) async fn run_submit(
             "This command does not support a session binding.",
         ));
     }
-    let transport = input_route(&inner, &session, Some(&binding))
+    let guarded_answer = matches!(command, Command::DeclineQuestion { .. });
+    let transport = input_route(&inner, &session, Some(&binding), guarded_answer)
         .await?
         .transport;
     let result = if let Command::Planning { enabled } = command {
@@ -936,7 +944,7 @@ async fn fork_work(
     if binding.is_some_and(|b| b.incarnation() != source_incarnation.as_deref()) {
         return Err(RequestError::new("The selected source session changed."));
     }
-    let route = input_route(inner, &source, binding).await?;
+    let route = input_route(inner, &source, binding, false).await?;
     let client = inner
         .registry
         .client_on_route(&source.machine, &route)
@@ -1689,7 +1697,7 @@ pub(super) async fn upload(
         .incarnation()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| failed("The session incarnation is unavailable."))?;
-    let route = input_route(&inner, &session, Some(&binding))
+    let route = input_route(&inner, &session, Some(&binding), false)
         .await
         .map_err(|error| failed(&error.to_string()))?;
     let mut attachment = route

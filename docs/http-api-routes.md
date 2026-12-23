@@ -190,11 +190,11 @@ Approval: `approval` waiting ID, `approved` Boolean, optional `reason`. Approval
 
 ### `question.answer`
 
-Question: `question` waiting ID, optional `answers` in query order (`options` zero-based indexes and/or `text`), or empty/omitted answers with nonblank `reason` to withdraw. An explicit human decline uses `reason: "The user declined to answer."` and no replies. Add `guard: {"expected_incarnation":"…","turn":"…"}` to require that the same session life, turn, and question are still waiting. A guarded answer cannot take control; repeating it after resolution conflicts without another write. These commands settle blocking questions, not [nonblocking cards](#nonblocking-session-questions).
+Question: `question` waiting ID, optional `answers` in query order (`options` zero-based indexes and/or `text`), or empty/omitted answers with nonblank `reason` to withdraw. An explicit human decline uses `reason: "The user declined to answer."` and no replies. When the owner advertises `guarded-answer-v1`, add `guard: {"expected_incarnation":"…","turn":"…"}` to require that the same session life, turn, and question are still waiting. A guarded answer cannot take control; repeating it after resolution conflicts without another write. These commands settle blocking questions, not [nonblocking cards](#nonblocking-session-questions).
 
 ### Take control with a decision
 
-Optional `take_control` records a new valid local decision and then transfers control under the lock. Pending delegated approval requiring transfer conflicts; use an explicit claim only after user confirmation. Stale targets conflict unless the journal already records the same approval value or answers for the same target; the match ignores caller and, for approvals only, reason; it returns `200` without another write or transfer, and is not validation of a new withdrawal. The historical outcome can survive a failed storage response even though no takeover occurred.
+Optional `take_control` records a new valid local decision and then transfers control under the lock. Pending delegated approval requiring transfer conflicts; use an explicit claim only after user confirmation. Stale targets conflict unless the journal already records the same approval value or answers for the same target; the match ignores caller and reason; it returns `200` without another write or transfer, and is not validation of a new withdrawal. The historical outcome can survive a failed storage response even though no takeover occurred.
 
 ### `settings.change`
 

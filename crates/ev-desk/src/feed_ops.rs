@@ -464,12 +464,14 @@ impl Desk {
             None
         };
         let presented = action.and_then(|action| tab.data.presented_binding(hub, action));
-        let turn_presented = (out.escape
-            || out.action.is_some()
-            || out.steer.is_some()
-            || out.answer.decline.is_some())
-        .then(|| tab.data.presented_binding(hub, PresentedAction::Turn))
-        .flatten();
+        let turn_presented = (out.escape || out.action.is_some() || out.steer.is_some())
+            .then(|| tab.data.presented_binding(hub, PresentedAction::Turn))
+            .flatten();
+        let decline_presented = out.answer.decline.as_ref().and_then(|_| {
+            tab.data
+                .presented_binding(hub, PresentedAction::DeclineQuestion)
+                .filter(|binding| binding.incarnation().is_some())
+        });
         let key = tab.key.clone();
         // a question that waits comes first; a card's reply panel only
         // while none does
@@ -609,11 +611,12 @@ impl Desk {
                 })
         };
         if let Some(id) = &out.answer.decline {
-            if card.is_none()
-                && question.is_some_and(|q| q.id == *id)
-                && let (Some(turn), Some(binding)) = (&snap.open_turn, &turn_presented)
+            if snap.question.as_ref().is_some_and(|q| q.id == *id)
+                && let (Some(turn), Some(binding)) = (&snap.open_turn, decline_presented)
             {
-                composer.decline_question(hub, &key, id, turn, binding.clone());
+                composer.decline_question(hub, &key, id, turn, binding);
+            } else {
+                composer.say("Wait for the displayed question to catch up; nothing was sent.");
             }
         } else if let Some(question) = question {
             let at = composer.form.step();

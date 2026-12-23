@@ -2578,7 +2578,6 @@ impl Session {
             text(e, "type") == "answer"
                 && text(&e["answer"], "question") == question
                 && e["answer"]["answers"] == answer["answers"]
-                && text(&e["answer"], "reason") == text(&answer, "reason")
         };
         if owner.state.question.as_ref().map(|q| text(q, "id")) != Some(question) {
             // a retry of a recorded answer succeeds; question ids are random,

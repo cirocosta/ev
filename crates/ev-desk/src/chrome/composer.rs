@@ -2476,6 +2476,7 @@ impl Composer {
         ));
         self.answered = Some(question.into());
         self.error = None;
+        self.notice = None;
     }
 
     /// Sends the answer: one reply per query, the last step's. Takes

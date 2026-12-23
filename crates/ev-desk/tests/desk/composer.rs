@@ -917,8 +917,32 @@ fn decline_uses_the_displayed_blocking_question_without_claiming() {
     let sent = bus.sent();
     assert!(
         matches!(sent.as_slice(), [Command::DeclineQuestion { question, turn }]
-        if question == "q1" && !turn.is_empty())
+        if question == "q1" && turn == "t1")
     );
+}
+
+#[test]
+fn decline_reports_stale_question_or_missing_binding() {
+    use ev_desk::chrome::{answer, composer::Outcome};
+
+    for (journal, id) in [
+        (common::with_incarnation(&head("question", 6)), "old-q"),
+        (head("question", 6), "q1"),
+    ] {
+        let (mut rig, bus) = Rig::with_bus(&journal);
+        rig.desk().composer_outcome(&Outcome {
+            answer: answer::Out {
+                decline: Some(id.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert!(bus.sent().is_empty());
+        assert_eq!(
+            rig.desk().feed().unwrap().composer.notice(),
+            Some("Wait for the displayed question to catch up; nothing was sent.")
+        );
+    }
 }
 
 #[test]

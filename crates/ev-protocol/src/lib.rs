@@ -12,6 +12,9 @@ pub const API: u32 = 9;
 /// targeted interrupts and control transfer on fresh input admission.
 pub const SESSION_INPUTS_CAPABILITY: &str = "session-inputs-v3";
 
+/// Blocking question answers can name the expected incarnation and turn.
+pub const GUARDED_ANSWER_CAPABILITY: &str = "guarded-answer-v1";
+
 /// Bounded, newest-first session pages.
 pub const SESSION_PAGE_CAPABILITY: &str = "session-page-v1";
 pub const DEFAULT_SESSION_PAGE_SIZE: usize = 50;
