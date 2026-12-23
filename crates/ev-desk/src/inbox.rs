@@ -213,7 +213,10 @@ impl Notices {
         self.view.more = self.snap.len() - shown;
         self.view.more_text.clear();
         if self.view.more > 0 {
-            self.view.more_text = format!("{} older notifications are not listed", self.view.more);
+            self.view.more_text = match self.view.more {
+                1 => "1 older notification is not listed".to_owned(),
+                more => format!("{more} older notifications are not listed"),
+            };
         }
         self.view.header.clear();
         if !self.snap.is_empty() {
