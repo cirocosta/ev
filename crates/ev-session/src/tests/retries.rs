@@ -83,6 +83,7 @@ fn a_repeated_answer_succeeds_and_a_different_one_conflicts() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[allow(clippy::too_many_lines)] // one retry scenario, told in order
 #[test]
 fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
     for (target, record) in [("question", "answer"), ("approval", "decision")] {
