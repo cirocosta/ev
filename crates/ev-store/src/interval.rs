@@ -281,6 +281,22 @@ impl Record {
         Ok(())
     }
 
+    /// Clear a binding its owner proved was never admitted and will not be
+    /// under this input id. The occurrence waits again while it is current.
+    fn release(&mut self, binding: &Binding, now: i64) -> Result<()> {
+        if !self.interval.paused
+            && self.bound_revision == Some(self.interval.revision)
+            && binding.occurrence.expires.is_none_or(|expiry| now < expiry)
+            && self
+                .interval
+                .pending
+                .is_none_or(|pending| pending.due <= binding.occurrence.due)
+        {
+            self.interval.pending = Some(binding.occurrence);
+        }
+        self.complete_binding(binding, None)
+    }
+
     fn has_run_capacity(&self) -> bool {
         self.budget
             .is_some_and(|budget| budget.admitted < budget.limit)
@@ -352,6 +368,13 @@ impl DispatchGuard {
         self.record.complete_binding(binding, admission)?;
         let bytes = serde_json::to_vec_pretty(&self.record)?;
         fs::replace(&self.path, &bytes)
+    }
+
+    /// Give the occurrence back. The caller holds the owner lock and has
+    /// proved, under it, that the journal cannot hold this input.
+    pub fn release(mut self, binding: &Binding, now: i64) -> Result<()> {
+        self.record.release(binding, now)?;
+        fs::replace(&self.path, &serde_json::to_vec_pretty(&self.record)?)
     }
 }
 
@@ -475,6 +498,15 @@ impl Store {
     /// owner and checking its durable receipt and any journal or storage
     /// uncertainty. Expiry or a missing receipt alone does not justify clearing.
     pub fn expired_binding_guard(&self, binding: &Binding, now: i64) -> Result<DispatchGuard> {
+        if binding.occurrence.expires.is_none_or(|expiry| now < expiry) {
+            return Err(Error::Conflict("schedule binding is not expired".into()));
+        }
+        self.binding_guard(binding)
+    }
+
+    /// Lock the schedule while it still holds exactly `binding`. No dispatch
+    /// of it is in flight while the guard lives.
+    pub fn binding_guard(&self, binding: &Binding) -> Result<DispatchGuard> {
         let parent = self
             .path
             .parent()
@@ -488,10 +520,8 @@ impl Store {
         let record = self
             .read()?
             .ok_or_else(|| Error::Conflict("schedule changed; reload and retry".into()))?;
-        if record.bound.as_ref() != Some(binding)
-            || binding.occurrence.expires.is_none_or(|expiry| now < expiry)
-        {
-            return Err(Error::Conflict("schedule binding is not expired".into()));
+        if record.bound.as_ref() != Some(binding) {
+            return Err(Error::Conflict("schedule binding changed".into()));
         }
         Ok(DispatchGuard {
             _lock: lock,
@@ -841,16 +871,11 @@ impl Store {
             }
             let receipt = prove(old, old_incarnation, record.bound.as_ref())?;
             if let Some(binding) = record.bound.clone() {
-                if receipt.is_none()
-                    && binding.occurrence.expires.is_none_or(|expiry| now < expiry)
-                    && record
-                        .interval
-                        .pending
-                        .is_none_or(|pending| pending.due <= binding.occurrence.due)
-                {
-                    record.interval.pending = Some(binding.occurrence);
+                if receipt.is_none() {
+                    record.release(&binding, now)?;
+                } else {
+                    record.complete_binding(&binding, receipt)?;
                 }
-                record.complete_binding(&binding, receipt)?;
             } else if receipt.is_some() {
                 return Err(invalid("receipt without a bound occurrence"));
             }

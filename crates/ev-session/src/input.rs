@@ -11,6 +11,8 @@ use ev_protocol::command::{InputStatus, SubmitOptions};
 pub enum IntervalDispatchError {
     Store(ev_store::Error),
     Admission(SessionError),
+    /// The session has a turn or queued input, so nothing was bound.
+    Busy,
     EmptyAdmission,
     /// The input was admitted, but clearing its durable binding failed.
     Cleanup {
@@ -25,6 +27,7 @@ impl IntervalDispatchError {
         match self {
             Self::Store(error) | Self::Cleanup { error, .. } => error.to_string(),
             Self::Admission(error) => error.message.clone(),
+            Self::Busy => "the session is not idle".into(),
             Self::EmptyAdmission => "the session admitted nothing".into(),
         }
     }
@@ -103,12 +106,20 @@ impl Session {
             if let Some(receipt) = self.recover_interval_binding(store, &record, binding)? {
                 return Ok(receipt);
             }
+            if self.busy() {
+                self.release_unadmitted(store, binding, now)?;
+                return Err(IntervalDispatchError::Busy);
+            }
             (record.clone(), binding.clone(), revision)
         } else {
             if record.interval.revision() != revision {
                 return Err(IntervalDispatchError::Store(ev_store::Error::Conflict(
                     "schedule revision changed".into(),
                 )));
+            }
+            // before binding: a bound occurrence refuses every edit.
+            if self.busy() {
+                return Err(IntervalDispatchError::Busy);
             }
             let (binding, bound_revision) = store
                 .bind_granted(
@@ -135,6 +146,43 @@ impl Session {
             (record, binding, revision)
         };
         self.dispatch_interval_binding(client, store, &record, &binding, revision, now)
+    }
+
+    fn busy(&self) -> bool {
+        let owner = lock(&self.inner);
+        // an unwritten record may be this very input; submitting repairs it.
+        !owner.journal.pending()
+            && (owner.state.turn.is_some() || !owner.state.queue().is_empty())
+    }
+
+    /// Release a binding if this loaded owner proves it was not admitted.
+    /// Answers false, keeping it, when that cannot be proved.
+    pub(crate) fn release_unadmitted(
+        &self,
+        store: &ev_store::interval::Store,
+        binding: &ev_store::interval::Binding,
+        now: i64,
+    ) -> std::result::Result<bool, IntervalDispatchError> {
+        // the schedule lock first, as dispatch takes them.
+        let guard = store
+            .binding_guard(binding)
+            .map_err(IntervalDispatchError::Store)?;
+        let input = self
+            .interval_binding_input(binding)
+            .map_err(IntervalDispatchError::Admission)?;
+        let owner = lock(&self.inner);
+        check_loaded(&owner).map_err(IntervalDispatchError::Admission)?;
+        if owner.journal.pending()
+            || recorded(&owner, &input, Some(&binding.incarnation), None)
+                .map_err(IntervalDispatchError::Admission)?
+                .is_some()
+        {
+            return Ok(false);
+        }
+        guard
+            .release(binding, now)
+            .map_err(IntervalDispatchError::Store)?;
+        Ok(true)
     }
 
     /// Dispatch one already-bound occurrence without rebinding it on failure.
@@ -801,6 +849,90 @@ mod idle_tests {
     }
 
     #[test]
+    fn a_busy_session_leaves_the_schedule_free_to_revise() {
+        let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
+        std::fs::create_dir(&root).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let script = Script::default();
+        script.release.store(false, Ordering::Release);
+        let mut config = private_config(root.join("sessions"));
+        config.runtime = Some(Arc::new(script.clone()));
+        let manager = Manager::open(config).unwrap();
+        let session = manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                vec!["PATH=/usr/bin:/bin".into()],
+                Settings {
+                    provider: "test".into(),
+                    model: "test-model".into(),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        let incarnation = lock(&session.inner)
+            .state
+            .view
+            .session
+            .incarnation
+            .clone()
+            .unwrap();
+        let store = ev_store::interval::Store::open(root.join("schedule.json"));
+        store.create(0, 60, 1).unwrap();
+        store
+            .grant(
+                &store.read().unwrap().unwrap(),
+                "scheduled".into(),
+                session.id(),
+                incarnation.clone(),
+                600,
+                0,
+            )
+            .unwrap();
+        session.submit("desk", input("the person's own")).unwrap();
+        assert!(
+            session
+                .tick_interval("interval", &store, &incarnation, 1, 0)
+                .is_err()
+        );
+        assert!(store.read().unwrap().unwrap().bound.is_none());
+        // a binding left by a crash is given back too, with its occurrence.
+        let granted = store.read().unwrap().unwrap();
+        store
+            .bind_granted(&granted, 0, new_id(), session.id(), incarnation.clone())
+            .unwrap();
+        assert!(
+            session
+                .tick_interval("interval", &store, &incarnation, 1, 0)
+                .is_err()
+        );
+        let record = store.read().unwrap().unwrap();
+        assert!(record.bound.is_none());
+        assert_eq!(record.interval.pending().unwrap().due, 0);
+        store
+            .revise(
+                ev_store::interval::Revision {
+                    revision: 1,
+                    first_due: 60,
+                    interval: 60,
+                    expires: 600,
+                    instruction: "new".into(),
+                },
+                0,
+            )
+            .unwrap();
+        script.release.store(true, Ordering::Release);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn idle_submission_replays_while_busy_and_rejects_new_input() {
         let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
         std::fs::create_dir(&root).unwrap();
@@ -952,21 +1084,22 @@ mod idle_tests {
                 0,
             )
             .unwrap();
-        assert!(
-            session
-                .tick_interval("client", &second, &binding.incarnation, 1, 0)
-                .is_err()
-        );
-        let retained = second.read().unwrap().unwrap().bound.unwrap();
-        assert!(
-            session
-                .tick_interval("client", &second, &binding.incarnation, 1, 0)
-                .is_err()
-        );
-        assert_eq!(
-            second.read().unwrap().unwrap().bound,
-            Some(retained.clone())
-        );
+        assert!(matches!(
+            session.tick_interval("client", &second, &binding.incarnation, 1, 0),
+            Err(IntervalDispatchError::Busy)
+        ));
+        let granted = second.read().unwrap().unwrap();
+        assert!(granted.bound.is_none());
+        // one bound before the session got busy, as a crash leaves it.
+        let (retained, _) = second
+            .bind_granted(
+                &granted,
+                0,
+                new_id(),
+                binding.session.clone(),
+                binding.incarnation.clone(),
+            )
+            .unwrap();
         assert!(
             session
                 .tick_interval("client", &second, &new_id(), 1, 60)
