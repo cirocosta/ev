@@ -270,7 +270,7 @@ impl Act {
         // subsequent observation is read-only, even on a replacement route.
         if !out.asked
             && (out.scope != *scope
-                || out.write.expected_login != self.offer.login
+                || out.write.expected_login.as_ref() != Some(&self.offer.login)
                 || out.write.number != self.offer.number
                 || !self.offer.permits(&out.write.change))
         {
@@ -414,7 +414,7 @@ impl Act {
             let write = PullWrite {
                 id: ev_client::new_input_id(),
                 number: self.offer.number,
-                expected_login: self.offer.login.clone(),
+                expected_login: Some(self.offer.login.clone()),
                 change,
             };
             self.write = Some(Outgoing {
