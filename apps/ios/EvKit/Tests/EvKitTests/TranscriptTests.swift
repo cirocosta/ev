@@ -66,6 +66,7 @@ func fold(_ name: String) throws -> Transcript {
     #expect(questions.count == 2)
     #expect(questions[0].question.questions.first?.question == "Which framework?")
     #expect(questions[0].answer?.answers.map(\.options) == [[0], [0, 2]])
+    #expect(questions[0].answer?.fromAssistant == false)
     #expect(questions[1].answer?.answers.isEmpty == true)
     #expect(questions[1].answer?.reason == "withdrawn")
     // the `ask` calls show as questions, not as tool rows.

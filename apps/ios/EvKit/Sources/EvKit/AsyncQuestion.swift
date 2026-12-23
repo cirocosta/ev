@@ -105,6 +105,7 @@ public struct AsyncOperation: Decodable, Sendable {
     public var operationID: String
     public var action: AsyncAction
     public var input: String
+    public let origin: String?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -112,10 +113,11 @@ public struct AsyncOperation: Decodable, Sendable {
         operationID = c.lenient(.operationID, "")
         action = try c.decode(AsyncAction.self, forKey: .action)
         input = c.lenient(.input, "")
+        origin = c.lenient(.origin, nil)
     }
 
     enum CodingKeys: String, CodingKey {
-        case question, action, input
+        case question, action, input, origin
         case operationID = "operation_id"
     }
 }
@@ -254,6 +256,7 @@ public struct AsyncQuestionItem: Sendable {
     public var status: AsyncStatus = .open
     /// The answer the owner accepted, once a Reply was.
     public var answers: [Reply]?
+    public var fromAssistant = false
     /// The latest queued input carrying the answer: what Resume names.
     public var attempt: String?
     /// Taken by a turn that then ended without success: not resumable.
@@ -332,6 +335,7 @@ public struct AsyncCards: Sendable {
             update(op.question, &items, &moved) {
                 if case let .reply(answers) = op.action {
                     $0.answers = answers
+                    $0.fromAssistant = op.origin != nil
                 }
                 $0.attempt = op.input
                 $0.status = .replyQueued

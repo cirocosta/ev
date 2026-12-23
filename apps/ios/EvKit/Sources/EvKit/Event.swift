@@ -459,14 +459,16 @@ public struct Answer: Decodable, Sendable {
     /// Empty when the question was withdrawn.
     public var answers: [Reply]
     public var reason: String
+    public let fromAssistant: Bool
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         question = c.lenient(.question, "")
         answers = c.lenient(.answers, [])
         reason = c.lenient(.reason, "")
+        fromAssistant = (try? c.decode([String: JSONValue].self, forKey: .delegated)) != nil
     }
 
-    enum CodingKeys: String, CodingKey { case question, answers, reason }
+    enum CodingKeys: String, CodingKey { case question, answers, reason, delegated }
 }
 
 public struct TurnEnd: Decodable, Sendable {

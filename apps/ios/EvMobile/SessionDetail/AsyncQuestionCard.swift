@@ -84,9 +84,11 @@ struct AsyncQuestionCard: View {
                             .foregroundStyle(Theme.inkDim)
                     }
                     if let answers = item.answers, i < answers.count {
-                        Text(q.describe(answers[i]))
+                        let words = q.describe(answers[i])
+                        let shown = item.fromAssistant && !words.isEmpty ? "From the assistant: \(words)" : words
+                        Text(shown)
                             .font(.aside.weight(.medium))
-                            .accessibilityLabel("Answer: \(q.describe(answers[i]))")
+                            .accessibilityLabel("Answer: \(shown)")
                     } else if !q.options.isEmpty {
                         Text(q.options.map { $0.recommended ? "\($0.title) (suggested)" : $0.title }
                             .joined(separator: " · "))

@@ -326,8 +326,9 @@ struct QuestionRow: View {
                             .foregroundStyle(Theme.inkDim)
                             .accessibilityLabel("Question: \(String(inlineMarkdown(q.question).characters))")
                         if let answer = item.answer, i < answer.answers.count {
-                            Text(describe(q, answer.answers[i]))
-                                .accessibilityLabel("Answer: \(describe(q, answer.answers[i]))")
+                            let words = describe(q, answer.answers[i])
+                            let shown = answer.fromAssistant && !words.isEmpty ? "From the assistant: \(words)" : words
+                            Text(shown).accessibilityLabel("Answer: \(shown)")
                         }
                     }
                     .accessibilityElement(children: .combine)
