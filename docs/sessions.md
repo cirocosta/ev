@@ -123,12 +123,16 @@ that the work is finished or that it is safe to archive.
 ### Edit session metadata on demand
 
 The standing assistant can propose local title and summary edits in
-`session_update`. A controller must approve the exact batch, including
+`session_update`. You must approve the exact batch, including
 replacement of any human-set title. Review the full approval details before
 deciding. Each target has its own outcome: if a supplied field changed, the
 server refuses both fields for that target, but may apply other rows. Omitted
 fields stay unchanged. A saved summary includes the target journal sequence
 it covers and the assistant that saved it.
+
+The assistant needs no control of its own session for any of these
+operations, but a change of control after it proposes one refuses it. One
+approval shows at most 4 KiB; a delegated summary is at most 2 KiB.
 
 Delegated edits require a loaded target without a controller. They neither
 load a dormant target nor claim control or start a turn. A too-large batch
@@ -143,7 +147,7 @@ reply. The assistant's ordinary self-edit path is unchanged.
 
 ### Ask the assistant to submit a follow-up
 
-`session_submit` asks the controller to approve one exact ordinary-text
+`session_submit` asks you to approve one exact ordinary-text
 input to a loaded local session. Queue may start an idle session; steer
 requires the observed running turn and never becomes a queued follow-up.
 The target receives attributed assistant text, not a human message or a
@@ -155,6 +159,31 @@ Acceptance records the input, not delivery or turn completion. An exact
 retry can return the original admission and the input's current state. If
 the outcome is uncertain, keep the original operation ID, target, mode,
 turn, and text. Do not submit a fresh duplicate.
+
+A retry is answered from the target's records, even after someone claimed
+or closed it, or the server unloaded it. It still needs an approval. When
+those records cannot be read, the result is `uncertain`, not refused. The
+other operations here follow the same rule.
+
+### Ask the assistant to answer a question
+
+`session_answer` proposes a reply to one blocking question, named by its
+turn, or to one async card. The approval shows the target's title, the
+question, the options chosen and the written answer, and the reply is
+refused if the title or question changed meanwhile. A written answer is at
+most 500 characters. The transcript marks it "From the assistant", and it
+never decides a tool approval. A reply to a card may start an idle session.
+It follows the same three `approvals.sessions` settings as a follow-up.
+
+### Ask the assistant to archive finished sessions
+
+`session_archive_preview` checks up to eight sessions and returns a fence
+for each that can be closed: a loaded, uncontrolled directory session with
+no parent, no subagents and nothing unfinished, including a working goal.
+`session_archive_apply` asks you to approve those exact fences, listed by
+title, then closes each session that has not changed and keeps its
+workspace. Idle does not mean finished: check the list. Setting
+`approvals.sessions.archive` or `read_outside_tree` to `deny` blocks it.
 
 ## Work in the terminal
 
