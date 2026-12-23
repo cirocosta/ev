@@ -244,6 +244,7 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/schedules", CLIENT, Empty, Blocking(crate::schedules::list)),
         route(M::POST, "/v1/schedules", CLIENT, JSON, Blocking(crate::schedules::create)),
         route(M::GET, "/v1/schedules/{}", CLIENT, Empty, Blocking(crate::schedules::status)),
+        route(M::DELETE, "/v1/schedules/{}", CLIENT, Empty, Blocking(crate::schedules::delete)),
         route(M::POST, "/v1/schedules/{}/cancel", CLIENT, JSON, Blocking(crate::schedules::cancel)),
         route(M::POST, "/v1/schedules/{}/pause", CLIENT, JSON, Blocking(crate::schedules::pause)),
         route(M::POST, "/v1/schedules/{}/resume", CLIENT, JSON, Blocking(crate::schedules::resume)),

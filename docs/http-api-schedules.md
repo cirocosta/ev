@@ -6,6 +6,7 @@ See the [route reference](http-api-routes.md) for authentication and error conve
 | --- | --- | --- |
 | `GET /v1/schedules` | client | List the stored schedules in ID order, up to 64 per page. Response: `{schedules, next_after}`. Pass `after=<next_after>` to read the next page; null means no further page. This does not create storage or advance cursors. |
 | `GET /v1/schedules/{id}` | client | Read `{id, interval, bound, budget, next_run, history}`. See [status and limits](#status-and-limits). Returns 404 if absent. This does not advance cursors, load sessions, or create storage. |
+| `DELETE /v1/schedules/{id}` | client | Remove a schedule that is cancelled, expired or exhausted. Returns `{id}`, 404 if absent, or 409 while it is active or paused. |
 | `POST /v1/schedules/{id}/cancel` | client | Revoke the schedule grant. Body: `{revision}`. Returns `{id}`, 404 if absent, or 409 if the revision or stored schedule changed. |
 | `POST /v1/schedules/{id}/pause` | client | Pause future admissions and clear the pending occurrence. Body: `{revision}`. Returns `{id}`, 404 if absent, or 409 if the revision or stored schedule changed. Already admitted work is not cancelled. |
 | `POST /v1/schedules/{id}/resume` | client | Resume an actively granted schedule, skipping elapsed paused ticks. Body: `{revision}`. Returns `{id}`, 404 if absent, or 409 if the grant is inactive or the revision or stored schedule changed. |

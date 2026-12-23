@@ -838,6 +838,32 @@ impl Store {
         })
     }
 
+    /// Remove a schedule that can no longer run. False if there is none. The
+    /// lock file stays, so every writer still serializes on one inode.
+    pub fn delete(&self, now: i64) -> Result<bool> {
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| invalid("schedule needs parent"))?;
+        fs::check_private_dir(parent)?;
+        let lock = fs::open_file(
+            &self.path.with_extension("lock"),
+            fs::OpenMode::ReadWriteCreate,
+        )?;
+        lock.lock()?;
+        let Some(record) = self.read()? else {
+            return Ok(false);
+        };
+        if matches!(record.state(now), "active" | "paused") {
+            return Err(Error::Conflict(
+                "cancel the schedule before deleting it".into(),
+            ));
+        }
+        std::fs::remove_file(&self.path)?;
+        fs::sync(parent)?;
+        Ok(true)
+    }
+
     pub fn advance(&self, previous: &Record, now: i64) -> Result<()> {
         self.update(Some(previous), |current| {
             current.as_mut().unwrap().interval.advance(now);

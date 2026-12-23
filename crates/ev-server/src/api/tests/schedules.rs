@@ -247,3 +247,44 @@ async fn schedules_have_bounded_terms_and_number() {
     app.schedule_runners.shutdown();
     app.sessions.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn a_finished_or_cancelled_schedule_can_be_deleted() {
+    let (_root, app) = fixture(true);
+    let (live, expired) = ("4".repeat(32), "5".repeat(32));
+    for (id, expires) in [(&live, i64::MAX), (&expired, 100)] {
+        let store = crate::schedules::store(&app.config.state_dir, id).unwrap();
+        store.create(50, 60, 1).unwrap();
+        let record = store.read().unwrap().unwrap();
+        store
+            .grant(
+                &record,
+                "x".into(),
+                "a".repeat(32),
+                "b".repeat(32),
+                expires,
+                0,
+            )
+            .unwrap();
+    }
+    let status = |method: &'static str, path: String, body: &'static str| {
+        let app = app.clone();
+        async move { request(app, method, &path, body).await.status() }
+    };
+    let path = |id: &str| format!("/v1/schedules/{id}");
+    assert_eq!(
+        status("DELETE", path(&live), "").await,
+        StatusCode::CONFLICT
+    );
+    let cancel = format!("{}/cancel", path(&live));
+    assert_eq!(
+        status("POST", cancel, r#"{"revision":1}"#).await,
+        StatusCode::OK
+    );
+    for id in [&live, &expired] {
+        assert_eq!(status("DELETE", path(id), "").await, StatusCode::OK);
+        assert_eq!(status("GET", path(id), "").await, StatusCode::NOT_FOUND);
+        assert_eq!(status("DELETE", path(id), "").await, StatusCode::NOT_FOUND);
+    }
+    app.sessions.shutdown().unwrap();
+}

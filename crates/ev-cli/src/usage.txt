@@ -21,6 +21,7 @@ Usage:
   ev schedules revise ID [--remote NAME] --approve --revision N --first-due TIME --every SECONDS --expires TIME --instruction TEXT
     Change future admissions; a bound occurrence must be reconciled before editing.
   ev schedules pause|resume|cancel ID [--remote NAME] --revision N  Control future admissions, not already admitted turns
+  ev schedules delete ID [--remote NAME]  Remove a cancelled or finished schedule
   ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Removes a closed session and its volume
   ev mcp list [--connect] | show|remove|enable|disable|auth|logout NAME | add NAME FILE | trust approve|reject NAME FINGERPRINT
   ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]

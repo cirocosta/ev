@@ -160,6 +160,12 @@ impl Client {
         Ok(result)
     }
 
+    /// Remove a schedule that was cancelled or has finished.
+    pub fn delete_schedule(&self, id: &str) -> Result<(), Error> {
+        check_id(id)?;
+        self.delete(&format!("{SCHEDULES}/{id}"))
+    }
+
     pub fn control_schedule(
         &self,
         id: &str,
