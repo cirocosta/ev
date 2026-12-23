@@ -47,7 +47,6 @@ mod inline_mermaid_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod json_capture;
 mod mcp;
-mod missing;
 #[cfg(all(test, target_os = "macos"))]
 mod offscreen;
 #[cfg(all(test, target_os = "macos"))]
@@ -58,7 +57,6 @@ mod pending_workspace_capture;
 mod profiler_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod pulls_capture;
-mod recovery;
 #[cfg(all(test, target_os = "macos"))]
 mod sidebar_capture;
 #[cfg(all(test, target_os = "macos"))]
@@ -99,8 +97,6 @@ struct World {
 enum Staging {
     /// The firehose's sessions.
     No,
-    /// a synthetic absent session, through the normal Missing grace.
-    Missing,
     /// One session with a long prompt and a tall older answer.
     Messages,
     /// The sidebar's marks.
@@ -180,7 +176,6 @@ impl World {
                 ..self.params()
             }));
             return match self.staged {
-                Staging::Missing => one(missing::source(), idle),
                 Staging::Messages => {
                     let (source, key) = crate::staged::messages();
                     (Arc::new(source), idle, vec![key])
@@ -441,16 +436,6 @@ const FEED_MCP: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::McpApprovals),
     ..MESSAGES
 };
-const RECOVERY: World = World {
-    sessions: 3,
-    follows: 1,
-    replay: 24,
-    ..CALM
-};
-const MISSING: World = World {
-    staged: Staging::Missing,
-    ..MESSAGES
-};
 /// An answer with tables.
 const TABLED: World = World {
     staged: Staging::Tabled,
@@ -665,10 +650,6 @@ pub enum TimelinePose {
 /// How a screenshot is arranged.
 #[derive(Copy, Clone)]
 enum Pose {
-    /// synthetic Missing reason in the Details view.
-    MissingDetails,
-    /// synthetic provider recovery or unknown-origin refusal.
-    Recovery(bool),
     /// The Timeline view, as [`TimelinePose`] says.
     Timeline(TimelinePose),
     /// A Markdown file tab, as [`PreviewPose`] says.
@@ -1893,48 +1874,6 @@ static SHOTS: &[Shot] = &[
         NARROW,
     ),
     sized(
-        "385-missing-details-light",
-        MISSING,
-        false,
-        Pose::MissingDetails,
-        NARROW,
-    ),
-    sized(
-        "386-missing-details-dark",
-        MISSING,
-        true,
-        Pose::MissingDetails,
-        NARROW,
-    ),
-    sized(
-        "387-recovery-ready-light",
-        RECOVERY,
-        false,
-        Pose::Recovery(false),
-        WIDE,
-    ),
-    sized(
-        "388-recovery-ready-dark",
-        RECOVERY,
-        true,
-        Pose::Recovery(false),
-        WIDE,
-    ),
-    sized(
-        "389-recovery-unknown-light",
-        RECOVERY,
-        false,
-        Pose::Recovery(true),
-        NARROW,
-    ),
-    sized(
-        "390-recovery-unknown-dark",
-        RECOVERY,
-        true,
-        Pose::Recovery(true),
-        NARROW,
-    ),
-    sized(
         "391-details-title-edit-dark",
         DETAILED,
         true,
@@ -2314,12 +2253,6 @@ impl Auto {
     /// The feed and the sidebar have their rows prepared, and the active
     /// session is caught up with its source.
     fn ready(desk: &mut Desk, pose: Option<Pose>) -> bool {
-        if matches!(pose, Some(Pose::Recovery(_))) {
-            return recovery::world_ready(desk);
-        }
-        if matches!(pose, Some(Pose::MissingDetails)) {
-            return missing::world_ready(desk);
-        }
         // the notification stream has delivered its first snapshot
         if matches!(pose, Some(Pose::InboxOpen | Pose::InboxBell)) && !desk.inbox_ready() {
             return false;
@@ -2559,8 +2492,6 @@ impl Auto {
     /// Poses the window for a screenshot.
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
-            Pose::MissingDetails => missing::pose(desk),
-            Pose::Recovery(refused) => recovery::pose(desk, refused),
             Pose::Plain | Pose::Waiting | Pose::InboxBell => {}
             Pose::FeedMcp => mcp::pose(desk),
             Pose::FeedApprovals => waits::pose(desk, false),
@@ -3454,14 +3385,6 @@ impl Script for Auto {
                     waits::align(desk);
                     self.late = Some(frames);
                 }
-                if posed.is_some()
-                    && matches!(shot.pose, Pose::Recovery(false))
-                    && self.late.is_none()
-                    && recovery::provider_ready(desk, "beta")
-                {
-                    recovery::finish(desk);
-                    self.late = posed;
-                }
                 if matches!(shot.pose, Pose::Preview(true))
                     && self.late.is_none()
                     && let Some((_, picture)) = desk.preview_drawn()
@@ -3494,7 +3417,6 @@ impl Script for Auto {
                     }
                     Pose::MdPreview(pose) => desk.preview_posed(pose),
                     Pose::ExpandedPreview => expanded_preview::ready(desk),
-                    Pose::MissingDetails => missing::ready(desk),
                     Pose::DetailsTitleEdit(error) => desk
                         .active_key()
                         .and_then(|key| desk.details.get(key))
@@ -3505,9 +3427,6 @@ impl Script for Auto {
                                 && edit.error.as_deref() == error
                                 && !edit.saving
                         }),
-                    Pose::Recovery(refused) => {
-                        (refused || self.late.is_some()) && recovery::ready(desk, refused)
-                    }
                     Pose::Timeline(_) => desk.timeline_drawn(),
                     Pose::SettingsTab(..) => desk.settings_ready(),
                     Pose::FeedMcp => {
@@ -3529,22 +3448,6 @@ impl Script for Auto {
                     && read
                     && (desk.pictures_pending() == 0 || posed >= Some(240));
                 if settled {
-                    if let Pose::Recovery(refused) = shot.pose
-                        && let Err(error) = recovery::check(desk, ui, refused)
-                    {
-                        self.failures.push(format!("{}: {error}", shot.name));
-                        self.late = None;
-                        self.stage = Stage::ShotWorld(n + 1);
-                        return;
-                    }
-                    if matches!(shot.pose, Pose::MissingDetails)
-                        && let Err(error) = missing::check(desk, ui)
-                    {
-                        self.failures.push(format!("{}: {error}", shot.name));
-                        self.late = None;
-                        self.stage = Stage::ShotWorld(n + 1);
-                        return;
-                    }
                     if matches!(
                         shot.pose,
                         Pose::FeedApprovals | Pose::FeedQuestions | Pose::FeedMcp
@@ -3584,9 +3487,7 @@ impl Script for Auto {
                             Pose::FeedApprovals
                                 | Pose::FeedQuestions
                                 | Pose::FeedMcp
-                                | Pose::MissingDetails
                                 | Pose::DetailsTitleEdit(_)
-                                | Pose::Recovery(_)
                         ))
                 {
                     self.failures.push(format!("{} never settled", shot.name));
