@@ -40,16 +40,13 @@ struct FeedRow: View {
                 retry: model.canTryAgain(summary.end.id) ? { model.tryAgain(summary.end.id) } : nil
             )
         case let .notice(text):
-            // a live room opening or closing is marked with its sign.
-            Group {
-                if text == Transcript.room.opened || text == Transcript.room.closed {
-                    Label(text, systemImage: "waveform")
-                } else {
-                    Text(text)
-                }
+            if Transcript.marksRoom(text) {
+                RoomMark(text: text)
+            } else {
+                Text(text)
+                    .font(.aside)
+                    .foregroundStyle(Theme.inkDim)
             }
-            .font(.aside)
-            .foregroundStyle(Theme.inkDim)
         case let .milestone(text):
             MilestoneRow(text: text)
         case let .spoken(line):
@@ -57,6 +54,40 @@ struct FeedRow: View {
         case let .thinking(thought):
             ThinkingRow(item: thought)
         }
+    }
+}
+
+/// Where a live voice room opens or closes: its sign and its words, set
+/// into a line across the thread.
+struct RoomMark: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: Space.close) {
+            rule.frame(width: 16)
+            Label(text, systemImage: "waveform")
+                .font(.aside)
+                .foregroundStyle(Theme.inkDim)
+                .layoutPriority(1)
+            rule
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var rule: some View {
+        Theme.border.frame(height: 1).accessibilityHidden(true)
+    }
+}
+
+/// The waveform before words that were spoken.
+private struct SpokenMark: View {
+    let style: AnyShapeStyle
+
+    var body: some View {
+        Image(systemName: "waveform")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(style)
+            .accessibilityHidden(true)
     }
 }
 
@@ -93,18 +124,11 @@ struct SpokenRow: View {
 
     private var words: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.close) {
-            mark
+            SpokenMark(style: line.mine ? AnyShapeStyle(Theme.inkDim) : AnyShapeStyle(.tint))
             Text(line.text)
                 .foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private var mark: some View {
-        Image(systemName: "waveform")
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(line.mine ? AnyShapeStyle(Theme.inkDim) : AnyShapeStyle(.tint))
-            .accessibilityHidden(true)
     }
 }
 
@@ -148,18 +172,21 @@ struct UserBubble: View {
         }
     }
 
+    /// Said in a live room, which handed it to the main thread.
+    private var spoken: Bool { item.input.from == "voice" }
+
     private var bubble: some View {
         HStack {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: 6) {
-                if !item.input.from.isEmpty {
-                    Label(Self.fromLabel(item.input.from), systemImage: item.input.from == "voice" ? "waveform" : "arrow.turn.down.right")
+                if !item.input.from.isEmpty, !spoken {
+                    Label(Self.fromLabel(item.input.from), systemImage: "arrow.turn.down.right")
                         .font(.caption2)
                         .foregroundStyle(Theme.inkDim)
                 }
                 // an image sent alone has no words to put in a bubble.
                 if !item.input.text.isEmpty || item.input.attachments.isEmpty {
-                    MessageBubble(text: item.input.text, withdrawn: isDiscarded)
+                    MessageBubble(text: item.input.text, withdrawn: isDiscarded, spoken: spoken)
                         .contextMenu { menu }
                 }
                 if !item.input.attachments.isEmpty {
@@ -199,7 +226,6 @@ struct UserBubble: View {
         case "parent": "From the parent session"
         case "goal": "Goal"
         case "plan": "Plan"
-        case "voice": "Voice"
         case "notification": "Notification"
         case _ where origin.wholeMatch(of: #/delegated\/[0-9a-f]{32}\/[0-9a-f]{32}/#) != nil: "From the assistant"
         default: origin.capitalized
@@ -264,6 +290,8 @@ struct MessageBubble: View {
     let text: String
     /// Taken back by its sender.
     var withdrawn = false
+    /// Said rather than written: the waveform tells the two apart.
+    var spoken = false
     @Environment(\.readWhole) private var read
 
     /// The lines a folded message shows.
@@ -276,16 +304,22 @@ struct MessageBubble: View {
     var body: some View {
         let long = Self.isLong(text)
         VStack(alignment: .trailing, spacing: 6) {
-            Text(text)
-                .lineLimit(long ? Self.fold : nil)
-                // as tall as its words at any text size: never cut short
-                // by the row it is in.
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(Theme.fillStrong, in: .rect(cornerRadius: Radius.bubble))
-                .opacity(withdrawn ? 0.4 : 1)
-                .strikethrough(withdrawn)
+            HStack(alignment: .firstTextBaseline, spacing: Space.close) {
+                if spoken {
+                    SpokenMark(style: AnyShapeStyle(Theme.inkDim))
+                }
+                Text(text)
+                    .lineLimit(long ? Self.fold : nil)
+                    // as tall as its words at any text size: never cut short
+                    // by the row it is in.
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(spoken ? "You said, sent to the main thread: \(text)" : text)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Theme.fillStrong, in: .rect(cornerRadius: Radius.bubble))
+            .opacity(withdrawn ? 0.4 : 1)
+            .strikethrough(withdrawn)
             if long, let read {
                 ShowAllButton { read(Reading(title: "Message", text: text)) }
             }

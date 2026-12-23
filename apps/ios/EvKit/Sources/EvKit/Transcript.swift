@@ -58,6 +58,8 @@ public struct Transcript: Sendable {
     /// Where each line of the open room is, by the name its server gave it.
     private var utterances: [String: Int] = [:]
     private var roomUtterances: [LiveRoom.LineKey: Int] = [:]
+    /// When the latest live room opened.
+    private var roomOpened: Date?
     /// Sequence of the latest named voice row folded into the thread.
     public private(set) var latestNamedVoice: UInt64 = 0
 
@@ -207,6 +209,11 @@ public struct Transcript: Sendable {
 
     /// The name of an open room's line in the thread, and of a closed one's.
     public static let room = (opened: "Live voice", closed: "Live voice ended")
+
+    /// Whether a notice marks where a live room opens or closes.
+    public static func marksRoom(_ notice: String) -> Bool {
+        notice == room.opened || notice.hasPrefix(room.closed)
+    }
 
     private mutating func queue(_ e: Event, _ input: Input) {
         if let accepted = input.accepted {
@@ -422,12 +429,20 @@ public extension Transcript {
         switch v.action {
         case "start":
             // a line's name is its room's: another room starts over. each
-            // boundary shows, as the journal has it: nothing says that a
-            // room which follows an ended one is the same room come back.
+            // room shows, as the journal has it: nothing says that one
+            // which follows an ended one is the same room come back.
             utterances = [:]
+            roomOpened = e.date
             append(e, id: "voice-\(e.seq)", .notice(Self.room.opened))
         case "end":
-            append(e, id: "voice-\(e.seq)", .notice(Self.room.closed))
+            // a room where nothing was said or done is no part of the thread.
+            if case .notice(Self.room.opened)? = items.last?.kind {
+                items.removeLast()
+                touch(items.count)
+                return
+            }
+            let lasted = zip(roomOpened, e.date).map { " · " + ThinkingLabel.duration($1.timeIntervalSince($0)) }
+            append(e, id: "voice-\(e.seq)", .notice(Self.room.closed + (lasted ?? "")))
         case "utterance" where !text.isEmpty:
             let line = SpokenItem(mine: v.role == "user", text: text)
             // the same line again is a correction of it, where it stands.
@@ -437,9 +452,12 @@ public extension Transcript {
             } else {
                 v.room == nil ? utterances[v.utterance] : nil
             }
-            if let i = prior, case .spoken = items[i].kind {
-                touch(i)
-                items[i].kind = .spoken(line)
+            if let i = prior {
+                // one the thread took as a request keeps the words it took.
+                if case .spoken = items[i].kind {
+                    touch(i)
+                    items[i].kind = .spoken(line)
+                }
                 return
             }
             if let key {

@@ -25,7 +25,7 @@ private func asked(_ id: String, wrapped: String, human: String) -> String {
         default: "other"
         }
     }
-    #expect(kinds == ["notice: Live voice", "me: how are the tests", "it: All green.", "notice: Live voice ended"])
+    #expect(kinds == ["notice: Live voice", "me: how are the tests", "it: All green.", "notice: Live voice ended · 3s"])
 }
 
 @Test func aSpokenRequestShowsTheWordsSaidOnce() throws {
@@ -49,11 +49,28 @@ private func asked(_ id: String, wrapped: String, human: String) -> String {
     }
 }
 
-@Test func everyBoundaryOfARoomShows() throws {
-    // nothing in the journal says a room that follows an ended one is the
-    // same room come back.
+@Test func aRoomWithNothingInItLeavesNothing() throws {
     let t = try folded([voice("start"), voice("end"), voice("start"), voice("utterance", "user", "still there?")])
-    #expect(t.items.count == 4)
+    #expect(t.items.count == 2)
+    // two that said something are two: nothing in the journal says that
+    // the second is the first come back.
+    let two = try folded([voice("start"), line("t1", "user", "a"), voice("end"), voice("start"), line("t1", "user", "b")])
+    #expect(two.items.count == 5)
+}
+
+@Test func aRequestIsItsLineHoweverTheRecordsPadIt() throws {
+    let room = #""room":"r","generation":1,"utterance_id":"t1""#
+    func heard(_ text: String) -> String {
+        #""type":"voice","voice":{"action":"utterance","role":"user","text":"\#(text)",\#(room)}"#
+    }
+    let t = try folded([voice("start"), heard(" run the tests"), asked("i1", wrapped: "context", human: " run the tests")])
+    #expect(spoken(t) == ["sent: run the tests"])
+    // heard better later, it stays the one message, in the words it was sent.
+    let late = try folded([
+        voice("start"), heard(" run the tests"), asked("i1", wrapped: "context", human: " run the tests"),
+        heard("run the test"),
+    ])
+    #expect(spoken(late) == ["sent: run the tests"])
 }
 
 private func line(_ id: String, _ role: String, _ text: String) -> String {

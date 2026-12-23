@@ -179,7 +179,8 @@ public struct Input: Decodable, Sendable {
         // thread shows those words.
         if let voice = try? c.decodeIfPresent(Spoken.self, forKey: .voice) {
             from = from.isEmpty ? "voice" : from
-            text = voice.human?.isEmpty == false ? voice.human ?? text : text
+            let said = voice.human?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            text = said.isEmpty ? text : said
         }
     }
 
