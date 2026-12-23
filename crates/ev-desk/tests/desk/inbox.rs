@@ -121,6 +121,34 @@ fn opening_an_entry_opens_its_session_and_marks_it_read_on_the_wire() {
 }
 
 #[test]
+fn a_new_notification_keeps_the_keyboard_on_the_same_card() {
+    use ev_host::{Key, Modifiers, code};
+
+    let (mut rig, server) = rig(noon(), vec![unread("a", "important")]);
+    wait_badge(&mut rig, "1");
+    open_panel(&mut rig);
+    let focused_on_a = |rig: &common::Rig| {
+        let driver = rig.script.handler();
+        driver
+            .geometry()
+            .iter()
+            .any(|node| Some(node.id()) == driver.focused_node_id() && node.label() == "title a")
+    };
+    for _ in 0..16 {
+        if focused_on_a(&rig) {
+            break;
+        }
+        rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    }
+    assert!(focused_on_a(&rig), "the original card has the keyboard");
+
+    server.upsert(note("b", "title b", "important", &at(-1), false));
+    wait_badge(&mut rig, "2");
+    assert!(rig.rect_of("title b").unwrap().1 < rig.rect_of("title a").unwrap().1);
+    assert!(focused_on_a(&rig), "the original card keeps the keyboard");
+}
+
+#[test]
 fn mark_all_read_sends_the_ids_and_the_count_falls_when_the_server_says() {
     let (mut rig, server) = rig(
         noon(),

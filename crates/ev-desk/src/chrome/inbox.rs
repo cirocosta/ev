@@ -141,8 +141,9 @@ fn card(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) {
         .padding(Edges::xy(popup.inset, space::S8))
         .gap(space::S2)
         .radius(popup.row_radius());
+    let id = Id::within(Id::new("card"), Id::new(&card.entry.machine));
     let response = ui.clickable(
-        Id::new("card").with(at as u64),
+        Id::within(id, Id::new(&note.id)),
         Role::Button,
         &note.title,
         &style,
