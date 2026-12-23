@@ -1113,6 +1113,7 @@ impl Palette {
             };
             self.count.1 = match key.0 {
                 Some(at) => format!("{} of {} results {tail}", at + 1, key.1),
+                None if key.1 == 1 => format!("1 result {tail}"),
                 None => format!("{} results {tail}", key.1),
             };
             self.count.0 = Some(key);
