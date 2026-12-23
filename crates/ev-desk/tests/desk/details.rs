@@ -1419,10 +1419,7 @@ fn clicking_the_title_keeps_a_dirty_or_saving_goal_editor() {
             Some("Revised objective"),
             "the goal draft must keep the keyboard (saving: {saving})"
         );
-        assert!(says(
-            &rig,
-            "Finish the current Details edit before renaming"
-        ));
+        assert!(says(&rig, "Finish the current Details edit first"));
         if saving {
             bus.hold(false);
         }

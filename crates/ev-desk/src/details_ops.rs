@@ -47,7 +47,7 @@ fn quoted(text: &str) -> String {
 /// What the editor says when a save's outcome was dropped unread.
 const UNKNOWN: &str = "The result of the save is unknown. Your text is kept; \
                        saving again writes the same text.";
-const FINISH_EDIT: &str = "Finish the current Details edit before renaming";
+const FINISH_EDIT: &str = "Finish the current Details edit first";
 const UNKNOWN_TITLE: &str =
     "The result of the save is unknown. Check the current title before saving again.";
 
