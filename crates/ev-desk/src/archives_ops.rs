@@ -428,17 +428,16 @@ impl Desk {
         {
             self.open_record(&key);
         }
-        if out.timeline {
-            self.notify("The timeline is not built yet".to_owned());
+        if out.timeline
+            && let Some(key) = selected.clone()
+        {
+            self.open_record(&key);
+            self.open_timeline_view();
         }
         if out.context
             && let Some(record) = record.as_ref()
         {
-            let text = crate::archives::context(record);
-            self.open_home();
-            if let Some(start) = &mut self.start {
-                start.message.set_text(&text);
-            }
+            self.start_from_context(record);
         }
         if out.review
             && let Some(record) = record
@@ -474,6 +473,19 @@ impl Desk {
             page.focus = true;
         } else {
             self.close_archives();
+        }
+    }
+
+    /// Opens Home with `record` cited before what was typed there: the
+    /// citation's last line asks for it.
+    fn start_from_context(&mut self, record: &ev_live::ArchiveRecord) {
+        self.open_home();
+        if let Some(start) = &mut self.start {
+            start.message.select(0, 0);
+            start.message.insert(&crate::archives::context(record));
+            start.refs.follow_edits(&start.message);
+            let end = start.message.text().len();
+            start.message.select(end, end);
         }
     }
 

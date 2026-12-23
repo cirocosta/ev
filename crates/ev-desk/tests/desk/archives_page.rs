@@ -125,6 +125,9 @@ fn selecting_a_record_shows_its_summary_and_the_actions_its_state_allows() {
 #[test]
 fn start_from_context_opens_home_with_a_block_that_cites_the_summary() {
     let (mut rig, _world) = world();
+    rig.desk().open_home();
+    rig.nudge();
+    rig.type_text("then cut the tests");
     open_page(&mut rig, 3);
     click_row(&mut rig, 1);
     rig.settle("the selection", |desk| {
@@ -139,6 +142,21 @@ fn start_from_context_opens_home_with_a_block_that_cites_the_summary() {
     assert!(text.contains("Source: ev session kept on alpha"));
     assert!(text.contains("Labels: build, speed"));
     assert!(text.contains("Caching the toolchain halves the build."));
+    // the draft that was on Home answers the block's last line
+    assert!(text.ends_with("What I want to do next:\nthen cut the tests"));
+}
+
+#[test]
+fn the_execution_timeline_opens_beside_the_session() {
+    let (mut rig, _world) = world();
+    open_page(&mut rig, 3);
+    rig.click_label("Execution timeline");
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
+    let key = rig.desk().active_key().cloned().expect("a tab");
+    assert_eq!(&*key.id, "newer");
+    let timeline = rig.desk().views().find_timeline(&key);
+    assert!(timeline.is_some());
+    assert_eq!(rig.desk().views().shown, timeline);
 }
 
 #[test]
