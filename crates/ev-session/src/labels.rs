@@ -12,7 +12,9 @@ impl Manager {
     pub fn set_labels(&self, id: &str, mut edit: SetLabels) -> Result<Receipt> {
         validate_id(id)?;
         validate_id(&edit.request_id)?;
-        validate_id(&edit.expected_incarnation)?;
+        if !edit.expected_incarnation.is_empty() {
+            validate_id(&edit.expected_incarnation)?;
+        }
         canonicalize(&mut edit.labels).map_err(SessionError::invalid)?;
         // what is committed carries the names the request had none for.
         let mut named = edit.clone();
@@ -119,11 +121,14 @@ fn admit(state: &AuthoritativeState, edit: &SetLabels) -> Result<bool> {
     if state.delete.is_some() {
         return Err(SessionError::closed());
     }
-    crate::input::check_expected_incarnation(
-        state.view.session.incarnation.as_deref(),
-        Some(&edit.expected_incarnation),
-        "session_incarnation_mismatch",
-    )?;
+    // a journal from before incarnations matches a request that names none.
+    let recorded = state.view.session.incarnation.as_deref();
+    if recorded.unwrap_or_default() != edit.expected_incarnation {
+        return Err(SessionError {
+            reason: Some("session_incarnation_mismatch"),
+            ..SessionError::conflict("the command belongs to another session incarnation")
+        });
+    }
     if let Some(previous) = state.view.label_request(&edit.request_id) {
         return if previous.answers(edit) {
             Ok(false)

@@ -552,11 +552,12 @@ pub(crate) struct LabelEditDraft {
 
 impl LabelEditDraft {
     pub(crate) fn new(request_id: String, snap: &ev_live::SessionSnap) -> Option<Self> {
-        Some(Self::from_observation(
-            request_id,
-            snap.live_incarnation()?.to_owned(),
-            &snap.facts,
-        ))
+        // facts still on their way would guard the edit with old ones.
+        (snap.status == ev_live::Status::Live).then(|| {
+            // an empty incarnation is what a journal from before them has.
+            let incarnation = snap.transcript_owner().map_or("", |(id, _)| id);
+            Self::from_observation(request_id, incarnation.to_owned(), &snap.facts)
+        })
     }
 
     fn from_observation(

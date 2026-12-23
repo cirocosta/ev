@@ -921,7 +921,7 @@ fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, o
                 )
                 .clicked()
             {
-                if let Some((_, route)) = snap.transcript_owner()
+                if let Some(route) = snap.image_origin().filter(|route| route.is_current())
                     && let Some(draft) =
                         crate::start::LabelEditDraft::new(uuid::Uuid::new_v4().to_string(), snap)
                 {
