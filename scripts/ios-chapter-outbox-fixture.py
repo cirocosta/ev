@@ -56,6 +56,8 @@ def chapter(id):
         "incarnation": id,
         "status": "closed" if (old and CLOSED.is_set()) or (id == NEW and SUCCESSOR_CLOSED.is_set()) else "idle",
         "assistant": assistant,
+        "cwd": "/private/fixture/assistant-workspace",
+        "permissions": "full-access",
     }
 
 

@@ -82,11 +82,13 @@ struct SessionDetails: View {
                 }
             }
             Section {
-                Label(Self.path(info.cwd), systemImage: "folder")
-                Label(
-                    info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
-                    systemImage: "lock.shield"
-                )
+                if info.assistant == nil {
+                    Label(Self.path(info.cwd), systemImage: "folder")
+                    Label(
+                        info.permissions.isEmpty ? "Permissions unknown" : info.permissions.sentenceCased,
+                        systemImage: "lock.shield"
+                    )
+                }
                 if !info.controller.isEmpty {
                     Label("Controlled by \(info.controller)", systemImage: "hand.point.up.left")
                 }

@@ -4,6 +4,16 @@ import XCTest
 /// is called: it loses A's submit reply and exposes B in place of closed A.
 @MainActor
 final class ChapterOutboxTests: XCTestCase {
+    func testAssistantMenuOmitsInternalWorkspaceAndPermissions() async throws {
+        let address = try await fixture(mode: "unconfirmed")
+        let app = openAssistant(address)
+        app.buttons["session-menu"].tap()
+        XCTAssertTrue(app.buttons["Copy Session ID"].firstMatch.waitForExistence(timeout: 5))
+        let details = app.descendants(matching: .any)
+        XCTAssertFalse(details.matching(NSPredicate(format: "label CONTAINS %@", "assistant-workspace")).firstMatch.exists)
+        XCTAssertFalse(details.matching(NSPredicate(format: "label ==[c] %@", "Full-access")).firstMatch.exists)
+    }
+
     func testEmptyAssistantExampleFillsComposerWithoutSending() async throws {
         let address = try await fixture(mode: "unconfirmed")
         let app = openAssistant(address, launchArguments: [
