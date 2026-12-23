@@ -262,6 +262,19 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
     #expect(match(foreign) == .same)
     #expect(next(foreign) == attempt)
 
+    // The replacement tap was for the saved attempt. A poll while the
+    // replacement is being saved can make the same representative distinct.
+    let start = SessionStart()
+    start.resumeChoice = (attempt.id, true)
+    let tapped = start.payload(resuming: attempt, draft: Draft(text: "new draft", revision: 1), photos: DraftPhotos())
+    #expect(tapped.replacing == attempt.id)
+    try tapped.checkReplacement(resuming: attempt)
+    try await poll([sent, foreign])
+    #expect(match(foreign) == .different)
+    let afterPoll = match(foreign) == .same ? attempt : nil
+    #expect(throws: StartRefusal.self) { try tapped.checkReplacement(resuming: afterPoll) }
+    #expect(throws: StartRefusal.self) { try tapped.checkReplacement(resuming: next(foreign)) }
+
     try await poll([sent, distinct])
     #expect(match(distinct) == .different)
     #expect(next(distinct).id != attempt.id)

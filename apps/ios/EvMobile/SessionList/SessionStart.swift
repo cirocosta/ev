@@ -300,6 +300,14 @@ extension SessionStart {
         let replacing: String?
         let goalPhotoConflict: Bool
         let canSend: Bool
+
+        /// A saved draft replacement belongs to the attempt at the tap.
+        /// A fleet refresh while saving it may change which start matches.
+        func checkReplacement(resuming attempt: Attempt?) throws {
+            if let replacing, replacing != attempt?.id {
+                throw StartRefusal("The start changed while saving the draft. Review the selection and try again.")
+            }
+        }
     }
 
     func payload(resuming saved: Attempt?, draft: Draft, photos: DraftPhotos) -> Payload {
