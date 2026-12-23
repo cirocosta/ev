@@ -220,15 +220,22 @@ fn test_window<A: App>(
     })
 }
 
-/// The newer listing adds the session that outranks the Quit action.
-fn palette_listing(count: usize) -> ev_live::DirectoryUpdate {
+/// Change 100 existing sessions, keeping machine metadata unchanged.
+const PALETTE_SESSIONS: usize = 1_100;
+
+fn palette_listing(updated: bool) -> ev_live::DirectoryUpdate {
     use ev_live::{DirectoryUpdate, SessionStatus, Summary};
     DirectoryUpdate::Listing {
         machine: "mac".into(),
-        sessions: (0..count)
+        sessions: (0..PALETTE_SESSIONS)
             .map(|i| Summary {
                 key: SessionKey::new("mac", &i.to_string()),
-                title: if i == 1_000 { "Quit" } else { "other" }.into(),
+                title: if updated && i >= 1_000 {
+                    if i == 1_000 { "Quit" } else { "updated" }
+                } else {
+                    "other"
+                }
+                .into(),
                 status: SessionStatus::Idle,
                 updated_ms: 0,
                 parent: None,
@@ -246,21 +253,27 @@ fn palette_listing(count: usize) -> ev_live::DirectoryUpdate {
 fn wait_listing(
     runtime: &tokio::runtime::Runtime,
     slot: &ev_live::Slot<ev_live::DirectorySnap>,
-    count: usize,
-) {
+    updated: bool,
+) -> Arc<ev_live::DirectorySnap> {
     runtime.block_on(async {
         tokio::time::timeout(WAIT, async {
             loop {
                 let generation = slot.generation();
-                if slot.load().rows.len() == count {
-                    break;
+                let snapshot = slot.load();
+                // Slot::publish swaps the snapshot before incrementing
+                // its generation. Wait for the complete publication.
+                if snapshot.generation == generation
+                    && snapshot.rows.len() == PALETTE_SESSIONS
+                    && snapshot.rows.iter().any(|row| row.title.as_ref() == "Quit") == updated
+                {
+                    break snapshot;
                 }
                 slot.changed(generation).await;
             }
         })
         .await
-        .expect("directory listing published");
-    });
+        .expect("directory listing published")
+    })
 }
 
 #[test]
@@ -286,11 +299,11 @@ fn queued_enter_uses_the_directory_of_the_adopting_frame() {
         .enable_time()
         .build()
         .unwrap();
-    updates.send(palette_listing(1_000)).unwrap();
-    wait_listing(&runtime, &slot, 1_000);
+    updates.send(palette_listing(false)).unwrap();
+    let initial = wait_listing(&runtime, &slot, false);
     assert!(script.resize(window, size, 1.0));
     let desk = script.handler_mut().app_mut();
-    assert_eq!(desk.sidebar.snapshot().rows.len(), 1_000);
+    assert_eq!(desk.sidebar.snapshot().generation, initial.generation);
     desk.toggle_palette(Scope::All);
     desk.palette_mut().unwrap().settle();
     assert!(script.resize(window, size, 1.0));
@@ -317,13 +330,17 @@ fn queued_enter_uses_the_directory_of_the_adopting_frame() {
         std::thread::yield_now();
     }
     let build = park_work(palette, "build");
-    updates.send(palette_listing(1_100)).unwrap();
+    updates.send(palette_listing(true)).unwrap();
     // Do not deliver a wake or a frame until the new directory is in
     // the slot, while the old completed rank still waits for adoption.
-    wait_listing(&runtime, &slot, 1_100);
+    let newer = wait_listing(&runtime, &slot, true);
+    assert!(
+        Arc::ptr_eq(&initial.machines, &newer.machines),
+        "only session rows changed"
+    );
     assert!(script.resize(window, size, 1.0));
     let desk = script.handler_mut().app_mut();
-    assert_eq!(desk.sidebar.snapshot().rows.len(), 1_100);
+    assert_eq!(desk.sidebar.snapshot().generation, newer.generation);
     assert!(
         !desk.quit_requested(),
         "ran Quit from the previous snapshot"
