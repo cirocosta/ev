@@ -430,6 +430,8 @@ fn uncertain_staged_queue_requires_explicit_retry_before_steer() {
         bus.append(r#"{"seq":5,"time":"2026-10-18T10:00:01Z","type":"planning","planning":{"enabled":true}}"#);
         rig.settle("queue uncertain", |_| bus.sent().len() == 2);
         rig.answers_consumed();
+        // its row comes with a later snapshot and moves the buttons below
+        rig.until_shown("Unconfirmed");
         assert_eq!(composer(&mut rig).error(), Some(UNKNOWN));
         let first = bus.sent()[1].clone();
         let id = match &first {
