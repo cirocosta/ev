@@ -58,7 +58,6 @@ struct Update {
 }
 
 struct Paused {
-    initial: Vec<Signal>,
     updates: Mutex<Option<mpsc::UnboundedReceiver<Update>>>,
     _keepalive: mpsc::UnboundedSender<Update>,
 }
@@ -71,7 +70,6 @@ impl Source for Paused {
         cancel: CancellationToken,
         out: mpsc::Sender<Batch>,
     ) -> BoxFuture<'static, ()> {
-        let initial = self.initial.clone();
         let mut updates = self
             .updates
             .lock()
@@ -79,9 +77,6 @@ impl Source for Paused {
             .take()
             .expect("one follow");
         Box::pin(async move {
-            if out.send(Batch::now(initial)).await.is_err() {
-                return;
-            }
             loop {
                 let update = tokio::select! { () = cancel.cancelled() => return, update = updates.recv() => match update { Some(u) => u, None => return } };
                 let _ = update.entered.send(());
@@ -135,7 +130,6 @@ impl Harness {
     pub fn with_initial(initial: Vec<Signal>, ready: impl Fn(&SessionSnap) -> bool) -> Self {
         let (updates, received) = mpsc::unbounded_channel();
         let source = Paused {
-            initial,
             updates: Mutex::new(Some(received)),
             _keepalive: updates.clone(),
         };
@@ -149,26 +143,40 @@ impl Harness {
         }));
         firehose.pause_live();
         let notifications = Notifications::new();
-        let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
-        notifications.until(&mut rig, "connection fixture and catalogs", |desk| {
-            !desk.sidebar().is_empty()
-                && desk.hub().projects().generation() == 1
-                && !desk.hub().projects_asking()
-                && desk.feed().is_some_and(|f| {
-                    ready(f.snapshot())
-                        && !f.stale()
-                        && !f.catching()
-                        && f.view().layout().is_some_and(|l| {
-                            !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty()
-                        })
-                })
-        });
-        rig.nudge();
-        Self {
+        let rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
+        let mut harness = Self {
             rig,
             notifications,
             updates,
-        }
+        };
+        // Keep frames out of the initial replay until the whole requested
+        // prefix has been published, even if the publisher splits the batch.
+        let slot = harness.slot();
+        let before = slot.generation();
+        harness
+            .hold(initial)
+            .send(())
+            .expect("release initial replay");
+        Self::published(&slot, before, &ready);
+        harness.notifications.until(
+            &mut harness.rig,
+            "connection fixture and catalogs",
+            |desk| {
+                !desk.sidebar().is_empty()
+                    && desk.hub().projects().generation() == 1
+                    && !desk.hub().projects_asking()
+                    && desk.feed().is_some_and(|f| {
+                        ready(f.snapshot())
+                            && !f.stale()
+                            && !f.catching()
+                            && f.view().layout().is_some_and(|l| {
+                                !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty()
+                            })
+                    })
+            },
+        );
+        harness.rig.nudge();
+        harness
     }
 
     pub fn slot(&mut self) -> Slot<SessionSnap> {
