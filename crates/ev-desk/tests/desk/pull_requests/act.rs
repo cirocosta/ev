@@ -200,47 +200,24 @@ fn a_lost_answer_is_asked_about_and_never_sent_again() {
     let server = FakeServer::start("alpha");
     let (mut rig, _) = open(&server, &json!({}));
     let asked = lose(&mut rig, &server);
-    // a failure to ask says nothing of what happened
-    let refusal = json!({"code": "unauthorized", "error": "the token was refused"});
-    server.set_route("GET", &asked, 401, refusal);
-    rig.click_label("Check again");
-    wait_label(
-        &mut rig,
-        "The comment may have been posted: the token was refused",
-    );
+    // neither a failure to ask nor a server that does not know the write
+    // says that it did not happen
+    for (status, code, error) in [
+        (401, "unauthorized", "the token was refused"),
+        (404, "not_found", "no such operation"),
+    ] {
+        server.set_route("GET", &asked, status, json!({"code": code, "error": error}));
+        rig.click_label("Check again");
+        wait_label(
+            &mut rig,
+            &format!("The comment may have been posted: {error}"),
+        );
+        assert!(rig.center_of("Comment").is_none(), "{status}");
+    }
     let id = asked.rsplit('/').next().unwrap();
     let applied =
         json!({"id": id, "phase": "unknown", "observed_receipt": {"id": 19}, "error": null});
     server.set_route("GET", &asked, 200, applied);
-    rig.click_label("Check again");
-    wait_label(&mut rig, "Comment posted");
-    assert_eq!(server.seen_where("POST", OPERATIONS).len(), 1);
-}
-
-#[test]
-fn a_server_that_does_not_know_a_write_is_not_given_it() {
-    let server = FakeServer::start("alpha");
-    let (mut rig, _) = open(&server, &json!({}));
-    let asked = lose(&mut rig, &server);
-    let refusal = json!({"code": "not_found", "error": "no such operation"});
-    server.set_route("GET", &asked, 404, refusal);
-    rig.click_label("Check again");
-    wait_label(
-        &mut rig,
-        "The comment may have been posted: no such operation",
-    );
-    assert_eq!(server.seen_where("POST", OPERATIONS).len(), 1);
-    assert!(
-        rig.center_of("Comment").is_none(),
-        "a miss is not a refusal"
-    );
-    let id = asked.rsplit('/').next().unwrap();
-    server.set_route(
-        "GET",
-        &asked,
-        200,
-        json!({"id":id,"phase":"unknown","observed_receipt":{"id":19}}),
-    );
     rig.click_label("Check again");
     wait_label(&mut rig, "Comment posted");
     assert_eq!(server.seen_where("POST", OPERATIONS).len(), 1);

@@ -13,7 +13,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use super::page::{state, text};
 use super::pull::failure;
-use super::summary::{Stamp, StateLook, age, now_ms, state_look};
+use super::summary::{Stamp, StateLook, age, age_due, now_ms, state_look};
 use crate::{
     chrome::controls::{Button, Kind, button},
     icons::{self, Mark},
@@ -242,12 +242,7 @@ impl Pulls {
     }
 
     fn age_rows(&mut self, at: ev_host::Time) {
-        let Some(last) = self.aged else {
-            self.aged = Some(at);
-            return;
-        };
-        if at >= last + Duration::from_secs(60) {
-            self.aged = Some(at);
+        if age_due(&mut self.aged, at) {
             let now = now_ms();
             for row in &mut self.rows {
                 row.stamp.age(now);
@@ -283,6 +278,7 @@ impl Pulls {
             state(ui, styles, "The machine connection changed…");
             return None;
         }
+        self.age_rows(ui.now());
         let shown = self.pages.last();
         let Some(Reply::Page(page)) = shown.map(AsRef::as_ref) else {
             loading(
@@ -310,7 +306,6 @@ impl Pulls {
             state(ui, styles, "No open pull requests.");
             return None;
         }
-        self.age_rows(ui.now());
         let mut open = None;
         let list = Style::column()
             .size(Sizing::grow_between(0.0, WIDTH), Sizing::GROW)
@@ -414,7 +409,7 @@ fn loading(ui: &mut Ui, styles: &Styles, message: &str) {
         .size(Sizing::GROW, Sizing::GROW)
         .align(Align::Start, Align::Center);
     let list = Style::column()
-        .size(Sizing::grow_between(0.0, 640.0), Sizing::FIT)
+        .size(Sizing::grow_between(0.0, WIDTH), Sizing::FIT)
         .padding(Edges::xy(space::S8, space::S8));
     ui.container(Id::new("pull-loading"), &page, |ui| {
         ui.container(Id::new("rows"), &list, |ui| {

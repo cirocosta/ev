@@ -72,8 +72,7 @@ pub fn count(n: u64, one: &str, many: &str) -> String {
 
 /// The lines a change added and removed as the product writes them,
 /// `+24` and `-3`: a count of zero is not drawn, so its text is empty
-/// (`+24`, not `+24 -0`). Every place that shows a change's counts (a
-/// file call in the feed, the Changes list and tab) writes them here.
+/// (`+24`, not `+24 -0`).
 pub fn counts(added: u64, removed: u64) -> (String, String) {
     let one = |sign: char, n: u64| {
         if n == 0 {

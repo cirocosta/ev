@@ -1400,9 +1400,9 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
     }
 }
 
-/// Opens the wide Changes page over one commit and `rows` of uncommitted
-/// files, and answers until the inspector has them.
-fn open_dirty_history(rig: &mut Rig, bus: &Bus, rows: Vec<ev_protocol::git_review::WorktreeFile>) {
+/// Opens the wide Changes page over one commit. What is uncommitted is
+/// still out, as request 2.
+fn open_history(rig: &mut Rig, bus: &Bus) {
     rig.resize(1440.0, 950.0);
     rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
     wait_for(rig, bus, 1);
@@ -1434,6 +1434,12 @@ fn open_dirty_history(rig: &mut Rig, bus: &Bus, rows: Vec<ev_protocol::git_revie
             ..History::default()
         }),
     );
+}
+
+/// Opens the wide Changes page over one commit and `rows` of uncommitted
+/// files, and answers until the inspector has them.
+fn open_dirty_history(rig: &mut Rig, bus: &Bus, rows: Vec<ev_protocol::git_review::WorktreeFile>) {
+    open_history(rig, bus);
     wait_for(rig, bus, 4);
     draw_reply(rig, bus, 2, unstaged_summary(rows.len()));
     wait_for(rig, bus, 5);
@@ -1829,37 +1835,7 @@ fn expanded_commit_body_copies_across_a_grapheme_seam_in_both_directions() {
 #[test]
 fn heads_files_wait_until_the_uncommitted_side_is_known() {
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.resize(1440.0, 950.0);
-    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    wait_for(&mut rig, &bus, 1);
-    let id = "a".repeat(40);
-    draw_reply(
-        &mut rig,
-        &bus,
-        0,
-        Answer::Repository(Repository {
-            root: "/w".into(),
-            head: Some(id.clone()),
-            ..Repository::default()
-        }),
-    );
-    wait_for(&mut rig, &bus, 3);
-    draw_reply(
-        &mut rig,
-        &bus,
-        1,
-        Answer::History(History {
-            commits: vec![Commit {
-                id,
-                parents: Vec::new(),
-                author: "Alex".into(),
-                date: "2026-11-19T09:00:00Z".into(),
-                subject: "The last commit".into(),
-                message: String::new(),
-            }],
-            ..History::default()
-        }),
-    );
+    open_history(&mut rig, &bus);
     // the counts of the uncommitted files are still out
     assert!(rig.center_of("The last commit").is_some());
     assert!(rig.center_of("Root commit").is_none(), "not HEAD yet");

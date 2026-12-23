@@ -22,7 +22,7 @@ use crate::{
         controls::{Button, Kind, button, icon_button},
         page_shell::typed,
     },
-    feed::paint::text::span_style,
+    feed::paint::{fmt, text::span_style},
     icons::{self, Icon, Mark},
     theme::{Styles, Type, height, icon, radius, role, space},
 };
@@ -70,6 +70,15 @@ pub(super) fn state_look(state: &str) -> StateLook {
         ink,
         tint,
     }
+}
+
+/// Whether the ages drawn since `aged` are to be written again at `at`.
+pub(super) fn age_due(aged: &mut Option<ev_host::Time>, at: ev_host::Time) -> bool {
+    let due = aged.is_some_and(|last| at >= last + AGE_STEP);
+    if due || aged.is_none() {
+        *aged = Some(at);
+    }
+    due
 }
 
 /// A moment as a short age, with the whole date as its accessible name.
@@ -555,14 +564,9 @@ impl Overview {
     /// Rewrites the ages once a minute, as frames happen to be drawn: a
     /// tab left open does not wake the window to count.
     pub(super) fn age(&mut self, at: ev_host::Time) {
-        let Some(last) = self.aged else {
-            self.aged = Some(at);
-            return;
-        };
-        if at < last + AGE_STEP {
+        if !age_due(&mut self.aged, at) {
             return;
         }
-        self.aged = Some(at);
         let now = now_ms();
         self.opened.age(now);
         for event in &mut self.events {
@@ -689,10 +693,6 @@ fn outcome(outcome: &str) -> (Icon, u8, &'static str, u8) {
     }
 }
 
-fn counted(n: u64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 fn checks(checks: &PullChecks) -> Checks {
     let mut sorted: Vec<&PullCheck> = checks.items.iter().collect();
     sorted.sort_by_key(|check| outcome(&check.outcome).3);
@@ -706,7 +706,7 @@ fn checks(checks: &PullChecks) -> Checks {
     let (failed, running, unknown, passed) = (count(0), count(1), count(2), count(3));
     let skipped = count(4);
     let whole = total == sorted.len() as u64;
-    let of_total = |n: u64| format!("{n} of {}", counted(total, "check", "checks"));
+    let of_total = |n: u64| format!("{n} of {}", fmt::count(total, "check", "checks"));
     let (icon, ink, mut words) = if total == 0 {
         (Icon::Circle, role::TEXT_2, "No checks".to_owned())
     } else if failed > 0 {
@@ -726,19 +726,19 @@ fn checks(checks: &PullChecks) -> Checks {
         (
             Icon::CircleAlert,
             role::TEXT_2,
-            counted(total, "check", "checks"),
+            fmt::count(total, "check", "checks"),
         )
     } else if passed == 0 {
         (
             Icon::Circle,
             role::TEXT_2,
-            format!("{} skipped", counted(skipped, "check", "checks")),
+            format!("{} skipped", fmt::count(skipped, "check", "checks")),
         )
     } else {
         (
             Icon::CircleCheck,
             role::SUCCESS,
-            format!("{} passed", counted(passed, "check", "checks")),
+            format!("{} passed", fmt::count(passed, "check", "checks")),
         )
     };
     if passed > 0 && skipped > 0 && failed == 0 && running == 0 && unknown == 0 && whole {
@@ -827,7 +827,7 @@ fn events(
                 role::TEXT_3,
                 format!(
                     "{} not shown",
-                    counted(earlier, "earlier commit", "earlier commits")
+                    fmt::count(earlier, "earlier commit", "earlier commits")
                 ),
                 Stamp::default(),
             ));
@@ -1129,13 +1129,13 @@ fn branches(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, overview: &Over
     text(ui, styles, "base", base, Type::LABEL, role::TEXT_2, false);
 }
 
-/// The least height of the reviews' row: that of any other.
-const REVIEWS: f32 = height::LIST + space::S8;
+/// The height of a row of the card, and the least of the reviews' row.
+const FACT_ROW: f32 = height::LIST + space::S8;
 
 /// The padding of one row of the card.
 fn fact_row() -> Style {
     Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::LIST + space::S8))
+        .size(Sizing::GROW, Sizing::Fixed(FACT_ROW))
         .padding(Edges::xy(space::S12, 0.0))
         .gap(space::S8)
         .align(Align::Start, Align::Center)
@@ -1183,7 +1183,7 @@ fn facts(
                 .size(
                     Sizing::GROW,
                     Sizing::Fit {
-                        min: REVIEWS,
+                        min: FACT_ROW,
                         max: f32::MAX,
                     },
                 )
