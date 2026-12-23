@@ -174,7 +174,7 @@ impl Pull {
         if !std::mem::take(&mut self.start) {
             return None;
         }
-        Some((self.start_scope()?.clone(), self.number))
+        Some((self.confirmed_scope()?.clone(), self.number))
     }
 
     /// The one request the tab may have in flight. A refresh asks again;
@@ -200,7 +200,7 @@ impl Pull {
         if self.detail.is_some() && self.refresh == Refresh::Idle {
             if self.view.changes
                 && self.files_request.is_some()
-                && let Some(scope) = self.start_scope().cloned()
+                && let Some(scope) = self.confirmed_scope().cloned()
                 && let Some(page) = self.files_request.take()
             {
                 self.pending = Some((ticket, Lane::Files(page)));
@@ -222,7 +222,7 @@ impl Pull {
         if !self.act.queued() {
             return None;
         }
-        let scope = self.start_scope()?.clone();
+        let scope = self.confirmed_scope()?.clone();
         Some(match self.act.send(ticket, &scope)? {
             Ok(write) => Request::Write(scope, write),
             Err(id) => Request::Operation(scope, id),
@@ -461,7 +461,9 @@ impl Pull {
         }
     }
 
-    fn start_scope(&self) -> Option<&Scope> {
+    /// The repository on this connection, once the server confirmed it. Without
+    /// it nothing is sent, opened or started for the pull request.
+    fn confirmed_scope(&self) -> Option<&Scope> {
         self.scope
             .as_ref()
             .filter(|scope| self.target_confirmed && scope.route.is_current())
@@ -474,7 +476,7 @@ fn answer_file_page(
     answer: Result<Arc<Reply>, ev_live::RequestError>,
 ) -> Result<Arc<Reply>, String> {
     let answer = answer.map_err(|error| error.to_string())?;
-    let Some(scope) = pull.start_scope() else {
+    let Some(scope) = pull.confirmed_scope() else {
         return Err("The repository connection changed. Refresh the pull request.".into());
     };
     let Reply::Files(files) = answer.as_ref() else {
@@ -631,7 +633,7 @@ fn actions(
     ) {
         pull.request_refresh();
     }
-    let confirmed = pull.start_scope().is_some();
+    let confirmed = pull.confirmed_scope().is_some();
     let url = pull.url.as_deref().filter(|_| confirmed);
     // the buttons keep their places while the address is not yet known
     let id = Id::new("copy-pull");
@@ -776,7 +778,7 @@ fn summary_page(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, pull: &mut 
                 summary::show(ui, styles, marks, overview, &mut pull.view.folds, width);
             });
         });
-        let ready = pull.start_scope().is_some();
+        let ready = pull.confirmed_scope().is_some();
         act::show(ui, styles, marks, &mut pull.act, ready, width);
     } else if pull.error.is_none() {
         ui.container(Id::new("column"), &body, |ui| {
@@ -888,7 +890,11 @@ fn changes(
         return;
     }
     // Keep the reply alive locally while the controls change the selection.
-    let Some(reply) = pull.files.clone().filter(|_| pull.start_scope().is_some()) else {
+    let Some(reply) = pull
+        .files
+        .clone()
+        .filter(|_| pull.confirmed_scope().is_some())
+    else {
         if pull.error.is_none() {
             state(ui, styles, "Loading changes…");
         }
@@ -1028,7 +1034,10 @@ fn selected_patch(
 }
 
 fn open_files_on_github(ui: &mut Ui, styles: &Styles, pull: &Pull) {
-    if let Some(url) = pull.url.as_deref().filter(|_| pull.start_scope().is_some())
+    if let Some(url) = pull
+        .url
+        .as_deref()
+        .filter(|_| pull.confirmed_scope().is_some())
         && button(
             ui,
             styles,
@@ -1131,7 +1140,7 @@ mod tests {
     fn a_queued_write_cannot_be_sent_through_a_replacement_route() {
         let mut pull = loaded();
         pull.act.queue_fixture_comment();
-        let original = pull.start_scope().unwrap().clone();
+        let original = pull.confirmed_scope().unwrap().clone();
         pull.request_refresh();
         assert!(matches!(
             pull.request("root", 12),
@@ -1184,7 +1193,10 @@ mod tests {
             pull.error.as_deref(),
             Some("Stale: showing the last read. slow down")
         );
-        assert!(pull.start_scope().is_some(), "the action stays available");
+        assert!(
+            pull.confirmed_scope().is_some(),
+            "the action stays available"
+        );
     }
 
     #[test]
@@ -1199,7 +1211,10 @@ mod tests {
             assert!(pull.detail.is_none(), "{kind:?}: the detail is cleared");
             assert!(pull.overview.is_none(), "{kind:?}: the summary is cleared");
             assert!(!pull.stale, "{kind:?}: a denial is not a stale hint");
-            assert!(pull.start_scope().is_none(), "{kind:?}: no session action");
+            assert!(
+                pull.confirmed_scope().is_none(),
+                "{kind:?}: no session action"
+            );
             assert_eq!(pull.error.as_deref(), Some("gone"));
         }
     }
@@ -1213,7 +1228,7 @@ mod tests {
         assert!(pull.request("root", 2).is_some());
         assert!(!pull.answer(1, failure(Missing, "gone")), "a late ticket");
         assert!(pull.detail.is_some());
-        assert!(pull.start_scope().is_some());
+        assert!(pull.confirmed_scope().is_some());
         assert!(pull.error.is_none());
     }
 }
