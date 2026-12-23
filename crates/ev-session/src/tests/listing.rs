@@ -788,6 +788,41 @@ fn deleting_a_parent_is_held_by_its_children_in_every_state() {
 }
 
 #[test]
+fn a_replaced_journal_cannot_reuse_its_cached_links() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let owner = session.id();
+    let (other, path) = closed_second_session(&manager, &root);
+    let reopened = Manager::open(private_config(root.join("sessions"))).unwrap();
+    reopened.list().unwrap();
+    assert!(reopened.with_links(&other, |_, _| ()).is_some());
+
+    let moved = root.join("moved");
+    let mut records = reopened.capture_lifecycle(&other).unwrap();
+    records[0]["session"]["cwd"] = json!(moved);
+    let replacement = root.join("replacement.jsonl");
+    let mut bytes = Vec::new();
+    for record in &records {
+        serde_json::to_writer(&mut bytes, record).unwrap();
+        bytes.push(b'\n');
+    }
+    fs::write(&replacement, bytes).unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    assert!(reopened.with_links(&other, |_, _| ()).is_none());
+    let description = json!({"volume": {"handle": "v"}, "cwd": moved});
+    let error = reopened
+        .check_dependents(&owner, &description, false)
+        .unwrap_err();
+    refusal(
+        &error,
+        &format!("delete dependent session {other} before deleting its parent or workspace owner"),
+    );
+    assert!(path.exists());
+
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_journal_that_cannot_be_opened_is_not_skipped_as_a_dependent() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let owner = text(&session.info(), "id").to_owned();

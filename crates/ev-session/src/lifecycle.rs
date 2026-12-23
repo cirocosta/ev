@@ -539,34 +539,45 @@ impl Manager {
         }
     }
 
-    pub(crate) fn capture_lifecycle(&self, id: &str) -> Result<Vec<Value>> {
-        let loaded = { self.loaded(id) };
-        if let Some(session) = loaded {
-            let owner = lock(&session.inner);
-            if let Some(error) = &owner.broken {
-                return Err(error.clone());
-            }
-            let lines = owner.journal.lines().to_vec();
-            drop(owner);
-            return Ok(lines
-                .iter()
-                .map(|line| crate::journal::decode(line))
-                .collect());
+    fn capture_loaded_lifecycle(&self, id: &str) -> Option<Result<Vec<Value>>> {
+        let session = self.loaded(id)?;
+        let owner = lock(&session.inner);
+        if let Some(error) = &owner.broken {
+            return Some(Err(error.clone()));
         }
+        let lines = owner.journal.lines().to_vec();
+        drop(owner);
+        Some(Ok(lines
+            .iter()
+            .map(|line| crate::journal::decode(line))
+            .collect()))
+    }
+
+    fn fold_unloaded_lifecycle(
+        &self,
+        id: &str,
+        each: impl FnMut(&str, bytes::Bytes) -> Result<()>,
+    ) -> Result<()> {
         let path = self.path(id);
-        let mut records = Vec::new();
         // without the writer lock: a capture must not turn away a load or
         // another reader. The next load repairs a crashed writer's tail.
-        Journal::fold(&path, |text, _| {
-            records.push(serde_json::from_str(text)?);
-            Ok(())
-        })
-        .map_err(|error| {
+        Journal::fold(&path, each).map_err(|error| {
             if path.exists() {
                 error
             } else {
                 SessionError::not_found()
             }
+        })
+    }
+
+    pub(crate) fn capture_lifecycle(&self, id: &str) -> Result<Vec<Value>> {
+        if let Some(records) = self.capture_loaded_lifecycle(id) {
+            return records;
+        }
+        let mut records = Vec::new();
+        self.fold_unloaded_lifecycle(id, |text, _| {
+            records.push(serde_json::from_str(text)?);
+            Ok(())
         })?;
         Ok(records)
     }
@@ -1046,6 +1057,27 @@ impl Manager {
         Ok(())
     }
 
+    /// Replay an unloaded journal without retaining every decoded record.
+    /// Keep checking the physical records after an authoritative transition
+    /// fails: capture previously reported read/JSON errors before fold errors.
+    fn capture_lifecycle_state(&self, id: &str) -> Result<AuthoritativeState> {
+        if let Some(records) = self.capture_loaded_lifecycle(id) {
+            return records.and_then(|events| validate_history(&events));
+        }
+        let mut state = AuthoritativeState::default();
+        let mut transition_error = None;
+        self.fold_unloaded_lifecycle(id, |text, line| {
+            if transition_error.is_none() {
+                transition_error = state.apply_text(text, &line).err();
+            }
+            Ok(())
+        })?;
+        if let Some(error) = transition_error {
+            return Err(error.into());
+        }
+        Ok(state)
+    }
+
     pub(crate) fn check_dependents(
         &self,
         id: &str,
@@ -1075,9 +1107,7 @@ impl Manager {
             let dependent = if let Some(dependent) = self.with_links(other, dependent_in) {
                 dependent
             } else {
-                let folded = self
-                    .capture_lifecycle(other)
-                    .and_then(|events| validate_history(&events));
+                let folded = self.capture_lifecycle_state(other);
                 match folded {
                     Ok(state) => dependent_in(state.closed, &state.session),
                     // a damaged session cannot be deleted, so it holds a removal
@@ -1135,9 +1165,14 @@ impl Manager {
             }
             return Some(read(owner.state.closed, &owner.state.session));
         }
+        // A miss must replay the journal anyway. Don't open it just to
+        // discover that no summary exists.
+        if !self.summaries().map.contains_key(other) {
+            return None;
+        }
         // the file a reader would open, so its stamp is the one it would read.
-        let file = Journal::open_reader(&self.path(other)).ok()?;
-        let stamp = crate::stamp(&file.metadata().ok()?);
+        let metadata = Journal::reader_metadata(&self.path(other)).ok()?;
+        let stamp = crate::stamp(&metadata);
         let summary = {
             let summaries = self.summaries();
             let (kept, summary) = summaries.map.get(other)?;
@@ -1154,10 +1189,7 @@ impl Manager {
     /// links that say where it works come first in a journal. Invalid only if
     /// those cannot be read.
     pub(crate) fn readable_state(&self, id: &str) -> Result<AuthoritativeState> {
-        let error = match self
-            .capture_lifecycle(id)
-            .and_then(|events| validate_history(&events))
-        {
+        let error = match self.capture_lifecycle_state(id) {
             Err(error) if error.code == ErrorCode::Invalid => error,
             folded => return folded,
         };
@@ -2393,6 +2425,55 @@ mod tests {
             json!({"role":"assistant","text":"answer","tool_calls":[{"id":"unsettled","name":"shell","arguments":{"action":"run","command":"side effect"}}]}),
         );
         lock(&session.inner).state.last_seq
+    }
+
+    #[test]
+    fn cold_lifecycle_fold_preserves_capture_and_validation_precedence() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        transcript(&source);
+        let manager = &fixture.manager;
+        let id = new_id();
+        let mut records = manager.capture_lifecycle(&source.id()).unwrap();
+        records[0]["session"]["id"] = json!(id);
+        let mut journal = Vec::new();
+        for record in &records {
+            serde_json::to_writer(&mut journal, record).unwrap();
+            journal.push(b'\n');
+        }
+        let path = manager.path(&id);
+        let mut invalid_transition = journal.clone();
+        serde_json::to_writer(&mut invalid_transition, &records[0]).unwrap();
+        invalid_transition.push(b'\n');
+        for (bytes, damaged_line) in [
+            (journal.clone(), None),
+            ([journal.as_slice(), b"{\"torn\""].concat(), None),
+            (invalid_transition.clone(), Some(false)),
+            (
+                [invalid_transition.as_slice(), b"not JSON\n"].concat(),
+                Some(true),
+            ),
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert!(manager.loaded(&id).is_none());
+            let expected = manager
+                .capture_lifecycle(&id)
+                .and_then(|events| validate_history(&events));
+            let actual = manager.capture_lifecycle_state(&id);
+            match (expected, actual, damaged_line) {
+                (Ok(expected), Ok(actual), None) => {
+                    assert_eq!(actual.session, expected.session);
+                    assert_eq!(actual.closed, expected.closed);
+                    assert_eq!(actual.last_seq, expected.last_seq);
+                }
+                (Err(expected), Err(actual), Some(damaged_line)) => {
+                    assert_eq!(actual.code, expected.code);
+                    assert_eq!(actual.message, expected.message);
+                    assert_eq!(actual.message.contains("line "), damaged_line);
+                }
+                _ => panic!("cold replay changed validation result"),
+            }
+        }
     }
 
     #[test]
