@@ -13,8 +13,11 @@ public extension SessionInfo {
 
     /// What the details page lists of the session, in the order it reads:
     /// where it works, then what it runs on, then who may do what. Only
-    /// what the client already holds, and nothing that is empty.
-    var facts: [Fact] {
+    /// what the client already holds, and nothing that is empty. `machine`
+    /// is what the app calls the machine that runs it, nil when it cannot
+    /// tell: that is said, since a session always runs somewhere.
+    func facts(machine: String?) -> [Fact] {
+        let machine = machine.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown"
         let all = [
             Fact(name: "Project", value: projectName),
             Fact(name: "Repository", value: repo),

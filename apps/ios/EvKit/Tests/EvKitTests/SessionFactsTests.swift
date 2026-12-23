@@ -10,15 +10,25 @@ import Testing
             + #""permissions":"full-access","controller":"ev-ios-1""#
     )
     info.projectName = "ev"
-    #expect(info.facts.map(\.name) == [
-        "Project", "Repository", "Workspace", "Provider", "Model", "Effort", "Permissions", "Controlled by",
+    let facts = info.facts(machine: "mini")
+    #expect(facts.map(\.name) == [
+        "Project", "Repository", "Workspace", "Machine", "Provider", "Model", "Effort", "Permissions", "Controlled by",
     ])
-    #expect(info.facts.map(\.value) == [
-        "ev", "cirocosta/ev", "/work/ev", "codex", "gpt-6.2-sol", "High", "Full access", "ev-ios-1",
+    #expect(facts.map(\.value) == [
+        "ev", "cirocosta/ev", "/work/ev", "mini", "codex", "gpt-6.2-sol", "High", "Full access", "ev-ios-1",
     ])
     // a chat has no workspace worth naming, and nothing empty is listed.
     let chat = try session(#""cwd":"/var/ev/3f9a","general":true,"model":"gpt-6.2-sol""#)
-    #expect(chat.facts == [SessionInfo.Fact(name: "Model", value: "gpt-6.2-sol")])
+    #expect(chat.facts(machine: "mini").map(\.value) == ["mini", "gpt-6.2-sol"])
+}
+
+/// A machine that cannot be named is said, not left out or guessed from
+/// what the entry carries (#2137).
+@Test func aSessionOnAMachineWithoutANameSaysSo() throws {
+    var info = try session(#""provider":"codex""#)
+    info.machine = "mini"
+    #expect(info.facts(machine: nil).first == SessionInfo.Fact(name: "Machine", value: "Unknown"))
+    #expect(info.facts(machine: "").first == SessionInfo.Fact(name: "Machine", value: "Unknown"))
 }
 
 /// What a session is about: a person's description first, then what the

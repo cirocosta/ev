@@ -7,6 +7,7 @@ import SwiftUI
 /// with a session is in its menu; nothing here changes it.
 struct SessionSheet: View {
     let model: SessionModel
+    @Environment(SessionsModel.self) private var sessions: SessionsModel?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -40,7 +41,8 @@ struct SessionSheet: View {
                     if let plan = model.state.checklist {
                         part(plan.title.isEmpty ? "Plan" : plan.title) { steps(plan) }
                     }
-                    if let facts = model.info?.facts, !facts.isEmpty {
+                    let facts = Self.facts(of: model, in: sessions)
+                    if !facts.isEmpty {
                         VStack(alignment: .leading, spacing: Space.block) {
                             ForEach(facts) { fact in
                                 part(fact.name) {
@@ -67,6 +69,13 @@ struct SessionSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// The machine is the one the page's own client speaks to, by its name
+    /// in the lists: an entry read from the server does not name it, and a
+    /// list's filter or the default for new sessions may be another.
+    static func facts(of model: SessionModel, in sessions: SessionsModel?) -> [SessionInfo.Fact] {
+        model.info?.facts(machine: sessions?.name(of: model.client.endpoint.baseURL)) ?? []
     }
 
     /// The plan's steps, each with how it stands.
