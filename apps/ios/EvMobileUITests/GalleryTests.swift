@@ -15,7 +15,7 @@ final class GalleryTests: XCTestCase {
         "jira-ticket",
         "jira-retry", "jira-stale", "jira-denied", "jira-tree", "github-stale-checks", "github-stale-item",
         "github-gone", "github-draft-unsaved", "github-draft-cleanup", "archive-blocked", "archive-moved",
-        "archive-legacy", "question", "question-short", "recovered", "missed-steer", "sessions", "sessions-empty",
+        "archive-legacy", "question", "question-short", "question-card", "recovered", "missed-steer", "sessions", "sessions-empty",
         "sessions-unreachable", "sessions-stale", "new-session", "composer", "composer-arriving", "github-warm",
         "github-warm-failed", "github-warm-loading", "github-warm-empty", "github-warm-spent", "github-warm-scroll",
         "github-warm-scroll-metadata",

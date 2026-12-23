@@ -40,7 +40,7 @@
             case githubDraftTyping = "github-draft-typing", githubDraftPhotos = "github-draft-photos"
             case githubIssueSelection = "github-issue-selection", githubIssueReading = "github-issue-reading"
             case githubPullReading = "github-pull-reading"
-            case question, questionShort = "question-short"
+            case question, questionShort = "question-short", questionCard = "question-card"
             case recovered, missedSteer = "missed-steer"
             case sessions, sessionsEmpty = "sessions-empty", sessionsUnreachable = "sessions-unreachable"
             case sessionsStale = "sessions-stale"
@@ -87,6 +87,7 @@
                 case .githubPullReading: "GitHub Pull Request Reading"
                 case .question: "Question, Two Parts"
                 case .questionShort: "Question, Short"
+                case .questionCard: "Question, Card"
                 case .recovered: "Recovered Message"
                 case .missedSteer: "Steer, Turn Ended"
                 case .githubWarm: "Pull Requests, Warm"
@@ -210,7 +211,7 @@
                  .githubDraftSaving, .githubDraftTyping, .githubDraftPhotos, .githubIssueSelection, .githubIssueReading,
                  .githubPullReading:
                 GitHubGallery.Part(rawValue: section.rawValue).map { GitHubGallery(part: $0) }
-            case .question, .questionShort:
+            case .question, .questionShort, .questionCard:
                 QuestionGallery.Part(rawValue: section.rawValue).map(QuestionGallery.init)
             case .recovered:
                 RecoveredFirst(input: FirstInput(id: "gallery", text: Fixture.recovered)) {} discard: {}

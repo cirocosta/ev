@@ -110,58 +110,61 @@ struct QuestionSheet: View {
 
     private var form: some View {
         @Bindable var draft = draft
-        return Form {
-            if let failure = draft.failure {
-                Label(failure, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Theme.failed)
-                // control is the person's to take: then they answer again.
-                if failure == SessionModel.controlRefusal {
-                    Button("Take Control") {
-                        Task { draft.failure = await model.takeControl() }
-                    }
-                    .disabled(model.claiming)
-                    .accessibilityIdentifier("take-control")
-                }
-            }
-            ForEach(Array(draft.asked.questions.enumerated()), id: \.offset) { i, q in
-                Section {
-                    ForEach(Array(q.options.enumerated()), id: \.offset) { j, option in
-                        Button {
-                            toggle(i, j, multiple: q.multiple)
-                        } label: {
-                            OptionLabel(option: option, multiple: q.multiple, selected: draft.chosen[i].contains(j))
+        return ScrollViewReader { form in
+            Form {
+                if let failure = draft.failure {
+                    Label(failure, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Theme.failed)
+                    // control is the person's to take: then they answer again.
+                    if failure == SessionModel.controlRefusal {
+                        Button("Take Control") {
+                            Task { draft.failure = await model.takeControl() }
                         }
-                        .accessibilityAddTraits(draft.chosen[i].contains(j) ? .isSelected : [])
+                        .disabled(model.claiming)
+                        .accessibilityIdentifier("take-control")
                     }
-                    TextField("Your own words", text: $draft.notes[i], axis: .vertical)
-                        // a disabled field keeps its text's full contrast:
-                        // dimmed as the options are, it reads as frozen too.
-                        .opacity(draft.sending ? 0.4 : 1)
-                        .accessibilityIdentifier("own-words-\(i)")
-                } header: {
-                    Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
-                } footer: {
-                    if !q.hint.isEmpty {
-                        // models write `code` in hints as in questions.
-                        Text(inlineMarkdown(q.hint))
+                }
+                ForEach(Array(draft.asked.questions.enumerated()), id: \.offset) { i, q in
+                    Section {
+                        ForEach(Array(q.options.enumerated()), id: \.offset) { j, option in
+                            Button {
+                                toggle(i, j, multiple: q.multiple)
+                            } label: {
+                                OptionLabel(option: option, multiple: q.multiple, selected: draft.chosen[i].contains(j))
+                            }
+                            .accessibilityAddTraits(draft.chosen[i].contains(j) ? .isSelected : [])
+                        }
+                        TextField("Your own words", text: $draft.notes[i], axis: .vertical)
+                            // a disabled field keeps its text's full contrast:
+                            // dimmed as the options are, it reads as frozen too.
+                            .opacity(draft.sending ? 0.4 : 1)
+                            .accessibilityIdentifier("own-words-\(i)")
+                            .staysInView(as: "words-\(i)", in: form)
+                    } header: {
+                        Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
+                    } footer: {
+                        if !q.hint.isEmpty {
+                            // models write `code` in hints as in questions.
+                            Text(inlineMarkdown(q.hint))
+                        }
                     }
+                    .listRowBackground(Theme.raised)
+                    // what was sent is what the answer says: edits made while
+                    // it is out would be lost when it is taken. Close stays.
+                    .disabled(draft.sending)
+                }
+                // declining ends the question, so it sits apart from the
+                // close button, which costs nothing.
+                Section {
+                    Button("Decline to Answer", role: .destructive) {
+                        confirmingDecline = true
+                    }
+                    // as Send: nothing goes until the feed is caught up.
+                    .disabled(draft.sending || !model.caughtUp)
+                    .accessibilityIdentifier("decline-answer")
                 }
                 .listRowBackground(Theme.raised)
-                // what was sent is what the answer says: edits made while
-                // it is out would be lost when it is taken. Close stays.
-                .disabled(draft.sending)
             }
-            // declining ends the question, so it sits apart from the
-            // close button, which costs nothing.
-            Section {
-                Button("Decline to Answer", role: .destructive) {
-                    confirmingDecline = true
-                }
-                // as Send: nothing goes until the feed is caught up.
-                .disabled(draft.sending || !model.caughtUp)
-                .accessibilityIdentifier("decline-answer")
-            }
-            .listRowBackground(Theme.raised)
         }
         // the keyboard follows a drag down and goes, as in Messages.
         .scrollDismissesKeyboard(.interactively)

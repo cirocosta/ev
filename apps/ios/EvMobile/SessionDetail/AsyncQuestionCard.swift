@@ -190,6 +190,9 @@ struct AsyncReplySheet: View {
     let model: SessionModel
     @Environment(\.dismiss) private var dismiss
     @State private var draft: AsyncDraft
+    /// Tall, as the blocking question's sheet: under a long question the
+    /// options and the field for own words are out of sight at half height.
+    @State private var detent = PresentationDetent.large
 
     init(post: AsyncPost, model: SessionModel) {
         self.post = post
@@ -199,52 +202,55 @@ struct AsyncReplySheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                ForEach(Array(post.questions.enumerated()), id: \.offset) { i, q in
-                    Section {
-                        ForEach(Array(q.options.enumerated()), id: \.offset) { j, option in
-                            Button {
-                                choose(i, j, multiple: q.multiple)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(option.title).foregroundStyle(Color.primary)
-                                        if option.recommended {
-                                            Text("Suggested").font(.caption2.weight(.semibold))
-                                                .foregroundStyle(Theme.inkDim)
+            ScrollViewReader { form in
+                Form {
+                    ForEach(Array(post.questions.enumerated()), id: \.offset) { i, q in
+                        Section {
+                            ForEach(Array(q.options.enumerated()), id: \.offset) { j, option in
+                                Button {
+                                    choose(i, j, multiple: q.multiple)
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(option.title).foregroundStyle(Color.primary)
+                                            if option.recommended {
+                                                Text("Suggested").font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(Theme.inkDim)
+                                            }
+                                            if !option.description.isEmpty {
+                                                Text(option.description).font(.caption).foregroundStyle(Theme.inkDim)
+                                            }
                                         }
-                                        if !option.description.isEmpty {
-                                            Text(option.description).font(.caption).foregroundStyle(Theme.inkDim)
-                                        }
+                                        Spacer(minLength: Space.close)
+                                        Image(systemName: "checkmark")
+                                            .fontWeight(.semibold)
+                                            .foregroundStyle(.tint)
+                                            .opacity(draft.chosen[i].contains(j) ? 1 : 0)
                                     }
-                                    Spacer(minLength: Space.close)
-                                    Image(systemName: "checkmark")
-                                        .fontWeight(.semibold)
-                                        .foregroundStyle(.tint)
-                                        .opacity(draft.chosen[i].contains(j) ? 1 : 0)
                                 }
+                                .accessibilityAddTraits(draft.chosen[i].contains(j) ? .isSelected : [])
                             }
-                            .accessibilityAddTraits(draft.chosen[i].contains(j) ? .isSelected : [])
-                        }
-                        // words or options, not both: typing clears a choice.
-                        TextField(q.options.isEmpty ? "Your answer" : "Or your own words", text: Binding(
-                            get: { draft.notes[i] },
-                            set: { text in
-                                draft.notes[i] = text
-                                if !text.isEmpty {
-                                    draft.chosen[i] = []
+                            // words or options, not both: typing clears a choice.
+                            TextField(q.options.isEmpty ? "Your answer" : "Or your own words", text: Binding(
+                                get: { draft.notes[i] },
+                                set: { text in
+                                    draft.notes[i] = text
+                                    if !text.isEmpty {
+                                        draft.chosen[i] = []
+                                    }
                                 }
+                            ), axis: .vertical)
+                                .accessibilityIdentifier("async-own-words-\(i)")
+                                .staysInView(as: "words-\(i)", in: form)
+                        } header: {
+                            Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
+                        } footer: {
+                            if !q.hint.isEmpty {
+                                Text(inlineMarkdown(q.hint))
                             }
-                        ), axis: .vertical)
-                            .accessibilityIdentifier("async-own-words-\(i)")
-                    } header: {
-                        Text(inlineMarkdown(q.question)).textCase(nil).font(.headline).foregroundStyle(.primary)
-                    } footer: {
-                        if !q.hint.isEmpty {
-                            Text(inlineMarkdown(q.hint))
                         }
+                        .listRowBackground(Theme.raised)
                     }
-                    .listRowBackground(Theme.raised)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -278,7 +284,7 @@ struct AsyncReplySheet: View {
                 .background(Theme.background)
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
         // what was chosen and written stays for the next opening.
         .onChange(of: draft) { _, draft in model.asks.drafts[post.id] = draft }
     }
