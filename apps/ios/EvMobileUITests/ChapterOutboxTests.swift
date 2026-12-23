@@ -4,6 +4,32 @@ import XCTest
 /// is called: it loses A's submit reply and exposes B in place of closed A.
 @MainActor
 final class ChapterOutboxTests: XCTestCase {
+    func testSessionTitleAndScrollEdgesInBothAppearances() async throws {
+        let address = try await fixture(mode: "title-edges")
+        let original = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = original }
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            XCUIDevice.shared.appearance = appearance
+            let app = openAssistant(address)
+            let badge = app.buttons["pending-questions"]
+            guard badge.waitForExistence(timeout: 10) else {
+                XCTFail("Expected the waiting question in the toolbar")
+                return
+            }
+            let title = app.descendants(matching: .any)["session-header"].firstMatch
+            let feed = app.scrollViews.firstMatch
+            XCTAssertTrue(title.exists && feed.exists)
+            let look = appearance == .dark ? "dark" : "light"
+            feed.swipeDown()
+            keep("session-top-edge-\(look)", of: app)
+            feed.swipeUp(velocity: .slow)
+            keep("session-bottom-edge-\(look)", of: app)
+            XCTAssertFalse(title.frame.intersects(badge.frame), "The title should not sit under the question badge")
+            XCTAssertGreaterThan(title.frame.width, 240, "The title and model need room to be read")
+            app.terminate()
+        }
+    }
+
     func testAssistantMenuOmitsInternalWorkspaceAndPermissions() async throws {
         let address = try await fixture(mode: "unconfirmed")
         let app = openAssistant(address)

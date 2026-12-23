@@ -388,9 +388,10 @@ extension SessionView {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        // both edges: without it at the bottom, text scrolled under the
-        // composer showed through the field, one line over the other.
-        .scrollEdgeEffectStyle(.soft, for: .all)
+        // the title must not read through transcript text at the top.
+        // keep the softer fade where the transcript meets the composer.
+        .scrollEdgeEffectStyle(.hard, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         // the container's height is already what shows between the bars.
         // something that comes to stand above the composer, a goal's line or
         // a plan's, keeps the end in view through the bottom anchor for size

@@ -41,6 +41,7 @@ SCHEDULE_RETRY = False
 SCHEDULE_READS = 0
 SCHEDULE_WRITES = []
 DIRECT_OPEN = False
+TITLE_EDGES = False
 SCHEDULE_CHANGED = threading.Event()
 SUCCESSOR_CLOSED = threading.Event()
 SUCCESSOR_RELEASED = threading.Event()
@@ -51,7 +52,7 @@ INPUT_TEXT = "keep this on chapter A"
 def chapter(id):
     old = id == OLD
     title = "Chapter A" if old else "Chapter B" if id == NEW else "Chapter C"
-    assistant = {"title": title}
+    assistant = {"title": "Review the next release" if TITLE_EDGES else title}
     if not old:
         assistant["previous"] = OLD if id == NEW else NEW
     return {
@@ -61,6 +62,7 @@ def chapter(id):
         "assistant": assistant,
         "cwd": "/private/fixture/assistant-workspace",
         "permissions": "full-access",
+        "model": "gpt-6.2-sol" if TITLE_EDGES else "",
     }
 
 
@@ -133,7 +135,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "next_run": None if changed else 1800000000, "put_off": None,
             }], "next_after": None})
         elif path.path == "/fixture/mode":
-            self.reply("schedule-retry" if SCHEDULE_RETRY else "direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+            self.reply("title-edges" if TITLE_EDGES else "schedule-retry" if SCHEDULE_RETRY else "direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
         elif path.path == "/fixture/schedule-writes":
             with LOCK:
                 writes = SCHEDULE_WRITES[:]
@@ -198,6 +200,20 @@ class Fixture(BaseHTTPRequestHandler):
             if cursor < 1:
                 write({"seq": 1, "type": "session", "session": {"id": id, "incarnation": id}})
                 cursor = 1
+            if TITLE_EDGES and id == OLD:
+                initial = [{"type": "question.async", "async_question": {
+                    "kind": "posted", "id": "d" * 32, "turn": "fixture-turn", "call_id": "fixture-call",
+                    "questions": [{"question": "Who should review the release?"}],
+                }}]
+                for n in range(32):
+                    initial.append({"type": "message", "message": {
+                        "role": "user" if n % 2 else "assistant",
+                        "text": f"Release note {n + 1}: verify the transcript does not show through the bars.",
+                    }})
+                for seq, event in enumerate(initial, start=2):
+                    if seq > cursor:
+                        write(dict(event, seq=seq))
+                        cursor = seq
             if PLAN_COMMENT and id == OLD:
                 initial = [
                     {"seq": 2, "type": "planning", "planning": {"enabled": True}},
@@ -317,7 +333,9 @@ if __name__ == "__main__":
     mode.add_argument("--schedules", action="store_true")
     mode.add_argument("--schedule-retry", action="store_true")
     mode.add_argument("--direct-open", action="store_true")
+    mode.add_argument("--title-edges", action="store_true")
     args = parser.parse_args()
+    TITLE_EDGES = args.title_edges
     DIRECT_OPEN = args.direct_open
     if DIRECT_OPEN:
         CLOSED.set()

@@ -18,8 +18,16 @@ struct SessionHeader: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            // the accessory buttons can fill the navigation bar; give the
+            // title and model a full-width row that does not compete with them.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                title
+                    .padding(.horizontal, Space.card)
+                    .padding(.vertical, Space.tight)
+                    .background(Theme.background)
+            }
+            .toolbar(removing: .title)
             .toolbar {
-                ToolbarItem(placement: .principal) { title }
                 ToolbarItem(placement: .topBarTrailing) {
                     SessionMenu(
                         model: model,
@@ -70,6 +78,7 @@ struct SessionHeader: ViewModifier {
                         .lineLimit(1)
                 }
             }
+            .frame(maxWidth: .infinity)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
