@@ -38,6 +38,30 @@ use crate::pane_ops::{pane_scope, resource_scope};
 use crate::panes::{PaneId, Resource};
 use crate::theme::{size, slots};
 
+/// Finishes a visible feed paint. A panel can use its measured height only
+/// if this paint did not invalidate the rows it just laid out.
+fn finish_feed_paint(
+    feed: &mut crate::feed::FeedTab,
+    cx: &mut PaintCx,
+    hub: &ev_live::Hub,
+    panel: bool,
+) -> bool {
+    let Some(rect) = feed.view().rect(cx) else {
+        return false;
+    };
+    let changed = feed.after_paint(rect, cx.scale()) | feed.sync_rasters(hub);
+    if changed {
+        cx.request_frame();
+    }
+    panel
+        && !changed
+        && feed.snapshot().status == ev_live::Status::Live
+        && feed
+            .view()
+            .layout()
+            .is_some_and(|layout| !layout.needs_frame)
+}
+
 /// The jump-to-latest button's side, how far above the feed's end it
 /// floats, and its chevron's.
 const JUMP_SIZE: f32 = 28.0;
@@ -1204,25 +1228,13 @@ impl Desk {
                                 if let Some(draft) = tab.data.composer.draft.as_mut() {
                                     draft.paint(cx, self.draft_frames);
                                 }
-                                if (!prepared || ready)
-                                    && let Some(rect) = tab.data.view().rect(cx)
-                                {
-                                    let changed = tab.data.after_paint(rect, cx.scale())
-                                        | tab.data.sync_rasters(self.wiring.hub());
-                                    if changed {
-                                        cx.request_frame();
-                                    }
-                                    // A cached layout is not a measurement if
-                                    // this paint just invalidated its rows.
-                                    if panel_feed == Some(Resource::Session(serial)) {
-                                        panel_ready = !changed
-                                            && tab.data.snapshot().status == ev_live::Status::Live
-                                            && tab
-                                                .data
-                                                .view()
-                                                .layout()
-                                                .is_some_and(|layout| !layout.needs_frame);
-                                    }
+                                if !prepared || ready {
+                                    panel_ready |= finish_feed_paint(
+                                        &mut tab.data,
+                                        cx,
+                                        self.wiring.hub(),
+                                        panel_feed == Some(Resource::Session(serial)),
+                                    );
                                 }
                             }
                             self.paint_chips_at(cx, index);
