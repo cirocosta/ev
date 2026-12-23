@@ -349,7 +349,7 @@ impl Session {
         policy(&self.config.config_directory)?;
         if effect.len() > MAX_EDIT_REVIEW_BYTES {
             return Err(SessionError::invalid(
-                "proposal exceeds the full approval display bound",
+                "the proposal is over the 4 KiB one approval shows; send fewer targets or shorter text",
             ));
         }
         self.approve_with(call, effect, true, cancel)?
