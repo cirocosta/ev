@@ -3838,22 +3838,8 @@ fn list_proposal(state: &AuthoritativeState, object: &mut serde_json::Map<String
     }
 }
 
-fn summarize(
-    state: &AuthoritativeState,
-    controller: &str,
-    watchers: usize,
-    activity: &str,
-) -> Value {
-    let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"],
-        "project_id":state.view.effective_project_id(),"project_revision":state.view.project_revision});
-    let object = result.as_object_mut().expect("session description");
-    object.insert("labels".into(), json!(state.view.effective_labels()));
-    object.insert("label_revision".into(), json!(state.view.label_revision()));
-    if state.view.explicit_labels().is_none()
-        && let Some(project) = state.view.effective_project_id()
-    {
-        object.insert("legacy_label_project".into(), json!(project));
-    }
+/// Copies what the listing takes from the header as it is.
+fn list_header(state: &AuthoritativeState, object: &mut serde_json::Map<String, Value>) {
     for field in [
         "general",
         "assistant",
@@ -3871,6 +3857,30 @@ fn summarize(
             object.insert(field.into(), value.clone());
         }
     }
+}
+
+/// Lists the labels, and marks a migrated one for the listing to name.
+fn list_labels(state: &AuthoritativeState, object: &mut serde_json::Map<String, Value>) {
+    object.insert("labels".into(), json!(state.view.effective_labels()));
+    object.insert("label_revision".into(), json!(state.view.label_revision()));
+    if state.view.explicit_labels().is_none()
+        && let Some(project) = state.view.effective_project_id()
+    {
+        object.insert("legacy_label_project".into(), json!(project));
+    }
+}
+
+fn summarize(
+    state: &AuthoritativeState,
+    controller: &str,
+    watchers: usize,
+    activity: &str,
+) -> Value {
+    let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"],
+        "project_id":state.view.effective_project_id(),"project_revision":state.view.project_revision});
+    let object = result.as_object_mut().expect("session description");
+    list_labels(state, object);
+    list_header(state, object);
     let status = if state.closed {
         "closed"
     } else if state.workspace_pending() {

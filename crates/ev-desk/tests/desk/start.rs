@@ -462,6 +462,17 @@ fn nothing_created(ledger: &Ledger) {
     assert_eq!(ledger.volumes.lock().unwrap().as_slice(), []);
 }
 
+/// The names of a request's labels, sorted.
+fn label_names(labels: Option<&Vec<ev_protocol::session_labels::Label>>) -> Vec<&str> {
+    let mut names: Vec<_> = labels
+        .expect("labels")
+        .iter()
+        .map(|label| label.name.as_str())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 #[test]
 fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_changes() {
     let (mut rig, ledger) = rig();
@@ -494,16 +505,10 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
     assert_eq!(volumes.len(), 2);
     assert_eq!(volumes[0], volumes[1]);
     assert_eq!(volumes[0].0, "alpha");
-    let mut names = volumes[0]
-        .1
-        .labels
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(|label| label.name.as_str())
-        .collect::<Vec<_>>();
-    names.sort_unstable();
-    assert_eq!(names, ["backend", "release"]);
+    assert_eq!(
+        label_names(volumes[0].1.labels.as_ref()),
+        ["backend", "release"]
+    );
     assert_eq!(
         volumes[0].1.inputs,
         [ev_protocol::VolumeInput::parse(GIT).unwrap()]
@@ -1390,15 +1395,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
         }
     );
     assert!(request.pod.is_none());
-    let mut label_names = request
-        .labels
-        .as_ref()
-        .unwrap()
-        .iter()
-        .map(|label| label.name.as_str())
-        .collect::<Vec<_>>();
-    label_names.sort_unstable();
-    assert_eq!(label_names, ["backend", "release"]);
+    assert_eq!(label_names(request.labels.as_ref()), ["backend", "release"]);
     assert_eq!(
         request.inputs,
         [
