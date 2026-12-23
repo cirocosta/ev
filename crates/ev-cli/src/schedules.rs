@@ -10,6 +10,7 @@ pub(crate) enum Command {
     Target,
     List(Option<String>),
     Show(String),
+    Delete(String),
     Create(ScheduleCreate),
     Revise(String, ScheduleRevision),
     Control(String, u64, ScheduleControl),
@@ -20,7 +21,7 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
         return Err(Error::Help);
     };
     let (values, flags): (&[&str], &[&str]) = match verb.as_str() {
-        "target" | "show" => (&["remote"], &[]),
+        "target" | "show" | "delete" => (&["remote"], &[]),
         "list" => (&["remote", "after"], &[]),
         "create" => (
             &[
@@ -50,7 +51,7 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
         _ if crate::args::help_flag(verb) => return Err(Error::Help),
         _ => {
             return Err(Error::Usage(
-                "schedules expects target, list, show, create, revise, pause, resume or cancel"
+                "schedules expects target, list, show, create, revise, pause, resume, cancel or delete"
                     .into(),
             ));
         }
@@ -72,6 +73,7 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
                 .transpose()?,
         ),
         ("show", [schedule]) => Command::Show(id(schedule)?),
+        ("delete", [schedule]) => Command::Delete(id(schedule)?),
         ("create", []) => {
             let terms = approved_terms(verb, &args, required, 1)?;
             Command::Create(ScheduleCreate {
@@ -184,6 +186,10 @@ impl Command {
             }
             Self::List(after) => serde_json::to_value(client.schedule_page(after.as_deref())?)?,
             Self::Show(id) => serde_json::to_value(client.schedule(&id)?)?,
+            Self::Delete(id) => {
+                client.delete_schedule(&id)?;
+                serde_json::json!({"id":id})
+            }
             Self::Create(request) => serde_json::to_value(client.create_schedule(&request)?)?,
             Self::Revise(id, edit) => serde_json::to_value(client.revise_schedule(&id, &edit)?)?,
             Self::Control(id, revision, control) => {
@@ -266,6 +272,14 @@ mod tests {
             (7, 100, 15, 200)
         );
         assert_eq!(edit.instruction, "new instruction");
+    }
+
+    #[test]
+    fn delete_names_one_schedule() {
+        let id = "a".repeat(32);
+        let words = vec!["delete".into(), id.clone()];
+        assert!(matches!(parse(&words), Ok((_, Command::Delete(named))) if named == id));
+        assert!(parse(&["delete".into()]).is_err());
     }
 
     #[test]

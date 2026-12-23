@@ -301,6 +301,15 @@ pub(crate) fn status(call: &crate::routes::Call) -> crate::routes::Reply {
     Ok(crate::routes::json_response(status))
 }
 
+pub(crate) fn delete(call: &crate::routes::Call) -> crate::routes::Reply {
+    let id = call.param(0);
+    let store = store(&call.app.config.state_dir, id)?;
+    if !store.delete(current_time()?)? {
+        return Err(crate::error::ServerError::not_found("schedule not found"));
+    }
+    Ok(crate::routes::json_response(serde_json::json!({"id": id})))
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cancel {
