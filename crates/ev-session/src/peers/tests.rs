@@ -423,7 +423,6 @@ fn delegated_metadata_rechecks_each_target_after_one_controller_approval() {
             })
         })
         .unwrap();
-    assistant.claim("client").unwrap();
     let script = fixture.script("assistant");
     let first = fixture.session("first", &new_id(), None);
     let second = fixture.session("second", &new_id(), None);
@@ -974,7 +973,7 @@ fn submit_assistant(fixture: &Fixture) -> Arc<Session> {
             })
         })
         .unwrap();
-    session.claim("client").unwrap();
+    // ordinary input from Desk does not claim control, so neither does this.
     session
 }
 
