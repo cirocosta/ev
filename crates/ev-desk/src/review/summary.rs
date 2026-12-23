@@ -1352,6 +1352,8 @@ fn check_rows(
             text(ui, styles, "text", rest, Type::LABEL, role::TEXT_2, false);
         });
     }
+    // the last row's fill ends above the card's next line
+    ui.spacer(Sizing::GROW, Sizing::Fixed(space::S4));
 }
 
 /// A section's heading that opens and closes it. Returns whether it was
