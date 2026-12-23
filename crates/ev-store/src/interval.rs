@@ -356,6 +356,13 @@ pub struct Store {
     path: PathBuf,
 }
 
+/// Deletion ends an identity without retaining its grant or history.
+enum StoredRecord {
+    Missing,
+    Deleted,
+    Present(Record),
+}
+
 /// Holds the schedule lock until the caller finishes admission.
 #[must_use]
 pub struct DispatchGuard {
@@ -418,6 +425,10 @@ fn changed() -> Error {
     Error::Conflict("schedule changed; reload and retry".into())
 }
 
+fn deleted() -> Error {
+    Error::Conflict("schedule ID was deleted and cannot be reused".into())
+}
+
 impl Store {
     pub fn open(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
@@ -449,11 +460,19 @@ impl Store {
         Ok(lock)
     }
 
+    /// Deleted identities are absent to readers, but not available to writers.
     pub fn read(&self) -> Result<Option<Record>> {
+        match self.read_stored()? {
+            StoredRecord::Missing | StoredRecord::Deleted => Ok(None),
+            StoredRecord::Present(record) => Ok(Some(record)),
+        }
+    }
+
+    fn read_stored(&self) -> Result<StoredRecord> {
         let bytes = match fs::read(&self.path, 1 << 20) {
             Ok(bytes) => bytes,
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(None);
+                return Ok(StoredRecord::Missing);
             }
             Err(error) => return Err(error),
         };
@@ -461,6 +480,11 @@ impl Store {
         // checked first: a later format may hold fields this one refuses.
         if value["version"] != FORMAT {
             return Err(invalid("unknown schedule format version"));
+        }
+        if value.as_object().is_some_and(|fields| {
+            fields.len() == 2 && fields.get("deleted") == Some(&serde_json::Value::Bool(true))
+        }) {
+            return Ok(StoredRecord::Deleted);
         }
         let record: Record = serde_json::from_value(value)?;
         if record.interval.period <= 0 {
@@ -480,7 +504,7 @@ impl Store {
         if let Some(binding) = &record.bound {
             binding.validate()?;
         }
-        Ok(Some(record))
+        Ok(StoredRecord::Present(record))
     }
 
     /// Verify a binding under the writer lock and hold it through admission.
@@ -574,8 +598,10 @@ impl Store {
         expires: i64,
     ) -> Result<bool> {
         let _lock = self.lock()?;
-        let Some(record) = self.read()? else {
-            return Ok(false);
+        let record = match self.read_stored()? {
+            StoredRecord::Missing => return Ok(false),
+            StoredRecord::Deleted => return Err(deleted()),
+            StoredRecord::Present(record) => record,
         };
         let creation = Creation {
             first_due,
@@ -625,12 +651,16 @@ impl Store {
             },
         };
         let _lock = self.lock()?;
-        if let Some(record) = self.read()? {
-            return if record.creation.as_ref() == Some(&creation) {
-                fs::sync(self.parent()?)
-            } else {
-                Err(changed())
-            };
+        match self.read_stored()? {
+            StoredRecord::Deleted => return Err(deleted()),
+            StoredRecord::Present(record) => {
+                return if record.creation.as_ref() == Some(&creation) {
+                    fs::sync(self.parent()?)
+                } else {
+                    Err(changed())
+                };
+            }
+            StoredRecord::Missing => {}
         }
         if first_due >= expires {
             return Err(invalid("first due must be before expiry"));
@@ -670,7 +700,11 @@ impl Store {
         transition: impl FnOnce(&mut Option<Record>) -> Result<()>,
     ) -> Result<()> {
         let _lock = self.lock()?;
-        let mut current = self.read()?;
+        let mut current = match self.read_stored()? {
+            StoredRecord::Missing => None,
+            StoredRecord::Deleted => return Err(deleted()),
+            StoredRecord::Present(record) => Some(record),
+        };
         if current.as_ref() != previous {
             return Err(changed());
         }
@@ -770,8 +804,9 @@ impl Store {
         })
     }
 
-    /// Remove a schedule that can no longer run. False if there is none. The
-    /// lock file stays, so every writer still serializes on one inode.
+    /// Remove a schedule that can no longer run, retaining only a terminal
+    /// identity marker. False if there is none. The marker prevents a delayed
+    /// create from granting consent again; the writer lock inode stays.
     pub fn delete(&self, now: i64) -> Result<bool> {
         let _lock = self.lock()?;
         let Some(record) = self.read()? else {
@@ -782,8 +817,13 @@ impl Store {
                 "cancel the schedule before deleting it".into(),
             ));
         }
-        std::fs::remove_file(&self.path)?;
-        fs::sync(self.parent()?)?;
+        // Replace the private payload and fence the ID in one publication.
+        fs::replace(
+            &self.path,
+            &serde_json::to_vec(&serde_json::json!({
+                "version": FORMAT, "deleted": true
+            }))?,
+        )?;
         Ok(true)
     }
 
@@ -1029,6 +1069,56 @@ mod tests {
         );
         assert!(matches!(result, Err(Error::Conflict(_))));
         assert_eq!(store.read().unwrap(), None);
+    }
+
+    #[test]
+    fn deleted_schedule_cannot_recover_revoked_consent() {
+        let (_root, store) = empty();
+        let create = |store: &Store, instruction: &str| {
+            store.create_granted(
+                100,
+                60,
+                1,
+                instruction.into(),
+                SESSION.into(),
+                INCARNATION.into(),
+                1000,
+                10,
+                || Ok(()),
+            )
+        };
+        let replay = |store: &Store, instruction: &str| {
+            store.creation_replay(100, 60, 1, instruction, SESSION, INCARNATION, 1000)
+        };
+        create(&store, "private instruction").unwrap();
+        store.revoke(&store.read().unwrap().unwrap()).unwrap();
+        assert!(replay(&store, "private instruction").unwrap());
+        assert_eq!(store.read().unwrap().unwrap().state(20), "cancelled");
+        assert!(store.delete(20).unwrap());
+
+        let store = Store::open(&store.path);
+        assert_eq!(store.read().unwrap(), None);
+        for instruction in ["private instruction", "different instruction"] {
+            assert!(
+                matches!(replay(&store, instruction), Err(Error::Conflict(_))),
+                "deleted identity cannot admit a create retry"
+            );
+            assert!(
+                matches!(create(&store, instruction), Err(Error::Conflict(_))),
+                "the creation path must check again under the lock"
+            );
+        }
+        assert!(matches!(store.create(100, 60, 1), Err(Error::Conflict(_))));
+        assert!(!store.delete(20).unwrap());
+        assert_eq!(store.read().unwrap(), None);
+        let bytes = std::fs::read(&store.path).unwrap();
+        assert_eq!(
+            fs::unique_json(&bytes).unwrap(),
+            serde_json::json!({"version":FORMAT,"deleted":true})
+        );
+        let fresh = Store::open(store.path.with_file_name("fresh.json"));
+        create(&fresh, "another schedule").unwrap();
+        assert_eq!(fresh.read().unwrap().unwrap().state(20), "active");
     }
 
     #[test]
