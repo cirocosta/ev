@@ -302,13 +302,29 @@ struct Registry {
     dropped: VecDeque<String>,
 }
 
+#[derive(Clone, Default)]
+struct Counts {
+    // Kept separate from registry and output state. A reader can't see a
+    // new count before its listing-generation bump has been published.
+    running: Arc<Mutex<usize>>,
+    /// Starts and exits invalidate the manager-wide listing generation.
+    changes: Arc<AtomicU64>,
+}
+impl Counts {
+    fn update(&self, delta: isize) {
+        let mut running = lock(&self.running);
+        *running = running
+            .checked_add_signed(delta)
+            .expect("admitted shell count");
+        self.changes.fetch_add(1, Ordering::Release);
+    }
+}
+
 pub struct Manager {
     registry: Mutex<Registry>,
     environment: BTreeMap<String, String>,
     sink: Option<LifecycleSink>,
-    /// Counts shells starting and exiting, for summaries that show how
-    /// many run.
-    changes: Arc<AtomicU64>,
+    counts: Counts,
 }
 impl Manager {
     pub fn new(environment: BTreeMap<String, String>) -> Self {
@@ -321,7 +337,7 @@ impl Manager {
             }),
             environment,
             sink: None,
-            changes: Arc::default(),
+            counts: Counts::default(),
         }
     }
     pub fn set_lifecycle_sink(&mut self, sink: LifecycleSink) {
@@ -329,7 +345,7 @@ impl Manager {
     }
     /// Count starts and exits in `changes` instead.
     pub fn count_changes(&mut self, changes: Arc<AtomicU64>) {
-        self.changes = changes;
+        self.counts.changes = changes;
     }
     pub fn reserve_id(&self, id: &str) {
         if let Some(id) = id.strip_prefix("sh").and_then(|s| s.parse::<u64>().ok()) {
@@ -385,7 +401,7 @@ impl Manager {
                 command,
                 directory,
                 &self.environment,
-                self.changes.clone(),
+                self.counts.clone(),
                 self.sink.clone(),
             )?);
             // a shell whose output was read loses nothing; one holding unread
@@ -407,7 +423,8 @@ impl Manager {
                 evicted.push(old);
             }
             registry.processes.push_back(process.clone());
-            self.changes.fetch_add(1, Ordering::Release);
+            // The waiter cannot settle until publication is released below.
+            self.counts.update(1);
             process
         };
         drop(evicted);
@@ -480,11 +497,7 @@ impl Manager {
     }
     /// How many shells still run, without describing them.
     pub fn running_count(&self) -> usize {
-        lock(&self.registry)
-            .processes
-            .iter()
-            .filter(|process| process.running())
-            .count()
+        *lock(&self.counts.running)
     }
     /// Whether no shell runs and every shell's output was read: dropping
     /// the shells then loses nothing a later poll would show.
@@ -587,9 +600,11 @@ impl Process {
         command: &str,
         directory: &Path,
         environment: &BTreeMap<String, String>,
-        changes: Arc<AtomicU64>,
     ) -> Result<Self> {
-        let process = Self::spawn_tracked(id, command, directory, environment, changes, None)?;
+        let counts = Counts::default();
+        let process =
+            Self::spawn_tracked(id, command, directory, environment, counts.clone(), None)?;
+        counts.update(1);
         process.publication.release(true);
         Ok(process)
     }
@@ -598,10 +613,10 @@ impl Process {
         command: &str,
         directory: &Path,
         environment: &BTreeMap<String, String>,
-        changes: Arc<AtomicU64>,
+        counts: Counts,
         sink: Option<LifecycleSink>,
     ) -> Result<Self> {
-        Self::spawn_with_sink(id, command, directory, environment, changes, sink, |job| {
+        Self::spawn_with_sink(id, command, directory, environment, counts, sink, |job| {
             thread::Builder::new()
                 .name("ev-shell-wait".into())
                 .spawn(job)
@@ -613,18 +628,19 @@ impl Process {
         command: &str,
         directory: &Path,
         environment: &BTreeMap<String, String>,
-        changes: Arc<AtomicU64>,
         start_waiter: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
     ) -> Result<Self> {
+        let counts = Counts::default();
         let process = Self::spawn_with_sink(
             id,
             command,
             directory,
             environment,
-            changes,
+            counts.clone(),
             None,
             start_waiter,
         )?;
+        counts.update(1);
         process.publication.release(true);
         Ok(process)
     }
@@ -633,7 +649,7 @@ impl Process {
         command: &str,
         directory: &Path,
         environment: &BTreeMap<String, String>,
-        changes: Arc<AtomicU64>,
+        counts: Counts,
         sink: Option<LifecycleSink>,
         start_waiter: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
     ) -> Result<Self> {
@@ -725,7 +741,9 @@ impl Process {
             let mut state = lock(&exit_state.0);
             state.exit_code = exit.ok();
             state.ended = Some(ended);
-            changes.fetch_add(1, Ordering::Release);
+            // Keep the count until the exit receipt has been attempted and
+            // observations see the terminal state, including failed starts.
+            counts.update(-1);
             exit_state.1.notify_all();
         }))?;
         let output_reader = provisional.reader.take().expect("spawned output reader");
@@ -1207,7 +1225,76 @@ mod construction_tests {
                 .contains("effects may have occurred")
         );
         assert!(!manager.list()[0].running);
+        assert_eq!(manager.running_count(), 0);
         manager.close();
+    }
+
+    #[test]
+    fn running_count_does_not_wait_for_registry_or_output_state() {
+        let manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
+        let observed = manager
+            .run(
+                "sleep 30",
+                Path::new("/"),
+                Duration::ZERO,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let process = manager.get(&observed.id).unwrap();
+        let state = lock(&process.state.0);
+        let registry = lock(&manager.registry);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (count_tx, count_rx) = std::sync::mpsc::channel();
+        let count = thread::scope(|scope| {
+            scope.spawn(|| {
+                started_tx.send(()).unwrap();
+                count_tx.send(manager.running_count()).unwrap();
+            });
+            started_rx.recv().unwrap();
+            let count = count_rx.recv_timeout(Duration::from_secs(2));
+            // always release both locks before the worker is joined, even on failure.
+            drop(registry);
+            drop(state);
+            count
+        });
+        manager.close();
+        assert_eq!(count, Ok(1));
+        assert_eq!(manager.running_count(), 0);
+    }
+
+    #[test]
+    fn running_count_tracks_admission_and_lifecycle_settlement() {
+        let observations = Arc::new(Mutex::new(Vec::new()));
+        let manager: Arc<Manager> = Arc::new_cyclic(|weak: &std::sync::Weak<Manager>| {
+            let weak = weak.clone();
+            let observations = observations.clone();
+            tracked(move |_| {
+                lock(&observations).push(weak.upgrade().unwrap().running_count());
+                Ok(())
+            })
+        });
+        let cancel = AtomicBool::new(false);
+        let root = tempfile::tempdir().unwrap();
+        assert!(
+            manager
+                .run(
+                    "true",
+                    &root.path().join("missing"),
+                    Duration::ZERO,
+                    &cancel
+                )
+                .is_err()
+        );
+        assert_eq!(manager.running_count(), 0);
+        for _ in 0..MAX_RETAINED + 2 {
+            let result = manager
+                .run("exit 7", Path::new("/"), Duration::from_secs(5), &cancel)
+                .unwrap();
+            assert!(!result.running);
+            assert_eq!(manager.running_count(), 0);
+        }
+        assert_eq!(manager.list().len(), MAX_RETAINED);
+        assert_eq!(*lock(&observations), vec![1; 2 * (MAX_RETAINED + 2)]);
     }
 
     #[test]
@@ -1305,14 +1392,8 @@ mod construction_tests {
 
     fn completed_process(command: &str) -> Process {
         let environment = BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
-        let process = Process::spawn(
-            "fixture".into(),
-            command,
-            Path::new("/"),
-            &environment,
-            Arc::default(),
-        )
-        .unwrap();
+        let process =
+            Process::spawn("fixture".into(), command, Path::new("/"), &environment).unwrap();
         let observed = process.observe(Duration::from_secs(2), &AtomicBool::new(false));
         assert_eq!(observed.exit_code, Some(7));
         assert!(observed.output.contains("done"));
@@ -1473,7 +1554,6 @@ mod construction_tests {
             "(sleep 0 & echo $!; exec sleep 30) &",
             Path::new("/"),
             &environment,
-            Arc::default(),
         )
         .unwrap();
         let until = Instant::now() + Duration::from_secs(5);
@@ -1512,7 +1592,6 @@ mod construction_tests {
             "echo $$ > pid; sleep 30 & wait",
             root.path(),
             &std::env::vars().collect(),
-            Arc::default(),
             |_job| {
                 let until = Instant::now() + Duration::from_secs(2);
                 // the redirection creates the file before echo writes it.
