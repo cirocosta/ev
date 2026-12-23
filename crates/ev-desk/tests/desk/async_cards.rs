@@ -298,3 +298,55 @@ fn settling_a_reply_in_a_long_feed_walks_no_rows() {
         "settling one card walked {walked} of {rows} rows"
     );
 }
+
+#[test]
+fn a_held_send_press_cannot_answer_a_different_question() {
+    use ev_host::{Button, Event, Pointer, PointerKind};
+    let dir = tempfile::tempdir().expect("records");
+    let mut h = Cards::new(dir.path());
+    h.post();
+    let row = h.row();
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    h.rig.click_label("Maintainers");
+    let send = h.rig.center_of("Send answer").expect("card send button");
+    let at = (send.x, send.y);
+    for kind in [PointerKind::Moved, PointerKind::Down] {
+        h.rig.send(Event::Pointer(
+            Pointer::new(kind, at).with_button(Button::Left),
+        ));
+        h.rig.pump();
+    }
+    let queries = crate::common::async_cards::queries();
+    h.publish(
+        "message",
+        "message",
+        json!({"role":"assistant","tool_calls":[
+            {"id":"blocking-call","name":"ask","arguments":{"questions":queries}}
+        ]}),
+    );
+    h.publish(
+        "question",
+        "question",
+        json!({
+            "id":"blocking-q","call_id":"blocking-call","questions":queries
+        }),
+    );
+    let send = h
+        .rig
+        .center_of("Send answer")
+        .expect("blocking send button");
+    assert_eq!(
+        (send.x, send.y),
+        at,
+        "same screen position, different question"
+    );
+    h.rig.send(Event::Pointer(
+        Pointer::new(PointerKind::Up, at).with_button(Button::Left),
+    ));
+    h.rig.pump();
+    h.settle();
+    assert!(
+        h.entered.try_recv().is_err(),
+        "a press on the async card cannot answer the blocking question"
+    );
+}
