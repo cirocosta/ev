@@ -299,6 +299,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_workbench_lock_survives_the_recorders_final_write() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path()).isolated();
+        let opened = records.open_workbench().unwrap();
+        // This transaction is drained by dropping the recorder, rather than
+        // by the ordinary debounce or an explicit flush.
+        let recorder =
+            Recorder::with_workbench_lock(Duration::from_secs(30), opened.writer_lock).unwrap();
+        let path = records.workbench_directory().join("finished");
+        let destination = path.clone();
+        let (entered, active) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        recorder
+            .transact(&path, move || {
+                entered.send(()).unwrap();
+                released.recv().map_err(std::io::Error::other)?;
+                atomic::write(&destination, b"done")
+            })
+            .unwrap();
+        let retiring = std::thread::spawn(move || drop(recorder));
+        active.recv_timeout(Duration::from_secs(10)).unwrap();
+        let blocked = records.open_workbench().err().map(|error| error.kind());
+        // Always let the recorder finish before checking the assertion.
+        release.send(()).unwrap();
+        retiring.join().unwrap();
+        assert_eq!(blocked, Some(std::io::ErrorKind::WouldBlock));
+        assert_eq!(std::fs::read(path).unwrap(), b"done");
+        let _next = records
+            .open_workbench()
+            .expect("the final write released its lock");
+    }
+
+    #[test]
     fn names_are_the_documented_ones() {
         let records = Records::new("/s");
         let names: Vec<PathBuf> = vec![
