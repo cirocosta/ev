@@ -1,6 +1,10 @@
 //! Repository review owns its refs and reading position independently of the conversation.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use ev_host::Time;
 use ev_live::{RequestError, SessionKey, github_pulls::Scope};
@@ -990,44 +994,117 @@ impl Review {
         self.live_after = Some(now + self.idle_gap());
         self.error = None;
         let changes = changes.iter().filter(|change| side.includes(change.group));
-        if self.patch.files.as_ref().is_some_and(|files| {
+        let same = self.patch.files.as_ref().is_some_and(|files| {
             changes.clone().map(|c| (c.group, &c.file)).eq(self
                 .patch
                 .groups
                 .iter()
                 .copied()
                 .zip(files.iter()))
-        }) {
-            self.queue_patch_refresh();
-            // the accepted roster has the same index-to-path mapping.
-            // read the selected patch before resuming the passive batch.
-            if explicit {
-                let index = self.patch.jump.unwrap_or(self.patch.selected);
-                if self
-                    .patch
-                    .files
-                    .as_ref()
-                    .and_then(|files| files.get(index))
-                    .is_some_and(previewable)
-                {
-                    self.refresh_selected = Some(index);
-                }
+        });
+        let mut kept = true;
+        if !same {
+            let (groups, files): (Vec<_>, Vec<_>) =
+                changes.map(|c| (c.group, c.file.clone())).unzip();
+            let asked = self.initial_file.take();
+            let asked = asked.and_then(|path| place(&files, &path));
+            self.invalidate();
+            kept = self.keep_patches(&groups, &files);
+            if !kept {
+                self.clear_patch(None);
+                self.reset_diff = true;
             }
+            self.patch.groups = groups;
+            self.patch.set_files(files);
+            if let Some(index) = asked {
+                self.pick_file(index);
+            }
+            self.diff_dirty = true;
+        }
+        if !kept {
             return;
         }
-        let (groups, files) = changes.map(|c| (c.group, c.file.clone())).unzip();
-        self.invalidate();
-        self.clear_patch(None);
-        self.patch.groups = groups;
-        let files: Vec<File> = files;
-        let asked = self.initial_file.take();
-        let asked = asked.and_then(|path| place(&files, &path));
-        self.patch.set_files(files);
-        if let Some(index) = asked {
-            self.pick_file(index);
+        self.queue_patch_refresh();
+        // read the selected patch before resuming the passive batch.
+        if explicit {
+            let index = self.patch.jump.unwrap_or(self.patch.selected);
+            if self
+                .patch
+                .files
+                .as_ref()
+                .and_then(|files| files.get(index))
+                .is_some_and(previewable)
+            {
+                self.refresh_selected = Some(index);
+            }
         }
-        self.diff_dirty = true;
-        self.reset_diff = true;
+    }
+
+    /// Moves what was read of the listed files to their places in a new
+    /// list, so that a reader stays where they are. Files with new counts
+    /// are read again. False when nothing is drawn yet.
+    fn keep_patches(&mut self, groups: &[ChangeGroup], files: &[File]) -> bool {
+        let Some(old) = self.patch.files.clone().filter(|_| !self.reset_diff) else {
+            return false;
+        };
+        let places: HashMap<&str, usize> = old
+            .iter()
+            .enumerate()
+            .map(|(index, file)| (file.path.as_str(), index))
+            .collect();
+        let counts = |file: &File| (file.added, file.removed);
+        let mut next = 0;
+        // the old place of each file: they ascend, a file that moved up is new
+        let from: Vec<Option<usize>> = groups
+            .iter()
+            .zip(files)
+            .map(|(group, file)| {
+                let was = *places.get(file.path.as_str())?;
+                let (added, removed) = counts(file);
+                let before = File {
+                    added,
+                    removed,
+                    ..old[was].clone()
+                };
+                let kept = was >= next && self.patch.groups[was] == *group && before == *file;
+                kept.then(|| {
+                    next = was + 1;
+                    was
+                })
+            })
+            .collect();
+        let split = self.drawn_split;
+        let Some(reader) = &mut self.reader else {
+            return false;
+        };
+        if !reader.relist(&mut self.diff, files, &from, split) {
+            return false;
+        }
+        let now = |was: usize| from.iter().position(|&from| from == Some(was));
+        self.refresh_selected = self.refresh_selected.and_then(now);
+        self.last_refreshed_patch = self.last_refreshed_patch.and_then(now);
+        let queued = std::mem::take(&mut self.refresh_patches);
+        self.refresh_patches = queued.into_iter().filter_map(now).collect();
+        self.patch.jump = self.patch.jump.and_then(now);
+        // a selected file that is gone leaves the one after it
+        let selected = self.patch.selected;
+        self.patch.selected = from
+            .iter()
+            .position(|from| from.is_some_and(|was| was >= selected))
+            .unwrap_or(files.len().saturating_sub(1));
+        self.patch.changed_group = None;
+        let mut read = std::mem::take(&mut self.patch.patches);
+        for (index, was) in from.iter().enumerate() {
+            let Some((was, patch)) = was.and_then(|was| Some((was, read.remove(&was)?))) else {
+                continue;
+            };
+            self.patch.patches.insert(index, patch);
+            if counts(&files[index]) != counts(&old[was]) && !self.refresh_patches.contains(&index)
+            {
+                self.refresh_patches.push(index);
+            }
+        }
+        true
     }
 
     fn clear_patch(&mut self, trees: Option<Trees>) {

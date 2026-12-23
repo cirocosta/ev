@@ -4,6 +4,7 @@ use std::{ops::Range, time::Duration};
 
 use ev_draw::geom::Rect;
 use ev_host::{Event, Key, KeyState, Scroll, ScrollPhase, ScrollUnit};
+use ev_protocol::git_review::File;
 use ev_ui::surface::Anchor;
 use ev_ui::{
     Context, FlowAnchor, FrameRequest, Id, LogicalFlow, LogicalLayoutCx, PaintCx, Role, Sizing,
@@ -384,6 +385,38 @@ impl Reader {
             offset = offset.clamp(0.0, limit);
         }
         offset
+    }
+
+    /// Lists other files, and keeps the row at the top of the page there.
+    /// `from` is as in [`diff::Diff::relist`].
+    pub(super) fn relist(
+        &mut self,
+        diff: &mut diff::Diff,
+        files: &[File],
+        from: &[Option<usize>],
+        split: bool,
+    ) -> bool {
+        let offset = self.flow.offset();
+        let read = self.flow.anchor_at(offset);
+        let within = read.and_then(|at| (at.block == diff::VIEW).then_some(at.within));
+        if let Some(within) = within {
+            diff.view.surface_mut().set_external_offset(within);
+        }
+        if !diff.relist(files, from, split) {
+            return false;
+        }
+        self.file_jump = self
+            .file_jump
+            .and_then(|was| from.iter().position(|&from| from == Some(was)));
+        let surface = diff.view.surface();
+        if let Some(within) = within
+            && let Anchor::Row { id, offset: down } = surface.anchor()
+            && let Some(top) = surface.row_content_top(id)
+        {
+            self.flow
+                .set_offset(offset + top - f64::from(down) - within);
+        }
+        true
     }
 
     fn read_at(&mut self, review: &mut Review, offset: f64) {

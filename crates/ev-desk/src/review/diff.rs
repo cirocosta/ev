@@ -963,6 +963,78 @@ impl Diff {
         }
     }
 
+    /// Shows another list of files, where `from` names the group each one
+    /// had, in ascending order, or none for a new one. The rows of a kept
+    /// file stay, and so does the reader. False when other files show.
+    pub(super) fn relist(&mut self, files: &[File], from: &[Option<usize>], split: bool) -> bool {
+        let end = |group: usize| self.rows.0.partition_point(|row| row.group <= Some(group));
+        let ends: Vec<usize> = (0..self.groups.len()).map(end).collect();
+        if ends.last().copied().unwrap_or_default() != self.rows.len() {
+            return false;
+        }
+        let start = |group: usize| group.checked_sub(1).map_or(0, |before| ends[before]);
+        let old = self.rows.clone();
+        let old_groups = std::mem::take(&mut self.groups);
+        let mut rows: Vec<Item> = Vec::with_capacity(old.len());
+        let mut changes = Vec::new();
+        // the old rows up to here are kept or in a change
+        let mut read = 0;
+        for (index, file) in files.iter().enumerate() {
+            let mut heading = self.file_item(file, index);
+            let at = rows.len();
+            let Some(was) = from[index] else {
+                let body = self.stack_body(index, file, None, split);
+                self.groups.push(Group {
+                    heading: heading.clone(),
+                    ready: body.is_some(),
+                });
+                rows.push(heading);
+                rows.extend(body.into_iter().flatten());
+                changes.push(Change {
+                    old: read..read,
+                    new: at..rows.len(),
+                });
+                continue;
+            };
+            let before = &old_groups[was];
+            let mut first = start(was);
+            let mut fresh = at;
+            if before.heading.content == heading.content {
+                heading.id = before.heading.id;
+            } else {
+                first += 1;
+                fresh += 1;
+            }
+            if read != first || fresh != at {
+                changes.push(Change {
+                    old: read..first,
+                    new: at..fresh,
+                });
+            }
+            self.groups.push(Group {
+                heading: heading.clone(),
+                ready: before.ready,
+            });
+            rows.push(heading);
+            rows.extend(old.0.range(start(was) + 1..ends[was]).map(|row| Item {
+                group: Some(index),
+                ..row.clone()
+            }));
+            read = ends[was];
+        }
+        if read != old.len() {
+            changes.push(Change {
+                old: read..old.len(),
+                new: rows.len()..rows.len(),
+            });
+        }
+        self.rows = Rows(rows.into_iter().collect());
+        self.view
+            .surface_mut()
+            .set_rows(self.rows.clone(), &changes);
+        true
+    }
+
     fn splice_stack_groups<'a>(
         &mut self,
         files: &[File],
@@ -1523,5 +1595,87 @@ mod sticky_tests {
         .unwrap();
         assert_eq!(leaving.y + leaving.h, viewport.y + FILE_HEIGHT * 0.5);
         assert!(sticky_rect(viewport, 4.0, Some(viewport.y), viewport.y).is_none());
+    }
+}
+
+#[cfg(test)]
+mod relist_tests {
+    use super::*;
+    use ev_draw::arena::{Arena, HeapBlocks};
+    use ev_draw::atlas::Atlas;
+    use ev_draw::text::{FixedShaper, Shaper};
+    use ev_ui::surface::Pool;
+
+    fn diff() -> Diff {
+        let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+        let atlas = Atlas::default();
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 14);
+        Diff::new(&Context {
+            pool: Arc::new(Pool::inline(
+                Arc::clone(&shaper),
+                atlas.clone(),
+                arena.clone(),
+            )),
+            shaper,
+            shapes: Arc::new(ShapeCache::new(0)),
+            atlas,
+            arena,
+            scale: 1.0,
+            waker: ev_host::Waker::new(Arc::default(), Arc::new(|| {})),
+            appearance: ev_host::Appearance::Dark,
+        })
+    }
+
+    fn file(name: usize, added: u64) -> File {
+        File {
+            path: format!("{name}.txt"),
+            status: FileStatus::Modified,
+            added,
+            removed: 0,
+            binary: name == 2,
+            unreadable_path: false,
+            mode: None,
+        }
+    }
+
+    /// Every list of four files to every other one, where the first of the
+    /// new list has new counts: the rows are those of a list made afresh.
+    #[test]
+    fn a_new_list_has_the_rows_of_one_made_afresh() {
+        let list = |set: usize| (0..4).filter(move |name| set & (1 << name) != 0);
+        for (old, new) in (0..16).flat_map(|old| (0..16).map(move |new| (old, new))) {
+            let patch = PreparedPatch::unavailable("the patch");
+            let before: Vec<File> = list(old).map(|name| file(name, 1)).collect();
+            let after: Vec<File> = list(new)
+                .enumerate()
+                .map(|(at, name)| file(name, if at == 0 { 2 } else { 1 }))
+                .collect();
+            let from: Vec<Option<usize>> = list(new)
+                .map(|name| list(old).position(|was| was == name))
+                .collect();
+            let read = (0..before.len()).map(|at| (at, patch.clone())).collect();
+            let kept = (0..after.len())
+                .filter(|&at| from[at].is_some())
+                .map(|at| (at, patch.clone()))
+                .collect();
+
+            let mut moved = diff();
+            moved.show_stack_observed(&before, &read, false, true, None, || {});
+            assert!(moved.relist(&after, &from, false));
+            let mut fresh = diff();
+            fresh.show_stack_observed(&after, &kept, false, true, None, || {});
+            let rows = |diff: &Diff| -> Vec<(Option<usize>, Content)> {
+                let rows = diff.rows.0.iter();
+                rows.map(|row| (row.group, row.content.clone())).collect()
+            };
+            assert_eq!(rows(&moved), rows(&fresh), "{old:04b} to {new:04b}");
+            let ready = |diff: &Diff| -> Vec<bool> {
+                diff.groups.iter().map(|group| group.ready).collect()
+            };
+            assert_eq!(ready(&moved), ready(&fresh), "{old:04b} to {new:04b}");
+            for (at, row) in moved.rows.0.iter().enumerate() {
+                assert_eq!(moved.view.surface().row_index(row.id), Some(at));
+            }
+        }
     }
 }
