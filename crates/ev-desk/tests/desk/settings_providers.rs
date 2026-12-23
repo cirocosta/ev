@@ -8,10 +8,9 @@
 //! Every test names its own scratch files.
 
 use crate::common;
+use crate::common::settings::settings_rig;
 
-use common::{Rig, calm};
-use ev_desk::settings::Files;
-use ev_desk::showcase;
+use common::Rig;
 use ev_host::{Event, Key, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit, code};
 use ev_live::{ProviderRequest, Source};
 
@@ -23,14 +22,7 @@ struct World {
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().expect("scratch");
-    let (mut setup, firehose) = showcase::setup(calm(), 1);
-    setup.files = Files {
-        settings: Some(dir.path().join("home").join("settings.json")),
-        shortcuts: Some(dir.path().join("state").join("view-shortcuts.json")),
-    };
-    let mut rig = Rig::with_setup(setup, firehose);
-    rig.ready();
+    let (dir, rig) = settings_rig();
     World { _dir: dir, rig }
 }
 

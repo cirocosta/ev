@@ -4,23 +4,11 @@
 //! while a key is being recorded.
 
 use crate::common;
+use crate::common::settings::settings_rig;
 
-use common::{Rig, calm};
-use ev_desk::settings::{Files, Tab};
-use ev_desk::showcase;
+use common::Rig;
+use ev_desk::settings::Tab;
 use ev_host::{Key, MenuItem, Modifiers, code};
-
-fn world() -> (tempfile::TempDir, Rig) {
-    let dir = tempfile::tempdir().expect("scratch");
-    let (mut setup, firehose) = showcase::setup(calm(), 1);
-    setup.files = Files {
-        settings: Some(dir.path().join("home").join("settings.json")),
-        shortcuts: Some(dir.path().join("state").join("view-shortcuts.json")),
-    };
-    let mut rig = Rig::with_setup(setup, firehose);
-    rig.ready();
-    (dir, rig)
-}
 
 fn open_tab(rig: &mut Rig) {
     let before = rig.desk().settings_consumed();
@@ -68,7 +56,7 @@ fn rebind(rig: &mut Rig, command: &str, c: char, hardware: u16) {
 
 #[test]
 fn a_recording_takes_the_keys_the_menus_would_claim() {
-    let (_dir, mut rig) = world();
+    let (_dir, mut rig) = settings_rig();
     open_tab(&mut rig);
     assert_eq!(key_of(&rig, "Close Tab"), Some('w'));
     rig.click_label("Record Open Settings");
@@ -100,7 +88,7 @@ fn a_recording_takes_the_keys_the_menus_would_claim() {
 
 #[test]
 fn quit_follows_the_keymap_in_the_menu_and_on_the_keyboard() {
-    let (_dir, mut rig) = world();
+    let (_dir, mut rig) = settings_rig();
     open_tab(&mut rig);
     assert_eq!(key_of(&rig, "Quit"), Some('q'));
     change(&mut rig, "Clear Quit");

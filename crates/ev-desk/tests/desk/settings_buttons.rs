@@ -3,24 +3,16 @@
 //! switch is the ink, not amber.
 
 use crate::common;
+use crate::common::settings::settings_rig;
 
-use common::{Rig, calm};
-use ev_desk::settings::Files;
-use ev_desk::showcase;
+use common::Rig;
 use ev_desk::theme::role;
 use ev_draw::color::Paint;
 use ev_draw::geom::Rect;
 use ev_host::code;
 
 fn world() -> (tempfile::TempDir, Rig) {
-    let dir = tempfile::tempdir().expect("scratch");
-    let (mut setup, firehose) = showcase::setup(calm(), 1);
-    setup.files = Files {
-        settings: Some(dir.path().join("home").join("settings.json")),
-        shortcuts: Some(dir.path().join("state").join("view-shortcuts.json")),
-    };
-    let mut rig = Rig::with_setup(setup, firehose);
-    rig.ready();
+    let (dir, mut rig) = settings_rig();
     let before = rig.desk().settings_consumed();
     rig.cmd(',', code::COMMA);
     rig.settle("both files read", |d| d.settings_consumed() >= before + 2);

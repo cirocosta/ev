@@ -1,28 +1,13 @@
 //! The Providers tab never reads over a draft the reader has not saved,
 //! whichever chip asked.
 
-use crate::common;
+use crate::common::settings::settings_rig;
 
-use common::{Rig, calm};
-use ev_desk::settings::Files;
-use ev_desk::showcase;
 use ev_host::code;
-
-fn world() -> (tempfile::TempDir, Rig) {
-    let dir = tempfile::tempdir().expect("scratch");
-    let (mut setup, firehose) = showcase::setup(calm(), 1);
-    setup.files = Files {
-        settings: Some(dir.path().join("home").join("settings.json")),
-        shortcuts: Some(dir.path().join("state").join("view-shortcuts.json")),
-    };
-    let mut rig = Rig::with_setup(setup, firehose);
-    rig.ready();
-    (dir, rig)
-}
 
 #[test]
 fn clicking_the_selected_machine_keeps_the_draft() {
-    let (_dir, mut rig) = world();
+    let (_dir, mut rig) = settings_rig();
     let before = rig.desk().settings_consumed();
     rig.cmd(',', code::COMMA);
     rig.settle("both files read", |d| d.settings_consumed() >= before + 2);
@@ -41,7 +26,7 @@ fn clicking_the_selected_machine_keeps_the_draft() {
 
 #[test]
 fn a_write_whose_answer_was_lost_says_it_may_have_been_saved() {
-    let (_dir, mut rig) = world();
+    let (_dir, mut rig) = settings_rig();
     let before = rig.desk().settings_consumed();
     rig.cmd(',', code::COMMA);
     rig.settle("both files read", |d| d.settings_consumed() >= before + 2);

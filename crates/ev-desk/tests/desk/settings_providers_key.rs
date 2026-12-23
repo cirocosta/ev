@@ -4,10 +4,9 @@
 //! logged or put in a message.
 
 use crate::common;
+use crate::common::settings::settings_rig;
 
-use common::{Rig, calm};
-use ev_desk::settings::Files;
-use ev_desk::showcase;
+use common::Rig;
 use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit, code};
 
 /// The wheel step that moves the page up under the pointer.
@@ -24,14 +23,7 @@ struct World {
 }
 
 fn world() -> World {
-    let dir = tempfile::tempdir().expect("scratch");
-    let (mut setup, firehose) = showcase::setup(calm(), 1);
-    setup.files = Files {
-        settings: Some(dir.path().join("home").join("settings.json")),
-        shortcuts: Some(dir.path().join("state").join("view-shortcuts.json")),
-    };
-    let mut rig = Rig::with_setup(setup, firehose);
-    rig.ready();
+    let (dir, rig) = settings_rig();
     World { _dir: dir, rig }
 }
 
