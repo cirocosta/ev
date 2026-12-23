@@ -74,25 +74,25 @@ PATH discovery for the app, launch with
 Open Home with **Cmd-N**. Pick the machine and type what you want to do, or
 use **Start** to create an idle session. Opening Home doesn't create one.
 **Cmd-Shift-N** is for an existing directory on the selected machine, or a
-new persistent folder without a project. An in-place directory is not a copy:
+new persistent folder. An in-place directory is not a copy:
 the session edits that directory directly. See [Sessions](sessions.md) for
 what archiving does to each kind of workspace.
 
 On Home, enter names such as `release, backend` in **Labels**. Labels do
 not become part of the first message and do not affect where the session
 runs or what it checks out. Desk trims spaces around each name, keeps case
-significant, and uses the same identity when you type the same name again.
-Clear any selected work project before starting with labels. If the selected
-server does not support labels, Desk keeps your draft and refuses the start
-instead of dropping the labels. After an uncertain start, **Retry** keeps
-the original labels and creation request.
+significant, and uses the same identity when you type the same name again,
+including that of a label another listed session already has. Work projects
+show as labels; edit a session's labels from its **Details** view. If the
+selected server does not support labels, Desk keeps your draft and refuses
+the start or the edit instead of dropping the labels. After an uncertain
+start, **Retry** keeps the original labels and creation request.
 
-Use **Add context** or `@` to associate a project (`@project:NAME`),
-copy a folder (`@folder:NAME`), add a writable repository copy
-(`@repo:OWNER/NAME[#BRANCH]`), or use a directory on that machine
-(`@dir:PATH` or just `@PATH`; absolute or under `~/`). A project is an organizing label;
-it does not add a repository. Copies cannot be combined with an in-place
-directory. A repository mention without a branch uses the default branch.
+Use **Add context** or `@` to choose a machine, add a writable repository
+copy (`@repo:OWNER/NAME[#BRANCH]`), or use a directory on that machine
+(`@dir:PATH` or just `@PATH`; absolute or under `~/`). Copies cannot be
+combined with an in-place directory. A repository mention without a branch
+uses the default branch.
 
 For multiple named inputs, choose **Add sources**. Give each source a
 unique folder name and a URL. A Git source requires an explicit **Branch**;
