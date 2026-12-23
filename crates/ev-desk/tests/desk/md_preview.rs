@@ -1516,7 +1516,6 @@ fn editor_and_companion_route_find_by_pane() {
 }
 
 #[test]
-#[ignore = "a second cmd-f in the editor find field switches to the conversation"]
 fn repeated_find_stays_in_the_editor_beside_its_companion() {
     let (mut rig, _) = with_file("notes.md", "Original paragraph.\n");
     rig.resize(1400.0, 800.0);

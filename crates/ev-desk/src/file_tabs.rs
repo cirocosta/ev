@@ -146,6 +146,19 @@ pub struct FileTab {
 }
 
 impl FileTab {
+    /// Selects the query of the editor's open find bar. False when the
+    /// editor does not show one.
+    pub(crate) fn refocus_find(&mut self) -> bool {
+        let open = *self.host.phase() == Phase::Ready
+            && self.mode == FileMode::Edit
+            && self.json.is_none()
+            && self.host.editor().document().find().bar_open();
+        if open {
+            self.host.editor_mut().open_find_bar();
+        }
+        open
+    }
+
     fn json_revision(&self) -> json_preview::Revision {
         let editor = self.host.editor();
         json_preview::Revision(

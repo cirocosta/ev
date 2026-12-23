@@ -826,6 +826,15 @@ impl Desk {
             self.again = true;
             return;
         }
+        // the find field of a file has the keyboard, not the editor
+        if let Some(crate::panes::Resource::View(serial)) = self.command_resource()
+            && !self.covered()
+            && let Some(tab) = self.views.file_mut(serial)
+            && tab.refocus_find()
+        {
+            self.again = true;
+            return;
+        }
         // a Markdown preview on screen searches its own rows
         if self.start_preview_search() {
             return;
