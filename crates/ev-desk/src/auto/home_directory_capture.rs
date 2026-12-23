@@ -27,7 +27,9 @@ fn native_home_directory() {
                 .handler()
                 .geometry()
                 .iter()
-                .find(|n| n.role() == Role::TextField && n.label().starts_with("Send a message"))
+                .find(|n| {
+                    n.role() == Role::TextField && n.label() == crate::chrome::empty::PLACEHOLDER
+                })
                 .expect("home field")
                 .rect()
         };

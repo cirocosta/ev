@@ -17,7 +17,8 @@ fn field(window: &Window) -> Rect {
         .iter()
         .find(|n| {
             n.role() == Role::TextField
-                && (n.label().starts_with("Send a message")
+                && (n.label() == crate::chrome::empty::PLACEHOLDER
+                    || n.label().starts_with("Send a message")
                     || n.label().starts_with("Steer the running turn"))
         })
         .expect("visible message field")
