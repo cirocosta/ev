@@ -245,6 +245,32 @@ fn a_new_match_keeps_the_readers_place_in_a_searched_history() {
     });
 }
 
+#[test]
+fn a_new_match_keeps_the_last_commit_read_selected() {
+    let (mut rig, bus) = history_from(history_page([40, 39], None), 40);
+    search_history(&mut rig, &bus, history_page([40, 39], Some(2)));
+    rig.click_label("Commit 39");
+    reply_to(&mut rig, &bus, is_files, Answer::Files(Vec::new()));
+
+    move_head(&mut rig, &bus, 42, history_page([42, 41], Some(2)));
+    rig.click_label("Load older commits");
+    reply_to(&mut rig, &bus, is_history, history_page([40], Some(3)));
+    reply_to(&mut rig, &bus, is_history, history_page([39], Some(4)));
+    reply_to(&mut rig, &bus, is_history, history_page([38], None));
+    assert_eq!(shown_commit(&bus), Some(numbered(39).id));
+    assert!(rig.rect_of("Commit 38").is_some(), "the click is not lost");
+}
+
+/// The commit whose files were asked for last.
+fn shown_commit(bus: &Bus) -> Option<String> {
+    let calls = bus.git.lock().unwrap();
+    let mut newest = calls.iter().rev();
+    newest.find_map(|call| match &call.query.operation {
+        Operation::Files { trees } => Some(trees.head.clone()),
+        _ => None,
+    })
+}
+
 fn search_history(rig: &mut Rig, bus: &Bus, found: Answer) {
     rig.click_label("Search commit messages…");
     rig.type_text("fix");
@@ -274,15 +300,7 @@ fn a_new_commit_keeps_the_place(mut rig: Rig, bus: &Bus, rest: impl Fn(&mut Rig,
     move_head(&mut rig, bus, 41, history_page([41, 40], Some(2)));
     rest(&mut rig, bus);
 
-    let calls = bus.git.lock().unwrap();
-    let shown = calls
-        .iter()
-        .rev()
-        .find_map(|call| match &call.query.operation {
-            Operation::Files { trees } => Some(trees.head.clone()),
-            _ => None,
-        });
-    drop(calls);
+    let shown = shown_commit(bus);
     assert_eq!(shown, Some(numbered(38).id), "the selected commit stays");
     assert_eq!(
         rig.rect_of("Commit 36").map(|row| row.1),

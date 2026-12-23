@@ -72,7 +72,8 @@ struct History {
     selected: usize,
     pick: Pick,
     /// The branch moved: its commits read again so far. They take the
-    /// others' place once they are as many, so the reader keeps theirs.
+    /// others' place once they are as many and have the selected one, so
+    /// the reader keeps theirs.
     reread: Option<Vec<body::PreparedCommit>>,
 }
 
@@ -104,7 +105,11 @@ impl History {
             return added;
         }
         read.append(&mut page);
-        if next.is_some() && read.len() < self.commits.len() {
+        let known = self.commits.len();
+        let selected = self.commits.get(self.selected);
+        let kept = selected.is_none_or(|old| read.iter().any(|new| new.meta.id == old.meta.id));
+        // a commit that a rebase dropped is not looked for to the end
+        if next.is_some() && (read.len() < known || !kept && read.len() < 2 * known) {
             self.reread = Some(read);
             return 0;
         }
@@ -775,7 +780,8 @@ impl Review {
         let request = self.review_operation(ui)?;
         self.sync_patch();
         self.ticket += 1;
-        self.more = false;
+        // older commits asked for meanwhile follow the ones read again
+        self.more &= self.history.reread.is_some();
         let operation = request.operation.clone();
         self.pending = Some((self.ticket, request));
         Some((
