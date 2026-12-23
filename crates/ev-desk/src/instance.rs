@@ -293,7 +293,10 @@ fn socket_path(state: &Path, key: &str, uid: u32) -> Result<PathBuf, Error> {
     if near.as_os_str().len() < SOCKET_PATH_LIMIT {
         return Ok(near);
     }
-    let directory = PathBuf::from(format!("/tmp/ev-desk-{uid}"));
+    fallback_socket_path(PathBuf::from(format!("/tmp/ev-desk-{uid}")), key, uid)
+}
+
+fn fallback_socket_path(directory: PathBuf, key: &str, uid: u32) -> Result<PathBuf, Error> {
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}

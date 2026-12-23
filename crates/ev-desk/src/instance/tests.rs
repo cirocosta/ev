@@ -385,13 +385,14 @@ fn a_long_state_path_falls_back_to_a_private_tmp_directory() {
 #[test]
 fn a_fallback_directory_of_another_user_is_refused() {
     let dir = scratch();
-    // a uid that is not ours names a directory we own: not acceptable.
-    let uid = 4_000_000_007;
-    let tmp = PathBuf::from(format!("/tmp/ev-desk-{uid}"));
-    let result = socket_path(&dir.path().join("x".repeat(100)), "key", uid);
-    let _ = fs::remove_dir(&tmp);
-    match result {
-        Err(Error::Unsafe { why, .. }) => assert_eq!(why, "owned by another user"),
+    // The private fixture cannot be removed by another test process.
+    let tmp = dir.path().join("fallback");
+    let uid = fs::metadata(dir.path()).expect("metadata").uid() ^ 1;
+    match fallback_socket_path(tmp.clone(), "key", uid) {
+        Err(Error::Unsafe { path, why }) => {
+            assert_eq!(path, tmp);
+            assert_eq!(why, "owned by another user");
+        }
         other => panic!("{other:?}", other = other.map(|_| ())),
     }
 }
