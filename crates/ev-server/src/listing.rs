@@ -155,17 +155,10 @@ impl BodyBuilder {
     }
 
     fn row(&mut self, index: usize, bytes: &[u8]) {
-        if self.previous.is_none() {
-            if index != 0 {
-                self.bytes.push(b',');
-            }
-            self.bytes.extend_from_slice(bytes);
-        } else {
-            if index != 0 {
-                self.append(b",");
-            }
-            self.append(bytes);
+        if index != 0 {
+            self.append(b",");
         }
+        self.append(bytes);
     }
 
     fn append(&mut self, bytes: &[u8]) {

@@ -427,13 +427,13 @@ fn close_terminals_if_closed(call: &Call, session: &Arc<Session>) {
         call.app.terminals.close_session(session);
     }
 }
-/// Confirms cleanup of an archived session's workspace, as archive decided.
 /// Prepares a session's sources again after one failed. The journal says
 /// how it goes; an attempt in progress is left alone.
 pub(crate) fn retry_workspace(call: &Call) -> Reply {
     call.app.sessions.retry_preparation(call.param(0))?;
     Ok(done())
 }
+/// Confirms cleanup of an archived session's workspace, as archive decided.
 pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
     let session = call.app.sessions.get(call.param(0))?;
     // a shell still in the workspace can keep its teardown from finishing.
