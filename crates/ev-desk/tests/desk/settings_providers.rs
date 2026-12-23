@@ -207,8 +207,16 @@ fn leaving_for_another_machine_with_edits_is_refused_and_reload_asks_twice() {
     });
     assert!(!rig.desk().providers_dirty());
     // and Discard edits drops an edit without asking the server
+    let can_discard = |rig: &Rig| {
+        let nodes = rig.script.handler().geometry();
+        nodes
+            .iter()
+            .any(|n| n.role() == ev_ui::Role::Button && n.label() == "Discard edits")
+    };
+    assert!(!can_discard(rig), "there is nothing to discard");
     rig.click_label("Enabled");
     assert!(rig.desk().providers_dirty());
+    assert!(can_discard(rig));
     rig.click_label("Discard edits");
     assert!(!rig.desk().providers_dirty());
 }

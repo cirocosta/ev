@@ -693,7 +693,7 @@ pub fn footer(ui: &mut Ui, styles: &Styles, s: &Providers, stacked: bool) -> Opt
             styles,
             Id::new("discard"),
             "Discard edits",
-            !s.busy,
+            !s.busy && (s.dirty || !s.key.is_empty()),
             false,
         ) {
             act = Some(Act::Discard);

@@ -134,7 +134,7 @@ fn the_column_has_one_text_edge_and_its_boxes_hang_one_bleed_past_it() {
     // the footer's buttons end where the fields end, Save last
     let right = node(&rig, Role::SecureTextField, "Paste a key");
     let right = right.x + right.w;
-    let discard = node(&rig, Role::Button, "Discard edits");
+    let discard = node(&rig, Role::None, "Discard edits");
     let reload = node(&rig, Role::Button, "Reload");
     let save = node(&rig, Role::None, "Save");
     let ordered = discard.x < reload.x && reload.x < save.x;
