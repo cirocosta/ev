@@ -957,6 +957,15 @@ pub(crate) fn show(
             origin: origin.clone(),
         });
     details.pending_transcript = Some((cx.serial, PresentedTranscript { chip, menu }));
+    if out.switch_blocked
+        && let Some(edit) = &details.edit.open
+    {
+        // the editor that has to be finished may be in a folded section
+        if matches!(edit.field, Field::Description | Field::Goal) {
+            details.sections.closed.remove("Goal");
+        }
+        ui.request_frame();
+    }
     // a click changed what the tab shows: the new state needs a frame
     if details.shape() != before {
         ui.request_frame();

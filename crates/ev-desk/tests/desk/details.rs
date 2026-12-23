@@ -1475,6 +1475,25 @@ fn goal_edit_keeps_its_original_target_and_draft_after_replacement() {
     );
 }
 
+#[test]
+fn a_folded_goal_editor_is_reopened_on_a_rejected_switch() {
+    let mut rig = details(Rig::with_journal(&session_with_goal()));
+    press(&mut rig, "Edit");
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text("Kept goal draft");
+    press(&mut rig, "Goal");
+    assert!(!labelled(&rig, "What should the session reach?"));
+    press(&mut rig, "Add labels");
+    assert!(labelled(&rig, "What should the session reach?"));
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("Kept goal draft")
+    );
+}
+
 fn press(rig: &mut Rig, label: &str) {
     let button = node_from(rig, label, 272.0).unwrap_or_else(|| panic!("the {label} button"));
     click_at(rig, button);
