@@ -639,15 +639,12 @@ fn menu(
                         chosen = Some(Pick::Label(ev_live::LabelFilter::Unlabeled));
                     }
                     for (at, label) in choices.labels.iter().enumerate() {
-                        let choice = ev_live::LabelFilter::Id(label.id.as_str().into());
-                        if item(
-                            ui,
-                            styles,
-                            labels_first + 2 + at as u64,
-                            &label.name,
-                            filters.label == choice,
-                        ) {
-                            chosen = Some(Pick::Label(choice));
+                        // the filter's own id type would copy it each frame.
+                        let on = matches!(&filters.label,
+                            ev_live::LabelFilter::Id(id) if **id == *label.id);
+                        if item(ui, styles, labels_first + 2 + at as u64, &label.name, on) {
+                            let id = label.id.as_str().into();
+                            chosen = Some(Pick::Label(ev_live::LabelFilter::Id(id)));
                         }
                     }
                     // the page of the machine the list is filtered to: an
