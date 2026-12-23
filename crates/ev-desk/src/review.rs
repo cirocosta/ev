@@ -71,6 +71,9 @@ struct History {
     loaded: bool,
     selected: usize,
     pick: Pick,
+    /// The branch moved: its commits read again so far. They take the
+    /// others' place once they are as many, so the reader keeps theirs.
+    reread: Option<Vec<body::PreparedCommit>>,
 }
 
 impl History {
@@ -80,34 +83,59 @@ impl History {
         self.loaded = true;
     }
 
+    /// Takes in the page asked for, and returns how many commits it put
+    /// above the ones there were.
+    fn accept(
+        &mut self,
+        mut page: Vec<body::PreparedCommit>,
+        next: Option<usize>,
+        searched: bool,
+    ) -> usize {
+        let Some(mut read) = self.reread.take() else {
+            self.append(page, next);
+            return 0;
+        };
+        // the matches of a search leave out parents, so nothing in the
+        // page tells that the ones below it are the same
+        if !searched
+            && read.is_empty()
+            && let Some(added) = self.prepend_new(&mut page)
+        {
+            return added;
+        }
+        read.append(&mut page);
+        if next.is_some() && read.len() < self.commits.len() {
+            self.reread = Some(read);
+            return 0;
+        }
+        let place = |old: Option<&body::PreparedCommit>| {
+            old.and_then(|old| read.iter().position(|new| new.meta.id == old.meta.id))
+                .unwrap_or_default()
+        };
+        let added = place(self.commits.first());
+        *self = Self {
+            selected: place(self.commits.get(self.selected)),
+            pick: self.pick,
+            commits: read,
+            next,
+            loaded: true,
+            reread: None,
+        };
+        added
+    }
+
     /// Puts the commits made since the last read, which `page` starts
     /// with, above the ones read before, and returns how many they are.
     /// None when the rest of the history may differ too: the old tip is
     /// gone, or a merge brought other commits in below it.
-    fn prepend_new(
-        &mut self,
-        page: &mut Vec<body::PreparedCommit>,
-        more: bool,
-        searched: bool,
-    ) -> Option<usize> {
+    fn prepend_new(&mut self, page: &mut Vec<body::PreparedCommit>) -> Option<usize> {
         let tip = &self.commits.first()?.meta.id;
         let added = page.iter().position(|commit| commit.meta.id == *tip)?;
-        let same = if searched {
-            // the matches leave out parents, so compare the rest of the page
-            let rest = &page[added..];
-            rest.len() <= self.commits.len()
-                && (more || rest.len() == self.commits.len())
-                && rest
-                    .iter()
-                    .zip(&self.commits)
-                    .all(|(new, old)| new.meta.id == old.meta.id)
-        } else {
-            let known = &page[..=added];
-            known[..added]
-                .iter()
-                .flat_map(|commit| &commit.meta.parents)
-                .all(|parent| known.iter().any(|commit| commit.meta.id == *parent))
-        };
+        let known = &page[..=added];
+        let same = known[..added]
+            .iter()
+            .flat_map(|commit| &commit.meta.parents)
+            .all(|parent| known.iter().any(|commit| commit.meta.id == *parent));
         if !same {
             return None;
         }
@@ -454,7 +482,6 @@ pub struct Review {
     worktree_pending: Option<u64>,
     head_pending: Option<u64>,
     live_after: Option<ev_host::Time>,
-    history_reload: bool,
     mode: Mode,
     history: History,
     uncommitted: Option<Uncommitted>,
@@ -557,7 +584,6 @@ impl Review {
             worktree_pending: None,
             head_pending: None,
             live_after: None,
-            history_reload: false,
             mode: Mode::default(),
             history: History::default(),
             uncommitted: None,
@@ -794,7 +820,7 @@ impl Review {
                 return None;
             }
             if !self.history.loaded
-                || self.history_reload
+                || self.history.reread.is_some()
                 || self.more && self.history.next.is_some()
             {
                 Some(
@@ -803,10 +829,9 @@ impl Review {
                             commits: repo.head.iter().cloned().collect(),
                             search: self.search.text().trim().to_owned(),
                         },
-                        offset: if self.history_reload {
-                            0
-                        } else {
-                            self.history.next.unwrap_or_default()
+                        offset: match &self.history.reread {
+                            Some(read) => read.len(),
+                            None => self.history.next.unwrap_or_default(),
                         },
                     }
                     .into(),
@@ -990,7 +1015,7 @@ impl Review {
                 && let Some(previous) = self.repo.as_mut()
             {
                 if previous.head != repo.head {
-                    self.history_reload = true;
+                    self.history.reread = Some(Vec::new());
                     if self.pending.as_ref().is_some_and(|(_, request)| {
                         matches!(request.operation, Operation::History { .. })
                     }) {
@@ -1240,7 +1265,10 @@ impl Review {
                     ..
                 },
             ) => {
-                self.accept_history_page(commits, next, &search);
+                self.history_added += self.history.accept(commits, next, !search.is_empty());
+                if search.is_empty() {
+                    self.graph.rebuild(&self.history.commits);
+                }
             }
             (Received::Commit(commit), Operation::Commit { .. }) => {
                 self.label = format!("{} · {}", short_id(&commit.meta.id), commit.meta.subject);
@@ -1281,40 +1309,6 @@ impl Review {
         }
         self.sync_patch();
         true
-    }
-
-    fn accept_history_page(
-        &mut self,
-        mut commits: Vec<body::PreparedCommit>,
-        next: Option<usize>,
-        search: &str,
-    ) {
-        let reload = std::mem::take(&mut self.history_reload);
-        if reload
-            && let Some(added) =
-                self.history
-                    .prepend_new(&mut commits, next.is_some(), !search.is_empty())
-        {
-            self.history_added += added;
-        } else {
-            if reload {
-                let selected = self.history.commits.get(self.history.selected);
-                let index = selected.and_then(|old| {
-                    commits
-                        .iter()
-                        .position(|commit| commit.meta.id == old.meta.id)
-                });
-                self.history = History {
-                    selected: index.unwrap_or_default(),
-                    pick: self.history.pick,
-                    ..History::default()
-                };
-            }
-            self.history.append(commits, next);
-        }
-        if search.is_empty() {
-            self.graph.rebuild(&self.history.commits);
-        }
     }
 
     fn answer_error(
@@ -1476,7 +1470,6 @@ impl Review {
         self.picker.auto_prompt = !self.initialized && !self.picker.open;
         self.repo = None;
         self.history = History::default();
-        self.history_reload = false;
         self.uncommitted = None;
         self.live_after = None;
         self.worktree_pending = None;

@@ -233,14 +233,16 @@ fn move_head(rig: &mut Rig, bus: &Bus, head: usize, page: Answer) {
 #[test]
 fn a_new_commit_keeps_the_readers_place_in_the_history() {
     let (rig, bus) = history_from(history_page([40, 39], Some(2)), 40);
-    a_new_commit_keeps_the_place(rig, &bus);
+    a_new_commit_keeps_the_place(rig, &bus, |_, _| ());
 }
 
 #[test]
 fn a_new_match_keeps_the_readers_place_in_a_searched_history() {
     let (mut rig, bus) = history_from(history_page([40, 39], None), 40);
     search_history(&mut rig, &bus, history_page([40, 39], Some(2)));
-    a_new_commit_keeps_the_place(rig, &bus);
+    a_new_commit_keeps_the_place(rig, &bus, |rig, bus| {
+        reply_to(rig, bus, is_history, history_page((0..=39).rev(), None));
+    });
 }
 
 fn search_history(rig: &mut Rig, bus: &Bus, found: Answer) {
@@ -252,8 +254,9 @@ fn search_history(rig: &mut Rig, bus: &Bus, found: Answer) {
     reply_to(rig, bus, is_files, Answer::Files(Vec::new()));
 }
 
-/// Commit 41 arrives above a reader of commits 40 and 39 who loads the older ones.
-fn a_new_commit_keeps_the_place(mut rig: Rig, bus: &Bus) {
+/// Commit 41 arrives above a reader of commits 40 and 39 who loads the older
+/// ones; `rest` answers what is asked after the page it starts.
+fn a_new_commit_keeps_the_place(mut rig: Rig, bus: &Bus, rest: impl Fn(&mut Rig, &Bus)) {
     rig.click_label("Load older commits");
     let older = history_page((0..=38).rev(), None);
     reply_to(&mut rig, bus, is_history, older);
@@ -269,6 +272,7 @@ fn a_new_commit_keeps_the_place(mut rig: Rig, bus: &Bus) {
     assert!(place.1 < list.1, "the list scrolled");
 
     move_head(&mut rig, bus, 41, history_page([41, 40], Some(2)));
+    rest(&mut rig, bus);
 
     let calls = bus.git.lock().unwrap();
     let shown = calls
@@ -289,11 +293,15 @@ fn a_new_commit_keeps_the_place(mut rig: Rig, bus: &Bus) {
 
 #[test]
 fn a_searched_history_shows_matches_a_merge_brings_in_below_the_first() {
-    let (mut rig, bus) = history_from(history_page([3, 2, 1], None), 3);
-    search_history(&mut rig, &bus, history_page([3, 1], None));
+    let (mut rig, bus) = history_from(history_page([5, 4, 3, 2, 1], None), 5);
+    search_history(&mut rig, &bus, history_page([5, 3], Some(2)));
+    rig.click_label("Load older commits");
+    reply_to(&mut rig, &bus, is_history, history_page([1], None));
     assert!(rig.rect_of("Commit 2").is_none(), "the search is shown");
 
-    move_head(&mut rig, &bus, 9, history_page([3, 7, 1], None));
+    // the first page is as it was
+    move_head(&mut rig, &bus, 9, history_page([5, 3], Some(2)));
+    reply_to(&mut rig, &bus, is_history, history_page([7, 1], None));
     assert!(rig.rect_of("Commit 7").is_some());
 }
 
