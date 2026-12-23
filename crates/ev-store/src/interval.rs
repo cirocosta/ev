@@ -162,6 +162,9 @@ pub struct Revision {
 }
 
 const FORMAT: u32 = 1;
+/// The terminal marker has a permanent version independent of later record
+/// revisions. Match the exact bytes before decoding the more expensive record.
+const DELETED_MARKER: &[u8] = br#"{"version":1,"deleted":true}"#;
 const MAX_HISTORY: usize = 32;
 /// Each new schedule grants at most this many admitted turns before expiry.
 pub const RUN_LIMIT: u32 = 256;
@@ -463,6 +466,17 @@ impl Store {
         Ok(lock)
     }
 
+    /// True only for the exact, validated terminal marker. Lists can skip
+    /// these IDs before choosing a page, without decoding ordinary records
+    /// or suppressing unreadable ones. The final record read still decides
+    /// visibility if a deletion races the listing.
+    pub fn has_deleted_marker(&self) -> bool {
+        std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|metadata| metadata.len() == DELETED_MARKER.len() as u64)
+            && fs::read(&self.path, DELETED_MARKER.len() as u64)
+                .is_ok_and(|bytes| bytes == DELETED_MARKER)
+    }
+
     /// Deleted identities are absent to readers, but not available to writers.
     pub fn read(&self) -> Result<Option<Record>> {
         match self.read_stored()? {
@@ -479,15 +493,13 @@ impl Store {
             }
             Err(error) => return Err(error),
         };
+        if bytes == DELETED_MARKER {
+            return Ok(StoredRecord::Deleted);
+        }
         let value = fs::unique_json(&bytes)?;
         // checked first: a later format may hold fields this one refuses.
         if value["version"] != FORMAT {
             return Err(invalid("unknown schedule format version"));
-        }
-        if value.as_object().is_some_and(|fields| {
-            fields.len() == 2 && fields.get("deleted") == Some(&serde_json::Value::Bool(true))
-        }) {
-            return Ok(StoredRecord::Deleted);
         }
         let record: Record = serde_json::from_value(value)?;
         if record.interval.period <= 0 {
@@ -821,12 +833,7 @@ impl Store {
             ));
         }
         // Replace the private payload and fence the ID in one publication.
-        fs::replace(
-            &self.path,
-            &serde_json::to_vec(&serde_json::json!({
-                "version": FORMAT, "deleted": true
-            }))?,
-        )?;
+        fs::replace(&self.path, DELETED_MARKER)?;
         Ok(true)
     }
 
@@ -1117,11 +1124,82 @@ mod tests {
         let bytes = std::fs::read(&store.path).unwrap();
         assert_eq!(
             fs::unique_json(&bytes).unwrap(),
-            serde_json::json!({"version":FORMAT,"deleted":true})
+            serde_json::json!({"version":1,"deleted":true})
         );
         let fresh = Store::open(store.path.with_file_name("fresh.json"));
         create(&fresh, "another schedule").unwrap();
         assert_eq!(fresh.read().unwrap().unwrap().state(20), "active");
+    }
+
+    #[test]
+    fn deletion_fences_creation_during_publish() {
+        let (_root, store) = empty();
+        store
+            .create_granted(
+                100,
+                60,
+                1,
+                "test".into(),
+                SESSION.into(),
+                INCARNATION.into(),
+                1000,
+                10,
+                || Ok(()),
+            )
+            .unwrap();
+        store.revoke(&store.read().unwrap().unwrap()).unwrap();
+
+        std::thread::scope(|scope| {
+            let (published, publication) = std::sync::mpsc::channel();
+            let (release, held) = std::sync::mpsc::channel();
+            let deleting = scope.spawn(|| {
+                fs::before_next_replace_sync(move || {
+                    published.send(()).unwrap();
+                    held.recv().unwrap();
+                });
+                store.delete(20)
+            });
+            publication
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            // The replacement is visible, but the durable directory sync is held.
+            let marker_visible = store.read().unwrap().is_none();
+            let lock = fs::open_file(
+                &store.path.with_extension("lock"),
+                fs::OpenMode::ReadWriteCreate,
+            )
+            .unwrap();
+            let writer_fenced = lock.try_lock().is_err();
+            drop(lock);
+            let retry = scope
+                .spawn(|| store.creation_replay(100, 60, 1, "test", SESSION, INCARNATION, 1000));
+            release.send(()).unwrap();
+            assert!(marker_visible && writer_fenced);
+            assert!(deleting.join().unwrap().unwrap());
+            assert!(matches!(retry.join().unwrap(), Err(Error::Conflict(_))));
+        });
+        assert_eq!(Store::open(&store.path).read().unwrap(), None);
+    }
+
+    #[test]
+    fn malformed_markers_fail_closed_without_hiding_unreadable_records() {
+        let (_root, store) = empty();
+        for bytes in [
+            br#"{"version":1,"deleted":true,"instruction":"unexpected"}"#.as_slice(),
+            br#"{"version":2,"deleted":true}"#,
+            br#"{"version":1,"deleted":false}"#,
+        ] {
+            fs::replace(&store.path, bytes).unwrap();
+            assert!(!store.has_deleted_marker());
+            assert!(store.read().is_err());
+            assert!(store.create(100, 60, 1).is_err());
+            assert!(
+                store
+                    .creation_replay(100, 60, 1, "test", SESSION, INCARNATION, 1000)
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&store.path).unwrap(), bytes);
+        }
     }
 
     #[test]
