@@ -4255,6 +4255,7 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
         ("planning", feed::Kind::Context),
         ("goal", feed::Kind::Context),
         ("plan input", feed::Kind::Context),
+        ("schedule", feed::Kind::Context),
         ("voice", feed::Kind::Context),
         ("delegation", feed::Kind::Context),
     ] {
@@ -4266,6 +4267,10 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
             "planning" => message.planning = true,
             "goal" => message.from = ev_protocol::WorkInput::Goal,
             "plan input" => message.from = ev_protocol::WorkInput::Plan,
+            "schedule" => {
+                message.from = ev_protocol::WorkInput::Schedule;
+                message.text = ev_protocol::scheduled_message("nightly", &message.text);
+            }
             "voice" => message.voice = true,
             "delegation" => message.delegation = "child".into(),
             _ => {}
@@ -4283,6 +4288,13 @@ fn submission_style_requires_input_and_excludes_every_generated_provenance() {
                 "plan input" if compact => {
                     assert_eq!(blocks[0].text, "· implement the accepted plan");
                 }
+                "schedule" if compact => assert!(
+                    blocks[0]
+                        .text
+                        .starts_with("· scheduled run: [ev skill] fake"),
+                    "{}",
+                    blocks[0].text
+                ),
                 _ => {
                     assert!(blocks[0].text.contains("[ev skill] fake prefix"));
                     assert!(blocks[0].text.ends_with("    keep indentation  "));

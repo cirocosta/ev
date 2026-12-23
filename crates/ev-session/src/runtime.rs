@@ -2129,13 +2129,9 @@ fn input_message(input: &Input, session: &str) -> Value {
         ),
         None => text,
     };
-    // the model sees only the text, and must not take an unattended run for
-    // the person speaking now. the journaled input keeps the bare instruction.
+    // the journaled input keeps the bare instruction.
     if input.from == ev_protocol::INPUT_FROM_SCHEDULE {
-        text = format!(
-            "[ev schedule {}: an unattended scheduled run of an instruction the person approved earlier. They are not speaking now.]\n\n{text}",
-            input.schedule
-        );
+        text = ev_protocol::scheduled_message(&input.schedule, &text);
     }
     let mut message =
         json!({"role":"user","text":text,"input":input.id,"attachments":input.attachments});

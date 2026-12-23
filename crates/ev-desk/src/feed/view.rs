@@ -931,8 +931,14 @@ impl FeedTab {
         if self.exchange.0 != end {
             let said = |at: usize| {
                 let row = rows.get(at)?;
-                let user = ev_live::row::model::Role::User;
-                matches!(&*row.body, RowBody::Text(block) if block.role == user).then_some(row.id.0)
+                let asked = match &*row.body {
+                    RowBody::Text(block) => block.role == ev_live::row::model::Role::User,
+                    RowBody::Note(note) => {
+                        matches!(note.kind, ev_live::row::NoteKind::Automatic(_))
+                    }
+                    _ => false,
+                };
+                asked.then_some(row.id.0)
             };
             // back over what followed, then over the message's paragraphs
             let back = (0..rows.len()).rev().map(said).skip_while(Option::is_none);

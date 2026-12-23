@@ -1060,15 +1060,44 @@ pub struct Message {
     pub voice: bool,
 }
 
-/// Delivered inputs with server-written Goal or Plan mode instructions.
+/// Delivered inputs nobody typed just then: ev wrote them, or a schedule ran.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WorkInput {
     Goal,
     Plan,
+    Schedule,
     #[default]
     #[serde(other)]
     Other,
+}
+
+impl WorkInput {
+    /// What a feed calls such an input instead of showing it as the
+    /// reader's own message.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Goal => Some("Goal continuation"),
+            Self::Plan => Some("Implement the accepted plan"),
+            Self::Schedule => Some("Scheduled run"),
+            Self::Other => None,
+        }
+    }
+}
+
+/// The text the model reads for a scheduled run: it must not take one for
+/// the person speaking now.
+pub fn scheduled_message(schedule: &str, instruction: &str) -> String {
+    format!(
+        "[ev schedule {schedule}: an unattended scheduled run of an instruction the person approved earlier. They are not speaking now.]\n\n{instruction}"
+    )
+}
+
+/// The instruction alone, of a text [`scheduled_message`] made.
+pub fn scheduled_instruction(text: &str) -> &str {
+    text.strip_prefix("[ev schedule ")
+        .and_then(|rest| rest.split_once("]\n\n"))
+        .map_or(text, |(_, instruction)| instruction)
 }
 
 /// Starts the text of the user message that carries a voice

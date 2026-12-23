@@ -843,6 +843,9 @@ pub enum NoteKind {
     Close,
     Voice,
     VoiceDelegation(RowId),
+    /// An input nobody typed just then, which opens to its text; `detail`
+    /// is what tells one from another while it is closed.
+    Automatic(ev_protocol::WorkInput),
     Error,
 }
 

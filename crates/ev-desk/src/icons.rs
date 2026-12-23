@@ -88,6 +88,8 @@ pub enum Icon {
     ArrowUp,
     /// A plan step not started.
     Circle,
+    /// A scheduled run.
+    Clock,
     /// Refreshes the AI summary.
     RefreshCw,
     /// A line of the file list that says something went wrong.
@@ -142,7 +144,7 @@ pub enum Icon {
     Waves,
 }
 
-const SOURCES: [(Icon, &str); 59] = [
+const SOURCES: [(Icon, &str); 60] = [
     (Icon::Mic, include_str!("../assets/icons/mic.svg")),
     (
         Icon::PanelLeft,
@@ -209,6 +211,7 @@ const SOURCES: [(Icon, &str); 59] = [
     (Icon::Pencil, include_str!("../assets/icons/pencil.svg")),
     (Icon::ArrowUp, include_str!("../assets/icons/arrow-up.svg")),
     (Icon::Circle, include_str!("../assets/icons/circle.svg")),
+    (Icon::Clock, include_str!("../assets/icons/clock.svg")),
     (
         Icon::RefreshCw,
         include_str!("../assets/icons/refresh-cw.svg"),

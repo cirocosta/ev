@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_live::row::{Decision, Role, TurnState};
-use ev_live::{Folder, Row, RowBody, SessionSnap, Signal, ToolState, Tree};
+use ev_live::row::{Decision, NoteKind, Role, TurnState};
+use ev_live::{Fold, Folder, Row, RowBody, SessionSnap, Signal, ToolState, Tree};
 use ev_protocol::Event;
 use serde_json::json;
 
@@ -870,4 +870,72 @@ fn an_ended_turn_and_a_shell_turn_say_nothing_of_thinking() {
     )]);
     let shell = folder.snapshot(Duration::ZERO);
     assert!(!shape(&shell.rows).contains('K'), "{}", shape(&shell.rows));
+}
+
+/// An input nobody typed just then is one closed line over its text, not a
+/// message that reads as the person's.
+#[test]
+fn an_automatic_input_is_a_line_that_opens_to_its_text() {
+    let text = ev_protocol::scheduled_message("nightly", "Check the build\nthen report.");
+    for (from, sent, label, detail, under) in [
+        (
+            "schedule",
+            text.as_str(),
+            "Scheduled run",
+            "Check the build",
+            "Check the build\nthen report.",
+        ),
+        ("goal", "Continue.", "Goal continuation", "", "Continue."),
+        (
+            "plan",
+            "Implement it.",
+            "Implement the accepted plan",
+            "",
+            "Implement it.",
+        ),
+    ] {
+        let events = [
+            json!({"seq": 1, "type": "session", "session": {"id": "s", "cwd": "/w"}}),
+            json!({"seq": 2, "type": "input", "input":
+                {"id": "in1", "from": from, "mode": "queue", "text": "as queued"}}),
+            json!({"seq": 3, "type": "turn.start", "turn_start": {"id": "t"}}),
+            json!({"seq": 4, "type": "message", "message":
+                {"role": "user", "from": from, "input": "in1", "text": sent}}),
+        ]
+        .map(|mut value| {
+            value["time"] = json!("2026-12-23T00:00:00Z");
+            serde_json::from_value(value).expect("an event")
+        });
+        let snap = fold_at_once(&events);
+        let at = snap
+            .rows
+            .iter()
+            .position(|row| match &*row.body {
+                RowBody::Note(note) => matches!(note.kind, NoteKind::Automatic(_)),
+                _ => false,
+            })
+            .unwrap_or_else(|| panic!("{from}: {}", shape(&snap.rows)));
+        let head = row(&snap, at);
+        let RowBody::Note(note) = &*head.body else {
+            unreachable!()
+        };
+        assert_eq!((&*note.text, &*note.detail), (label, detail), "{from}");
+        assert_eq!(head.fold, Fold::Closed, "{from}");
+        assert_eq!(snap.latest_user_row, Some(head.id), "{from}");
+        let nested: Vec<_> = snap
+            .rows
+            .iter()
+            .skip(at + 1)
+            .take_while(|row| row.depth > head.depth)
+            .filter_map(|row| match &*row.body {
+                RowBody::Text(block) => Some(block.text.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(nested.join("\n"), under, "{from}");
+        let RowBody::Turn(turn) = &*row(&snap, 0).body else {
+            panic!("{from}: {}", shape(&snap.rows))
+        };
+        assert!(!turn.prompt.contains("ev schedule"), "{}", turn.prompt);
+    }
 }

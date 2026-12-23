@@ -24,6 +24,7 @@ use std::sync::Arc;
 #[cfg(feature = "probe")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ev_live::row::NoteKind;
 use ev_live::row::model::{BlockKind, DiffChunk, DiffKind, OutputKind, Role, ToolState};
 use ev_live::{Change as LiveChange, Fold, Row as LiveRow, RowBody, Tree};
 use ev_ui::surface::{Change, Row, RowList};
@@ -176,6 +177,8 @@ impl Before {
             RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) | RowBody::Thinking(_) => {
                 Self::Call
             }
+            // its text sits under it as a thought's does
+            RowBody::Note(note) if matches!(note.kind, NoteKind::Automatic(_)) => Self::Call,
             RowBody::Plan(_) => Self::Plan,
             _ => Self::Card,
         }

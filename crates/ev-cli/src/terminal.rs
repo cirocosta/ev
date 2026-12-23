@@ -364,8 +364,8 @@ fn context_receipt(
     message: &ev_protocol::Message,
     catalog: &[ev_protocol::Skill],
 ) -> Option<String> {
-    if let Some(label) = generated_work_input(message.from) {
-        return Some(label.into());
+    if let Some(label) = generated_work_input(message.from, &message.text) {
+        return Some(label);
     }
     if message.planning {
         return Some("plan mode context".to_owned());
@@ -382,12 +382,16 @@ fn context_receipt(
     Some(format!("skill: {}", name.unwrap_or(&message.skill)))
 }
 
-fn generated_work_input(from: ev_protocol::WorkInput) -> Option<&'static str> {
-    match from {
-        ev_protocol::WorkInput::Goal => Some("goal continuation"),
-        ev_protocol::WorkInput::Plan => Some("implement the accepted plan"),
-        ev_protocol::WorkInput::Other => None,
-    }
+/// The line for an input nobody typed just then. A schedule's text is the
+/// person's own, so it follows; ev's own always reads alike.
+fn generated_work_input(from: ev_protocol::WorkInput, text: &str) -> Option<String> {
+    let label = from.label()?.to_lowercase();
+    Some(match from {
+        ev_protocol::WorkInput::Schedule => {
+            format!("{label}: {}", ev_protocol::scheduled_instruction(text))
+        }
+        _ => label,
+    })
 }
 
 /// Where a session works: its directory, or for a pod session the pod,
@@ -2005,7 +2009,7 @@ impl<'a> Ui<'a> {
                     || !message.skill.is_empty()
                     || message.planning
                     || message.voice
-                    || generated_work_input(message.from).is_some()
+                    || message.from.label().is_some()
                     || !message.delegation.is_empty();
                 let (kind, symbol) = match message.role.as_str() {
                     "user" if generated => (

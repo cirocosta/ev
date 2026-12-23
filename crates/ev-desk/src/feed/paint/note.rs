@@ -7,6 +7,7 @@ use ev_draw::geom::{Point, Rect};
 use ev_live::row::{
     NoteKind, NoteRow, SetupLine, SetupState, SourcesLine, ThinkingHead, ThinkingState,
 };
+use ev_protocol::WorkInput;
 use ev_ui::surface::{Prepare, RowList, Surface};
 use ev_ui::{Align, Anchor, Id, Style, Ui, slot};
 
@@ -14,6 +15,7 @@ use super::{Canvas, LABEL, LEVEL, fmt, lined, lines_guess, tint};
 use crate::chrome::start::button;
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
+use crate::icons::Icon;
 use crate::theme::{Styles, height, slots, space};
 
 /// The workspace line's height.
@@ -22,6 +24,9 @@ pub const ESTIMATE_SETUP: f32 = LABEL;
 pub const HEAD: f32 = LABEL;
 
 pub fn estimate_note(n: &NoteRow, width: f32) -> f32 {
+    if matches!(n.kind, NoteKind::Automatic(_)) {
+        return HEAD;
+    }
     let detail = if n.detail.is_empty() {
         0.0
     } else {
@@ -36,6 +41,7 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
     let (x, w) = (c.left, c.w);
     let (glyph, text_style) = match n.kind {
         NoteKind::Close | NoteKind::Mode => return rule_note(c, &n.text),
+        NoteKind::Automatic(from) => return automatic(c, n, from),
         NoteKind::Error => ("\u{26A0}", st.error),
         NoteKind::Mail => ("\u{2709}", st.small),
         NoteKind::Fork => ("\u{2442}", st.small),
@@ -79,6 +85,33 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         );
     }
     y
+}
+
+/// An input nobody typed just then: what it is and, while closed, how its
+/// text starts.
+fn automatic(c: &mut Canvas, n: &NoteRow, from: WorkInput) -> f32 {
+    let st = c.st;
+    let x = c.left;
+    let icon = match from {
+        WorkInput::Schedule => Icon::Clock,
+        WorkInput::Plan => Icon::Check,
+        WorkInput::Goal | WorkInput::Other => Icon::RotateCw,
+    };
+    c.gutter_kind(icon, slots::FAINT, x, (0.0, HEAD));
+    let at = x + LEVEL;
+    let mut end = at + c.label(&n.text, super::activity_text(&st, slot::TEXT_DIM), at, 0.0);
+    if !c.row.open() && !n.detail.is_empty() {
+        let style = tint(st.small, slots::FAINT);
+        let start = format!(" \u{b7} {}", n.detail);
+        let shown = c.fit(&start, style, c.right() - LEVEL - end);
+        end += c.label(&shown, style, end, 0.0);
+    }
+    c.gutter_chevron(c.row.open(), end, (0.0, HEAD));
+    c.hit(
+        Rect::new(x - 4.0, -2.0, end + LEVEL + 4.0 - x, HEAD + 4.0),
+        Hit::Fold,
+    );
+    HEAD
 }
 
 /// The old viewer's `rule_note`: quiet text set into a hairline across

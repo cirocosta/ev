@@ -276,6 +276,19 @@ pub(super) fn message(text: &str, attachments: &[ev_protocol::Attachment], out: 
     detail::attachments(attachments, 0, out);
 }
 
+/// The rows of an input nobody typed just then: one line, which opens to
+/// the text the model was sent.
+fn automatic(from: ev_protocol::WorkInput, label: &str, text: &str, out: &mut Vec<Piece>) {
+    // only a schedule's text is the person's; ev's own always starts alike.
+    let detail = match from {
+        ev_protocol::WorkInput::Schedule => text.trim().lines().next().unwrap_or_default(),
+        _ => "",
+    };
+    let head = super::entries::note(super::NoteKind::Automatic(from), label, detail);
+    out.push(piece(0, 0, Fold::Closed, RowBody::Note(head)));
+    text_pieces(blocks::plain(text, Role::Thinking).blocks, 1, 1, out);
+}
+
 /// A settled workspace line opens to its paths and times.
 pub(super) fn setup_fold(line: &RowBody) -> Fold {
     match line {
@@ -309,10 +322,16 @@ pub fn build(
             text,
             attachments,
             input,
+            from,
             ..
         } => {
             let id = RowId::of(Kind::User, *seq);
-            message(text, attachments, out);
+            if let Some(label) = from.label() {
+                automatic(*from, label, text, out);
+                detail::attachments(attachments, 1, out);
+            } else {
+                message(text, attachments, out);
+            }
             if cx.transcript.voice.contains_key(input) {
                 out.push(piece(
                     u64::MAX,

@@ -1572,10 +1572,15 @@ impl Transcript {
             .flatten();
         match m.role.as_str() {
             ROLE_USER => {
+                let shown = if m.from == crate::WorkInput::Schedule {
+                    Some(crate::scheduled_instruction(&m.text))
+                } else {
+                    spoken(voice, &m)
+                };
                 turn.items.push(Item::User {
                     seq,
                     time,
-                    text: spoken(voice, &m).map_or(m.text, str::to_string),
+                    text: shown.map(str::to_string).unwrap_or(m.text),
                     input: m.input,
                     from: m.from,
                     attachments: m.attachments,
