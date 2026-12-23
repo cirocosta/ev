@@ -186,7 +186,8 @@ commands](http-api-routes.md#goals).
 
 Answer a blocking question while the turn waits, or choose **Decline to answer** to resolve the whole
 question without choosing any answers. The model sees that you declined. Declining does not take
-control from another client. A nonblocking `ask_async` card lets the model continue while you answer
+control from another client. If the server does not support guarded answers, Desk asks you to upgrade
+it and does not send the decline. A nonblocking `ask_async` card lets the model continue while you answer
 later; your reply steers the running turn, or starts one. Choose Approve or
 Deny on an approval card. The notification bell can take you back to an awaiting session; **Mark all
 read** updates the owning servers.

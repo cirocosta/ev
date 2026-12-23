@@ -142,6 +142,7 @@ fn same_goal(a: &SessionSnap, b: &SessionSnap) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) enum PresentedAction {
     Turn,
+    DeclineQuestion,
     Goal,
     Send,
     Queue,
@@ -505,6 +506,11 @@ impl FeedTab {
             same_owner(shown, snap)
                 && match action {
                     PresentedAction::Turn => same_turn(shown, snap),
+                    PresentedAction::DeclineQuestion => {
+                        same_turn(shown, snap)
+                            && shown.question.as_ref().map(|q| &q.id)
+                                == snap.question.as_ref().map(|q| &q.id)
+                    }
                     PresentedAction::Goal => same_goal(shown, snap),
                     PresentedAction::Send => same_turn(shown, snap) && same_plan(shown, snap),
                     PresentedAction::Queue => {

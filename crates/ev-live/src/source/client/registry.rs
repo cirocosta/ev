@@ -100,6 +100,7 @@ pub(super) struct Routed {
 #[derive(Debug)]
 pub(super) struct Capabilities {
     pub(super) session_inputs: Result<(), ev_client::Error>,
+    pub(super) guarded_answer: bool,
     pub(super) file_read: bool,
     pub(super) assistant: bool,
     pub(super) pull_write_viewer: bool,
@@ -115,6 +116,7 @@ impl Routed {
                 };
                 Ok(Capabilities {
                     session_inputs: info.require_session_inputs(),
+                    guarded_answer: has(ev_protocol::GUARDED_ANSWER_CAPABILITY),
                     file_read: has(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
                     assistant: has(ev_protocol::ASSISTANT_CAPABILITY),
                     pull_write_viewer: has(ev_protocol::PULL_WRITE_VIEWER_CAPABILITY),

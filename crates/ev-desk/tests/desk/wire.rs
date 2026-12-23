@@ -31,6 +31,68 @@ fn wait(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
+fn decline_requires_guarded_answer_support_and_never_claims() {
+    let server = FakeServer::start("alpha");
+    server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);
+    let journal = fixture("question")
+        .into_iter()
+        .take(6)
+        .collect::<Vec<_>>()
+        .join("\n");
+    server.set_journal(
+        ID,
+        common::with_incarnation(&journal)
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    );
+    let mut setup = Setup::new(Arc::new(ClientSource::new(
+        ClientConfig::new("ev-desk-test").socket(server.path()),
+    )));
+    setup.open = vec![SessionKey::new("alpha", ID)];
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 1,
+        ..common::calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the blocking question is shown", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().question.is_some())
+    });
+    rig.click_label("Decline to answer");
+    rig.settle("the old server gets an upgrade notice", |desk| {
+        desk.feed()
+            .unwrap()
+            .composer
+            .error()
+            .is_some_and(|err| err.contains("Upgrade the server"))
+    });
+    assert!(server.commands(ID).is_empty());
+
+    server.set_capabilities(&[
+        ev_protocol::SESSION_INPUTS_CAPABILITY,
+        ev_protocol::GUARDED_ANSWER_CAPABILITY,
+    ]);
+    server.fault([fake_server::Fault::Refuse(409, "not_controller")]);
+    rig.click_label("Decline to answer");
+    rig.settle("the controller refusal is shown", |desk| {
+        desk.feed()
+            .unwrap()
+            .composer
+            .error()
+            .is_some_and(|err| err.contains("Another client took control"))
+    });
+    assert_eq!(
+        server.commands(ID),
+        [serde_json::json!({
+            "type": "question.answer",
+            "question": "q1",
+            "guard": {"expected_incarnation": "fixture-life", "turn": "t1"},
+            "reason": "The user declined to answer."
+        })]
+    );
+}
+
+#[test]
 fn enter_steers_and_queue_waits_for_a_lineage() {
     let server = FakeServer::start("alpha");
     server.set_capabilities(&[ev_protocol::SESSION_INPUTS_CAPABILITY]);

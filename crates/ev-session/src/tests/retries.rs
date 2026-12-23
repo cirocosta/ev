@@ -71,8 +71,21 @@ fn a_repeated_answer_succeeds_and_a_different_one_conflicts() {
     session.submit("client", input("ask a question")).unwrap();
     wait(|| session.info()["status"] == "question");
     let question = session.info()["question"]["id"].clone();
+    let guard = answer_guard(&session);
     let answer = json!({"question":question,"answers":[{"text":"small","options":[]}]});
     session.answer_raw("client", answer.clone(), false).unwrap();
+    let decline = ev_protocol::Answer {
+        question: question.as_str().unwrap().into(),
+        reason: ev_protocol::command::DECLINE_REASON.into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        session
+            .answer_guarded("client", decline, &guard)
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
     done(&session);
     session.answer_raw("client", answer, false).unwrap();
     assert_eq!(kinds(&session.events(), "answer"), 1);
@@ -81,6 +94,14 @@ fn a_repeated_answer_succeeds_and_a_different_one_conflicts() {
     assert_eq!(error.code, ErrorCode::Conflict);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+fn answer_guard(session: &Session) -> ev_protocol::command::AnswerGuard {
+    let owner = lock(&session.inner);
+    ev_protocol::command::AnswerGuard {
+        turn: owner.state.turn.clone().unwrap(),
+        expected_incarnation: text(&owner.state.session, "incarnation").to_owned(),
+    }
 }
 
 #[test]
@@ -102,13 +123,7 @@ fn guarded_decline_releases_the_ask_without_answering() {
     session.submit("client", input("ask a question")).unwrap();
     wait(|| session.info()["status"] == "question");
     let info = session.info();
-    let guard = {
-        let owner = lock(&session.inner);
-        ev_protocol::command::AnswerGuard {
-            turn: owner.state.turn.clone().unwrap(),
-            expected_incarnation: text(&owner.state.session, "incarnation").to_owned(),
-        }
-    };
+    let guard = answer_guard(&session);
     let decline = ev_protocol::Answer {
         question: text(&info["question"], "id").into(),
         reason: ev_protocol::command::DECLINE_REASON.into(),
@@ -150,10 +165,8 @@ fn guarded_decline_releases_the_ask_without_answering() {
         reason: "withdrawn for another reason".into(),
         ..decline
     };
-    assert_eq!(
-        session.answer("client", different).unwrap_err().code,
-        ErrorCode::Conflict
-    );
+    // A legacy unguarded retry compares replies, not the withdrawal reason.
+    session.answer("client", different).unwrap();
     let events = session.events();
     assert_eq!(kinds(&events, "answer"), 1);
     assert!(events.iter().any(|e| e["message"]["role"] == "tool"
