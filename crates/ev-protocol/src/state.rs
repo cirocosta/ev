@@ -36,6 +36,8 @@ pub struct State {
     pub project_association: Option<crate::ProjectAssociation>,
     pub project_revision: u64,
     pub project_requests: HashMap<String, crate::ProjectAssociation>,
+    label_requests: HashMap<String, Arc<crate::session_labels::SetLabels>>,
+    label_edit: Option<Arc<crate::session_labels::SetLabels>>,
     pub subagent_budget: crate::SubagentBudget,
     /// The start of the first input; `meta.title`, when set, wins.
     pub title: String,
@@ -175,6 +177,62 @@ impl State {
             .or(self.session.project_id.as_deref())
     }
 
+    /// An explicit empty set also supersedes the legacy project.
+    pub fn explicit_labels(&self) -> Option<&[crate::session_labels::Label]> {
+        self.label_edit
+            .as_ref()
+            .map(|edit| edit.labels.as_slice())
+            .or(self.session.labels.as_deref())
+    }
+
+    pub fn effective_labels(&self) -> Cow<'_, [crate::session_labels::Label]> {
+        if let Some(labels) = self.explicit_labels() {
+            return Cow::Borrowed(labels);
+        }
+        if let Some(project) = self.effective_project_id() {
+            return Cow::Owned(vec![crate::session_labels::Label {
+                id: format!("project:{project}"),
+                name: project.to_owned(),
+            }]);
+        }
+        Cow::Borrowed(&[])
+    }
+
+    pub fn label_revision(&self) -> u64 {
+        self.label_edit.as_ref().map_or_else(
+            || {
+                if self.session.labels.is_some() {
+                    0
+                } else {
+                    self.project_revision
+                }
+            },
+            |edit| edit.expected_revision + 1,
+        )
+    }
+
+    pub fn label_request(&self, id: &str) -> Option<&crate::session_labels::SetLabels> {
+        self.label_requests.get(id).map(AsRef::as_ref)
+    }
+
+    pub(super) fn check_labels_event(&self, e: &Event) -> Result<(), String> {
+        let edit = e.labels_set.as_deref().ok_or("missing label set")?;
+        if self.session.companion.is_some()
+            || !valid_id(&edit.request_id)
+            || !valid_id(&edit.expected_incarnation)
+            || self.session.incarnation.as_deref() != Some(&edit.expected_incarnation)
+        {
+            return Err("label edit requires a request id and the session incarnation".into());
+        }
+        if edit.expected_revision != self.label_revision() || edit.expected_revision == u64::MAX {
+            return Err("label revision changed".into());
+        }
+        if self.label_requests.contains_key(&edit.request_id) {
+            return Err("label request identity already used".into());
+        }
+        crate::session_labels::check_set(&edit.labels).map_err(str::to_owned)
+    }
+
     pub(super) fn check_subagent_budget(&self, event: &Event) -> Result<(), String> {
         let change = event
             .delegation_budget
@@ -290,6 +348,7 @@ impl State {
                 self.project_association = Some(change.clone());
                 self.project_revision += 1;
             }),
+            crate::session_labels::EVENT => self.apply_labels(e),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
             crate::TYPE_SHELL_LIFECYCLE => self.apply_shell_lifecycle(e),
             TYPE_INPUT => self.apply_input(
@@ -356,6 +415,15 @@ impl State {
         {
             self.observation_sources.push((e.seq, e.time));
         }
+        Ok(())
+    }
+
+    fn apply_labels(&mut self, e: &Event) -> Result<(), String> {
+        self.check_labels_event(e)?;
+        let edit = Arc::new(e.labels_set.as_deref().expect("validated labels").clone());
+        self.label_requests
+            .insert(edit.request_id.clone(), edit.clone());
+        self.label_edit = Some(edit);
         Ok(())
     }
 

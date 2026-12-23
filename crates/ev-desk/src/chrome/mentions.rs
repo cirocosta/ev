@@ -86,8 +86,8 @@ pub fn chips(
             Icon::Folder,
             "Change project",
             words.project.as_str(),
-            live,
-            !words.project.starts_with('+'),
+            false,
+            words.remove[1].is_some(),
         ),
         (
             place_kind,

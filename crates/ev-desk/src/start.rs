@@ -193,6 +193,8 @@ pub(crate) struct Start {
     pub kind: Kind,
     /// The Home box, and the first-message box while a session starts.
     pub message: TextFieldState,
+    /// Optional organizational labels, not prompt references or launch inputs.
+    labels: TextFieldState,
     /// The sources typed into the box with @, as pills in its text.
     pub(crate) refs: crate::chrome::refs::Refs,
     pull: Option<(ev_live::github_pulls::Scope, String)>,
@@ -395,6 +397,7 @@ impl Start {
         Self {
             kind,
             message: TextFieldState::new(),
+            labels: TextFieldState::new(),
             refs: crate::chrome::refs::Refs::sources_only(),
             pull: None,
             path: TextFieldState::new(),
@@ -531,6 +534,141 @@ fn base_name(path: &str) -> &str {
 /// What a Home start copies into the session: the repository a mention
 /// names and the sources its pills name. A session runs in a directory
 /// or with copied sources, not both.
+fn draft_labels(
+    text: &str,
+) -> Result<Option<Vec<ev_protocol::session_labels::Label>>, &'static str> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    edit_labels(text, &[]).map(Some)
+}
+
+/// A label edit freezes its observed guards and original labels until submitted.
+#[derive(Clone)]
+pub(crate) struct LabelEditDraft {
+    request_id: String,
+    incarnation: String,
+    revision: u64,
+    original: Vec<ev_protocol::session_labels::Label>,
+}
+
+impl LabelEditDraft {
+    pub(crate) fn new(request_id: String, snap: &ev_live::SessionSnap) -> Option<Self> {
+        Some(Self::from_observation(
+            request_id,
+            snap.live_incarnation()?.to_owned(),
+            &snap.facts,
+        ))
+    }
+
+    fn from_observation(
+        request_id: String,
+        incarnation: String,
+        facts: &ev_live::SessionFacts,
+    ) -> Self {
+        Self {
+            request_id,
+            incarnation,
+            revision: facts.session_labels_revision,
+            original: facts.session_labels.to_vec(),
+        }
+    }
+
+    pub(crate) fn request(
+        &self,
+        text: &str,
+    ) -> Result<ev_protocol::session_labels::SetLabels, &'static str> {
+        Ok(ev_protocol::session_labels::SetLabels {
+            request_id: self.request_id.clone(),
+            expected_incarnation: self.incarnation.clone(),
+            expected_revision: self.revision,
+            labels: edit_labels(text, &self.original)?,
+        })
+    }
+}
+
+pub(crate) fn edit_labels(
+    text: &str,
+    existing: &[ev_protocol::session_labels::Label],
+) -> Result<Vec<ev_protocol::session_labels::Label>, &'static str> {
+    use ev_protocol::session_labels::{Label, canonicalize};
+    use sha2::{Digest as _, Sha256};
+
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    // Exact trimmed names have stable IDs across drafts and clients using
+    // this convention. The project namespace remains distinct.
+    let mut labels = Vec::new();
+    for name in text.split(',').map(str::trim) {
+        if labels.len() == 32 {
+            return Err("A session may have at most 32 labels.");
+        }
+        if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+            return Err("Use nonblank label names of at most 256 bytes, separated by commas.");
+        }
+        let mut matching = existing.iter().filter(|label| label.name == name);
+        if let Some(label) = matching.next() {
+            if matching.next().is_some() {
+                return Err("Multiple labels share this name; a name-only edit is ambiguous.");
+            }
+            labels.push(label.clone());
+            continue;
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"ev session label name\0");
+        hash.update(name.as_bytes());
+        let id = format!("{:x}", hash.finalize())[..32].to_owned();
+        labels.push(Label {
+            id,
+            name: name.into(),
+        });
+    }
+    canonicalize(&mut labels)?;
+    Ok(labels)
+}
+
+#[test]
+fn label_edit_draft_freezes_snapshot_guards() {
+    let label = ev_protocol::session_labels::Label {
+        id: "a".repeat(32),
+        name: "release".into(),
+    };
+    let mut facts = ev_live::SessionFacts {
+        session_labels_revision: 7,
+        session_labels: vec![label.clone()].into(),
+        ..Default::default()
+    };
+    let draft =
+        LabelEditDraft::from_observation("request-1".into(), "incarnation-1".into(), &facts);
+    facts.session_labels_revision = 8;
+    facts.session_labels = Vec::new().into();
+    assert!(draft.request("release,").is_err());
+    let request = draft.request("release").unwrap();
+    assert_eq!(facts.session_labels_revision, 8);
+    assert_eq!(request.expected_revision, 7);
+    assert_eq!(request.expected_incarnation, "incarnation-1");
+    assert_eq!(request.labels, vec![label]);
+    assert_eq!(request.request_id, "request-1");
+    assert_eq!(request, request.clone());
+}
+
+#[test]
+fn label_draft_preserves_existing_ids() {
+    let existing = ev_protocol::session_labels::Label {
+        id: "a".repeat(32),
+        name: "release".into(),
+    };
+    let labels = edit_labels("release, backend", std::slice::from_ref(&existing)).unwrap();
+    assert!(labels.contains(&existing));
+    assert_eq!(labels.len(), 2);
+    assert!(
+        edit_labels("", std::slice::from_ref(&existing))
+            .unwrap()
+            .is_empty()
+    );
+}
+
 fn home_inputs(start: &Start) -> Result<Vec<ev_protocol::VolumeInput>, String> {
     let mut inputs = Vec::new();
     let mut directory = false;
@@ -729,6 +867,7 @@ impl Desk {
         self.catalog_failed.clear();
         self.start = None;
         self.start_kept.0.clear();
+        self.home_labels_kept.clear();
         self.start_context_kept = (Vec::new(), None);
         self.open_home();
         if let Some(start) = &mut self.start {
@@ -891,6 +1030,7 @@ impl Desk {
                     crate::chrome::refs::Refs::sources_only(),
                 );
                 page.refs.rejoin(&page.message);
+                page.labels.set_text(&self.home_labels_kept);
                 let (mentions, pinned) = &self.start_context_kept;
                 page.mentions.clone_from(mentions);
                 page.pinned.clone_from(pinned);
@@ -948,6 +1088,7 @@ impl Desk {
             Kind::Home => {
                 start.message.text().clone_into(&mut self.start_kept.0);
                 self.home_refs_kept = std::mem::take(&mut start.refs);
+                start.labels.text().clone_into(&mut self.home_labels_kept);
                 if start.pull.is_none() {
                     self.start_context_kept = (start.mentions.clone(), start.pinned.clone());
                 }
@@ -978,11 +1119,6 @@ impl Desk {
             .cloned()
     }
 
-    /// The project the sidebar's filter carries, when it names one.
-    fn filtered_project(&self) -> Option<String> {
-        self.filters.project.clone().filter(|p| !p.is_empty())
-    }
-
     /// Where a session from Home runs: what its mentions name, else the
     /// machine a directory was named on, else the sidebar's filters.
     pub(crate) fn context(&self, start: &Start) -> Context {
@@ -999,9 +1135,6 @@ impl Desk {
             context.machine = Some(scope.machine.to_string());
         } else if context.machine.is_none() {
             context.machine = start.pinned.clone().or_else(|| self.default_machine());
-        }
-        if context.project.is_none() {
-            context.project = self.filtered_project();
         }
         context
     }
@@ -1033,6 +1166,17 @@ impl Desk {
             return;
         }
         let context = self.context(start);
+        let labels = match draft_labels(start.labels.text()) {
+            Ok(labels) => labels,
+            Err(error) => {
+                self.notify(error.into());
+                return;
+            }
+        };
+        if context.project.is_some() {
+            self.notify("Remove the obsolete project selection before starting a session.".into());
+            return;
+        }
         let Some(machine) = context.machine else {
             self.notify(NO_SERVER.to_owned());
             return;
@@ -1056,7 +1200,8 @@ impl Desk {
             id: ev_client::new_input_id(),
             general: context.directory.is_none(),
             cwd: context.directory.unwrap_or_default(),
-            project_id: context.project,
+            project_id: None,
+            labels,
             provider: staged.provider.clone(),
             model: staged.model.clone(),
             effort: staged.effort.clone(),
@@ -1069,6 +1214,7 @@ impl Desk {
             let request = VolumeSessionCreate {
                 id: create.id,
                 project_id: create.project_id,
+                labels: create.labels,
                 inputs,
                 settings: ev_protocol::Settings {
                     provider: create.provider,
@@ -1677,7 +1823,7 @@ impl Desk {
             let create = Create {
                 id: ev_client::new_input_id(),
                 general: true,
-                project_id: self.filtered_project(),
+                project_id: None,
                 ..Create::default()
             };
             (
@@ -1691,7 +1837,7 @@ impl Desk {
             let create = Create {
                 id: ev_client::new_input_id(),
                 cwd: path.clone(),
-                project_id: self.filtered_project(),
+                project_id: None,
                 ..Create::default()
             };
             let status = format!(
@@ -1727,6 +1873,7 @@ impl Desk {
         match kind {
             Kind::Home => {
                 self.start_kept.0.clear();
+                self.home_labels_kept.clear();
                 self.start_context_kept = (Vec::new(), None);
             }
             Kind::Directory => self.start_kept.1.clear(),
@@ -2588,6 +2735,7 @@ impl Desk {
             && self
                 .home_semantics
                 .apply(&mut start.message, &mut start.refs, &mut start.focus);
+        let labels_locked = locked || start.prep.as_ref().is_some_and(|p| p.uncertain);
         let mut out = empty::home(
             ui,
             &self.styles,
@@ -2595,12 +2743,17 @@ impl Desk {
             &picks,
             (&mut start.open, &mut start.focus_picker),
             &mut start.message,
+            (start.kind == Kind::Home).then_some((&mut start.labels, labels_locked)),
             &mut start.refs,
             &mut start.focus,
             &mut self.marks,
             &mut self.home_thumbs,
         );
         out.start |= press_start;
+        if out.labels_changed {
+            start.rev += 1;
+            self.again = true;
+        }
         let painted_revision = start.message.revision();
         if out.leave_aim {
             start.aim = None;

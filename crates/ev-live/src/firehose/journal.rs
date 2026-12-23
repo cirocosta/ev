@@ -457,6 +457,9 @@ impl Journal {
                 self.stamp(&mut event);
                 out.push(Signal::Event(Box::new(event)));
             }
+            Command::SetLabels(_) => {
+                return Err("Label editing requires a live server.".into());
+            }
             Command::Goal(goal) => self.goal(goal, out)?,
             plan @ (Command::Planning { .. } | Command::ImplementPlan { .. }) => {
                 self.planning(plan, client, out)?;

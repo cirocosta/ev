@@ -135,6 +135,7 @@ fn decodes_alike(e: &Event) -> bool {
         kind: _,
         session,
         project_association,
+        labels_set: _,
         delegation: _,
         delegation_budget: _,
         file_edit,

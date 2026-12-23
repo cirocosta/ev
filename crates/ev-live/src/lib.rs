@@ -49,8 +49,9 @@ pub use changes::{ChangesSnap, ChangesWatch, NetAnswer, NetFile, StepsAnswer, St
 pub use defaults::ServerDefaults;
 pub use directory::{
     ApprovalLine, ArchiveLine, Attention, Descendants, Directory, DirectorySnap, DirectoryUpdate,
-    Extra, Filter, Interner, LabelLine, LastTurn, MachineSnap, MachineStatus, PlanLine,
-    ProjectFilter, SessionKey, SessionStatus, SidebarRow, Summary, SummaryChange, TurnEnd,
+    Extra, Filter, Interner, LabelFilter, LabelLine, LastTurn, MachineSnap, MachineStatus,
+    PlanLine, ProjectFilter, SessionKey, SessionStatus, SidebarRow, Summary, SummaryChange,
+    TurnEnd,
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use file::{

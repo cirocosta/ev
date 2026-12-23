@@ -363,6 +363,9 @@ impl Desk {
         if why.query {
             self.filters.field.clear();
         }
+        if why.label {
+            self.filters.label = ev_live::LabelFilter::Any;
+        }
         self.filter_dirty = true;
         self.again = true;
     }

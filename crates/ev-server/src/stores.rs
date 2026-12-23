@@ -26,6 +26,7 @@ pub(crate) fn put_project(call: &Call) -> Reply {
         .sessions
         .work_projects()?
         .put(request.definition.clone(), request.previous.as_ref())?;
+    crate::listing::project_names_changed(&call.app);
     Ok(json_response(request.definition))
 }
 pub(crate) fn remove_project(call: &Call) -> Reply {
@@ -42,5 +43,6 @@ pub(crate) fn remove_project(call: &Call) -> Reply {
         .sessions
         .work_projects()?
         .remove(&request.previous)?;
+    crate::listing::project_names_changed(&call.app);
     Ok(json_response(json!({"removed":true})))
 }

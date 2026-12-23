@@ -15,6 +15,81 @@ use serde_json::{Value, json};
 use super::guarded_fixture::{outcome, rig};
 
 #[test]
+fn labels_use_the_captured_route_and_publish_the_receipt() {
+    use std::sync::Arc;
+
+    use ev_live::{ClientConfig, ClientSource, Config, Source, Wakes};
+    use ev_protocol::session_labels::{Label, SetLabels};
+    use fake_server::{FakeServer, machine};
+
+    let local = FakeServer::start("local");
+    let old = FakeServer::start("ssh:remote");
+    let new = FakeServer::start("ssh:remote");
+    let path = "/v1/sessions/s1/labels";
+    let label = Label {
+        id: "0123456789abcdef0123456789abcdef".into(),
+        name: "Work".into(),
+    };
+    let edit = SetLabels {
+        request_id: "edit-1".into(),
+        expected_incarnation: "first".into(),
+        expected_revision: 2,
+        labels: vec![label.clone()],
+    };
+    old.set_route(
+        "PUT",
+        path,
+        200,
+        json!({
+            "request_id": "edit-1", "revision": 3, "current_revision": 3,
+            "labels": [label]
+        }),
+    );
+    local.set_machines(vec![
+        machine("local", true, None),
+        machine("ssh:remote", false, Some(old.path())),
+    ]);
+    let source = Arc::new(ClientSource::new(
+        ClientConfig::new("test-client").socket(local.path()),
+    ));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let key = SessionKey::new("ssh:remote", "s1");
+    runtime
+        .block_on(source.refresh_machine(Arc::clone(&key.machine)))
+        .unwrap();
+    let route = source.registered_route(&key.machine).unwrap();
+    let hub = Hub::new(source.clone(), Wakes::new(|| {}), Config::default());
+    let _slot = hub.open(key.clone());
+    let id = hub.request_labels(&key, edit.clone(), route.clone());
+    let Outcome::LabelsSaved(receipt) = outcome(&hub, &key, id) else {
+        panic!("expected labels receipt");
+    };
+    assert_eq!(receipt.request_id, "edit-1");
+    assert_eq!(receipt.revision, 3);
+    assert_eq!(receipt.current_revision, 3);
+    assert_eq!(receipt.labels, edit.labels);
+    let seen = old.seen_where("PUT", path);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].body, serde_json::to_value(&edit).unwrap());
+
+    local.set_machines(vec![
+        machine("local", true, None),
+        machine("ssh:remote", false, Some(new.path())),
+    ]);
+    runtime
+        .block_on(source.refresh_machine(Arc::clone(&key.machine)))
+        .unwrap();
+    let id = hub.request_labels(&key, edit, route);
+    assert!(matches!(outcome(&hub, &key, id), Outcome::Failed(_)));
+    assert_eq!(old.seen_where("PUT", path).len(), 1);
+    assert!(new.seen_where("PUT", path).is_empty());
+    hub.shutdown();
+}
+
+#[test]
 fn a_title_and_a_description_go_out_as_a_meta_change() {
     let (server, hub, key) = rig();
     let edited = ev_protocol::Edited {

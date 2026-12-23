@@ -109,6 +109,7 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 | `DELETE /v1/sessions/{id}/archive/workspace` | client | Confirms removal of an archived session's workspace, as the archive decided. |
 | `POST /v1/sessions/{id}/forks` | client | Forks this session at `seq` (at least 1) into `id`. Set `expected_incarnation` to guard the [source session](#fork-a-session). |
 | `POST /v1/sessions/{id}/label` | client | Regenerates the generated title and summary with a model call. Can take minutes. |
+| `PUT /v1/sessions/{id}/labels` | client | Replaces [organizational labels](#session-labels) without waking the session. |
 | `GET /v1/sessions/{id}/verdicts` | client | Audit verdicts recorded for the session, as `{"verdicts": [...]}`. Does not load the session. |
 | `GET /v1/sessions/{id}/changes` | client | Files the session changed, in first-edit order, as `{"files": [...]}`. The default includes a `net` diff when available. With `?view=summary`, rows omit `net` and include `net_available`. When true, `added` and `removed` give the net line counts, including zero for a reverted edit. Older servers may return the full rows. |
 | `GET /v1/sessions/{id}/changes/file?path=PATH` | client | Observers can read an absolute recorded path or one relative to the session’s working directory. Returns one full change row in `{"files":[...]}`, or `{"files":[]}` for an unrecorded path. Equivalent recorded spellings such as `dir/file` and `dir/./file` fold into one row in journal order. An empty or missing path returns 400. |
@@ -134,13 +135,14 @@ A journal has a size limit, so the conversation is kept in chapters. When an idl
 | `id` | Client-chosen session ID: 32 lowercase hexadecimal characters. |
 | `cwd` | Existing absolute directory on the server, or a path under `~/`. Omit or leave empty for the server's working directory. |
 | `general` | Allocate a persistent private directory without a selected working directory. If true, leave `cwd` blank and omit `parent`. |
-| `project_id` | Work project to group the session under. A child inherits its parent's project; do not combine with `parent`. |
+| `project_id` | Legacy work project to group the session under. Do not combine with `parent` or `labels`. |
+| `labels` | Optional array of [organizational labels](#session-labels), stored at creation. Omission snapshots a local parent's labels if there is one. `[]` overrides inheritance. |
 | `provider`, `model`, `effort` | Override the server defaults. |
 | `permissions` | `full-access` (default), `ask`, or `read-only`. Cannot change after creation. |
 | `env` | Array of `NAME=value` strings. Only honored on the Unix socket; otherwise the server supplies its own environment. |
 | `parent` | Child's parent: `session`, `machine`, and `call`. |
 
-Retry with the same ID and creation identity (directory or General, project, parent). A matching retry returns the current session entry without changing settings; a different identity yields `409`. If provider settings cannot be resolved, any nonempty `provider`, `model`, or `effort` in the retry must match the creation journal record, not the current settings, or the server returns `409`.
+Retry with the same ID and creation identity (directory or General, project, parent, and original label selection). A matching retry returns the current session entry without changing settings; a different identity yields `409`. If provider settings cannot be resolved, any nonempty `provider`, `model`, or `effort` in the retry must match the creation journal record, not the current settings, or the server returns `409`.
 
 On both create routes, asking for read-only yields `409` if that ID is already writable. The reverse returns the existing read-only session. Always read the returned permission.
 
@@ -219,7 +221,15 @@ Planning accepts `enabled` and optional `expected_incarnation`; needs an open se
 
 ### `project.move`
 
-Project move requires `request_id`, `project_id` and `expect.revision`. It changes grouping, not workspace; a stale revision conflicts. Exact replay returns `project.request` and recorded `revision` alongside current `current_revision`/`current_project_id` and sampled `seq`; different data with the same ID conflicts.
+Project move requires `request_id`, `project_id` and `expect.revision`. It changes grouping, not workspace; a stale revision conflicts. Exact replay returns `project.request` and recorded `revision` alongside current `current_revision`/`current_project_id` and sampled `seq`; different data with the same ID conflicts. Fresh legacy moves conflict once the session has an explicit set of labels (including the empty set).
+
+### Session labels
+
+Check for `session-labels-v1` on the selected server before sending `labels` to either create route or to `POST /v1/sessions/{id}/forks`. Labels are separate from workspace inputs, permissions, and the automatic title routine. Each entry is `{id,name}`. Use a stable lowercase 32-hex ID for a new label; `project:<id>` identifies a migrated project. Names need not be unique. A set holds at most 32 distinct IDs, with nonblank names of at most 256 UTF-8 bytes and no control characters. The server sorts sets by ID. Omission and an explicit empty array have different creation identities. Local children inherit a creation snapshot; remote children do not implicitly inherit. Forks snapshot labels at the selected message unless `labels` overrides them. Subsequent edits to either side do not propagate.
+
+Read `labels`, `label_revision`, and `incarnation` from `GET /v1/sessions/{id}`. Send `PUT /v1/sessions/{id}/labels` with `{request_id,expected_incarnation,expected_revision,labels}` to replace the entire set. The request ID is a fresh lowercase 32-hex ID. Stale revisions, wrong incarnations, and reuse of a request ID with different content conflict (`409`). Exact retries return the original `{request_id,revision,labels}` and the current revision as `current_revision`. On an uncertain result retry with the same ID and content. The route does not require or transfer session control, prepare a workspace, or start a turn. Archived history can be labeled unless it's fenced for reclamation. Journals that predate incarnation guards are readable but cannot be edited by this route.
+
+Without an explicit set, the latest recorded project move (or initial project) appears as one label. Its revision tracks legacy moves until the first replacement, so an old label edit cannot overwrite a newer project move. Listings and detail reads use the retained catalog name when available, otherwise the full project ID. Replays never materialize or duplicate the migration; an explicit set stays authoritative even if empty. No workspace data is changed. Older clients may still group by legacy project and won't see edited labels. Do not serve label-enabled state with an older server: its write paths and fork handling don't preserve the new label contract. Never share a state directory between daemons.
 
 ### Goals
 
@@ -246,7 +256,7 @@ Budget `0` removes the cap; omission starts unlimited or keeps existing cap on e
 
 ### Page sessions
 
-`GET /v1/session-page` (`session-page-v1`) sorts by descending update time, then ascending full ID. Optional `limit` 1–100 (default 50), comma-separated `status`, `top_level=true` to exclude children, and prior opaque `cursor`. Unknown/repeated/invalid parameters get `400`. Pages cap at 2 MiB; a single oversized row returns `500 session_page_row_too_large`. Response: `{sessions,next_cursor?}`. Keep filters and limit fixed. Cursor is bound to the full decorated listing's content generation, including rows outside the filter; an unchanged refresh keeps it valid. Discard partial traversal on `409 session_page_changed`. Rust `session_listing` restarts once and exposes a useful prefix plus an oversized-row error; `list_with_recent_hint` is strict. `ev sessions --last N` without text search uses pages of up to 100 and stops after N matches per server. Conditional polls, search and full listings use `GET /v1/sessions`; reapply filters locally.
+`GET /v1/session-page` (`session-page-v1`) sorts by descending update time, then ascending full ID. Optional `limit` 1–100 (default 50), comma-separated `status`, `top_level=true` to exclude children, `label` with an exact label ID or `unlabeled` (`session-labels-v1`), and prior opaque `cursor`. Unknown/repeated/invalid parameters get `400`. Pages cap at 2 MiB; a single oversized row returns `500 session_page_row_too_large`. Response: `{sessions,next_cursor?}`. Keep filters and limit fixed. Cursor is bound to the full decorated listing's content generation, including rows outside the filter; an unchanged refresh keeps it valid. Discard partial traversal on `409 session_page_changed`. Rust `session_listing` restarts once and exposes a useful prefix plus an oversized-row error; `list_with_recent_hint` is strict. `ev sessions --last N` without text search uses pages of up to 100 and stops after N matches per server. Conditional polls, search and full listings use `GET /v1/sessions`; reapply filters locally.
 
 ### Recover input
 

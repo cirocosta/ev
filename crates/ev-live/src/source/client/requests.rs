@@ -56,6 +56,21 @@ pub(super) async fn run(
     result
 }
 
+pub(super) async fn run_labels(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    request: ev_protocol::session_labels::SetLabels,
+    route: crate::DirectoryRoute,
+) -> Result<ev_protocol::session_labels::Receipt, RequestError> {
+    let transport = session_transport(&inner, &session.machine, Some(&route)).await?;
+    let result = transport
+        .set_labels(&session.id, &request)
+        .await
+        .map_err(|error| failure(&error, true, true));
+    inner.wake_listings();
+    result
+}
+
 /// Use a single capability probe per route and verify that discovery did
 /// not replace the endpoint while the probe was in flight. A refusal can
 /// be retried after an in-place server upgrade.
@@ -318,6 +333,11 @@ async fn send(
             return set_meta(transport, session, meta, guarded_title)
                 .await
                 .map_err(failed);
+        }
+        Command::SetLabels(_) => {
+            return Err(RequestError::new(
+                "A label edit requires its original session connection.",
+            ));
         }
         Command::Goal(goal) => transport
             .command(session, &goal_command(goal, expected))
@@ -663,6 +683,9 @@ pub(super) async fn create_session(
     create: ev_client::Create,
 ) -> Result<crate::CreatedSession, RequestError> {
     let transport = transport_of(&inner, &machine).await?;
+    if create.labels.is_some() {
+        require_label_support(transport.info().await)?;
+    }
     // a create is safe to ask again under its id, so what can follow the
     // server's act (a lost answer, an unreadable 200, a proxy's word) is
     // uncertain: the session may exist, and a retry answers it
@@ -680,6 +703,21 @@ pub(super) async fn create_session(
         },
         incarnation: info.incarnation,
     })
+}
+
+fn require_label_support(info: Result<ev_client::Info, Error>) -> Result<(), RequestError> {
+    let info = info.map_err(|error| failure(&error, false, false))?;
+    if info.api != ev_protocol::API
+        || !info
+            .capabilities
+            .iter()
+            .any(|cap| cap == ev_protocol::session_labels::CAPABILITY)
+    {
+        return Err(RequestError::new(
+            "This server does not support session labels. Upgrade it or clear the Labels field.",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn has_assistant(
@@ -749,6 +787,12 @@ pub(super) async fn create_volume_session(
         } else {
             client.ok_or_else(moved)?
         };
+        if create.labels.is_some() {
+            require_label_support(client.info())?;
+            if route.as_ref().is_some_and(|route| !route.is_current()) {
+                return Err(moved());
+            }
+        }
         client
             .create_volume_session_early(&create, |step| {
                 if let Some(step) = step {

@@ -400,6 +400,88 @@ fn titled(id: &str, parent: Option<&str>, title: &str, machine: &str, project: &
 }
 
 #[test]
+fn label_filter_combines_with_machine_and_uses_top_session() {
+    let mut directory = Directory::new();
+    let alpha: Arc<str> = "alpha".into();
+    let mut labeled = titled("a1", None, "first", "alpha", "");
+    labeled.extra = Some(Arc::new(Extra {
+        organization_labels: Some(
+            vec![ev_protocol::session_labels::Label {
+                id: "one".into(),
+                name: "One".into(),
+            }]
+            .into(),
+        ),
+        ..Extra::default()
+    }));
+    let mut unlabeled = titled("a2", None, "second", "alpha", "");
+    unlabeled.extra = Some(Arc::new(Extra {
+        organization_labels: Some(Arc::default()),
+        ..Extra::default()
+    }));
+    directory.relist(
+        &alpha,
+        &[
+            labeled,
+            titled("child", Some("a1"), "child", "alpha", ""),
+            unlabeled,
+            titled("old", None, "unknown labels", "alpha", ""),
+        ],
+    );
+    directory.set_filter(Filter {
+        label: LabelFilter::Id("one".into()),
+        machine: Some("alpha".into()),
+        ..Filter::default()
+    });
+    assert_eq!(shape(&directory.snapshot().shown), ["a1 1"]);
+    let snapshot = directory.snapshot();
+    let hidden = snapshot.find(&SessionKey::new("alpha", "a2")).unwrap();
+    assert!(hidden.hiding.label && hidden.hiding.filtered());
+    directory.set_filter(Filter {
+        label: LabelFilter::Unlabeled,
+        ..Filter::default()
+    });
+    assert_eq!(shape(&directory.snapshot().shown), ["a2 0"]);
+    directory.set_filter(Filter {
+        label: LabelFilter::Id("one".into()),
+        machine: Some("beta".into()),
+        ..Filter::default()
+    });
+    assert!(directory.snapshot().shown.is_empty());
+}
+
+#[test]
+fn label_listing_changes_refresh_the_filtered_rows() {
+    let machine: Arc<str> = "m".into();
+    let mut strings = Interner::default();
+    let make = |labels: serde_json::Value, strings: &mut Interner| {
+        let info: ev_client::SessionInfo = serde_json::from_value(serde_json::json!({
+            "id": "abc", "cwd": "/w", "status": "idle",
+            "updated": "2026-10-18T12:00:00Z", "labels": labels
+        }))
+        .unwrap();
+        Summary::from_info(&machine, &info, strings)
+    };
+    let mut directory = Directory::new();
+    directory.set_filter(Filter {
+        label: LabelFilter::Id("one".into()),
+        ..Filter::default()
+    });
+    directory.relist(&machine, &[make(serde_json::json!([]), &mut strings)]);
+    assert!(directory.snapshot().shown.is_empty());
+    directory.relist(
+        &machine,
+        &[make(
+            serde_json::json!([{ "id": "one", "name": "One" }]),
+            &mut strings,
+        )],
+    );
+    assert_eq!(shape(&directory.snapshot().shown), ["abc 0"]);
+    directory.relist(&machine, &[make(serde_json::json!([]), &mut strings)]);
+    assert!(directory.snapshot().shown.is_empty());
+}
+
+#[test]
 fn a_search_finds_a_parent_by_what_it_started() {
     let mut directory = Directory::new();
     let (alpha, beta): (Arc<str>, Arc<str>) = ("alpha".into(), "beta".into());

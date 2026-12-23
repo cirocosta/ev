@@ -379,9 +379,16 @@ impl Desk {
             generation,
             expect_title,
             goal_base,
+            labels,
         } = save;
         let hub = self.wiring.hub();
         let request = match field {
+            Field::Labels => {
+                let Some((edit, route)) = labels else {
+                    return;
+                };
+                hub.request_labels(key, edit, route)
+            }
             Field::Goal => {
                 let Some((expect, binding)) = goal_base
                     .as_ref()
@@ -524,7 +531,10 @@ impl Desk {
                 (Fate::Accepted, None) => {}
                 (Fate::Failed(error), Some(edit)) => {
                     edit.saving = false;
-                    edit.error = Some(if save.field == Field::Title && error.is_uncertain() {
+                    edit.error = Some(if save.field == Field::Labels && error.is_uncertain() {
+                        "The result is unknown. Check the current labels before editing again."
+                            .to_owned()
+                    } else if save.field == Field::Title && error.is_uncertain() {
                         UNKNOWN_TITLE.to_owned()
                     } else {
                         format!("Could not save: {error}")

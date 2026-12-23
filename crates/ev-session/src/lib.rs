@@ -24,6 +24,7 @@ mod interval_history;
 pub mod interval_runner;
 pub mod jira;
 mod journal;
+mod labels;
 mod lifecycle;
 mod transcript_read;
 use lifecycle::CreateIdentity;
@@ -318,8 +319,23 @@ impl Manager {
         settings: Settings,
         parent: Option<Parent>,
     ) -> Result<Arc<Session>> {
+        self.create_with_labels(id, cwd, environment, settings, parent, None)
+    }
+
+    pub fn create_with_labels(
+        &self,
+        id: &str,
+        cwd: &str,
+        environment: Vec<String>,
+        settings: Settings,
+        parent: Option<Parent>,
+        labels: Option<&[ev_protocol::session_labels::Label]>,
+    ) -> Result<Arc<Session>> {
         let mut description = json!({"id": id, "cwd": cwd, "parent": parent});
         description["settings"] = serde_json::to_value(settings)?;
+        if let Some(labels) = labels {
+            description["labels"] = json!(labels);
+        }
         let session = self.create_raw(description, environment)?;
         self.check_create_identity(
             &session,
@@ -328,6 +344,7 @@ impl Manager {
                 parent,
                 project_id: None,
             },
+            labels,
         )?;
         Ok(session)
     }
@@ -422,7 +439,7 @@ impl Manager {
         // while running, as late as possible: archive closes the parent
         // after it releases the fence.
         if let Some(parent) = &parent {
-            admit_child(parent, &description)?;
+            admit_child(parent, &mut description)?;
         }
         // the catalog lease is one lock for every project: take it after
         // discovery and hold it only until the first record is durable, so
@@ -469,7 +486,7 @@ impl Manager {
         }
         self.discover(&mut description)?;
         if let Some(parent) = &parent {
-            admit_child(parent, &description)?;
+            admit_child(parent, &mut description)?;
         }
         let session = self.write_new(&id, description, environment)?;
         self.insert_loaded(&id, &session);
@@ -3757,7 +3774,7 @@ fn stamp(metadata: &fs::Metadata) -> String {
 }
 
 /// Refuse a child while its parent is closing or closed.
-fn admit_child(parent: &Session, child: &Value) -> Result<()> {
+fn admit_child(parent: &Session, child: &mut Value) -> Result<()> {
     let parent = lock(&parent.inner);
     if parent.ending() {
         return Err(SessionError::closed());
@@ -3769,6 +3786,13 @@ fn admit_child(parent: &Session, child: &Value) -> Result<()> {
         return Err(SessionError::invalid(
             "a child of a read-only session must be read-only",
         ));
+    }
+    if child.get("labels").is_none() {
+        let labels = parent.state.view.effective_labels();
+        if !labels.is_empty() || parent.state.view.explicit_labels().is_some() {
+            child["labels"] = json!(labels);
+            child["labels_inherited"] = json!(true);
+        }
     }
     Ok(())
 }
@@ -3819,6 +3843,13 @@ fn summarize(
     let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"],
         "project_id":state.view.effective_project_id(),"project_revision":state.view.project_revision});
     let object = result.as_object_mut().expect("session description");
+    object.insert("labels".into(), json!(state.view.effective_labels()));
+    object.insert("label_revision".into(), json!(state.view.label_revision()));
+    if state.view.explicit_labels().is_none()
+        && let Some(project) = state.view.effective_project_id()
+    {
+        object.insert("legacy_label_project".into(), json!(project));
+    }
     for field in [
         "general",
         "assistant",

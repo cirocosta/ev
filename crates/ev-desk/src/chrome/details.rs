@@ -55,6 +55,7 @@ pub const HINT: &str = if cfg!(target_os = "macos") {
 pub enum Field {
     Title,
     Description,
+    Labels,
     /// The objective of the goal.
     Goal,
 }
@@ -103,6 +104,8 @@ pub struct Edit {
     /// No witness until a title from the live follow has been offered.
     pub(crate) title_base: Option<ExpectTitle>,
     pub(crate) goal_base: Option<GoalWitness>,
+    label_base: Option<(crate::start::LabelEditDraft, ev_live::DirectoryRoute)>,
+    pub(crate) label_sent: bool,
     /// The latest title receipt may be ahead of the follow.
     pub(crate) title_through: u64,
     /// The exact edition offered by the presented conflict action.
@@ -127,6 +130,12 @@ impl Edit {
             generation: self.generation,
             expect_title: self.title_base.clone(),
             goal_base: self.goal_base.clone(),
+            labels: self.label_base.as_ref().and_then(|(draft, route)| {
+                draft
+                    .request(self.state.text())
+                    .ok()
+                    .map(|request| (request, route.clone()))
+            }),
         }
     }
 
@@ -142,6 +151,10 @@ pub struct FieldSave {
     pub generation: u64,
     pub expect_title: Option<ExpectTitle>,
     pub(crate) goal_base: Option<GoalWitness>,
+    pub(crate) labels: Option<(
+        ev_protocol::session_labels::SetLabels,
+        ev_live::DirectoryRoute,
+    )>,
 }
 
 /// What the reader did in the tab.
@@ -198,6 +211,8 @@ impl Editor {
             error: None,
             title_base: None,
             goal_base: None,
+            label_base: None,
+            label_sent: false,
             title_through: 0,
             offered_title: None,
             focus: true,
@@ -404,6 +419,7 @@ struct Texts {
     cwd: String,
     settings: String,
     permissions: String,
+    session_labels: String,
     started: String,
     id: String,
     usage: String,
@@ -602,6 +618,14 @@ impl Texts {
             if facts.provider.is_empty() && !self.settings.is_empty() {
                 self.settings.insert_str(0, "codex ");
             }
+        }
+        if changed(|o, n| o.session_labels != n.session_labels) {
+            self.session_labels = facts
+                .session_labels
+                .iter()
+                .map(|label| label.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
         }
         if changed(|o, n| o.permissions != n.permissions) {
             self.permissions.clear();
@@ -871,7 +895,57 @@ fn overview(
             false,
         );
         workspace(ui, look, marks, &details.texts, &cx.key.machine, out);
+        labels(ui, look, details, snap, out);
         notes(ui, look, &details.texts, &cx.key.id, out);
+    });
+}
+
+fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, out: &mut Out) {
+    ui.scope(Id::new("labels"), |ui| {
+        if !details.edit.is(Field::Labels) {
+            let text = &details.texts.session_labels;
+            let caption = if text.is_empty() {
+                "Add labels"
+            } else {
+                text.as_str()
+            };
+            if ui
+                .clickable(
+                    Id::new("open"),
+                    Role::Button,
+                    caption,
+                    &Style::row().padding(Edges::xy(8.0, 0.0)),
+                    |ui, _| {
+                        ui.label(Id::new("text"), caption, &look.small, true);
+                    },
+                )
+                .clicked()
+            {
+                if let Some((_, route)) = snap.transcript_owner()
+                    && let Some(draft) =
+                        crate::start::LabelEditDraft::new(uuid::Uuid::new_v4().to_string(), snap)
+                {
+                    details.edit.start(Field::Labels, text).label_base =
+                        Some((draft, route.clone()));
+                }
+            }
+        }
+        if details.edit.is(Field::Labels) {
+            let blocked = details
+                .edit
+                .open
+                .as_ref()
+                .is_some_and(|edit| edit.label_sent)
+                .then_some("Close and reopen to edit labels again.");
+            edit_box(
+                ui,
+                look,
+                &mut details.edit,
+                "Labels separated by commas",
+                blocked,
+                out,
+            );
+        }
     });
 }
 
@@ -1080,6 +1154,7 @@ pub(super) fn origin(
                 generation: 0,
                 expect_title: None,
                 goal_base: None,
+                labels: None,
             });
         }
     });
@@ -1148,7 +1223,26 @@ pub(super) fn edit_box(
         }
     });
     match done {
-        Some(true) => out.save = Some(edit.save()),
+        Some(true) => {
+            if edit.field == Field::Labels {
+                match edit
+                    .label_base
+                    .as_ref()
+                    .map(|(draft, _)| draft.request(edit.state.text()))
+                {
+                    Some(Ok(_)) => edit.label_sent = true,
+                    Some(Err(error)) => {
+                        edit.error = Some(error.into());
+                        return;
+                    }
+                    None => {
+                        edit.error = Some("Labels are unavailable.".into());
+                        return;
+                    }
+                }
+            }
+            out.save = Some(edit.save());
+        }
         Some(false) => {
             out.rename_return = edit.rename_return(ui.focused());
             editor.open = None;
@@ -1405,6 +1499,26 @@ mod tests {
 
     fn at(text: &str) -> Time {
         chrono::DateTime::parse_from_rfc3339(text).expect("a time")
+    }
+
+    #[test]
+    fn session_labels_follow_snapshot_changes() {
+        let mut snap = SessionSnap::connecting("0123456789abcdef".into());
+        let listed: Arc<str> = "".into();
+        let mut texts = Texts::default();
+        let now = at("2026-10-18T10:30:00Z");
+        texts.update(&snap, &snap.id, &listed, now);
+        assert!(texts.session_labels.is_empty());
+        Arc::make_mut(&mut snap.facts).session_labels = vec![ev_protocol::session_labels::Label {
+            id: "one".into(),
+            name: "Work".into(),
+        }]
+        .into();
+        texts.update(&snap, &snap.id, &listed, now);
+        assert_eq!(texts.session_labels, "Work");
+        Arc::make_mut(&mut snap.facts).session_labels = Arc::default();
+        texts.update(&snap, &snap.id, &listed, now);
+        assert!(texts.session_labels.is_empty());
     }
 
     #[test]

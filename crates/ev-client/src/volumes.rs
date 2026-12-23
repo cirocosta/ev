@@ -11,13 +11,15 @@ use crate::prepared::read_stream;
 use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, SessionInfo, answer, encode, escape, http};
 
 /// A volume session request. New inputs occupy named subdirectories, never
-/// the workspace root. Its identity is `id` with `inputs`: resending them
+/// the workspace root. Its identity includes `id`, `inputs`, and `labels`: resending them
 /// resumes the recorded session, including historical root layouts, whatever
 /// `settings` say then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeSessionCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<ev_protocol::session_labels::Label>>,
     pub id: String,
     pub inputs: Vec<VolumeInput>,
     pub settings: ev_protocol::Settings,
@@ -161,6 +163,7 @@ impl Client {
         let info = self.info()?;
         Ok(VolumeSessionCreate {
             project_id: None,
+            labels: None,
             id: crate::new_input_id(),
             inputs,
             settings: info.defaults,
@@ -399,6 +402,7 @@ mod tests {
     fn chosen_by_labels() -> VolumeSessionCreate {
         VolumeSessionCreate {
             project_id: None,
+            labels: None,
             id: "a".repeat(32),
             inputs: Vec::new(),
             settings: ev_protocol::Settings::default(),
@@ -426,6 +430,39 @@ mod tests {
             requests[0].1["pod"],
             serde_json::json!({"context":"","on":{"gpu":"l4"}})
         );
+    }
+
+    #[test]
+    fn organizational_labels_go_on_volume_create() {
+        let mut request = chosen_by_labels();
+        // The new field is absent on unlabeled requests to older servers.
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("labels")
+                .is_none()
+        );
+        request.labels = Some(vec![ev_protocol::session_labels::Label {
+            id: "b".repeat(32),
+            name: "release".into(),
+        }]);
+        let result = serde_json::json!({"type":"result", "result": {
+            "id": request.id, "cwd":"/v", "status":"idle", "updated":"2026-10-24T00:00:00Z",
+            "volume":{"handle":"h"}, "provisioning":{"ready":true}
+        }});
+        let (client, task) = crate::tests::server(vec![format!("{result}\n")]);
+        client
+            .create_volume_session_early(&request, |_| ControlFlow::Continue(()))
+            .unwrap();
+        let requests = task.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .0
+                .starts_with("POST /v1/volume-sessions?early=true ")
+        );
+        assert_eq!(requests[0].1["labels"], serde_json::json!(request.labels));
+        assert_eq!(requests[0].1["inputs"], serde_json::json!(request.inputs));
     }
 
     #[test]

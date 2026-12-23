@@ -64,6 +64,10 @@ pub struct SessionFacts {
     pub goal: Option<Arc<Goal>>,
     /// What the label routine last wrote and the server accepted.
     pub label: Option<Arc<Label>>,
+    /// Effective session organization labels, including the project fallback.
+    pub session_labels: Arc<[ev_protocol::session_labels::Label]>,
+    /// The revision paired with the observed organization labels.
+    pub session_labels_revision: u64,
     /// The newest recorded source event: the label is out of date when it
     /// is past `label.through`.
     pub source_seq: u64,
@@ -129,6 +133,16 @@ impl SessionFacts {
                 .map(|e| shared_str(&e.text, prev.and_then(|p| p.meta_description.as_ref()))),
             goal: shared(state.goal.as_ref(), prev.and_then(|p| p.goal.as_ref())),
             label: shared(state.label.as_ref(), prev.and_then(|p| p.label.as_ref())),
+            session_labels: {
+                let labels = state.effective_labels();
+                match prev {
+                    Some(old) if old.session_labels.as_ref() == labels.as_ref() => {
+                        Arc::clone(&old.session_labels)
+                    }
+                    _ => Arc::from(labels.as_ref()),
+                }
+            },
+            session_labels_revision: state.label_revision(),
             source_seq: state.source_seq(),
             companion_usage: shared(
                 Some(&state.companion_usage).filter(|usage| usage.calls > 0),

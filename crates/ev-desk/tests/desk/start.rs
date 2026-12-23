@@ -358,6 +358,72 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
     );
 }
 
+#[test]
+fn stale_project_mention_blocks_home_start() {
+    let (mut rig, ledger) = rig();
+    rig.desk().stage_home(
+        &[("project-1", "Project")],
+        vec![Mention::Project {
+            id: "project-1".into(),
+            name: "Project".into(),
+        }],
+        "keep this prompt",
+    );
+    rig.nudge();
+    rig.click_label("Start");
+    assert_eq!(rig.desk().start_message(), Some("keep this prompt"));
+    assert!(
+        rig.center_of("Remove the obsolete project selection before starting a session.")
+            .is_some()
+    );
+    nothing_created(&ledger);
+}
+
+const LABELS: &str = "Labels (comma separated)";
+
+#[test]
+fn home_composer_sends_labels_separately_from_the_first_message() {
+    let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
+    rig.type_text("fix the build");
+    rig.click_label(LABELS);
+    rig.type_text("release, backend");
+    assert_eq!(rig.desk().start_message(), Some("fix the build"));
+    rig.click_label("Start");
+    rig.settle("the labeled session opens", |desk| {
+        desk.active_key().is_some()
+    });
+    let made = created(&ledger);
+    assert_eq!(made.len(), 1);
+    assert!(made[0].1.general);
+    assert_eq!(made[0].1.project_id, None);
+    let labels = made[0].1.labels.as_ref().unwrap();
+    assert_eq!(labels.len(), 2);
+    assert!(labels.iter().any(|label| label.name == "release"));
+    assert!(labels.iter().any(|label| label.name == "backend"));
+    assert!(labels[0].id < labels[1].id);
+    rig.settle("the original prompt is sent", |_| {
+        !ledger.sent.lock().unwrap().is_empty()
+    });
+    assert!(matches!(&ledger.sent.lock().unwrap()[0].1,
+        Command::PlanQueue { text, .. } if text == "fix the build"));
+}
+
+#[test]
+fn malformed_labels_leave_the_home_prompt_unsent() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("keep this prompt");
+    rig.click_label(LABELS);
+    rig.type_text("release,,backend");
+    rig.click_label("Start");
+    assert_eq!(rig.desk().start_message(), Some("keep this prompt"));
+    assert!(
+        rig.center_of("Use nonblank label names of at most 256 bytes, separated by commas.")
+            .is_some()
+    );
+    nothing_created(&ledger);
+}
+
 const GIT: &str = "code=git:https://github.com/acme/app.git#main";
 const PR: &str = "review=github-pr:https://github.com/acme/app/pull/42";
 const JIRA: &str = "ticket=jira:https://acme.atlassian.net/browse/APP-42";
@@ -371,6 +437,8 @@ fn nothing_created(ledger: &Ledger) {
 fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_changes() {
     let (mut rig, ledger) = rig();
     rig.type_text("@code=git:https://github.com/acme/app.git#main ");
+    rig.click_label(LABELS);
+    rig.type_text("release, backend");
     ledger
         .failures
         .lock()
@@ -397,6 +465,16 @@ fn uncertain_start_can_only_retry_the_original_request_after_edits_and_filter_ch
     assert_eq!(volumes.len(), 2);
     assert_eq!(volumes[0], volumes[1]);
     assert_eq!(volumes[0].0, "alpha");
+    let mut names = volumes[0]
+        .1
+        .labels
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|label| label.name.as_str())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["backend", "release"]);
     assert_eq!(
         volumes[0].1.inputs,
         [ev_protocol::VolumeInput::parse(GIT).unwrap()]
@@ -1215,18 +1293,8 @@ fn deliver_saved_draft_reply(rig: &mut Rig) {
 fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_message() {
     let (mut rig, ledger) = rig();
     ledger.live.store(true, Ordering::SeqCst);
-    let project = "project-1";
-    rig.desk().stage_home(
-        &[(project, "Project")],
-        vec![
-            Mention::Machine("beta".into()),
-            Mention::Project {
-                id: project.into(),
-                name: "Project".into(),
-            },
-        ],
-        "",
-    );
+    rig.desk()
+        .stage_home(&[], vec![Mention::Machine("beta".into())], "");
     rig.nudge();
     rig.type_text("@repo:acme/app#topic");
     rig.key(Key::Tab, Modifiers::NONE, code::TAB);
@@ -1235,6 +1303,9 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
         "@code=git:https://github.com/acme/app.git#main @review=gh-pr:acme/app#42 \
          @ticket=jira:https://acme.atlassian.net/browse/APP-42 ",
     );
+    assert_eq!(rig.desk().start_message(), Some("app app#42 APP-42 "));
+    rig.click_label(LABELS);
+    rig.type_text("release, backend");
     nothing_created(&ledger);
     rig.settle("beta settings are loaded", |desk| desk.start_lists_in());
     rig.click_label("base-model");
@@ -1279,7 +1350,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     );
     let (machine, request) = &volumes[0];
     assert_eq!(machine, "beta");
-    assert_eq!(request.project_id.as_deref(), Some(project));
+    assert_eq!(request.project_id, None);
     assert_eq!(
         request.settings,
         ev_protocol::Settings {
@@ -1290,6 +1361,15 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
         }
     );
     assert!(request.pod.is_none());
+    let mut label_names = request
+        .labels
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|label| label.name.as_str())
+        .collect::<Vec<_>>();
+    label_names.sort_unstable();
+    assert_eq!(label_names, ["backend", "release"]);
     assert_eq!(
         request.inputs,
         [
@@ -1300,10 +1380,17 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
         ]
         .map(|line| ev_protocol::VolumeInput::parse(line).unwrap())
     );
+    drop(volumes);
+    for _ in 0..5 {
+        rig.pump();
+    }
+    let volumes = ledger.volumes.lock().unwrap();
+    let request = &volumes[0].1;
     let sent = ledger.sent.lock().unwrap();
     assert!(
         matches!(&sent[..], [(key, Command::PlanQueue { expected_planning: false, text, .. })]
-        if &*key.machine == "beta" && *key.id == request.id && text.ends_with("first message"))
+        if &*key.machine == "beta" && *key.id == request.id && text == "app app#42 APP-42 first message"),
+        "unexpected first-message handoff: {sent:?}"
     );
 }
 

@@ -267,6 +267,7 @@ fn table() -> Vec<Route> {
         route(M::DELETE, "/v1/sessions/{}", CLIENT, Empty, Blocking(sessions::delete)),
         route(M::POST, "/v1/sessions/{}/forks", CLIENT, JSON, Blocking(sessions::fork)),
         route(M::POST, "/v1/sessions/{}/label", CLIENT, JSON, Blocking(sessions::label)),
+        route(M::PUT, "/v1/sessions/{}/labels", CLIENT, JSON, Blocking(sessions::set_labels)),
         route(M::GET, "/v1/sessions/{}/verdicts", CLIENT, Empty, Blocking(sessions::verdicts)),
         route(M::GET, "/v1/sessions/{}/changes", CLIENT, Empty, Blocking(sessions::changes)),
         route(M::GET, "/v1/sessions/{}/changes/file", CLIENT, Empty, Blocking(sessions::file_change)),

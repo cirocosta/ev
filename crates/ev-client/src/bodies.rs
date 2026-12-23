@@ -171,6 +171,9 @@ pub struct SessionInfo {
     pub project_id: Option<String>,
     #[serde(default)]
     pub project_revision: u64,
+    /// Effective organization labels, absent on older servers.
+    #[serde(default)]
+    pub labels: Option<Vec<ev_protocol::session_labels::Label>>,
     /// A chat with a server-allocated working directory.
     #[serde(default)]
     pub general: bool,

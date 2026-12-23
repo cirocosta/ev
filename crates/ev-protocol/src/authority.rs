@@ -960,12 +960,19 @@ impl AuthoritativeState {
             "mail.sent" => "mail_sent",
             "reasoning.effort" => "reasoning_effort",
             crate::async_question::EVENT => "async_question",
+            crate::session_labels::EVENT => crate::session_labels::PAYLOAD,
             other => other,
         };
         wire::check(&e.kind, &raw[key])?;
         self.check_nested_open(raw, e, message.as_ref())?;
         match e.kind.as_str() {
-            "session" => check_session(payload(raw, "session")?),
+            "session" => {
+                if let Some(labels) = e.session.as_deref().and_then(|s| s.labels.as_deref()) {
+                    crate::session_labels::check_set(labels)?;
+                }
+                check_session(payload(raw, "session")?)
+            }
+            crate::session_labels::EVENT => self.view.check_labels_event(e),
             "project.association" => {
                 if self.archive.is_some() {
                     return Err("archived sessions cannot move projects".into());

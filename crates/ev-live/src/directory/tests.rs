@@ -18,6 +18,40 @@ fn summary(id: &str, parent: Option<&str>, status: SessionStatus, updated_ms: i6
     }
 }
 
+#[test]
+fn label_choices_follow_unfiltered_sessions() {
+    use ev_protocol::session_labels::Label;
+
+    let label = |id: &str, name: &str| Label {
+        id: id.into(),
+        name: name.into(),
+    };
+    let mut a = summary("a", None, Idle, 1);
+    a.extra = Some(Arc::new(Extra {
+        organization_labels: Some(Arc::from([label("b", "Beta"), label("a", "Alpha")])),
+        ..Extra::default()
+    }));
+    let mut b = summary("b", None, SessionStatus::Closed, 2);
+    b.extra = Some(Arc::new(Extra {
+        organization_labels: Some(Arc::from([label("a", "Alpha")])),
+        ..Extra::default()
+    }));
+    let mut directory = Directory::new();
+    directory.relist(&m(), &[a, b]);
+    let expected = vec![label("a", "Alpha"), label("b", "Beta")];
+    assert_eq!(&*directory.snapshot().label_choices, expected);
+    directory.set_filter(Filter {
+        query: "no match".into(),
+        hide_closed: true,
+        ..Filter::default()
+    });
+    let filtered = directory.snapshot();
+    assert!(filtered.shown.is_empty());
+    assert_eq!(&*filtered.label_choices, expected);
+    directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "a"))]);
+    assert_eq!(&*directory.snapshot().label_choices, &[label("a", "Alpha")]);
+}
+
 fn order(directory: &Directory) -> Vec<(String, u8)> {
     directory
         .rows

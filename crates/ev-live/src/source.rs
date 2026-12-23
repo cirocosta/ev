@@ -333,6 +333,16 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source cannot send bound commands")) })
     }
 
+    /// Sends a label edit only through the route that supplied its snapshot.
+    fn request_labels(
+        &self,
+        _session: SessionKey,
+        _request: ev_protocol::session_labels::SetLabels,
+        _route: DirectoryRoute,
+    ) -> BoxFuture<'static, Result<ev_protocol::session_labels::Receipt, RequestError>> {
+        Box::pin(async { Err(RequestError::new(START_ROUTE_LOST)) })
+    }
+
     /// Selects Plan mode and returns its journal receipt when available.
     fn request_planning(
         &self,

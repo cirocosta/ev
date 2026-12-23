@@ -93,6 +93,7 @@ struct Entry {
     cwd: Option<String>,
     repo: Option<String>,
     decisions: bool,
+    legacy_label_name: Option<String>,
     /// When a checking verdict in it lapses.
     lapses: Option<Instant>,
     bytes: Vec<u8>,
@@ -474,10 +475,25 @@ pub(crate) fn row(app: &App, id: &str) -> Result<Result<(Bytes, String), String>
     }
     let repo = app.repositories.origins().of(&info).map(str::to_owned);
     let now = chrono::Utc::now().fixed_offset();
-    let entry = decorate(app, &info, repo, decisions, now, Instant::now())?;
+    let names = std::cell::OnceCell::new();
+    let name = legacy_label_name(app, &info, &names);
+    let entry = decorate(app, &info, repo, decisions, now, Instant::now(), name)?;
     let tag = format!("\"{:016x}\"", entry.hash);
     Ok(Ok((Bytes::from(entry.bytes), tag)))
 }
+/// A legacy label may display a catalog name instead of its original id.
+pub(crate) fn project_names_changed(app: &App) {
+    if let Some(listed) = &mut app
+        .listing
+        .kept
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .listed
+    {
+        listed.until = Instant::now();
+    }
+}
+
 /// What the listing keeps, brought up to date.
 fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     let decisions = decisions(app);
@@ -547,6 +563,7 @@ fn rebuild(
     // over the whole body.
     let mut tag = 0u64;
     let mut origins = app.repositories.origins();
+    let project_names = std::cell::OnceCell::new();
     for (index, info) in infos.iter().enumerate() {
         let address = Arc::as_ptr(info) as usize;
         let held = kept.entries.remove(&address);
@@ -566,8 +583,10 @@ fn rebuild(
             }
             (repo, _) => repo,
         };
+        let legacy_name = legacy_label_name(app, info, &project_names);
         let reused = held.filter(|entry| {
             entry.repo.as_deref() == repo
+                && entry.legacy_label_name.as_deref() == legacy_name
                 && changed.is_some_and(|changed| {
                     // the id is read only when some result changed.
                     changed.is_empty() || !changed.contains(info["id"].as_str().unwrap_or_default())
@@ -577,7 +596,15 @@ fn rebuild(
         });
         let entry = match reused {
             Some(reused) => reused,
-            None => decorate(app, info, repo.map(str::to_owned), decisions, now, started)?,
+            None => decorate(
+                app,
+                info,
+                repo.map(str::to_owned),
+                decisions,
+                now,
+                started,
+                legacy_name,
+            )?,
         };
         if let Some(at) = entry.lapses {
             until = until.min(at);
@@ -623,6 +650,29 @@ fn rebuild(
     Ok(())
 }
 
+/// Resolve the legacy placeholder only. On missing or unreadable catalog
+/// data, the full project id still identifies the label.
+fn legacy_label_name<'a>(
+    app: &App,
+    info: &Value,
+    names: &'a std::cell::OnceCell<HashMap<String, String>>,
+) -> Option<&'a str> {
+    let project = info["legacy_label_project"].as_str()?;
+    names
+        .get_or_init(|| {
+            app.sessions
+                .work_projects()
+                .ok()
+                .and_then(|catalog| catalog.list().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|row| (row.id, row.name))
+                .collect()
+        })
+        .get(project)
+        .map(String::as_str)
+}
+
 /// The entry of `info` as `sessions` decorates it, encoded.
 fn decorate(
     app: &App,
@@ -631,6 +681,7 @@ fn decorate(
     decisions: bool,
     now: Time,
     started: Instant,
+    legacy_label_name: Option<&str>,
 ) -> Result<Entry, ServerError> {
     #[cfg(test)]
     DECORATED.set(DECORATED.get() + 1);
@@ -643,8 +694,13 @@ fn decorate(
         .and_then(|ended| (ended + CHECKING - now).to_std().ok())
         .map(|left| started + left);
     let origin = repo.as_deref().map(Value::from);
+    let with_name = legacy_label_name.map(|name| {
+        let mut info = info.clone();
+        info["labels"][0]["name"] = Value::from(name);
+        info
+    });
     let decorated = Decorated {
-        info,
+        info: with_name.as_ref().unwrap_or(info),
         jev: jev.as_ref(),
         repo: origin.as_ref(),
     };
@@ -657,6 +713,7 @@ fn decorate(
         cwd: crate::repositories::directory(info).map(str::to_owned),
         repo,
         decisions,
+        legacy_label_name: legacy_label_name.map(str::to_owned),
         lapses,
         bytes,
         hash: hash.finish(),

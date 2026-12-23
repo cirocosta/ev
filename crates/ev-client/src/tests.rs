@@ -1493,6 +1493,41 @@ fn async_command_retries_send_identical_bodies() {
 }
 
 #[test]
+fn async_set_labels_sends_request_and_decodes_receipt() {
+    use ev_protocol::session_labels::{Label, SetLabels};
+
+    let label = Label {
+        id: "0123456789abcdef0123456789abcdef".into(),
+        name: "Work".into(),
+    };
+    let request = SetLabels {
+        request_id: "request".into(),
+        expected_incarnation: "inc".into(),
+        expected_revision: 2,
+        labels: vec![label.clone()],
+    };
+    let (client, task) = server(vec![
+        serde_json::json!({
+            "request_id": "request", "revision": 3, "current_revision": 4,
+            "labels": [label.clone()]
+        })
+        .to_string(),
+    ]);
+    let receipt = block_on(client.transport().unwrap().set_labels("a/b c", &request)).unwrap();
+    let requests = task.join().unwrap();
+    assert!(
+        requests[0]
+            .0
+            .starts_with("PUT /v1/sessions/a%2Fb%20c/labels ")
+    );
+    assert_eq!(requests[0].1, serde_json::to_value(&request).unwrap());
+    assert_eq!(receipt.request_id, "request");
+    assert_eq!(receipt.revision, 3);
+    assert_eq!(receipt.current_revision, 4);
+    assert_eq!(receipt.labels, vec![label]);
+}
+
+#[test]
 fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
     let label = r#"{"title":"T","summary":"S","state":"working"}"#;
     let replies = vec![r#"{"seq":4}"#.into(), r#"{"seq":5}"#.into(), label.into()];

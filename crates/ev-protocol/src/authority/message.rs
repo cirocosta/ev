@@ -188,6 +188,7 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         kind: crate::TYPE_MESSAGE.into(),
         session: None,
         project_association: None,
+        labels_set: None,
         delegation: None,
         delegation_budget: None,
         file_edit: None,

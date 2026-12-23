@@ -387,6 +387,16 @@ impl Transport {
         crate::decode(&path, &reply.body)
     }
 
+    /// Sets a session's personal labels and returns the owner's receipt.
+    pub async fn set_labels(
+        &self,
+        session: &str,
+        request: &ev_protocol::session_labels::SetLabels,
+    ) -> Result<ev_protocol::session_labels::Receipt, Error> {
+        let path = format!("{SESSIONS}/{}/labels", escape(session));
+        self.send_json(reqwest::Method::PUT, &path, request).await
+    }
+
     /// Sends `body` as JSON with `method` to `path` once and decodes the
     /// answer, as [`Client::send`] and [`Client::exchange`] do.
     pub(crate) async fn send_json<T: serde::de::DeserializeOwned + Send + 'static>(
