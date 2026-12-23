@@ -37,6 +37,7 @@ REFUSE = False
 CATALOGUE_LAG = False
 HELD_REPLAY = False
 SCHEDULES = False
+DIRECT_OPEN = False
 SCHEDULE_CHANGED = threading.Event()
 SUCCESSOR_CLOSED = threading.Event()
 SUCCESSOR_RELEASED = threading.Event()
@@ -95,6 +96,8 @@ class Fixture(BaseHTTPRequestHandler):
                 "name": "chapter-fixture",
                 "capabilities": ["assistant-v1", "session-inputs-v3"],
             })
+        elif path.path == SESSIONS and DIRECT_OPEN:
+            self.reply([chapter(NEW)])
         elif path.path == SESSIONS:
             self.reply([chapter(NEW), chapter(OLD)] if CLOSED.is_set() and not CATALOGUE_LAG else [chapter(OLD)])
         elif path.path in (f"{SESSIONS}/{OLD}", f"{SESSIONS}/{NEW}", f"{SESSIONS}/{THIRD}"):
@@ -118,7 +121,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "next_run": None if changed else 1800000000, "put_off": None,
             }], "next_after": None})
         elif path.path == "/fixture/mode":
-            self.reply("schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+            self.reply("direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
         elif path.path == "/fixture/successor-lookups":
             with LOCK:
                 lookups = SUCCESSOR_LOOKUPS
@@ -142,6 +145,11 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
 
         def journal():
+            if DIRECT_OPEN:
+                return [
+                    {"seq": 2, "type": "message", "message": {"role": "assistant", "text": "An answer in chapter A"}},
+                    {"seq": 3, "type": "close"},
+                ]
             if not LATE:
                 return [{"seq": 6 if PLAN_COMMENT else 2, "type": "close"}]
             # Status is learned from the server before the event stream
@@ -276,7 +284,11 @@ if __name__ == "__main__":
     mode.add_argument("--catalogue-lag", action="store_true")
     mode.add_argument("--held-successor-replay", action="store_true")
     mode.add_argument("--schedules", action="store_true")
+    mode.add_argument("--direct-open", action="store_true")
     args = parser.parse_args()
+    DIRECT_OPEN = args.direct_open
+    if DIRECT_OPEN:
+        CLOSED.set()
     SCHEDULES = args.schedules
     LATE = args.late_settlement
     PLAN_COMMENT = args.plan_comment

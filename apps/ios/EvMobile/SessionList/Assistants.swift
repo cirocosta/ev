@@ -167,10 +167,8 @@ struct AssistantPage<Page: View>: View {
     /// An explicit visit, distinct from asking for the current assistant.
     let visiting: ChapterVisit?
     let visit: @MainActor (ChapterVisit) -> Void
-    @ViewBuilder let page: (SessionInfo, _ draft: String) -> Page
+    @ViewBuilder let page: (String, SessionInfo?, _ draft: String) -> Page
     @State private var session: SessionInfo?
-    /// What was typed on the page of the chapter before.
-    @State private var draft = ""
     @State private var failure: ErrorText?
     @State private var attempt = 0
 
@@ -179,22 +177,7 @@ struct AssistantPage<Page: View>: View {
     var body: some View {
         Group {
             if let session = session ?? opened {
-                page(session, draft).id(session.id)
-                    .environment(\.nextChapter, NextChapter(
-                        ask: client.assistant,
-                        go: { next, typed in
-                            draft = typed
-                            self.session = next
-                        },
-                        visit: { next in
-                            let server = client.endpoint.baseURL
-                            visit(ChapterVisit(
-                                from: SessionRef(server: server, id: session.id),
-                                next: next,
-                                pairing: client.endpoint.pairing
-                            ))
-                        }
-                    ))
+                ChapterPage(client: client, id: session.id, initial: session, visit: visit, page: page)
             } else if let failure {
                 ContentUnavailableView {
                     Label("Can’t open the assistant", systemImage: "wifi.exclamationmark")
@@ -231,8 +214,38 @@ struct AssistantPage<Page: View>: View {
     }
 }
 
-/// How the page of an assistant's session goes on in the next one; nil on
-/// the page of any other session.
+/// Keep the requested session on screen while its metadata loads. Once
+/// it proves to be a closed assistant chapter, it can continue in place
+/// with its draft, or open the successor over protected work.
+struct ChapterPage<Page: View>: View {
+    let client: EvClient
+    let id: String
+    let initial: SessionInfo?
+    let visit: @MainActor (ChapterVisit) -> Void
+    @ViewBuilder let page: (String, SessionInfo?, _ draft: String) -> Page
+    @State private var successor: SessionInfo?
+    @State private var draft = ""
+
+    var body: some View {
+        let shown = successor?.id ?? id
+        page(shown, successor ?? initial, draft).id(shown)
+            .environment(\.nextChapter, NextChapter(
+                ask: client.assistant,
+                go: { next, typed in
+                    draft = typed
+                    successor = next
+                },
+                visit: { next in
+                    visit(ChapterVisit(
+                        from: SessionRef(server: client.endpoint.baseURL, id: shown),
+                        next: next, pairing: client.endpoint.pairing
+                    ))
+                }
+            ))
+    }
+}
+
+/// How a closed assistant chapter goes on in the next one.
 struct NextChapter {
     /// The server's word on which session the conversation is in.
     let ask: @MainActor () async throws -> SessionInfo
@@ -293,6 +306,10 @@ struct FollowsChapters: ViewModifier {
     @Environment(\.nextChapter) private var chapters
     @Environment(\.scenePhase) private var scene
 
+    private var closedAssistant: Bool {
+        model.info?.assistant != nil && model.info?.status == "closed"
+    }
+
     private struct Ask: Equatable {
         let closed: Bool
         let front: Bool
@@ -310,8 +327,8 @@ struct FollowsChapters: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .task(id: Ask(closed: model.info?.status == "closed", front: scene == .active)) {
-                guard model.info?.status == "closed", scene == .active, let chapters else { return }
+            .task(id: Ask(closed: closedAssistant, front: scene == .active)) {
+                guard closedAssistant, scene == .active, let chapters else { return }
                 var wait = 1
                 while !Task.isCancelled {
                     if let answer = try? await chapters.ask() {

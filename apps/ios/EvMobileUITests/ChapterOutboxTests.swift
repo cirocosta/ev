@@ -47,6 +47,27 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertTrue(app.buttons["Resume"].firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testDirectOpenKeepsEarlierChapterReadableAndOffersContinuation() async throws {
+        let address = try await fixture(mode: "direct-open")
+        let app = XCUIApplication()
+        app.launchEnvironment = [
+            "EV_URL": address, "EV_OPEN": String(repeating: "a", count: 32),
+            "EV_FRAMES": "list", "EV_PHRASES": "off",
+        ]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["An answer in chapter A"].waitForExistence(timeout: 10))
+        let continuation = app.buttons["Continue conversation"].firstMatch
+        guard continuation.waitForExistence(timeout: 10) else {
+            XCTFail("An explicitly opened closed chapter must offer a way to continue")
+            return
+        }
+        continuation.tap()
+        XCTAssertTrue(app.navigationBars["Chapter B"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textViews["composer"].firstMatch.waitForExistence(timeout: 10))
+        let sent = try await posts(address)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
     func testNewerChapterDoesNotReplaceUnsettledOriginal() async throws {
         let address = try await fixture(mode: "unconfirmed")
         let app = openAssistant(address)

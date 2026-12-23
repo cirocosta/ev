@@ -153,8 +153,12 @@ struct Board: View {
                 }
                 .navigationDestination(for: SessionRef.self) { ref in
                     on(ref.server) { client in
-                        // a start the app ended before it sent: sent now (#1566).
-                        page(ref, client: client, initial: model.session(ref))
+                        ChapterPage(
+                            client: client, id: ref.id, initial: model.session(ref), visit: { path.append($0) }
+                        ) { id, initial, draft in
+                            // a start the app ended before it sent: sent now (#1566).
+                            page(SessionRef(server: ref.server, id: id), client: client, initial: initial, draft: draft)
+                        }
                     }
                 }
         }
@@ -264,9 +268,9 @@ struct Board: View {
     }
 
     private func assistant(_ client: EvClient, known: SessionInfo?, visiting: ChapterVisit? = nil) -> some View {
-        AssistantPage(client: client, known: known, visiting: visiting, visit: { path.append($0) }) { session, draft in
+        AssistantPage(client: client, known: known, visiting: visiting, visit: { path.append($0) }) { id, initial, draft in
             page(
-                SessionRef(server: client.endpoint.baseURL, id: session.id), client: client, initial: session,
+                SessionRef(server: client.endpoint.baseURL, id: id), client: client, initial: initial,
                 draft: draft
             )
         }
