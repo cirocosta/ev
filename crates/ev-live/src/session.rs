@@ -1832,8 +1832,8 @@ impl Publisher {
     }
 }
 
-/// The publishing half of a follow: reads batches until the source ends
-/// or `cancel` fires.
+/// The publishing half of a follow: publishes what it reads of `batches`
+/// until `cancel` fires, also after the source ended.
 pub async fn follow(
     folder: Folder,
     batches: Receiver<Batch>,
@@ -1902,6 +1902,7 @@ pub(crate) async fn follow_counting(
         cancel: cancel.clone(),
         timeline_pending: Vec::new(),
     };
+    let mut source_ended = false;
     loop {
         tokio::select! {
             biased;
@@ -1910,14 +1911,16 @@ pub(crate) async fn follow_counting(
                 return;
             }
             Some(control) = timeline_controls.recv() => state.timeline_control(control),
-            batch = batches.recv() => {
+            batch = batches.recv(), if !source_ended => {
                 let Some(Batch { signals, received }) = batch else {
-                    // the source ended: show what is held.
+                    // the source ended, as it does for a closed session:
+                    // show what is held. the transcript still answers what
+                    // is asked of it until the follow is let go.
+                    source_ended = true;
                     if state.folder.has_pending() {
                         state.publish();
                     }
-                    state.end();
-                    return;
+                    continue;
                 };
                 #[cfg(feature = "probe")]
                 state.received_trace(&signals, received);

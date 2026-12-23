@@ -1514,7 +1514,43 @@ fn a_live_stream_delivers_pushed_records_and_ends_at_close() {
     wait_for("the close", WAIT, || slot.load().closed);
     assert_eq!(slot.load().seq, last_seq(&lines) + 1);
     // the stream ended with the close: nothing follows it.
-    wait_for("the follow ends", WAIT, || server.open_streams() == 0);
+    wait_for("the stream ends", WAIT, || server.open_streams() == 0);
+    rig.hub.shutdown();
+}
+
+/// The server ends the stream of a closed session. What the reader asks
+/// of it afterwards is answered from the transcript that was read.
+#[test]
+fn a_closed_session_still_answers_what_is_asked_of_it() {
+    let server = FakeServer::start("alpha");
+    let mut lines = fixture("shell");
+    lines.push(format!(
+        r#"{{"seq":{},"time":"2026-10-18T10:07:00Z","type":"close"}}"#,
+        last_seq(&lines) + 1
+    ));
+    server.set_journal(&id(1), lines);
+    let rig = rig(config(&server));
+    let session = key("alpha", &id(1));
+    let slot = rig.hub.open(session.clone());
+    wait_for("the close", WAIT, || {
+        let snap = slot.load();
+        snap.closed && snap.status == Status::Live
+    });
+    wait_for("the stream ends", WAIT, || server.open_streams() == 0);
+    // the follow task has seen that end too
+    std::thread::sleep(Duration::from_millis(100));
+
+    let snap = slot.load();
+    let text = |row: &&ev_live::Row| matches!(&*row.body, ev_live::RowBody::Text(_));
+    let message = snap.rows.iter().find(text).expect("a message").id;
+    let (answered, answer) = std::sync::mpsc::channel();
+    rig.hub.fork_point(&session, message, move |point| {
+        let _ = answered.send(point);
+    });
+    let point = answer.recv_timeout(WAIT).expect("an answer");
+    assert!(point.is_ok(), "{point:?}");
+    let _calls = rig.hub.watch_calls(&session).expect("the session is open");
+    wait_for("the calls", WAIT, || slot.load().summary.calls_watched);
     rig.hub.shutdown();
 }
 

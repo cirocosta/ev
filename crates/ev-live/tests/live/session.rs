@@ -349,11 +349,13 @@ async fn cancel_ends_the_task_and_a_closed_source_flushes() {
     batch.extend(fixture("shell"));
     h.send(batch).await;
     drop(h.tx);
-    tokio::time::timeout(Duration::from_millis(500), h.task)
-        .await
-        .expect("a closed source ends the follow")
-        .expect("task");
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(h.slot.load().seq, 10, "what the replay held is published");
+    h.cancel.cancel();
+    tokio::time::timeout(Duration::from_millis(200), h.task)
+        .await
+        .expect("cancel is prompt after the source ended too")
+        .expect("task");
 }
 
 /// Real time, since the point is a snapshot that really takes long: the
