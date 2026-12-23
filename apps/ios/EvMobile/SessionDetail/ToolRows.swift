@@ -39,6 +39,16 @@ struct ToolGroupRow: View {
             ?? known?.text(of: key)
         let tally = tools.isEmpty ? "Reasoning" : ToolSummary.describe(tools)
         let titleLines = typeSize.isAccessibilitySize ? 3 : (hasNotes && intent == nil ? 2 : 1)
+        // the tally holds the space while a generated phrase is revealed.
+        let summary = Text(forming ? tally : phrase ?? tally)
+            .opacity(fresh == nil && !leaving ? 1 : 0)
+            .blur(radius: leaving ? 3 : 0)
+            .shimmering(forming)
+            .overlay(alignment: .leading) {
+                if let fresh {
+                    RevealText(text: Text(fresh), key: fresh)
+                }
+            }
         let hasReasoning = items?.contains {
             if case .thinking = $0.kind {
                 return true
@@ -51,25 +61,23 @@ struct ToolGroupRow: View {
             } label: {
                 VStack(alignment: .leading, spacing: Space.tight) {
                     HStack(alignment: .firstTextBaseline, spacing: Space.item) {
-                        // one line; at large text sizes it may wrap rather
-                        // than be cut after two words.
-                        // one text always holds the row's room, so nothing
-                        // around it moves when the phrase comes: the phrase
-                        // is written in over it, glyph by glyph.
-                        // while the phrase forms the tally stays, also once
-                        // the phrase is known and the tally is leaving.
-                        Text(forming ? tally : phrase ?? tally)
-                            .opacity(fresh == nil && !leaving ? 1 : 0)
-                            .blur(radius: leaving ? 3 : 0)
-                            .shimmering(forming)
-                            .overlay(alignment: .leading) {
-                                if let fresh {
-                                    RevealText(text: Text(fresh), key: fresh)
-                                }
-                            }
-                            .lineLimit(titleLines)
                         if failed > 0 {
-                            Text("\(failed) failed").foregroundStyle(Theme.failed)
+                            let failure = Text("\(failed) failed").foregroundStyle(Theme.failed)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .firstTextBaseline, spacing: Space.item) {
+                                    summary.lineLimit(1)
+                                    failure
+                                }
+                                .fixedSize(horizontal: true, vertical: false)
+                                // keep the failure after the whole phrase, not beside its first line.
+                                VStack(alignment: .leading, spacing: Space.tight) {
+                                    summary.lineLimit(phrase == nil || forming ? nil : max(2, titleLines))
+                                    failure.fixedSize(horizontal: false, vertical: true)
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
+                            summary.lineLimit(titleLines)
                         }
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))

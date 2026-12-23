@@ -73,6 +73,14 @@ final class GalleryTests: XCTestCase {
         }
     }
 
+    func testNarrowToolRunLeavesRoomForTheSummaryAndFailure() {
+        let app = open("tools", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let row = app.buttons["Ran 2 commands, 1 failed"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(row.frame.height, 190, "the wrapped summary and separate failure line both fit")
+        keep("tool-failure-narrow-large-type", of: app)
+    }
+
     func testDiffGalleryShowsItsInlineReview() {
         XCUIDevice.shared.orientation = .portrait
         let app = open("diff")

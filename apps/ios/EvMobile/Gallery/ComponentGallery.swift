@@ -178,6 +178,10 @@
             case .archiveBlocked, .archiveMoved, .archiveLegacy:
                 ArchiveGallery.Part(rawValue: section.rawValue).map(ArchiveGallery.init)
             case .tools:
+                state("Narrow run with a failure") {
+                    ToolGroupRow(tools: [Fixture.shell(done: true), Fixture.failed], scope: "gallery")
+                        .frame(width: 205, alignment: .leading)
+                }
                 state("Collapsed, one call") { ToolGroupRow(tools: [Fixture.shell(done: true)], scope: "gallery") }
                 state("Collapsed, a run that peeks") {
                     ToolGroupRow(tools: [Fixture.read, Fixture.grep, Fixture.shell(done: true)], scope: "gallery")
