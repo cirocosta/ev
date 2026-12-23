@@ -266,13 +266,14 @@ private extension NewSessionView {
         }
         do {
             try sessionStart.checkPairing(in: model)
-            if !live, let id = selected.replacing,
-               let failure = await sessionStart.replaceDraft(
-                   id, draft: selected.draft, photos: selected.photos, model: model
-               )
-            {
-                error = failure
-                return
+            if !live, let id = selected.replacing {
+                if let failure = await sessionStart.replaceDraft(
+                    id, draft: selected.draft, photos: selected.photos, model: model
+                ) {
+                    error = failure
+                    return
+                }
+                try selected.checkReplacement(resuming: resumable)
             }
             try checkLabelRetry(live: live)
             let session: SessionInfo, done: Attempt
