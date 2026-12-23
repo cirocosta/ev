@@ -234,6 +234,22 @@ fn scrolling_a_long_table_replaces_offscreen_rows_and_keeps_column_letters() {
     wait_cell(&mut rig, "entry-200");
     assert!(rig.center_of("entry-0").is_none());
     assert!(rig.center_of("A").is_some());
+
+    let cell = rig.center_of("entry-200").unwrap();
+    let preview = rig.desk().views().shown.unwrap();
+    rig.desk().open_file("other.txt", 0);
+    // outlast the toolkit's grace period for an unretained scope
+    for _ in 0..3 {
+        assert!(rig.nudge() > 0);
+    }
+    assert!(rig.center_of("entry-200").is_none());
+    rig.desk().show_view(preview);
+    rig.nudge();
+    assert_eq!(
+        rig.center_of("entry-200"),
+        Some(cell),
+        "the table should keep its scroll offset"
+    );
 }
 
 fn semantics(rig: &Rig) -> Option<&ev_host::Semantics> {

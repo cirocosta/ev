@@ -263,6 +263,21 @@ fn a_near_limit_array_materializes_only_the_narrow_viewport() {
         "visible object controls after scrolling: {visible_objects}"
     );
 
+    let preview = rig.desk().views().shown.unwrap();
+    rig.desk().open_file("other.txt", 0);
+    // outlast the toolkit's grace period for an unretained scope
+    for _ in 0..3 {
+        assert!(rig.nudge() > 0);
+    }
+    assert!(rig.center_of(r#""tail""#).is_none());
+    rig.desk().show_view(preview);
+    rig.nudge();
+    assert_eq!(
+        rig.center_of(r#""tail""#),
+        Some(tail),
+        "JSON should keep its scroll offset"
+    );
+
     rig.click_label("Edit");
     let tab = rig.desk().views().shown_file().unwrap();
     assert_eq!(tab.host.editor().document().text(), json);
