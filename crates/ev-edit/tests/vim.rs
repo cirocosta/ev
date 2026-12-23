@@ -462,6 +462,27 @@ fn a_reload_during_a_search_keeps_the_line_it_was_asked_for() {
 }
 
 #[test]
+fn a_reload_ends_a_step_that_waits_for_its_matches() {
+    let mut d = doc("aaaa foo\nb\nfoo");
+    d.vim_keys("G");
+    d.set_find_query("foo");
+    d.vim_keys("n");
+    d.load("foo\nfoo\nfoo\n", 3);
+    d.find_maintain();
+    d.find_wait();
+    assert_eq!(d.cursor(), "foo\nfoo\n".len());
+}
+
+#[test]
+fn leaving_the_prompt_after_a_reload_stays_on_the_line_reloaded_at() {
+    let mut d = doc("aaaa\nbbbb\ncccc foo");
+    d.vim_keys("G$/fo");
+    d.load("a\nb\ncccc dddd eeee ffff", 2);
+    d.vim_keys("<esc>");
+    assert_eq!(d.cursor(), "a\n".len());
+}
+
+#[test]
 fn a_block_paste_leaves_the_rows_that_end_before_the_block() {
     let text = "Q\nabcd\nx\n\nabcd";
     assert_eq!(run(text, "yljll<c-v>jjjp"), "Q\nabQd\nx\n\nabQd");

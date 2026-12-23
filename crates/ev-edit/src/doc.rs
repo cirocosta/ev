@@ -401,6 +401,9 @@ impl Document {
         self.find = find;
         self.read_only = read_only;
         self.goto_line(line);
+        if let Some(prompt) = &mut self.find.prompt {
+            prompt.origin = self.cursor;
+        }
     }
 
     /// Records that the text is what the file holds now.

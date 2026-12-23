@@ -237,13 +237,15 @@ impl Find {
 
     /// Drops the matches of a text that another one replaces: its
     /// revisions count from the start again, so they would pass for the
-    /// new text's. The worker goes too, with an answer on its way.
+    /// new text's. The worker goes too, with an answer on its way and
+    /// the jump that waits for it.
     pub(crate) fn forget_matches(&mut self) {
         self.worker = None;
         self.results = None;
         self.asked = None;
         self.active = None;
         self.preview_from = None;
+        self.step_when_ready = None;
     }
 
     /// Whether the query has matches in `revision`: Previous and Next
