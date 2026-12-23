@@ -2266,6 +2266,11 @@ fn timeline_overview(
         bench.desk().open_timeline_view();
         bench.nudge();
         bench.settle(&mut timeline_ready);
+        // each of the frames in flight grows its lists once
+        for _ in 0..4 {
+            bench.nudge();
+            bench.frame();
+        }
         let mut sums = Sums::default();
         for _ in 0..STEPS {
             bench.nudge();
