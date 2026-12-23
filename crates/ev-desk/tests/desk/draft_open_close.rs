@@ -16,16 +16,6 @@ fn session() -> (Rig, Bus) {
     Rig::with_bus(&journal)
 }
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 fn draft_text(rig: &mut Rig) -> Option<String> {
     let draft = rig.desk().feed()?.composer.draft.as_ref()?;
     Some(draft.host.editor().text())
@@ -137,11 +127,11 @@ fn a_second_ctrl_g_does_not_open_another_editor() {
 fn w_writes_the_text_back_to_the_composer_and_keeps_the_editor_open() {
     let (mut rig, bus) = opened("abc");
     type_in(&mut rig, "X");
-    assert_eq!(composer_text(&mut rig), "abc", "nothing until it is saved");
+    assert_eq!(rig.composer_text(), "abc", "nothing until it is saved");
     let before = rig.desk().documents_consumed();
     command(&mut rig, "w");
     consumed(&mut rig, before);
-    assert_eq!(composer_text(&mut rig), "Xabc");
+    assert_eq!(rig.composer_text(), "Xabc");
     assert!(open(&mut rig), ":w keeps the editor");
     assert!(
         !rig.desk()
@@ -164,7 +154,7 @@ fn wq_saves_and_closes_and_the_keyboard_goes_back_to_the_composer() {
     command(&mut rig, "wq");
     consumed(&mut rig, before);
     assert!(!open(&mut rig), "the editor closed");
-    assert_eq!(composer_text(&mut rig), "Xabc");
+    assert_eq!(rig.composer_text(), "Xabc");
     rig.pump();
     assert!(rig.desk().keyboard_in_composer(), "focus is restored");
     common::barrier::nothing_was_sent(&mut rig, &bus);
@@ -178,7 +168,7 @@ fn cmd_enter_saves_and_closes_without_sending() {
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
     consumed(&mut rig, before);
     assert!(!open(&mut rig));
-    assert_eq!(composer_text(&mut rig), "Xabc");
+    assert_eq!(rig.composer_text(), "Xabc");
     rig.pump();
     assert!(rig.desk().keyboard_in_composer());
     // the same key in the composer queues the message. The bus records
@@ -203,7 +193,7 @@ fn the_save_and_close_button_does_the_same() {
     rig.click_label("Save and Close");
     consumed(&mut rig, before);
     assert!(!open(&mut rig));
-    assert_eq!(composer_text(&mut rig), "Xabc");
+    assert_eq!(rig.composer_text(), "Xabc");
     common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
@@ -231,7 +221,7 @@ fn q_on_a_dirty_buffer_is_refused_with_the_old_words_and_q_bang_discards() {
     command(&mut rig, "q!");
     assert!(!open(&mut rig), ":q! closes");
     assert_eq!(
-        composer_text(&mut rig),
+        rig.composer_text(),
         "abc",
         "the discarded edits never reached the box"
     );
@@ -245,7 +235,7 @@ fn q_on_a_clean_buffer_closes() {
     let (mut rig, _bus) = opened("abc");
     command(&mut rig, "q");
     assert!(!open(&mut rig));
-    assert_eq!(composer_text(&mut rig), "abc");
+    assert_eq!(rig.composer_text(), "abc");
 }
 
 #[test]
@@ -277,7 +267,7 @@ fn the_close_control_asks_and_keep_editing_discard_and_save_do_what_they_say() {
     assert!(open(&mut rig));
     rig.click_label("Discard Changes");
     assert!(!open(&mut rig));
-    assert_eq!(composer_text(&mut rig), "abc");
+    assert_eq!(rig.composer_text(), "abc");
     common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
@@ -333,7 +323,7 @@ fn ctrl_g_while_the_box_has_marked_text_opens_nothing_and_keeps_it() {
     assert!(!open(&mut rig));
     assert!(rig.center_of(ev_desk::draft_editor::COMPOSING).is_some());
     assert_eq!(
-        composer_text(&mut rig),
+        rig.composer_text(),
         "ab \u{304b}",
         "the marked text is kept"
     );
@@ -346,7 +336,7 @@ fn marked_text_in_the_editor_is_kept_by_save_and_close_and_by_the_close_control(
     compose(&mut rig, "\u{304b}");
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
     assert!(open(&mut rig), "the save waits for the composition");
-    assert_eq!(composer_text(&mut rig), "abc", "nothing was written");
+    assert_eq!(rig.composer_text(), "abc", "nothing was written");
     assert!(draft_text(&mut rig).unwrap().contains('\u{304b}'), "kept");
     assert!(
         rig.center_of("Finish text composition before saving the draft.")
@@ -363,5 +353,5 @@ fn marked_text_in_the_editor_is_kept_by_save_and_close_and_by_the_close_control(
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
     consumed(&mut rig, before);
     assert!(!open(&mut rig));
-    assert!(composer_text(&mut rig).contains('\u{304b}'));
+    assert!(rig.composer_text().contains('\u{304b}'));
 }

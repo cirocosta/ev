@@ -37,16 +37,6 @@ fn type_and_send(rig: &mut Rig, text: &str) {
     rig.enter(false);
 }
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 /// Waits until the window shows "Sending..." for a send that is held: it
 /// adds a line to the composer, so the buttons move, and a click must not
 /// aim at where the Stop button was a frame ago.
@@ -109,7 +99,7 @@ fn shell_mode_requires_a_literal_leading_bang_and_a_nonempty_script() {
     rig.cmd('l', code::L);
     rig.type_text("!");
     rig.enter(false);
-    assert_eq!(composer_text(&mut rig), "!");
+    assert_eq!(rig.composer_text(), "!");
     assert_eq!(
         rig.desk().feed().expect("feed").composer.notice(),
         Some("Type a command after !.")
@@ -135,7 +125,7 @@ fn shell_draft_is_not_queued_and_failed_acceptance_can_retry_the_same_input() {
     rig.cmd('l', code::L);
     rig.type_text(draft);
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
-    assert_eq!(composer_text(&mut rig), draft);
+    assert_eq!(rig.composer_text(), draft);
     assert_eq!(
         rig.desk().feed().expect("feed").composer.notice(),
         Some("Shell commands are not queued. Press Enter to run.")
@@ -151,7 +141,7 @@ fn shell_draft_is_not_queued_and_failed_acceptance_can_retry_the_same_input() {
                 .is_some_and(|e| e.contains("test refusal"))
         })
     });
-    assert_eq!(composer_text(&mut rig), draft);
+    assert_eq!(rig.composer_text(), draft);
     let sent = bus.sent();
     let [Command::Shell { command, id }] = sent.as_slice() else {
         panic!("one shell request: {sent:?}");
@@ -184,7 +174,7 @@ fn shell_enter_is_blocked_in_a_running_turn_and_in_plan_mode() {
     ] {
         let (mut rig, bus) = Rig::with_bus(&journal);
         type_and_send(&mut rig, draft);
-        assert_eq!(composer_text(&mut rig), draft);
+        assert_eq!(rig.composer_text(), draft);
         assert_eq!(
             rig.desk().feed().expect("feed").composer.notice(),
             Some(why)
@@ -238,7 +228,7 @@ fn shell_activation_uses_the_draft_at_fresh_return_not_a_later_edit_in_the_same_
         }
         rig.pump();
         if return_first {
-            assert_eq!(composer_text(&mut rig), script);
+            assert_eq!(rig.composer_text(), script);
             assert!(!rig.desk().feed().expect("feed").composer.sending());
             assert_eq!(bus.sent(), []);
             rig.enter(false);
@@ -280,7 +270,7 @@ fn shell_takeover_rejects_a_held_return_and_escape_cancels_confirmation() {
     rig.pump();
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(!rig.desk().feed().expect("feed").composer.confirming());
-    assert_eq!(composer_text(&mut rig), "!printf 'mine'");
+    assert_eq!(rig.composer_text(), "!printf 'mine'");
     assert_eq!(bus.sent(), []);
 
     rig.cmd('l', code::L);
@@ -311,7 +301,7 @@ fn a_late_shell_control_refusal_cannot_confirm_a_new_draft() {
         desk.feed().is_some_and(|f| f.composer.error().is_some())
     });
     assert!(!rig.desk().feed().expect("feed").composer.confirming());
-    assert_eq!(composer_text(&mut rig), "!printf 'new'");
+    assert_eq!(rig.composer_text(), "!printf 'new'");
 
     rig.enter(false);
     assert!(rig.desk().feed().expect("feed").composer.confirming());
@@ -340,13 +330,13 @@ fn shell_acceptance_never_strips_a_newer_draft_that_starts_with_the_old_script()
     assert!(rig.desk().feed().expect("feed").composer.sending());
     rig.cmd('a', code::A);
     rig.type_text(next);
-    assert_eq!(composer_text(&mut rig), next);
+    assert_eq!(rig.composer_text(), next);
 
     bus.hold(false);
     rig.settle("the older shell request completed", |desk| {
         desk.feed().is_some_and(|f| !f.composer.sending())
     });
-    assert_eq!(composer_text(&mut rig), next);
+    assert_eq!(rig.composer_text(), next);
     let sent = bus.sent();
     assert!(
         matches!(&sent[..], [Command::Shell { command, .. }] if command == "printf 'old'"),
@@ -383,7 +373,7 @@ fn shift_enter_inserts_a_newline_and_sends_nothing() {
     rig.type_text("one");
     rig.enter(true);
     rig.type_text("two");
-    assert_eq!(composer_text(&mut rig), "one\ntwo");
+    assert_eq!(rig.composer_text(), "one\ntwo");
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert_eq!(bus.sent(), []);
 }
@@ -520,7 +510,7 @@ fn enter_keeps_the_draft_if_the_observed_turn_ends_before_admission() {
     assert!(
         matches!(&bus.sent()[0], Command::Steer { text, turn, .. } if text == "change course" && turn == "t1")
     );
-    assert_eq!(composer_text(&mut rig), "change course");
+    assert_eq!(rig.composer_text(), "change course");
     assert_eq!(bus.sent().len(), 1);
 }
 
@@ -533,7 +523,7 @@ fn enter_keeps_the_draft_if_the_running_turn_has_no_id() {
     assert!(snap.running);
     assert!(snap.open_turn.is_none());
     type_and_send(&mut rig, "keep this");
-    assert_eq!(composer_text(&mut rig), "keep this");
+    assert_eq!(rig.composer_text(), "keep this");
     assert_eq!(
         rig.desk().feed().unwrap().composer.notice(),
         Some("The running turn is unavailable; your draft is kept.")
@@ -672,7 +662,7 @@ fn assert_no_dispatch(rig: &mut Rig, bus: &Bus, draft: &str) {
     rig.desk().hub().request(&key, marker.clone());
     rig.settle("command barrier", |_| bus.sent().contains(&marker));
     assert_eq!(bus.sent(), [marker], "stale input with draft {draft:?}");
-    assert_eq!(composer_text(rig), draft);
+    assert_eq!(rig.composer_text(), draft);
 }
 
 #[test]
@@ -774,7 +764,7 @@ fn an_active_human_shell_cannot_be_steered_but_a_message_can_be_queued() {
     );
     let draft = "after the shell";
     type_and_send(&mut rig, draft);
-    assert_eq!(composer_text(&mut rig), draft);
+    assert_eq!(rig.composer_text(), draft);
     assert_eq!(
         rig.desk().feed().expect("feed").composer.notice(),
         Some("Wait for the shell command to finish, or queue this message.")
@@ -840,7 +830,7 @@ fn escape_stops_a_running_turn_and_otherwise_returns_to_the_feed() {
     rig.type_text("kept");
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.type_text("lost");
-    assert_eq!(composer_text(&mut rig), "kept");
+    assert_eq!(rig.composer_text(), "kept");
 }
 
 #[test]
@@ -1004,7 +994,7 @@ fn an_answered_question_gives_the_keyboard_to_the_message_box() {
         desk.feed().expect("feed").snapshot().question.is_none()
     });
     rig.type_text("and dark mode");
-    assert_eq!(composer_text(&mut rig), "and dark mode");
+    assert_eq!(rig.composer_text(), "and dark mode");
 }
 
 #[test]
@@ -1041,7 +1031,7 @@ fn an_answered_question_does_not_take_the_keyboard_from_find() {
         .text()
         .to_owned();
     assert_eq!(
-        (found, composer_text(&mut rig)),
+        (found, rig.composer_text()),
         ("framework".into(), String::new())
     );
 }
@@ -1092,7 +1082,7 @@ fn find_opened_in_the_frame_that_removes_an_answer_owns_the_keyboard() {
         .text()
         .to_owned();
     assert_eq!(
-        (found, composer_text(&mut rig)),
+        (found, rig.composer_text()),
         ("framework".into(), String::new())
     );
 }
@@ -1234,7 +1224,7 @@ fn the_message_draft_is_kept_while_a_question_is_answered() {
     rig.click_label("Question waiting \u{b7} Resume answering");
     assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
     assert!(rig.center_of("Message draft preserved").is_some());
-    assert_eq!(composer_text(&mut rig), "a half-written message");
+    assert_eq!(rig.composer_text(), "a half-written message");
     for width in [1200.0, 720.0] {
         rig.resize(width, 900.0);
         let geometry = rig.script.handler().geometry();
@@ -1266,7 +1256,7 @@ fn the_message_draft_is_kept_while_a_question_is_answered() {
             right.x + right.w <= footer.x + footer.w + 0.5,
             "instruction overflows at {width}: {right:?} in {footer:?}"
         );
-        assert_eq!(composer_text(&mut rig), "a half-written message");
+        assert_eq!(rig.composer_text(), "a half-written message");
     }
 }
 
@@ -1373,7 +1363,7 @@ fn refused_confirmed_steer_sends_no_separate_claim_and_keeps_draft() {
     assert!(
         matches!(bus.sent().as_slice(), [Command::Steer { turn, take_control: true, .. }] if turn == "t1")
     );
-    assert_eq!(composer_text(&mut rig), "change course");
+    assert_eq!(rig.composer_text(), "change course");
 }
 
 #[test]
@@ -1427,10 +1417,10 @@ fn drafts_belong_to_the_session_and_survive_switching_tabs_and_relaunching() {
         // switching tabs keeps each tab's draft
         rig.desk().activate_tab(0);
         rig.ready();
-        assert_eq!(composer_text(&mut rig), "draft one");
+        assert_eq!(rig.composer_text(), "draft one");
         rig.desk().activate_tab(1);
         rig.ready();
-        assert_eq!(composer_text(&mut rig), "draft two");
+        assert_eq!(rig.composer_text(), "draft two");
         let _ = (first, second);
         rig.desk().shutdown();
     }
@@ -1445,7 +1435,7 @@ fn drafts_belong_to_the_session_and_survive_switching_tabs_and_relaunching() {
     for at in 0..2 {
         rig.desk().activate_tab(at);
         rig.ready();
-        drafts.push(composer_text(&mut rig));
+        drafts.push(rig.composer_text());
     }
     assert_eq!(drafts, vec!["draft one".to_owned(), "draft two".to_owned()]);
     let _: SessionKey = common::key_of(&rig, 0);
@@ -1483,13 +1473,13 @@ fn text_typed_while_a_send_is_outstanding_stays_after_it_is_accepted() {
         desk.feed().is_some_and(|f| f.composer.sending())
     });
     rig.type_text(" second");
-    assert_eq!(composer_text(&mut rig), "first second");
+    assert_eq!(rig.composer_text(), "first second");
     bus.hold(false);
     rig.settle("accepted", |desk| {
         desk.feed().is_some_and(|f| !f.composer.sending())
     });
     // only the accepted submission left the box
-    assert_eq!(composer_text(&mut rig), "second");
+    assert_eq!(rig.composer_text(), "second");
     let Command::PlanQueue { text, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
@@ -1508,7 +1498,7 @@ fn accepting_a_message_keeps_a_later_bang_as_a_message() {
         rig.settle("the first message was accepted", |desk| {
             desk.feed().is_some_and(|f| !f.composer.sending())
         });
-        assert_eq!(composer_text(&mut rig), " !printf hi");
+        assert_eq!(rig.composer_text(), " !printf hi");
         rig.enter(false);
         settle_sent(&mut rig, &bus, 2);
         assert!(matches!(&bus.sent()[1], Command::PlanQueue { text, .. } if text == " !printf hi"));
@@ -1556,7 +1546,7 @@ fn a_failed_send_keeps_what_was_typed_meanwhile_and_the_failed_text() {
     rig.settle("failed", |desk| {
         desk.feed().is_some_and(|f| f.composer.error().is_some())
     });
-    assert_eq!(composer_text(&mut rig), "first more");
+    assert_eq!(rig.composer_text(), "first more");
     // the box now holds more than was sent, so it is a new message
     let Command::PlanQueue { id: failed, .. } = bus.sent().remove(0) else {
         panic!("a submit");

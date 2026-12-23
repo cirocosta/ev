@@ -87,16 +87,6 @@ fn notice(rig: &mut Rig) -> Option<String> {
     feed.composer.notice().map(str::to_owned)
 }
 
-fn text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 /// Types `words` and presses Enter.
 fn send(rig: &mut Rig, words: &str) {
     rig.type_text(words);
@@ -133,7 +123,7 @@ fn image_paste_burst_keeps_chip_order_while_uploads_wait() {
     rig.queue_paste(None, Some(second));
     rig.queue_paste(Some("caption"), Some(png(4, 4)));
     assert!(rig.script.frame(rig.window));
-    assert_eq!(text(&mut rig), "caption");
+    assert_eq!(rig.composer_text(), "caption");
     assert_eq!(
         chips(&mut rig),
         [
@@ -179,7 +169,7 @@ fn same_frame_pastes_hold_the_message_until_an_explicit_retry() {
         }
         assert!(rig.script.frame(rig.window));
         assert!(!rig.desk().feed().unwrap().composer.sending());
-        assert_eq!(text(&mut rig), "look here together");
+        assert_eq!(rig.composer_text(), "look here together");
         assert_eq!(chips(&mut rig).len(), 2);
         assert_eq!(
             notice(&mut rig).as_deref(),
@@ -212,7 +202,7 @@ fn same_frame_pastes_hold_a_queued_message_when_one_upload_fails() {
         matches!(chips, [(_, State::Ready(_)), (_, State::Failed(_))])
     });
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
-    assert_eq!(text(&mut rig), "queue this");
+    assert_eq!(rig.composer_text(), "queue this");
     assert_eq!(
         notice(&mut rig).as_deref(),
         Some("Screenshot 2 did not upload. Retry it or remove it.")
@@ -233,7 +223,7 @@ fn a_paste_in_the_same_frame_as_enter_blocks_a_bang_command() {
     ));
     rig.pump();
     assert_eq!(chips(&mut rig).len(), 2);
-    assert_eq!(text(&mut rig), draft);
+    assert_eq!(rig.composer_text(), draft);
     assert_eq!(
         notice(&mut rig).as_deref(),
         Some("Remove the attachments before running a shell command.")
@@ -598,7 +588,7 @@ fn a_failed_upload_says_why_refuses_the_message_and_goes_through_on_retry() {
         notice(&mut rig).as_deref(),
         Some("Screenshot 1 did not upload. Retry it or remove it.")
     );
-    assert_eq!(text(&mut rig), "look");
+    assert_eq!(rig.composer_text(), "look");
     assert_eq!(submits(&bus).len(), 0);
     // the retry uploads the prepared image again
     let id = the_chip(&mut rig);
@@ -620,7 +610,7 @@ fn goal_with_an_image_keeps_the_draft_until_the_image_is_removed() {
     settle_chips(&mut rig, "the image is ready", all_ready);
     rig.type_text("/goal review this");
     rig.enter(false);
-    assert_eq!(text(&mut rig), "review this");
+    assert_eq!(rig.composer_text(), "review this");
     assert_eq!(chips(&mut rig).len(), 1);
     assert_eq!(
         notice(&mut rig).as_deref(),
@@ -713,7 +703,7 @@ fn a_message_waits_for_an_image_that_is_still_uploading() {
         notice(&mut rig).as_deref(),
         Some("Screenshot 1 is still uploading")
     );
-    assert_eq!(text(&mut rig), "hold on");
+    assert_eq!(rig.composer_text(), "hold on");
     assert_eq!(submits(&bus).len(), 0);
     bus.hold_uploads(false);
     settle_chips(&mut rig, "the image is ready", all_ready);
@@ -767,7 +757,7 @@ fn a_failed_send_keeps_the_text_and_the_images_and_the_retry_carries_them() {
         desk.feed()
             .is_some_and(|f| f.composer.error().is_some() && !f.composer.sending())
     });
-    assert_eq!(text(&mut rig), "keep me");
+    assert_eq!(rig.composer_text(), "keep me");
     assert!(all_ready(&chips(&mut rig)));
     let first = bus.sent().len();
     assert_eq!(first, 1);
@@ -821,7 +811,7 @@ fn a_send_whose_outcome_is_unknown_keeps_the_text_and_the_images() {
         .map(str::to_owned)
         .expect("an error");
     assert!(error.contains("unknown"), "{error}");
-    assert_eq!(text(&mut rig), "maybe");
+    assert_eq!(rig.composer_text(), "maybe");
     assert!(all_ready(&chips(&mut rig)));
 }
 
@@ -888,7 +878,7 @@ fn refused_configure_after_claim_preserves_both_drafts_and_attachment() {
     rig.cmd('l', code::L);
     rig.cmd('a', code::A);
     rig.type_text("second draft");
-    assert_eq!(text(&mut rig), "second draft");
+    assert_eq!(rig.composer_text(), "second draft");
     bus.hold(false);
     rig.settle("configure refused", |desk| {
         desk.feed()
@@ -897,7 +887,7 @@ fn refused_configure_after_claim_preserves_both_drafts_and_attachment() {
     assert!(
         matches!(&bus.sent()[..], [Command::Claim, Command::Configure { effort, .. }] if effort == "high")
     );
-    assert_eq!(text(&mut rig), "first draft\nsecond draft");
+    assert_eq!(rig.composer_text(), "first draft\nsecond draft");
     assert_eq!(rig.desk().feed().unwrap().composer.staged.effort, "high");
     let ready = rig.desk().feed().unwrap().composer.attach.ready().unwrap();
     assert_eq!(ready.len(), 1);

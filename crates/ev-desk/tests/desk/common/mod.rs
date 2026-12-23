@@ -464,6 +464,16 @@ impl Rig {
         self.click(p.x, p.y);
     }
 
+    pub fn composer_text(&mut self) -> String {
+        self.desk()
+            .feed()
+            .expect("feed")
+            .composer
+            .field
+            .text()
+            .to_owned()
+    }
+
     /// Sample the scripted clipboard now, leaving the frame to the caller.
     pub fn queue_paste(&mut self, text: Option<&str>, image: Option<Vec<u8>>) {
         let host = self.script.host_mut();

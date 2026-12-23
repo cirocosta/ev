@@ -31,16 +31,6 @@ fn press(rig: &mut Rig, key: Key) {
     rig.key(key, Modifiers::NONE, 0);
 }
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 #[test]
 fn cmd_k_opens_in_all_and_the_same_key_or_escape_closes_it_with_the_keyboard_back_in_the_box() {
     let mut rig = Rig::new(calm(), 1);
@@ -52,16 +42,16 @@ fn cmd_k_opens_in_all_and_the_same_key_or_escape_closes_it_with_the_keyboard_bac
     // the query takes the typing, not the box below
     rig.type_text("close");
     assert_eq!(palette(&mut rig).query.text(), "close");
-    assert_eq!(composer_text(&mut rig), "draft ");
+    assert_eq!(rig.composer_text(), "draft ");
     rig.cmd('k', code::K);
     assert!(rig.desk().palette().is_none(), "the same key closes it");
     rig.type_text("more");
-    assert_eq!(composer_text(&mut rig), "draft more", "focus came back");
+    assert_eq!(rig.composer_text(), "draft more", "focus came back");
     open(&mut rig);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(rig.desk().palette().is_none(), "Escape closes it");
     rig.type_text("!");
-    assert_eq!(composer_text(&mut rig), "draft more!");
+    assert_eq!(rig.composer_text(), "draft more!");
 }
 
 #[test]
@@ -137,7 +127,7 @@ fn palette_falls_back_when_its_invoker_loses_focusability_on_close() {
     press(&mut rig, Key::Escape);
     assert!(rig.desk().palette().is_none());
     rig.type_text("fallback");
-    assert_eq!(composer_text(&mut rig), "fallback");
+    assert_eq!(rig.composer_text(), "fallback");
 }
 
 #[test]
@@ -346,7 +336,7 @@ fn enter_on_a_session_opens_it_and_on_a_command_writes_it_into_the_box() {
     rig.type_text("command: model");
     assert_eq!(labels(&mut rig)[0], "/model");
     press(&mut rig, Key::Enter);
-    assert_eq!(composer_text(&mut rig), "/model ");
+    assert_eq!(rig.composer_text(), "/model ");
     assert!(rig.desk().palette().is_none());
 }
 

@@ -17,16 +17,6 @@ fn session() -> (Rig, Bus) {
     Rig::with_bus(&journal)
 }
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 fn draft_text(rig: &mut Rig) -> Option<String> {
     let draft = rig.desk().feed()?.composer.draft.as_ref()?;
     Some(draft.host.editor().text())
@@ -86,7 +76,7 @@ fn a_composer_that_changed_keeps_both_texts_and_offers_to_copy() {
     let before = rig.desk().documents_consumed();
     command(&mut rig, "w");
     consumed(&mut rig, before);
-    assert_eq!(composer_text(&mut rig), "abc!", "the newer draft stays");
+    assert_eq!(rig.composer_text(), "abc!", "the newer draft stays");
     assert_eq!(
         draft_text(&mut rig).as_deref(),
         Some("Xabc"),
@@ -127,18 +117,14 @@ fn a_conflicting_save_and_close_does_not_close() {
     command(&mut rig, "wq");
     consumed(&mut rig, before);
     assert!(open(&mut rig), "the draft is kept");
-    assert_eq!(composer_text(&mut rig), "abc!");
+    assert_eq!(rig.composer_text(), "abc!");
     assert_eq!(draft_text(&mut rig).as_deref(), Some("Xabc"));
     // the close control still asks, and :q! is the explicit discard
     command(&mut rig, "q");
     assert!(open(&mut rig));
     command(&mut rig, "q!");
     assert!(!open(&mut rig));
-    assert_eq!(
-        composer_text(&mut rig),
-        "abc!",
-        "the composer kept its draft"
-    );
+    assert_eq!(rig.composer_text(), "abc!", "the composer kept its draft");
 }
 
 #[test]
@@ -149,7 +135,7 @@ fn a_save_after_a_conflict_cannot_overwrite_the_newer_draft_either() {
         command(&mut rig, "w");
         consumed(&mut rig, before);
     }
-    assert_eq!(composer_text(&mut rig), "abc!");
+    assert_eq!(rig.composer_text(), "abc!");
     assert_eq!(draft_text(&mut rig).as_deref(), Some("Xabc"));
 }
 

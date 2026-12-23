@@ -19,16 +19,6 @@ fn session() -> (Rig, Bus) {
     Rig::with_bus(&journal)
 }
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 fn draft_text(rig: &mut Rig) -> Option<String> {
     let draft = rig.desk().feed()?.composer.draft.as_ref()?;
     Some(draft.host.editor().text())
@@ -111,7 +101,7 @@ fn d1_a_tab_with_text_in_the_box_is_not_evicted_either_and_the_limit_gives_way_w
         "nothing was dropped to make room"
     );
     assert!(rig.desk().tabs().find(&keys[0]).is_some());
-    let _ = composer_text(&mut rig);
+    let _ = rig.composer_text();
 }
 
 fn fixture_lines(name: &str) -> Vec<String> {
@@ -171,7 +161,7 @@ fn a_question_replaces_vim_and_its_answer_restores_the_dirty_editor() {
     rig.settle("resumed text saves", |desk| {
         desk.documents_consumed() > before
     });
-    assert_eq!(composer_text(&mut rig), "字draft");
+    assert_eq!(rig.composer_text(), "字draft");
 }
 
 #[test]
@@ -395,11 +385,7 @@ fn typing_after_ctrl_g(paste: bool) {
     rig.type_text("x");
     rig.pump();
     ready(&mut rig);
-    assert_eq!(
-        composer_text(&mut rig),
-        "abc",
-        "the box did not get the typing"
-    );
+    assert_eq!(rig.composer_text(), "abc", "the box did not get the typing");
     assert_eq!(draft_text(&mut rig).as_deref(), Some("xabc"));
     assert_eq!(
         rig.desk().feed().unwrap().composer.attach.chips().len(),
@@ -409,7 +395,7 @@ fn typing_after_ctrl_g(paste: bool) {
     let before = rig.desk().documents_consumed();
     command(&mut rig, "w");
     rig.settle("the save is consumed", |d| d.documents_consumed() > before);
-    assert_eq!(composer_text(&mut rig), "xabc", "the save did not conflict");
+    assert_eq!(rig.composer_text(), "xabc", "the save did not conflict");
 }
 
 #[test]
@@ -426,7 +412,7 @@ fn the_first_editor_frame_keeps_clipboard_order_and_saves_without_sending() {
     rig.queue_paste(Some("one"), None);
     rig.queue_paste(Some("two"), None);
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
-    assert_eq!(composer_text(&mut rig), "onetwoabc");
+    assert_eq!(rig.composer_text(), "onetwoabc");
     assert!(draft_text(&mut rig).is_none());
     common::barrier::nothing_was_sent(&mut rig, &bus);
 }
@@ -488,7 +474,7 @@ fn switching_tabs_before_the_first_editor_frame_leaves_its_draft_alone() {
     assert_eq!(draft_text(&mut rig).as_deref(), Some("abc"));
     assert!(rig.desk().keyboard_in_draft());
     rig.cmd(c2, k2);
-    assert_eq!(composer_text(&mut rig), "elsewhere");
+    assert_eq!(rig.composer_text(), "elsewhere");
 }
 
 #[test]
@@ -502,7 +488,7 @@ fn cancelling_before_the_first_editor_frame_keeps_the_compact_draft() {
     rig.cmd('w', code::W);
     assert!(draft_text(&mut rig).is_none());
     rig.type_text("x");
-    assert_eq!(composer_text(&mut rig), "abcx");
+    assert_eq!(rig.composer_text(), "abcx");
     assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 1);
     common::barrier::nothing_was_sent(&mut rig, &bus);
 }
@@ -593,7 +579,7 @@ fn d5_the_editor_is_not_opened_on_a_closed_session_or_over_the_answer_form() {
     rig.key(Key::char('g'), Modifiers::CTRL, code::G);
     assert!(draft_text(&mut rig).is_none(), "no invisible Vim host");
     assert!(rig.desk().keyboard_in_composer());
-    assert_eq!(composer_text(&mut rig), "keep this in the compact draft");
+    assert_eq!(rig.composer_text(), "keep this in the compact draft");
 }
 
 #[test]
@@ -618,7 +604,7 @@ fn d3_text_and_cmd_enter_in_one_frame_save_the_text_just_typed() {
         rig.settle("the save is consumed", |d| d.documents_consumed() > before);
         rig.pump();
         let want = if commit { "abc" } else { "" };
-        assert_eq!(composer_text(&mut rig), want);
+        assert_eq!(rig.composer_text(), want);
         assert!(
             draft_text(&mut rig).is_none(),
             "the editor closed: no newer edits remain"
@@ -680,7 +666,7 @@ fn saving_back_leaves_the_attachment_chips_alone_and_chips_do_not_conflict() {
         draft_text(&mut rig).is_none(),
         "saved and closed: no conflict"
     );
-    assert_eq!(composer_text(&mut rig), "Xabc");
+    assert_eq!(rig.composer_text(), "Xabc");
     assert_eq!(chip_names(&mut rig), chips, "the chips are untouched");
     // the chips go with the reader's own send (the marker), and no message
     // went out before it

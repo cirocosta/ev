@@ -76,16 +76,6 @@ fn tab_rect(rig: &Rig, label: &str) -> Option<(f32, f32, f32, f32)> {
         })
 }
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("a feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 fn editor_text(rig: &mut Rig) -> String {
     let tab = rig.desk().file_tabs().shown_tab().expect("a file");
     tab.host.editor().text().clone()
@@ -129,7 +119,7 @@ fn showing_each_tab_in_turn_shows_only_that_one_and_the_keys_reach_only_it() {
     assert_eq!(shown(&mut rig), "session");
     rig.cmd('l', code::L);
     rig.type_text("ses");
-    assert_eq!(composer_text(&mut rig), "ses");
+    assert_eq!(rig.composer_text(), "ses");
 
     rig.desk().show_file(file);
     rig.pump();
@@ -158,7 +148,7 @@ fn showing_each_tab_in_turn_shows_only_that_one_and_the_keys_reach_only_it() {
     rig.type_text("!");
     // nothing typed for another tab reached the composer, and the file
     // and the shell kept what was typed for them only
-    assert_eq!(composer_text(&mut rig), "ses!");
+    assert_eq!(rig.composer_text(), "ses!");
     rig.desk().show_file(file);
     rig.pump();
     let text = editor_text(&mut rig);

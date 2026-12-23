@@ -220,16 +220,6 @@ fn calm_session() -> String {
     common::journal(&[("hi", "hello")])
 }
 
-fn box_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 fn submits(bus: &common::Bus) -> Vec<(String, ev_live::SubmitMode)> {
     bus.sent()
         .into_iter()
@@ -254,7 +244,7 @@ fn retired_composer_overrides_cannot_disable_send_queue_newline_or_stop() {
     rig.type_text("one");
     rig.key(Key::Enter, Modifiers::SHIFT, code::RETURN);
     rig.type_text("two");
-    assert_eq!(box_text(&mut rig), "one\ntwo");
+    assert_eq!(rig.composer_text(), "one\ntwo");
     rig.enter(false);
     rig.settle("the message arrives", |_| !submits(&bus).is_empty());
     assert_eq!(submits(&bus)[0].0, "one\ntwo");

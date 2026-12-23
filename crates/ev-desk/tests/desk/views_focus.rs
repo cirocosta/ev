@@ -11,16 +11,6 @@ fn rig() -> (Rig, common::Bus) {
     Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]))
 }
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("a feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 #[test]
 fn cmd_l_over_a_file_shows_the_conversation_and_types_into_its_box() {
     let (mut rig, bus) = rig();
@@ -30,7 +20,7 @@ fn cmd_l_over_a_file_shows_the_conversation_and_types_into_its_box() {
     rig.cmd('l', code::L);
     assert!(rig.desk().conversation_shown(), "Cmd-L shows it first");
     rig.type_text("typed");
-    assert_eq!(composer_text(&mut rig), "typed");
+    assert_eq!(rig.composer_text(), "typed");
 }
 
 #[test]
@@ -56,5 +46,5 @@ fn closing_the_shown_view_shows_its_owner_and_the_box_has_the_keyboard() {
     rig.nudge();
     assert!(rig.desk().conversation_shown());
     rig.type_text("go on");
-    assert_eq!(composer_text(&mut rig), "go on");
+    assert_eq!(rig.composer_text(), "go on");
 }

@@ -17,16 +17,6 @@ fn session() -> (Rig, Bus) {
     Rig::with_bus(&journal)
 }
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 fn draft(rig: &mut Rig) -> String {
     rig.desk()
         .feed()
@@ -185,7 +175,7 @@ fn editing_through_the_split_ends_in_the_composer_with_exactly_the_text() {
 
     // nothing reached the box before the save
     assert_eq!(
-        composer_text(&mut rig),
+        rig.composer_text(),
         "one two three\nfour five six\nseven five nine\n"
     );
     let before = rig.desk().documents_consumed();
@@ -200,7 +190,7 @@ fn editing_through_the_split_ends_in_the_composer_with_exactly_the_text() {
         "the editor closed"
     );
     assert_eq!(
-        composer_text(&mut rig),
+        rig.composer_text(),
         "two THREE\nseven five nine\nfour ive sixtwoPASTED\n"
     );
     assert!(rig.desk().keyboard_in_composer());
@@ -230,7 +220,7 @@ fn changing_a_shell_draft_in_the_editor_requires_a_fresh_takeover() {
     rig.settle("the saved message returned to the composer", |desk| {
         desk.keyboard_in_composer() && desk.feed().is_some_and(|f| f.composer.draft.is_none())
     });
-    assert_eq!(composer_text(&mut rig), " !printf hi");
+    assert_eq!(rig.composer_text(), " !printf hi");
 
     rig.enter(false);
     let composer = &rig.desk().feed().unwrap().composer;

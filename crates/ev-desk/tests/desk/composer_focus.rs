@@ -13,16 +13,6 @@ use ev_live::{
     Command, Create, DirectoryUpdate, Firehose, Params, RequestError, SessionKey, Source,
 };
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("a conversation is shown")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 #[test]
 fn coming_back_to_a_session_tab_puts_the_keyboard_in_its_message_box() {
     let mut rig = Rig::new(calm(), 0);
@@ -31,22 +21,18 @@ fn coming_back_to_a_session_tab_puts_the_keyboard_in_its_message_box() {
     rig.desk().open_session(&a);
     rig.nudge();
     rig.type_text("one");
-    assert_eq!(composer_text(&mut rig), "one");
+    assert_eq!(rig.composer_text(), "one");
     rig.desk().open_session(&b);
     rig.nudge();
     rig.type_text("two");
-    assert_eq!(composer_text(&mut rig), "two", "a new tab has the keyboard");
+    assert_eq!(rig.composer_text(), "two", "a new tab has the keyboard");
     // the reader clicks the feed, then goes back to the first tab
     rig.desk().focus_feed();
     rig.nudge();
     rig.desk().activate_tab(0);
     rig.nudge();
     rig.type_text("!");
-    assert_eq!(
-        composer_text(&mut rig),
-        "one!",
-        "the box has the keys again"
-    );
+    assert_eq!(rig.composer_text(), "one!", "the box has the keys again");
 }
 
 fn typed(rig: &mut Rig, c: char, hardware: u16) {
@@ -76,10 +62,10 @@ fn words_typed_while_the_feed_has_the_keyboard_start_a_message() {
     // issue 1918: these keys were dropped. Without a search, even `n`
     // is a letter of the message
     typed(&mut rig, 'n', code::N);
-    assert_eq!(composer_text(&mut rig), "draft n", "the box took the key");
+    assert_eq!(rig.composer_text(), "draft n", "the box took the key");
     // the box has the keyboard now, so the rest goes there directly
     rig.type_text("ow");
-    assert_eq!(composer_text(&mut rig), "draft now");
+    assert_eq!(rig.composer_text(), "draft now");
 }
 
 #[test]
@@ -116,7 +102,7 @@ fn keys_queued_in_one_frame_hand_off_at_the_first_printable_key() {
         rig.send(press(c, hardware));
     }
     rig.pump();
-    assert_eq!(composer_text(&mut rig), "a /b");
+    assert_eq!(rig.composer_text(), "a /b");
     assert!(
         !rig.desk().feed().expect("feed").searching(),
         "the `/` after the handoff is text, not a search"
@@ -201,5 +187,5 @@ fn text_typed_after_start_in_directory_lands_in_the_new_sessions_message_box() {
     rig.settle("the session opens", |desk| desk.active_key().is_some());
     rig.pump();
     rig.type_text("hello");
-    assert_eq!(composer_text(&mut rig), "hello");
+    assert_eq!(rig.composer_text(), "hello");
 }

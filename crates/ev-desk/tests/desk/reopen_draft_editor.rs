@@ -7,16 +7,6 @@ use crate::common::editor::{command, press};
 use common::{Rig, calm, key_of};
 use ev_host::{Key, Modifiers, code};
 
-fn composer_text(rig: &mut Rig) -> String {
-    rig.desk()
-        .feed()
-        .expect("a conversation is shown")
-        .composer
-        .field
-        .text()
-        .to_owned()
-}
-
 fn editor_open(rig: &mut Rig) -> bool {
     rig.desk()
         .feed()
@@ -48,7 +38,7 @@ fn a_tab_with_an_unsaved_draft_stays_and_a_saved_one_comes_back() {
     rig.desk().close_tab(0);
     assert_eq!(rig.desk().tabs().len(), tabs, "the close was refused");
     assert!(editor_open(&mut rig), "the editor is still there");
-    assert_eq!(composer_text(&mut rig), "draft one", "the box is untouched");
+    assert_eq!(rig.composer_text(), "draft one", "the box is untouched");
     rig.pump();
     assert!(
         rig.desk().keyboard_in_draft(),
@@ -63,13 +53,13 @@ fn a_tab_with_an_unsaved_draft_stays_and_a_saved_one_comes_back() {
     });
     rig.pump();
     assert!(!editor_open(&mut rig), ":wq closed the editor");
-    assert_eq!(composer_text(&mut rig), "Xdraft one");
+    assert_eq!(rig.composer_text(), "Xdraft one");
     rig.desk().close_tab(0);
     assert_eq!(rig.desk().tabs().len(), tabs - 1, "the tab closed");
     rig.desk().open_session(&key);
     rig.nudge();
     assert_eq!(
-        composer_text(&mut rig),
+        rig.composer_text(),
         "Xdraft one",
         "the reopen has the saved draft"
     );
