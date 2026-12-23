@@ -42,7 +42,7 @@ impl Session {
                 .and_then(|request| self.list_peers(call, &request, cancel)),
             args::ARCHIVE_PREVIEW => args::parse_archive_preview(value)
                 .map_err(tool_error)
-                .map(|request| self.archive_preview(call, &request, cancel)),
+                .and_then(|request| self.archive_preview(call, &request, cancel)),
             args::ARCHIVE_APPLY => args::parse_archive_apply(value)
                 .map_err(tool_error)
                 .and_then(|request| self.delegated_archive_apply(call, &request, cancel)),
@@ -356,7 +356,9 @@ impl Session {
         call: &ToolCall,
         request: &args::ArchivePreview,
         cancel: &AtomicBool,
-    ) -> Value {
+    ) -> Result<Value> {
+        // specs hide the tool from other sessions; hold to it here too.
+        self.check_delegating(cancel)?;
         let results: Vec<_> = request
             .sessions
             .iter()
@@ -377,7 +379,7 @@ impl Session {
                 )
             })
             .collect();
-        json!({"results":results})
+        Ok(json!({"results":results}))
     }
 
     fn inspect_peer(
