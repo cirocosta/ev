@@ -55,7 +55,10 @@ fn finish_feed_paint(
     }
     panel
         && !changed
+        && !feed.catching()
+        && feed.slot().generation() == feed.seen()
         && feed.snapshot().status == ev_live::Status::Live
+        && feed.view().visible_rect(cx).is_some()
         && feed
             .view()
             .layout()
@@ -1161,7 +1164,11 @@ impl Desk {
     }
 
     pub(crate) fn paint_surfaces(&mut self, cx: &mut PaintCx) -> bool {
-        let panel_feed = self.panel.as_ref().and_then(|_| self.command_resource());
+        let panel_feed = self
+            .panel
+            .as_ref()
+            .filter(|panel| !panel.is_placed())
+            .and_then(|_| self.command_resource());
         let mut panel_ready = false;
         if self.sidebar_open && self.local.is_none() {
             self.sidebar.view().paint(cx);

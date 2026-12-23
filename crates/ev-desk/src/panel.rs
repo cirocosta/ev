@@ -106,6 +106,14 @@ impl Spring {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Placement {
+    #[default]
+    Exchange,
+    Full,
+    Placed,
+}
+
 #[derive(Default)]
 pub(crate) struct Panel {
     acts: Vec<Act>,
@@ -113,8 +121,9 @@ pub(crate) struct Panel {
     wants: bool,
     /// The room of the messages, as the card shows it now.
     height: Spring,
-    /// It has shown a conversation, whose height the next change starts at.
-    placed: bool,
+    /// Initial extent follows the exchange or full feed until it is measured.
+    /// Once placed, later replies keep the largest room.
+    placement: Placement,
     /// The room the messages asked for since the panel came on screen: it
     /// opens on the last exchange, and an answer the reader replies to does
     /// not fold away under the reply.
@@ -132,14 +141,20 @@ impl Panel {
         self.acts.push(act);
     }
 
-    fn room_for(&mut self, words: f32, most: f32, back: bool) -> f32 {
-        // A reader who takes control before placement keeps the expanded
-        // room, even after the full feed fits and end_below becomes false.
-        self.placed |= back;
+    fn full_feed(&mut self, back: bool) -> bool {
+        // Keep the reader's choice to expand even once the full feed fits
+        // and end_below clears; its height is still provisional.
+        if back && self.placement == Placement::Exchange {
+            self.placement = Placement::Full;
+        }
+        back || self.placement == Placement::Full
+    }
+
+    fn room_for(&mut self, words: f32, most: f32) -> f32 {
         let words = words.ceil();
         // Until the initial feed is laid out, its extent is an estimate.
         // Only a placed panel keeps the high-water mark for later replies.
-        self.room = if self.placed {
+        self.room = if self.placement == Placement::Placed {
             self.room.max(words)
         } else {
             words
@@ -149,8 +164,14 @@ impl Panel {
 
     fn measure(&mut self, to: f32, ready: bool) -> bool {
         let moved = (self.height.at - to).abs() > f32::EPSILON;
-        self.placed |= ready && !moved;
+        if ready && !moved {
+            self.placement = Placement::Placed;
+        }
         moved
+    }
+
+    pub(crate) fn is_placed(&self) -> bool {
+        self.placement == Placement::Placed
     }
 
     /// The reader sees the conversation. Until it is asked for again it is
@@ -232,7 +253,7 @@ impl Desk {
         panel.wants = shown;
         // it comes as high as it should be, and grows from there
         panel.height.seen = None;
-        panel.placed = false;
+        panel.placement = Placement::Exchange;
         panel.room = 0.0;
         self.again = true;
     }
@@ -434,7 +455,7 @@ impl Desk {
         };
         let most = (panel.most - HEADER - panel.composer).max(LEAST);
         let back = tab.data.end_below() && !tab.data.following();
-        let words = if back {
+        let words = if panel.full_feed(back) {
             tab.data.content_extent()
         } else {
             tab.data.exchange_extent()
@@ -442,7 +463,7 @@ impl Desk {
         // far under 2^24 points once it is cut to the card
         #[allow(clippy::cast_possible_truncation)]
         let words = words.min(f64::from(most)) as f32;
-        panel.room_for(words, most, back)
+        panel.room_for(words, most)
     }
 
     fn panel_tab(&self) -> Option<usize> {
@@ -465,7 +486,7 @@ impl Desk {
             .is_some_and(|tab| tab.data.content_extent() > f64::from(to) + 1.0);
         if let Some(panel) = &mut self.panel {
             // the first conversation is there at once; it does not grow in
-            let still = !panel.placed || crate::voice_ops::reduce_motion();
+            let still = panel.placement != Placement::Placed || crate::voice_ops::reduce_motion();
             if panel.height.step(to, ui.frame_time().now, still) {
                 ui.request_frame();
             }
@@ -694,7 +715,7 @@ pub(crate) fn declare_feed(
 
 #[cfg(test)]
 mod tests {
-    use super::{Panel, Spring};
+    use super::{Panel, Placement, Spring};
     use ev_host::Time;
     use std::time::Duration;
 
@@ -713,38 +734,46 @@ mod tests {
     fn initial_estimates_do_not_become_the_room_for_later_replies() {
         let mut panel = Panel::default();
         let now = Time::from_nanos(1);
-        let estimate = panel.room_for(438.0, 540.0, false);
+        let estimate = panel.room_for(438.0, 540.0);
         panel.height.step(estimate, now, true);
         assert!(!panel.measure(estimate, false));
-        assert!(!panel.placed);
+        assert!(panel.placement != Placement::Placed);
 
         // The real rows are shorter than the initial estimate. A new frame
         // places the card at that height, before any hold-open behavior.
-        let measured = panel.room_for(416.0, 540.0, false);
+        let measured = panel.room_for(416.0, 540.0);
         assert!((measured - 416.0).abs() < f32::EPSILON);
         assert!(panel.measure(measured, true));
-        assert!(!panel.placed);
+        assert!(panel.placement != Placement::Placed);
         panel.height.step(measured, now, true);
         assert!(!panel.measure(measured, true));
-        assert!(panel.placed);
+        assert!(panel.placement == Placement::Placed);
 
         // Later replies may grow the room; a fold or shorter exchange does
         // not shrink the card before it is reopened.
-        assert!((panel.room_for(380.0, 540.0, false) - 416.0).abs() < f32::EPSILON);
-        assert!((panel.room_for(470.0, 540.0, false) - 470.0).abs() < f32::EPSILON);
-        assert!((panel.room_for(380.0, 540.0, false) - 470.0).abs() < f32::EPSILON);
+        assert!((panel.room_for(380.0, 540.0) - 416.0).abs() < f32::EPSILON);
+        assert!((panel.room_for(470.0, 540.0) - 470.0).abs() < f32::EPSILON);
+        assert!((panel.room_for(380.0, 540.0) - 470.0).abs() < f32::EPSILON);
     }
 
     #[test]
-    fn scrolling_back_before_placement_keeps_the_full_feed_room() {
+    fn scrolling_back_keeps_the_full_feed_choice_without_latching_estimates() {
         let mut panel = Panel::default();
-        let _ = panel.room_for(200.0, 540.0, false);
-        assert!(!panel.placed);
-        let expanded = panel.room_for(460.0, 540.0, true);
-        assert!(panel.placed);
-        // Once the whole feed fits, it is no longer below the view.
-        let next = panel.room_for(200.0, 540.0, false);
-        assert!((next - expanded).abs() < f32::EPSILON);
+        assert!(!panel.full_feed(false));
+        let _ = panel.room_for(200.0, 540.0);
+        assert!(panel.full_feed(true));
+        let _ = panel.room_for(460.0, 540.0);
+        assert!(panel.placement == Placement::Full);
+        // Once the full feed fits, end_below clears. Still measure all of
+        // it, and allow its provisional height to shrink.
+        assert!(panel.full_feed(false));
+        let measured = panel.room_for(420.0, 540.0);
+        assert!((measured - 420.0).abs() < f32::EPSILON);
+        panel.height.step(measured, Time::from_nanos(1), true);
+        assert!(!panel.measure(measured, true));
+        assert!(panel.placement == Placement::Placed);
+        assert!(!panel.full_feed(false));
+        assert!((panel.room_for(200.0, 540.0) - measured).abs() < f32::EPSILON);
     }
 
     #[test]

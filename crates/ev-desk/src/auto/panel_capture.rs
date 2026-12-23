@@ -36,9 +36,15 @@ enum Talk {
     Later,
 }
 
-struct Fixture(Talk);
+struct Fixture(Talk, Option<Arc<tokio::sync::Notify>>);
 
-fn journal(talk: Talk) -> String {
+impl Fixture {
+    fn new(talk: Talk) -> Self {
+        Self(talk, None)
+    }
+}
+
+fn journal(talk: Talk) -> Journal {
     let mut log = Journal::new(json!({"incarnation": "life"}));
     let ends = json!({"id": "t1", "status": "done"});
     if !matches!(talk, Talk::Nothing | Talk::Later) {
@@ -78,7 +84,7 @@ fn journal(talk: Talk) -> String {
             )
             .push(8, "turn.end", json!({"id": "t2", "status": "done"}));
     }
-    log.text()
+    log
 }
 
 impl Source for Fixture {
@@ -89,12 +95,14 @@ impl Source for Fixture {
         cancel: CancellationToken,
         out: Sender<Batch>,
     ) -> BoxFuture<'static, ()> {
-        let journal = journal(self.0);
+        let mut journal = journal(self.0);
+        let advance = self.1.clone();
+        let initial = journal.text();
         let live = json!({"seq": 0, "time": "2026-10-18T12:00:00Z", "type": "live",
             "live": {"status": {"activity": ""}, "controller": "", "text": ""}})
         .to_string();
         Box::pin(async move {
-            let events = journal.lines().chain([&*live]);
+            let events = initial.lines().chain([&*live]);
             let events =
                 events.map(|line| Signal::Event(serde_json::from_str(line).expect("event")));
             let origin = Signal::FollowOrigin(Arc::new(ev_live::DirectoryRoute::staged().0));
@@ -102,6 +110,23 @@ impl Source for Fixture {
             let _ = out
                 .send(Batch::now(first.into_iter().chain(events).collect()))
                 .await;
+            if let Some(advance) = advance {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = advance.notified() => {}
+                }
+                // Long enough to require a catch-up worker, ending in a
+                // much shorter last exchange than the initial conversation.
+                for n in 3..503 {
+                    journal.turn(n, (n + 10, n + 11), "Hi", "Hello", json!({"status":"done"}));
+                }
+                let text = journal.text();
+                let events = text
+                    .lines()
+                    .skip(initial.lines().count())
+                    .map(|line| Signal::Event(serde_json::from_str(line).expect("event")));
+                let _ = out.send(Batch::now(events.collect())).await;
+            }
             cancel.cancelled().await;
         })
     }
@@ -202,7 +227,7 @@ fn open(talk: Talk, dark: bool) -> Window {
 
 /// The panel in a window of height `height`: a low screen cuts it.
 fn open_under(talk: Talk, dark: bool, height: f32) -> Window {
-    let mut setup = Setup::new(Arc::new(Fixture(talk)));
+    let mut setup = Setup::new(Arc::new(Fixture::new(talk)));
     setup.panel = true;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // whole points
     let (width, height) = (crate::panel::SIZE.0 as u16, height as u16);
@@ -297,7 +322,7 @@ fn a_hidden_panel_has_seen_nothing() {
 fn unsent_words_are_in_one_window_at_a_time() {
     let own = SessionKey::new("local", "assistant");
     let mut panel = open(Talk::Short, false);
-    let setup = Setup::new(Arc::new(Fixture(Talk::Short)));
+    let setup = Setup::new(Arc::new(Fixture::new(Talk::Short)));
     let mut main = Window::new(setup, 900, 700, false);
     settle(&mut main);
     let words = |window: &mut Window| {
@@ -332,7 +357,7 @@ fn unsent_words_are_in_one_window_at_a_time() {
 
 /// The main window, with `text` in the box of the panel's session.
 fn main_with(text: &str) -> Window {
-    let setup = Setup::new(Arc::new(Fixture(Talk::Short)));
+    let setup = Setup::new(Arc::new(Fixture::new(Talk::Short)));
     let mut main = Window::new(setup, 900, 700, false);
     settle(&mut main);
     main.desk()
@@ -423,7 +448,7 @@ fn words_saved_before_a_relaunch_are_in_the_panel() {
     persist.draft(&own, "from before");
     persist.flush().unwrap();
     drop(persist);
-    let mut setup = Setup::new(Arc::new(Fixture(Talk::Short)));
+    let mut setup = Setup::new(Arc::new(Fixture::new(Talk::Short)));
     let (persist, restored) = Persist::open(Records::new(dir.path())).unwrap();
     (setup.persist, setup.restored) = (Some(persist), restored);
     let mut main = Window::new(setup, 900, 700, false);
@@ -504,13 +529,13 @@ fn unsent_words_follow_the_conversation_to_its_next_session() {
         SessionKey::new("local", "assistant"),
         SessionKey::new("local", "later"),
     );
-    let setup = Setup::new(Arc::new(Fixture(Talk::Later)));
+    let setup = Setup::new(Arc::new(Fixture::new(Talk::Later)));
     let mut main = Window::new(setup, 900, 700, false);
     settle(&mut main);
     assert_eq!(main.desk().own_assistant().as_ref(), Some(&new));
     assert!(main.desk().give_words(&old, "look at".into()).is_none());
     // the panel opens for the first time: it knows no sessions yet
-    let mut setup = Setup::new(Arc::new(Fixture(Talk::Later)));
+    let mut setup = Setup::new(Arc::new(Fixture::new(Talk::Later)));
     setup.panel = true;
     let mut panel = Window::new(setup, 464, 694, false);
     crate::panel::move_words(main.desk(), panel.desk(), &new);
@@ -535,6 +560,95 @@ fn the_card_is_as_high_as_the_last_exchange() {
     long.desk().panel_shown(true);
     settle(&mut long);
     assert!((card(&mut long) - tall).abs() < 1.0);
+}
+
+fn draw_until(window: &mut Window, mut ready: impl FnMut(&mut Window) -> bool) -> bool {
+    wait_until(|| {
+        window.draw();
+        ready(window)
+    })
+}
+
+fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if ready() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+#[test]
+fn reopening_waits_for_the_current_exchange_before_retaining_its_height() {
+    use crate::feed::view::CatchGate;
+
+    struct Held(CatchGate);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+    let placed = |w: &mut Window| {
+        w.desk()
+            .panel
+            .as_ref()
+            .is_some_and(crate::panel::Panel::is_placed)
+    };
+    let advance = Arc::new(tokio::sync::Notify::new());
+    let mut setup = Setup::new(Arc::new(Fixture(Talk::Long, Some(Arc::clone(&advance)))));
+    setup.panel = true;
+    let mut window = Window::new(setup, 464, 694, false);
+    window.desk().panel_shown(true);
+    assert!(draw_until(&mut window, placed), "initial panel not placed");
+    let tall = card(&mut window);
+    let gate = window.desk().feed().expect("feed").catch_gate();
+    gate.hold();
+    let held = Held(gate);
+    window.desk().panel_shown(false);
+    window.draw();
+    let slot = window.desk().feed().unwrap().slot().clone();
+    advance.notify_one();
+    let newest = 9 + 500 * 5;
+    // Wait for the slot, not another UI frame which could adopt one
+    // of the intermediate publications while the journal is replaying.
+    assert!(
+        wait_until(|| slot.load().seq == newest),
+        "new journal did not publish"
+    );
+    window.desk().panel_shown(true);
+    assert!(
+        draw_until(&mut window, |w| w
+            .desk()
+            .feed()
+            .is_some_and(|f| f.catching())),
+        "no catch-up worker"
+    );
+    // Drive paint while the worker cannot supply its result. The old
+    // layout is settled and Live, but it is not the new exchange.
+    for _ in 0..20 {
+        window.draw();
+    }
+    let still_provisional = !placed(&mut window);
+    let shown_seq = window.desk().feed().unwrap().snapshot().seq;
+    drop(held);
+    assert_eq!(shown_seq, 9, "the gate must hold the old feed");
+    assert!(
+        still_provisional,
+        "retained the height of a retired exchange"
+    );
+    assert!(
+        draw_until(&mut window, |w| placed(w)
+            && w.desk().feed().is_some_and(|f| f.snapshot().seq == newest)),
+        "new exchange not placed"
+    );
+    let short = card(&mut window);
+    assert!(short + 100.0 < tall, "old={tall} new={short}");
+    window.desk().panel_shown(false);
+    window.desk().panel_shown(true);
+    assert!(draw_until(&mut window, placed));
+    assert!((card(&mut window) - short).abs() < 1.0);
 }
 
 /// The composer is the last thing on the card: it stays on a low screen.
