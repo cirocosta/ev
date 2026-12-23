@@ -154,9 +154,11 @@ struct Attempt: Equatable {
     /// machine" changes as machines get busy.
     static func next(
         after last: Attempt?, place: Workplace, project: String?, labels: [SessionLabel] = [],
-        live: Bool = false, chosen: URL?, target: URL
+        live: Bool = false, chosen: URL?, target: URL, resolveLabels: (URL) -> [SessionLabel]? = { _ in nil }
     ) -> Attempt {
-        if let last, last.matches(place: place, project: project, labels: labels, live: live, chosen: chosen) {
+        if let last, last.matches(
+            place: place, project: project, labels: labels, live: live, chosen: chosen, resolveLabels: resolveLabels
+        ) {
             return last
         }
         return Attempt(
@@ -166,13 +168,24 @@ struct Attempt: Equatable {
     }
 
     /// Whether a start asking for this is this attempt again: the same
-    /// place, project, chosen label IDs and kind, and no other machine
-    /// picked by hand. The sent label IDs can differ from the chosen IDs.
+    /// place, project, label identity and kind, and no other machine
+    /// picked by hand. A different fleet representative may still name
+    /// the same label on the owner; compare its resolved IDs there.
     func matches(
-        place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?
+        place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?,
+        resolveLabels: (URL) -> [SessionLabel]? = { _ in nil }
     ) -> Bool {
-        self.place == place && self.project == project && self.live == live && (chosen == nil || chosen == machine)
-            && chosenLabelIDs == Set(labels.map(\.id))
+        guard self.place == place, self.project == project, self.live == live, chosen == nil || chosen == machine
+        else { return false }
+        let selected = Set(labels.map(\.id))
+        if chosenLabelIDs == selected { return true }
+        let sent = self.labels ?? []
+        let sentIDs = Set(sent.map(\.id))
+        if sentIDs == selected { return true }
+        guard Set(sent.map(\.name)) == Set(labels.map(\.name)), let resolved = resolveLabels(machine) else {
+            return false
+        }
+        return sentIDs == Set(resolved.map(\.id))
     }
 
     static func next(

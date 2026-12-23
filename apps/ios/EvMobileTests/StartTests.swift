@@ -326,6 +326,33 @@ func aRetryResumesTheRequestItFirstSent() {
     #expect(bare.id != first.id && bare.labels == nil, "none is no field, not an empty list")
 }
 
+/// A refreshed Any Machine picker can replace its representative without
+/// changing the labels resolved on the owner of the uncertain start.
+@Test func aReplacementFleetRepresentativeResumesOnTheOriginalOwner() {
+    let chosen = SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "release")
+    let sent = SessionLabel(id: "project:" + String(repeating: "b", count: 32), name: "release")
+    let replacement = SessionLabel(id: "project:" + String(repeating: "c", count: 32), name: "release")
+    var first = Attempt.next(after: nil, place: .ownFolder, project: nil, labels: [chosen], chosen: nil, target: b)
+    first.labels = [sent]
+    first.uncertain = true
+    let exact = Attempt.next(after: first, place: .ownFolder, project: nil, labels: [sent], chosen: nil, target: a)
+    #expect(exact == first)
+    let mapped = Attempt.next(
+        after: first, place: .ownFolder, project: nil, labels: [replacement], chosen: nil, target: a
+    ) { owner in
+        #expect(owner == b)
+        return [sent]
+    }
+    #expect(mapped == first)
+    let another = Attempt.next(
+        after: first, place: .ownFolder, project: nil, labels: [replacement], chosen: nil, target: a
+    ) { owner in
+        #expect(owner == b)
+        return [replacement]
+    }
+    #expect(another.id != first.id)
+}
+
 /// Two labels can have the same display name while identifying distinct
 /// migrated projects. The picker toggles them by ID, not by name.
 @Test func changingToAnotherLabelWithTheSameNameIsAnotherStart() {

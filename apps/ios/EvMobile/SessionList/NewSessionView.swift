@@ -203,7 +203,15 @@ struct NewSessionView: View {
     }
 
     private func resumes(_ attempt: Attempt, live: Bool) -> Bool {
-        attempt.matches(place: place, project: project, labels: labels, live: live, chosen: machine)
+        attempt.matches(
+            place: place, project: project, labels: labels, live: live, chosen: machine, resolveLabels: labels(on:)
+        )
+    }
+
+    /// Only resolves a changed representative when retry identity needs
+    /// it, on the original owner rather than today's least busy machine.
+    private func labels(on owner: URL) -> [SessionLabel]? {
+        try? model.labels(labels, startingOn: owner)
     }
 
     /// The chosen machine, or the least busy one that answers: fewest
@@ -282,7 +290,7 @@ private extension NewSessionView {
         let live = payload == nil
         var attempt = Attempt.next(
             after: sessionStart.attempt, place: place, project: project, labels: labels, live: live,
-            chosen: machine, target: target.id
+            chosen: machine, target: target.id, resolveLabels: labels(on:)
         )
         let (now, projectID): (StartSettings, String?)
         if let sent = attempt.settings {
