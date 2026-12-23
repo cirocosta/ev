@@ -71,6 +71,7 @@ pub(super) struct Offer {
 }
 
 /// One line of the card: its icon, its ink and its words.
+#[derive(PartialEq)]
 struct Line {
     icon: Icon,
     ink: u8,
@@ -250,6 +251,16 @@ impl Act {
         }
         if offer.methods != self.offer.methods {
             self.method = 0;
+        }
+        // a new obstacle turns Merge off: say it over what went well before.
+        if offer.merge == Merge::Held
+            && offer.standing != self.offer.standing
+            && self
+                .said
+                .as_ref()
+                .is_some_and(|said| said.ink == role::SUCCESS)
+        {
+            self.said = None;
         }
         self.offer = offer;
         self.scope = Some(scope);
@@ -704,10 +715,26 @@ fn unsure(ui: &mut Ui, styles: &Styles, act: &mut Act, ready: bool) {
 mod tests {
     use super::*;
 
+    fn scope() -> Scope {
+        Scope {
+            repository: ev_protocol::git_review::GitHubRepository {
+                web_url: "https://github.com".into(),
+                owner: "example".into(),
+                name: "ev".into(),
+            },
+            machine: Arc::from("alpha"),
+            route: ev_live::DirectoryRoute::staged().0,
+        }
+    }
+
     fn offer(login: Option<&str>) -> Offer {
+        mergeable(login, "clean")
+    }
+
+    fn mergeable(login: Option<&str>, state: &str) -> Offer {
         let read: PullConversation = serde_json::from_value(serde_json::json!({
             "repository":"example/ev",
-            "item":{"number":42,"title":"A change","state":"open","author":{"login":"maya"},"body":"A description","base":{"ref":"main"},"mergeable_state":"clean","actions":{"comment":true,"merge":true}},
+            "item":{"number":42,"title":"A change","state":"open","author":{"login":"maya"},"body":"A description","base":{"ref":"main"},"mergeable_state":state,"actions":{"comment":true,"merge":true}},
             "viewer":login.map(|login|serde_json::json!({"login":login})),
             "head_sha":"a".repeat(40),"merge_methods":["rebase"],
             "comments":[],"reviews":[],"threads":[],"complete":true
@@ -718,19 +745,41 @@ mod tests {
     #[test]
     fn a_merge_question_cannot_survive_a_changed_viewer() {
         let mut act = Act::default();
-        let scope = Scope {
-            repository: ev_protocol::git_review::GitHubRepository {
-                web_url: "https://github.com".into(),
-                owner: "example".into(),
-                name: "ev".into(),
-            },
-            machine: Arc::from("alpha"),
-            route: ev_live::DirectoryRoute::staged().0,
-        };
-        act.offer(offer(Some("alice")), scope.clone());
+        act.offer(offer(Some("alice")), scope());
         act.confirm = Some(Time::default());
-        act.offer(offer(Some("bob")), scope);
+        act.offer(offer(Some("bob")), scope());
         assert!(act.confirm.is_none());
+    }
+
+    #[test]
+    fn a_new_obstacle_is_said_over_what_went_well() {
+        let read = |state| mergeable(Some("alice"), state);
+        let posted = || {
+            Some(Line::new(
+                Icon::CircleCheck,
+                role::SUCCESS,
+                "Comment posted",
+            ))
+        };
+        let mut act = Act::default();
+        act.offer(read("clean"), scope());
+        act.said = posted();
+        act.offer(read("clean"), scope());
+        assert!(act.said.is_some(), "nothing new to say");
+        act.offer(read("dirty"), scope());
+        assert!(act.said.is_none(), "Merge is off and nothing says why");
+        // the reader knew of this one when the comment went out.
+        act.said = posted();
+        act.offer(read("dirty"), scope());
+        assert!(act.said.is_some());
+        // what did not go well stays until it is answered.
+        act.said = Some(Line::new(
+            Icon::CircleAlert,
+            role::TEXT_2,
+            "It may have been posted",
+        ));
+        act.offer(read("behind"), scope());
+        assert!(act.said.is_some());
     }
 
     #[test]
