@@ -27,15 +27,36 @@ const FOLDERS: usize = 20;
 // No transport or follow traffic. The Hub wraps the staged replies exactly
 // as it wraps responses from a remote source.
 #[derive(Default)]
-struct Remote(Mutex<Option<Result<DirectoryListing, RequestError>>>);
+struct Remote {
+    listing: Mutex<Option<Result<DirectoryListing, RequestError>>>,
+    directory: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ev_live::DirectoryUpdate>>>,
+}
 
 impl Source for Remote {
     fn watch(
         &self,
         cancel: CancellationToken,
-        _: Sender<ev_live::DirectoryUpdate>,
+        out: Sender<ev_live::DirectoryUpdate>,
     ) -> BoxFuture<'static, ()> {
-        Box::pin(cancel.cancelled_owned())
+        let updates = self.directory.lock().unwrap().take();
+        Box::pin(async move {
+            let Some(mut updates) = updates else {
+                cancel.cancelled().await;
+                return;
+            };
+            loop {
+                let update = tokio::select! {
+                    () = cancel.cancelled() => return,
+                    update = updates.recv() => update,
+                };
+                let Some(update) = update else {
+                    return;
+                };
+                if out.send(update).await.is_err() {
+                    return;
+                }
+            }
+        })
     }
 
     fn follow(
@@ -53,7 +74,7 @@ impl Source for Remote {
         _: SessionKey,
         path: String,
     ) -> BoxFuture<'static, Result<DirectoryListing, RequestError>> {
-        let reply = self.0.lock().unwrap().take().expect("staged listing");
+        let reply = self.listing.lock().unwrap().take().expect("staged listing");
         if let Ok(listing) = &reply {
             assert_eq!(listing.path, path);
         }
@@ -199,52 +220,77 @@ fn test_window<A: App>(
     })
 }
 
+/// The newer listing adds the session that outranks the Quit action.
+fn palette_listing(count: usize) -> ev_live::DirectoryUpdate {
+    use ev_live::{DirectoryUpdate, SessionStatus, Summary};
+    DirectoryUpdate::Listing {
+        machine: "mac".into(),
+        sessions: (0..count)
+            .map(|i| Summary {
+                key: SessionKey::new("mac", &i.to_string()),
+                title: if i == 1_000 { "Quit" } else { "other" }.into(),
+                status: SessionStatus::Idle,
+                updated_ms: 0,
+                parent: None,
+                depth: 0,
+                cwd: "/work".into(),
+                activity: "".into(),
+                last_turn: None,
+                extra: None,
+            })
+            .collect(),
+    }
+}
+
+/// Wait for the hub's publication without delivering a UI wake or frame.
+fn wait_listing(
+    runtime: &tokio::runtime::Runtime,
+    slot: &ev_live::Slot<ev_live::DirectorySnap>,
+    count: usize,
+) {
+    runtime.block_on(async {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let generation = slot.generation();
+                if slot.load().rows.len() == count {
+                    break;
+                }
+                slot.changed(generation).await;
+            }
+        })
+        .await
+        .expect("directory listing published");
+    });
+}
+
 #[test]
 fn queued_enter_uses_the_directory_of_the_adopting_frame() {
     use ev_host::{Event, Key, KeyEvent, KeyState, TextEvent, Time, code};
-    use ev_live::{DirectorySnap, SessionStatus, Summary};
 
-    let mut script = test_window(Arc::new(Remote::default()), |desk| desk);
+    let (updates, receive) = tokio::sync::mpsc::unbounded_channel();
+    let remote = Remote {
+        directory: Mutex::new(Some(receive)),
+        ..Remote::default()
+    };
+    let mut script = test_window(Arc::new(remote), |desk| desk);
     let window = script.windows()[0];
     let size = (1000., 760.);
     script.send(window, Event::Focus(true));
     assert!(script.resize(window, size, 1.0));
 
-    // Keep machines unchanged. Only the second snapshot has a session
-    // that outranks the Quit action, in a batch too large to build inline.
-    let machines = script.handler().app().sidebar.snapshot().machines.clone();
-    let snapshot = |generation, count| {
-        let mut snap = DirectorySnap::empty();
-        snap.generation = generation;
-        snap.full = true;
-        snap.machines = machines.clone();
-        snap.rows = (0..count)
-            .map(|i| {
-                Arc::new(Summary {
-                    key: SessionKey::new("mac", &i.to_string()),
-                    title: if i == 1_000 { "Quit" } else { "other" }.into(),
-                    status: SessionStatus::Idle,
-                    updated_ms: 0,
-                    parent: None,
-                    depth: 0,
-                    cwd: "/work".into(),
-                    activity: "".into(),
-                    last_turn: None,
-                    extra: None,
-                })
-            })
-            .collect();
-        Arc::new(snap)
-    };
-    script
-        .handler()
-        .app()
-        .wiring
-        .directory()
-        .publish(snapshot(2, 1_000));
+    // Publish through the directory task, not directly into its slot:
+    // the initial sidebar filter reply is another real publisher and can
+    // overwrite a manually staged snapshot with an empty directory.
+    let slot = script.handler().app().wiring.directory().clone();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    updates.send(palette_listing(1_000)).unwrap();
+    wait_listing(&runtime, &slot, 1_000);
     assert!(script.resize(window, size, 1.0));
     let desk = script.handler_mut().app_mut();
-    assert_eq!(desk.sidebar.snapshot().generation, 2);
+    assert_eq!(desk.sidebar.snapshot().rows.len(), 1_000);
     desk.toggle_palette(Scope::All);
     desk.palette_mut().unwrap().settle();
     assert!(script.resize(window, size, 1.0));
@@ -271,15 +317,13 @@ fn queued_enter_uses_the_directory_of_the_adopting_frame() {
         std::thread::yield_now();
     }
     let build = park_work(palette, "build");
-    script
-        .handler()
-        .app()
-        .wiring
-        .directory()
-        .publish(snapshot(3, 1_100));
+    updates.send(palette_listing(1_100)).unwrap();
+    // Do not deliver a wake or a frame until the new directory is in
+    // the slot, while the old completed rank still waits for adoption.
+    wait_listing(&runtime, &slot, 1_100);
     assert!(script.resize(window, size, 1.0));
     let desk = script.handler_mut().app_mut();
-    assert_eq!(desk.sidebar.snapshot().generation, 3);
+    assert_eq!(desk.sidebar.snapshot().rows.len(), 1_100);
     assert!(
         !desk.quit_requested(),
         "ran Quit from the previous snapshot"
@@ -352,7 +396,7 @@ impl Fixture {
 
     fn queue(&mut self, listing: DirectoryListing) -> u64 {
         let path = listing.path.clone();
-        *self.remote.0.lock().unwrap() = Some(Ok(listing));
+        *self.remote.listing.lock().unwrap() = Some(Ok(listing));
         let key = self.key.clone();
         let desk = self.desk();
         let (ticket, refresh) = desk
@@ -435,7 +479,8 @@ fn a_refused_picker_read_does_not_project_or_submit_names() {
     let crawl = &mut fixture.desk().picker_crawl;
     crawl.reads.push((ticket, true));
     crawl.folders += 1;
-    *fixture.remote.0.lock().unwrap() = Some(Err(RequestError::new("too many file requests")));
+    *fixture.remote.listing.lock().unwrap() =
+        Some(Err(RequestError::new("too many file requests")));
     let desk = fixture.desk();
     let (tx, rx) = mpsc::channel();
     desk.hub()
