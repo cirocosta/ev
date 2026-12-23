@@ -133,6 +133,11 @@ fn installed_with_find() -> (Rig, Weak<Document>) {
             .and_then(|p| p.search())
             .is_some_and(|s| !s.scanning() && s.set().len() == 700)
     });
+    // Finish setup retirements before holding and measuring the close.
+    rig.settle("preview setup retirements finished", |desk| {
+        let stats = desk.preview_retirement_stats();
+        stats.pending == 0 && stats.worker_drops == stats.queued
+    });
     let document =
         std::sync::Arc::downgrade(rig.desk().shown_preview().expect("preview").document());
     rig.desk().hold_preview_retirement(true);
@@ -154,7 +159,8 @@ fn whole_preview_released(
     );
     rig.desk().hold_preview_retirement(false);
     rig.settle("the worker destroyed the whole preview", |desk| {
-        desk.preview_retirement_stats().worker_drops > before.worker_drops
+        let stats = desk.preview_retirement_stats();
+        stats.worker_drops > before.worker_drops && stats.pending == before.pending
     });
     assert!(document.upgrade().is_none());
     let after = rig.desk().preview_retirement_stats();
