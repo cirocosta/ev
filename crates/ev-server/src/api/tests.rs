@@ -2388,11 +2388,13 @@ async fn schedule_cancel_checks_revision_and_revokes() {
 #[tokio::test]
 async fn schedule_revise_is_authenticated_revision_guarded_and_replayable() {
     let (_root, app) = fixture(true);
+    // a schedule may last a year at most, so these follow the clock.
+    let base = unix_now() + 3600;
     let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
     let id = "a".repeat(32);
     let create = json!({"id":id,"session":assistant["id"],"incarnation":assistant["incarnation"],
-        "first_due":2000000000_i64,"interval":60,"revision":1,"instruction":"before",
-        "expires":2100000000_i64});
+        "first_due":base,"interval":60,"revision":1,"instruction":"before",
+        "expires":base + 86400});
     assert_eq!(
         request(app.clone(), "POST", "/v1/schedules", &create.to_string())
             .await
@@ -2412,7 +2414,7 @@ async fn schedule_revise_is_authenticated_revision_guarded_and_replayable() {
         StatusCode::OK
     );
     let revise = format!("{path}/revise");
-    let edit = json!({"revision":1,"first_due":2000000010_i64,"interval":90,"instruction":"after","expires":2100000001_i64});
+    let edit = json!({"revision":1,"first_due":base + 10,"interval":90,"instruction":"after","expires":base + 86401});
     let (_network_root, network) = fixture(false);
     let denied = crate::router(network.clone())
         .oneshot(
@@ -2433,7 +2435,7 @@ async fn schedule_revise_is_authenticated_revision_guarded_and_replayable() {
     let observed = value(request(app.clone(), "GET", &path, "").await).await;
     assert_eq!(observed["interval"]["revision"], 2);
     assert_eq!(observed["interval"]["paused"], true);
-    assert_eq!(observed["interval"]["next_due"], 2000000010_i64);
+    assert_eq!(observed["interval"]["next_due"], base + 10);
     assert_eq!(observed["next_run"], Value::Null);
     let replay = request(app.clone(), "POST", &revise, &edit.to_string()).await;
     assert_eq!(replay.status(), StatusCode::OK);
@@ -2468,6 +2470,8 @@ async fn schedule_revise_is_authenticated_revision_guarded_and_replayable() {
 #[tokio::test]
 async fn schedule_creation_requires_the_observed_assistant() {
     let (_root, app) = fixture(true);
+    // a schedule may last a year at most, so these follow the clock.
+    let base = unix_now() + 3600;
     let empty = request(app.clone(), "GET", "/v1/schedules", "").await;
     assert_eq!(empty.status(), StatusCode::OK);
     assert_eq!(
@@ -2478,8 +2482,8 @@ async fn schedule_creation_requires_the_observed_assistant() {
     let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
     let id = "a".repeat(32);
     let mut body = json!({"id":id,"session":assistant["id"],"incarnation":assistant["incarnation"],
-        "first_due":2000000000_i64,"interval":60,"revision":1,"instruction":"check",
-        "expires":2100000000_i64});
+        "first_due":base,"interval":60,"revision":1,"instruction":"check",
+        "expires":base + 86400});
     let correct = body.clone();
     let (_network_root, network) = fixture(false);
     let denied = crate::router(network.clone())
@@ -2543,8 +2547,8 @@ async fn schedule_creation_requires_the_observed_assistant() {
     let list = value(request(app.clone(), "GET", "/v1/schedules", "").await).await;
     assert_eq!(list["schedules"].as_array().unwrap().len(), 1);
     assert_eq!(list["schedules"][0]["id"], id);
-    assert_eq!(list["schedules"][0]["interval"]["next_due"], 2000000000_i64);
-    assert_eq!(list["schedules"][0]["next_run"], 2000000000_i64);
+    assert_eq!(list["schedules"][0]["interval"]["next_due"], base);
+    assert_eq!(list["schedules"][0]["next_run"], base);
     let after = format!("/v1/schedules?after={id}");
     assert_eq!(
         value(request(app.clone(), "GET", &after, "").await).await["schedules"],
@@ -2552,7 +2556,7 @@ async fn schedule_creation_requires_the_observed_assistant() {
     );
     let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
     let original = store.read().unwrap().unwrap();
-    store.set_revision(&original, 2, 2000000001).unwrap();
+    store.set_revision(&original, 2, base + 1).unwrap();
     let modified = store.read().unwrap();
     let retry = request(app.clone(), "POST", "/v1/schedules", &correct.to_string()).await;
     assert_eq!(retry.status(), StatusCode::OK);
@@ -2561,11 +2565,11 @@ async fn schedule_creation_requires_the_observed_assistant() {
     for (field, replacement) in [
         ("session", json!("b".repeat(32))),
         ("incarnation", json!("b".repeat(32))),
-        ("first_due", json!(2000000001_i64)),
+        ("first_due", json!(base + 1_i64)),
         ("interval", json!(61)),
         ("revision", json!(2)),
         ("instruction", json!("changed")),
-        ("expires", json!(2100000001_i64)),
+        ("expires", json!(base + 86401)),
     ] {
         let mut changed = correct.clone();
         changed[field] = replacement;
@@ -2592,6 +2596,7 @@ async fn schedule_creation_requires_the_observed_assistant() {
 
 #[tokio::test]
 async fn restart_discovers_active_grants_without_rewriting_targets() {
+    let base = unix_now() + 3600;
     for case in [
         "active",
         "paused",
@@ -2603,8 +2608,8 @@ async fn restart_discovers_active_grants_without_rewriting_targets() {
         let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
         let id = "a".repeat(32);
         let body = json!({"id":id,"session":assistant["id"],"incarnation":assistant["incarnation"],
-            "first_due":2000000000_i64,"interval":60,"revision":1,"instruction":"check",
-            "expires":2100000000_i64});
+            "first_due":base,"interval":60,"revision":1,"instruction":"check",
+            "expires":base + 86400});
         assert_eq!(
             request(app.clone(), "POST", "/v1/schedules", &body.to_string())
                 .await
@@ -2623,7 +2628,7 @@ async fn restart_discovers_active_grants_without_rewriting_targets() {
             } else {
                 assistant["id"].as_str().unwrap().to_owned()
             };
-            let expires = if case == "expired" { 2 } else { 2100000000 };
+            let expires = if case == "expired" { 2 } else { base + 86400 };
             store
                 .grant(
                     &previous,
@@ -4151,6 +4156,13 @@ fn fixture_for_owner(trusted: bool, owner: ev_protocol::OwnerDomain) -> (tempfil
     app.trusted = trusted;
     (root, app)
 }
+fn unix_now() -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    i64::try_from(now.as_secs()).unwrap()
+}
+
 async fn request(app: App, method: &str, path: &str, body: &str) -> Response {
     let request = Request::builder()
         .method(method)
