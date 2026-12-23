@@ -243,6 +243,7 @@ impl Find {
         self.results = None;
         self.asked = None;
         self.active = None;
+        self.preview_from = None;
     }
 
     /// Whether the query has matches in `revision`: Previous and Next

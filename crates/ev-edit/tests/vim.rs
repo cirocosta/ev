@@ -451,6 +451,17 @@ fn a_reload_forgets_where_the_old_text_matched() {
 }
 
 #[test]
+fn a_reload_during_a_search_keeps_the_line_it_was_asked_for() {
+    let mut d = doc("aaaa foo\nb\nfoo");
+    d.vim_keys("G");
+    d.set_find_query("foo");
+    d.load("foo\nfoo\nfoo\n", 3);
+    d.find_maintain();
+    d.find_wait();
+    assert_eq!(d.cursor(), "foo\nfoo\n".len());
+}
+
+#[test]
 fn a_paste_into_a_read_only_document_leaves_the_cursor() {
     let mut d = doc("éé");
     d.set_read_only(true);
