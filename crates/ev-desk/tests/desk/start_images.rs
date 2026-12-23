@@ -426,7 +426,14 @@ fn home_goal_with_a_photo_refuses_creation_until_the_photo_is_removed() {
     assert_eq!(rig.desk().home_chips().len(), 1);
     assert!(rig.center_of("Goals cannot include photos. Remove the photos to set a goal, or send them in a message.").is_some());
     local_only(&ledger);
+    // Preparation changes the chip label and moves the Remove button.
+    rig.settle("the photo chip is prepared", |desk| {
+        desk.home_chips()
+            .first()
+            .is_some_and(|c| c.state == State::Local)
+    });
     rig.click_label("Remove");
+    assert!(rig.desk().home_chips().is_empty());
     rig.click_label("New session message");
     rig.enter(false);
     rig.settle("the goal is set after removing the photo", |_| {
