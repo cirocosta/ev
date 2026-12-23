@@ -215,15 +215,24 @@ fn a_streamed_chunk_shows_in_the_frame_after_it_is_taken_and_the_answer_replaces
         .unwrap()
         .view()
         .set_budget(Duration::ZERO, Duration::ZERO);
+    let mut previous = "Hello";
     for (offset, delta, whole) in [
         (5, ", world", "Hello, world"),
         (12, " again", "Hello, world again"),
     ] {
         bus.append(&text_frame(offset, delta));
         take_chunk(&mut rig, whole);
-        assert!(one_frame(&mut rig), "the prepared row asks for a frame");
+        let retained = screen::row(&mut rig, tail[0].1).expect("still on screen");
+        assert_eq!(retained.line(), previous, "no blank frame while growing");
+        assert!(rig.pool.run_pending(usize::MAX) > 0);
+        assert!(rig.script.wake_pending(), "the prepare wakes the window");
+        assert!(
+            rig.script.frame_now(rig.window),
+            "the prepared row asks for a frame"
+        );
         let grown = screen::row(&mut rig, tail[0].1).expect("still on screen");
         assert_eq!(grown.line(), whole, "the frame after it was taken shows it");
+        previous = whole;
     }
 
     // the recorded answer takes the stream's row
