@@ -295,6 +295,30 @@ final class SessionsModel {
         }.byName
     }
 
+    /// A changed representative is evidence only on the original pairing.
+    /// Unlike a new start, comparison never invents a fallback label ID.
+    /// An exact known ID can be another label; a foreign ID can identify a
+    /// sent label only if that name unambiguously refers to it on the owner.
+    func labelsForRetry(_ chosen: [SessionLabel], after attempt: Attempt) -> [SessionLabel]? {
+        guard let pairing = attempt.pairing,
+              let owner = machines.first(where: { $0.client.endpoint == pairing }),
+              owner.error == nil, owner.info?.hasSessionLabels == true
+        else { return nil }
+        let known = labels(on: attempt.machine)
+        let sent = Set((attempt.labels ?? []).map(\.id))
+        var resolved: [SessionLabel] = []
+        for label in chosen {
+            if sent.contains(label.id) || known.contains(where: { $0.id == label.id }) {
+                resolved.append(label)
+            } else {
+                let named = known.filter { $0.name == label.name }
+                guard named.count == 1, sent.contains(named[0].id) else { return nil }
+                resolved.append(named[0])
+            }
+        }
+        return resolved
+    }
+
     /// While a finger is on the list, rows keep their places and only
     /// their contents change, so nothing jumps out from under a tap.
     var holdingOrder = false {

@@ -340,14 +340,14 @@ func aRetryResumesTheRequestItFirstSent() {
     let mapped = Attempt.next(
         after: first, place: .ownFolder, project: nil, labels: [replacement], chosen: nil, target: a
     ) { owner in
-        #expect(owner == b)
+        #expect(owner.machine == b)
         return [sent]
     }
     #expect(mapped == first)
     let another = Attempt.next(
         after: first, place: .ownFolder, project: nil, labels: [replacement], chosen: nil, target: a
     ) { owner in
-        #expect(owner == b)
+        #expect(owner.machine == b)
         return [replacement]
     }
     #expect(another.id != first.id)

@@ -204,20 +204,20 @@ struct NewSessionView: View {
 
     private func resumes(_ attempt: Attempt, live: Bool) -> Bool {
         attempt.matches(
-            place: place, project: project, labels: labels, live: live, chosen: machine, resolveLabels: labels(on:)
+            place: place, project: project, labels: labels, live: live, chosen: machine, resolveLabels: labels(after:)
         )
     }
 
     /// Only resolves a changed representative when retry identity needs
     /// it, on the original owner rather than today's least busy machine.
-    private func labels(on owner: URL) -> [SessionLabel]? {
-        try? model.labels(labels, startingOn: owner)
+    private func labels(after attempt: Attempt) -> [SessionLabel]? {
+        model.labelsForRetry(labels, after: attempt)
     }
 
     private func checkLabelRetry(live: Bool) throws {
         guard let saved = sessionStart.created?.attempt ?? sessionStart.attempt else { return }
         if saved.match(
-            place: place, project: project, labels: labels, live: live, chosen: machine, resolveLabels: labels(on:)
+            place: place, project: project, labels: labels, live: live, chosen: machine, resolveLabels: labels(after:)
         ) == .unresolved {
             throw StartRefusal(
                 "Cannot verify the changed labels. Reconnect the original machine or restore the selection."
@@ -302,7 +302,7 @@ private extension NewSessionView {
         let live = payload == nil
         var attempt = Attempt.next(
             after: sessionStart.attempt, place: place, project: project, labels: labels, live: live,
-            chosen: machine, target: target.id, resolveLabels: labels(on:)
+            chosen: machine, target: target.id, resolveLabels: labels(after:)
         )
         let (now, projectID): (StartSettings, String?)
         if let sent = attempt.settings {
