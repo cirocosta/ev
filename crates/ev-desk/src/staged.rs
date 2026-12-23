@@ -648,7 +648,7 @@ fn journal(turns: &[(String, String)]) -> Vec<ev_protocol::Event> {
 fn journal_lines(id: &str, title: &str, turns: &[(String, String)]) -> Vec<serde_json::Value> {
     let mut lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-        "id": id, "cwd": "/work/deploy", "title": title,
+        "id": id, "incarnation": "staged", "cwd": "/work/deploy", "title": title,
         "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
     ];
     let mut seq = 1;
