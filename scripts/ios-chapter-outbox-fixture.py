@@ -117,8 +117,6 @@ class Fixture(BaseHTTPRequestHandler):
             self.events(path.path.split("/")[-2], int(parse_qs(path.query).get("after", ["0"])[0]))
         elif PLAN_COMMENT and path.path == f"{SESSIONS}/{OLD}/file":
             self.reply({"path": f".ev.local/plans/{OLD}.md", "version": "fixture-plan", "content": "Verify the rollback."})
-        elif path.path == "/v1/projects":
-            self.reply([])
         elif path.path == "/v1/models":
             self.reply({})
         elif (SCHEDULES or SCHEDULE_RETRY) and path.path == "/v1/schedules":
