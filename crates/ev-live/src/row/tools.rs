@@ -113,6 +113,7 @@ pub fn verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
             "Read session identity",
         ),
         "session_list" => ("list sessions", "Listing sessions", "Listed sessions"),
+        "session_inspect" => ("inspect", "Inspecting", "Inspected"),
         "session_read" => (
             "read session records",
             "Reading session records",

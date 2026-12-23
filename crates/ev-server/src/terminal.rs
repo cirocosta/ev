@@ -283,6 +283,17 @@ impl Manager {
         }
         Ok(())
     }
+    /// Called under the session owner lock. Terminal creation takes the
+    /// registry first, so report uncertainty as busy instead of waiting.
+    pub(crate) fn idle_for_delegated_archive(&self, session: &Arc<ev_session::Session>) -> bool {
+        self.registry.try_lock().is_ok_and(|registry| {
+            !registry
+                .owners
+                .values()
+                .any(|owner| Arc::ptr_eq(owner, session))
+        })
+    }
+
     /// Closes the terminals of `session`, which was archived or deleted:
     /// its shells would run on in a directory that may be gone, and hold
     /// their places against the limit.

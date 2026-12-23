@@ -420,6 +420,12 @@ fn make_app(
     let notice_queue = Arc::new(notifications::Queue::new());
     let callback = notice_queue.clone();
     let mut session_config = ev_session::Config::new(config.state_dir.join("sessions"));
+    session_config.owner_domain = Some(owner_domain.clone());
+    let terminals = Arc::<terminal::Manager>::default();
+    let archive_terminals = terminals.clone();
+    session_config.archive_terminal_idle = Some(Arc::new(move |session| {
+        archive_terminals.idle_for_delegated_archive(session)
+    }));
     let daemon = Arc::new(ev_remote::tailnet::Daemon::new());
     let discovery = Arc::new(ev_remote::discovery::Discovery::new(daemon.clone()));
     let workers = Arc::new(OnceLock::new());
@@ -522,7 +528,7 @@ fn make_app(
         tailnet_address: OnceLock::new(),
         targets,
         voice: Arc::new(OnceLock::new()),
-        terminals: Arc::default(),
+        terminals,
         handlers: Arc::new(tokio::sync::Semaphore::new(api::BLOCKING_HANDLERS)),
         transfers: Arc::new(tokio::sync::Semaphore::new(api::LONG_WORKERS)),
         volume_jobs: stream::VolumeJobs::default(),

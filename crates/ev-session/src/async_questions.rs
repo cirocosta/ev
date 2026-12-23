@@ -127,12 +127,54 @@ impl Session {
         client: &str,
         request: &Request,
     ) -> Result<Receipt> {
+        let mut owner = lock(&self.inner);
+        let (receipt, start_turn) =
+            self.question_operation_locked(&mut owner, client, request, None)?;
+        drop(owner);
+        if start_turn {
+            self.start_turn();
+        }
+        Ok(receipt)
+    }
+
+    /// Admit an already-authorized delegated reply. The caller must authenticate
+    /// the origin and authorize this exact request before entering this method.
+    #[cfg(test)]
+    pub(super) fn delegated_question_operation(
+        self: &Arc<Self>,
+        domain: &ev_protocol::OwnerDomain,
+        origin: &str,
+        request: &Request,
+    ) -> Result<Receipt> {
+        if &request.target.owner != domain
+            || origin.trim().is_empty()
+            || request.take_control
+            || !matches!(request.action, Action::Reply { .. })
+        {
+            return Err(SessionError::invalid("invalid delegated async reply"));
+        }
+        let mut owner = lock(&self.inner);
+        let (receipt, start_turn) =
+            self.question_operation_locked(&mut owner, origin, request, Some(origin))?;
+        drop(owner);
+        if start_turn {
+            self.start_turn();
+        }
+        Ok(receipt)
+    }
+
+    pub(super) fn question_operation_locked(
+        &self,
+        owner: &mut Inner,
+        client: &str,
+        request: &Request,
+        origin: Option<&str>,
+    ) -> Result<(Receipt, bool)> {
         if !aq::valid_id(&request.operation_id) || !aq::valid_id(&request.target.question) {
             return Err(SessionError::invalid(
                 "operation and question require lowercase 32-hex IDs",
             ));
         }
-        let mut owner = lock(&self.inner);
         let check_target = |owner: &Inner| {
             if owner.unloaded || owner.state.archive.is_some() {
                 return Err(SessionError::closed());
@@ -146,11 +188,12 @@ impl Session {
             }
             Self::admit_action(owner, client)
         };
-        check_target(&owner)?;
+        check_target(owner)?;
         let matches = |op: &Operation| {
             op.question == request.target.question
                 && op.operation_id == request.operation_id
                 && op.action == request.action
+                && op.origin.as_deref() == origin
         };
         let receipt = |op: &Operation, seq| {
             if matches(op) {
@@ -162,7 +205,7 @@ impl Session {
             }
         };
         if let Some((op, seq)) = owner.state.view.async_operation(&request.operation_id) {
-            return receipt(op, seq);
+            return receipt(op, seq).map(|receipt| (receipt, false));
         }
         if owner.broken.is_some() {
             if !owner
@@ -172,10 +215,10 @@ impl Session {
                 .and_then(as_operation)
                 .is_some_and(|op| matches(&op))
             {
-                return Err(check_loaded(&owner).expect_err("broken session"));
+                return Err(check_loaded(owner).expect_err("broken session"));
             }
-            self.repair_storage_pending(&mut owner)?;
-            check_target(&owner)?;
+            self.repair_storage_pending(owner)?;
+            check_target(owner)?;
             return owner
                 .state
                 .view
@@ -183,9 +226,15 @@ impl Session {
                 .ok_or_else(|| {
                     SessionError::conflict("async operation did not survive storage repair")
                 })
-                .and_then(|(op, seq)| receipt(op, seq));
+                .and_then(|(op, seq)| receipt(op, seq))
+                .map(|receipt| (receipt, false));
         }
-        let transfer = self.admit_with_control(&owner, client, request.take_control)?;
+        let transfer = if origin.is_some() {
+            Self::admit_action(owner, client)?;
+            false
+        } else {
+            self.admit_with_control(owner, client, request.take_control)?
+        };
         if let Action::Reply { answers } = &request.action
             && let Some(card) = owner.state.view.async_card(&request.target.question)
             && card.status == aq::Status::Open
@@ -196,6 +245,7 @@ impl Session {
             question: request.target.question.clone(),
             operation_id: request.operation_id.clone(),
             action: request.action.clone(),
+            origin: origin.map(str::to_owned),
             input: (!matches!(request.action, Action::Close)).then(new_id),
         };
         let record = Record::Operation(op.clone());
@@ -205,21 +255,11 @@ impl Session {
             .check_async_record(&record)
             .map_err(SessionError::conflict)?;
         let result = op.receipt(owner.state.last_seq + 1);
-        self.append(
-            &mut owner,
-            aq::EVENT,
-            KEY,
-            json!(record),
-            AppendClass::Normal,
-        )?;
+        self.append(owner, aq::EVENT, KEY, json!(record), AppendClass::Normal)?;
         if transfer {
-            self.claim_locked(&mut owner, client);
+            self.claim_locked(owner, client);
         }
-        drop(owner);
-        if op.input.is_some() {
-            self.start_turn();
-        }
-        Ok(result)
+        Ok((result, op.input.is_some()))
     }
 }
 

@@ -4,6 +4,8 @@ use ev_protocol::{MetaChange, model::ToolCall};
 use ev_tools::{ToolResult, sessions};
 use sha2::{Digest as _, Sha256};
 
+mod delegated;
+
 impl Session {
     pub(super) fn session_update(
         &self,
@@ -16,6 +18,10 @@ impl Session {
             Ok(update) => update,
             Err(error) => return self.record(tool_message(call, ToolResult::failure(error))),
         };
+        if let Some(edits) = update.edits {
+            let result = self.delegated_metadata(call, &edits, cancel);
+            return self.record(tool_message(call, result));
+        }
         let request = format!(
             "{:x}",
             Sha256::digest(format!("session_update/{}/{}", self.id(), call.id))
@@ -131,6 +137,7 @@ impl Session {
                 request: change.request.clone(),
                 proposal: change.proposal.clone(),
                 session_authored: true,
+                delegated: None,
             };
             self.append(
                 &mut owner,

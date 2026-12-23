@@ -18,7 +18,11 @@ use ev_protocol::peer::{
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 
+mod inspect;
 mod policy;
+pub(crate) use policy::{
+    allow_delegated_archive, allow_delegated_metadata, allow_delegated_submit,
+};
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -85,6 +89,7 @@ struct Folds {
 pub(crate) struct Folded {
     summary: PeerSummary,
     identity: CoordinationIdentity,
+    inspection: Value,
     pub(crate) incarnation: Option<String>,
     pub(crate) lines: Vec<Bytes>,
     bytes: usize,
@@ -134,6 +139,11 @@ impl Passive {
     }
 }
 
+enum PassiveProjection<'a> {
+    Loaded(&'a Inner),
+    Folded(&'a Folded),
+}
+
 impl Manager {
     /// Reads committed state without loading or recovering an unloaded
     /// session: its summary with delegation edges, and its records.
@@ -152,25 +162,36 @@ impl Manager {
         id: &str,
         read: impl FnOnce(PeerSummary, &CoordinationIdentity, &[Bytes]) -> T,
     ) -> Result<T> {
+        self.passive_project(id, |projection| match projection {
+            PassiveProjection::Loaded(owner) => read(
+                summary(&owner.state),
+                &coordination_identity(&owner.state),
+                owner.journal.lines(),
+            ),
+            PassiveProjection::Folded(folded) => {
+                read(folded.summary.clone(), &folded.identity, &folded.lines)
+            }
+        })
+    }
+
+    fn passive_project<T>(
+        &self,
+        id: &str,
+        read: impl FnOnce(PassiveProjection<'_>) -> T,
+    ) -> Result<T> {
         validate_id(id)?;
         if let Some(session) = self.loaded(id) {
             let owner = lock(&session.inner);
             if owner.state.delete.is_some() {
                 return Err(SessionError::not_found());
             }
-            // journal records exclude a write whose durability is uncertain.
-            return Ok(read(
-                summary(&owner.state),
-                &coordination_identity(&owner.state),
-                owner.journal.lines(),
-            ));
+            if !owner.unloaded {
+                // Journal records exclude a write whose durability is uncertain.
+                return Ok(read(PassiveProjection::Loaded(&owner)));
+            }
         }
         let folded = self.folded(id)?;
-        Ok(read(
-            folded.summary.clone(),
-            &folded.identity,
-            &folded.lines,
-        ))
+        Ok(read(PassiveProjection::Folded(&folded)))
     }
 
     /// The journal of an unloaded session, folded once for each version of
@@ -205,11 +226,15 @@ impl Manager {
             + identity.parent.as_ref().map_or(0, |parent| {
                 parent.session.len() + parent.machine.len() + parent.call.len()
             });
+        let inspection = inspect::durable(&state);
         let folded = std::sync::Arc::new(Folded {
             summary: summary(&state),
             identity,
             incarnation: state.session["incarnation"].as_str().map(str::to_owned),
-            bytes: lines.iter().map(Bytes::len).sum::<usize>() + identity_bytes,
+            bytes: lines.iter().map(Bytes::len).sum::<usize>()
+                + identity_bytes
+                + inspection.to_string().len(),
+            inspection,
             lines,
         });
         self.passive.insert(id, stamp, folded.clone());
@@ -516,6 +541,10 @@ fn info_summary(info: &Value) -> PeerSummary {
         ),
         cwd: ev_tools::cap_at(text(info, "cwd"), 2048),
         status: text(info, "status").into(),
+        project: info["project_id"]
+            .as_str()
+            .filter(|p| p.len() <= 255)
+            .map(str::to_owned),
         parent: serde_json::from_value(info["parent"].clone())
             .ok()
             .flatten(),
@@ -620,6 +649,7 @@ pub(crate) fn origin(m: &Value) -> &'static str {
             ev_protocol::INPUT_FROM_VOICE => "voice",
             ev_protocol::INPUT_FROM_NOTIFICATION => "notification",
             ev_protocol::INPUT_FROM_GOAL => "goal",
+            from if ev_protocol::delegated_input_source(from).is_some() => "delegated_input",
             _ => "generated",
         },
         _ => "generated",

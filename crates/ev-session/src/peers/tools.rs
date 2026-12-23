@@ -40,6 +40,24 @@ impl Session {
             args::LIST => args::parse_list(value)
                 .map_err(tool_error)
                 .and_then(|request| self.list_peers(call, &request, cancel)),
+            args::ARCHIVE_PREVIEW => args::parse_archive_preview(value)
+                .map_err(tool_error)
+                .map(|request| self.archive_preview(call, &request, cancel)),
+            args::ARCHIVE_APPLY => args::parse_archive_apply(value)
+                .map_err(tool_error)
+                .and_then(|request| self.delegated_archive_apply(call, &request, cancel)),
+            args::ANSWER if value.get("kind").is_some() => args::parse_async_card_answer(value)
+                .map_err(tool_error)
+                .and_then(|request| self.delegated_async_answer(call, &request, cancel)),
+            args::ANSWER => args::parse_answer(value)
+                .map_err(tool_error)
+                .and_then(|request| self.delegated_answer(call, &request, cancel)),
+            args::SUBMIT => args::parse_submit(value)
+                .map_err(tool_error)
+                .and_then(|request| self.delegated_submit(call, &request, cancel)),
+            args::INSPECT => args::parse_inspect(value)
+                .map_err(tool_error)
+                .and_then(|target| self.inspect_peer(call, &target, cancel)),
             args::READ => args::parse_read(value)
                 .map_err(tool_error)
                 .and_then(|request| self.read_peer(call, &request, cancel)),
@@ -290,11 +308,18 @@ impl Session {
                 self.remote()?
                     .peer_list(&machine, request.after, request.limit, cancel)?
             };
+            let filter = ListFilter::new(request);
+            let mut unknown = 0;
+            list.sessions
+                .retain(|summary| filter.select(summary, !machine.is_empty(), &mut unknown));
             for summary in &mut list.sessions {
                 summary.machine.clone_from(&machine);
             }
             let mut value = json!(list);
             value["scope"] = json!("machine");
+            if unknown != 0 {
+                value["project_filter_unknown"] = json!(unknown);
+            }
             return Ok(value);
         }
         let tree = self.tree(cancel);
@@ -302,24 +327,99 @@ impl Session {
             .unwrap_or(usize::MAX)
             .min(tree.members.len());
         let end = (start + request.limit).min(tree.members.len());
+        let filter = ListFilter::new(request);
+        let mut unknown = 0;
         let sessions: Vec<Value> = tree.members[start..end]
             .iter()
-            .map(|member| match self.peer_page(member, 0, 0, cancel) {
+            .filter_map(|member| match self.peer_page(member, 0, 0, cancel) {
                 Ok(page) => {
                     let mut summary = page.session;
                     summary.children.clear();
                     summary.machine.clone_from(&member.machine);
-                    json!(summary)
+                    filter.select(&summary, !member.machine.is_empty(), &mut unknown).then(|| json!(summary))
                 }
-                Err(error) => {
-                    json!({"session":member.session,"machine":member.machine,"error":error.message})
-                }
+                Err(error) => Some(json!({"session":member.session,"machine":member.machine,"error":error.message})),
             })
             .collect();
-        Ok(json!({
+        let mut value = json!({
             "scope":"tree","verified":tree.verified,"root":tree.root,"sessions":sessions,
             "next_after":end,"has_more":end < tree.members.len(),"note":tree.note,
-        }))
+        });
+        if unknown != 0 {
+            value["project_filter_unknown"] = json!(unknown);
+        }
+        Ok(value)
+    }
+
+    fn archive_preview(
+        &self,
+        call: &ToolCall,
+        request: &args::ArchivePreview,
+        cancel: &AtomicBool,
+    ) -> Value {
+        let results: Vec<_> = request
+            .sessions
+            .iter()
+            .map(|id| {
+                let address = PeerAddress {
+                    machine: String::new(),
+                    session: id.clone(),
+                };
+                self.authorize_peer_read(
+                    call,
+                    &address,
+                    &format!("preview archiving local session {id} while preserving its workspace"),
+                    cancel,
+                )
+                .and_then(|_| self.delegated_archive_preview_row(id))
+                .unwrap_or_else(
+                    |error| json!({"session":id,"status":"refused","message":error.message}),
+                )
+            })
+            .collect();
+        json!({"results":results})
+    }
+
+    fn inspect_peer(
+        &self,
+        call: &ToolCall,
+        target: &args::Target,
+        cancel: &AtomicBool,
+    ) -> Result<Value> {
+        let target = self.normalize(target.address());
+        if !target.machine.is_empty() {
+            return Err(SessionError::unavailable(
+                "exact inspection currently supports this server only; use session_read for remote public records",
+            ));
+        }
+        self.authorize_peer_read(
+            call,
+            &target,
+            &format!(
+                "inspect session {} on this machine, including its metadata and outstanding work",
+                target.session
+            ),
+            cancel,
+        )?;
+        self.manager()?.inspect_peer(&target.session)
+    }
+
+    fn authorize_peer_read(
+        &self,
+        call: &ToolCall,
+        target: &PeerAddress,
+        effect: &str,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        let related = self.tree(cancel).contains(target);
+        if !related
+            && Sessions::load(&self.config.config_directory)?
+                .read_outside_tree
+                .check("read_outside_tree")?
+        {
+            self.confirm(call, effect, cancel)?;
+        }
+        Ok(related)
     }
 
     fn read_peer(
@@ -332,24 +432,10 @@ impl Session {
             return self.read_report(&request.target.session, request.after, cancel);
         }
         let target = self.normalize(request.target.address());
-        let related = self.tree(cancel).contains(&target);
-        if !related
-            && Sessions::load(&self.config.config_directory)?
-                .read_outside_tree
-                .check("read_outside_tree")?
-        {
-            self.confirm(
-                call,
-                &format!(
-                    "read public records of session {} on {}, outside this task tree (after seq {}, up to {} records)",
-                    target.session,
-                    route_label(&target.machine),
-                    request.after,
-                    request.limit
-                ),
-                cancel,
-            )?;
-        }
+        let related = self.authorize_peer_read(call, &target, &format!(
+            "read public records of session {} on {}, outside this task tree (after seq {}, up to {} records)",
+            target.session, route_label(&target.machine), request.after, request.limit
+        ), cancel)?;
         let mut page = self.peer_page(&target, request.after, request.limit, cancel)?;
         page.session.children.clear();
         let mut value = json!(page);
@@ -982,6 +1068,44 @@ fn bounded(text: String, failed: bool) -> ToolResult {
     }
 }
 
+struct ListFilter<'a> {
+    request: &'a args::ListRequest,
+    cutoff: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl<'a> ListFilter<'a> {
+    fn new(request: &'a args::ListRequest) -> Self {
+        Self {
+            request,
+            cutoff: request
+                .older_than_seconds
+                .map(|seconds| chrono::Utc::now() - chrono::TimeDelta::seconds(i64::from(seconds))),
+        }
+    }
+
+    fn select(&self, summary: &peer::PeerSummary, remote: bool, unknown: &mut usize) -> bool {
+        let matches_other_filters = self
+            .request
+            .status
+            .is_none_or(|status| summary.status == status.as_str())
+            && self.cutoff.is_none_or(|cutoff| {
+                chrono::DateTime::parse_from_rfc3339(&summary.updated)
+                    .is_ok_and(|updated| updated <= cutoff)
+            });
+        if !matches_other_filters {
+            return false;
+        }
+        let Some(project) = &self.request.project else {
+            return true;
+        };
+        if remote && summary.project.is_none() {
+            // An older peer omits the field even for assigned sessions.
+            *unknown += 1;
+        }
+        summary.project.as_ref() == Some(project)
+    }
+}
+
 fn tool_error(error: ev_tools::ToolError) -> SessionError {
     SessionError::invalid(error.0)
 }
@@ -989,6 +1113,22 @@ fn tool_error(error: ev_tools::ToolError) -> SessionError {
 #[cfg(test)]
 mod effect_tests {
     use super::*;
+
+    #[test]
+    fn project_filter_distinguishes_matches_from_missing_remote_data() {
+        let request = args::parse_list(&json!({"project":"release","status":"idle"})).unwrap();
+        let filter = ListFilter::new(&request);
+        let mut peer: peer::PeerSummary = serde_json::from_value(json!({"status":"idle"})).unwrap();
+        let mut unknown = 0;
+        assert!(!filter.select(&peer, true, &mut unknown));
+        assert!(!filter.select(&peer, false, &mut unknown));
+        assert_eq!(unknown, 1);
+        peer.project = Some("release".into());
+        assert!(filter.select(&peer, true, &mut unknown));
+        peer.status = "running".into();
+        assert!(!filter.select(&peer, true, &mut unknown));
+        assert_eq!(unknown, 1);
+    }
 
     #[test]
     fn a_json_prefix_is_the_longest_that_encodes_within_its_room() {

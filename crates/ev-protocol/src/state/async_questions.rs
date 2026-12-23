@@ -154,11 +154,23 @@ impl State {
                         _ => card.answers.as_ref().expect("interrupted answer"),
                     };
                     let text = answer_text(&card.post, answers);
+                    let origin = match &op.action {
+                        Action::Reply { .. } => op.origin.as_deref(),
+                        Action::Resume { .. } => card
+                            .answer
+                            .as_ref()
+                            .and_then(|answer| self.async_operation(&answer.operation_id))
+                            .and_then(|(reply, _)| reply.origin.as_deref()),
+                        Action::Close => None,
+                    }
+                    .unwrap_or_default()
+                    .to_owned();
                     self.apply_input(
                         e.seq,
                         Some(Cow::Owned(Input {
                             id: id.clone(),
                             text,
+                            from: origin,
                             // the running turn takes it at its next step;
                             // with none running it starts one
                             mode: STEER.into(),

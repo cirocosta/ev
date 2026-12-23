@@ -361,7 +361,7 @@ A work project groups sessions. It is a label, independent of any directory or r
 `previous` makes both writes compare-and-swap. The `id` in the body must match the path.
 
 ## Peers
-Peer routes let sessions find and message each other. They read committed logs without loading or waking a session.
+Peer routes let sessions find and message each other. They read committed logs without loading or waking a session. Peer summaries include an optional `project` ID. The native `session_list` tool applies its filters to the returned candidate page; these routes do not take filter parameters.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |

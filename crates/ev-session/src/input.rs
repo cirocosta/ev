@@ -48,6 +48,14 @@ impl Session {
         mut input: Input,
         options: impl Into<SubmitOptions<'a>>,
     ) -> Result<Option<Admission>> {
+        if input
+            .from
+            .starts_with(ev_protocol::INPUT_FROM_DELEGATED_PREFIX)
+        {
+            return Err(SessionError::invalid(
+                "delegated provenance requires native admission",
+            ));
+        }
         let options = options.into();
         options.check(&input).map_err(SessionError::invalid)?;
         let lineage = options.plan_lineage;
@@ -134,17 +142,7 @@ impl Session {
                 "this input resumes a turn that is not the paused one",
             ));
         }
-        if input.mode == "steer" && owner.state.turn.is_some() && owner.state.human_shell_turn {
-            return Err(SessionError::conflict(
-                "a shell command cannot be steered; stop it or queue your message",
-            ));
-        }
-        // checked under the lock that ends a turn, so input bound to a turn
-        // is either queued before it ends, and withdrawn by its end, or
-        // refused here: it never waits to start a turn of its own.
-        if input.turn.is_some() && input.turn.as_deref() != owner.state.turn.as_deref() {
-            return Err(SessionError::steer_turn_mismatch());
-        }
+        check_input_turn(&owner, &input)?;
         let mut record = json!(input);
         if lineage.is_some() {
             record["plan_only"] = json!(true);
@@ -213,6 +211,20 @@ impl Session {
             state,
         })
     }
+}
+
+/// Check under the lock that ends the turn. Bound steering cannot later
+/// become the input of a different turn.
+pub(crate) fn check_input_turn(owner: &Inner, input: &Input) -> Result<()> {
+    if input.mode == "steer" && owner.state.turn.is_some() && owner.state.human_shell_turn {
+        return Err(SessionError::conflict(
+            "a shell command cannot be steered; stop it or queue your message",
+        ));
+    }
+    if input.turn.is_some() && input.turn.as_deref() != owner.state.turn.as_deref() {
+        return Err(SessionError::steer_turn_mismatch());
+    }
+    Ok(())
 }
 
 /// Refuse a compaction request that could only fail or repeat one. The
@@ -337,9 +349,15 @@ fn check_resubmitted_input(recorded: &Value, input: &Input, plan_only: bool) -> 
         saved.height = sent.height;
     }
     if recorded != *input {
-        return Err(input_id_conflict(
-            "this input id was already submitted with other content; use a new id",
-        ));
+        let message = if input
+            .from
+            .starts_with(ev_protocol::INPUT_FROM_DELEGATED_PREFIX)
+        {
+            "operation ID is bound to different input; do not use a new ID to retry it"
+        } else {
+            "this input id was already submitted with other content; use a new id"
+        };
+        return Err(input_id_conflict(message));
     }
     Ok(())
 }

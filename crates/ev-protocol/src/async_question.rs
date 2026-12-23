@@ -58,6 +58,9 @@ pub struct Operation {
     pub question: String,
     pub operation_id: String,
     pub action: Action,
+    /// Server-authored source of the reply; absent for human replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
 }

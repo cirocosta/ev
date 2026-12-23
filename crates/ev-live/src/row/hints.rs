@@ -92,7 +92,7 @@ pub fn hint(item: &ToolCallItem, cwd: &str) -> String {
         "mcp_select_tool" => on_server(argument(call, "tool"), argument(call, "server"))
             .unwrap_or_else(|| "a tool".into()),
         name if name.starts_with("mcp__") => tool_label(name),
-        "session_read" => format!(
+        "session_read" | "session_inspect" => format!(
             "session {}",
             argument(call, "session")
                 .chars()
