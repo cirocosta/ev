@@ -217,7 +217,11 @@ impl Language {
             Self::Tsx => format!("{js}\n{jsx}\n{ts}"),
             Self::Go => tree_sitter_go::HIGHLIGHTS_QUERY.into(),
             Self::Rust => tree_sitter_rust::HIGHLIGHTS_QUERY.into(),
-            Self::Python => tree_sitter_python::HIGHLIGHTS_QUERY.into(),
+            // the grammar calls its word operators operators
+            Self::Python => format!(
+                "{}\n[\"and\" \"in\" \"is\" \"not\" \"or\" \"is not\" \"not in\"] @keyword",
+                tree_sitter_python::HIGHLIGHTS_QUERY
+            ),
             Self::Json => tree_sitter_json::HIGHLIGHTS_QUERY.into(),
             Self::Yaml => tree_sitter_yaml::HIGHLIGHTS_QUERY.into(),
             Self::Shell => tree_sitter_bash::HIGHLIGHT_QUERY.into(),
@@ -1418,9 +1422,10 @@ mod tests {
             ),
             (
                 Language::Python,
-                "def f():\n    return 'a'  # c\n",
+                "def f():\n    for x in y: return 'a'  # c\n",
                 &[
                     ("def", Role::Keyword),
+                    ("in", Role::Keyword),
                     ("'a'", Role::String),
                     ("# c", Role::Comment),
                 ],
