@@ -70,9 +70,9 @@ impl Inner {
         } else {
             info.name.as_str().into()
         };
-        match transport.discover_from(&self.local, info, false).await {
-            Ok(servers) => {
-                self.registry.found(servers, Instant::now());
+        match transport.discover_from(&self.local, info).await {
+            Ok((servers, all)) => {
+                self.registry.take_in(servers, all, Instant::now());
                 None
             }
             // the API check's message, as the client words it.
@@ -128,6 +128,8 @@ pub(super) async fn run(
     let mut running: FxHashSet<Arc<str>> = FxHashSet::default();
     let mut changes = inner.registry.subscribe();
     let mut max_age = Duration::ZERO;
+    // the name a failure was reported under with no machine to list
+    let mut placeholder: Option<Arc<str>> = None;
     loop {
         let news = tokio::select! {
             () = cancel.cancelled() => break,
@@ -140,10 +142,16 @@ pub(super) async fn run(
             if inner.registry.target(&name).is_none() {
                 let status = MachineStatus::Lost(why);
                 let update = DirectoryUpdate::Machine {
-                    machine: name,
+                    machine: Arc::clone(&name),
                     status,
                 };
                 if !send(&out, &cancel, update).await {
+                    break;
+                }
+                if let Some(old) = placeholder.replace(name)
+                    && placeholder.as_ref() != Some(&old)
+                    && !send(&out, &cancel, DirectoryUpdate::Forget(old)).await
+                {
                     break;
                 }
             }
@@ -173,6 +181,17 @@ pub(super) async fn run(
                 }
                 Ok(()) = changes.changed() => {
                     spawn_missing(&inner, &mut tasks, &mut running, &cancel, &out);
+                    // the local machine is listed now: under another name,
+                    // the placeholder would stay lost for ever.
+                    let local = inner.registry.local_name();
+                    if inner.registry.target(&local).is_some()
+                        && let Some(old) = placeholder.take()
+                        && old != local
+                        && !send(&out, &cancel, DirectoryUpdate::Forget(old)).await
+                    {
+                        tasks.shutdown().await;
+                        return;
+                    }
                 }
             }
         }
@@ -246,6 +265,10 @@ async fn machine(
         let Some(target) = inner.registry.target(&name) else {
             return name;
         };
+        if target.renamed {
+            drop_for_good(&name, &cancel, &out).await;
+            return name;
+        }
         if let Some(since) = target.missing_since {
             if since.elapsed() >= inner.config.forget_after {
                 if drop_for_good(&name, &cancel, &out).await {

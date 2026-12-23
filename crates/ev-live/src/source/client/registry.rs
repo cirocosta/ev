@@ -150,6 +150,12 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Whether this is the local server under a name it no longer has. An
+    /// open tab keeps its route; the directory lists only the new name.
+    fn renamed(&self, name: &str, known: &Known) -> bool {
+        known.local && self.local_name.as_deref().is_some_and(|now| now != name)
+    }
+
     fn listing_error(&self, known: &Known) -> Option<&Arc<str>> {
         known
             .local
@@ -170,6 +176,8 @@ pub(super) struct Target {
     pub(super) transport: Transport,
     pub(super) route: ListingRoute,
     pub(super) missing_since: Option<Instant>,
+    /// The local machine has another name now.
+    pub(super) renamed: bool,
     /// The local machine's discovery failure, which lists nothing.
     pub(super) error: Option<Arc<str>>,
 }
@@ -436,9 +444,14 @@ impl Registry {
         Arc::ptr_eq(&known.current, &route.current).then(|| known.client.clone())
     }
 
-    /// The names of the machines held.
+    /// The names of the machines to list.
     pub(super) fn names(&self) -> Vec<Arc<str>> {
-        self.state.lock().machines.keys().cloned().collect()
+        let state = self.state.lock();
+        let listed = state.machines.iter();
+        listed
+            .filter(|(name, known)| !state.renamed(name, known))
+            .map(|(name, _)| Arc::clone(name))
+            .collect()
     }
 
     pub(super) fn target(&self, machine: &str) -> Option<Target> {
@@ -451,6 +464,7 @@ impl Registry {
                 generation: known.generation,
             },
             missing_since: known.missing_since,
+            renamed: state.renamed(machine, known),
             error: state.listing_error(known).cloned(),
         })
     }
@@ -507,8 +521,15 @@ impl Registry {
         self.state.lock().discovered
     }
 
-    /// Takes in what a discovery found.
+    /// Takes in every server a discovery found.
+    #[cfg(test)]
     pub(super) fn found(&self, servers: Vec<Server>, now: Instant) {
+        self.take_in(servers, true, now);
+    }
+
+    /// Takes in what a discovery found. Unless these are `all` the
+    /// servers, a machine that is not among them is not missing.
+    pub(super) fn take_in(&self, servers: Vec<Server>, all: bool, now: Instant) {
         let mut guard = self.state.lock();
         let state = &mut *guard;
         let mut changed = state.discovery_error.take().is_some();
@@ -574,7 +595,7 @@ impl Registry {
             }
         }
         for (name, known) in &mut state.machines {
-            if !seen.contains(name) && known.missing_since.is_none() {
+            if (all || known.local) && !seen.contains(name) && known.missing_since.is_none() {
                 known.missing_since = Some(now);
                 changed = true;
             }

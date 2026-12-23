@@ -1035,32 +1035,23 @@ impl Transport {
         self.post(session, encode(&request)?.into()).await
     }
 
-    /// The local server and the machines it knows, as [`crate::discover`]
-    /// finds them, asking `self`, the local server's transport, without
-    /// blocking a thread. `fresh` probes the tailnet again.
-    pub async fn discover(&self, local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
-        let info = self.info().await?;
-        self.discover_from(local, info, fresh).await
-    }
-
-    /// [`Transport::discover`] for a caller that has the local server's
-    /// `info` already, such as to name the machine of an API mismatch.
+    /// The local server, whose `info` the caller has, and the machines it
+    /// knows, as [`crate::discover`] finds them, without blocking a thread.
+    /// Also whether those are all the machines: not when the server did not
+    /// say which it knows.
     pub async fn discover_from(
         &self,
         local: &Client,
         info: Info,
-        fresh: bool,
-    ) -> Result<Vec<Server>, Error> {
+    ) -> Result<(Vec<Server>, bool), Error> {
         discovery::check_api(&info)?;
-        let machines = if fresh {
-            match self.machines(true).await {
-                Err(error) if error.code() == Some("not_found") => Vec::new(),
-                result => result?,
-            }
-        } else {
-            self.machines(false).await.unwrap_or_default()
+        let (machines, all) = match self.machines(false).await {
+            Ok(machines) => (machines, true),
+            // a server without a tailnet
+            Err(error) if error.code() == Some("not_found") => (Vec::new(), true),
+            Err(_) => (Vec::new(), false),
         };
-        Ok(discovery::servers_from(local, info, machines))
+        Ok((discovery::servers_from(local, info, machines), all))
     }
 }
 
