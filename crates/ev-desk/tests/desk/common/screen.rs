@@ -212,3 +212,28 @@ pub fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
         .find(|n| n.label() == label && n.rect().x >= from)
         .map(|n| n.rect())
 }
+
+pub fn role_rect(rig: &Rig, role: ev_ui::Role, label: &str) -> Rect {
+    let geometry = rig.script.handler().geometry();
+    geometry
+        .iter()
+        .find(|n| n.role() == role && n.label() == label)
+        .map_or_else(|| panic!("no {role:?} {label:?}"), |n| n.rect())
+}
+
+pub fn last_role_rect(rig: &Rig, role: ev_ui::Role, label: &str) -> Rect {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .rev()
+        .filter_map(|i| geometry.node(i))
+        .find(|n| n.role() == role && n.label() == label)
+        .map_or_else(|| panic!("no {role:?} {label:?}"), |n| n.rect())
+}
+
+pub fn label_rect(rig: &Rig, label: &str) -> Option<Rect> {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|n| n.label() == label)
+        .map(|n| n.rect())
+}

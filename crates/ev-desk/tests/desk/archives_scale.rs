@@ -11,6 +11,7 @@
 
 use crate::archive_rig;
 use crate::common;
+use crate::common::screen::last_role_rect as node;
 
 use std::sync::Arc;
 
@@ -43,15 +44,6 @@ fn world() -> (Rig, archive_rig::World) {
             "github.com/acme/atlas",
         ),
     ])
-}
-
-fn node(rig: &Rig, role: Role, label: &str) -> Rect {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .rev()
-        .filter_map(|i| geometry.node(i))
-        .find(|n| n.role() == role && n.label() == label)
-        .map_or_else(|| panic!("no {role:?} {label:?}"), |n| n.rect())
 }
 
 #[test]

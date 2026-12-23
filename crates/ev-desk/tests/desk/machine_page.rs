@@ -2,21 +2,13 @@
 //! the machine's host and pairs a phone, and "Back to app" closes it.
 
 use crate::common;
+use crate::common::screen::label_rect as node;
 use crate::machine_rig;
 
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use common::Rig;
-use ev_draw::geom::Rect;
-
-fn node(rig: &Rig, label: &str) -> Option<Rect> {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label)
-        .map(|n| n.rect())
-}
 
 fn labelled(rig: &Rig, label: &str) -> bool {
     node(rig, label).is_some()

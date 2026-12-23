@@ -6,6 +6,7 @@
 //! are 4 apart.
 
 use crate::common;
+use crate::common::screen::role_rect as node;
 
 use std::sync::Arc;
 
@@ -78,15 +79,6 @@ fn every_row_starts_on_the_text_edge_ends_16_in_and_is_32_tall() {
     }
     assert!(sessions >= 10, "{sessions} rows");
     assert_eq!(off, Vec::<String>::new());
-}
-
-/// The rectangle of the first node of `role` labelled `label`.
-fn node(rig: &Rig, role: Role, label: &str) -> Rect {
-    let geometry = rig.script.handler().geometry();
-    geometry
-        .iter()
-        .find(|n| n.role() == role && n.label() == label)
-        .map_or_else(|| panic!("no {role:?} {label:?}"), |n| n.rect())
 }
 
 /// The rectangle of the box around the node of `role` labelled `label`.

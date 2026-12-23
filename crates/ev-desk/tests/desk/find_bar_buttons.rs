@@ -4,6 +4,7 @@
 //! icon buttons whose icons the desk paints in the bar's layer.
 
 use crate::common;
+use crate::common::screen::role_rect as node;
 
 use common::{Rig, journal_titled};
 use ev_draw::geom::Rect;
@@ -12,14 +13,6 @@ use ev_ui::Role;
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.51
-}
-
-fn node(rig: &Rig, role: Role, label: &str) -> Rect {
-    let geometry = rig.script.handler().geometry();
-    geometry
-        .iter()
-        .find(|n| n.role() == role && n.label() == label)
-        .map_or_else(|| panic!("no {role:?} {label:?}"), |n| n.rect())
 }
 
 #[test]

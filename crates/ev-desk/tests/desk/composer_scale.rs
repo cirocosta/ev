@@ -6,9 +6,9 @@
 //! box, and a row stacked above it is 4 above.
 
 use crate::common;
+use crate::common::screen::role_rect as node;
 
 use common::Rig;
-use ev_draw::geom::Rect;
 use ev_host::code;
 use ev_ui::Role;
 
@@ -16,15 +16,6 @@ const BLEED: f32 = 12.0;
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.51
-}
-
-/// The rectangle of the first node of `role` labelled `label`.
-fn node(rig: &Rig, role: Role, label: &str) -> Rect {
-    let geometry = rig.script.handler().geometry();
-    geometry
-        .iter()
-        .find(|n| n.role() == role && n.label() == label)
-        .map_or_else(|| panic!("no {role:?} {label:?}"), |n| n.rect())
 }
 
 /// The feed's reading column in the window: its left and its width.

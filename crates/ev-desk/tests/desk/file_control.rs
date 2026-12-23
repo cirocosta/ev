@@ -4,20 +4,12 @@
 
 use crate::common;
 use crate::common::editor::{command, consumed, press};
+use crate::common::screen::label_rect as node_from;
 use crate::common::screen::says;
 
 use common::{Bus, Rig, journal_titled};
-use ev_draw::geom::Rect;
 use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
 use ev_live::{Command, SaveError, SessionKey};
-
-fn node_from(rig: &Rig, label: &str) -> Option<Rect> {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label)
-        .map(|n| n.rect())
-}
 
 fn dirty(rig: &mut Rig) -> bool {
     rig.desk()

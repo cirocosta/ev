@@ -5,21 +5,12 @@
 //! headless window (1200 by 800 points).
 
 use crate::common;
+use crate::common::screen::label_rect as node;
 
 use common::{Rig, calm};
 use ev_desk::chrome::toolbar::{BACK, FORWARD};
 use ev_draw::color::Paint;
-use ev_draw::geom::Rect;
 use ev_host::{Button, Event, Modifiers, Pointer, PointerKind, code};
-
-/// The rectangle of the first node with this label that is above `below`.
-fn node(rig: &Rig, label: &str) -> Option<Rect> {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label)
-        .map(|n| n.rect())
-}
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.51
