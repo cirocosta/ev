@@ -148,17 +148,22 @@ fn whole_preview_released(
         document.upgrade().is_some(),
         "the retired whole view retains its document"
     );
-    assert_eq!(
-        rig.desk().preview_retirement_stats().pending,
-        before.pending + 1
-    );
+    let held = rig.desk().preview_retirement_stats();
+    assert_eq!(held.queued, before.queued + 1);
+    assert!(held.pending > 0);
+    assert_eq!(held.caller_drops, before.caller_drops);
     rig.desk().hold_preview_retirement(false);
+    // Opening the gate can drain older retirements too. Wait for this
+    // document and all queued work, not the first worker counter change.
     rig.settle("the worker destroyed the whole preview", |desk| {
-        desk.preview_retirement_stats().worker_drops > before.worker_drops
+        let stats = desk.preview_retirement_stats();
+        document.strong_count() == 0
+            && stats.pending == 0
+            && stats.worker_drops > before.worker_drops
     });
     assert!(document.upgrade().is_none());
     let after = rig.desk().preview_retirement_stats();
-    assert_eq!(after.pending, before.pending);
+    assert_eq!(after.pending, 0);
     assert_eq!(after.caller_drops, before.caller_drops);
 }
 
@@ -169,6 +174,28 @@ fn clicking_edit_retires_the_whole_installed_preview_with_find_active() {
     rig.click_label("Edit");
     assert!(rig.desk().shown_preview().is_none());
     whole_preview_released(&mut rig, &document, before);
+}
+
+#[test]
+fn closing_a_preview_with_an_earlier_retirement_still_held() {
+    let (mut rig, previous) = installed_with_find();
+    // The same gate holds the old close and the next close. A previous
+    // retirement can be pending when the reader closes another preview.
+    rig.click_label("Edit");
+    assert!(rig.desk().shown_preview().is_none());
+    assert!(previous.upgrade().is_some());
+    assert!(rig.desk().preview_retirement_stats().pending > 0);
+
+    toggle(&mut rig);
+    shown(&mut rig);
+    let current =
+        std::sync::Arc::downgrade(rig.desk().shown_preview().expect("preview").document());
+    let before = rig.desk().preview_retirement_stats();
+    assert!(before.pending > 0);
+    rig.click_label("Edit");
+    assert!(rig.desk().shown_preview().is_none());
+    whole_preview_released(&mut rig, &current, before);
+    assert!(previous.upgrade().is_none());
 }
 
 #[test]
