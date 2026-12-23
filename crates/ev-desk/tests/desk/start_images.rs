@@ -446,7 +446,6 @@ fn photo_added_during_goal_workspace_preparation_stays_local() {
     let (mut rig, ledger) = rig();
     ledger.create_hold.store(true, Ordering::SeqCst);
     rig.desk().stage_home(
-        &[],
         vec![ev_desk::mention::Mention::Repository("acme/app".into())],
         "",
     );

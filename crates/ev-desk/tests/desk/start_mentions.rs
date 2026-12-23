@@ -33,16 +33,8 @@ struct Ledger {
     own_folders: Mutex<HashMap<String, Vec<&'static str>>>,
     /// The route folder listings of alpha run on.
     route: Mutex<Option<ev_live::DirectoryRoute>>,
-    /// The machines whose catalog is not answered while they are listed.
-    held: Mutex<Vec<&'static str>>,
     /// The machines whose catalog fails while they are listed.
     failing: Mutex<Vec<&'static str>>,
-}
-
-impl Ledger {
-    fn holds(&self, machine: &str) -> bool {
-        self.held.lock().expect("held").contains(&machine)
-    }
 }
 
 struct Server(Arc<Ledger>);
@@ -107,9 +99,6 @@ impl Source for Server {
     ) -> ev_live::BoxFuture<'static, Result<Vec<WorkProject>, RequestError>> {
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
-            while ledger.holds(&machine) {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
             if ledger.failing.lock().expect("failing").contains(&&*machine) {
                 return Err(RequestError::new("the server is down"));
             }
@@ -220,15 +209,6 @@ fn catalogs_answered(rig: &mut Rig, machines: u64) {
         desk.hub().projects().generation() == machines && desk.project_choices().len() == 3
     });
     // the frame that takes the last publish
-    rig.pump();
-}
-
-/// Waits until the catalog was published `publishes` times, an answer or
-/// a failure each, and the window took the last.
-fn catalog_published(rig: &mut Rig, publishes: u64) {
-    rig.settle("the catalog was published", |desk| {
-        desk.hub().projects().generation() == publishes && !desk.hub().projects_asking()
-    });
     rig.pump();
 }
 
@@ -543,26 +523,6 @@ fn mentions_survive_leaving_and_reopening_the_page() {
     rig.cmd('n', code::N);
     assert_eq!(rig.desk().start_mentions(), ["beta"]);
     assert_eq!(line(&mut rig)[0], "Runs on beta");
-}
-
-#[test]
-fn no_match_is_said_whatever_the_machines_projects_do() {
-    // the picker offers no projects, so a slow or failed list of them is
-    // nothing to say here.
-    let ledger = Arc::new(Ledger::default());
-    ledger.held.lock().expect("held").push("beta");
-    ledger.failing.lock().expect("failing").push("beta");
-    let mut rig = rig_with(&ledger);
-    catalogs_answered(&mut rig, 1);
-    assert!(rig.desk().hub().projects_asking(), "beta is still asked");
-    rig.type_text("@zzz");
-    rig.pump();
-    assert_eq!(rows(&mut rig), [] as [&str; 0]);
-    assert!(rig.center_of(NO_MATCH).is_some());
-    ledger.held.lock().expect("held").clear();
-    catalog_published(&mut rig, 2);
-    assert!(rig.center_of(NO_MATCH).is_some());
-    assert!(rig.center_of("Retry").is_none());
 }
 
 #[test]
@@ -1271,7 +1231,6 @@ fn tab_takes_a_picker_row_while_a_repository_mention_hides_directories() {
     // a repository mention leaves no directory browsing: the field takes
     // its keys without the directory hook
     rig.desk().stage_home(
-        &[],
         vec![ev_desk::mention::Mention::Repository("acme/app".into())],
         "",
     );

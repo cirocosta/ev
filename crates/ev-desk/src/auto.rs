@@ -2147,12 +2147,6 @@ static SHOTS: &[Shot] = &[
 ];
 
 /// The catalog Home's poses show.
-const HOME_PROJECTS: [(&str, &str); 3] = [
-    ("p-research", "Research"),
-    ("p-site", "Website"),
-    ("p-release", "Release train"),
-];
-
 /// The windows of the strip's poses: the showcase's default, and narrow.
 const WIDE: (f32, f32) = (1440.0, 900.0);
 const NARROW: (f32, f32) = (640.0, 800.0);
@@ -2645,7 +2639,7 @@ impl Auto {
                         (Vec::new(), "Fix the flaky upload test and show me the diff")
                     }
                 };
-                desk.stage_home(&HOME_PROJECTS, taken, text);
+                desk.stage_home(taken, text);
                 match scene {
                     HomeScene::Preparing => desk.stage_home_prep(None),
                     HomeScene::Failed => {

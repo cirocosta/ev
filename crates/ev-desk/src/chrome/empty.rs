@@ -51,7 +51,7 @@ pub fn card_words(any_sessions: bool) -> (&'static str, &'static str) {
     } else {
         (
             "Start your first session",
-            "Choose a directory or project to work in.",
+            "Choose a directory to work in, or start without one.",
         )
     }
 }

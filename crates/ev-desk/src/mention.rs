@@ -105,10 +105,9 @@ pub struct Recent {
     pub detail: &'static str,
 }
 
-/// The source kinds the picker offers, with the words a query may start
-/// with to find each.
-/// The prefixes are [`crate::chrome::refs::source_prefixes`], in order;
-/// the picker adds its own words and the words a query may start with.
+/// The source kinds the picker offers. The prefixes are
+/// [`crate::chrome::refs::source_prefixes`], in order; the picker adds its
+/// own words and the words a query may start with to find each.
 const SOURCE_KINDS: [(&str, &str, &[&str]); 4] = [
     (
         "gh:",
@@ -215,9 +214,10 @@ pub fn lists_recents(typed: &str, replacing: bool) -> bool {
 /// The most rows of mentions the picker lists before its actions.
 pub const MAX_ROWS: usize = 12;
 
-/// The rows for `typed` (the query after `@`): the machines
-/// whose token holds it, best matches first, then a typed directory, then
-/// the actions. Matching ignores case.
+/// The rows for `typed` (the query after `@`): the sources used before,
+/// then the kinds of source, then the places, which are a typed directory
+/// and the machines whose name holds the query, best matches first. A
+/// query for one kind lists only that kind. Matching ignores case.
 #[allow(clippy::too_many_lines)] // one ordered list of every kind of row
 pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
     if typed == "repo" || typed.starts_with(Kind::Repository.prefix()) {

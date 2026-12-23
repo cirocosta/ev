@@ -10,10 +10,9 @@
 //! first message. After an uncertain creation, the opened draft needs review
 //! before it is sent. Nothing here deletes what a server made.
 //!
-//! Home says where the session will run (machine, project, directory),
-//! from its `@` mentions and, for what no mention names, the sidebar's
-//! machine and project filters ([`Desk::context`]); see `crate::mention`
-//! for the picker and its rules.
+//! Home says where the session will run (machine, directory) from its `@`
+//! mentions and, for a machine no mention names, the sidebar's filter
+//! ([`Desk::context`]); see `crate::mention` for the picker and its rules.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -299,7 +298,7 @@ impl Picker {
 }
 
 /// What the picker's rows are made from: the box's revision, the
-/// mentions, and the generations of the machines and projects.
+/// mentions, and the generation of the machines.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct PickerKey {
     text: u64,
@@ -308,7 +307,6 @@ struct PickerKey {
     folders: u64,
     rev: u64,
     machines: u64,
-    projects: u64,
     /// The pills, whose sources the recents leave out, and the recents.
     sources: u64,
     recents: u64,
@@ -485,8 +483,6 @@ pub(crate) fn cut_query(message: &mut TextFieldState, range: Range<usize>) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Context {
     pub machine: Option<String>,
-    /// The project's id.
-    pub project: Option<String>,
     /// The directory used in place; `None` is a General session.
     pub directory: Option<String>,
 }
@@ -522,9 +518,7 @@ fn base_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-/// What a Home start copies into the session: the repository a mention
-/// names and the sources its pills name. A session runs in a directory
-/// or with copied sources, not both.
+/// The labels typed on Home, or none when its field is empty.
 fn draft_labels(
     text: &str,
     choices: &[ev_protocol::session_labels::Label],
@@ -695,6 +689,9 @@ fn label_draft_preserves_existing_ids() {
     assert_eq!(cleared, []);
 }
 
+/// What a Home start copies into the session: the repository a mention
+/// names and the sources its pills name. A session runs in a directory
+/// or with copied sources, not both.
 fn home_inputs(start: &Start) -> Result<Vec<ev_protocol::VolumeInput>, String> {
     let mut inputs = Vec::new();
     let mut directory = false;
@@ -881,14 +878,9 @@ impl Desk {
         self.start.as_ref()?.notice
     }
 
-    /// Shows Home with `projects` in the catalog, `taken` as its chips
-    /// and `text` in the box, the caret at its end: a screenshot's pose.
-    pub fn stage_home(&mut self, projects: &[(&str, &str)], taken: Vec<Mention>, text: &str) {
-        let list = projects
-            .iter()
-            .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
-            .collect();
-        self.set_projects(list);
+    /// Shows Home with `taken` as its chips and `text` in the box, the
+    /// caret at its end: a screenshot's pose.
+    pub fn stage_home(&mut self, taken: Vec<Mention>, text: &str) {
         self.start = None;
         self.start_kept.0.clear();
         self.home_labels_kept.clear();
@@ -1213,7 +1205,6 @@ impl Desk {
             id: ev_client::new_input_id(),
             general: context.directory.is_none(),
             cwd: context.directory.unwrap_or_default(),
-            project_id: None,
             labels,
             provider: staged.provider.clone(),
             model: staged.model.clone(),
@@ -1334,7 +1325,6 @@ impl Desk {
             folders: start.browser.version(),
             rev: start.rev,
             machines: self.dir_taken,
-            projects: self.projects_taken,
             sources: start.refs.revision(),
             recents: self.recent_rev,
         };
@@ -1365,10 +1355,9 @@ impl Desk {
                 self.ask_home_directories(request);
             }
             // the folder rows come from the text and the listings alone: a
-            // session or a project elsewhere must not move the highlight
+            // session elsewhere must not move the highlight
             let key = PickerKey {
                 machines: 0,
-                projects: 0,
                 sources: 0,
                 recents: 0,
                 ..key
@@ -1789,7 +1778,6 @@ impl Desk {
             let create = Create {
                 id: ev_client::new_input_id(),
                 general: true,
-                project_id: None,
                 ..Create::default()
             };
             (
@@ -1803,7 +1791,6 @@ impl Desk {
             let create = Create {
                 id: ev_client::new_input_id(),
                 cwd: path.clone(),
-                project_id: None,
                 ..Create::default()
             };
             let status = format!(

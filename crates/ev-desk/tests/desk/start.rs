@@ -1223,7 +1223,7 @@ fn route_replacement_after_handoff_cannot_redirect_a_shell_draft() {
     let (route, retire) = ev_live::DirectoryRoute::staged();
     *ledger.route.lock().unwrap() = Some(route);
     rig.desk()
-        .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+        .stage_home(vec![Mention::Repository("acme/app".into())], "");
     rig.nudge();
     rig.type_text("!pwd");
     rig.enter(false);
@@ -1328,7 +1328,7 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     let (mut rig, ledger) = rig();
     ledger.live.store(true, Ordering::SeqCst);
     rig.desk()
-        .stage_home(&[], vec![Mention::Machine("beta".into())], "");
+        .stage_home(vec![Mention::Machine("beta".into())], "");
     rig.nudge();
     rig.type_text("@repo:acme/app#topic");
     rig.key(Key::Tab, Modifiers::NONE, code::TAB);
@@ -1511,7 +1511,7 @@ fn check_shell_handoff(sourced: bool) {
     let (mut rig, ledger) = rig();
     if sourced {
         rig.desk()
-            .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+            .stage_home(vec![Mention::Repository("acme/app".into())], "");
         rig.nudge();
     }
     let draft = "!pwd  ";
@@ -1884,7 +1884,7 @@ fn check_plan_handoff(sourced: bool) {
     ledger.live.store(true, Ordering::SeqCst);
     if sourced {
         rig.desk()
-            .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+            .stage_home(vec![Mention::Repository("acme/app".into())], "");
         rig.nudge();
     }
     rig.type_text("/plan fix the build");
@@ -1926,7 +1926,7 @@ fn check_goal_handoff(sourced: bool) {
     ledger.live.store(true, Ordering::SeqCst);
     if sourced {
         rig.desk()
-            .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+            .stage_home(vec![Mention::Repository("acme/app".into())], "");
         rig.nudge();
     }
     rig.type_text("/goal ship the release");
@@ -2528,7 +2528,7 @@ fn a_mention_and_a_pill_of_one_repository_send_it_once_and_a_folder_clash_sends_
     let rig_one = &mut first;
     rig_one
         .desk()
-        .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+        .stage_home(vec![Mention::Repository("acme/app".into())], "");
     rig_one.nudge();
     rig_one.type_text("fix @acme/app ");
     rig_one.click_label("Start");
@@ -2547,7 +2547,7 @@ fn a_mention_and_a_pill_of_one_repository_send_it_once_and_a_folder_clash_sends_
     let (mut second, ledger) = rig();
     let rig = &mut second;
     rig.desk()
-        .stage_home(&[], vec![Mention::Repository("acme/app".into())], "");
+        .stage_home(vec![Mention::Repository("acme/app".into())], "");
     rig.nudge();
     rig.type_text("compare ");
     rig.type_text("@app=git:https://example.com/other/app.git ");

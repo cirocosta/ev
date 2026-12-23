@@ -14,7 +14,7 @@ use crate::icons::{self, Icon, Mark};
 use crate::mention::{Entry, Kind, NO_MATCH};
 use crate::theme::{Styles, height, icon, radius, role, space};
 
-/// The picker's width: room for a project's name and what the row is.
+/// The picker's width: room for a directory's name and what the row is.
 pub const PICKER_WIDTH: f32 = 360.0;
 
 /// The words of the line above the box, made when what they say

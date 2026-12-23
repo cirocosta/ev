@@ -93,7 +93,7 @@ fn capture(width: u16, dark: bool, directory: &Path) {
     let home = format!("home-{width}-{}", if dark { "dark" } else { "light" });
     let draft = "Review the current project.";
     let failure = "The provider refused this session. Reconnect in Settings and retry.";
-    window.desk().stage_home(&[], Vec::new(), draft);
+    window.desk().stage_home(Vec::new(), draft);
     window.draw();
     let before = field(&window);
     window.save(directory, &format!("{home}-before"));
@@ -102,7 +102,7 @@ fn capture(width: u16, dark: bool, directory: &Path) {
     assert!(shows(&window, failure));
     assert_eq!(field(&window), before);
     window.save(directory, &format!("{home}-during"));
-    window.desk().stage_home(&[], Vec::new(), draft);
+    window.desk().stage_home(Vec::new(), draft);
     window.draw();
     assert!(!shows(&window, failure));
     assert_eq!(field(&window), before);

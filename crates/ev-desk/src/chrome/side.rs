@@ -93,8 +93,7 @@ impl Filters {
         ev_live::Filter {
             query: self.field.text().to_owned(),
             machine: self.machine.as_deref().map(Into::into),
-            // the empty key is the sessions with no project: the only
-            // one the menu lists until projects are built
+            // the empty key is the sessions with no project
             project: match self.project.as_deref() {
                 None => ev_live::ProjectFilter::Any,
                 Some("") => ev_live::ProjectFilter::Unassigned,

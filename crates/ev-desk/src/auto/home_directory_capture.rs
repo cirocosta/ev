@@ -18,10 +18,9 @@ fn native_home_directory() {
         let mut setup = Setup::new(Arc::new(crate::staged::home_folders(6)));
         setup.clock = crate::showcase::clock();
         let mut window = Window::new(setup, width, 750, dark);
-        let project = [("ev", "ev")];
         window
             .desk()
-            .stage_home(&project, Vec::new(), "fix the picker @dir:~/workspace/e");
+            .stage_home(Vec::new(), "fix the picker @dir:~/workspace/e");
         let field = |w: &Window| {
             w.script
                 .handler()
@@ -46,7 +45,7 @@ fn native_home_directory() {
         window.save(path, &format!("home-directory-{width}"));
 
         let taken = vec![Mention::Directory("~/workspace/ev".into())];
-        window.desk().stage_home(&project, taken, "fix the picker");
+        window.desk().stage_home(taken, "fix the picker");
         window.draw();
         window.save(path, &format!("home-context-{width}"));
     }

@@ -147,7 +147,6 @@ fn native_pending_workspace_captures() {
     let source = Arc::new(Fixture::default());
     let mut window = Window::new(Setup::new(source.clone()), 960, 620, false);
     window.desk().stage_home(
-        &[],
         vec![Mention::Repository("cirocosta/ev".into())],
         "Review the checkout and fixtures.",
     );
@@ -191,7 +190,6 @@ fn live_start_captures() {
         !w.desk().sidebar().snapshot().machines.is_empty()
     });
     window.desk().stage_home(
-        &[],
         vec![Mention::Repository(var("EV_LIVE_START_REPOSITORY"))],
         "How many Rust files does this repository have?",
     );

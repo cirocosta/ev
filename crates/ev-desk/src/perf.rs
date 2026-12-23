@@ -1571,7 +1571,7 @@ fn mention_dir_keystroke(run: &mut Run) {
     with_world(spec, run, |bench, run| {
         bench
             .desk()
-            .stage_home(&[], Vec::new(), "fix the picker @dir:~/workspace/project-");
+            .stage_home(Vec::new(), "fix the picker @dir:~/workspace/project-");
         bench.settle(&mut |desk| desk.home_first_folder() == Some("project-0000"));
         let mut sums = Sums::default();
         let mut worst_ns = 0;
