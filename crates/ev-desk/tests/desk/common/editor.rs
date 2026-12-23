@@ -25,3 +25,25 @@ pub fn consumed(rig: &mut Rig, answer: impl FnOnce()) {
     });
     rig.pump();
 }
+
+pub fn replace_file_text(rig: &mut Rig, text: impl Into<String>) -> &mut ev_edit::doc::Document {
+    let doc = rig
+        .desk()
+        .shown_file_tab_mut()
+        .expect("file")
+        .host
+        .editor_mut()
+        .document_mut();
+    let len = doc.buffer().len();
+    let cx = ev_edit::doc::Cx::default();
+    doc.text_event_in(
+        &ev_host::TextEvent::CommitReplacing {
+            text: text.into(),
+            range: (0, len),
+        },
+        Some(0..len),
+        &cx,
+    );
+    doc.key(&KeyEvent::new(KeyState::Down, Key::Escape), &cx);
+    doc
+}

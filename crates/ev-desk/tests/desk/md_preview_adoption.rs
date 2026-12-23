@@ -1,6 +1,7 @@
 //! Actual post-layout geometry, reader state and complete index lifetime
 //! bound the handoff from a filled worker surface to the visible preview.
 
+use crate::common::editor::replace_file_text;
 use std::fmt::Write as _;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
@@ -9,7 +10,7 @@ use crate::common::Rig;
 use crate::md_preview::{load, painted, shown, toggle, with_file};
 use ev_desk::md_preview::Preparation;
 use ev_desk::wiring::Mail;
-use ev_host::{Event, Key, KeyEvent, KeyState, TextEvent, Waker, code};
+use ev_host::{Event, Waker, code};
 
 fn text(prefix: &str) -> String {
     let mut text = String::new();
@@ -17,28 +18,6 @@ fn text(prefix: &str) -> String {
         writeln!(text, "{prefix} paragraph {n}.\n").expect("string");
     }
     text
-}
-
-fn replace(rig: &mut Rig, text: String) {
-    let doc = rig
-        .desk()
-        .shown_file_tab_mut()
-        .expect("file")
-        .host
-        .editor_mut()
-        .document_mut();
-    let len = doc.buffer().len();
-    let cx = ev_edit::doc::Cx::default();
-    doc.text_event_in(
-        &TextEvent::CommitReplacing {
-            text,
-            range: (0, len),
-        },
-        Some(0..len),
-        &cx,
-    );
-    doc.key(&KeyEvent::new(KeyState::Down, Key::Escape), &cx);
-    doc.goto_line(0);
 }
 
 fn preparing(rig: &mut Rig) -> Preparation {
@@ -64,7 +43,7 @@ fn queued_edit(rig: &mut Rig, source: String) -> (u64, Preparation) {
         .shown()
         .expect("shown");
     rig.desk().md_gate().hold(true);
-    replace(rig, source);
+    replace_file_text(rig, source).goto_line(0);
     rig.nudge();
     let asked = preparing(rig);
     posted(rig);
@@ -261,7 +240,7 @@ fn find_changes_during_a_fill_keep_the_old_document_until_a_current_build() {
     shown(&mut rig);
     let old = rig.desk().shown_preview().expect("preview").shown();
     rig.desk().md_gate().hold(true);
-    replace(&mut rig, text("after"));
+    replace_file_text(&mut rig, text("after")).goto_line(0);
     rig.nudge();
     let asked = preparing(&mut rig);
     rig.cmd('f', code::F);
@@ -468,7 +447,7 @@ fn source_changes_during_a_fill_invalidate_its_reader_state() {
     });
     let old = rig.desk().shown_preview().expect("preview").shown();
     rig.desk().md_gate().hold(true);
-    replace(&mut rig, source.replace("before", "after"));
+    replace_file_text(&mut rig, source.replace("before", "after")).goto_line(0);
     rig.nudge();
     let first = preparing(&mut rig);
     let at = hit(rig.desk(), Hit::Source).expect("source control");
@@ -571,7 +550,7 @@ fn refusal_and_empty_keep_the_requested_source_line_for_usable_content() {
             .failed()
             .is_some()
     );
-    replace(&mut rig, String::new());
+    replace_file_text(&mut rig, String::new()).goto_line(0);
     rig.nudge();
     let empty = preparing(&mut rig);
     assert_eq!((empty.width, empty.height), (area.width, area.height));
@@ -581,7 +560,7 @@ fn refusal_and_empty_keep_the_requested_source_line_for_usable_content() {
         rig.desk().shown_preview().expect("preview").words(),
         Some(ev_desk::md_preview::EMPTY)
     );
-    replace(&mut rig, text("usable"));
+    replace_file_text(&mut rig, text("usable")).goto_line(0);
     rig.nudge();
     let content = preparing(&mut rig);
     assert_eq!((content.width, content.height), (area.width, area.height));

@@ -1,6 +1,7 @@
 //! Diagram expansion starts from the actually presented ready canvas.
 //! The paused source and real wakes drive preparation without timed polling.
 
+use crate::common::editor::replace_file_text as replace;
 use crate::common::{
     preview_expand::{body, fixture, pointer, source_hit},
     rest::assert_rests,
@@ -559,27 +560,6 @@ fn owner_edit_keeps_release_capture_until_up_or_focus_loss() {
         rig.desk().run(Action::ToggleSidebar);
         assert_ne!(rig.desk().sidebar_open(), sidebar, "capture cleared");
     }
-}
-
-fn replace(rig: &mut crate::common::Rig, source: &str) {
-    let doc = rig
-        .desk()
-        .shown_file_tab_mut()
-        .expect("file")
-        .host
-        .editor_mut()
-        .document_mut();
-    let len = doc.buffer().len();
-    let cx = ev_edit::doc::Cx::default();
-    doc.text_event_in(
-        &ev_host::TextEvent::CommitReplacing {
-            text: source.into(),
-            range: (0, len),
-        },
-        Some(0..len),
-        &cx,
-    );
-    doc.key(&KeyEvent::new(KeyState::Down, Key::Escape), &cx);
 }
 
 fn frame(rig: &mut crate::common::Rig) {

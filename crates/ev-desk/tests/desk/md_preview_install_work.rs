@@ -2,9 +2,9 @@
 //! when every paragraph in a long file is new.
 
 use crate::common::Rig;
+use crate::common::editor::replace_file_text;
 use crate::md_preview::{shown, toggle, with_file};
 use ev_desk::feed::model::rows_read_here;
-use ev_host::{Key, KeyEvent, KeyState, TextEvent};
 
 fn paragraphs(count: usize, prefix: &str) -> String {
     use std::fmt::Write as _;
@@ -17,28 +17,6 @@ fn paragraphs(count: usize, prefix: &str) -> String {
         .expect("string");
     }
     text
-}
-
-fn replace(rig: &mut Rig, text: String) {
-    let doc = rig
-        .desk()
-        .shown_file_tab_mut()
-        .expect("file")
-        .host
-        .editor_mut()
-        .document_mut();
-    let len = doc.buffer().len();
-    let cx = ev_edit::doc::Cx::default();
-    doc.text_event_in(
-        &TextEvent::CommitReplacing {
-            text,
-            range: (0, len),
-        },
-        Some(0..len),
-        &cx,
-    );
-    doc.key(&KeyEvent::new(KeyState::Down, Key::Escape), &cx);
-    doc.goto_line(0);
 }
 
 fn accept_rows(rig: &mut Rig, count: usize) -> u64 {
@@ -79,7 +57,7 @@ fn install_reads(count: usize, replacing: bool) -> u64 {
     if replacing {
         accept_rows(&mut rig, count);
         shown(&mut rig);
-        replace(&mut rig, paragraphs(count, "after"));
+        replace_file_text(&mut rig, paragraphs(count, "after")).goto_line(0);
         rig.nudge();
         assert!(rig.desk().shown_preview().expect("preview").asking());
     }

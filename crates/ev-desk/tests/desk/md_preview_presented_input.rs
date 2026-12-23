@@ -1,13 +1,14 @@
 //! A pointer-up between acceptance and repaint still hits the old
 //! presented row. It must not operate on the replacement at that index.
 
+use crate::common::editor::replace_file_text as replace;
 use std::fmt::Write as _;
 
 use crate::common::Rig;
 use crate::md_preview::{shown, toggle, with_file};
 use ev_desk::feed::hit::Hit;
 use ev_draw::geom::Point;
-use ev_host::{Button, Event, Key, KeyEvent, KeyState, Pointer, PointerKind, TextEvent};
+use ev_host::{Button, Event, Pointer, PointerKind};
 
 fn hit(desk: &ev_desk::app::Desk, hit: Hit) -> Option<Point> {
     for row in desk.shown_preview()?.view.surface().shown_rows() {
@@ -41,27 +42,6 @@ fn pointer(rig: &mut Rig, kind: PointerKind, point: Point) {
             .with_button(Button::Left)
             .with_clicks(1),
     ));
-}
-
-fn replace(rig: &mut Rig, text: &str) {
-    let doc = rig
-        .desk()
-        .shown_file_tab_mut()
-        .expect("file")
-        .host
-        .editor_mut()
-        .document_mut();
-    let len = doc.buffer().len();
-    let cx = ev_edit::doc::Cx::default();
-    doc.text_event_in(
-        &TextEvent::CommitReplacing {
-            text: text.into(),
-            range: (0, len),
-        },
-        Some(0..len),
-        &cx,
-    );
-    doc.key(&KeyEvent::new(KeyState::Down, Key::Escape), &cx);
 }
 
 fn replace_between_down_and_up(old: &str, new: &str, control: Hit, present: bool) -> Rig {
