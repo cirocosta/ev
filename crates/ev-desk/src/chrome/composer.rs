@@ -2534,6 +2534,327 @@ const MOVED_ON: &str = "This conversation has moved on.";
 pub(crate) const GOAL_ATTACHMENTS: &str =
     "Goals cannot include photos. Remove the photos to set a goal, or send them in a message.";
 
+/// Gives the question on screen its answer form, and keeps the words of a
+/// card's reply that left the screen unsent.
+fn pair_form(composer: &mut Composer, question: Option<&Question>) {
+    if question.is_none_or(|q| q.id != composer.form.question_id())
+        && let Some(slot @ None) = composer.reply_drafts.get_mut(composer.form.question_id())
+    {
+        *slot = Some(std::mem::take(&mut composer.form));
+    }
+    if let Some(question) = question
+        && composer
+            .replying
+            .as_deref()
+            .is_some_and(|card| std::ptr::eq(card, question))
+        && let Some(draft) = composer
+            .reply_drafts
+            .get_mut(&question.id)
+            .and_then(Option::take)
+    {
+        composer.form = draft;
+    }
+    composer.form.track(question);
+}
+
+/// Says that a closed session takes no message. Returns whether "Continue
+/// conversation" was clicked, which it offers when the conversation
+/// `goes_on` elsewhere.
+fn closed_line(ui: &mut Ui, styles: &Styles, outer: &Style, goes_on: bool) -> bool {
+    let mut go_on = false;
+    // a closed session accepts no input: the line takes the box's
+    // place, as in the old viewer (the draft stays with the tab)
+    let faint = ui.theme().caption.with_paint(Paint::indexed(slots::FAINT));
+    // left in the reading column, 12 above and below, on the feed's
+    // ground: no bar
+    let column = Style::column()
+        .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
+        .padding(Edges::xy(bleed::READING, metrics::TOP));
+    ui.container(Id::new("composer"), outer, |ui| {
+        if goes_on {
+            let column = Style::row()
+                .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
+                .padding(Edges::xy(bleed::READING, metrics::TOP))
+                .align(Align::Start, Align::Center)
+                .gap(space::S12);
+            ui.container(Id::new("closed-column"), &column, |ui| {
+                ui.label(Id::new("closed"), MOVED_ON, &faint, false);
+                let look = Button::new(Kind::Ghost, "Continue conversation");
+                go_on = controls::button(ui, styles, None, Id::new("go-on"), look);
+            });
+            return;
+        }
+        ui.container(Id::new("closed-column"), &column, |ui| {
+            ui.label(Id::new("closed"), CLOSED, &faint, false);
+        });
+    });
+    go_on
+}
+
+/// Shows the question that waits, in the box's place.
+fn question_panel(
+    ui: &mut Ui,
+    styles: &Styles,
+    composer: &mut Composer,
+    question: &Question,
+    outer: &Style,
+    height: f32,
+    allow_message_mode: bool,
+) -> answer::Out {
+    let mut answer = answer::Out::default();
+    ui.container(Id::new("composer"), outer, |ui| {
+        // the keyboard goes to the panel's options, not the message box
+        if composer.focus && ui.focus_requests_allowed() {
+            composer.focus = false;
+            composer.form.refocus();
+        }
+        ui.container(Id::new("column"), &answer::column(), |ui| {
+            let panel = answer::View {
+                question,
+                // images are a saved message too
+                message_saved: !composer.field.text().trim().is_empty()
+                    || !composer.attach.is_empty(),
+                error: composer.error.as_deref(),
+                controller: composer.other.as_deref(),
+                height,
+                allow_message_mode,
+            };
+            answer = answer::show(ui, styles, &mut composer.form, &panel);
+        });
+    });
+    answer
+}
+
+/// Notices are on the box's text edge, 4 above it.
+const NOTICE: Edges = Edges {
+    left: bleed::READING,
+    top: 0.0,
+    right: bleed::READING,
+    bottom: metrics::STACK_GAP,
+};
+
+/// Declares what the box says about itself and what waits in it: the
+/// notices, the uncertain sends, the queued inputs and the images.
+#[allow(clippy::too_many_lines)] // one notice after another
+fn feedback(
+    ui: &mut Ui,
+    styles: &Styles,
+    composer: &mut Composer,
+    view: &View,
+    mode: Mode,
+    marks: &mut Vec<Mark>,
+    out: &mut Outcome,
+) {
+    let caption = ui.theme().caption;
+    let failed = caption.with_paint(Paint::indexed(slots::FAILED));
+    // what waits on the reader (a takeover to confirm) is the accent;
+    // what only informs is the second ink
+    let waiting = caption.with_paint(Paint::indexed(role::ACCENT));
+    let informs = styles.label;
+    let line = Style::row().size(Sizing::GROW, Sizing::FIT).padding(NOTICE);
+    // Queued inputs and long feedback may exceed the pane. This
+    // region yields height to the field and keeps every action reachable.
+    let auxiliary = Style::column().size(Sizing::GROW, Sizing::FIT);
+    ui.scroll(Id::new("feedback"), &auxiliary, |ui| {
+        if view.question.is_some() {
+            let aside = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .padding(Edges::xy(bleed::READING, 0.0));
+            ui.container(Id::new("aside"), &aside, |ui| {
+                let resume_ink = styles.small.with_paint(Paint::indexed(slots::QUESTION));
+                let r = ui.clickable(
+                    Id::new("resume"),
+                    Role::Button,
+                    "Question waiting \u{b7} Resume answering",
+                    &Style::row().padding(Edges::xy(0.0, metrics::STACK_GAP)),
+                    |ui, _| {
+                        ui.label(
+                            Id::new("l"),
+                            "Question waiting \u{b7} Resume answering",
+                            &resume_ink,
+                            false,
+                        );
+                    },
+                );
+                out.resume = r.clicked();
+            });
+        }
+        if let Some(plan) = &view.plan {
+            out.plan = crate::chrome::plan::show(ui, plan, marks);
+        }
+        // the box's own mode is told by its color and placeholder
+        if let Some((Some(text), slot)) = mode.look().filter(|_| composer.aim.is_none()) {
+            ui.container(Id::new("mode-box"), &line.gap(space::S8), |ui| {
+                ui.label(
+                    Id::new("mode"),
+                    text,
+                    &styles.label.with_paint(Paint::indexed(slot)),
+                    false,
+                );
+                if mode == Mode::Shell {
+                    let machine = match view.machine {
+                        Some("local") => "Local machine",
+                        Some(machine) if !machine.is_empty() => machine,
+                        _ => "Session machine",
+                    };
+                    ui.label(Id::new("shell-target"), machine, &informs, false);
+                }
+            });
+        }
+        if composer.confirm.is_none() && !composer.control_text.is_empty() {
+            ui.container(Id::new("controller-box"), &line, |ui| {
+                ui.label(
+                    Id::new("controller"),
+                    &composer.control_text,
+                    &informs,
+                    true,
+                );
+            });
+        }
+        if composer.stopping.is_some() {
+            ui.container(Id::new("stopping-box"), &line, |ui| {
+                ui.label(Id::new("stopping"), "Stopping…", &informs, false);
+            });
+        }
+        if let Some(error) = &composer.error {
+            ui.container(Id::new("error-box"), &line, |ui| {
+                ui.label(Id::new("error"), error, &failed, true);
+            });
+        }
+        if composer.confirm.is_some() {
+            let prompt = composer.takeover_prompt();
+            ui.container(Id::new("confirm-box"), &line, |ui| {
+                ui.label(Id::new("confirm"), &prompt, &waiting, true);
+            });
+        }
+        if composer.draft_unavailable {
+            ui.container(Id::new("draft-recovery-box"), &line, |ui| {
+                ui.label(
+                    Id::new("draft-recovery"),
+                    "Saved draft could not be restored",
+                    &failed,
+                    true,
+                );
+            });
+        }
+        if let Some(text) = &composer.notice {
+            ui.container(Id::new("notice-box"), &line, |ui| {
+                ui.label(Id::new("notice"), text, &informs, true);
+            });
+        }
+        if let Some(enabled) = view.planning_pending {
+            ui.container(Id::new("planning-pending-box"), &line, |ui| {
+                ui.label(
+                    Id::new("planning-pending"),
+                    if enabled {
+                        "Plan mode starts next turn"
+                    } else {
+                        "Plan mode ends after this turn"
+                    },
+                    &informs,
+                    true,
+                );
+            });
+        }
+        if composer.uncertain_input_retry().is_some()
+            && button(
+                ui,
+                styles,
+                Some(marks),
+                Id::new("retry-plan-queue"),
+                Button::new(
+                    Kind::Ghost,
+                    if composer
+                        .uncertain_input_retry()
+                        .is_some_and(|mode| matches!(mode, Send::Steer(_)))
+                    {
+                        "Retry steer"
+                    } else {
+                        "Retry queue"
+                    },
+                ),
+            )
+        {
+            out.retry_input = true;
+        }
+        if composer.has_uncertain_input_retry()
+            && button(
+                ui,
+                styles,
+                Some(marks),
+                Id::new("forget-plan-queue"),
+                Button::new(
+                    Kind::Ghost,
+                    match (
+                        composer.forget_input_confirm,
+                        composer
+                            .retry
+                            .as_ref()
+                            .is_some_and(|draft| matches!(&draft.mode, Send::Steer(_))),
+                    ) {
+                        (true, true) => "Confirm forget steer retry",
+                        (false, true) => "Forget steer retry",
+                        (true, false) => "Confirm forget queue retry",
+                        (false, false) => "Forget queue retry",
+                    },
+                ),
+            )
+        {
+            out.forget_input = true;
+        }
+        if (view.planning_pending.is_some()
+            || composer.planning_request_waiting()
+            || composer.planning_receipt.is_some())
+            && let Some(turn) = view.open_turn
+            && (!composer.field.text().trim().is_empty() || !composer.attach.is_empty())
+            && !composer.shell_draft()
+            && button(
+                ui,
+                styles,
+                Some(marks),
+                Id::new("steer-turn"),
+                Button::new(Kind::Ghost, "Steer current turn"),
+            )
+        {
+            out.steer = Some(turn.clone());
+        }
+        let own = composer.sent.as_ref().is_none_or(|sent| !sent.detached);
+        if view.pending > 0 && composer.sending() && own {
+            ui.container(Id::new("sending-box"), &line, |ui| {
+                let text = if composer
+                    .sent
+                    .as_ref()
+                    .is_some_and(|sent| sent.draft.is_shell())
+                {
+                    "Starting shell command…"
+                } else {
+                    "Sending…"
+                };
+                ui.label(Id::new("sending"), text, &informs, false);
+            });
+        }
+        match pending::show(ui, composer, view.waiting, view.running, marks) {
+            Some(pending::Removed::Recorded(id)) => out.discard = Some(id),
+            Some(pending::Removed::Held(at)) => {
+                composer.unhold(at);
+                out.redraw = true;
+            }
+            None => {}
+        }
+        let locked = composer
+            .sent
+            .as_ref()
+            .map_or(&[][..], |sent| &sent.chips[..]);
+        out.chips = crate::chrome::chips::show(
+            ui,
+            &composer.attach,
+            |id| !locked.contains(&id),
+            &mut composer.thumbs,
+            marks,
+        );
+    });
+}
+
 /// Declares the composer and returns what the reader did.
 // the panels of one frame, in order
 #[allow(clippy::too_many_lines)]
@@ -2553,26 +2874,7 @@ pub(crate) fn show(
         composer.shell_confirm = None;
         composer.confirm = None;
     }
-    if view
-        .question
-        .is_none_or(|q| q.id != composer.form.question_id())
-        && let Some(slot @ None) = composer.reply_drafts.get_mut(composer.form.question_id())
-    {
-        *slot = Some(std::mem::take(&mut composer.form));
-    }
-    if let Some(question) = view.question
-        && composer
-            .replying
-            .as_deref()
-            .is_some_and(|card| std::ptr::eq(card, question))
-        && let Some(draft) = composer
-            .reply_drafts
-            .get_mut(&question.id)
-            .and_then(Option::take)
-    {
-        composer.form = draft;
-    }
-    composer.form.track(view.question);
+    pair_form(composer, view.question);
     let answer_focus = match (&composer.answered, view.question) {
         (Some(answered), None) => {
             let root = Id::within(
@@ -2600,7 +2902,6 @@ pub(crate) fn show(
         ui.request_frame();
     }
     let expanded = draft_slot.is_some() && composer.draft.is_some();
-    let caption = ui.theme().caption;
     let mut field_style = conversation_field(ui);
     if view.voice {
         field_style.padding.right = VOICE_INSET + height::CONTROL + space::S4;
@@ -2622,43 +2923,13 @@ pub(crate) fn show(
         field_style.border = Some((1.0, tint(77)));
         field_style.focus_border = Some((controls::FOCUS_EDGE, tint(140)));
     }
-    let failed = caption.with_paint(Paint::indexed(slots::FAILED));
-    // what waits on the reader (a takeover to confirm) is the accent;
-    // what only informs is the second ink
-    let waiting = caption.with_paint(Paint::indexed(role::ACCENT));
-    let informs = styles.label;
     // no fill: the feed's ground shows behind the box; 12 above, 16 below.
     // The box is a box of the reading column: it hangs one reading bleed
     // outside the feed's column, so its text is on the column's edge
     let outer = conversation_frame(view.inset);
     let mut out = Outcome::default();
     if view.closed {
-        // a closed session accepts no input: the line takes the box's
-        // place, as in the old viewer (the draft stays with the tab)
-        let faint = caption.with_paint(Paint::indexed(slots::FAINT));
-        // left in the reading column, 12 above and below, on the feed's
-        // ground: no bar
-        let column = Style::column()
-            .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
-            .padding(Edges::xy(bleed::READING, metrics::TOP));
-        ui.container(Id::new("composer"), &outer, |ui| {
-            if view.goes_on {
-                let column = Style::row()
-                    .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
-                    .padding(Edges::xy(bleed::READING, metrics::TOP))
-                    .align(Align::Start, Align::Center)
-                    .gap(space::S12);
-                ui.container(Id::new("closed-column"), &column, |ui| {
-                    ui.label(Id::new("closed"), MOVED_ON, &faint, false);
-                    let look = Button::new(Kind::Ghost, "Continue conversation");
-                    out.go_on = controls::button(ui, styles, None, Id::new("go-on"), look);
-                });
-                return;
-            }
-            ui.container(Id::new("closed-column"), &column, |ui| {
-                ui.label(Id::new("closed"), CLOSED, &faint, false);
-            });
-        });
+        out.go_on = closed_line(ui, styles, &outer, view.goes_on);
         return out;
     }
     // a question that waits takes the box's place, unless the reader asked
@@ -2667,242 +2938,16 @@ pub(crate) fn show(
         .question
         .filter(|_| expanded || !composer.form.message_mode)
     {
-        ui.container(Id::new("composer"), &outer, |ui| {
-            // the keyboard goes to the panel's options, not the message box
-            if composer.focus && ui.focus_requests_allowed() {
-                composer.focus = false;
-                composer.form.refocus();
-            }
-            ui.container(Id::new("column"), &answer::column(), |ui| {
-                let panel = answer::View {
-                    question,
-                    // images are a saved message too
-                    message_saved: !composer.field.text().trim().is_empty()
-                        || !composer.attach.is_empty(),
-                    error: composer.error.as_deref(),
-                    controller: composer.other.as_deref(),
-                    height: draft_slot
-                        .as_ref()
-                        .map_or(ui.input().size.h, |slot| slot.pane_height),
-                    allow_message_mode: !expanded,
-                };
-                out.answer = answer::show(ui, styles, &mut composer.form, &panel);
-            });
-        });
+        let height = draft_slot
+            .as_ref()
+            .map_or(ui.input().size.h, |slot| slot.pane_height);
+        out.answer = question_panel(ui, styles, composer, question, &outer, height, !expanded);
         return out;
     }
     ui.container(Id::new("composer"), &outer, |ui| {
         let column = conversation_column();
         ui.container(Id::new("column"), &column, |ui| {
-            // notices: on the box's text edge, 4 above it
-            let notice = Edges {
-                left: bleed::READING,
-                top: 0.0,
-                right: bleed::READING,
-                bottom: metrics::STACK_GAP,
-            };
-            let line = Style::row().size(Sizing::GROW, Sizing::FIT).padding(notice);
-            // Queued inputs and long feedback may exceed the pane. This
-            // region yields height to the field and keeps every action reachable.
-            let auxiliary = Style::column().size(Sizing::GROW, Sizing::FIT);
-            ui.scroll(Id::new("feedback"), &auxiliary, |ui| {
-                if view.question.is_some() {
-                    let aside = Style::row()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .padding(Edges::xy(bleed::READING, 0.0));
-                    ui.container(Id::new("aside"), &aside, |ui| {
-                        let resume_ink = styles.small.with_paint(Paint::indexed(slots::QUESTION));
-                        let r = ui.clickable(
-                            Id::new("resume"),
-                            Role::Button,
-                            "Question waiting \u{b7} Resume answering",
-                            &Style::row().padding(Edges::xy(0.0, metrics::STACK_GAP)),
-                            |ui, _| {
-                                ui.label(
-                                    Id::new("l"),
-                                    "Question waiting \u{b7} Resume answering",
-                                    &resume_ink,
-                                    false,
-                                );
-                            },
-                        );
-                        out.resume = r.clicked();
-                    });
-                }
-                if let Some(plan) = &view.plan {
-                    out.plan = crate::chrome::plan::show(ui, plan, marks);
-                }
-                // the box's own mode is told by its color and placeholder
-                if let Some((Some(text), slot)) = mode.look().filter(|_| composer.aim.is_none()) {
-                    ui.container(Id::new("mode-box"), &line.gap(space::S8), |ui| {
-                        ui.label(
-                            Id::new("mode"),
-                            text,
-                            &styles.label.with_paint(Paint::indexed(slot)),
-                            false,
-                        );
-                        if mode == Mode::Shell {
-                            let machine = match view.machine {
-                                Some("local") => "Local machine",
-                                Some(machine) if !machine.is_empty() => machine,
-                                _ => "Session machine",
-                            };
-                            ui.label(Id::new("shell-target"), machine, &informs, false);
-                        }
-                    });
-                }
-                if composer.confirm.is_none() && !composer.control_text.is_empty() {
-                    ui.container(Id::new("controller-box"), &line, |ui| {
-                        ui.label(
-                            Id::new("controller"),
-                            &composer.control_text,
-                            &informs,
-                            true,
-                        );
-                    });
-                }
-                if composer.stopping.is_some() {
-                    ui.container(Id::new("stopping-box"), &line, |ui| {
-                        ui.label(Id::new("stopping"), "Stopping…", &informs, false);
-                    });
-                }
-                if let Some(error) = &composer.error {
-                    ui.container(Id::new("error-box"), &line, |ui| {
-                        ui.label(Id::new("error"), error, &failed, true);
-                    });
-                }
-                if composer.confirm.is_some() {
-                    let prompt = composer.takeover_prompt();
-                    ui.container(Id::new("confirm-box"), &line, |ui| {
-                        ui.label(Id::new("confirm"), &prompt, &waiting, true);
-                    });
-                }
-                if composer.draft_unavailable {
-                    ui.container(Id::new("draft-recovery-box"), &line, |ui| {
-                        ui.label(
-                            Id::new("draft-recovery"),
-                            "Saved draft could not be restored",
-                            &failed,
-                            true,
-                        );
-                    });
-                }
-                if let Some(text) = &composer.notice {
-                    ui.container(Id::new("notice-box"), &line, |ui| {
-                        ui.label(Id::new("notice"), text, &informs, true);
-                    });
-                }
-                if let Some(enabled) = view.planning_pending {
-                    ui.container(Id::new("planning-pending-box"), &line, |ui| {
-                        ui.label(
-                            Id::new("planning-pending"),
-                            if enabled {
-                                "Plan mode starts next turn"
-                            } else {
-                                "Plan mode ends after this turn"
-                            },
-                            &informs,
-                            true,
-                        );
-                    });
-                }
-                if composer.uncertain_input_retry().is_some()
-                    && button(
-                        ui,
-                        styles,
-                        Some(marks),
-                        Id::new("retry-plan-queue"),
-                        Button::new(
-                            Kind::Ghost,
-                            if composer
-                                .uncertain_input_retry()
-                                .is_some_and(|mode| matches!(mode, Send::Steer(_)))
-                            {
-                                "Retry steer"
-                            } else {
-                                "Retry queue"
-                            },
-                        ),
-                    )
-                {
-                    out.retry_input = true;
-                }
-                if composer.has_uncertain_input_retry()
-                    && button(
-                        ui,
-                        styles,
-                        Some(marks),
-                        Id::new("forget-plan-queue"),
-                        Button::new(
-                            Kind::Ghost,
-                            match (
-                                composer.forget_input_confirm,
-                                composer
-                                    .retry
-                                    .as_ref()
-                                    .is_some_and(|draft| matches!(&draft.mode, Send::Steer(_))),
-                            ) {
-                                (true, true) => "Confirm forget steer retry",
-                                (false, true) => "Forget steer retry",
-                                (true, false) => "Confirm forget queue retry",
-                                (false, false) => "Forget queue retry",
-                            },
-                        ),
-                    )
-                {
-                    out.forget_input = true;
-                }
-                if (view.planning_pending.is_some()
-                    || composer.planning_request_waiting()
-                    || composer.planning_receipt.is_some())
-                    && let Some(turn) = view.open_turn
-                    && (!composer.field.text().trim().is_empty() || !composer.attach.is_empty())
-                    && !composer.shell_draft()
-                    && button(
-                        ui,
-                        styles,
-                        Some(marks),
-                        Id::new("steer-turn"),
-                        Button::new(Kind::Ghost, "Steer current turn"),
-                    )
-                {
-                    out.steer = Some(turn.clone());
-                }
-                let own = composer.sent.as_ref().is_none_or(|sent| !sent.detached);
-                if view.pending > 0 && composer.sending() && own {
-                    ui.container(Id::new("sending-box"), &line, |ui| {
-                        let text = if composer
-                            .sent
-                            .as_ref()
-                            .is_some_and(|sent| sent.draft.is_shell())
-                        {
-                            "Starting shell command…"
-                        } else {
-                            "Sending…"
-                        };
-                        ui.label(Id::new("sending"), text, &informs, false);
-                    });
-                }
-                match pending::show(ui, composer, view.waiting, view.running, marks) {
-                    Some(pending::Removed::Recorded(id)) => out.discard = Some(id),
-                    Some(pending::Removed::Held(at)) => {
-                        composer.unhold(at);
-                        out.redraw = true;
-                    }
-                    None => {}
-                }
-                let locked = composer
-                    .sent
-                    .as_ref()
-                    .map_or(&[][..], |sent| &sent.chips[..]);
-                out.chips = crate::chrome::chips::show(
-                    ui,
-                    &composer.attach,
-                    |id| !locked.contains(&id),
-                    &mut composer.thumbs,
-                    marks,
-                );
-            });
+            feedback(ui, styles, composer, view, mode, marks, &mut out);
             if let Some(slot) = draft_slot
                 && let Some(draft) = composer.draft.as_mut()
             {
@@ -3020,10 +3065,10 @@ pub(crate) fn show(
                 {
                     // Remote model names can make one hint taller than a pane.
                     let hint = Style::column()
-                        .padding(notice)
+                        .padding(NOTICE)
                         .size(Sizing::GROW, Sizing::fit(0.0, ui.input().size.h * 0.25));
                     ui.scroll(Id::new("command-detail"), &hint, |ui| {
-                        ui.label(Id::new("detail"), &detail.detail, &informs, true);
+                        ui.label(Id::new("detail"), &detail.detail, &styles.label, true);
                     });
                 }
 
