@@ -887,6 +887,7 @@ impl Composer {
             .is_some_and(crate::draft_editor::Draft::blocks)
             || !self.field.text().trim().is_empty()
             || self.form.has_local_work()
+            || (self.reply_drafts.values().flatten()).any(answer::Form::has_local_work)
             || !self.attach.is_empty()
             || !self.held.is_empty()
             || self.start_guard.is_some()

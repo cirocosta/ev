@@ -110,6 +110,10 @@ fn a_refused_reply_keeps_the_typed_answer_until_accepted() {
     h.finish(gate, Err(RequestError::new("reply refused")));
     let shown = screen::painted(&mut h.rig, row);
     assert!(shown.has("reply refused"), "{}", shown.line());
+    assert!(
+        h.rig.desk().feed().unwrap().composer.has_local_work(),
+        "the tab is not evicted with the kept words"
+    );
 
     screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
     assert_eq!(
