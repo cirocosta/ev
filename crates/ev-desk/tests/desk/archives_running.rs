@@ -134,6 +134,11 @@ fn leaving_the_page_during_a_deletion_still_reports_it_and_closes_the_tabs() {
         rig.desk().tabs().is_empty(),
         "the deleted session's tab closed with the page gone"
     );
+    assert_eq!(
+        rig.desk().tabs().closed().count(),
+        0,
+        "a deleted session cannot be reopened"
+    );
 }
 
 #[test]

@@ -763,6 +763,7 @@ impl Desk {
                     self.close_tab(at);
                 }
             }
+            self.tabs.forget(key);
         }
         self.archives = page;
         let (title, detail, failed) = deletion_words(&plan, report);

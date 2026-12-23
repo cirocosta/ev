@@ -222,6 +222,12 @@ impl<T> Tabs<T> {
         None
     }
 
+    /// "Reopen Closed Tab" does not offer the session any more: it is
+    /// deleted.
+    pub fn forget(&mut self, key: &SessionKey) {
+        self.closed.retain(|closed| closed != key);
+    }
+
     /// The tab used longest ago, not counting the active one.
     fn least_recent(&self, busy: &impl Fn(&Tab<T>) -> bool) -> Option<usize> {
         self.tabs
