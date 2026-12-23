@@ -10,6 +10,7 @@ use ev_tools::sessions::{GuardedEdit, MAX_EDIT_REVIEW_BYTES};
 use sha2::Digest as _;
 
 mod archive;
+mod review;
 mod submit;
 
 impl Session {
@@ -32,9 +33,16 @@ impl Session {
             ));
         }
         let policy = crate::peers::allow_delegated_submit;
+        let asked = |title: &str, lines: &[Bytes]| {
+            format!(
+                "To {}{}",
+                review::session(&target.session, title),
+                review::answers(review::card(lines, &target.question), answers)
+            )
+        };
+        let shown = self.review(&target.session, asked);
         let effect = format!(
-            "Answer this exact async question as the assistant without taking control. This may start an idle session and does not approve any tool action:\n{}",
-            serde_json::to_string_pretty(proposal)?
+            "Answer this async question as the assistant without taking control. This may start an idle session and does not approve any tool action.\n{shown}"
         );
         let source = self.approve_delegated(call, &effect, cancel, policy)?;
         let uncertain = |why: &str| json!({"status":"uncertain","operation_id":operation_id,"message":unreadable(why)});
@@ -86,6 +94,7 @@ impl Session {
                 Ok(Some((json!(done.receipt(seq)), None)))
             },
             |target, owner| {
+                Self::unchanged(owner, &shown, asked)?;
                 let (receipt, start) = target.question_operation_locked(
                     owner,
                     &source.session,
@@ -111,10 +120,15 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<Value> {
         let policy = crate::peers::allow_delegated_submit;
-        let effect = format!(
-            "Answer this exact blocking question without taking control:\n{}",
-            serde_json::to_string_pretty(request)?
-        );
+        let asked = |title: &str, lines: &[Bytes]| {
+            format!(
+                "To {}{}",
+                review::session(&request.session, title),
+                review::answers(review::blocking(lines, &request.question), &request.answers)
+            )
+        };
+        let shown = self.review(&request.session, asked);
+        let effect = format!("Answer this blocking question without taking control.\n{shown}");
         let source = self.approve_delegated(call, &effect, cancel, policy)?;
         let operation = source.operation_id("delegated-answer-v1", &request.operation_id)?;
         let answer = json!({"question": request.question, "answers": request.answers, "delegated": {"session": source.session, "incarnation": source.incarnation, "operation_id": request.operation_id, "operation": operation, "turn": request.turn}});
@@ -144,6 +158,7 @@ impl Session {
                 Ok(Some(json!({"status":"accepted","question":request.question,"seq":event["seq"],"duplicate":true})))
             },
             |target, owner| {
+                Self::unchanged(owner, &shown, asked)?;
                 target.answer_blocking_locked(
                     owner,
                     &source.session,

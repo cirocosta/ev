@@ -766,6 +766,7 @@ fn native_async_answer_uses_exact_card_and_replays_without_starting_again() {
         let approval = decide(&assistant, true);
         assert_eq!(approval["required"], true);
         assert!(text(&approval, "effect").contains("may start an idle session"));
+        assert!(text(&approval, "effect").contains(r#""Which test command should I use?""#));
         idle_after_turns(&assistant, turn);
         result_of(&assistant, id)
     };
@@ -1139,6 +1140,95 @@ fn an_unreadable_target_is_uncertain_not_refused() {
     assert_eq!(result["failed"], false, "{result}");
     let result: Value = serde_json::from_str(text(&result, "text")).unwrap();
     assert_eq!(result["status"], "uncertain", "{result}");
+}
+
+fn titled(value: &str) -> ev_protocol::MetaChange {
+    ev_protocol::MetaChange {
+        title: Some(value.into()),
+        ..Default::default()
+    }
+}
+
+/// Proposes, lets `before` change the target while the approval waits, then
+/// approves, and answers what was shown with the result.
+fn approval_of(
+    fixture: &Fixture,
+    assistant: &Arc<Session>,
+    (call_id, tool): (&str, &str),
+    arguments: Value,
+    before: impl FnOnce(),
+) -> (String, Value) {
+    fixture
+        .script("submitter")
+        .reply(call(call_id, tool, arguments));
+    assistant.submit("client", input("do it")).unwrap();
+    wait(|| text(&assistant.info(), "status") == "approval");
+    before();
+    let effect = text(&decide(assistant, true), "effect").to_owned();
+    wait(|| text(&assistant.info(), "status") == "idle");
+    (effect, result_of(assistant, call_id))
+}
+
+#[test]
+fn an_answer_approval_shows_what_it_answers_and_holds_to_it() {
+    let fixture = Fixture::new();
+    let assistant = submit_assistant(&fixture);
+    let target = fixture.session("target", &new_id(), None);
+    fixture.script("target").reply(call(
+        "question-call",
+        "ask",
+        json!({"questions":[{"question":"Which\nscope?","options":[{"title":"the small one"},{"title":"large"}]}]}),
+    ));
+    target.set_meta("client", titled("Release checks")).unwrap();
+    target.submit("client", input("ask a question")).unwrap();
+    wait(|| text(&target.info(), "status") == "question");
+    let observed = target.info();
+    let answer = json!({"session":observed["id"],"incarnation":observed["incarnation"],
+        "operation_id":new_id(),"turn":observed["turn"],"question":observed["question"]["id"],
+        "answers":[{"text":"", "options":[0]}]});
+    let (effect, result) = approval_of(
+        &fixture,
+        &assistant,
+        ("renamed", "session_answer"),
+        answer,
+        || {
+            target
+                .set_meta("client", titled("Delete the data"))
+                .unwrap();
+        },
+    );
+    // quoted, so another session's words cannot pose as the server's.
+    for shown in [
+        r#""Release checks""#,
+        r#""Which\nscope?""#,
+        r#""the small one""#,
+    ] {
+        assert!(effect.contains(shown), "{shown}: {effect}");
+    }
+    assert_eq!(result["failed"], true, "{result}");
+    assert!(text(&result, "text").contains("changed since"), "{result}");
+    assert_eq!(text(&target.info(), "status"), "question");
+}
+
+#[test]
+fn an_archive_approval_names_its_sessions_by_title() {
+    let fixture = Fixture::with(|config| config.archive_terminal_idle = Some(Arc::new(|_| true)));
+    let assistant = submit_assistant(&fixture);
+    let target = fixture.session("target", &new_id(), None);
+    target.set_meta("client", titled("Release checks")).unwrap();
+    let preview = assistant
+        .delegated_archive_preview_row(&target.id())
+        .unwrap();
+    let (effect, result) = approval_of(
+        &fixture,
+        &assistant,
+        ("close", "session_archive_apply"),
+        json!({"previews":[preview["preview"]]}),
+        || {},
+    );
+    assert!(effect.contains(r#""Release checks""#), "{effect}");
+    assert_eq!(result["failed"], false, "{result}");
+    assert!(target.is_closed());
 }
 
 fn submit_assistant(fixture: &Fixture) -> Arc<Session> {
