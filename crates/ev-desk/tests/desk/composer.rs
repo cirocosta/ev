@@ -2441,6 +2441,8 @@ fn uncertain_input_mode_changes_never_create_a_new_request() {
         }
         settle_sent(&mut rig, &bus, 1);
         rig.answers_consumed();
+        // its row comes with a later snapshot and moves the buttons below
+        rig.until_shown("Unconfirmed");
         let first = bus.sent()[0].clone();
         if accepted {
             let id = match &first {

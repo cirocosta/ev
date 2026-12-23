@@ -671,7 +671,10 @@ fn narrow_pull_patch_presents_only_the_viewport_and_resets_for_another_file() {
     assert!(rig.script.frame(rig.window));
     assert!(selected(&rig, "src/short.rs"));
     assert!(!selected(&rig, "src/large.rs"));
-    assert!(painted_patch(rig.desk(), "short fixture"));
+    // rows past the frame's time for text are painted a frame later
+    rig.settle("the short patch is painted", |desk| {
+        painted_patch(desk, "short fixture")
+    });
     assert!(!painted_patch(rig.desk(), "fixture tail"));
     release_frame(&mut rig, "src/large.rs");
     assert!(selected(&rig, "src/short.rs"));
@@ -680,7 +683,9 @@ fn narrow_pull_patch_presents_only_the_viewport_and_resets_for_another_file() {
     assert!(rig.script.frame(rig.window));
     assert!(selected(&rig, "src/large.rs"));
     assert!(!selected(&rig, "src/short.rs"));
-    assert!(painted_patch(rig.desk(), "fixture start"));
+    rig.settle("the large patch is painted from its top", |desk| {
+        painted_patch(desk, "fixture start")
+    });
     assert!(!painted_patch(rig.desk(), "fixture tail"));
     assert_eq!(
         server.seen_where("GET", &format!("{detail}/files")).len(),
