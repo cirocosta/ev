@@ -295,9 +295,19 @@ mod tests {
         clock.store(60, Ordering::SeqCst);
         assert!(runner.wake());
         assert!(!observed.recv().unwrap());
-        assert!(store.read().unwrap().unwrap().bound.is_some());
         runner.stop().unwrap();
-        let bound = store.read().unwrap().unwrap().bound.unwrap();
+        // a busy session binds nothing; leave one as a crash after binding does.
+        let granted = store.read().unwrap().unwrap();
+        assert!(granted.bound.is_none());
+        let (bound, _) = store
+            .bind_granted(
+                &granted,
+                60,
+                new_id(),
+                session.id(),
+                incarnation.clone(),
+            )
+            .unwrap();
         script.release.store(true, Ordering::Release);
         crate::tests::wait(|| lock(&session.inner).state.turn.is_none());
         let (events, observed) = mpsc::channel();
