@@ -25,18 +25,12 @@
 //!   to the [`Recorder`], which debounces, coalesces by file, and writes
 //!   on its own thread. A fork intent is the exception: it must be on disk
 //!   before the request it guards, so it is written at once.
-//! - Compatibility with the old `ev-view`, which may run beside this one
-//!   during the transition: field names and shapes are the old ones, and
-//!   a field this version does not know survives a rewrite in an `extra`
-//!   map. The one shape that changes is folds and scroll anchors in the
-//!   workbench, which are keyed by row id here and by index there; see
-//!   [`workbench`].
+//! - A field this version does not know survives a rewrite in an `extra`
+//!   map. Downgrading to the old `ev-view` reader is not supported.
 
 use std::path::{Path, PathBuf};
 
 pub mod atomic;
-#[cfg(test)]
-mod compat;
 pub(crate) mod draft_payload;
 pub mod layout;
 pub(crate) mod recorder;

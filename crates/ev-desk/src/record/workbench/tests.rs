@@ -254,6 +254,27 @@ fn another_sessions_version_reads_as_empty_and_is_preserved() {
 }
 
 #[test]
+fn saved_chips_and_unknown_session_fields_round_trip() {
+    let key = key("a");
+    let mut file = WorkbenchFile::default();
+    let state = file.content.state.sessions.entry(&key);
+    let chip = SavedChip {
+        name: "shot.png".into(),
+        attachment: None,
+        incarnation: None,
+        path: Some("/tmp/shot.png".into()),
+    };
+    state.attachments.push(chip.clone());
+    state.extra.insert("later".into(), json!(7));
+
+    let bytes = file.encode().unwrap();
+    let back: WorkbenchFile = serde_json::from_slice(&bytes).unwrap();
+    let state = back.content.state.sessions.get(&key).unwrap();
+    assert_eq!(state.attachments, [chip]);
+    assert_eq!(state.extra["later"], 7);
+}
+
+#[test]
 fn unknown_tabs_and_fields_survive() {
     let mut value = saved_file();
     value["future"] = json!(1);

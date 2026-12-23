@@ -27,9 +27,8 @@
 //!   does not know is kept as [`Tab::Other`].
 //! - `surfaces` is the old viewer's per-session state, which keys folds
 //!   and the scroll position by index into its own rows. Indices mean
-//!   nothing to this viewer, so it never reads them; it keeps the value
-//!   as it found it (so the old viewer still has its state) and writes
-//!   `[]` when there is none, because the old viewer requires the field.
+//!   nothing to this viewer, so it never reads them; it preserves the
+//!   stored value on rewrite and writes `[]` when there is none.
 //! - `sessions` is this viewer's: folds and the scroll anchor keyed by row
 //!   id (`u64`, stable across replays), under `"v":2`. A missing `sessions`
 //!   or another `v` reads as empty and is preserved until the first change.
@@ -38,8 +37,7 @@
 //!   "shown":true}` (`line` and `shown` only when set). It holds no text:
 //!   a draft that was never saved is not kept, and the file is read again
 //!   when its tab is first shown. A missing `files` reads as none, an
-//!   entry that is not this shape is skipped, and the old viewer, which
-//!   does not know the field, reads the rest as before.
+//!   entry that is not this shape is skipped.
 //! - A file larger than [`LIMIT`] is not written.
 
 use std::collections::{BTreeMap, BTreeSet};
