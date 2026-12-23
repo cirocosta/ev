@@ -364,11 +364,15 @@ impl From<Decide> for crate::Decision {
     }
 }
 
+pub const DECLINE_REASON: &str = "The user declined to answer.";
+
 /// No answers withdraws the question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnswerCommand {
     pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<AnswerGuard>,
     /// Take control only when recording a fresh answer or withdrawal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub take_control: bool,
@@ -377,6 +381,13 @@ pub struct AnswerCommand {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerGuard {
+    pub expected_incarnation: String,
+    pub turn: String,
+}
+
 impl From<AnswerCommand> for crate::Answer {
     fn from(value: AnswerCommand) -> Self {
         Self {

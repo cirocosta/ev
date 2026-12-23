@@ -53,6 +53,9 @@ pub(crate) fn validate_answer(queries: &[Query], answer: &Answer) -> Result<()> 
 }
 
 pub(crate) fn describe(queries: &[Query], answer: &Answer) -> String {
+    if answer.reason == ev_protocol::command::DECLINE_REASON {
+        return answer.reason.clone();
+    }
     if !answer.reason.is_empty() {
         return format!("The questions were withdrawn: {}", answer.reason);
     }

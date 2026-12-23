@@ -559,6 +559,7 @@ impl Transport {
     /// Answers a question, once.
     pub async fn answer(&self, session: &str, answer: &Answer) -> Result<(), Error> {
         let answer = command::AnswerCommand {
+            guard: None,
             question: answer.question.clone(),
             answers: answer.answers.clone(),
             reason: answer.reason.clone(),

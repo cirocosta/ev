@@ -2520,6 +2520,21 @@ impl Session {
         self.answer_locked(&mut owner, client, answer, take_control)
     }
 
+    pub fn answer_guarded(
+        &self,
+        client: &str,
+        answer: ev_protocol::Answer,
+        guard: &ev_protocol::command::AnswerGuard,
+    ) -> Result<()> {
+        self.answer_blocking_locked(
+            &mut lock(&self.inner),
+            client,
+            &guard.expected_incarnation,
+            &guard.turn,
+            serde_json::to_value(answer)?,
+        )
+    }
+
     /// Answer only the blocking question observed on the named turn and incarnation.
     fn answer_blocking_locked(
         &self,
@@ -2563,6 +2578,7 @@ impl Session {
             text(e, "type") == "answer"
                 && text(&e["answer"], "question") == question
                 && e["answer"]["answers"] == answer["answers"]
+                && text(&e["answer"], "reason") == text(&answer, "reason")
         };
         if owner.state.question.as_ref().map(|q| text(q, "id")) != Some(question) {
             // a retry of a recorded answer succeeds; question ids are random,

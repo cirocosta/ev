@@ -2484,6 +2484,29 @@ impl Composer {
             || self.slash_sent.is_some()
     }
 
+    pub(crate) fn decline_question(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        question: &str,
+        turn: &str,
+        binding: ev_live::SubmitBinding,
+    ) {
+        if self.form.sent.is_some() {
+            return;
+        }
+        self.form.sent = Some(hub.request_submit(
+            session,
+            Command::DeclineQuestion {
+                question: question.into(),
+                turn: turn.into(),
+            },
+            binding,
+        ));
+        self.answered = Some(question.into());
+        self.error = None;
+    }
+
     /// Sends the answer: one reply per query, the last step's. Takes
     /// control first when another client has it.
     pub fn send_answer(

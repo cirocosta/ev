@@ -628,6 +628,7 @@ impl Client {
     /// Answers a question, if it still waits.
     pub fn answer(&self, session: &str, answer: &Answer) -> Result<(), Error> {
         let answer = command::AnswerCommand {
+            guard: None,
             question: answer.question.clone(),
             answers: answer.answers.clone(),
             reason: answer.reason.clone(),
