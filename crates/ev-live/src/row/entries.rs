@@ -17,6 +17,7 @@ use super::tools;
 pub(super) fn query_row(query: &Query, reply: Option<&ev_protocol::Reply>) -> QueryRow {
     QueryRow {
         question: query.question.as_str().into(),
+        inline: super::inline_paragraph(query.question.trim()),
         hint: query.hint.as_str().into(),
         multiple: query.multiple,
         options: query
@@ -35,6 +36,80 @@ pub(super) fn query_row(query: &Query, reply: Option<&ev_protocol::Reply>) -> Qu
             .unwrap_or_default()
             .into(),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn query_projection_keeps_source_and_inline_semantics() {
+    use super::SpanStyle;
+
+    let source = "  Use **this** and `--locked`, see [the guide](https://example.com).  ";
+    let query = query_row(
+        &Query {
+            question: source.into(),
+            ..Query::default()
+        },
+        None,
+    );
+    assert_eq!(query.question.as_ref(), source);
+    assert_eq!(query.words(), "Use this and --locked, see the guide.");
+    let (words, spans) = query.inline().expect("styled paragraph");
+    let styled = spans
+        .iter()
+        .map(|span| {
+            (
+                &words[span.range.start as usize..span.range.end as usize],
+                span.style.0,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        styled,
+        [("this", SpanStyle::BOLD), ("--locked", SpanStyle::CODE)]
+    );
+    assert!(
+        spans
+            .iter()
+            .all(|span| span.link.is_none() && span.target.is_none())
+    );
+
+    for (source, expected) in [
+        ("  Plain question?  ", "Plain question?"),
+        (
+            "First paragraph.\n\nSecond **paragraph**.",
+            "First paragraph.\n\nSecond **paragraph**.",
+        ),
+        ("- first\n- second", "- first\n- second"),
+    ] {
+        let query = query_row(
+            &Query {
+                question: source.into(),
+                ..Query::default()
+            },
+            None,
+        );
+        assert_eq!(query.question.as_ref(), source);
+        assert_eq!(query.words(), expected);
+        assert!(query.inline().is_none());
+    }
+    let linked = query_row(
+        &Query {
+            question: "See [the guide](https://example.com).".into(),
+            ..Query::default()
+        },
+        None,
+    );
+    let (words, spans) = linked.inline().expect("link text transformed");
+    assert_eq!(words, "See the guide.");
+    assert!(spans.is_empty());
+    // The public helper still preserves a parsed block's trailing-space trim.
+    assert_eq!(
+        super::inline_paragraph("Plain question? ")
+            .unwrap()
+            .0
+            .as_ref(),
+        "Plain question?"
+    );
 }
 
 /// `text` cut to `chars` characters with an ellipsis, borrowed when it

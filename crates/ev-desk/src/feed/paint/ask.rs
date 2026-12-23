@@ -97,7 +97,7 @@ fn estimate_question_content(q: &QuestionRow, width: f32, open: bool, allowed: b
             .iter()
             .map(|query| {
                 crate::theme::space::S8
-                    + lines_guess(query.question.trim(), w, 7.0) * 20.0
+                    + lines_guess(query.words(), w, 7.0) * 20.0
                     + lines_guess(
                         if query.answer.is_empty() {
                             "No answer"
@@ -338,10 +338,18 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     y + BUTTON
 }
 
+fn put_question(c: &mut Canvas, query: &QueryRow, style: TextStyle, at: Point, width: f32) -> f32 {
+    let Some((words, spans)) = query.inline() else {
+        return c.put(query.words(), style, at, Some(width));
+    };
+    let runs = super::text::runs(&c.st, style, words, spans, 0..words.len());
+    c.put_runs((words, &runs), at, Some(width), None).height
+}
+
 fn answer_line(c: &mut Canvas, query: &QueryRow, x: f32, mut y: f32, w: f32) -> f32 {
     let st = c.st;
     y += crate::theme::space::S8;
-    y += c.put_inline(query.question.trim(), st.muted, Point::new(x, y), w);
+    y += put_question(c, query, st.muted, Point::new(x, y), w);
     let (answer, style) = if query.answer.is_empty() {
         ("No answer", st.small)
     } else {
@@ -553,11 +561,8 @@ fn card_buttons(q: &AsyncQuestionRow, look: &Card) -> &'static [(&'static str, C
 }
 
 fn card_line(q: &AsyncQuestionRow) -> String {
-    let first = q
-        .queries
-        .first()
-        .map(|query| ev_live::row::inline_words(query.question.trim()));
-    format!("Question put away: {}", first.as_deref().unwrap_or(""))
+    let first = q.queries.first().map_or("", QueryRow::words);
+    format!("Question put away: {first}")
 }
 
 pub(crate) fn estimate_card(row: &FeedRow, q: &AsyncQuestionRow, width: f32) -> f32 {
@@ -568,7 +573,7 @@ pub(crate) fn estimate_card(row: &FeedRow, q: &AsyncQuestionRow, width: f32) -> 
     }
     let mut height = LINE;
     for query in &q.queries {
-        height += crate::theme::space::S8 + lines_guess(query.question.trim(), w, 7.0) * 20.0;
+        height += crate::theme::space::S8 + lines_guess(query.words(), w, 7.0) * 20.0;
         if !query.answer.is_empty() {
             height += lines_guess(&query.answer, w, 7.0) * 20.0;
         } else if !query.options.is_empty() && card_waits(q) {
@@ -619,12 +624,7 @@ pub fn card(c: &mut Canvas, q: &AsyncQuestionRow) -> f32 {
     let mut y = LINE;
     for query in &q.queries {
         y += crate::theme::space::S8;
-        y += c.put_inline(
-            query.question.trim(),
-            st.body,
-            Point::new(first, y),
-            w - INDENT,
-        );
+        y += put_question(c, query, st.body, Point::new(first, y), w - INDENT);
         if !query.answer.is_empty() {
             y += c.put(
                 &query.answer,

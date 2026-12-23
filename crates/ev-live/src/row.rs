@@ -55,18 +55,16 @@ pub use hints::{scoped_hint, tool_label};
 pub(crate) use items::tool_id;
 pub use model::*;
 
-/// The words of `src` as one paragraph of inline Markdown shows them,
-/// without the marks: what a line that quotes a question says.
-pub fn inline_words(src: &str) -> Arc<str> {
-    inline_paragraph(src).map_or_else(|| src.into(), |(text, _)| text)
-}
-
 /// `src` read as one paragraph of inline Markdown, by the feed's parser:
 /// its text without the marks and the spans of code and emphasis over
 /// it. A link shows as its text. `None` when `src` is not one paragraph
 /// (a list, a heading, several paragraphs), which shows as it is
 /// written, or when it has no span at all.
 pub fn inline_paragraph(src: &str) -> Option<(Arc<str>, Arc<[Span]>)> {
+    // The parser's own plain-prose shortcut would create an unchanged block.
+    if !src.ends_with(' ') && markdown::plain_prose(src) {
+        return None;
+    }
     let parsed = markdown::parse(src, Role::Answer);
     let [block] = parsed.blocks.as_slice() else {
         return None;
