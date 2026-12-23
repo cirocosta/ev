@@ -1558,6 +1558,31 @@ fn sidebar_searched() -> Rig {
     rig
 }
 
+/// The sidebar's filter menu open over listed labels.
+fn filter_menu_with_labels() -> Rig {
+    use ev_live::{ClientConfig, ClientSource};
+
+    let server = fake_server::FakeServer::start("alpha");
+    let mut row = fake_server::session(&"c".repeat(32), "labelled", "idle", "2026-10-18T10:00:03Z");
+    row["labels"] = serde_json::json!([
+        {"id": "a".repeat(32), "name": "release"},
+        {"id": "b".repeat(32), "name": "backend"},
+    ]);
+    server.set_sessions(&[row]);
+    let mut setup = ev_desk::app::Setup::new(std::sync::Arc::new(ClientSource::new(
+        ClientConfig::new("label-allocations").socket(server.path()),
+    )));
+    setup.restored.sidebar_open = true;
+    let mut rig = Rig::with_setup(setup, std::sync::Arc::new(ev_live::Firehose::new(calm())));
+    rig.settle("the labels are listed", |desk| {
+        desk.sidebar().snapshot().label_choices.len() == 2
+    });
+    rig.click_label("Filter sessions");
+    rig.pump();
+    assert!(rig.center_of("release").is_some(), "the menu is open");
+    rig
+}
+
 fn narrow_credentials(compact: bool) -> Rig {
     let mut rig = common::credentials::rig(compact, false);
     rig.resize(640.0, 800.0);
@@ -1591,6 +1616,7 @@ states! {
     a_narrow_running_composer_allocates_nothing => narrow_composer(true);
     a_narrow_idle_composer_allocates_nothing => narrow_composer(false);
     the_view_menu_open_allocates_nothing => view_menu_open();
+    the_filter_menu_with_labels_allocates_nothing => filter_menu_with_labels();
     the_slash_menu_on_a_slash_allocates_nothing => slash("/");
     a_slash_query_with_no_match_allocates_nothing => slash("/zzzz");
     the_effort_choices_open_allocate_nothing => effort_choices();
