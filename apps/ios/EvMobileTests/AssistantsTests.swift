@@ -94,6 +94,35 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     #expect(model.assistantSessions.isEmpty)
 }
 
+@MainActor @Test func anOfflineAssistantHidesItsCachedPreviewUntilTheMachineAnswers() async throws {
+    let host = try #require(URL(string: "http://mini.test:7448"))
+    let lists = Lists()
+    let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: host, token: ""))], fetch: lists.fetch)
+    var fetched = SessionsModel.Fetched(projects: [:])
+    fetched.info = try info("mini", ["assistant-v1"])
+    fetched.sessions = try rows(#"[{"id":"now","status":"idle","assistant":{}}]"#)
+
+    func refresh(_ n: Int, failing: Bool = false) async {
+        let task = Task { await model.refresh() }
+        await lists.settle(requests: n + 1)
+        if failing {
+            lists.fail(n)
+        } else {
+            lists.answer(n, with: fetched)
+        }
+        await task.value
+    }
+
+    await refresh(0)
+    #expect(model.assistants(in: .all).first?.preview == "Ready")
+    await refresh(1, failing: true)
+    let offline = try #require(model.assistants(in: .machine(host)).first)
+    #expect(offline.preview == "Offline")
+    #expect(offline.session?.id == "now", "the cached chapter is still available to open")
+    await refresh(2)
+    #expect(model.assistants(in: .all).first?.preview == "Ready")
+}
+
 /// A machine that has only its assistant says how that stands.
 @MainActor @Test func anAssistantAloneIsSpokenOf() async throws {
     let host = try #require(URL(string: "http://mini.test:7448"))

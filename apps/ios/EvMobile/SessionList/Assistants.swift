@@ -10,6 +10,15 @@ extension SessionsModel {
         let machine: String
         /// Its open session; nil until it is first used.
         let session: SessionInfo?
+        let offline: Bool
+
+        var preview: String {
+            if offline { return "Offline" }
+            guard let session else { return "One conversation that never ends" }
+            if let detail = session.detail { return detail }
+            if session.isAtWork { return "Working" }
+            return session.said.map { String(inlineMarkdown($0).characters) } ?? "Ready"
+        }
 
         var id: URL {
             server
@@ -27,7 +36,10 @@ extension SessionsModel {
             case .project: return nil
             case let .machine(url): guard url == machine.id else { return nil }
             }
-            return Assistant(server: machine.id, machine: label(i), session: assistantSessions[machine.id])
+            return Assistant(
+                server: machine.id, machine: label(i), session: assistantSessions[machine.id],
+                offline: machine.error != nil
+            )
         }
     }
 }
@@ -97,7 +109,7 @@ struct AssistantRow: View {
                     if !stacked {
                         Spacer(minLength: 0)
                     }
-                    if let session, session.glyph != "idle" {
+                    if !assistant.offline, let session, session.glyph != "idle" {
                         StatusGlyph(status: session.glyph)
                     }
                     if let date = session?.updatedDate {
@@ -108,9 +120,9 @@ struct AssistantRow: View {
                             .layoutPriority(1)
                     }
                 }
-                Text(preview)
+                Text(assistant.preview)
                     .font(.subheadline)
-                    .foregroundStyle(session?.setback == nil ? Theme.inkDim : Theme.failed)
+                    .foregroundStyle(assistant.offline || session?.setback == nil ? Theme.inkDim : Theme.failed)
                     // one height at work and at rest, so the sessions below stay.
                     .lineLimit(stacked ? 2 : 1, reservesSpace: true)
             }
@@ -122,16 +134,6 @@ struct AssistantRow: View {
         return title == "Assistant" ? title : "\(title), assistant"
     }
 
-    private var preview: String {
-        guard let session = assistant.session else { return "One conversation that never ends" }
-        if let detail = session.detail {
-            return detail
-        }
-        if session.isAtWork {
-            return "Working"
-        }
-        return session.said.map { String(inlineMarkdown($0).characters) } ?? "Ready"
-    }
 }
 
 /// The assistant's mark, as the desktop app draws it: a face of two eyes.
