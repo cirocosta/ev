@@ -11,8 +11,11 @@ use ev_protocol::ArchiveRequest;
 use ev_store::project::{Provisioner, RemovalPolicy, WorkspaceIntent};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
+use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use tokio_util::sync::CancellationToken;
 
 /// The identity fields used to match an ordinary session creation retry.
@@ -354,49 +357,65 @@ impl Manager {
                 "invalid fork source, target or sequence",
             ));
         }
-        let _operation = self.operation();
-        if self.stopped.load(Ordering::Acquire) {
-            return Err(SessionError::closed());
-        }
-        if let Some(existing) = self.existing_lifecycle(target)? {
-            {
-                let owner = lock(&existing.inner);
-                let header = &owner.state.session;
-                if header["fork"] != json!({"session":source,"seq":seq}) {
-                    return Err(SessionError::conflict(
-                        "target belongs to a different request",
-                    ));
-                }
-                crate::input::check_expected_incarnation(
-                    header["fork_source_incarnation"].as_str(),
-                    expected,
-                    "session_incarnation_mismatch",
-                )?;
+        {
+            let _operation = self.operation();
+            if let Some(existing) = self.existing_fork(source, target, seq, expected)? {
+                return Ok(existing);
             }
-            self.record_fork_created(source, target, &existing, false)?;
+        }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_FORK_STAGING.take() {
+            hook();
+        }
+        // Admit one fresh fork before decoding history. Keep the slot through
+        // publication and stage cleanup, and never wait for it under the fence.
+        let _staging = lock(&self.fork_staging);
+        let mut operation = self.operation();
+        if let Some(existing) = self.existing_fork(source, target, seq, expected)? {
             return Ok(existing);
         }
+        #[cfg(test)]
+        FORK_CAPTURES.set(FORK_CAPTURES.get() + 1);
         let source_events = self.capture_lifecycle(source)?;
         let header = &source_events.first().ok_or_else(SessionError::not_found)?["session"];
+        let incarnation = header["incarnation"].as_str();
         crate::input::check_expected_incarnation(
-            header["incarnation"].as_str(),
+            incarnation,
             expected,
             "session_incarnation_mismatch",
         )?;
-        let source_state = validate_history(&source_events)?;
-        if source_state.delete.is_some() {
-            return Err(SessionError::closed());
-        }
-        if !Path::new(text(header, "cwd")).is_dir() {
-            return Err(SessionError::invalid(
-                "fork workspace is unavailable; retain the archived history instead",
-            ));
-        }
-        crate::pods::refuse_open_fork(header, &source_state)?;
-        self.verify_lifecycle_binding(&source_state.session, source_state.workspace.as_ref())?;
-        // a fork writes to the source's volume; no copy of it may be running.
-        let _hold = self.hold_volume(header)?;
+        let mut source_state = validate_history(&source_events)?;
+        self.verify_fork_source(header, &source_state)?;
         let (mut events, original) = fork_events(&source_events, target, seq)?;
+        let references = branch_blob_references(&events);
+
+        // Without an incarnation, the in-fence path retains the existing
+        // legacy journal semantics. Only identity-fenced sources can stage.
+        let staged = if let Some(incarnation) = incarnation.filter(|value| !value.is_empty())
+            && !references.is_empty()
+        {
+            // Check for an existing volume reader before starting the copy.
+            drop(self.hold_volume(header)?);
+            drop(operation);
+            let staged = self.stage_branch_blobs(source, &references);
+            operation = self.operation();
+            // A durable matching target wins even if the private copy failed.
+            if let Some(existing) = self.existing_fork(source, target, seq, Some(incarnation))? {
+                return Ok(existing);
+            }
+            source_state =
+                self.revalidate_fork_source(source, seq, &source_events, source_state)?;
+            Some(staged?)
+        } else {
+            None
+        };
+        // Keep the source volume stable through publication, under the fence.
+        let volume_hold = self.hold_volume(header)?;
+        let stage = match staged {
+            Some(stage) => stage,
+            None if references.is_empty() => self.branch_stage()?,
+            None => self.stage_branch_blobs(source, &references)?,
+        };
         let project = self.fork_project(&original);
         if let Some(id) = project {
             events[0]["session"]["project_id"] = json!(id);
@@ -422,12 +441,85 @@ impl Manager {
             "fork_origin",
             json!(origin),
         )?;
-        self.publish_branch(source, target, &events)?;
+        self.publish_branch(&stage.0, target, &events)?;
+        drop(stage);
         // publishing removed its stage from the sessions directory.
         self.directory_changed();
         let fork = self.load_locked(target)?;
         self.record_fork_created(source, target, &fork, true)?;
+        drop(volume_hold);
+        drop(operation);
         Ok(fork)
+    }
+
+    fn existing_fork(
+        &self,
+        source: &str,
+        target: &str,
+        seq: u64,
+        expected: Option<&str>,
+    ) -> Result<Option<Arc<Session>>> {
+        let Some(existing) = self.existing_lifecycle(target)? else {
+            return Ok(None);
+        };
+        {
+            let owner = lock(&existing.inner);
+            let header = &owner.state.session;
+            if header["fork"] != json!({"session":source,"seq":seq}) {
+                return Err(SessionError::conflict(
+                    "target belongs to a different request",
+                ));
+            }
+            crate::input::check_expected_incarnation(
+                header["fork_source_incarnation"].as_str(),
+                expected,
+                "session_incarnation_mismatch",
+            )?;
+        }
+        self.record_fork_created(source, target, &existing, false)?;
+        Ok(Some(existing))
+    }
+
+    fn revalidate_fork_source(
+        &self,
+        source: &str,
+        seq: u64,
+        snapshot: &[Value],
+        mut state: AuthoritativeState,
+    ) -> Result<AuthoritativeState> {
+        let current = self.capture_lifecycle(source)?;
+        let changed = || SessionError::conflict("fork source changed during attachment staging");
+        // Exact prefix equality covers the incarnation and all inputs to
+        // branch construction, including its attachment references.
+        let boundary =
+            usize::try_from(seq).map_err(|_| SessionError::invalid("fork boundary too large"))?;
+        if !current.starts_with(&snapshot[..boundary]) {
+            return Err(changed());
+        }
+        if current.starts_with(snapshot) {
+            for event in &current[snapshot.len()..] {
+                state.apply(event)?;
+            }
+        } else {
+            // A repaired tail may differ beyond the immutable fork boundary.
+            state = validate_history(&current)?;
+        }
+        self.verify_fork_source(&snapshot[0]["session"], &state)?;
+        Ok(state)
+    }
+
+    fn verify_fork_source(&self, header: &Value, state: &AuthoritativeState) -> Result<()> {
+        if state.delete.is_some() {
+            return Err(SessionError::closed());
+        }
+        if !Path::new(text(header, "cwd")).is_dir() {
+            return Err(SessionError::invalid(
+                "fork workspace is unavailable; retain the archived history instead",
+            ));
+        }
+        crate::pods::refuse_open_fork(header, state)?;
+        self.verify_lifecycle_binding(&state.session, state.workspace.as_ref())?;
+        Ok(())
     }
 
     // roots retain their association at the selected message; a child's
@@ -571,12 +663,27 @@ impl Manager {
         Ok(records)
     }
 
-    fn publish_branch(&self, source: &str, target: &str, events: &[Value]) -> Result<()> {
-        let stage = self.config.directory.join(format!(".fork-{}", new_id()));
-        fs::create_dir(&stage)?;
-        fs::set_permissions(&stage, fs::Permissions::from_mode(0o700))?;
-        let _stage = RemoveStage(stage.clone());
-        self.copy_branch_blobs(source, &stage, events)?;
+    fn branch_stage(&self) -> Result<RemoveStage> {
+        let directory = self.config.directory.join(format!(".fork-{}", new_id()));
+        fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        let stage = RemoveStage(directory);
+        fs::set_permissions(&stage.0, fs::Permissions::from_mode(0o700))?;
+        Ok(stage)
+    }
+
+    fn stage_branch_blobs(&self, source: &str, references: &BTreeSet<&str>) -> Result<RemoveStage> {
+        let staged = self.branch_stage().and_then(|stage| {
+            self.copy_branch_blobs(source, &stage.0, references)?;
+            Ok(stage)
+        });
+        #[cfg(test)]
+        if let Some(hook) = AFTER_BRANCH_BLOB_COPY.take() {
+            hook();
+        }
+        staged
+    }
+
+    fn publish_branch(&self, stage: &Path, target: &str, events: &[Value]) -> Result<()> {
         let log = stage.join("log");
         // one write and one sync, as the branch publishes all at once.
         let lines = events
@@ -613,29 +720,27 @@ impl Manager {
         Ok(())
     }
 
-    fn copy_branch_blobs(&self, source: &str, stage: &Path, events: &[Value]) -> Result<()> {
+    fn copy_branch_blobs(
+        &self,
+        source: &str,
+        stage: &Path,
+        references: &BTreeSet<&str>,
+    ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_BRANCH_BLOB_COPY.take() {
+            hook();
+        }
         let source_dir = self.config.directory.join(format!("{source}.blobs"));
-        let mut references = std::collections::BTreeSet::new();
-        for event in events {
-            for field in ["input", "message", "codemode_result"] {
-                for attachment in event[field]["attachments"].as_array().into_iter().flatten() {
-                    references.insert(text(attachment, "ref").to_owned());
-                }
-            }
-        }
-        if references.is_empty() {
-            return Ok(());
-        }
         let directory = stage.join("blobs");
         let mut total = 0;
-        for (index, reference) in references.into_iter().enumerate() {
-            if !ev_protocol::is_lower_hex(&reference, 64) {
+        for (index, &reference) in references.iter().enumerate() {
+            if !ev_protocol::is_lower_hex(reference, 64) {
                 return Err(SessionError::invalid("invalid attachment reference"));
             }
             let file = fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(source_dir.join(&reference))
+                .open(source_dir.join(reference))
                 .map_err(|error| {
                     SessionError::invalid(format!(
                         "the source lost attachment {}; fork from an earlier message: {error}",
@@ -2043,6 +2148,18 @@ fn fork_events(
     finish_fork(&mut events, &source[boundary - 1]["time"])?;
     Ok((events, original))
 }
+fn branch_blob_references(events: &[Value]) -> BTreeSet<&str> {
+    let mut references = BTreeSet::new();
+    for event in events {
+        for field in ["input", "message", "codemode_result"] {
+            for attachment in event[field]["attachments"].as_array().into_iter().flatten() {
+                references.insert(text(attachment, "ref"));
+            }
+        }
+    }
+    references
+}
+
 fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
     let mut state = validate_history(events)?;
     for (call, parent) in state.open_nested_calls() {
@@ -2291,6 +2408,10 @@ pub(crate) fn run_project<T>(
 }
 #[cfg(test)]
 thread_local! {
+    static FORK_CAPTURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BEFORE_FORK_STAGING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static AFTER_BRANCH_BLOB_COPY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEFORE_BRANCH_BLOB_COPY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BRANCH_BLOB_DIR_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FAIL_BRANCH_BLOB_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -2575,19 +2696,8 @@ mod tests {
         drop(source);
         lock(&fixture.manager.sessions).remove(&id);
         let path = fixture.manager.path(&id);
-        let contents = fs::read_to_string(&path).unwrap();
-        let mut lines = contents.lines();
-        let mut header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
-        header["session"]
-            .as_object_mut()
-            .unwrap()
-            .remove("incarnation");
-        let rewritten = std::iter::once(header.to_string())
-            .chain(lines.map(str::to_owned))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        fs::write(&path, rewritten).unwrap();
+        let legacy = legacy_journal(&fs::read(&path).unwrap());
+        fs::write(&path, legacy).unwrap();
 
         let target = new_id();
         assert!(
@@ -2818,7 +2928,7 @@ mod tests {
             }
             fixture
                 .manager
-                .publish_branch(&id, &target, &events)
+                .publish_branch(&fixture.manager.branch_stage().unwrap().0, &target, &events)
                 .unwrap();
             if !provenance {
                 let error = fixture.manager.fork(&id, &target, boundary).err().unwrap();
@@ -3562,6 +3672,391 @@ mod tests {
         );
     }
 
+    fn attachment_source(fixture: &Fixture) -> (Arc<Session>, u64, String) {
+        let source = fixture.session();
+        let bytes = b"attachment";
+        let reference = format!("{:x}", Sha256::digest(bytes));
+        fs::create_dir(source.blob_directory()).unwrap();
+        fs::write(source.blob_directory().join(&reference), bytes).unwrap();
+        let input = new_id();
+        record(
+            &source,
+            "input",
+            "input",
+            json!({"id":input,"mode":"queue","text":"image"}),
+        );
+        record(&source, "turn.start", "turn_start", json!({"id":"turn"}));
+        record(
+            &source,
+            "message",
+            "message",
+            json!({"role":"user","input":input,"text":"image","attachments":[{"ref":reference,"mime":"image/png","size":bytes.len(),"width":1,"height":1}]}),
+        );
+        let boundary = lock(&source.inner).state.last_seq;
+        (source, boundary, reference)
+    }
+
+    const FORK_TEST_WAIT: Duration = Duration::from_secs(5);
+
+    fn fork_test_task<T: Send + 'static>(
+        run: impl FnOnce() -> T + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<T> {
+        let (done, result) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = done.send(run());
+        });
+        result
+    }
+
+    type ForkHook = std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
+    type HeldFork = (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::SyncSender<()>,
+        std::sync::mpsc::Receiver<Result<Arc<Session>>>,
+    );
+
+    fn hold_fork_copy(
+        hook: &'static ForkHook,
+        manager: Manager,
+        source: String,
+        target: String,
+        boundary: u64,
+    ) -> HeldFork {
+        let (enter, entered) = std::sync::mpsc::sync_channel(1);
+        let (release, resume) = std::sync::mpsc::sync_channel(1);
+        let result = fork_test_task(move || {
+            hook.set(Some(Box::new(move || {
+                enter.send(()).unwrap();
+                resume.recv_timeout(FORK_TEST_WAIT * 4).unwrap();
+            })));
+            manager.fork(&source, &target, boundary)
+        });
+        (entered, release, result)
+    }
+
+    #[test]
+    fn fork_copy_allows_an_unrelated_dormant_load() {
+        let fixture = Fixture::new();
+        let manager = &fixture.manager;
+        let dormant = fixture.session().id();
+        assert_eq!(
+            manager.unload_idle(Duration::ZERO).as_slice(),
+            std::slice::from_ref(&dormant)
+        );
+        assert!(manager.loaded(&dormant).is_none());
+        assert!(manager.path(&dormant).is_file());
+        let warm = fixture.session();
+        let warm_id = warm.id();
+        let (source, boundary, reference) = attachment_source(&fixture);
+        let (entered, release, fork) = hold_fork_copy(
+            &BEFORE_BRANCH_BLOB_COPY,
+            manager.clone(),
+            source.id(),
+            new_id(),
+            boundary,
+        );
+        let entry = entered.recv_timeout(FORK_TEST_WAIT);
+        let warm_manager = manager.clone();
+        let warmed = fork_test_task(move || warm_manager.get(&warm_id));
+        let cold_manager = manager.clone();
+        let dormant_id = dormant.clone();
+        let loaded = fork_test_task(move || cold_manager.get(&dormant_id));
+        let warm_result = warmed.recv_timeout(FORK_TEST_WAIT);
+        let cold_result = loaded.recv_timeout(FORK_TEST_WAIT);
+        let _ = release.send(());
+        entry.unwrap();
+        assert_eq!(
+            fork.recv_timeout(FORK_TEST_WAIT)
+                .unwrap()
+                .unwrap()
+                .blob(&reference)
+                .unwrap(),
+            b"attachment"
+        );
+        assert!(Arc::ptr_eq(&warm_result.unwrap().unwrap(), &warm));
+        assert_eq!(
+            cold_result
+                .expect("unrelated dormant load waited for the fork copy")
+                .unwrap()
+                .id(),
+            dormant
+        );
+    }
+
+    fn assert_no_fork_stages(manager: &Manager) {
+        assert!(
+            !fs::read_dir(&manager.config.directory)
+                .unwrap()
+                .any(|entry| {
+                    entry
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".fork-")
+                })
+        );
+    }
+
+    #[test]
+    fn fork_staging_serializes_same_target_retry_and_uses_current_title() {
+        let fixture = Fixture::new();
+        let manager = &fixture.manager;
+        let (source, boundary, reference) = attachment_source(&fixture);
+        let target = new_id();
+        let (entered, release, first) = hold_fork_copy(
+            &AFTER_BRANCH_BLOB_COPY,
+            manager.clone(),
+            source.id(),
+            target.clone(),
+            boundary,
+        );
+        let entry = entered.recv_timeout(FORK_TEST_WAIT);
+        let slot_busy = manager.fork_staging.try_lock().is_err();
+        let (enter, retry_entered) = std::sync::mpsc::sync_channel(1);
+        let retry_manager = manager.clone();
+        let retry_target = target.clone();
+        let source_id = source.id();
+        let retry = fork_test_task(move || {
+            BEFORE_FORK_STAGING.set(Some(Box::new(move || {
+                enter.send(FORK_CAPTURES.get()).unwrap();
+            })));
+            let result = retry_manager.fork(&source_id, &retry_target, boundary);
+            (result, FORK_CAPTURES.get())
+        });
+        let captures_before_wait = retry_entered.recv_timeout(FORK_TEST_WAIT);
+        record(
+            &source,
+            "meta",
+            "meta",
+            json!({"title":"Renamed during staging","client":"person"}),
+        );
+        let _ = release.send(());
+        entry.unwrap();
+        assert!(slot_busy);
+        let first = first.recv_timeout(FORK_TEST_WAIT).unwrap().unwrap();
+        let (retry, captures) = retry.recv_timeout(FORK_TEST_WAIT).unwrap();
+        assert_eq!(captures_before_wait.unwrap(), 0);
+        assert_eq!(captures, 0);
+        let retry = retry.unwrap();
+        assert!(Arc::ptr_eq(&first, &retry));
+        assert_eq!(retry.id(), target);
+        assert_eq!(retry.blob(&reference).unwrap(), b"attachment");
+        assert_eq!(
+            retry.events().last().unwrap()["fork_origin"]["title"],
+            "Renamed during staging"
+        );
+        assert_eq!(
+            source
+                .events()
+                .iter()
+                .filter(|event| { text(event, "type") == ev_protocol::TYPE_FORK_CREATED })
+                .count(),
+            1
+        );
+        assert_no_fork_stages(manager);
+    }
+
+    #[test]
+    fn fork_staging_rejects_a_recreated_source() {
+        let fixture = Fixture::new();
+        let manager = &fixture.manager;
+        let (source, boundary, _) = attachment_source(&fixture);
+        let id = source.id();
+        let target = new_id();
+        let (entered, release, fork) = hold_fork_copy(
+            &AFTER_BRANCH_BLOB_COPY,
+            manager.clone(),
+            id.clone(),
+            target.clone(),
+            boundary,
+        );
+        let entry = entered.recv_timeout(FORK_TEST_WAIT);
+        let mutate_manager = manager.clone();
+        let cwd = fixture.root.to_str().unwrap().to_owned();
+        let mutate = fork_test_task(move || -> Result<_> {
+            mutate_manager.archive(&id, "owner", true, false)?;
+            mutate_manager.delete(&id)?;
+            mutate_manager.create(&id, &cwd, Vec::new(), settings(), None)
+        });
+        let replacement = mutate.recv_timeout(FORK_TEST_WAIT);
+        let _ = release.send(());
+        entry.unwrap();
+        let replacement = replacement.unwrap().unwrap();
+        assert_ne!(
+            replacement.info()["incarnation"],
+            source.info()["incarnation"]
+        );
+        let error = fork.recv_timeout(FORK_TEST_WAIT).unwrap().err().unwrap();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(
+            error.message,
+            "fork source changed during attachment staging"
+        );
+        assert!(!manager.path(&target).exists());
+        assert!(
+            !manager
+                .config
+                .directory
+                .join(format!("{target}.blobs"))
+                .exists()
+        );
+        assert_no_fork_stages(manager);
+    }
+
+    #[test]
+    fn fork_staging_reports_source_deletion_when_copy_fails() {
+        let fixture = Fixture::new();
+        let manager = &fixture.manager;
+        let (source, boundary, reference) = attachment_source(&fixture);
+        let id = source.id();
+        let target = new_id();
+        let (entered, release, fork) = hold_fork_copy(
+            &BEFORE_BRANCH_BLOB_COPY,
+            manager.clone(),
+            id.clone(),
+            target.clone(),
+            boundary,
+        );
+        let entry = entered.recv_timeout(FORK_TEST_WAIT);
+        let delete_manager = manager.clone();
+        let delete = fork_test_task(move || {
+            delete_manager.archive(&id, "owner", true, false)?;
+            delete_manager.delete(&id)
+        });
+        let deleted = delete.recv_timeout(FORK_TEST_WAIT);
+        let _ = release.send(());
+        entry.unwrap();
+        deleted.unwrap().unwrap();
+        assert!(!source.blob_directory().join(reference).exists());
+        let error = fork.recv_timeout(FORK_TEST_WAIT).unwrap().err().unwrap();
+        assert_eq!(error.code, ErrorCode::NotFound, "{error}");
+        assert!(!manager.path(&target).exists());
+        assert_no_fork_stages(manager);
+    }
+
+    fn legacy_journal(bytes: &[u8]) -> Vec<u8> {
+        let (header, tail) = bytes.split_at(bytes.iter().position(|&byte| byte == b'\n').unwrap());
+        let mut header: Value = serde_json::from_slice(header).unwrap();
+        header["session"]
+            .as_object_mut()
+            .unwrap()
+            .remove("incarnation");
+        [header.to_string().as_bytes(), tail].concat()
+    }
+
+    #[test]
+    fn legacy_attachment_fork_keeps_existing_retry_semantics() {
+        let fixture = Fixture::new();
+        let manager = &fixture.manager;
+        let (source, boundary, reference) = attachment_source(&fixture);
+        let id = source.id();
+        drop(source);
+        lock(&manager.sessions).remove(&id);
+        let path = manager.path(&id);
+        fs::write(&path, legacy_journal(&fs::read(&path).unwrap())).unwrap();
+        let target = new_id();
+        let first = manager.fork(&id, &target, boundary).unwrap();
+        assert_eq!(first.blob(&reference).unwrap(), b"attachment");
+        assert!(
+            first.events()[0]["session"]
+                .get("fork_source_incarnation")
+                .is_none()
+        );
+        assert!(Arc::ptr_eq(
+            &first,
+            &manager.fork(&id, &target, boundary).unwrap()
+        ));
+        assert_no_fork_stages(manager);
+    }
+
+    #[test]
+    fn fork_staging_leaves_a_competing_target_intact() {
+        let fixture = Fixture::new();
+        let manager = &fixture.manager;
+        let (source, boundary, _) = attachment_source(&fixture);
+        let target = new_id();
+        let (entered, release, fork) = hold_fork_copy(
+            &AFTER_BRANCH_BLOB_COPY,
+            manager.clone(),
+            source.id(),
+            target.clone(),
+            boundary,
+        );
+        let entry = entered.recv_timeout(FORK_TEST_WAIT);
+        let compete_manager = manager.clone();
+        let compete_target = target.clone();
+        let cwd = fixture.root.clone();
+        let competing = fork_test_task(move || {
+            let session = compete_manager.create(
+                &compete_target,
+                cwd.to_str().unwrap(),
+                Vec::new(),
+                settings(),
+                None,
+            )?;
+            Ok::<_, SessionError>((fs::read(compete_manager.path(&compete_target))?, session))
+        });
+        let published = competing.recv_timeout(FORK_TEST_WAIT);
+        let _ = release.send(());
+        entry.unwrap();
+        let (journal, competing) = published.unwrap().unwrap();
+        let error = fork.recv_timeout(FORK_TEST_WAIT).unwrap().err().unwrap();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.message, "target belongs to a different request");
+        assert_eq!(fs::read(manager.path(&target)).unwrap(), journal);
+        assert!(!competing.blob_directory().exists());
+        assert_no_fork_stages(manager);
+    }
+
+    #[test]
+    fn fork_staging_error_yields_to_a_durable_matching_target() {
+        let fixture = Fixture::new();
+        let manager = &fixture.manager;
+        let (source, boundary, reference) = attachment_source(&fixture);
+        let target = new_id();
+        let first = manager.fork(&source.id(), &target, boundary).unwrap();
+        let incarnation = first.info()["incarnation"].clone();
+        drop(first);
+        assert_eq!(
+            manager.unload_idle(Duration::ZERO).as_slice(),
+            std::slice::from_ref(&target)
+        );
+        // Make the already synced journal visible only at the final target check.
+        let journal = manager.path(&target);
+        let kept = fixture.root.join("kept-fork");
+        fs::rename(&journal, &kept).unwrap();
+        let (enter, entered) = std::sync::mpsc::sync_channel(1);
+        let (release, resume) = std::sync::mpsc::sync_channel(1);
+        let retry_manager = manager.clone();
+        let id = source.id();
+        let retry = fork_test_task(move || {
+            FAIL_BRANCH_BLOB_DIR_SYNC.set(true);
+            AFTER_BRANCH_BLOB_COPY.set(Some(Box::new(move || {
+                assert!(!FAIL_BRANCH_BLOB_DIR_SYNC.get());
+                enter.send(()).unwrap();
+                resume.recv_timeout(FORK_TEST_WAIT * 4).unwrap();
+            })));
+            retry_manager.fork(&id, &target, boundary)
+        });
+        let entry = entered.recv_timeout(FORK_TEST_WAIT);
+        let restored = fs::rename(kept, journal);
+        let _ = release.send(());
+        entry.unwrap();
+        restored.unwrap();
+        let retry = retry.recv_timeout(FORK_TEST_WAIT).unwrap().unwrap();
+        assert_eq!(retry.info()["incarnation"], incarnation);
+        assert_eq!(retry.blob(&reference).unwrap(), b"attachment");
+        assert_eq!(
+            source
+                .events()
+                .iter()
+                .filter(|event| { text(event, "type") == ev_protocol::TYPE_FORK_CREATED })
+                .count(),
+            1
+        );
+        assert_no_fork_stages(manager);
+    }
+
     #[test]
     fn fork_copies_large_attachment() {
         let fixture = Fixture::new();
@@ -3701,7 +4196,7 @@ mod tests {
         let events = [json!({"message":{"attachments":[{"ref":"a".repeat(64)}]}})];
         let error = fixture
             .manager
-            .copy_branch_blobs(&new_id(), &stage, &events)
+            .copy_branch_blobs(&new_id(), &stage, &branch_blob_references(&events))
             .unwrap_err();
         assert_eq!(error.code, crate::ErrorCode::Invalid);
         assert!(error.message.contains("the source lost attachment"));
