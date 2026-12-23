@@ -125,7 +125,9 @@ impl App for MailOnly {
     fn build(&mut self, ui: &mut Ui) {
         MEASURE.set(Some(Stages::default()));
         let start = Instant::now();
-        self.0.handle_mail(ui, &mut Vec::new());
+        // Measure a fixed batch, not a frame's time budget. A descheduled
+        // test must not leave setup listings in the next measured batch.
+        self.0.handle_mail(ui, &mut Vec::new(), Duration::MAX);
         let elapsed = start.elapsed();
         let mut stages = MEASURE.take().unwrap();
         stages.drain = elapsed;
@@ -387,6 +389,7 @@ impl Fixture {
     fn drain(&mut self) -> Stages {
         self.script.wake_pending();
         assert!(self.script.frame(self.window));
+        assert!(!self.desk().inbox.waiting(), "staged batch was not drained");
         self.script
             .handler_mut()
             .app_mut()
@@ -626,7 +629,7 @@ pub(crate) fn park_work(palette: &Palette, target: &'static str) -> BuildGate {
 }
 
 #[test]
-#[ignore = "release-mode headless timings, not a latency gate"]
+#[ignore = "release-mode fixed-batch timings, not a frame or latency gate"]
 fn headless_refresh_timings() {
     const ROUNDS: usize = 200;
     const WARMUP: usize = 20;

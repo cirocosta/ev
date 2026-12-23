@@ -1269,7 +1269,7 @@ impl Desk {
 
     fn build_underlay(&mut self, ui: &mut Ui) {
         let mut completed_starts = Vec::new();
-        let reloads = self.handle_mail(ui, &mut completed_starts);
+        let reloads = self.handle_mail(ui, &mut completed_starts, Duration::from_millis(2));
         self.apply_pane_drop(ui);
         self.prepare_workbench(ui);
         self.sync_preview_disks();
