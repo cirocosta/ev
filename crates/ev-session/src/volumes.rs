@@ -1284,7 +1284,12 @@ impl Manager {
         if handle.is_empty() {
             return Ok(None);
         }
-        match self.volume_store()?.retire(handle) {
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_FENCED_VOLUME_LOCK.take() {
+            hook();
+        }
+        // The lifecycle fence excludes unrelated session loads and creates.
+        match self.volume_store()?.retire_now(handle) {
             Ok(retired) => Ok(Some(retired)),
             Err(ev_store::Error::NotFound(_)) => Ok(None),
             Err(error) => Err(dirty_as_conflict(error)),
@@ -1301,9 +1306,13 @@ impl Manager {
         if handle.is_empty() {
             return Ok(None);
         }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_FENCED_VOLUME_LOCK.take() {
+            hook();
+        }
         match self
             .volume_store()?
-            .hold(handle)
+            .hold_now(handle)
             .map_err(dirty_as_conflict)?
         {
             Some(hold) => Ok(Some(hold)),
@@ -1321,6 +1330,7 @@ mod tests;
 
 #[cfg(test)]
 thread_local! {
+    static BEFORE_FENCED_VOLUME_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEFORE_WORKING_REPLAY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 

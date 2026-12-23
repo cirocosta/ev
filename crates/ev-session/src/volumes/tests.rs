@@ -1126,6 +1126,159 @@ fn a_session_volume_lives_and_dies_with_its_session() {
     assert!(cwd(&version).join("api/README").is_file());
 }
 
+// A held volume reader is not an excuse to block all session admission.
+#[test]
+fn busy_session_volume_fork_does_not_stall_unrelated_loads() {
+    busy_session_volume(false);
+}
+
+#[test]
+fn busy_session_volume_delete_does_not_stall_unrelated_loads() {
+    busy_session_volume(true);
+}
+
+fn record_volume_fork_boundary(source: &Session) -> u64 {
+    let mut owner = lock(&source.inner);
+    let input = new_id();
+    for (kind, key, payload) in [
+        (
+            "input",
+            "input",
+            json!({"id":input,"text":"question","mode":"queue"}),
+        ),
+        ("turn.start", "turn_start", json!({"id":"turn"})),
+        (
+            "message",
+            "message",
+            json!({"role":"user","text":"question","input":input}),
+        ),
+        (
+            "message",
+            "message",
+            json!({"role":"assistant","text":"answer"}),
+        ),
+    ] {
+        source
+            .append(&mut owner, kind, key, payload, AppendClass::Normal)
+            .unwrap();
+    }
+    let boundary = owner.state.last_seq;
+    source
+        .append(
+            &mut owner,
+            "turn.end",
+            "turn_end",
+            json!({"id":"turn","status":"done"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    boundary
+}
+
+fn busy_session_volume(delete: bool) {
+    use std::sync::mpsc::sync_channel;
+    use std::time::Instant;
+    let fixture = Fixture::new();
+    let manager = &fixture.manager;
+    let dormant_id = new_id();
+    manager
+        .create(
+            &dormant_id,
+            fixture.source.to_str().unwrap(),
+            Vec::new(),
+            crate::Settings {
+                provider: "codex".into(),
+                model: "test-model".into(),
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        manager.unload_idle(Duration::ZERO),
+        vec![dormant_id.clone()]
+    );
+    let id = new_id();
+    let session = fixture.create(&id, &json!([])).unwrap();
+    let boundary = record_volume_fork_boundary(&session);
+    if delete {
+        fixture.close(&session);
+    }
+    let volume = header(&session).handle;
+    let original = cwd(&session).join("retirement-proof");
+    fs::write(&original, b"preserved").unwrap();
+    let volumes = manager.volume_store().unwrap();
+    let reader = volumes.reader(&volume).unwrap();
+    let target = new_id();
+    let (reached, at_lock) = sync_channel(0);
+    let (release, resume) = sync_channel(1);
+    let (done, result) = sync_channel(1);
+    let owner = manager.clone();
+    let from = id.clone();
+    let to = target.clone();
+    let lifecycle = std::thread::spawn(move || {
+        BEFORE_FENCED_VOLUME_LOCK.set(Some(Box::new(move || {
+            reached.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(10)).unwrap();
+        })));
+        let result = if delete {
+            owner.delete(&from)
+        } else {
+            owner.fork(&from, &to, boundary).map(drop)
+        };
+        let _ = done.send(result);
+    });
+    let at_lock = at_lock.recv_timeout(Duration::from_secs(5));
+    let (arrival, arriving) = sync_channel(0);
+    let unrelated = manager.clone();
+    let other = dormant_id.clone();
+    let load = std::thread::spawn(move || {
+        let start = Instant::now();
+        arrival.send(()).unwrap();
+        let loaded = unrelated.get(&other);
+        (loaded, start.elapsed())
+    });
+    let arrived = arriving.recv_timeout(Duration::from_secs(5));
+    let start = Instant::now();
+    let _ = release.send(());
+    let operation = result.recv_timeout(Duration::from_secs(5));
+    let op_elapsed = start.elapsed();
+    // Keep the reader through the observed result. It still owns the volume.
+    assert!(volumes.get(&volume).unwrap().is_some());
+    assert_eq!(fs::read(&original).unwrap(), b"preserved");
+    drop(reader);
+    lifecycle.join().unwrap();
+    let (loaded, cold_elapsed) = load.join().unwrap();
+    at_lock.unwrap();
+    arrived.unwrap();
+    assert_eq!(loaded.unwrap().id(), dormant_id);
+    let error = operation.unwrap().unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict, "{error}");
+    assert!(!manager.path(&target).exists());
+    println!("busy volume delete={delete} lifecycle={op_elapsed:?} cold_get={cold_elapsed:?}");
+    assert!(
+        cold_elapsed < Duration::from_millis(1500),
+        "unrelated cold load waited for volume reader: {cold_elapsed:?}"
+    );
+    if delete {
+        assert!(manager.path(&id).exists());
+        assert!(
+            session
+                .events()
+                .iter()
+                .any(|event| text(event, "type") == "delete")
+        );
+        manager.delete(&id).unwrap();
+        assert!(!manager.path(&id).exists());
+        assert!(volumes.get(&volume).unwrap().is_none());
+    } else {
+        let fork = manager.fork(&id, &target, boundary).unwrap();
+        assert_eq!(cwd(&fork), cwd(&session));
+        assert_eq!(fs::read(&original).unwrap(), b"preserved");
+    }
+}
+
 #[test]
 fn forks_share_the_source_volume_and_keep_it_from_deletion() {
     let fixture = Fixture::new();
@@ -1136,43 +1289,7 @@ fn forks_share_the_source_volume_and_keep_it_from_deletion() {
             &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
         )
         .unwrap();
-    let boundary = {
-        let mut owner = lock(&source.inner);
-        let input = new_id();
-        for (kind, key, payload) in [
-            (
-                "input",
-                "input",
-                json!({"id":input,"text":"question","mode":"queue"}),
-            ),
-            ("turn.start", "turn_start", json!({"id":"turn"})),
-            (
-                "message",
-                "message",
-                json!({"role":"user","text":"question","input":input}),
-            ),
-            (
-                "message",
-                "message",
-                json!({"role":"assistant","text":"answer"}),
-            ),
-        ] {
-            source
-                .append(&mut owner, kind, key, payload, AppendClass::Normal)
-                .unwrap();
-        }
-        let boundary = owner.state.last_seq;
-        source
-            .append(
-                &mut owner,
-                "turn.end",
-                "turn_end",
-                json!({"id":"turn","status":"done"}),
-                AppendClass::Normal,
-            )
-            .unwrap();
-        boundary
-    };
+    let boundary = record_volume_fork_boundary(&source);
     let target = new_id();
     // no fork may start writing while a copy or export reads the volume.
     let reader = fixture
