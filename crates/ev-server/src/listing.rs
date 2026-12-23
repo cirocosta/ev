@@ -529,6 +529,28 @@ fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     rebuild(app, &mut kept, key, changed.as_ref())?;
     Ok(kept)
 }
+impl Entry {
+    /// Whether this entry still says what a new one of `info` would.
+    fn still(
+        &self,
+        info: &Value,
+        repo: Option<&str>,
+        legacy_name: Option<&str>,
+        changed: Option<&HashSet<String>>,
+        decisions: bool,
+        started: Instant,
+    ) -> bool {
+        self.repo.as_deref() == repo
+            && self.legacy_label_name.as_deref() == legacy_name
+            && changed.is_some_and(|changed| {
+                // the id is read only when some result changed.
+                changed.is_empty() || !changed.contains(info["id"].as_str().unwrap_or_default())
+            })
+            && self.decisions == decisions
+            && self.lapses.is_none_or(|at| started < at)
+    }
+}
+
 /// List afresh as of `key`, reusing the entries of sessions whose jev
 /// result is not `changed`; with `None`, any may have.
 fn rebuild(
@@ -584,16 +606,8 @@ fn rebuild(
             (repo, _) => repo,
         };
         let legacy_name = legacy_label_name(app, info, &project_names);
-        let reused = held.filter(|entry| {
-            entry.repo.as_deref() == repo
-                && entry.legacy_label_name.as_deref() == legacy_name
-                && changed.is_some_and(|changed| {
-                    // the id is read only when some result changed.
-                    changed.is_empty() || !changed.contains(info["id"].as_str().unwrap_or_default())
-                })
-                && entry.decisions == decisions
-                && entry.lapses.is_none_or(|at| started < at)
-        });
+        let reused =
+            held.filter(|entry| entry.still(info, repo, legacy_name, changed, decisions, started));
         let entry = match reused {
             Some(reused) => reused,
             None => decorate(

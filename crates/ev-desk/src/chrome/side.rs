@@ -547,6 +547,36 @@ fn search(
     });
 }
 
+/// The filter menu's labels, numbered from `first`; the one chosen.
+fn label_items(
+    ui: &mut Ui,
+    styles: &Styles,
+    on: &ev_live::LabelFilter,
+    labels: &[ev_protocol::session_labels::Label],
+    first: u64,
+) -> Option<ev_live::LabelFilter> {
+    use ev_live::LabelFilter;
+
+    let mut chosen = None;
+    Popup::MENU.rule(ui, Id::new("label-rule"));
+    Popup::MENU.section(ui, styles, Id::new("labels"), "Label");
+    if item(ui, styles, first, "Any label", *on == LabelFilter::Any) {
+        chosen = Some(LabelFilter::Any);
+    }
+    let unlabeled = *on == LabelFilter::Unlabeled;
+    if item(ui, styles, first + 1, "Unlabeled", unlabeled) {
+        chosen = Some(LabelFilter::Unlabeled);
+    }
+    for (at, label) in labels.iter().enumerate() {
+        // the filter's own id type would copy it each frame.
+        let is_on = matches!(on, LabelFilter::Id(id) if **id == *label.id);
+        if item(ui, styles, first + 2 + at as u64, &label.name, is_on) {
+            chosen = Some(LabelFilter::Id(label.id.as_str().into()));
+        }
+    }
+    chosen
+}
+
 /// The open menu, a floating layer under its trigger. It is declared right
 /// after the trigger, in the trigger's scope, which is where the float
 /// finds the node it hangs from.
@@ -617,35 +647,10 @@ fn menu(
                             chosen = Some(Pick::Project(Some(key.clone())));
                         }
                     }
-                    Popup::MENU.rule(ui, Id::new("label-rule"));
-                    Popup::MENU.section(ui, styles, Id::new("labels"), "Label");
                     let labels_first = first + choices.projects.len() as u64 + 1;
-                    if item(
-                        ui,
-                        styles,
-                        labels_first,
-                        "Any label",
-                        filters.label == ev_live::LabelFilter::Any,
-                    ) {
-                        chosen = Some(Pick::Label(ev_live::LabelFilter::Any));
-                    }
-                    if item(
-                        ui,
-                        styles,
-                        labels_first + 1,
-                        "Unlabeled",
-                        filters.label == ev_live::LabelFilter::Unlabeled,
-                    ) {
-                        chosen = Some(Pick::Label(ev_live::LabelFilter::Unlabeled));
-                    }
-                    for (at, label) in choices.labels.iter().enumerate() {
-                        // the filter's own id type would copy it each frame.
-                        let on = matches!(&filters.label,
-                            ev_live::LabelFilter::Id(id) if **id == *label.id);
-                        if item(ui, styles, labels_first + 2 + at as u64, &label.name, on) {
-                            let id = label.id.as_str().into();
-                            chosen = Some(Pick::Label(ev_live::LabelFilter::Id(id)));
-                        }
+                    let on = &filters.label;
+                    if let Some(label) = label_items(ui, styles, on, choices.labels, labels_first) {
+                        chosen = Some(Pick::Label(label));
                     }
                     // the page of the machine the list is filtered to: an
                     // action, ruled off from the choices

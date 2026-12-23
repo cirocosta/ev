@@ -3718,7 +3718,10 @@ mod tests {
                 .fork(&child.id(), &new_id(), boundary)
                 .unwrap();
             let source = child.info();
-            assert!(!source["labels"].as_array().unwrap().is_empty());
+            assert_ne!(
+                source["labels"].as_array().unwrap().as_slice(),
+                [] as [Value; 0]
+            );
             assert_eq!(fork.info()["labels"], source["labels"]);
             assert_eq!(fork.info()["project_id"], source["project_id"]);
             assert!(fork.info()["parent"].is_null());

@@ -698,11 +698,8 @@ fn label_draft_preserves_existing_ids() {
     let labels = edit_labels("release, backend", std::slice::from_ref(&existing), &[]).unwrap();
     assert!(labels.contains(&existing));
     assert_eq!(labels.len(), 2);
-    assert!(
-        edit_labels("", std::slice::from_ref(&existing), &[])
-            .unwrap()
-            .is_empty()
-    );
+    let cleared = edit_labels("", std::slice::from_ref(&existing), &[]).unwrap();
+    assert_eq!(cleared, []);
 }
 
 fn home_inputs(start: &Start) -> Result<Vec<ev_protocol::VolumeInput>, String> {
@@ -715,7 +712,7 @@ fn home_inputs(start: &Start) -> Result<Vec<ev_protocol::VolumeInput>, String> {
                     .ok_or_else(|| "Invalid GitHub repository mention".to_owned())?,
             ),
             Mention::Directory(_) => directory = true,
-            _ => {}
+            Mention::Machine(_) => {}
         }
     }
     let pills = start.refs.inputs();

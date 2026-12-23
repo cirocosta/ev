@@ -16,7 +16,7 @@ async fn write(app: &App, method: &str, path: &str, body: &Value, status: Status
     body
 }
 
-fn edit(id: char, row: &Value, labels: Value) -> Value {
+fn edit(id: char, row: &Value, labels: &Value) -> Value {
     json!({"request_id": id.to_string().repeat(32), "expected_incarnation": row["incarnation"],
         "expected_revision": row["label_revision"], "labels": labels})
 }
@@ -35,11 +35,11 @@ async fn create_replace_filter_and_replay_without_loading() {
     assert_eq!(row["label_revision"], 0);
     assert_eq!(app.sessions.unload_idle(Duration::ZERO), [id.as_str()]);
 
-    let first = edit('c', &row, json!([release]));
+    let first = edit('c', &row, &json!([release]));
     let ack = write(&app, "PUT", &labels_path, &first, StatusCode::OK).await;
     assert_eq!(ack["revision"], 1);
-    assert!(app.sessions.loaded_infos().is_empty());
-    let stale = edit('d', &row, json!([backend]));
+    assert_eq!(app.sessions.loaded_infos(), [] as [Value; 0]);
+    let stale = edit('d', &row, &json!([backend]));
     let second_client = Request::put(&labels_path)
         .header("X-Ev-Client", "other")
         .body(Body::from(stale.to_string()))
@@ -64,7 +64,7 @@ async fn create_replace_filter_and_replay_without_loading() {
         assert_eq!(page["sessions"].as_array().unwrap().len(), len);
     }
 
-    let clear = edit('d', &changed, json!([]));
+    let clear = edit('d', &changed, &json!([]));
     write(&app, "PUT", &labels_path, &clear, StatusCode::OK).await;
     let replay = write(&app, "PUT", &labels_path, &first, StatusCode::OK).await;
     assert_eq!(replay["revision"], 1);
@@ -124,7 +124,7 @@ async fn legacy_moves_and_missing_catalog_survive_archive_and_replay() {
         &app,
         "PUT",
         &labels_path,
-        &edit('d', &old, json!([])),
+        &edit('d', &old, &json!([])),
         StatusCode::CONFLICT,
     )
     .await;
@@ -142,14 +142,14 @@ async fn legacy_moves_and_missing_catalog_survive_archive_and_replay() {
     let archived = get(&app, &path).await;
     assert_eq!(archived["labels"][0]["name"], moved.id);
     assert_eq!(archived["status"], "closed");
-    let clear = edit('d', &archived, json!([]));
+    let clear = edit('d', &archived, &json!([]));
     for _ in 0..2 {
         write(&app, "PUT", &labels_path, &clear, StatusCode::OK).await;
         let row = get(&app, &path).await;
         assert_eq!(row["labels"], json!([]));
         assert_eq!(row["cwd"], json!(cwd));
         assert_eq!(row["project_id"], moved.id);
-        assert!(app.sessions.loaded_infos().is_empty());
+        assert_eq!(app.sessions.loaded_infos(), [] as [Value; 0]);
     }
     assert!(cwd.is_dir());
     assert_eq!(
@@ -200,7 +200,7 @@ async fn volume_retry_uses_original_labels_and_preserves_workspace() {
         &app,
         "PUT",
         &format!("/v1/sessions/{id}/labels"),
-        &edit('c', row, json!([])),
+        &edit('c', row, &json!([])),
         StatusCode::OK,
     )
     .await;
@@ -227,7 +227,7 @@ async fn children_and_forks_keep_their_snapshot_and_explicit_overrides() {
         &app,
         "PUT",
         &labels_path,
-        &edit('b', &row, snapshot.clone()),
+        &edit('b', &row, &snapshot.clone()),
         StatusCode::OK,
     )
     .await;
@@ -245,7 +245,7 @@ async fn children_and_forks_keep_their_snapshot_and_explicit_overrides() {
         &app,
         "PUT",
         &labels_path,
-        &edit('c', &current, json!([])),
+        &edit('c', &current, &json!([])),
         StatusCode::OK,
     )
     .await;
@@ -362,7 +362,7 @@ async fn private_socket_restart_does_not_restore_removed_legacy_label() {
             .await;
             let row = socket_json(&socket, "GET", &path, &Value::Null).await;
             assert_eq!(row["labels"][0]["name"], "release");
-            retry = Some(edit('c', &row, json!([])));
+            retry = Some(edit('c', &row, &json!([])));
         } else {
             let row = socket_json(&socket, "GET", &path, &Value::Null).await;
             assert_eq!(row["labels"], json!([]));
@@ -448,7 +448,7 @@ async fn a_migrated_label_is_committed_under_its_project_name() {
             app.sessions.unload_idle(Duration::ZERO);
         }
         let path = format!("/v1/sessions/{id}/labels");
-        let edit = edit('c', &row, raw.clone());
+        let edit = edit('c', &row, &raw.clone());
         let receipt = write(&app, "PUT", &path, &edit, StatusCode::OK).await;
         assert_eq!(receipt["labels"], committed);
         edits.push((id, path, edit));

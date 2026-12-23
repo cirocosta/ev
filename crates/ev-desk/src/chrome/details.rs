@@ -288,6 +288,11 @@ impl Known {
             .unwrap_or(&label.name)
     }
 
+    fn line(&self, labels: &[Label]) -> String {
+        let names: Vec<_> = labels.iter().map(|label| self.name(label)).collect();
+        names.join(", ")
+    }
+
     fn named(&self, labels: &[Label]) -> Vec<Label> {
         labels
             .iter()
@@ -493,6 +498,19 @@ struct Texts {
     companion: Vec<String>,
 }
 
+fn settings_line(provider: &str, model: &str, effort: &str) -> String {
+    let mut line = [provider, model, effort]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    // an empty provider is codex, as the old inspector shows it
+    if provider.is_empty() && !line.is_empty() {
+        line.insert_str(0, "codex ");
+    }
+    line
+}
+
 pub(super) fn address<T: ?Sized>(arc: &Arc<T>) -> usize {
     Arc::as_ptr(arc).cast::<()>() as usize
 }
@@ -684,15 +702,7 @@ impl Texts {
             || was.effort != key.effort
             || changed(|o, n| o.provider != n.provider)
         {
-            self.settings = [&*facts.provider, &*snap.model, &*snap.effort]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            // an empty provider is codex, as the old inspector shows it
-            if facts.provider.is_empty() && !self.settings.is_empty() {
-                self.settings.insert_str(0, "codex ");
-            }
+            self.settings = settings_line(&facts.provider, &snap.model, &snap.effort);
         }
         // a new name matters only to a label that has none.
         if changed(|o, n| o.session_labels != n.session_labels)
@@ -702,17 +712,10 @@ impl Texts {
                     .iter()
                     .any(|label| label.unnamed_project().is_some()))
         {
-            self.session_labels = facts
-                .session_labels
-                .iter()
-                .map(|label| known.name(label))
-                .collect::<Vec<_>>()
-                .join(", ");
+            self.session_labels = known.line(&facts.session_labels);
         }
         if changed(|o, n| o.permissions != n.permissions) {
-            self.permissions.clear();
-            self.permissions.push_str("Permissions: ");
-            self.permissions.push_str(&facts.permissions);
+            self.permissions = format!("Permissions: {}", facts.permissions);
         }
         if first || changed(|o, n| o.created != n.created) {
             self.started = match facts.created {
@@ -1004,18 +1007,15 @@ fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, o
                     },
                 )
                 .clicked()
+                && let Some(route) = snap.image_origin().filter(|route| route.is_current())
+                && let Some(draft) = crate::start::LabelEditDraft::new(
+                    uuid::Uuid::new_v4().to_string(),
+                    snap,
+                    details.known.named(&snap.facts.session_labels),
+                    Arc::clone(&details.known.choices),
+                )
             {
-                if let Some(route) = snap.image_origin().filter(|route| route.is_current())
-                    && let Some(draft) = crate::start::LabelEditDraft::new(
-                        uuid::Uuid::new_v4().to_string(),
-                        snap,
-                        details.known.named(&snap.facts.session_labels),
-                        Arc::clone(&details.known.choices),
-                    )
-                {
-                    details.edit.start(Field::Labels, text).label_base =
-                        Some((draft, route.clone()));
-                }
+                details.edit.start(Field::Labels, text).label_base = Some((draft, route.clone()));
             }
         }
         if details.edit.is(Field::Labels) {
@@ -1596,7 +1596,7 @@ mod tests {
         let mut texts = Texts::default();
         let now = at("2026-10-18T10:30:00Z");
         texts.update(&snap, &snap.id, &listed, &Known::default(), now);
-        assert!(texts.session_labels.is_empty());
+        assert_eq!(texts.session_labels, "");
         Arc::make_mut(&mut snap.facts).session_labels = vec![ev_protocol::session_labels::Label {
             id: "one".into(),
             name: "Work".into(),
@@ -1606,7 +1606,7 @@ mod tests {
         assert_eq!(texts.session_labels, "Work");
         Arc::make_mut(&mut snap.facts).session_labels = Arc::default();
         texts.update(&snap, &snap.id, &listed, &Known::default(), now);
-        assert!(texts.session_labels.is_empty());
+        assert_eq!(texts.session_labels, "");
     }
 
     #[test]
