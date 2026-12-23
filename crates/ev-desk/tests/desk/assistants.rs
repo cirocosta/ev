@@ -254,15 +254,25 @@ fn rig(server: &Arc<Server>) -> Rig {
         sessions: 0,
         ..calm()
     }));
+    let answers =
+        !server.without.load(Ordering::SeqCst) && server.failing.load(Ordering::SeqCst) == 0;
     let mut rig = Rig::with_setup(setup, firehose);
     rig.settle("the machine says it has an assistant", |desk| {
         !desk.sidebar().snapshot().machines.is_empty()
     });
-    for _ in 0..5 {
-        rig.pump();
-        std::thread::sleep(std::time::Duration::from_millis(2));
+    // the row waits for a second answer, the machine's capabilities
+    if answers {
+        rig.settle_frame("the assistant has its row", has_row);
     }
     rig
+}
+
+/// Whether the assistant's row shows, whatever its title and mark are.
+fn has_row(rig: &Rig) -> bool {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .any(|node| node.label().contains(", alpha"))
 }
 
 #[test]
