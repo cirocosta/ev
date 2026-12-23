@@ -1371,6 +1371,10 @@ impl Manager {
         self.launches.stop();
         self.followers.stop();
         // Let private fork staging clean up before another manager can open this directory.
+        #[cfg(test)]
+        if let Some(hook) = lifecycle::BEFORE_FORK_STAGING_DRAIN.take() {
+            hook();
+        }
         drop(lock(&self.fork_staging));
         let operation = self.operation();
         let sessions: Vec<_> = lock(&self.sessions)
