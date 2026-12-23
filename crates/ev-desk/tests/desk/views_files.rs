@@ -1306,3 +1306,22 @@ fn the_same_folder_path_on_another_machine_does_not_join_a_held_refresh() {
     assert!(tree_node(&rig, "beta.txt").is_some());
     assert!(tree_node(&rig, "alpha.txt").is_none());
 }
+
+#[test]
+fn a_long_tree_declares_only_the_rows_near_the_screen() {
+    let names: Vec<_> = (0..2000).map(|n| format!("file-{n:04}.txt")).collect();
+    let borrowed: Vec<_> = names.iter().map(String::as_str).collect();
+    let (mut rig, _bus) = listed(&borrowed);
+    let declared = |rig: &Rig| {
+        let geometry = rig.script.handler().geometry();
+        let rows = geometry
+            .iter()
+            .filter(|n| n.role() == ev_ui::Role::Button && n.label().starts_with("file-"));
+        rows.count()
+    };
+    assert!(declared(&rig) < 100, "{} rows declared", declared(&rig));
+    // the list is still as long as all of its rows
+    rig.key(Key::End, Modifiers::NONE, code::END);
+    assert!(tree_node(&rig, &names[1999]).is_some());
+    assert!(declared(&rig) < 100, "{} rows declared", declared(&rig));
+}

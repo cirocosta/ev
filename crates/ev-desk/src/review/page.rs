@@ -12,6 +12,7 @@ use crate::{
         controls::{Button, Kind, button, button_styled, field_edge, ghost_icon, segmented},
         page_shell::typed,
         popup::Popup,
+        rows,
     },
     feed::copy::{FeedClipboard, FeedCopy},
     icons::{Icon, Mark},
@@ -280,28 +281,6 @@ fn written(words: std::fmt::Arguments<'_>, show: impl FnOnce(&str)) {
     let _ = line.write_fmt(words);
     show(&line);
     LINE.set(line);
-}
-
-// These rows have a fixed height. Keep the ordinary widget focus and
-// accessibility roles while declaring only the viewport and a small margin.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn visible_rows(ui: &mut Ui, scroll: Id, len: usize, height: f32) -> Range<usize> {
-    let y = ui.scroll_offset_of(scroll);
-    let viewport = ui.rect(scroll).map_or(ui.input().size.h, |rect| rect.h);
-    let first = (y / height) as usize;
-    let last = ((y + viewport) / height).ceil() as usize;
-    first.saturating_sub(4).min(len)..last.saturating_add(4).min(len)
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn skipped_rows(ui: &mut Ui, id: &str, rows: usize, height: f32) {
-    if rows != 0 {
-        ui.container(
-            Id::new(id),
-            &Style::row().size(Sizing::GROW, Sizing::Fixed(rows as f32 * height)),
-            |_| {},
-        );
-    }
 }
 
 pub(super) fn state(ui: &mut Ui, styles: &Styles, message: &str) {
@@ -596,7 +575,7 @@ fn history(
             } else {
                 rv.worktree_rows.iter().filter(|&&count| count != 0).count()
             };
-            let visible = visible_rows(ui, id, prefix_rows + len, HISTORY_ROW);
+            let visible = rows::near(ui, id, prefix_rows + len, HISTORY_ROW);
             let rows =
                 visible.start.saturating_sub(prefix_rows)..visible.end.saturating_sub(prefix_rows);
             rv.graph.clip = Some(ui.scoped(id));
@@ -656,7 +635,7 @@ fn history(
                 } else {
                     prefix_rows + rows.start
                 };
-                skipped_rows(ui, "before", skipped, HISTORY_ROW);
+                rows::skipped(ui, "before", skipped, HISTORY_ROW, 0.0);
                 for index in rows.clone() {
                     let PreparedCommit {
                         meta: commit, by, ..
@@ -759,7 +738,7 @@ fn history(
                         );
                     });
                 }
-                skipped_rows(ui, "after", len - rows.end, HISTORY_ROW);
+                rows::skipped(ui, "after", len - rows.end, HISTORY_ROW, 0.0);
                 if rv.history.commits.is_empty() && rv.error.is_none() {
                     state(
                         ui,
@@ -1075,7 +1054,7 @@ fn file_list(
     selected: Option<usize>,
     h: Sizing,
 ) -> Option<(usize, usize)> {
-    let rows = visible_rows(ui, id, files.len(), height::LIST);
+    let rows = rows::near(ui, id, files.len(), height::LIST);
     let list = Style::column().size(Sizing::GROW, h);
     let mut pick = None;
     ui.scroll(id, &list, |ui| {
@@ -1092,7 +1071,7 @@ pub(super) fn file_rows(
     rows: Range<usize>,
 ) -> Option<(usize, usize)> {
     let mut pick = None;
-    skipped_rows(ui, "before", rows.start, height::LIST);
+    rows::skipped(ui, "before", rows.start, height::LIST, 0.0);
     for index in rows.clone() {
         if file_row(ui, styles, &files[index], index, selected == Some(index))
             && let Some(order) = ui.last_click_order(ui.scoped(file_id(index)))
@@ -1101,7 +1080,7 @@ pub(super) fn file_rows(
             pick = Some((index, order));
         }
     }
-    skipped_rows(ui, "after", files.len() - rows.end, height::LIST);
+    rows::skipped(ui, "after", files.len() - rows.end, height::LIST, 0.0);
     pick
 }
 

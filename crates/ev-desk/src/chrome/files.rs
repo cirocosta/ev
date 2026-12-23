@@ -20,6 +20,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::details::Look;
+use super::rows;
 use crate::icons::{self, Icon, Mark};
 use crate::theme::ink;
 use crate::theme::{height, icon, radius, slots, space};
@@ -27,6 +28,7 @@ use crate::theme::{height, icon, radius, slots, space};
 /// The rows the tab declares before it says the list is cut.
 const ROW_LIMIT: usize = 2000;
 const ROW_GAP: f32 = space::S4;
+const ROW_PITCH: f32 = height::SMALL + ROW_GAP;
 
 /// One folder's state.
 enum Dir {
@@ -431,7 +433,7 @@ fn reveal(ui: &mut Ui, at: usize) {
     let top = space::S24
         + height::CONTROL
         + ROW_GAP
-        + f32::from(u16::try_from(at).unwrap_or(u16::MAX)) * (height::SMALL + ROW_GAP);
+        + f32::from(u16::try_from(at).unwrap_or(u16::MAX)) * ROW_PITCH;
     let offset = ui.scroll_offset_of(Id::new("files-list"));
     let room = ui.rect(Id::new("files-list")).map_or(0.0, |r| r.h);
     if top < offset + height::SMALL {
@@ -1185,6 +1187,7 @@ fn list(
         })
         .align(Align::Start, Align::Center);
     let mut clicked = false;
+    let near = rows::near(ui, Id::new("files-list"), tree.rows.len(), ROW_PITCH);
     ui.scroll(Id::new("files-list"), &scroll, |ui| {
         let column = Style::column()
             .size(
@@ -1203,6 +1206,7 @@ fn list(
             });
             let mut chosen = None;
             let mut hits = state.find.as_ref().map(|find| find.hits.iter().peekable());
+            rows::skipped(ui, "before", near.start, ROW_PITCH, ROW_GAP);
             for (at, row) in tree.rows.iter().enumerate() {
                 let hit = hits.as_mut().and_then(|hits| {
                     if hits.peek().is_some_and(|hit| hit.id == row.id) {
@@ -1211,6 +1215,9 @@ fn list(
                         None
                     }
                 });
+                if !near.contains(&at) {
+                    continue;
+                }
                 let preview = state.find.as_ref().and_then(Find::active) == Some(row.id);
                 if line(
                     ui,
@@ -1224,6 +1231,8 @@ fn list(
                     chosen = Some(at);
                 }
             }
+            let after = tree.rows.len() - near.end;
+            rows::skipped(ui, "after", after, ROW_PITCH, ROW_GAP);
             if let Some(at) = chosen {
                 clicked = true;
                 state.cursor = Some(tree.rows[at].id);
