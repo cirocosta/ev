@@ -7,7 +7,7 @@ a session without losing its state. Build ev using the [README](../README.md).
 | --- | --- |
 | Use the desktop workspace, editor, or Git view | [Desk](desk.md) |
 | Keep one lasting conversation with a machine | [The assistant](#the-assistant) |
-| Have the assistant do something at an interval | [Schedules](#run-the-assistant-on-a-schedule) |
+| Have a session do something later, once or repeatedly | [Timers and tickers](#run-a-session-on-a-timer-or-ticker) |
 | Pair a phone or work from iOS | [iOS](ios.md) |
 | Connect a server, configure providers, or run remote work | [Remote](remote.md) |
 | Understand tools, approvals, files, and shell execution | [Tools](tools.md) |
@@ -192,26 +192,39 @@ title, then closes each session that has not changed and keeps its
 workspace. Idle does not mean finished: check the list. Setting
 `approvals.sessions.archive` or `read_outside_tree` to `deny` blocks it.
 
-### Run the assistant on a schedule
+### Run a session on a timer or ticker
 
-A schedule sends the assistant one instruction at a fixed interval. The
-server runs it, so no client has to stay open. Manage schedules from the
-command line:
+A timer gives a session one instruction at a set time. A ticker repeats it
+at a fixed interval until an end you choose. The server runs both in that
+same session, so no client has to stay open.
+
+Ask in the session: "check the rollout at 10:30 on Tuesday", or "every three
+minutes for the next half hour, check this deployment and post what
+changed". ev's own model loop proposes it with `session_schedule`, and you
+approve the exact instruction and times, even with full access. A scheduled
+run cannot create more schedules, and subagents have no such tool. The
+Details tab in [Desk](desk.md#details) and **Schedules** on the
+[phone](ios.md) show a session's timers and tickers.
+
+From the command line, `--approve` is your consent:
 
 ```sh
-ev schedules target      # the assistant's session and incarnation
-ev schedules create --approve --id ID --session ID --incarnation ID \
-  --first-due TIME --every SECONDS --expires TIME --instruction TEXT
-ev schedules list
-ev schedules show ID     # its state, last runs, and interval.revision
+ev schedules create --approve --session ID --first-due TIME --instruction TEXT
+ev schedules create --approve --session ID --first-due TIME --instruction TEXT \
+  --every SECONDS --expires TIME
+ev schedules list --session ID        # add --kind timer or --kind ticker
+ev schedules show ID                  # its state, last runs, and interval.revision
 ev schedules pause ID --revision N    # also resume, cancel and revise
-ev schedules delete ID   # once it is cancelled or finished
+ev schedules delete ID                # once it has ended
 ```
 
-You choose the ID of a new schedule: 32 lowercase hexadecimal characters.
-`--approve` allows unattended runs of that exact instruction until it
-expires. A run starts only while the assistant is idle, and missed runs
-become one. See the [limits and status](http-api-routes.md#schedule-status-and-limits).
+A run starts only while the session is idle and never interrupts a turn. A
+timer that comes due while the session is busy or the server is down waits,
+for a week unless you give another end; missed runs of a ticker become one.
+A timer cannot be paused. Runs have the session's own permissions, and one
+that needs an approval waits for you. Archiving or deleting the session ends
+its schedules; they never move to another session. The assistant's go on in
+its next chapter. See the [limits and status](http-api-routes.md#schedule-status-and-limits).
 
 ## Work in the terminal
 

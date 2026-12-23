@@ -19,7 +19,7 @@ the workspace [manifest](../Cargo.toml) identifies the revision.
 | HTTP and daemon | [ev-server](../crates/ev-server/src/lib.rs); routes, authentication, transport and lifecycle |
 | Session authority | [ev-session](../crates/ev-session/src/lib.rs); journals, turns, recovery and subscriptions |
 | Execution | [ev-tools](../crates/ev-tools/src/lib.rs) and browser, desktop and MCP extensions; provider calls and credentials in [ev-provider](../crates/ev-provider/src/lib.rs) |
-| Host state and remote workers | [ev-store](../crates/ev-store/src/lib.rs) owns projects, volumes, interval schedules and notifications, not session history; [ev-remote](../crates/ev-remote/src/lib.rs) handles worker transports and bundles; [ev-vm](../crates/ev-vm/src/lib.rs) handles Firecracker processes and private disks |
+| Host state and remote workers | [ev-store](../crates/ev-store/src/lib.rs) owns projects, volumes, schedules and notifications, not session history; [ev-remote](../crates/ev-remote/src/lib.rs) handles worker transports and bundles; [ev-vm](../crates/ev-vm/src/lib.rs) handles Firecracker processes and private disks |
 | Desktop | `ev-desk` owns presentation and policy; `ev-live` is its drawing-independent data plane; `ev-edit` is the document editor and preview |
 | Native phone | [EvKit](../apps/ios/EvKit/Package.swift) owns wire and following; `EvMobile` owns UI, drafts, selection and audio |
 | Visuals | `ev-mermaid` produces a scene, `ev-visuals` prepares a bounded SVG subset, `ev-validate` checks closed Markdown fences, and `ev-raster` performs CPU raster work |
@@ -234,7 +234,7 @@ mutations cannot repair it.
 | --- | --- |
 | HTTP | Bounded blocking pool (256 handlers); streams and routes marked async run on Tokio. |
 | Turns | One worker thread per active turn; parallel reads use its scoped threads. |
-| Schedules | One worker thread for each schedule that can still run. See [interval schedules](http-api-routes.md#interval-schedules). |
+| Schedules | One worker thread for each schedule that can still run. See [schedules](http-api-routes.md#schedules). |
 | Maintenance | `ev-background` resumes unfinished source preparations, unloads idle sessions, resumes bug reports and runs model-backed labels and goal audits. Constructing a Manager does not start it. |
 | Shell and stdio MCP | Shell output and exit have separate waiting threads; stdio MCP has one reader. These are not the turn or UI threads. |
 | Remote tools | The session owner keeps the journal and provider calls; the worker operates on its assigned workspace. The latest successful workspace checkpoint is a recovery point, not a per-record transaction with the journal. |
