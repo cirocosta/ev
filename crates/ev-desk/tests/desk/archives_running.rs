@@ -7,7 +7,7 @@ use crate::archive_rig;
 use crate::common;
 
 use archive_rig::{World, click_box, closed, rig, session};
-use common::Rig;
+use common::{Rig, editor::press};
 use ev_host::{Key, Modifiers, code};
 use ev_live::SessionStatus;
 
@@ -36,6 +36,46 @@ fn start_held_deletion(rig: &mut Rig, world: &World) {
     rig.pump();
     rig.click_label("Delete permanently");
     rig.settle("running", |desk| desk.archive_dialog() == Some("running"));
+}
+
+/// Another client can archive a session whose file is being edited here.
+#[test]
+fn unsaved_edits_that_the_dialog_named_go_with_the_session() {
+    let (mut rig, world) = world();
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    let newer = ev_live::SessionKey::new("alpha", "newer");
+    rig.desk().open_session(&newer);
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
+    edit(&mut rig, "named.txt");
+    start_held_deletion(&mut rig, &world);
+    // edited after the dialog: its words did not cover this one
+    rig.desk().close_archives();
+    edit(&mut rig, "later.txt");
+    world.hold_requests(false);
+    rig.settle("the report", |desk| {
+        desk.notice()
+            .is_some_and(|n| n.contains("Deleted 1 session"))
+    });
+    rig.pump();
+    let left: Vec<_> = rig
+        .desk()
+        .file_tabs()
+        .iter()
+        .map(|tab| tab.identity.path.clone())
+        .collect();
+    assert_eq!(left, ["later.txt"]);
+}
+
+/// Opens `path` of the active session and types in it.
+fn edit(rig: &mut Rig, path: &str) {
+    let before = rig.desk().documents_consumed();
+    rig.desk().open_file(path, 0);
+    rig.settle("the file", |desk| desk.documents_consumed() > before);
+    rig.pump();
+    press(rig, 'i');
+    rig.type_text("X");
+    let dirty = |tab: &ev_desk::file_tabs::FileTab| tab.dirty();
+    assert!(rig.desk().file_tabs().shown_tab().is_some_and(dirty));
 }
 
 #[test]

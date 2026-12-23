@@ -320,6 +320,8 @@ pub struct Running {
     /// confirmed: the dialog said it would go. Text typed after is not
     /// covered by that.
     pub warned: Vec<SessionKey>,
+    /// The same for the file tabs that held unsaved edits.
+    pub warned_files: Vec<u64>,
 }
 
 /// A deletion the reader asked for, and the ticket its answers carry.

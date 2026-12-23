@@ -582,10 +582,17 @@ impl Desk {
             })
             .map(|t| t.key.clone())
             .collect();
+        let warned_files = self
+            .file_tabs()
+            .iter()
+            .filter(|t| t.dirty() && plan.targets.contains(t.session()))
+            .map(|t| t.serial)
+            .collect();
         self.deleting = Some(Running {
             ticket,
             plan: std::sync::Arc::clone(&plan),
             warned,
+            warned_files,
         });
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
         let (steps, step_waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
@@ -732,8 +739,14 @@ impl Desk {
                 .map(|t| t.serial)
                 .collect();
             for serial in serials {
-                self.close_file(serial);
+                if running.warned_files.contains(&serial) {
+                    self.views.file_closing.push((serial, false));
+                } else {
+                    self.close_file(serial);
+                }
             }
+            self.details.remove(key);
+            self.files.remove(key);
             let at = self.tabs.iter().position(|t| t.key == *key);
             if let Some(at) = at {
                 // text typed after the confirmation is not lost: the tab
@@ -867,6 +880,15 @@ impl Desk {
         let page = self.archives.take();
         let mut held_draft = false;
         let mut closed_tab = false;
+        // the server closed their terminals; the listing that says so can
+        // come after this report, and a live terminal keeps its tab
+        if self
+            .views
+            .retain_term_sessions(|key| !report.archived.contains(key))
+        {
+            self.sync_watches();
+            self.terminals_changed();
+        }
         for done in &report.archived {
             let at = self.tabs.iter().position(|t| t.key == *done);
             if let Some(at) = at {

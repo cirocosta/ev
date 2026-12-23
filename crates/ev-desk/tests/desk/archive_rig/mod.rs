@@ -22,8 +22,8 @@ pub struct Wire {
     pub calls: Vec<String>,
     pub archive_answers: HashMap<String, VecDeque<Result<(), ArchiveError>>>,
     pub delete_answers: HashMap<String, Result<(), DeleteError>>,
-    /// Sessions the server deletes leave the listing.
-    pub forget_deleted: bool,
+    /// The listing does not say yet that an archived session is closed.
+    pub listing_lags: bool,
 }
 
 /// A gate a request waits at while it is closed: no sleeping, the
@@ -151,6 +151,21 @@ impl Source for Scripted {
         })
     }
 
+    fn read_file(
+        &self,
+        _: SessionKey,
+        path: String,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::FileContent, ev_live::FileReadError>> {
+        Box::pin(async move {
+            Ok(ev_live::FileContent {
+                path,
+                content: "abc\n".to_owned(),
+                version: "v1".to_owned(),
+                git_head: None,
+            })
+        })
+    }
+
     fn peers(&self) -> Option<Vec<Arc<str>>> {
         // the planning of a deletion asks here: it waits while the test
         // holds plans, on the runtime thread that runs it
@@ -186,7 +201,7 @@ impl Source for Scripted {
                     .and_then(VecDeque::pop_front)
                     .unwrap_or(Ok(()))
             };
-            if answer.is_ok() {
+            if answer.is_ok() && !world.wire.lock().expect("wire").listing_lags {
                 let mut wire = world.wire.lock().expect("wire");
                 for listed in &mut wire.listing {
                     if listed.key == session {
@@ -285,6 +300,7 @@ pub fn rig(sessions: Vec<Summary>) -> (Rig, World) {
     });
     let mut setup = Setup::new(source);
     setup.restored.sidebar_open = true;
+    setup.terminals = Some(ev_live::SyntheticTerminals::new());
     let firehose = Arc::new(Firehose::new(Params {
         sessions: 1,
         ..calm()

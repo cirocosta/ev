@@ -275,6 +275,24 @@ fn a_message_typed_after_the_dialog_opened_is_asked_about_before_the_delete() {
 }
 
 #[test]
+fn archiving_closes_the_tab_of_a_session_whose_terminal_was_live() {
+    let (mut rig, world) = three();
+    world.wire.lock().expect("wire").listing_lags = true;
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    let live = ev_live::SessionKey::new("alpha", "live");
+    rig.desk().open_session(&live);
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
+    rig.desk().new_terminal();
+    rig.settle("the shell", |desk| {
+        let shown = desk.terms().shown_tab();
+        shown.is_some_and(|tab| tab.snapshot().status.is_live())
+    });
+    rig.desk().archive(&live);
+    rig.settle("the archive", |_| !world.calls().is_empty());
+    rig.settle("the tab went", |desk| desk.tabs().is_empty());
+}
+
+#[test]
 fn archiving_a_session_keeps_the_tab_that_holds_an_unsent_message() {
     let (mut rig, _world) = three();
     rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
