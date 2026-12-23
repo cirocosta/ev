@@ -66,6 +66,11 @@ impl Manager {
                 ));
             }
         } else {
+            if owner.state.view.explicit_labels().is_some() {
+                return Err(SessionError::conflict(
+                    "session has explicit labels; edit labels instead",
+                ));
+            }
             // existing owners precede catalog admission; catalog writers never lock sessions.
             let _admission = self
                 .work_projects()?
@@ -125,7 +130,7 @@ impl Manager {
                 project_id,
             }
         };
-        self.check_create_identity(&session, &identity)?;
+        self.check_create_identity(&session, &identity, request.labels.as_deref())?;
         {
             let owner = lock(&session.inner);
             let header = owner.journal.records(0).next().unwrap_or_default();
@@ -151,6 +156,7 @@ impl Manager {
         &self,
         session: &Session,
         identity: &CreateIdentity<'_>,
+        labels: Option<&[ev_protocol::session_labels::Label]>,
     ) -> Result<()> {
         let machine = match identity {
             CreateIdentity::Directory {
@@ -163,6 +169,16 @@ impl Manager {
             return Err(SessionError::closed());
         }
         let header = &owner.state.session;
+        let recorded = if header["labels_inherited"] == true {
+            None
+        } else {
+            owner.state.view.session.labels.as_deref()
+        };
+        if recorded != labels {
+            return Err(SessionError::conflict(
+                "session id belongs to different creation labels",
+            ));
+        }
         match identity {
             CreateIdentity::General { project_id } => {
                 if header["project_id"].as_str() != *project_id {
@@ -231,7 +247,7 @@ impl Manager {
             project_id: Some(project_id),
         };
         let same = |session: Arc<Session>| {
-            self.check_create_identity(&session, &identity)?;
+            self.check_create_identity(&session, &identity, None)?;
             Ok(session)
         };
         let existing = {
@@ -269,7 +285,17 @@ impl Manager {
         settings: Settings,
         project_id: Option<&str>,
     ) -> Result<Arc<Session>> {
-        self.create_general_described(id, environment, settings, project_id, None)
+        self.create_general_described(id, environment, settings, project_id, None, None)
+    }
+
+    pub fn create_general_with_labels(
+        &self,
+        id: &str,
+        environment: Vec<String>,
+        settings: Settings,
+        labels: &[ev_protocol::session_labels::Label],
+    ) -> Result<Arc<Session>> {
+        self.create_general_described(id, environment, settings, None, None, Some(labels))
     }
 
     /// `assistant` is what the header of an assistant's chapter says of it.
@@ -280,12 +306,16 @@ impl Manager {
         settings: Settings,
         project_id: Option<&str>,
         assistant: Option<Value>,
+        labels: Option<&[ev_protocol::session_labels::Label]>,
     ) -> Result<Arc<Session>> {
         validate_id(id)?;
         let mut description =
             json!({"id":id,"settings":serde_json::to_value(settings)?,"general":true});
         if let Some(project_id) = project_id {
             description["project_id"] = json!(project_id);
+        }
+        if let Some(labels) = labels {
+            description["labels"] = json!(labels);
         }
         // its chapters share one folder: what it keeps there goes on.
         let folder = if let Some(assistant) = assistant {
@@ -313,7 +343,7 @@ impl Manager {
                 self.check_new(description)?;
                 Ok(())
             })?;
-        self.check_create_identity(&session, &CreateIdentity::General { project_id })?;
+        self.check_create_identity(&session, &CreateIdentity::General { project_id }, labels)?;
         Ok(session)
     }
 
@@ -347,6 +377,17 @@ impl Manager {
         seq: u64,
         expected: Option<&str>,
     ) -> Result<Arc<Session>> {
+        self.fork_with_labels(source, target, seq, expected, None)
+    }
+
+    pub fn fork_with_labels(
+        &self,
+        source: &str,
+        target: &str,
+        seq: u64,
+        expected: Option<&str>,
+        labels: Option<&[ev_protocol::session_labels::Label]>,
+    ) -> Result<Arc<Session>> {
         if expected.is_some_and(|value| value.trim().is_empty()) {
             return Err(SessionError::invalid(
                 "expected incarnation must be nonempty",
@@ -359,7 +400,7 @@ impl Manager {
         }
         {
             let _operation = self.operation();
-            if let Some(existing) = self.existing_fork(source, target, seq, expected)? {
+            if let Some(existing) = self.existing_fork(source, target, seq, expected, labels)? {
                 return Ok(existing);
             }
         }
@@ -371,7 +412,7 @@ impl Manager {
         // publication and stage cleanup, and never wait for it under the fence.
         let _staging = lock(&self.fork_staging);
         let mut operation = self.operation();
-        if let Some(existing) = self.existing_fork(source, target, seq, expected)? {
+        if let Some(existing) = self.existing_fork(source, target, seq, expected, labels)? {
             return Ok(existing);
         }
         #[cfg(test)]
@@ -400,7 +441,9 @@ impl Manager {
             let staged = self.stage_branch_blobs(source, &references);
             operation = self.operation();
             // A durable matching target wins even if the private copy failed.
-            if let Some(existing) = self.existing_fork(source, target, seq, Some(incarnation))? {
+            if let Some(existing) =
+                self.existing_fork(source, target, seq, Some(incarnation), labels)?
+            {
                 return Ok(existing);
             }
             source_state =
@@ -416,7 +459,22 @@ impl Manager {
             None if references.is_empty() => self.branch_stage()?,
             None => self.stage_branch_blobs(source, &references)?,
         };
-        let project = self.fork_project(&original);
+        if let Some(labels) = labels {
+            events[0]["session"]["labels"] = json!(labels);
+            events[0]["session"]["fork_labels_override"] = json!(labels);
+        }
+        let source_project = original.view.effective_project_id();
+        let project = source_project
+            .map(str::to_owned)
+            .or_else(|| self.fork_ancestor_project(&original));
+        // The ancestor fallback serves older project clients only. It must
+        // not turn a source with no labels into a fork with a legacy label.
+        if labels.is_none()
+            && original.view.explicit_labels().is_none()
+            && project.as_deref() != source_project
+        {
+            events[0]["session"]["labels"] = json!(original.view.effective_labels());
+        }
         if let Some(id) = project {
             events[0]["session"]["project_id"] = json!(id);
         } else if let Some(header) = events[0]["session"].as_object_mut() {
@@ -458,6 +516,7 @@ impl Manager {
         target: &str,
         seq: u64,
         expected: Option<&str>,
+        labels: Option<&[ev_protocol::session_labels::Label]>,
     ) -> Result<Option<Arc<Session>>> {
         let Some(existing) = self.existing_lifecycle(target)? else {
             return Ok(None);
@@ -465,7 +524,9 @@ impl Manager {
         {
             let owner = lock(&existing.inner);
             let header = &owner.state.session;
-            if header["fork"] != json!({"session":source,"seq":seq}) {
+            if header["fork"] != json!({"session":source,"seq":seq})
+                || header.get("fork_labels_override") != labels.map(|labels| json!(labels)).as_ref()
+            {
                 return Err(SessionError::conflict(
                     "target belongs to a different request",
                 ));
@@ -522,15 +583,14 @@ impl Manager {
         Ok(())
     }
 
-    // roots retain their association at the selected message; a child's
-    // independent fork snapshots its current local root. summaries do
-    // not load or resume ancestors.
-    fn fork_project(&self, original: &AuthoritativeState) -> Option<String> {
+    // Preserve the old project field for forks of previously unassigned
+    // children. This fallback is not a label authority.
+    fn fork_ancestor_project(&self, original: &AuthoritativeState) -> Option<String> {
         let source = &original.session;
-        if !source["parent"].is_object() {
-            return original.view.effective_project_id().map(str::to_owned);
-        }
-        let mut parent = source["parent"].clone();
+        let mut parent = source
+            .get("parent")?
+            .as_object()
+            .map(|_| source["parent"].clone())?;
         let mut seen = std::collections::HashSet::from([text(source, "id").to_owned()]);
         loop {
             let id = text(&parent, "session");
@@ -2116,6 +2176,7 @@ fn fork_events(
         if matches!(
             kind,
             "project.association"
+                | ev_protocol::session_labels::EVENT
                 | ev_protocol::TYPE_FORK_CREATED
                 | ev_protocol::TYPE_FORK_ORIGIN
                 | "bug.report"
@@ -2301,6 +2362,11 @@ fn rewrite_fork_header(
     );
     object.insert("fork".into(), json!({"session":source_id,"seq":seq}));
     object.remove("fork_source_incarnation");
+    object.remove("fork_labels_override");
+    object.remove("labels_inherited");
+    if let Some(labels) = original.view.explicit_labels() {
+        object.insert("labels".into(), json!(labels));
+    }
     if let Some(incarnation) = original.session["incarnation"]
         .as_str()
         .filter(|value| !value.is_empty())
@@ -3567,6 +3633,11 @@ mod tests {
             .fork(&child.id(), &new_id(), boundary)
             .unwrap();
         assert_eq!(fork.info()["project_id"], moved.id);
+        assert_eq!(fork.info()["labels"], child.info()["labels"]);
+        assert_eq!(
+            fork.info()["labels"][0]["id"],
+            format!("project:{}", project.id)
+        );
         catalog.remove(&moved).unwrap();
         let mut config = (*fixture.manager.config).clone();
         config.bugs = None;
@@ -3582,7 +3653,7 @@ mod tests {
     }
 
     #[test]
-    fn child_forks_with_remote_missing_or_cyclic_ancestry_are_unassigned() {
+    fn child_forks_with_remote_missing_or_cyclic_ancestry_keep_source_labels() {
         let fixture = Fixture::new();
         let cycle = [new_id(), new_id()];
         let missing = new_id();
@@ -3646,7 +3717,10 @@ mod tests {
                 .manager
                 .fork(&child.id(), &new_id(), boundary)
                 .unwrap();
-            assert!(fork.info()["project_id"].is_null());
+            let source = child.info();
+            assert!(!source["labels"].as_array().unwrap().is_empty());
+            assert_eq!(fork.info()["labels"], source["labels"]);
+            assert_eq!(fork.info()["project_id"], source["project_id"]);
             assert!(fork.info()["parent"].is_null());
         }
     }

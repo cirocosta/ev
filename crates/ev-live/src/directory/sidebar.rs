@@ -136,6 +136,15 @@ pub enum ProjectFilter {
     Id(Arc<str>),
 }
 
+/// Which organization labels the sidebar keeps.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LabelFilter {
+    #[default]
+    Any,
+    Unlabeled,
+    Id(Arc<str>),
+}
+
 /// What the sidebar's search box, machine menu and project menu ask for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
@@ -147,6 +156,7 @@ pub struct Filter {
     /// Keep the sessions of this machine.
     pub machine: Option<Arc<str>>,
     pub project: ProjectFilter,
+    pub label: LabelFilter,
     /// Leave out the sessions that are closed (archived) and, with them,
     /// what they started: neither counts below a row. A closed session
     /// leaves the rows whatever else the filter says.
@@ -163,6 +173,7 @@ impl Filter {
     pub fn narrows(&self) -> bool {
         self.machine.is_some()
             || self.project != ProjectFilter::Any
+            || self.label != LabelFilter::Any
             || !self.query.trim().is_empty()
     }
 
@@ -185,6 +196,20 @@ impl Filter {
         self.machine
             .as_deref()
             .is_some_and(|machine| machine != &*summary.key.machine)
+    }
+
+    pub(super) fn label_excludes(&self, summary: &Summary) -> bool {
+        let labels = summary
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.organization_labels.as_deref());
+        match &self.label {
+            LabelFilter::Any => false,
+            LabelFilter::Unlabeled => !labels.is_some_and(<[_]>::is_empty),
+            LabelFilter::Id(id) => {
+                !labels.is_some_and(|labels| labels.iter().any(|label| label.id == **id))
+            }
+        }
     }
 
     /// Whether the project menu names another project than `project`, the
@@ -265,6 +290,7 @@ impl<'a> Branch<'a> {
             || (filter.hide_closed && top.status == SessionStatus::Closed)
             || filter.machine_excludes(top)
             || filter.project_excludes(project)
+            || filter.label_excludes(top)
         {
             return None;
         }

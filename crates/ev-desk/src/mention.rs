@@ -282,17 +282,6 @@ pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
             2
         })
     };
-    for (id, name) in catalog.projects.iter().filter(|(id, _)| !id.is_empty()) {
-        if let Some(r) = rank(Kind::Project, name)
-            && ranked[r].len() < MAX_ROWS
-        {
-            let mention = Mention::Project {
-                id: id.clone(),
-                name: name.clone(),
-            };
-            ranked[r].push(catalog.entry(name, "Project", mention));
-        }
-    }
     // one machine is no choice
     if catalog.machines.len() > 1 {
         for (name, _) in catalog.machines {
@@ -496,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_query_lists_projects_machines_and_the_directory_action() {
+    fn an_empty_query_lists_sources_machines_and_the_directory_action() {
         let (p, m) = (projects(), machines());
         let catalog = Catalog {
             machines: &m,
@@ -513,9 +502,6 @@ mod tests {
                 "Pull request",
                 "Jira ticket",
                 "Git URL",
-                "Research",
-                "Website",
-                "Re",
                 "alpha",
                 "beta",
                 "Existing directory"
@@ -543,9 +529,9 @@ mod tests {
         // "re" begins "repository", a word of the GitHub kinds
         assert_eq!(
             labels(&entries("re", &catalog)),
-            ["GitHub repository", "Pull request", "Re", "Research"]
+            ["GitHub repository", "Pull request"]
         );
-        assert_eq!(labels(&entries("project:web", &catalog)), ["Website"]);
+        assert_eq!(labels(&entries("project:web", &catalog)), [] as [&str; 0]);
         assert_eq!(labels(&entries("BET", &catalog)), ["beta"]);
         assert_eq!(labels(&entries("dir", &catalog)), ["Existing directory"]);
         assert_eq!(labels(&entries("zzz", &catalog)), [] as [&str; 0]);
@@ -578,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_project_or_directory_is_refused_in_the_old_words() {
+    fn a_second_directory_is_refused_in_the_old_words() {
         let (p, m) = (projects(), machines());
         let taken = vec![
             Mention::Project {
@@ -595,11 +581,7 @@ mod tests {
             recents: &[],
         };
         let rows = entries("", &catalog);
-        let project = rows
-            .iter()
-            .find(|e| e.label == "Research")
-            .expect("Research");
-        assert_eq!(project.refused, Some(ONE_PROJECT));
+        assert!(!labels(&rows).contains(&"Research"));
         let machine = rows.iter().find(|e| e.label == "alpha").expect("alpha");
         assert_eq!(machine.refused, Some(PINNED));
         let action = rows.last().expect("the action");
@@ -608,12 +590,5 @@ mod tests {
             entries("dir:/tmp", &catalog)[0].refused,
             Some(ONE_DIRECTORY)
         );
-        // a context chip that changes the project replaces it
-        let replacing = Catalog {
-            replacing: Some(Kind::Project),
-            recents: &[],
-            ..catalog
-        };
-        assert_eq!(entries("", &replacing)[0].refused, None);
     }
 }

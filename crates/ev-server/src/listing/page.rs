@@ -16,6 +16,7 @@ pub(super) const PAGE_OVERHEAD: usize = 128;
 
 pub(crate) struct PageQuery {
     hint: Hint,
+    label: Option<String>,
     limit: usize,
     cursor: Option<Cursor>,
 }
@@ -24,7 +25,7 @@ impl PageQuery {
     pub(crate) fn parse(query: &HashMap<String, String>) -> Result<Self, ServerError> {
         if query
             .keys()
-            .any(|key| !["status", "top_level", "limit", "cursor"].contains(&key.as_str()))
+            .any(|key| !["status", "top_level", "label", "limit", "cursor"].contains(&key.as_str()))
         {
             return Err(ServerError::invalid("unknown session page parameter"));
         }
@@ -45,12 +46,20 @@ impl PageQuery {
                 "limit must be 1..{MAX_SESSION_PAGE_SIZE}"
             )));
         }
+        let label = query.get("label").cloned();
+        if label
+            .as_deref()
+            .is_some_and(|id| id != "unlabeled" && !ev_protocol::session_labels::valid_id(id))
+        {
+            return Err(ServerError::invalid("label must be an id or unlabeled"));
+        }
         let mut page = Self {
             hint: Hint {
                 statuses,
                 top_level,
                 last: None,
             },
+            label,
             limit,
             cursor: None,
         };
@@ -61,12 +70,32 @@ impl PageQuery {
     }
 
     fn encode_cursor(&self, generation: u64, index: usize) -> String {
+        let label = self
+            .label
+            .as_deref()
+            .map_or_else(String::new, |id| format!(".{id}"));
         format!(
-            "{generation:016x}.{}.{}.{}.{index}",
+            "{generation:016x}.{}.{}.{}{label}.{index}",
             self.hint.statuses,
             u8::from(self.hint.top_level),
             self.limit
         )
+    }
+
+    fn matches_labels(&self, summary: &serde_json::Value) -> bool {
+        let Some(filter) = self.label.as_deref() else {
+            return true;
+        };
+        let labels = summary["labels"]
+            .as_array()
+            .map_or([].as_slice(), Vec::as_slice);
+        if filter == "unlabeled" {
+            labels.is_empty()
+        } else {
+            labels
+                .iter()
+                .any(|label| label["id"].as_str() == Some(filter))
+        }
     }
 
     fn decode_cursor(&self, token: &str) -> Result<Cursor, ServerError> {
@@ -118,7 +147,7 @@ pub(crate) fn page(
         let row = &projection.rows[span.row];
         let begin = span.start;
         let end = begin + row.len as usize;
-        if !query.hint.matches(*row) {
+        if !query.hint.matches(*row) || !query.matches_labels(&projection.summaries[span.row]) {
             continue;
         }
         let size = row.len as usize + usize::from(count > 0);

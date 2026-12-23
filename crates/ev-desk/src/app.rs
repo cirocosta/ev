@@ -274,6 +274,7 @@ pub struct Desk {
     /// What was typed on Home and on the directory page when the page was
     /// put away, for the page that opens next.
     pub(crate) start_kept: (String, String),
+    pub(crate) home_labels_kept: String,
     /// Home's pills, kept with its words while the page is away.
     pub(crate) home_refs_kept: crate::chrome::refs::Refs,
     /// What a screen reader sees of Home's composer.
@@ -805,6 +806,7 @@ impl Desk {
             catalog_failed: Vec::new(),
             defaults_taken: 0,
             start_kept: (String::new(), String::new()),
+            home_labels_kept: String::new(),
             home_refs_kept: crate::chrome::refs::Refs::sources_only(),
             home_semantics: crate::home_semantics::HomeSemantics::default(),
             home_images: crate::chrome::attach::Attachments::local(),

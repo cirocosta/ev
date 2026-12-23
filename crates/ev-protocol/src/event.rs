@@ -214,6 +214,8 @@ pub struct Event {
     pub session: Option<Box<Session>>,
     #[serde(default)]
     pub project_association: Option<Box<ProjectAssociation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels_set: Option<Box<crate::session_labels::SetLabels>>,
     #[serde(default)]
     pub delegation: Option<Box<DelegationChange>>,
     #[serde(default)]
@@ -523,6 +525,9 @@ pub struct Session {
     /// Explicit organizational association; absent on historical journals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Creation-time labels, including a deliberately empty set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<crate::session_labels::Label>>,
     /// The server allocated this session's directory.
     #[serde(default)]
     pub general: bool,

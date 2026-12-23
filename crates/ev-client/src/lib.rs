@@ -556,6 +556,7 @@ impl Client {
                 id: id.into(),
                 seq,
                 expected_incarnation: expected.map(str::to_owned),
+                labels: None,
             },
         )?;
         check_session_id(id, &info)?;

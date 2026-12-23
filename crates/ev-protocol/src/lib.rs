@@ -44,6 +44,9 @@ pub struct ForkSession {
         skip_serializing_if = "Option::is_none"
     )]
     pub expected_incarnation: Option<String>,
+    /// Omission snapshots the source at the selected message; empty overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<session_labels::Label>>,
 }
 
 /// `POST /v1/sessions`: empty settings take the server's defaults.
@@ -52,6 +55,9 @@ pub struct ForkSession {
 pub struct CreateSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Omission permits a local child to snapshot its parent; empty overrides inheritance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<session_labels::Label>>,
     pub id: String,
     pub cwd: String,
     /// Execution environment supplied only to a trusted local server.
@@ -131,6 +137,7 @@ pub use jitter::Jitter;
 pub mod machine;
 pub mod model;
 pub mod peer;
+pub mod session_labels;
 mod subagent_budget;
 pub mod terminal;
 pub use subagent_budget::*;

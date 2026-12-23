@@ -139,6 +139,7 @@ impl Manager {
             settings,
             None,
             Some(assistant),
+            None,
         )
     }
 

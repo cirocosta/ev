@@ -215,6 +215,8 @@ pub enum Command {
     /// Changes the session's goal; see [`GoalCommand`]. The goal shows in
     /// the snapshot's facts when the server's event arrives.
     Goal(GoalCommand),
+    /// Applies a guarded label edit to the observed session.
+    SetLabels(ev_protocol::session_labels::SetLabels),
     /// Turns Plan mode on or off without sending input or creating the
     /// draft (the server's `planning.set`). The server refuses it unless
     /// the session is idle and open, and while a goal works. The mode
@@ -566,6 +568,8 @@ pub enum Outcome {
     Accepted,
     /// A guarded title save was accepted and wrote this exact version.
     TitleSaved(Arc<TitleEdit>),
+    /// The exact label edit was accepted.
+    LabelsSaved(Arc<ev_protocol::session_labels::Receipt>),
     /// The selection was accepted at this journal cursor.
     PlanningSaved(Arc<ev_protocol::command::Accepted>),
     /// It failed, or was refused, with this error.
@@ -734,9 +738,12 @@ impl Requests {
     /// answers [`Fate::Unknown`].
     pub fn fate(&self, session: &SessionKey, id: RequestId) -> Fate<'_> {
         match self.outcome(session, id) {
-            Some(Outcome::Accepted | Outcome::TitleSaved(_) | Outcome::PlanningSaved(_)) => {
-                Fate::Accepted
-            }
+            Some(
+                Outcome::Accepted
+                | Outcome::TitleSaved(_)
+                | Outcome::LabelsSaved(_)
+                | Outcome::PlanningSaved(_),
+            ) => Fate::Accepted,
             Some(Outcome::Failed(error)) => Fate::Failed(error),
             None if self.evicted(session, id) => Fate::Unknown,
             // pending, or not published yet: both wait
@@ -915,7 +922,15 @@ async fn deliver(
             "The original session connection changed. Reopen the session before sending.",
         ));
     }
-    if let Some(binding) = submit {
+    if let Command::SetLabels(edit) = command {
+        let route = route.ok_or_else(|| {
+            RequestError::new("A label edit requires its original session connection.")
+        })?;
+        source
+            .request_labels(session.clone(), edit, route)
+            .await
+            .map(|receipt| Outcome::LabelsSaved(Arc::new(receipt)))
+    } else if let Some(binding) = submit {
         source
             .request_submit(session.clone(), command, binding)
             .await

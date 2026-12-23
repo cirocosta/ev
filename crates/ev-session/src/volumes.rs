@@ -33,6 +33,8 @@ struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project_id: Option<String>,
     #[serde(default)]
+    labels: Option<Vec<ev_protocol::session_labels::Label>>,
+    #[serde(default)]
     inputs: Vec<VolumeInput>,
     #[serde(default)]
     settings: RequestSettings,
@@ -47,6 +49,9 @@ struct Identity<'a> {
     inputs: &'a [VolumeInput],
     pod: Option<IdentityPod<'a>>,
     project_id: Option<&'a str>,
+    // preserve the exact serialization (and retry hash) of older requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labels: Option<&'a [ev_protocol::session_labels::Label]>,
 }
 
 // Keep the legacy JSON field order and omission rules. Provenance changes
@@ -81,6 +86,7 @@ impl Request {
             inputs: &self.inputs,
             pod,
             project_id: self.project_id.as_deref(),
+            labels: self.labels.as_deref(),
         })
     }
 }
@@ -202,8 +208,16 @@ impl Manager {
         progress: &(dyn Fn(&str) + Sync),
         recorded: Option<Recorded<'_>>,
     ) -> Result<Arc<Session>> {
-        let request: Request = serde_json::from_value(raw)?;
+        let mut request: Request = serde_json::from_value(raw)?;
         validate_id(&request.id)?;
+        if let Some(labels) = &mut request.labels {
+            if request.project_id.is_some() {
+                return Err(SessionError::invalid(
+                    "labels and project_id cannot be combined",
+                ));
+            }
+            ev_protocol::session_labels::canonicalize(labels).map_err(SessionError::invalid)?;
+        }
         // Keep named admission before lifecycle load. An exact recorded
         // MicroVM retry can survive a removed pool without replaying a
         // refused ordinary session merely to tell its provider apart.
@@ -303,6 +317,9 @@ impl Manager {
                     json!({"id":request.id,"cwd":cwd,"settings":settings,"volume":volume});
                 if let Some(id) = &request.project_id {
                     description["project_id"] = json!(id);
+                }
+                if let Some(labels) = &request.labels {
+                    description["labels"] = json!(labels);
                 }
                 if let Some(pod) = &pod {
                     description["pod"] = json!(pod);

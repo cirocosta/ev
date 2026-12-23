@@ -5,6 +5,7 @@ use crate::sessions::expand_home;
 mod github_discussion;
 mod github_files;
 mod schedules;
+mod session_labels;
 #[cfg(target_os = "linux")]
 mod target_dns;
 use axum::body::{Bytes, to_bytes};

@@ -37,6 +37,7 @@ impl State {
             crate::TYPE_DELEGATION => self.check_delegation_event(e),
             TYPE_SESSION => Self::check_session_event(e),
             "project.association" => self.check_project_association(e),
+            crate::session_labels::EVENT => self.check_labels_event(e),
             crate::TYPE_FILE_EDIT => self.check_file_edit_event(e),
             crate::TYPE_SHELL_LIFECYCLE => self.check_shell_lifecycle(e),
             TYPE_INPUT => self.check_input_event(e.input.as_deref()),
@@ -145,6 +146,9 @@ impl State {
     pub(super) fn check_session_event(e: &Event) -> Result<(), String> {
         let session = e.session.as_ref().filter(|s| !s.id.is_empty());
         let session = session.ok_or("missing session")?;
+        if let Some(labels) = &session.labels {
+            crate::session_labels::check_set(labels)?;
+        }
         if let Some(parent) = &session.parent
             && (!valid_id(&parent.session) || parent.call.is_empty())
         {

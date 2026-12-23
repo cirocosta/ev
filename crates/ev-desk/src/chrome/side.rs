@@ -72,6 +72,8 @@ pub struct Filters {
     pub machine: Option<String>,
     /// The project chosen, by key (the empty key is "Unassigned").
     pub project: Option<String>,
+    /// The selected session label.
+    pub label: ev_live::LabelFilter,
     /// The names of the projects the window knows, by id and sorted by it,
     /// for the search to match a project's name (`Desk::set_projects`).
     pub names: std::sync::Arc<[(std::sync::Arc<str>, std::sync::Arc<str>)]>,
@@ -98,6 +100,7 @@ impl Filters {
                 Some("") => ev_live::ProjectFilter::Unassigned,
                 Some(id) => ev_live::ProjectFilter::Id(id.into()),
             },
+            label: self.label.clone(),
             hide_closed: true,
             project_names: std::sync::Arc::clone(&self.names),
         }
@@ -115,6 +118,7 @@ impl Filters {
         sent.query == self.field.text()
             && sent.machine.as_deref() == self.machine.as_deref()
             && project
+            && sent.label == self.label
             && sent.hide_closed
             && sent.project_names == self.names
     }
@@ -129,6 +133,7 @@ pub fn same_selection(a: &ev_live::Filter, b: &ev_live::Filter) -> bool {
     a.query == b.query
         && a.machine == b.machine
         && a.project == b.project
+        && a.label == b.label
         && a.hide_closed == b.hide_closed
 }
 
@@ -159,6 +164,8 @@ pub struct Choices<'a> {
     pub machines: &'a [Choice],
     /// `(key, label)` of each project.
     pub projects: &'a [Choice],
+    /// Labels from the unfiltered directory.
+    pub labels: &'a [ev_protocol::session_labels::Label],
 }
 
 /// An assistant's row.
@@ -374,7 +381,9 @@ fn list_line(
         })
         .align(Align::Start, Align::Center);
     ui.container(Id::new("list-line"), &line, |ui| {
-        let kept = filters.project.is_some() || filters.machine.is_some();
+        let kept = filters.project.is_some()
+            || filters.machine.is_some()
+            || filters.label != ev_live::LabelFilter::Any;
         let name = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S8)
@@ -391,6 +400,20 @@ fn list_line(
             if filters.machine.is_some() {
                 let machine = label_of(choices.machines, filters.machine.as_ref(), "");
                 ui.label_truncated(Id::new("machine"), machine, &styles.label);
+            }
+            let label = match &filters.label {
+                ev_live::LabelFilter::Any => None,
+                ev_live::LabelFilter::Unlabeled => Some("Unlabeled"),
+                ev_live::LabelFilter::Id(id) => Some(
+                    choices
+                        .labels
+                        .iter()
+                        .find(|label| label.id == **id)
+                        .map_or(id.as_ref(), |label| label.name.as_str()),
+                ),
+            };
+            if let Some(label) = label {
+                ui.label_truncated(Id::new("label"), label, &styles.label);
             }
         });
         let open = filters.menu == Some(Menu::Filter);
@@ -567,40 +590,77 @@ fn menu(
         at,
         &panel,
         |ui| match kind {
-            Menu::Filter => {
-                Popup::MENU.section(ui, styles, Id::new("machines"), "Machine");
-                if item(ui, styles, 0, "All machines", filters.machine.is_none()) {
-                    chosen = Some(Pick::Machine(None));
-                }
-                for (at, (key, label)) in choices.machines.iter().enumerate() {
-                    let on = filters.machine.as_ref() == Some(key);
-                    if item(ui, styles, at as u64 + 1, label, on) {
-                        chosen = Some(Pick::Machine(Some(key.clone())));
+            Menu::Filter => ui.scroll(
+                Id::new("filter-scroll"),
+                &Style::column().size(Sizing::GROW, Sizing::fit(0.0, height)),
+                |ui| {
+                    Popup::MENU.section(ui, styles, Id::new("machines"), "Machine");
+                    if item(ui, styles, 0, "All machines", filters.machine.is_none()) {
+                        chosen = Some(Pick::Machine(None));
                     }
-                }
-                Popup::MENU.rule(ui, Id::new("rule"));
-                Popup::MENU.section(ui, styles, Id::new("projects"), "Project");
-                // after every machine's place
-                let first = choices.machines.len() as u64 + 1;
-                if item(ui, styles, first, "All projects", filters.project.is_none()) {
-                    chosen = Some(Pick::Project(None));
-                }
-                for (at, (key, label)) in choices.projects.iter().enumerate() {
-                    let on = filters.project.as_ref() == Some(key);
-                    if item(ui, styles, first + at as u64 + 1, label, on) {
-                        chosen = Some(Pick::Project(Some(key.clone())));
+                    for (at, (key, label)) in choices.machines.iter().enumerate() {
+                        let on = filters.machine.as_ref() == Some(key);
+                        if item(ui, styles, at as u64 + 1, label, on) {
+                            chosen = Some(Pick::Machine(Some(key.clone())));
+                        }
                     }
-                }
-                // the page of the machine the list is filtered to: an
-                // action, ruled off from the choices
-                let last = first + choices.projects.len() as u64 + 1;
-                if let Some(machine) = &filters.machine {
-                    Popup::MENU.rule(ui, Id::new("pages"));
-                    if item(ui, styles, last, "Machine page", false) {
-                        chosen = Some(Pick::Page(machine.clone()));
+                    Popup::MENU.rule(ui, Id::new("rule"));
+                    Popup::MENU.section(ui, styles, Id::new("projects"), "Project");
+                    // after every machine's place
+                    let first = choices.machines.len() as u64 + 1;
+                    if item(ui, styles, first, "All projects", filters.project.is_none()) {
+                        chosen = Some(Pick::Project(None));
                     }
-                }
-            }
+                    for (at, (key, label)) in choices.projects.iter().enumerate() {
+                        let on = filters.project.as_ref() == Some(key);
+                        if item(ui, styles, first + at as u64 + 1, label, on) {
+                            chosen = Some(Pick::Project(Some(key.clone())));
+                        }
+                    }
+                    Popup::MENU.rule(ui, Id::new("label-rule"));
+                    Popup::MENU.section(ui, styles, Id::new("labels"), "Label");
+                    let labels_first = first + choices.projects.len() as u64 + 1;
+                    if item(
+                        ui,
+                        styles,
+                        labels_first,
+                        "Any label",
+                        filters.label == ev_live::LabelFilter::Any,
+                    ) {
+                        chosen = Some(Pick::Label(ev_live::LabelFilter::Any));
+                    }
+                    if item(
+                        ui,
+                        styles,
+                        labels_first + 1,
+                        "Unlabeled",
+                        filters.label == ev_live::LabelFilter::Unlabeled,
+                    ) {
+                        chosen = Some(Pick::Label(ev_live::LabelFilter::Unlabeled));
+                    }
+                    for (at, label) in choices.labels.iter().enumerate() {
+                        let choice = ev_live::LabelFilter::Id(label.id.as_str().into());
+                        if item(
+                            ui,
+                            styles,
+                            labels_first + 2 + at as u64,
+                            &label.name,
+                            filters.label == choice,
+                        ) {
+                            chosen = Some(Pick::Label(choice));
+                        }
+                    }
+                    // the page of the machine the list is filtered to: an
+                    // action, ruled off from the choices
+                    let last = labels_first + 2 + choices.labels.len() as u64;
+                    if let Some(machine) = &filters.machine {
+                        Popup::MENU.rule(ui, Id::new("pages"));
+                        if item(ui, styles, last, "Machine page", false) {
+                            chosen = Some(Pick::Page(machine.clone()));
+                        }
+                    }
+                },
+            ),
             Menu::More => {
                 for (at, (what, label)) in ITEMS.iter().enumerate() {
                     if item(ui, styles, at as u64, label, false) {
@@ -619,6 +679,10 @@ fn menu(
             filters.project = project;
             out.changed = true;
         }
+        Some(Pick::Label(label)) => {
+            filters.label = label;
+            out.changed = true;
+        }
         Some(Pick::More(what)) => out.more = Some(what),
         Some(Pick::Page(machine)) => out.machine_page = Some(machine),
         None => return,
@@ -629,6 +693,7 @@ fn menu(
 enum Pick {
     Machine(Option<String>),
     Project(Option<String>),
+    Label(ev_live::LabelFilter),
     More(More),
     Page(String),
 }
@@ -645,6 +710,27 @@ fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, chosen: bool) -> boo
 #[cfg(test)]
 mod tests {
     use super::Filters;
+
+    #[test]
+    fn label_filter_preserves_other_choices() {
+        let mut filters = Filters::default();
+        filters.field.set_text("query");
+        filters.machine = Some("machine".into());
+        filters.project = Some("project".into());
+        for label in [
+            ev_live::LabelFilter::Any,
+            ev_live::LabelFilter::Unlabeled,
+            ev_live::LabelFilter::Id("label".into()),
+        ] {
+            filters.label = label.clone();
+            let sent = filters.filter();
+            assert_eq!(sent.label, label);
+            assert_eq!(sent.query, "query");
+            assert_eq!(sent.machine.as_deref(), Some("machine"));
+            assert_eq!(sent.project, ev_live::ProjectFilter::Id("project".into()));
+            assert!(filters.sends(&sent));
+        }
+    }
 
     #[test]
     fn the_sent_filter_is_compared_as_the_built_one_is() {

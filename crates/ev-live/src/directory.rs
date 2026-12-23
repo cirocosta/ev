@@ -46,7 +46,7 @@ mod sidebar;
 mod tests;
 
 pub use find::{Found, Hiding};
-pub use sidebar::{Attention, Descendants, Filter, ProjectFilter, SidebarRow};
+pub use sidebar::{Attention, Descendants, Filter, LabelFilter, ProjectFilter, SidebarRow};
 
 /// A session on a machine. The strings are interned so the many keys of
 /// one machine share storage and compare by pointer first.
@@ -287,6 +287,8 @@ pub struct Extra {
     /// The first question that waits for the reader.
     pub question: Option<Arc<str>>,
     pub label: Option<LabelLine>,
+    /// Effective organization labels, separate from the status label.
+    pub organization_labels: Option<Arc<[ev_protocol::session_labels::Label]>>,
     pub plan: Option<PlanLine>,
     /// What the Archives page shows of an archived session.
     pub archive: Option<Arc<ArchiveLine>>,
@@ -452,6 +454,7 @@ impl Extra {
                 state: strings.intern(&l.state),
                 next: l.next.as_str().into(),
             }),
+            organization_labels: info.labels.clone().map(Arc::from),
             plan: info.plan.as_ref().map(|plan| PlanLine {
                 title: plan.title.as_str().into(),
                 done: u32::try_from(
@@ -555,6 +558,9 @@ pub struct DirectorySnap {
     /// The assistant of each machine that has started one, by machine
     /// name. Shared between snapshots while unchanged.
     pub assistants: Arc<[Arc<Summary>]>,
+    /// Organization labels from all sessions, sorted by ID. If sessions
+    /// disagree on a name for an ID, the lexicographically first name wins.
+    pub label_choices: Arc<[ev_protocol::session_labels::Label]>,
     /// Counts the snapshots built, so a reader can tell two apart.
     pub generation: u64,
     /// The row regions that turn the rows of snapshot `prev_generation`
@@ -585,6 +591,7 @@ impl DirectorySnap {
             total: 0,
             machines: Arc::from([]),
             assistants: Arc::from([]),
+            label_choices: Arc::from([]),
             generation: 0,
             changes: Arc::from([]),
             prev_generation: 0,
@@ -661,6 +668,7 @@ pub struct Directory {
     /// when it went on in the next.
     assistants: BTreeSet<SessionKey>,
     assistants_snap: Option<Arc<[Arc<Summary>]>>,
+    label_choices_snap: Option<Arc<[ev_protocol::session_labels::Label]>>,
     /// Members of parent cycles, and the member of each at which it is
     /// broken (a root).
     cycles: FxHashSet<SessionKey>,
@@ -733,6 +741,34 @@ impl Directory {
         } else {
             Arc::from(&self.changed[..])
         };
+        if full || !self.changed.is_empty() {
+            self.label_choices_snap = None;
+        }
+        let label_choices = Arc::clone(self.label_choices_snap.get_or_insert_with(|| {
+            let mut labels = BTreeMap::new();
+            for summary in &self.rows {
+                if let Some(choices) = summary
+                    .extra
+                    .as_ref()
+                    .and_then(|extra| extra.organization_labels.as_ref())
+                {
+                    for label in choices.iter() {
+                        labels
+                            .entry(label.id.clone())
+                            .and_modify(|name: &mut String| {
+                                if label.name < *name {
+                                    name.clone_from(&label.name);
+                                }
+                            })
+                            .or_insert_with(|| label.name.clone());
+                    }
+                }
+            }
+            labels
+                .into_iter()
+                .map(|(id, name)| ev_protocol::session_labels::Label { id, name })
+                .collect()
+        }));
         let shown_full = !self.view.take_changes(&mut self.changed_view);
         let shown_changes = if self.changed_view.is_empty() {
             Arc::clone(&self.no_changes)
@@ -768,6 +804,7 @@ impl Directory {
             total: u32::try_from(self.by_key.len()).unwrap_or(u32::MAX),
             machines,
             assistants,
+            label_choices,
             generation: self.generation,
             changes,
             prev_generation,

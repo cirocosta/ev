@@ -72,7 +72,15 @@ pub(crate) async fn page(call: Call) -> Reply {
 
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
-    let request: CreateSession = call.json()?;
+    let mut request: CreateSession = call.json()?;
+    if let Some(labels) = &mut request.labels {
+        if request.project_id.is_some() {
+            return Err(ServerError::invalid(
+                "labels and project_id cannot be combined",
+            ));
+        }
+        ev_protocol::session_labels::canonicalize(labels).map_err(ServerError::invalid)?;
+    }
     if !request.permissions.is_empty() && !ev_protocol::valid_permissions(&request.permissions) {
         return Err(ServerError::invalid(
             "permissions must be full-access, ask or read-only",
@@ -112,7 +120,12 @@ pub(crate) fn create(call: &Call) -> Reply {
     }
     let permissions = settings.permissions.clone();
     let environment = app.environment(request.env);
-    let session = if request.general {
+    let session = if request.general
+        && let Some(labels) = &request.labels
+    {
+        app.sessions
+            .create_general_with_labels(&request.id, environment, settings, labels)?
+    } else if request.general {
         app.sessions.create_general_in_project(
             &request.id,
             environment,
@@ -123,8 +136,14 @@ pub(crate) fn create(call: &Call) -> Reply {
         app.sessions
             .create_in_project(&request.id, &cwd, environment, &settings, project_id)?
     } else {
-        app.sessions
-            .create(&request.id, &cwd, environment, settings, request.parent)?
+        app.sessions.create_with_labels(
+            &request.id,
+            &cwd,
+            environment,
+            settings,
+            request.parent,
+            request.labels.as_deref(),
+        )?
     };
     Ok(json_response(session.created(&permissions)?))
 }
@@ -174,6 +193,13 @@ pub(crate) fn show(call: Call) -> Pending {
             }
         }
     })
+}
+
+pub(crate) fn set_labels(call: &Call) -> Reply {
+    let edit: ev_protocol::session_labels::SetLabels = call.json()?;
+    Ok(json_response(
+        call.app.sessions.set_labels(call.param(0), edit)?,
+    ))
 }
 
 pub(crate) fn input_status(call: &Call) -> Reply {
@@ -430,15 +456,19 @@ pub(crate) fn delete(call: &Call) -> Reply {
 }
 pub(crate) fn fork(call: &Call) -> Reply {
     // a matching target can confirm the request even after the source is deleted.
-    let request: ForkSession = call.json()?;
+    let mut request: ForkSession = call.json()?;
+    if let Some(labels) = &mut request.labels {
+        ev_protocol::session_labels::canonicalize(labels).map_err(ServerError::invalid)?;
+    }
     Ok(json_response(
         call.app
             .sessions
-            .fork_checked(
+            .fork_with_labels(
                 call.param(0),
                 &request.id,
                 request.seq,
                 request.expected_incarnation.as_deref(),
+                request.labels.as_deref(),
             )?
             .info(),
     ))

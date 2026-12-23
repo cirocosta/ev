@@ -1087,6 +1087,22 @@ impl Hub {
         request_in(&self.inner, session, command, binding)
     }
 
+    /// Queues a label edit on the route captured when editing began.
+    pub fn request_labels(
+        &self,
+        session: &SessionKey,
+        edit: ev_protocol::session_labels::SetLabels,
+        route: crate::DirectoryRoute,
+    ) -> RequestId {
+        request_with_route(
+            &self.inner,
+            session,
+            Command::SetLabels(edit),
+            None,
+            Some(route),
+        )
+    }
+
     /// Freezes the session identity currently shown for a new input.
     pub fn submit_binding(&self, session: &SessionKey) -> crate::SubmitBinding {
         #[cfg(feature = "probe")]
@@ -3082,6 +3098,16 @@ fn request_in(
     command: Command,
     submit: Option<crate::SubmitBinding>,
 ) -> RequestId {
+    request_with_route(inner, session, command, submit, None)
+}
+
+fn request_with_route(
+    inner: &Arc<Inner>,
+    session: &SessionKey,
+    command: Command,
+    submit: Option<crate::SubmitBinding>,
+    explicit_route: Option<crate::DirectoryRoute>,
+) -> RequestId {
     let id = RequestId(inner.next_request.fetch_add(1, Ordering::Relaxed) + 1);
     #[cfg(feature = "probe")]
     if command.is_input() {
@@ -3134,7 +3160,7 @@ fn request_in(
         refuse(false, why);
         return id;
     }
-    let route = entry.start_route.clone();
+    let route = explicit_route.or_else(|| entry.start_route.clone());
     let queue = entry.queue.get_or_insert_with(|| {
         let (queue, waiting) = mpsc::channel(request::QUEUE);
         inner.tasks.spawn_on(

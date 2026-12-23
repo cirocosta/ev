@@ -227,6 +227,20 @@ impl Source for ClientSource {
         ))
     }
 
+    fn request_labels(
+        &self,
+        session: SessionKey,
+        request: ev_protocol::session_labels::SetLabels,
+        route: crate::DirectoryRoute,
+    ) -> BoxFuture<'static, Result<ev_protocol::session_labels::Receipt, RequestError>> {
+        Box::pin(requests::run_labels(
+            Arc::clone(&self.inner),
+            session,
+            request,
+            route,
+        ))
+    }
+
     fn request_planning(
         &self,
         session: SessionKey,

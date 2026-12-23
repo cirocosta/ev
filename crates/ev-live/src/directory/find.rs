@@ -41,6 +41,8 @@ pub struct Hiding {
     pub machine: bool,
     /// The project menu names another project.
     pub project: bool,
+    /// The organization label filter excludes the top session.
+    pub label: bool,
     /// A word of the search is in no session of its tree.
     pub query: bool,
     /// The sidebar leaves out closed sessions and what they started, and
@@ -54,7 +56,7 @@ pub struct Hiding {
 impl Hiding {
     /// Whether a filter the reader sets hides the session.
     pub fn filtered(&self) -> bool {
-        self.machine || self.project || self.query
+        self.machine || self.project || self.label || self.query
     }
 }
 
@@ -120,6 +122,7 @@ impl DirectorySnap {
         if shown.is_none() && !top.is_assistant() {
             hiding.machine = filter.machine_excludes(top);
             hiding.project = filter.project_excludes(project);
+            hiding.label = filter.label_excludes(top);
             let words = filter.words();
             // nothing to clear for a top session that is closed and hidden
             let archived = filter.hide_closed && top.status == SessionStatus::Closed;

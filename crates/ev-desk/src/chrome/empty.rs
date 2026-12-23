@@ -130,6 +130,7 @@ pub(crate) struct HomeOut {
     pub escaped: bool,
     /// The box's text changed.
     pub changed: bool,
+    pub labels_changed: bool,
     /// Keys the picker and the chips took.
     pub keys: mentions::Keys,
     /// A row of the picker was clicked.
@@ -165,6 +166,7 @@ pub(crate) struct HomeOut {
 
 /// The placeholder of Home's box.
 pub const PLACEHOLDER: &str = "Describe a task or ask a question";
+pub const LABELS_PLACEHOLDER: &str = "Labels (comma separated)";
 
 /// The message field is the last row of Home. The session context, controls
 /// and feedback share the space above it, scrolling if they exceed its height.
@@ -177,6 +179,7 @@ pub(crate) fn home(
     picks: &picker::Facts,
     pickers: (&mut Option<Which>, &mut Option<Which>),
     message: &mut TextFieldState,
+    labels: Option<(&mut TextFieldState, bool)>,
     refs: &mut super::refs::Refs,
     focus: &mut bool,
     marks: &mut Vec<Mark>,
@@ -265,6 +268,20 @@ pub(crate) fn home(
                         *focus = true;
                         out.changed = true;
                         ui.request_frame();
+                    }
+                }
+                if let Some((labels, locked)) = labels {
+                    if locked {
+                        if !labels.is_empty() {
+                            ui.label(Id::new("labels-locked"), labels.text(), &styles.small, true);
+                        }
+                    } else {
+                        let mut style = ev_ui::TextFieldStyle::from_theme(ui.theme()).single_line();
+                        super::controls::field_edge(&mut style);
+                        style.text = styles.ui;
+                        let field =
+                            ui.text_field(Id::new("labels"), labels, LABELS_PLACEHOLDER, &style);
+                        out.labels_changed = field.changed;
                     }
                 }
                 out.images = super::chips::show(ui, facts.images, |_| !facts.locked, thumbs, marks);
