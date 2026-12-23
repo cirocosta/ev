@@ -2869,19 +2869,27 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let records = Records::new(dir.path());
         let (persist, _) = Persist::open(records.clone()).expect("open");
-        let started = std::time::Instant::now();
+        let (timing, measured) = std::sync::mpsc::channel();
+        *lock(&persist.shared.save_probe) = Some(SaveProbe {
+            measured: timing,
+            release: None,
+        });
         persist.tabs([key(1)].iter(), Some(0));
-        std::thread::sleep(Duration::from_millis(450));
-        assert!(!records.workbench().exists(), "not after 450 ms");
-        while !records.workbench().exists() {
-            assert!(started.elapsed() < Duration::from_secs(5), "never written");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let waited = started.elapsed();
+
+        // Observe the recorder's real transaction, not when the test thread
+        // gets scheduled to look at the file. A busy machine may write late,
+        // but the first transaction must not begin before the debounce.
+        let (total, transaction, _) = measured
+            .recv_timeout(Duration::from_secs(10))
+            .expect("workbench saved without a flush");
+        let waited = total.checked_sub(transaction).expect("transaction timing");
         assert!(
-            waited >= Duration::from_millis(700) && waited < Duration::from_millis(1500),
-            "written after {waited:?}"
+            waited >= Duration::from_millis(750),
+            "began after {waited:?}"
         );
+        let saved = restored(&records, &Layout::default(), &published(&records));
+        assert_eq!(saved.tabs, [key(1)]);
+        assert_eq!(saved.active, Some(0));
     }
 
     #[test]
