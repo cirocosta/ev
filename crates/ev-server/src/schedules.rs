@@ -25,14 +25,57 @@ use ev_session::{
 };
 use std::sync::Arc;
 
+/// Every run is an unattended model turn, so how often, for how long and how
+/// many at once are bounded.
+const MIN_INTERVAL: i64 = 60;
+const MAX_ACTIVE: usize = 32;
+const MAX_LIFETIME_DAYS: i64 = 366;
+
+fn check_terms(interval: i64, expires: i64, now: i64) -> ev_store::Result<()> {
+    if interval < MIN_INTERVAL {
+        return Err(ev_store::Error::Invalid(format!(
+            "a schedule runs at most once every {MIN_INTERVAL} seconds; raise the interval to at least {MIN_INTERVAL} seconds"
+        )));
+    }
+    if expires.saturating_sub(now) > MAX_LIFETIME_DAYS * 86_400 {
+        return Err(ev_store::Error::Invalid(format!(
+            "a schedule lasts at most {MAX_LIFETIME_DAYS} days; choose an earlier expiry"
+        )));
+    }
+    Ok(())
+}
+
+/// Records that can still run. An unreadable one cannot.
+fn active(state_dir: &Path, now: i64) -> ev_store::Result<usize> {
+    let Some(directory) = passive_directory(state_dir)? else {
+        return Ok(0);
+    };
+    let mut count = 0;
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+            && let Ok(Some(record)) = ev_store::interval::Store::open(path).read()
+            && record.active_target(now).is_some()
+        {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 pub(crate) struct Runners {
     state: std::sync::Mutex<Option<std::collections::HashMap<String, IntervalRunner>>>,
+    /// Held from counting the active schedules until a new one is stored.
+    creating: std::sync::Mutex<()>,
 }
 
 impl Default for Runners {
     fn default() -> Self {
         Self {
             state: std::sync::Mutex::new(Some(std::collections::HashMap::new())),
+            creating: std::sync::Mutex::new(()),
         }
     }
 }
@@ -337,6 +380,7 @@ pub(crate) fn revise(call: &crate::routes::Call) -> crate::routes::Reply {
         .ok()
         .and_then(|d| i64::try_from(d.as_secs()).ok())
         .ok_or_else(|| crate::error::ServerError::internal("system clock out of range"))?;
+    check_terms(request.interval, request.expires, now)?;
     let revision = call
         .app
         .schedule_runners
@@ -399,6 +443,13 @@ pub(crate) fn create(call: &crate::routes::Call) -> crate::routes::Reply {
         .map_err(|_| crate::error::ServerError::internal("system clock before epoch"))?;
     let now = i64::try_from(now.as_secs())
         .map_err(|_| crate::error::ServerError::internal("system clock out of range"))?;
+    check_terms(request.interval, request.expires, now)?;
+    let creating = call.app.schedule_runners.creating.lock().unwrap();
+    if active(&call.app.config.state_dir, now)? >= MAX_ACTIVE {
+        return Err(crate::error::ServerError::conflict(format!(
+            "there are already {MAX_ACTIVE} active schedules; cancel one first"
+        )));
+    }
     chapter.create_granted_interval(
         &store,
         &request.incarnation,
@@ -409,6 +460,7 @@ pub(crate) fn create(call: &crate::routes::Call) -> crate::routes::Reply {
         request.expires,
         now,
     )?;
+    drop(creating);
     call.app
         .schedule_runners
         .start(&request.id, &call.app.sessions, store, now)?;

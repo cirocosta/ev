@@ -173,3 +173,77 @@ async fn schedule_rows_say_what_runs_until_when_and_where() {
     assert_eq!(value(response).await["instruction"], "check the build");
     app.sessions.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn schedules_have_bounded_terms_and_number() {
+    let (_root, app) = fixture(true);
+    let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let now = i64::try_from(now).unwrap();
+    let post = |app: App, path: String, body: Value| async move {
+        let response = request(app, "POST", &path, &body.to_string()).await;
+        let status = response.status();
+        (status, value(response).await.to_string())
+    };
+    let terms = |id: &str, every: i64, expires: i64| {
+        json!({"id":id,"session":assistant["id"],"incarnation":assistant["incarnation"],
+            "first_due":now+3600,"interval":every,"revision":1,"instruction":"x",
+            "expires":expires})
+    };
+    let create = |id: &str, every, expires| {
+        post(
+            app.clone(),
+            "/v1/schedules".into(),
+            terms(id, every, expires),
+        )
+    };
+    let day = 86400;
+    let first = "f".repeat(32);
+    for (every, expires, needle) in [
+        (59, now + day, "at least 60 seconds"),
+        (60, now + 367 * day, "366 days"),
+        (60, i64::MAX, "366 days"),
+    ] {
+        let (status, error) = create(&first, every, expires).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert!(error.contains(needle), "{error}");
+    }
+    let (status, error) = create(&first, 60, now + 366 * day).await;
+    assert_eq!(status, StatusCode::OK, "{error}");
+    let revise = |every: i64| {
+        post(
+            app.clone(),
+            format!("/v1/schedules/{first}/revise"),
+            json!({"revision":1,"first_due":now+3600,"interval":every,
+                "expires":now+day,"instruction":"y"}),
+        )
+    };
+    let (status, error) = revise(1).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+
+    for n in 1..32 {
+        let store = crate::schedules::store(&app.config.state_dir, &format!("{n:032x}")).unwrap();
+        store.create(now + 3600, 60, 1).unwrap();
+        store
+            .grant(
+                &store.read().unwrap().unwrap(),
+                "x".into(),
+                "a".repeat(32),
+                "b".repeat(32),
+                now + day,
+                now,
+            )
+            .unwrap();
+    }
+    let (status, error) = create(&"e".repeat(32), 60, now + day).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(error.contains("32 active schedules"), "{error}");
+    // the limit is on new ones: an exact retry still gets its receipt.
+    let (status, error) = create(&first, 60, now + 366 * day).await;
+    assert_eq!(status, StatusCode::OK, "{error}");
+    app.schedule_runners.shutdown();
+    app.sessions.shutdown().unwrap();
+}
