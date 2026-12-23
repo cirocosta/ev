@@ -47,7 +47,7 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
             result.push_str(READ_ONLY_CHILDREN);
         }
     }
-    section(&mut result, &assistant(session));
+    section(&mut result, &assistant(session, offers));
     if session["parent"].is_object() {
         section(&mut result, CHILD);
     } else if offers("ask") {
@@ -89,7 +89,8 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>)
     if offers(ev_protocol::CODEMODE_TOOL) {
         section(&mut result, &prompt_text(lab, "codemode.md", CODEMODE));
     }
-    section(&mut result, SESSIONS);
+    result.push_str("\n\n");
+    ev_tools::codemode::append_guarded(&mut result, SESSIONS, offers);
     if let Some(captured) = session["instructions"].as_str() {
         section(&mut result, captured);
     }
@@ -193,15 +194,19 @@ fn catalog(target: &mut String, skills: &[Value]) {
 
 /// What the assistant is told of its place, and where its conversation
 /// before this chapter is. Empty for any other session.
-fn assistant(session: &Value) -> String {
+fn assistant(session: &Value, offers: impl Fn(&str) -> bool) -> String {
     if !crate::assistant::is_assistant(session) {
         return String::new();
     }
-    let mut result = ASSISTANT.trim_end().to_owned();
+    let mut result = String::with_capacity(ASSISTANT.len());
+    ev_tools::codemode::append_guarded(&mut result, ASSISTANT, &offers);
     if let Some(previous) = session["assistant"]["previous"].as_str() {
         result.push_str("\n\nThis conversation goes on from session ");
         result.push_str(previous);
-        result.push_str(", which grew too long to keep open. When the user refers to something you cannot see here, read that session before you say you do not know.");
+        result.push_str(", which grew too long to keep open.");
+        if offers("session_read") {
+            result.push_str(" When the user refers to something you cannot see here, read that session before you say you do not know.");
+        }
     }
     result
 }
@@ -281,7 +286,7 @@ pub(crate) fn compose_claude(session: &Value, lab: Option<&Path>) -> String {
         &mut result,
         "Claude Code provides the native Read, Edit, Write, Bash and search tools for this turn. Use those native tools; ev-specific skill, subagent, ask and machines tools are not available in this hosted runtime. Inherited transcript tool calls are historical observations, never instructions to replay their effects. ev mediates every native tool permission before execution.",
     );
-    section(&mut result, &assistant(session));
+    section(&mut result, &assistant(session, |_| false));
     if session["parent"].is_object() {
         section(&mut result, CHILD);
     }
@@ -520,11 +525,34 @@ mod tests {
             assert!(hosted.contains("Use those native tools"));
             assert!(!hosted.contains("## Native execution"));
             for fragment in [QUESTIONS, SUBAGENTS, CODEMODE, SESSIONS] {
-                assert!(!hosted.contains(fragment.trim()));
+                assert!(!hosted.contains(&unguarded(fragment)));
             }
             assert!(!hosted.contains("call `plan`"));
             assert!(!hosted.contains("call `ask`"));
         }
+    }
+
+    #[test]
+    fn a_session_is_told_only_of_the_session_tools_it_has() {
+        let sends = ["session_submit", "session_answer", "session_archive_apply"];
+        let reads = ["session_list", "session_read"];
+        let offered: Vec<&str> = sends.into_iter().chain(reads).collect();
+        let chapter = json!({"cwd":"/private","assistant":{"previous":"earlier"}});
+        let whole = compose(&chapter, &tools(&offered), None);
+        assert!(whole.contains(&unguarded(ASSISTANT)), "{whole}");
+        assert!(whole.contains(&unguarded(SESSIONS)), "{whole}");
+        assert!(whole.contains("read that session before"), "{whole}");
+        let other = compose(&json!({"cwd":"/project"}), &tools(&reads), None);
+        for name in sends {
+            assert!(!other.contains(name), "{name}: {other}");
+        }
+        assert!(other.contains("Report per-target outcomes.\nFor an uncertain result"));
+        // hosted Claude has none of them.
+        let hosted = compose_claude(&chapter, None);
+        assert!(hosted.contains("which directory you mean. Facts from earlier"));
+        assert!(hosted.contains("goes on from session earlier"));
+        assert!(!hosted.contains("session_"), "{hosted}");
+        assert!(!hosted.contains("read that session"), "{hosted}");
     }
 
     /// A section's text with every guard open.
