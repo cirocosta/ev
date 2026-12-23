@@ -178,6 +178,9 @@ impl std::error::Error for FlushError {}
 pub struct Recorder {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    // This must outlive queued writes and all flush handles sharing us.
+    // Drop joins the writer before the lock's destructor unlocks it.
+    workbench_lock: Option<super::WorkbenchLock>,
 }
 
 impl Recorder {
@@ -193,6 +196,21 @@ impl Recorder {
 
     /// A recorder with its own debounce and its own bound on pending files.
     pub fn with_limits(delay: Duration, max_files: usize) -> io::Result<Self> {
+        Self::start(delay, max_files, None)
+    }
+
+    pub(crate) fn with_workbench_lock(
+        delay: Duration,
+        lock: Option<super::WorkbenchLock>,
+    ) -> io::Result<Self> {
+        Self::start(delay, MAX_FILES, lock)
+    }
+
+    fn start(
+        delay: Duration,
+        max_files: usize,
+        workbench_lock: Option<super::WorkbenchLock>,
+    ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             delay,
             max_files,
@@ -209,6 +227,7 @@ impl Recorder {
         Ok(Self {
             shared,
             thread: Some(thread),
+            workbench_lock,
         })
     }
 
@@ -313,6 +332,7 @@ impl Drop for Recorder {
             // the writer drains the queue before it ends.
             let _ = thread.join();
         }
+        drop(self.workbench_lock.take());
     }
 }
 
