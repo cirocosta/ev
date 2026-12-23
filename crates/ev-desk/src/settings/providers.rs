@@ -422,6 +422,13 @@ impl Providers {
             return;
         }
         self.busy = false;
+        if kind == Kind::Load && result.is_err() {
+            // a confirmed reload gave up edits that are still on screen
+            self.confirm_reload = false;
+            if self.reply.is_some() {
+                self.recompute();
+            }
+        }
         match result {
             Ok(reply) => {
                 self.accept(reply);

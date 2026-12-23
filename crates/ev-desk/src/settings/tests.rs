@@ -1,4 +1,41 @@
-use super::{Files, State, store};
+use ev_live::{ProviderError, Providers};
+
+use super::{Files, State, providers, store};
+
+/// A confirmed reload gives the edits up only for what it reads: with no
+/// answer they are still on screen, and still unsaved.
+#[test]
+fn a_reload_that_fails_keeps_the_edits_unsaved() {
+    let reply = Providers {
+        snapshot: ev_protocol::providers::Snapshot::default(),
+        local: true,
+    };
+    let mut state = providers::Providers::default();
+    let ticket = state.begin_load("alpha").expect("read starts");
+    state.answered(
+        ticket,
+        providers::Kind::Load,
+        Err(ProviderError::new("no route")),
+    );
+    assert!(!state.dirty, "nothing was read, so nothing is edited");
+    let ticket = state.begin_load("alpha").expect("read starts");
+    state.answered(ticket, providers::Kind::Load, Ok(reply.into()));
+    assert!(!state.dirty);
+    state.roles[0][0].set_text("gpt-b");
+    state.recompute();
+    assert!(state.dirty);
+    state.confirm_reload = true;
+    // as the confirmed Reload does
+    state.dirty = false;
+    let ticket = state.begin_load("alpha").expect("reload starts");
+    state.answered(
+        ticket,
+        providers::Kind::Load,
+        Err(ProviderError::new("no route")),
+    );
+    assert!(state.dirty);
+    assert!(!state.confirm_reload, "the next Reload asks again");
+}
 
 #[test]
 fn only_current_successful_settings_answers_publish_dictation_policy() {
