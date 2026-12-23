@@ -1132,14 +1132,6 @@ impl Desk {
         });
     }
 
-    /// Shows the Home layout prototypes at `variant`.
-    pub fn set_home_lab(&mut self, variant: usize) {
-        let mut gallery =
-            crate::chrome::gallery::Gallery::new(crate::chrome::gallery::Section::Home);
-        gallery.home.variant = variant;
-        self.gallery = Some(Box::new(gallery));
-    }
-
     /// Opens the Settings tab, or selects it where it is; or closes it.
     /// Closing asks nothing: unsaved edits stay in the settings for the
     /// tab that opens next.

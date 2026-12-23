@@ -307,6 +307,44 @@ fn at_opens_a_picker_that_filters_moves_and_takes_a_mention_as_a_chip() {
 }
 
 #[test]
+fn the_home_prefix_list_keeps_focus_in_the_message() {
+    let (mut rig, _) = rig();
+    rig.type_text("review @");
+    assert!(rig.rect_of("Pull request").is_some());
+    key(&mut rig, Key::Down, code::ARROW_DOWN);
+    key(&mut rig, Key::Tab, code::TAB);
+    assert_eq!(rig.desk().start_message(), Some("review @gh-pr:"));
+    rig.type_text("cirocosta/ev#5");
+    assert!(rig.rect_of("GitHub pull request #5").is_some());
+    key(&mut rig, Key::Tab, code::TAB);
+    assert_eq!(rig.desk().start_message(), Some("review ev#5 "));
+    assert!(rig.rect_of("GitHub pull request #5").is_none());
+    rig.cmd('z', code::Z);
+    assert!(rig.rect_of("GitHub pull request #5").is_some());
+}
+
+#[test]
+fn a_resting_pointer_leaves_the_prefix_lists_arrow_keys_alone() {
+    use ev_host::{Event, Pointer, PointerKind};
+
+    let (mut rig, _) = rig();
+    rig.type_text("review @");
+    key(&mut rig, Key::Down, code::ARROW_DOWN);
+    let at = rig.center_of("Pull request").expect("the source kind");
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (at.x, at.y),
+    )));
+    rig.pump();
+    assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(1));
+    key(&mut rig, Key::Down, code::ARROW_DOWN);
+    rig.pump();
+    rig.pump();
+    key(&mut rig, Key::Tab, code::TAB);
+    assert_eq!(rig.desk().start_message(), Some("review @jira:"));
+}
+
+#[test]
 fn escape_closes_the_picker_and_keeps_the_text_and_the_page() {
     let (mut rig, ledger) = rig();
     open_a_session(&mut rig, &ledger);

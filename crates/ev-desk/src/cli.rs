@@ -7,7 +7,7 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes|home | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [--isolated-workbench [open [--local] SESSION | review [DIRECTORY] | settings]]\n       ev-view [open [--local] SESSION | review [DIRECTORY] | settings | monitor --root DIR --repo OWNER/NAME --number N [--machine NAME] | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--gallery composers|controls|changes | --browser] [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
 pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay or reasoning).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
@@ -250,7 +250,6 @@ fn showcase(args: &[&str]) -> Result<Command, Error> {
             "--gallery" => {
                 out.gallery = Some(match value {
                     "changes" => crate::chrome::gallery::Section::Changes,
-                    "home" => crate::chrome::gallery::Section::Home,
                     "composers" => crate::chrome::gallery::Section::Composers,
                     "controls" | "buttons" => crate::chrome::gallery::Section::Buttons,
                     _ => return Err(Error::Usage),

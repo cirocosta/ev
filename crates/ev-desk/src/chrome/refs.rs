@@ -260,6 +260,7 @@ impl Source {
             && self.commit == other.commit
     }
 
+    #[allow(dead_code)] // removed with the prototype-only place kinds
     pub(crate) fn removable(&self) -> bool {
         self.kind != Kind::Machine
     }
@@ -2082,6 +2083,166 @@ mod tests {
         let region = refs.follow_edits(&message).expect("an edit");
         refs.lift(&mut message, region, &|_| false);
         (refs, message)
+    }
+
+    #[test]
+    fn git_tokens_say_their_transport_and_folder() {
+        let Some(Reading::Ready { facts, source, .. }) =
+            read_in("git:https://github.com/cirocosta/ev", true)
+        else {
+            panic!("the Git URL reads");
+        };
+        assert_eq!(facts[0], ("transport", "https".into()));
+        assert_eq!(source.name, "ev");
+        for token in ["git:https://", "git:cirocosta/"] {
+            assert!(matches!(
+                read_in(token, true),
+                Some(Reading::Partial { .. })
+            ));
+        }
+        assert!(matches!(
+            read_in("git:ftp://x/y", true),
+            Some(Reading::Wrong(_))
+        ));
+        let (refs, _) = typed("@fonts=git:git@github.com:cirocosta/ev-fonts#v2 @git:cirocosta/ev ");
+        let ssh = &refs.pills[0].source;
+        assert_eq!((ssh.name.as_str(), ssh.branch.as_str()), ("fonts", "v2"));
+        assert_eq!(refs.pills[1].source.detail, "github.com/cirocosta/ev");
+    }
+
+    #[test]
+    fn pull_requests_read_by_shorthand_or_url() {
+        let (refs, _) =
+            typed("@gh-pr:cirocosta/ev#123 @gh-pr:https://github.com/cirocosta/ev/pull/7 ");
+        let pr = &refs.pills[0].source;
+        assert_eq!((pr.kind, pr.name.as_str()), (Kind::Pull, "pr-123"));
+        assert_eq!(refs.pills[1].source.name, "pr-7");
+        assert!(matches!(
+            read_in("gh-pr:cirocosta/ev#", true),
+            Some(Reading::Partial { .. })
+        ));
+    }
+
+    #[test]
+    fn urls_and_shorthands_say_what_they_are() {
+        let (refs, _) = typed(
+            "@https://github.com/cirocosta/ev/pull/7 @gh:https://github.com/cirocosta/ev @https://acme.atlassian.net/browse/EV-9 @https://gitlab.com/team/tool.git ",
+        );
+        let [pr, github, jira, gitlab] = refs.pills.as_slice() else {
+            panic!("all four sources were lifted");
+        };
+        assert_eq!(
+            (pr.source.kind, pr.source.label.as_str()),
+            (Kind::Pull, "ev#7")
+        );
+        assert_eq!(github.source.label, "ev");
+        assert_eq!(jira.source.kind, Kind::Jira);
+        assert_eq!(gitlab.source.detail, "gitlab.com/team/tool");
+    }
+
+    #[test]
+    fn only_a_space_just_typed_attaches() {
+        let (mut refs, mut message) = typed("see @gh:a/b");
+        message.insert(" ");
+        let region = refs.follow_edits(&message).unwrap();
+        assert!(refs.lift(&mut message, region, &|_| false));
+        assert_eq!(message.text(), "see b ");
+        message.undo_step();
+        assert_eq!(message.text(), "see @gh:a/b ");
+        let region = refs.follow_edits(&message).unwrap();
+        assert!(!refs.lift(&mut message, region, &|_| false));
+        assert_eq!(refs.pills.len(), 0);
+
+        let (mut refs, mut message) = typed("ping @types/node");
+        refs.literal.push(5..16);
+        message.insert(" ");
+        let region = refs.follow_edits(&message).unwrap();
+        assert!(!refs.lift(&mut message, region, &|_| false));
+        assert_eq!(refs.unresolved(&message).count(), 0);
+    }
+
+    #[test]
+    fn pills_follow_edits_around_them_and_break_inside() {
+        let (mut refs, mut message) =
+            typed("see @gh:a/core and @jira:https://acme.atlassian.net/browse/EV-1 now");
+        assert_eq!(message.text(), "see core and EV-1 now");
+        message.set_text("please see core and EV-1 now");
+        refs.follow_edits(&message);
+        assert_eq!(refs.pills[0].range, 11..15);
+        assert_eq!(refs.pills[1].range, 20..24);
+        message.set_text("please see  and EV-1 now");
+        refs.follow_edits(&message);
+        assert_eq!(refs.pills.len(), 1);
+        assert_eq!(refs.pills[0].range, 16..20);
+    }
+
+    #[test]
+    fn a_finished_token_becomes_a_pill_in_place() {
+        let (refs, message) = typed("in @gh:cirocosta/ev issue 12");
+        assert_eq!(message.text(), "in ev issue 12");
+        assert_eq!(refs.pills.len(), 1);
+        assert_eq!(refs.pills[0].range, 3..5);
+        assert_eq!(refs.pills[0].source.detail, "github.com/cirocosta/ev");
+        let (mut refs, message) = typed("Review @gh-pr:cirocosta/ev#tip and @gh:a/b");
+        assert_eq!(refs.pills.len(), 0);
+        assert!(refs.unresolved(&message).eq([&(7..30)]));
+    }
+
+    #[test]
+    fn pasted_sources_get_separate_undo_steps() {
+        let tokens = "see @gh:a/core @gh:b/leaf ";
+        let (mut refs, mut message) = typed(tokens);
+        assert_eq!(message.text(), "see core leaf ");
+        for _ in 0..2 {
+            message.undo_step();
+            refs.follow_edits(&message);
+        }
+        assert_eq!(message.text(), tokens);
+        assert_eq!(refs.pills.len(), 0);
+        for _ in 0..2 {
+            message.redo_step();
+            refs.follow_edits(&message);
+        }
+        assert_eq!(message.text(), "see core leaf ");
+        assert_eq!(refs.pills.len(), 2);
+    }
+
+    #[test]
+    fn the_same_source_twice_shares_a_folder_and_names_do_not_collide() {
+        let (refs, _) = typed("@gh:a/tool and @gh:a/tool then @gh:b/tool ok");
+        let names: Vec<_> = refs.pills.iter().map(|p| p.source.name.as_str()).collect();
+        assert_eq!(names, ["tool", "tool", "b-tool"]);
+    }
+
+    #[test]
+    fn the_editor_renames_the_folder_and_refuses_bad_names() {
+        let (mut refs, mut message) =
+            typed("in @gh:cirocosta/core and @jira:https://acme.atlassian.net/browse/EV-2 ok");
+        let (core, ticket) = (refs.pills[0].id, refs.pills[1].id);
+        refs.open_pill(core);
+        refs.name.set_text("bad name");
+        assert!(!refs.apply(&|_| false));
+        assert!(refs.name_error.is_some());
+        refs.name.set_text("EV-2");
+        assert!(!refs.apply(&|_| false), "the ticket has that folder");
+        refs.name.set_text("engine");
+        assert!(refs.apply(&|_| false));
+        assert_eq!(message.text(), "in core and EV-2 ok");
+        assert_eq!(refs.pill(core).unwrap().source.name, "engine");
+        refs.open_pill(ticket);
+        refs.remove_open(&mut message);
+        assert_eq!(message.text(), "in core and ok");
+    }
+
+    #[test]
+    fn the_caret_finds_its_token() {
+        let (_, message) = typed("see @gh:a/b now");
+        // the typed field has already lifted the reference; the raw token
+        // is found only when the caret is inside it.
+        assert_eq!(message.text(), "see b now");
+        let text = "see @gh:a/b now";
+        assert_eq!(token_at(text, 7), Some((4, 11)));
+        assert_eq!(token_at(text, 2), None);
     }
 
     #[test]

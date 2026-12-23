@@ -13,7 +13,6 @@ pub mod details;
 pub mod empty;
 pub mod files;
 pub mod gallery;
-pub(crate) mod home_lab;
 pub mod inbox;
 pub mod machine;
 pub mod mentions;

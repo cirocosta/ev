@@ -2080,6 +2080,39 @@ fn a_reference_that_does_not_read_keeps_home_from_starting() {
     );
 }
 
+#[test]
+fn a_broken_reference_pasted_with_enter_in_one_frame_does_not_start() {
+    use ev_host::{KeyEvent, KeyState, TextEvent, Time};
+
+    let (mut rig, ledger) = rig();
+    rig.send(Event::Text(
+        TextEvent::Commit("review @gh-pr:cirocosta/ev#tip ".into()),
+        Time::default(),
+    ));
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN),
+    ));
+    rig.pump();
+    nothing_created(&ledger);
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("review @gh-pr:cirocosta/ev#tip ")
+    );
+}
+
+#[test]
+fn start_is_refused_with_a_broken_reference_under_the_caret() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("review @gh-pr:cirocosta/ev#tip");
+    assert_eq!(rig.desk().home_broken(), (1, 0));
+    rig.click_label("Start");
+    nothing_created(&ledger);
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("review @gh-pr:cirocosta/ev#tip")
+    );
+}
+
 /// Every label the window drew in the last frame.
 fn labels(rig: &Rig) -> Vec<String> {
     let geometry = rig.script.handler().geometry();
