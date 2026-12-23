@@ -151,9 +151,10 @@ impl Source {
         if let Some(reason) = crate::runtime::refuses(&session.settings) {
             return Err(SessionError::new(ErrorCode::Forbidden, reason));
         }
+        // ordinary input does not claim control, so none is required: a person
+        // approves each action, and the revision refuses a later takeover.
         if owner.ending()
             || owner.cascading
-            || owner.controller.is_empty()
             || cancel.load(Ordering::Acquire)
             || crate::runtime::steering(owner)
             || !owner
@@ -162,7 +163,7 @@ impl Source {
                 .is_some_and(|current| std::ptr::eq(current, cancel))
         {
             return Err(SessionError::conflict(
-                "the assistant needs a controlling client and an unchanged active turn",
+                "the assistant needs an unchanged active turn",
             ));
         }
         Ok(Self {
