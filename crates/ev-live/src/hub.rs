@@ -434,6 +434,8 @@ struct Inner {
     next_incarnation: AtomicU64,
     #[cfg(feature = "probe")]
     submit_bindings: AtomicU64,
+    #[cfg(feature = "probe")]
+    input_requests: AtomicU64,
     /// Chunk yields of every folder, see `Hub::chunk_yields`.
     #[cfg(feature = "probe")]
     yields: Arc<AtomicU64>,
@@ -512,6 +514,8 @@ impl Hub {
             next_incarnation: AtomicU64::new(0),
             #[cfg(feature = "probe")]
             submit_bindings: AtomicU64::new(0),
+            #[cfg(feature = "probe")]
+            input_requests: AtomicU64::new(0),
             #[cfg(feature = "probe")]
             yields: Arc::new(AtomicU64::new(0)),
             wakes,
@@ -1094,6 +1098,12 @@ impl Hub {
     #[cfg(feature = "probe")]
     pub fn submit_binding_count(&self) -> u64 {
         self.inner.submit_bindings.load(Ordering::Relaxed)
+    }
+
+    /// Number of input requests invoked, even if refused before transport.
+    #[cfg(feature = "probe")]
+    pub fn input_request_count(&self) -> u64 {
+        self.inner.input_requests.load(Ordering::Relaxed)
     }
 
     /// Check an existing binding without allocating a new one during a frame.
@@ -3073,6 +3083,10 @@ fn request_in(
     submit: Option<crate::SubmitBinding>,
 ) -> RequestId {
     let id = RequestId(inner.next_request.fetch_add(1, Ordering::Relaxed) + 1);
+    #[cfg(feature = "probe")]
+    if command.is_input() {
+        inner.input_requests.fetch_add(1, Ordering::Relaxed);
+    }
     let previous = command.is_input().then(|| submit.clone()).flatten();
     let refuse = |counted: bool, why: &str| {
         let _ = inner.notes.send(Note::Failed {
