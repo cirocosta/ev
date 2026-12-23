@@ -2,7 +2,7 @@
 use super::{CLIENT, MIC, Request, Rig, Scratch, SessionKey, calm};
 use ev_client::{Client, Endpoint};
 use ev_desk::{VoicePhase, showcase};
-use ev_live::row::{NoteKind, RowBody};
+use ev_live::row::{Role, RowBody};
 use ev_live::{
     Batch, BoxFuture, DirectoryRoute, DirectoryUpdate, SessionSnap, Signal, Source, Status,
 };
@@ -98,7 +98,9 @@ fn words(rig: &mut Rig, key: &SessionKey) -> Vec<String> {
         .rows
         .iter()
         .filter_map(|row| match row.body.as_ref() {
-            RowBody::Note(note) if note.kind == NoteKind::Voice => Some(note.detail.to_string()),
+            RowBody::Text(block) if matches!(block.role, Role::Said | Role::Voice) => {
+                Some(block.text.to_string())
+            }
             _ => None,
         })
         .collect()

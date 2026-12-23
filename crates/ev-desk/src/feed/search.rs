@@ -612,6 +612,8 @@ mod tests {
                     text: (*text).into(),
                     live: false,
                     interrupted: false,
+                    from_voice: false,
+                    opens: false,
                 })),
             })
             .collect()
@@ -673,6 +675,8 @@ mod tests {
                 text: "something else".into(),
                 live: false,
                 interrupted: false,
+                from_voice: false,
+                opens: false,
             })),
         });
         search.start(after, "foo");

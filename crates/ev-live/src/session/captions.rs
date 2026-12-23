@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ev_client::VoiceLine;
 use ev_protocol::{Transcript, voice_room::LineKey};
 
-use crate::row::{Fold, Kind, Row, RowBody, RowId, mix, text_key, voice_line};
+use crate::row::{Fold, Kind, Row, RowId, mix, text_key, voice_line};
 use crate::tree::Tree;
 
 // Same bound as the server's snapshot. Older finals remain in the journal.
@@ -99,14 +99,16 @@ impl Captions {
             let Some(key) = LineKey::new(room, generation, &line.id) else {
                 continue;
             };
-            if transcript.has_voice_line(&key) || line.text.trim().is_empty() {
+            if transcript.has_voice_line(&key) {
                 continue;
             }
+            let Some(body) = voice_line(&line.role, &line.text, !line.done) else {
+                continue;
+            };
             let previous = self.lines.iter_mut().find(|c| c.key == key);
             if previous.as_ref().is_some_and(|p| p.done && !line.done) {
                 continue;
             }
-            let body = RowBody::Note(voice_line(&line.role, &line.text));
             if let Some(p) = previous {
                 p.done |= line.done;
                 if *p.row.body == body {
@@ -157,6 +159,7 @@ impl Captions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::row::{Role, RowBody};
     use crate::session::{Folder, Local};
     use crate::source::Signal;
     use std::time::Duration;
@@ -181,15 +184,13 @@ mod tests {
         });
     }
 
-    fn said(folder: &mut Folder) -> Vec<(String, String)> {
+    fn said(folder: &mut Folder) -> Vec<(Role, String)> {
         folder
             .snapshot(Duration::ZERO)
             .rows
             .iter()
             .filter_map(|r| match r.body.as_ref() {
-                RowBody::Note(n) if n.kind == crate::row::NoteKind::Voice => {
-                    Some((n.text.to_string(), n.detail.to_string()))
-                }
+                RowBody::Text(b) => Some((b.role, b.text.to_string())),
                 _ => None,
             })
             .collect()
@@ -219,7 +220,7 @@ mod tests {
             owner: None,
             valid: tokio_util::sync::CancellationToken::new(),
         });
-        let empty: [(String, String); 0] = [];
+        let empty: [(Role, String); 0] = [];
         assert_eq!(said(&mut folder), empty, "first snapshot after reset");
         assert_eq!(said(&mut folder), empty, "next snapshot during replay");
     }
@@ -243,10 +244,7 @@ mod tests {
             e["time"] = "2026-11-01T12:00:00Z".into();
             folder.apply([Signal::Event(Box::new(serde_json::from_value(e).unwrap()))]);
         }
-        let expected = [
-            ("You · Voice".into(), "yeah".into()),
-            ("You · Voice".into(), "yes".into()),
-        ];
+        let expected = [(Role::Said, "yeah".into()), (Role::Said, "yes".into())];
         assert_eq!(said(&mut folder), expected);
         captions(&mut folder, &[first, second]);
         assert_eq!(

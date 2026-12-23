@@ -946,6 +946,20 @@ fn voice_lines_and_delegations_fold_into_the_transcript() {
         (notes[1].role.as_str(), notes[1].text.as_str()),
         ("user", "run the tests")
     );
+    assert!(
+        matches!(
+            &t.entries[1],
+            Entry::Note(Note::Voice {
+                delegated: true,
+                ..
+            })
+        ),
+        "the message it became shows it"
+    );
+    assert!(
+        matches!(t.entries.iter().rfind(|e| matches!(e, Entry::Note(Note::Voice { .. }))),
+            Some(Entry::Note(Note::Voice { lasted: Some(lasted), .. })) if lasted.num_seconds() == 6)
+    );
     let turns: Vec<_> = t.turns().collect();
     assert!(
         turns[1].items.is_empty(),

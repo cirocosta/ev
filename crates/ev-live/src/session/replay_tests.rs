@@ -310,8 +310,8 @@ fn a_batch_with_an_early_correction_and_a_save_rewinds_no_saves() {
         .rows
         .iter()
         .filter_map(|row| match row.body.as_ref() {
-            crate::RowBody::Note(note) if note.kind == crate::row::NoteKind::Voice => {
-                Some(&*note.detail)
+            crate::RowBody::Text(block) if block.role == crate::row::Role::Said => {
+                Some(&*block.text)
             }
             _ => None,
         })

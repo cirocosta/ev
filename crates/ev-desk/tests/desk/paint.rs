@@ -732,6 +732,48 @@ fn prompt_bubble_joins_land_on_device_pixels_at_fractional_scale() {
 }
 
 #[test]
+fn spoken_words_are_outlined_until_the_main_thread_has_them() {
+    let bench = Bench::new();
+    let painted = |role, words: &str, from_voice| {
+        let list = markdown(words, role);
+        let row = list.get(0).expect("a row");
+        let block = ev_live::row::model::TextBlock {
+            from_voice,
+            ..block_of(&row).clone()
+        };
+        let row = list_of(vec![block]).get(0).expect("a row");
+        let painted = bench.paint(&row, 780.0, 1.0);
+        let bubble = painted
+            .back
+            .iter()
+            .find(|q| (q.end_radius(true) - 20.0).abs() < 0.1);
+        let bubble = bubble.map(|q| (q.rect(), q.border_width() > 0.0));
+        (bubble, painted.height)
+    };
+    let words = "run it";
+    let (typed, _) = painted(Role::User, words, false);
+    let (delegated, _) = painted(Role::User, words, true);
+    let (said, _) = painted(Role::Said, words, false);
+    let (voice, _) = painted(Role::Voice, words, false);
+    let (typed, delegated, said) = (typed.unwrap(), delegated.unwrap(), said.unwrap());
+    assert_eq!((typed.1, delegated.1, said.1), (false, false, true));
+    let across = |r: ev_draw::geom::Rect| (r.x, r.w, r.h);
+    assert_eq!(
+        across(delegated.0),
+        across(said.0),
+        "nothing moves when it is handed over"
+    );
+    let edge = |r: ev_draw::geom::Rect| r.x + r.w;
+    assert!((edge(typed.0) - edge(said.0)).abs() < 0.5);
+    assert!(said.0.w > typed.0.w + 13.0, "room for the waveform");
+    assert_eq!(voice, None, "the voice has no bubble");
+    // long words wrap inside the bubble, beside the mark
+    let long = "words that go on ".repeat(20);
+    let (bubble, height) = painted(Role::Said, &long, false);
+    assert!(bubble.unwrap().0.w <= 720.0 && height > 60.0);
+}
+
+#[test]
 fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
     let bench = Bench::new();
     let list = markdown(

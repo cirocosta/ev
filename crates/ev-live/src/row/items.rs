@@ -10,7 +10,7 @@ use ev_protocol::{Item, ToolCallItem, Transcript, Turn};
 
 use super::blocks;
 use super::detail;
-use super::entries::{note_row, query_row};
+use super::entries::query_row;
 use super::groups::Contrib;
 use super::hints;
 use super::links;
@@ -268,10 +268,14 @@ pub(super) fn preamble(cx: &Cx<'_>, at: usize) -> Preamble {
 
 /// The rows of a user message: its text, then its images.
 pub(super) fn message(text: &str, attachments: &[ev_protocol::Attachment], out: &mut Vec<Piece>) {
+    let first = out.len();
     if text.contains('\n') {
         text_pieces(blocks::plain(text, Role::User).blocks, 0, 0, out);
     } else if let Some(block) = blocks::plain_line(text, Role::User) {
         out.push(piece(0, 0, Fold::None, RowBody::Text(block)));
+    }
+    if let Some(RowBody::Text(block)) = out.get_mut(first).map(|piece| &mut piece.body) {
+        block.opens = true;
     }
     detail::attachments(attachments, 0, out);
 }
@@ -333,19 +337,11 @@ pub fn build(
                 message(text, attachments, out);
             }
             if cx.transcript.voice.contains_key(input) {
-                out.push(piece(
-                    u64::MAX,
-                    0,
-                    Fold::None,
-                    RowBody::Note(super::entries::note(
-                        super::NoteKind::VoiceDelegation(RowId::of(Kind::TurnStart, cx.key)),
-                        format!(
-                            "From Live Voice · Turn {}",
-                            cx.transcript.turn_number(cx.entry)
-                        ),
-                        "",
-                    )),
-                ));
+                for piece in &mut out[start..] {
+                    if let RowBody::Text(block) = &mut piece.body {
+                        block.from_voice = true;
+                    }
+                }
             }
             if let Some(line) =
                 super::setup::under(cx.transcript, (cx.entry, at), &turn.items, cx.machine)
@@ -540,7 +536,7 @@ pub fn build(
                 ev_protocol::Note::AsyncQuestion { id } => {
                     super::entries::async_question(&cx.transcript.state, id)
                 }
-                note => Some(RowBody::Note(note_row(note, Some(cx.turn), cx.cwd))),
+                note => super::entries::note_body(note, Some(cx.turn), cx.cwd),
             };
             if let Some(body) = body {
                 out.push(piece(0, 0, Fold::None, body));

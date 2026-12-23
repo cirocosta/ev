@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ev_live::row::Role;
 use ev_live::{Folder, Row, RowBody, RowId, SessionSnap, Signal, Tree};
 use ev_protocol::{Event, child_id};
 use serde_json::{Value, json};
@@ -107,7 +108,7 @@ fn every_fixture_gives_the_same_rows_every_way() {
 }
 
 #[test]
-fn voice_delegation_links_to_the_delivered_turn_and_preserves_its_words() {
+fn a_voice_delegation_waits_then_takes_the_place_of_its_line() {
     let utterance = |text: &str| json!({"action":"utterance","room":"r","generation":1,"utterance_id":"u","role":"user","text":text});
     let events = number(vec![
         ("session", json!({"id":"s","cwd":"/tmp"})),
@@ -142,28 +143,98 @@ fn voice_delegation_links_to_the_delivered_turn_and_preserves_its_words() {
     assert!(snap(&mut folder).pending.is_empty());
     let snap = same_every_way("delivered voice input", &events);
     assert!(snap.pending.is_empty());
-    let mut voice = Vec::new();
-    let mut links = Vec::new();
-    for row in &snap.rows {
-        if let RowBody::Note(note) = row.body.as_ref() {
-            match note.kind {
-                ev_live::row::NoteKind::Voice => voice.push((&*note.text, &*note.detail)),
-                ev_live::row::NoteKind::VoiceDelegation(turn) => links.push((&*note.text, turn)),
-                _ => {}
-            }
-        }
-    }
-    assert_eq!(voice, [("You · Voice", "run the tests")]);
-    let first_turn = snap
-        .rows
+    // the line is the message now, in the words the main thread was given:
+    // a later hearing of it neither changes them nor adds a line.
+    assert_eq!(texts(&snap), [(Role::User, true, "run tests")]);
+}
+
+/// The words of a conversation: who has them, and whether Live Voice
+/// handed them over.
+fn texts(snap: &SessionSnap) -> Vec<(Role, bool, &str)> {
+    snap.rows
         .iter()
-        .find(|r| matches!(r.body.as_ref(), RowBody::Turn(_)))
-        .unwrap();
-    assert_eq!(links, [("From Live Voice · Turn 1", first_turn.id)]);
+        .filter_map(|row| match &*row.body {
+            RowBody::Text(block) => Some((block.role, block.from_voice, &*block.text)),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
-fn discarding_a_voice_input_removes_it_without_a_turn_link() {
+fn a_call_reads_in_the_order_it_was_had_with_what_was_typed() {
+    let voice = |action: &str, id: &str, role: &str, text: &str| {
+        (
+            "voice",
+            json!({"action":action,"room":"r","generation":1,"utterance_id":id,"role":role,"text":text}),
+        )
+    };
+    let input = |id: &str, words: &str| {
+        (
+            "input",
+            json!({"id":id,"text":"voice context","mode":"steer","voice":{"request":id,"human":words,"revision":1}}),
+        )
+    };
+    let user =
+        |text: &str, input: &str| ("message", json!({"role":"user","text":text,"input":input}));
+    let answer = |text: &str| ("message", json!({"role":"assistant","text":text}));
+    let events = number(vec![
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        voice("start", "", "", ""),
+        voice("utterance", "1", "user", " Hey, do you hear me"),
+        voice("utterance", "2", "assistant", " Yep.\n\n"),
+        voice("utterance", "3", "user", " Run it"),
+        input("in1", " Run it"),
+        ("turn.start", json!({"id":"t1"})),
+        user("voice context", "in1"),
+        voice("utterance", "4", "assistant", "On it."),
+        // asked while the turn runs: it waits, and other things happen
+        voice("utterance", "5", "user", " and lint it"),
+        input("in2", " and lint it"),
+        voice("utterance", "6", "assistant", "Sure."),
+        ("input", json!({"id":"in3","text":"typed","mode":"steer"})),
+        user("voice context", "in2"),
+        user("typed", "in3"),
+        user("typed too", ""),
+        answer("Both pass."),
+        ("turn.end", json!({"id":"t1","status":"done"})),
+        voice("end", "", "", ""),
+        // one with nothing in it
+        voice("start", "", "", ""),
+        voice("end", "", "", ""),
+    ]);
+    let snap = same_every_way("a call", &events);
+    assert_eq!(
+        texts(&snap),
+        [
+            (Role::Said, false, "Hey, do you hear me"),
+            (Role::Voice, false, "Yep."),
+            (Role::User, true, "Run it"),
+            (Role::Voice, false, "On it."),
+            (Role::User, true, "and lint it"),
+            (Role::Voice, false, "Sure."),
+            (Role::User, false, "typed"),
+            (Role::User, false, "typed too"),
+            (Role::Answer, false, "Both pass."),
+        ]
+    );
+    let marks: Vec<_> = snap
+        .rows
+        .iter()
+        .filter_map(|row| match &*row.body {
+            RowBody::Note(note) => Some(&*note.text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(marks, ["Live voice", "Live voice ended · 17s"]);
+
+    // until the main thread has it, what was asked is a line as it was said
+    let waiting = same_every_way("a call with a request that waits", &events[..12]);
+    assert_eq!(waiting.pending.len(), 1);
+    assert!(texts(&waiting).contains(&(Role::Said, false, "and lint it")));
+}
+
+#[test]
+fn discarding_a_voice_input_leaves_no_row() {
     let events = number(vec![
         ("session", json!({"id":"s","cwd":"/tmp"})),
         (
@@ -179,10 +250,7 @@ fn discarding_a_voice_input_removes_it_without_a_turn_link() {
     assert!(snap(&mut folder).pending.is_empty());
     let replay = same_every_way("discarded voice input", &events);
     assert!(replay.pending.is_empty());
-    assert!(!replay.rows.iter().any(|row| matches!(
-        row.body.as_ref(),
-        RowBody::Note(note) if matches!(note.kind, ev_live::row::NoteKind::VoiceDelegation(_))
-    )));
+    assert_eq!(texts(&replay), []);
 }
 
 fn subagent(call: &str) -> Value {

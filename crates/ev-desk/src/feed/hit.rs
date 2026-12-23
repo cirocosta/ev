@@ -50,8 +50,6 @@ pub enum Hit {
     Edited(u32),
     /// "Review changes" over those files.
     ReviewEdits,
-    /// Jumps to the turn that received a delegated voice input.
-    VoiceTurn,
     /// A control of a nonblocking question card.
     Card(CardAct),
 }
@@ -108,7 +106,6 @@ impl Hit {
             Self::Source => (10, 0),
             Self::Decide(approved) => (12, u64::from(approved)),
             Self::Context => (13, 0),
-            Self::VoiceTurn => (18, 0),
             Self::Fit => (15, 0),
             Self::ExpandSvg => (17, 0),
             Self::Card(act) => (21, act as u64),
@@ -138,7 +135,6 @@ impl Hit {
             10 => Self::Source,
             12 => Self::Decide(payload != 0),
             13 => Self::Context,
-            18 if payload == 0 => Self::VoiceTurn,
             15 => Self::Fit,
             17 if payload == 0 => Self::ExpandSvg,
             21 => Self::Card(*CardAct::ALL.get(usize::try_from(payload).ok()?)?),
@@ -172,7 +168,6 @@ mod tests {
             Hit::Decide(false),
             Hit::Decide(true),
             Hit::Context,
-            Hit::VoiceTurn,
             Hit::Fit,
             Hit::ExpandSvg,
             Hit::WorkspaceRaster,
@@ -208,7 +203,6 @@ mod tests {
             Hit::Decide(false),
             Hit::Decide(true),
             Hit::Context,
-            Hit::VoiceTurn,
             Hit::Fit,
             Hit::ExpandSvg,
             Hit::Edited(0),

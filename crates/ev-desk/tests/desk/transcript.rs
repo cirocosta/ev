@@ -421,6 +421,67 @@ fn a_running_turns_prompt_carries_its_context_and_collapse_actions() {
 }
 
 #[test]
+fn a_delegated_message_says_so_under_the_pointer_and_opens_what_was_sent() {
+    use common::screen::{self, rows_where};
+    use ev_host::{Event, Pointer, PointerKind};
+
+    let records = [
+        r#"{"type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"type":"input","input":{"id":"typed","text":"typed","mode":"steer"}}"#,
+        r#"{"type":"turn.start","turn_start":{"id":"t1"}}"#,
+        r#"{"type":"message","message":{"role":"user","text":"typed","input":"typed"}}"#,
+        r#"{"type":"message","message":{"role":"assistant","text":"Read."}}"#,
+        r#"{"type":"voice","voice":{"action":"utterance","room":"r","generation":1,"utterance_id":"1","role":"user","text":" run it"}}"#,
+        r#"{"type":"input","input":{"id":"in1","text":"voice context","mode":"steer","voice":{"request":"in1","human":" run it","revision":1}}}"#,
+        r#"{"type":"message","message":{"role":"user","text":"voice context","input":"in1"}}"#,
+        r#"{"type":"message","message":{"role":"assistant","text":"Done."}}"#,
+    ];
+    let journal: Vec<String> = records
+        .iter()
+        .zip(1..)
+        .map(|(record, seq)| {
+            let head = format!(r#"{{"seq":{seq},"time":"2026-12-23T10:00:00Z","#);
+            record.replacen('{', &head, 1)
+        })
+        .collect();
+    let mut rig = Rig::with_journal(&named(&journal.join("\n")));
+    let prompt =
+        |b: &RowBody| matches!(b, RowBody::Text(t) if t.role == ev_live::row::model::Role::User);
+    rig.settle("both messages are in", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let rows = &feed.snapshot().rows;
+            rows.iter().filter(|row| prompt(&row.body)).count() == 2
+        })
+    });
+    let prompts = rows_where(&mut rig, prompt);
+    let hover = |rig: &mut Rig, id: u64| {
+        let rect = screen::row(rig, id).expect("the message on screen").rect;
+        let at = (rect.x + rect.w / 2.0, rect.y + rect.h - 12.0);
+        rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
+        rig.pump();
+        rig.pump();
+    };
+    let sent = "See what was sent";
+    hover(&mut rig, prompts[0].1);
+    assert!(
+        rig.rect_of(sent).is_none(),
+        "a typed message has no such line"
+    );
+    hover(&mut rig, prompts[1].1);
+    let (x, y, w, h) = rig.rect_of(sent).expect("the line under it");
+    // the pointer reaches it without the message letting go
+    let link = (x + w / 2.0, y + h / 2.0);
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, link)));
+    rig.pump();
+    rig.pump();
+    rig.click_label(sent);
+    rig.nudge();
+    read(&mut rig);
+    assert_eq!(page(&mut rig).lens(), Lens::Context);
+    assert_eq!(turn_shown(&mut rig), Some(1));
+}
+
+#[test]
 fn the_show_turn_context_command_opens_the_latest_turns_context() {
     let mut rig = Rig::with_journal(&journal());
     rig.settle("the turn is shown", |desk| {

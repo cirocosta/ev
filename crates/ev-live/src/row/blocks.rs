@@ -58,6 +58,8 @@ pub(super) fn block(
         text: text.into(),
         live: false,
         interrupted: false,
+        from_voice: false,
+        opens: false,
     }
 }
 

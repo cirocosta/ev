@@ -122,6 +122,8 @@ fn text_block(block: &TextBlock, out: &mut String) {
         Role::Answer => "ans",
         Role::Thinking => "think",
         Role::Note => "note",
+        Role::Said => "said",
+        Role::Voice => "voice",
     };
     let _ = write!(out, "[{role}");
     match &block.kind {
@@ -195,6 +197,9 @@ fn text_block(block: &TextBlock, out: &mut String) {
     }
     if block.interrupted {
         out.push_str(" interrupted");
+    }
+    if block.from_voice {
+        out.push_str(" from voice");
     }
     out.push_str("] ");
     if let BlockKind::TableRow { cells, .. } = &block.kind {

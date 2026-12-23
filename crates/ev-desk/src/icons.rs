@@ -142,9 +142,11 @@ pub enum Icon {
     CircleX,
     /// ev's own mark.
     Waves,
+    /// Live Voice.
+    Waveform,
 }
 
-const SOURCES: [(Icon, &str); 60] = [
+const SOURCES: [(Icon, &str); 61] = [
     (Icon::Mic, include_str!("../assets/icons/mic.svg")),
     (
         Icon::PanelLeft,
@@ -289,6 +291,7 @@ const SOURCES: [(Icon, &str); 60] = [
     ),
     (Icon::CircleX, include_str!("../assets/icons/circle-x.svg")),
     (Icon::Waves, include_str!("../assets/icons/waves.svg")),
+    (Icon::Waveform, include_str!("../assets/icons/waveform.svg")),
 ];
 
 /// The pseudo font the atlas keys icons by: no text uses it.

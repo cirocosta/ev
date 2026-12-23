@@ -40,19 +40,14 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
     let (glyph, text_style) = match n.kind {
-        NoteKind::Close | NoteKind::Mode => return rule_note(c, &n.text),
+        NoteKind::Close | NoteKind::Mode => return rule_note(c, &n.text, None),
+        NoteKind::Voice => return rule_note(c, &n.text, Some(Icon::Waveform)),
         NoteKind::Automatic(from) => return automatic(c, n, from),
         NoteKind::Error => ("\u{26A0}", st.error),
         NoteKind::Mail => ("\u{2709}", st.small),
         NoteKind::Fork => ("\u{2442}", st.small),
         NoteKind::Compact | NoteKind::CompactRequested => ("\u{2193}", st.small),
         NoteKind::Discard => ("\u{2715}", st.small),
-        NoteKind::VoiceDelegation(_) => {
-            let width = c.label(&n.text, st.small, x + LEVEL, 0.0);
-            c.hit(Rect::new(x + LEVEL, 0.0, width, HEAD), Hit::VoiceTurn);
-            return HEAD;
-        }
-        NoteKind::Voice => ("\u{25CF}", st.small),
         NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", st.small),
     };
     let top = 0.0;
@@ -116,17 +111,23 @@ fn automatic(c: &mut Canvas, n: &NoteRow, from: WorkInput) -> f32 {
 
 /// The old viewer's `rule_note`: quiet text set into a hairline across
 /// the column, a 24 point stub of the rule before it and the rest after,
-/// 8 points of air around the words.
-fn rule_note(c: &mut Canvas, text: &str) -> f32 {
+/// 8 points of air around the words, after what `icon` marks them with.
+fn rule_note(c: &mut Canvas, text: &str, icon: Option<Icon>) -> f32 {
     const STUB: f32 = 16.0;
     const AIR: f32 = 8.0;
+    const MARK: f32 = 12.0;
     let st = c.st;
     let (x, right) = (c.left, c.right());
     let top = 0.0;
     let middle = (top + LABEL / 2.0 - 0.5).floor();
     c.rule(x, middle, STUB);
-    let words = c.label(text, st.small, x + STUB + AIR, top);
-    let after = x + STUB + AIR + words + AIR;
+    let mut at = x + STUB + AIR;
+    if let Some(icon) = icon {
+        let mark = Point::new(at, top + (LABEL - MARK) / 2.0);
+        c.icon(icon, mark, MARK, slots::FAINT);
+        at += MARK + AIR;
+    }
+    let after = at + c.label(text, st.small, at, top) + AIR;
     c.rule(after, middle, right - after);
     top + LABEL
 }

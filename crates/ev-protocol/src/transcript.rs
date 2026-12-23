@@ -26,6 +26,10 @@ pub struct Transcript {
     pub reviews: Vec<(String, Review)>,
     /// The voice delegations that inputs carried out, by input id.
     pub voice: HashMap<String, VoiceInput>,
+    /// The spoken line that each waiting voice delegation came from.
+    delegated_lines: HashMap<String, (usize, Option<usize>)>,
+    /// When the latest voice started.
+    voice_started: Option<Time>,
     /// Immutable plan evidence for the active goal, derived from its input event.
     accepted_plan: Option<(String, u64, crate::PlanImplementation)>,
     /// How many spoken lines wait for the log to record them.
@@ -510,11 +514,14 @@ pub enum Note {
     },
     /// A voice attachment started or ended, or a line was spoken.
     /// `pending` marks a line a client heard from the voice that the log
-    /// has not recorded yet.
+    /// has not recorded yet, `delegated` one that the message it became
+    /// shows in its place, and `lasted` is how long an ended voice was on.
     Voice {
         time: Time,
         voice: Voice,
         pending: bool,
+        delegated: bool,
+        lasted: Option<chrono::TimeDelta>,
     },
     /// An event this viewer could not read or that broke the fold. The
     /// rest of the log is still shown.
@@ -744,6 +751,9 @@ impl Transcript {
             self.reviews.push((input.id.clone(), review.clone()));
         }
         if let Some(voice) = &input.voice {
+            if let Some(line) = delegated_line(&self.entries, voice.human.trim()) {
+                self.delegated_lines.insert(input.id.clone(), line);
+            }
             self.voice.insert(input.id.clone(), voice.clone());
         }
     }
@@ -1006,6 +1016,8 @@ impl Transcript {
             time,
             voice,
             pending: true,
+            delegated: false,
+            lasted: None,
         });
     }
 
@@ -1044,9 +1056,33 @@ impl Transcript {
         }
         // a voice that ends and starts again with nothing between, as when
         // it moves or restarts, reads as one.
-        if legacy && voice.action == VOICE_START && self.drop_voice_end() {
+        if legacy
+            && voice.action == VOICE_START
+            && self.drop_last_note(|note| {
+                matches!(note, Note::Voice { voice, .. } if voice.action == VOICE_END && voice.room.is_none() && voice.generation.is_none())
+            })
+        {
             return;
         }
+        // one that ends with nothing said or done since it started is no
+        // part of the conversation.
+        if voice.action == VOICE_END
+            && self.drop_last_note(|note| {
+                matches!(note, Note::Voice { voice: start, .. } if start.action == VOICE_START
+                    && start.room == voice.room
+                    && start.generation == voice.generation)
+            })
+        {
+            return;
+        }
+        let lasted = match voice.action.as_str() {
+            VOICE_START => {
+                self.voice_started = Some(time);
+                None
+            }
+            VOICE_END => self.voice_started.map(|started| time - started),
+            _ => None,
+        };
         if legacy && voice.action == VOICE_UTTERANCE {
             if self.recorded.len() == RECORDED_LINES {
                 self.recorded.remove(0);
@@ -1057,22 +1093,24 @@ impl Transcript {
             time,
             voice: voice.clone(),
             pending: false,
+            delegated: false,
+            lasted,
         });
     }
 
-    /// Drops the last note when it is the end of a voice.
-    fn drop_voice_end(&mut self) -> bool {
-        let ended = |note: &Note| matches!(note, Note::Voice { voice, .. } if voice.action == VOICE_END && voice.room.is_none() && voice.generation.is_none());
+    /// Drops the last thing in the transcript when it is a note that
+    /// `drops` names.
+    fn drop_last_note(&mut self, drops: impl Fn(&Note) -> bool) -> bool {
         let last = self.entries.len().wrapping_sub(1);
         match self.entries.last_mut() {
-            Some(Entry::Note(note)) if ended(note) => {
+            Some(Entry::Note(note)) if drops(note) => {
                 self.entries.pop();
                 self.changes.mark(self.entries.len(), None);
                 true
             }
             Some(Entry::Turn(turn))
                 if turn.end.is_none()
-                    && matches!(turn.items.last(), Some(Item::Note(note)) if ended(note)) =>
+                    && matches!(turn.items.last(), Some(Item::Note(note)) if drops(note)) =>
             {
                 turn.items.pop();
                 self.changes.mark(last, Some(turn.items.len()));
@@ -1543,6 +1581,22 @@ impl Transcript {
         }
     }
 
+    /// The item of the turn at `entry` that the message of `input` takes
+    /// the place of, when it was said in that turn: what was said reads
+    /// once, where it was said. A line from before the turn hides instead,
+    /// as the message opens the turn.
+    fn take_delegated_line(&mut self, input: &str, entry: usize) -> Option<usize> {
+        let (line, item) = self.delegated_lines.remove(input)?;
+        if line == entry {
+            return item;
+        }
+        if let Some(Note::Voice { delegated, .. }) = self.note_at_mut(line, item) {
+            *delegated = true;
+            self.changes.mark_neutral(line, item);
+        }
+        None
+    }
+
     fn add_message(&mut self, seq: u64, time: Time, m: Message) {
         self.mail_delivery(time, &m);
         // generated context and peer mail are not messages from the person.
@@ -1555,15 +1609,16 @@ impl Transcript {
         {
             return;
         }
+        let entry = self.entries.len().saturating_sub(1);
+        let said_at = self.take_delegated_line(&m.input, entry);
         let parent = &self.state.session.id;
         let voice = &self.voice;
-        let entry = self.entries.len().saturating_sub(1);
         let Some(turn) = open_turn(&mut self.entries) else {
             return;
         };
         let has_text = !m.text.trim().is_empty();
         let mut source_item = match m.role.as_str() {
-            ROLE_USER => Some(turn.items.len()),
+            ROLE_USER => Some(said_at.unwrap_or(turn.items.len())),
             ROLE_ASSISTANT if has_text || !m.tool_calls.is_empty() => Some(turn.items.len()),
             _ => None,
         };
@@ -1572,20 +1627,20 @@ impl Transcript {
             .flatten();
         match m.role.as_str() {
             ROLE_USER => {
-                let shown = if m.from == crate::WorkInput::Schedule {
-                    Some(crate::scheduled_instruction(&m.text))
-                } else {
-                    spoken(voice, &m)
-                };
-                turn.items.push(Item::User {
+                let shown = own_words(voice, &m);
+                let item = Item::User {
                     seq,
                     time,
                     text: shown.map(str::to_string).unwrap_or(m.text),
                     input: m.input,
                     from: m.from,
                     attachments: m.attachments,
-                });
-                self.changes.mark(entry, Some(turn.items.len() - 1));
+                };
+                match said_at {
+                    Some(at) => turn.items[at] = item,
+                    None => turn.items.push(item),
+                }
+                self.changes.mark(entry, source_item);
                 self.touch_opening();
             }
             ROLE_TOOL => {
@@ -1897,6 +1952,56 @@ impl Transcript {
 /// and how many wait at most.
 const RECORDED: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
 const RECORDED_LINES: usize = 8;
+
+/// How far back the line of a voice delegation is looked for: the log
+/// records it just before the delegation, but a running turn can add to
+/// the transcript between the two.
+const DELEGATED_WITHIN: usize = 8;
+
+/// Where the person said `words`, when that is the last thing they said:
+/// an entry, and the item of it when that is the open turn.
+fn delegated_line(entries: &[Entry], words: &str) -> Option<(usize, Option<usize>)> {
+    let said = |note: &Note| match note {
+        Note::Voice { voice, .. }
+            if voice.action == VOICE_UTTERANCE && voice.role == crate::ROLE_USER =>
+        {
+            Some(voice.text.trim() == words)
+        }
+        _ => None,
+    };
+    let last = entries.len().checked_sub(1)?;
+    let (at, same) = match &entries[last] {
+        Entry::Turn(turn) if turn.end.is_none() => turn
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .take(DELEGATED_WITHIN)
+            .find_map(|(at, item)| match item {
+                Item::Note(note) => said(note).map(|same| ((last, Some(at)), same)),
+                _ => None,
+            })?,
+        _ => entries
+            .iter()
+            .enumerate()
+            .rev()
+            .take(DELEGATED_WITHIN)
+            .find_map(|(at, entry)| match entry {
+                Entry::Note(note) => said(note).map(|same| ((at, None), same)),
+                _ => None,
+            })?,
+    };
+    same.then_some(at)
+}
+
+/// The person's own words for a user message that carries more, if it does.
+fn own_words<'a>(voice: &'a HashMap<String, VoiceInput>, m: &'a Message) -> Option<&'a str> {
+    if m.from == crate::WorkInput::Schedule {
+        Some(crate::scheduled_instruction(&m.text))
+    } else {
+        spoken(voice, m)
+    }
+}
 
 /// The person's own words for a user message that delegates from voice,
 /// which the model reads wrapped in context.

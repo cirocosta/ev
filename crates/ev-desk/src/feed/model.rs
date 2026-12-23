@@ -118,7 +118,7 @@ pub enum Next {
 impl Next {
     fn of(body: &RowBody) -> Self {
         match body {
-            RowBody::Text(t) if t.role == Role::User => Self::User,
+            RowBody::Text(t) if t.role == Role::User && !t.opens => Self::User,
             RowBody::Text(t) if matches!(t.kind, BlockKind::Code { first_line, .. } if first_line > 1) => {
                 Self::CodeMore
             }
@@ -139,6 +139,8 @@ pub enum Before {
     Other,
     /// A block of a user message.
     User,
+    /// A line said in Live Voice.
+    Spoken,
     /// A block of an answer that is not a list item or a table row.
     Block,
     /// An item of a list in an answer.
@@ -168,6 +170,7 @@ impl Before {
                 _ => Self::Block,
             },
             RowBody::Text(t) if t.role == Role::Note => Self::Call,
+            RowBody::Text(t) if matches!(t.role, Role::Said | Role::Voice) => Self::Spoken,
             RowBody::Text(_)
             | RowBody::Output(_)
             | RowBody::Diff(_)
@@ -254,9 +257,10 @@ impl FeedRow {
         self.default != Fold::None
     }
 
-    /// The row before this one is a block of a user message.
+    /// The row before this one is a block of the same user message.
     pub fn prev_user(&self) -> bool {
         self.before == Before::User
+            && !matches!(&*self.row.body, RowBody::Text(block) if block.opens)
     }
 
     /// What the row before this one is.

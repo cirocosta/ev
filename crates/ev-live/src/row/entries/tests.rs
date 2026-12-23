@@ -102,9 +102,11 @@ fn every_note_has_a_row_with_the_products_words() {
                     ..Default::default()
                 },
                 pending: false,
+                delegated: false,
+                lasted: None,
             },
             NoteKind::Voice,
-            "Voice started",
+            "Live voice",
         ),
         (
             Note::Error(ev_protocol::FoldError {

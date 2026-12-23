@@ -35,6 +35,7 @@ use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
 use crate::feed::search::Found;
+use crate::icons::Icon;
 use crate::text::run;
 use crate::theme::{CODE_LINE, Styles, role, slots, space};
 
@@ -46,6 +47,10 @@ const BUBBLE_PAD: f32 = 14.0;
 const BUBBLE_PAD_Y: f32 = 10.0;
 const BUBBLE_SPACER: f32 = 48.0;
 const BUBBLE_RADIUS: f32 = 20.0;
+/// The waveform of a bubble whose words were spoken, and the space after
+/// it: the words of every line stand beside it.
+const SPOKEN_MARK: f32 = 13.0;
+const SPOKEN_INSET: f32 = SPOKEN_MARK + space::S8;
 /// Between two blocks of one message: the 12 between paragraphs, as 8
 /// below the first block and 4 above the second.
 const JOIN_BELOW: f32 = space::S8;
@@ -376,7 +381,7 @@ impl Ticks {
 
 /// The text style a role reads in.
 fn activity_inset(role: Role) -> f32 {
-    if role == Role::Note {
+    if matches!(role, Role::Note | Role::Voice) {
         super::LEVEL
     } else {
         0.0
@@ -385,10 +390,24 @@ fn activity_inset(role: Role) -> f32 {
 
 fn base_style(st: &Styles, role: Role) -> TextStyle {
     match role {
-        Role::User => st.bubble,
+        Role::User | Role::Said => st.bubble,
         Role::Answer => st.prose,
-        Role::Thinking => st.thought,
+        Role::Thinking | Role::Voice => st.thought,
         Role::Note => super::activity_text(st, slot::TEXT_DIM),
+    }
+}
+
+/// Whether a block sits in a bubble at the right, as the person's words do.
+fn in_bubble(b: &TextBlock) -> bool {
+    matches!(b.role, Role::User | Role::Said)
+}
+
+/// The room a bubble's waveform takes, when its words were spoken.
+fn spoken_inset(b: &TextBlock) -> f32 {
+    if b.role == Role::Said || b.from_voice {
+        SPOKEN_INSET
+    } else {
+        0.0
     }
 }
 
@@ -400,14 +419,14 @@ pub fn estimate(
     width: f32,
     preview_width: Option<f32>,
 ) -> f32 {
-    let user = b.role == Role::User;
+    let user = in_bubble(b);
     let w = (if user {
         bubble_reach(width) - 2.0 * BUBBLE_PAD
     } else {
         width
     })
     .max(60.0);
-    let w = w - activity_inset(b.role);
+    let w = w - activity_inset(b.role) - spoken_inset(b);
     let body = base_style(st, b.role);
     let per = body.size * 0.52;
     let line = body.line_height;
@@ -524,7 +543,7 @@ pub(crate) fn append_selected(
         RowBody::Text(block) => match &block.kind {
             BlockKind::Paragraph => {
                 let text = &block.text[..shown_end(row, block)];
-                if block.role == Role::User
+                if in_bubble(block)
                     && let Some(ticks) = Ticks::new(text)
                 {
                     return append_slice(&ticks.text, bytes, out);
@@ -600,16 +619,20 @@ pub fn control(row: &FeedRow) -> Option<String> {
 pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32 {
     let st = c.st;
     let mark = c.mark();
-    let bubble = b.role == Role::User;
+    let bubble = in_bubble(b);
     let (first, last) = (!c.row.prev_user(), c.row.next() != Next::User);
     let inset = if bubble { BUBBLE_PAD } else { 0.0 };
     let reach = if bubble { bubble_reach(c.w) } else { c.w };
     // a bubble ends at the column's right edge; its text starts one pad
     // inside it
     let left = if bubble { c.right() - reach } else { c.left };
-    let gutter = activity_inset(b.role);
+    let gutter = activity_inset(b.role) + spoken_inset(b);
     let (x, w) = (left + inset + gutter, reach - 2.0 * inset - gutter);
-    let base = base_style(&st, b.role);
+    let mut base = base_style(&st, b.role);
+    if b.live && matches!(b.role, Role::Said | Role::Voice) {
+        // words still being heard settle into their ink
+        base = tint(base, slots::FAINT);
+    }
     let top_edge = 0.0;
     // the old viewer keeps a prompt's blank line as a line of its own,
     // which the two rows share between them
@@ -694,14 +717,29 @@ pub(super) fn block(c: &mut Canvas, b: &TextBlock, syntax: &[SyntaxSpan]) -> f32
         // a bubble of one line hugs it; a wrapped or stacked one takes
         // the whole reach, as the old flex box does
         let width = match body.fit {
-            Some((natural, 1)) if body.hug => (natural + 2.0 * inset).min(reach),
+            Some((natural, 1)) if body.hug => (natural + 2.0 * inset + gutter).min(reach),
             _ => reach,
         };
         let rect = Rect::new(c.right() - width, top_edge, width, bottom - top_edge);
-        c.block_bg_under(mark, rect, slots::BUBBLE, BUBBLE_RADIUS, (first, last));
+        if b.role == Role::Said {
+            c.outline_under(mark, rect, slots::LINE_STRONG, BUBBLE_RADIUS);
+        } else {
+            c.block_bg_under(mark, rect, slots::BUBBLE, BUBBLE_RADIUS, (first, last));
+        }
+        if first && spoken_inset(b) > 0.0 {
+            spoken_mark(c, slot::TEXT_DIM, (rect.x + inset, y), base.line_height);
+        }
+    } else if b.role == Role::Voice {
+        spoken_mark(c, slot::ACCENT, (c.left, y), base.line_height);
     }
     c.flush();
     bottom
+}
+
+/// The waveform before spoken words, centered on their first line.
+fn spoken_mark(c: &mut Canvas, ink: u8, (x, y): (f32, f32), line: f32) {
+    let at = Point::new(x, y + (line - SPOKEN_MARK) / 2.0);
+    c.icon(Icon::Waveform, at, SPOKEN_MARK, ink);
 }
 
 /// Where a block goes: its left edge and width, its top, and whether it

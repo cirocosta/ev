@@ -68,13 +68,35 @@ pub(super) fn note(kind: NoteKind, text: impl Into<Arc<str>>, detail: &str) -> N
     }
 }
 
-pub(crate) fn voice_line(role: &str, text: &str) -> NoteRow {
-    let speaker = match role {
-        "assistant" => "Live Voice",
-        "user" => "You · Voice",
-        _ => "Voice",
+/// The row of a line spoken in Live Voice; none for one without words.
+/// `live` words can still change.
+pub(crate) fn voice_line(role: &str, text: &str, live: bool) -> Option<RowBody> {
+    let role = if role == ev_protocol::ROLE_USER {
+        super::Role::Said
+    } else {
+        super::Role::Voice
     };
-    note(NoteKind::Voice, speaker, text)
+    let text = text.trim();
+    (!text.is_empty()).then(|| {
+        RowBody::Text(super::TextBlock {
+            live,
+            ..super::blocks::block(role, super::BlockKind::Paragraph, 0, text, Vec::new())
+        })
+    })
+}
+
+/// The row of a note at the top level or in a turn; none for one that
+/// another row shows.
+pub(super) fn note_body(note: &Note, turn: Option<&Turn>, cwd: &str) -> Option<RowBody> {
+    match note {
+        Note::Voice {
+            delegated: true, ..
+        } => None,
+        Note::Voice { voice, .. } if voice.action == ev_protocol::VOICE_UTTERANCE => {
+            voice_line(&voice.role, &voice.text, false)
+        }
+        note => Some(RowBody::Note(note_row(note, turn, cwd))),
+    }
 }
 
 pub(super) fn mode_label(transition: ev_protocol::ModeTransition) -> &'static str {
@@ -186,18 +208,19 @@ pub fn note_row(note_: &Note, turn: Option<&Turn>, cwd: &str) -> NoteRow {
         // what a caller that asks for its note reads
         Note::AsyncQuestion { .. } => note(NoteKind::Mode, "Question", ""),
         Note::Close { .. } => note(NoteKind::Close, "Session closed", ""),
-        Note::Voice { voice, .. } if voice.action == ev_protocol::VOICE_UTTERANCE => {
-            voice_line(&voice.role, &voice.text)
-        }
-        Note::Voice { voice, .. } => note(
-            NoteKind::Voice,
-            match voice.action.as_str() {
-                ev_protocol::VOICE_START => "Voice started".to_owned(),
-                ev_protocol::VOICE_END => "Voice ended".to_owned(),
+        Note::Voice { voice, lasted, .. } => {
+            let text = match (voice.action.as_str(), lasted) {
+                (ev_protocol::VOICE_START, _) => "Live voice".to_owned(),
+                (ev_protocol::VOICE_END, Some(lasted)) => {
+                    let mut text = "Live voice ended · ".to_owned();
+                    let _ = tools::write_duration(&mut text, lasted.num_milliseconds());
+                    text
+                }
+                (ev_protocol::VOICE_END, None) => "Live voice ended".to_owned(),
                 _ => voice.text.clone(),
-            },
-            "",
-        ),
+            };
+            note(NoteKind::Voice, text, "")
+        }
         Note::Error(err) => note(NoteKind::Error, format!("Could not read {err}"), ""),
     }
 }
@@ -404,7 +427,7 @@ pub fn plain_entry(entry: &Entry, cwd: &str, state: &State) -> Option<RowBody> {
         Entry::Setup(setup) => Some(super::setup::line(setup, "")),
         Entry::Note(Note::AsyncQuestion { id }) => async_question(state, id),
         Entry::Turn(_) => None,
-        Entry::Note(n) => Some(RowBody::Note(note_row(n, None, cwd))),
+        Entry::Note(n) => note_body(n, None, cwd),
     }
 }
 

@@ -65,6 +65,8 @@ mod sidebar_capture;
 mod tab_strip_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod transcript_capture;
+#[cfg(all(test, target_os = "macos"))]
+mod voice_capture;
 mod waits;
 
 use crate::app::{Desk, Setup};

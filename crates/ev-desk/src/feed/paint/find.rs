@@ -20,7 +20,12 @@ use crate::feed::search::{Match, MatchSet};
 /// The text of a row a search reads, if the row has any.
 pub fn text_of(body: &RowBody) -> Option<&str> {
     match body {
-        RowBody::Text(block) if matches!(block.role, Role::User | Role::Answer) => {
+        RowBody::Text(block)
+            if matches!(
+                block.role,
+                Role::User | Role::Answer | Role::Said | Role::Voice
+            ) =>
+        {
             Some(&block.text)
         }
         RowBody::Output(chunk) => Some(chunk.text()),
@@ -89,6 +94,8 @@ mod tests {
             text: text.into(),
             live: false,
             interrupted: false,
+            from_voice: false,
+            opens: false,
         }
     }
 

@@ -1108,6 +1108,19 @@ impl FeedTab {
         self.view.surface().row_rect(hovered.head)
     }
 
+    /// The window y where the message `hovered` names ends, when Live Voice
+    /// handed it to the main thread.
+    pub(crate) fn delegated_bottom(&self, hovered: &Hovered) -> Option<f32> {
+        let surface = self.view.surface();
+        let (range, _) = self.message(surface.row_index(hovered.head)?)?;
+        let last = self.list.rows().get(range.end - 1)?;
+        let RowBody::Text(block) = &*last.body else {
+            return None;
+        };
+        let rect = surface.row_rect(last.id.0).filter(|_| block.from_voice)?;
+        Some(rect.y + rect.h)
+    }
+
     /// What answering the approval that waits asks of the reader, one
     /// fact a line (or none): the row of the approval paints again when
     /// it changes.

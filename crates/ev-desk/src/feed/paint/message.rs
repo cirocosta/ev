@@ -50,12 +50,16 @@ pub fn message_at(rows: &Tree<LiveRow>, at: usize) -> Option<(Range<usize>, Role
             role_of(&r.body) == Some(role) && r.depth == rows.get(at).map_or(0, |a| a.depth)
         })
     };
+    let opens = |index: usize| {
+        rows.get(index)
+            .is_some_and(|r| matches!(&*r.body, RowBody::Text(block) if block.opens))
+    };
     let mut start = at;
-    while start > 0 && at - start < SCAN && same(start - 1) {
+    while start > 0 && at - start < SCAN && !opens(start) && same(start - 1) {
         start -= 1;
     }
     let mut end = at + 1;
-    while end < rows.len() && end - at < SCAN && same(end) {
+    while end < rows.len() && end - at < SCAN && same(end) && !opens(end) {
         end += 1;
     }
     Some((start..end, role))

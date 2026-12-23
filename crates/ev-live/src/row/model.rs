@@ -148,6 +148,10 @@ pub enum Role {
     Answer,
     Thinking,
     Note,
+    /// The person's words in Live Voice, which the main thread did not get.
+    Said,
+    /// The voice's words in Live Voice.
+    Voice,
 }
 
 /// How a table column aligns.
@@ -349,6 +353,7 @@ pub enum LinkTarget {
 
 /// One block of Markdown or plain text, at most 40 lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent facts of one block
 pub struct TextBlock {
     pub role: Role,
     pub kind: BlockKind,
@@ -366,6 +371,11 @@ pub struct TextBlock {
     pub live: bool,
     /// The answer was cut short (set on its last block).
     pub interrupted: bool,
+    /// A user message that was said in Live Voice, which handed it to the
+    /// main thread.
+    pub from_voice: bool,
+    /// The first block of a user message: two messages in a row stay two.
+    pub opens: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -841,8 +851,8 @@ pub enum NoteKind {
     CompactRequested,
     Compact,
     Close,
+    /// Live Voice started or ended.
     Voice,
-    VoiceDelegation(RowId),
     /// An input nobody typed just then, which opens to its text; `detail`
     /// is what tells one from another while it is closed.
     Automatic(ev_protocol::WorkInput),

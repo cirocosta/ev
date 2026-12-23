@@ -10,15 +10,19 @@
 //! Context opens what the model received, and Collapse folds the turn to
 //! its line. Both work while the turn runs.
 
+use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect};
-use ev_ui::{Align, Anchor, Edges, Id, Style, Ui};
+use ev_ui::{Align, Anchor, Edges, Id, Role, Style, Ui};
 
 use crate::chrome::controls::{IconButton, icon_button};
 use crate::icons::{FloatMarks, Icon};
-use crate::theme::{radius, space};
+use crate::theme::{Styles, radius, slots, space};
 
 /// The id of the floating controls.
 const CONTROLS: &str = "message-controls";
+/// The id of the floating line under a delegated message.
+const DELEGATED: &str = "message-delegated";
+const SEE_SENT: &str = "See what was sent";
 
 fn copy_id(head: u64) -> Id {
     Id::new("copy").with(head)
@@ -49,7 +53,10 @@ pub enum TurnAct {
 /// Activation of a prompt's turn actions on screen, the latest one.
 pub fn turn_act(ui: &Ui, head: u64) -> Option<TurnAct> {
     let scope = ui.scoped(Id::new(CONTROLS));
-    let prompt = ui.last_click_order(Id::within(scope, Id::new("prompt").with(head)));
+    let sent = Id::within(ui.scoped(Id::new(DELEGATED)), Id::new("sent").with(head));
+    let prompt = ui
+        .last_click_order(Id::within(scope, Id::new("prompt").with(head)))
+        .max(ui.last_click_order(sent));
     let collapse = ui.last_click_order(Id::within(scope, Id::new("collapse").with(head)));
     match (prompt, collapse) {
         (Some(p), Some(c)) if c > p => Some(TurnAct::Collapse),
@@ -70,9 +77,54 @@ pub fn copy_focused(ui: &Ui, head: u64) -> bool {
 /// Whether the pointer is on the controls of the frame on screen: the
 /// message stays hovered while the pointer moves from it to them.
 pub fn pointer_on(ui: &Ui) -> bool {
-    ui.rect(Id::new(CONTROLS))
-        .zip(ui.input().pointer)
-        .is_some_and(|(rect, at): (Rect, Point)| rect.contains(at))
+    [CONTROLS, DELEGATED].into_iter().any(|float| {
+        ui.rect(Id::new(float))
+            .zip(ui.input().pointer)
+            .is_some_and(|(rect, at): (Rect, Point)| rect.contains(at))
+    })
+}
+
+/// The line under a message that Live Voice handed to the main thread. It
+/// takes no room from the feed: `bottom` is where the message ends and
+/// the gap to the next row begins, `right` the column's right edge.
+pub fn delegated(ui: &mut Ui, styles: &Styles, feed: Id, (right, bottom): (f32, f32), head: u64) {
+    let Some(area) = ui.rect(feed) else {
+        return;
+    };
+    if bottom < area.y {
+        return;
+    }
+    let corner = Anchor::Inside {
+        id: feed,
+        x: Align::End,
+        y: Align::Start,
+        offset: Point::new(right - (area.x + area.w), bottom - area.y),
+    };
+    // starts at the message's edge, so the pointer crosses no other row
+    let look = Style::row()
+        .padding(Edges {
+            top: space::S4,
+            ..Edges::xy(14.0, 0.0)
+        })
+        .gap(space::S4);
+    ui.floating_control(Id::new(DELEGATED), corner, feed, &look, |ui| {
+        ui.label(
+            Id::new("from"),
+            "Delegated from Live voice \u{b7}",
+            &styles.small,
+            false,
+        );
+        ui.clickable(
+            Id::new("sent").with(head),
+            Role::Button,
+            SEE_SENT,
+            &Style::row(),
+            |ui, _| {
+                let link = styles.small.with_paint(Paint::indexed(slots::LINK));
+                ui.label(Id::new("l"), SEE_SENT, &link, false);
+            },
+        );
+    });
 }
 
 // the narrower fallback fits the reserved 16-point gap above a message

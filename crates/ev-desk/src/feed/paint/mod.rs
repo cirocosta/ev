@@ -130,7 +130,8 @@ pub fn gap_above(row: &FeedRow) -> f32 {
         },
         RowBody::Text(b) if b.role == ev_live::row::model::Role::User => {
             match before {
-                Before::User => 0.0,
+                Before::User if row.prev_user() => 0.0,
+                Before::User | Before::Spoken => S12,
                 // the message of a session with no turn yet: as low as its
                 // turn's header will put it
                 Before::Other if row.nesting() > 0 => S48,
@@ -153,6 +154,12 @@ pub fn gap_above(row: &FeedRow) -> f32 {
         RowBody::Text(b) if b.role == Role::Note => match before {
             Before::Plan => S8,
             Before::Call | Before::Detail => S4,
+            _ => S24,
+        },
+        // a call reads as a conversation, closer than the blocks around it
+        RowBody::Text(b) if matches!(b.role, Role::Said | Role::Voice) => match before {
+            Before::Spoken => S12,
+            // the line under a delegated message floats in this gap
             _ => S24,
         },
         // the text of a thought: under its head, then between paragraphs
@@ -575,6 +582,14 @@ impl<'a, 'b> Canvas<'a, 'b> {
         (top, bottom): (bool, bool),
     ) {
         let quad = Instance::quad(rect, Paint::indexed(slot)).round_ends(radius, top, bottom);
+        self.cx.builder.back_at(mark, [quad]);
+    }
+
+    /// A rounded outline under what was added since `mark`.
+    pub fn outline_under(&mut self, mark: usize, rect: Rect, border: u8, radius: f32) {
+        let quad = Instance::quad(rect, Paint::indexed(slot::BACKGROUND))
+            .radius(radius)
+            .border(1.0, Paint::indexed(border));
         self.cx.builder.back_at(mark, [quad]);
     }
 

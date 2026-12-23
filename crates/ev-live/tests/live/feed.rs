@@ -440,7 +440,7 @@ fn shape(snap: &SessionSnap) -> String {
                     Role::User => 'U',
                     Role::Answer => 'A',
                     Role::Thinking => 'k',
-                    Role::Note => 'N',
+                    Role::Note | Role::Said | Role::Voice => 'N',
                 },
                 RowBody::Thinking(_) => 'K',
                 RowBody::Tool(_) => 'X',

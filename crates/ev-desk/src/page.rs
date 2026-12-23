@@ -738,6 +738,9 @@ impl Desk {
                         hovered.head,
                         hovered.role == ev_live::row::model::Role::Answer,
                     );
+                    if let Some(bottom) = tab.data.delegated_bottom(&hovered) {
+                        message::delegated(ui, &self.styles, Id::new("feed"), (at.0, bottom), hovered.head);
+                    }
                 }
                 if let Some(order) = keys.copy
                     && let Some(hover) = &response.hover

@@ -160,13 +160,6 @@ impl Desk {
                     self.decide_at(tab_index, approved);
                 }
             }
-            Hit::VoiceTurn => {
-                if let RowBody::Note(note) = &*row.body
-                    && let ev_live::row::NoteKind::VoiceDelegation(turn) = note.kind
-                {
-                    tab.data.show_row(turn.0);
-                }
-            }
             Hit::Context => {
                 // "Context" ends a turn's last line, which names its turn
                 if let RowBody::TurnEnd(end) = &*row.body {
