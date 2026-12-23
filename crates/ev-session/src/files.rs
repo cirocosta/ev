@@ -13,8 +13,7 @@ use std::{
     os::fd::OwnedFd,
 };
 
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
+#[derive(serde::Deserialize)]
 struct SaveRequest {
     path: String,
     content: String,

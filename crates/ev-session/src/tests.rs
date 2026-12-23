@@ -1507,6 +1507,10 @@ fn human_save_uncertain_record_still_invalidates_tools_and_releases_reservation(
     let tools = session.toolset();
     fs::write(root.join("editable"), "before").unwrap();
     let mut save = read_file(root.to_str().unwrap(), "editable").unwrap();
+    // a body without the text must not empty the file
+    save.as_object_mut().unwrap().remove("content");
+    assert!(session.save_file("editor", save.clone()).is_err());
+    assert_eq!(fs::read_to_string(root.join("editable")).unwrap(), "before");
     save["content"] = json!("human");
     lock(&session.inner).journal.fail_next_sync();
     assert_eq!(
