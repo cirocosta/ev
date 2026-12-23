@@ -7,7 +7,7 @@ account data, real provider, or physical device claims.
   one initial 503; Schedules missing. The subsequent main commit a46b05f8
   also removes internal assistant details, so that unrelated menu change is
   visible in the after capture.
-- after-menu.png: exact candidate f57b56ca, Schedules remains reachable
+- after-menu.png: exact candidate 9f2ae02b, Schedules remains reachable
   following the initial transient failure.
 - retry.png: exact candidate, second HTTP 503 after opening Schedules;
   the user can explicitly retry.
