@@ -23,6 +23,9 @@ pub struct PutOff {
 pub(crate) enum Tick {
     /// Nothing is left for a worker to do.
     Retire,
+    /// The grant ran out by this clock. A clock that ran ahead and is set
+    /// back revives it, so the worker stays, looking rarely.
+    Expired,
     /// Nothing is due.
     Waiting,
     Ran,
@@ -69,6 +72,7 @@ fn attempt(manager: &Manager, store: &ev_store::interval::Store, now: i64, slot:
         });
     let (next, reason) = match tick {
         Tick::Retire => return Next::Retire,
+        Tick::Expired => return Next::Back,
         Tick::Waiting => return Next::Again,
         Tick::Ran => {
             *crate::lock(slot) = None;
@@ -440,6 +444,41 @@ mod tests {
         let put_off = crate::lock(&slot).clone().unwrap();
         assert_eq!(put_off.at, 10);
         assert!(put_off.reason.contains("assistant"), "{}", put_off.reason);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_clock_that_runs_ahead_and_back_does_not_retire_the_worker() {
+        use crate::tests::private_config;
+        let root = std::env::temp_dir().join(format!("ev-runner-test-{}", crate::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
+        let store = ev_store::interval::Store::open(root.join("schedule.json"));
+        store.create(10, 60, 1).unwrap();
+        store
+            .grant(
+                &store.read().unwrap().unwrap(),
+                "scheduled".into(),
+                "a".repeat(32),
+                "b".repeat(32),
+                100,
+                0,
+            )
+            .unwrap();
+        let slot = Slot::default();
+        assert_ne!(attempt(&manager, &store, 10_000, &slot), Next::Retire);
+        assert!(crate::lock(&slot).is_none());
+        // the clock is set right again, and the run is due.
+        assert_eq!(attempt(&manager, &store, 10, &slot), Next::Again);
+        assert!(crate::lock(&slot).is_some(), "the run was not attempted");
+        store.revoke(&store.read().unwrap().unwrap()).unwrap();
+        assert_eq!(attempt(&manager, &store, 10_000, &slot), Next::Retire);
         manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
