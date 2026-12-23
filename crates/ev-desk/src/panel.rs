@@ -421,8 +421,7 @@ impl Desk {
         // far under 2^24 points once it is cut to the card
         #[allow(clippy::cast_possible_truncation)]
         let words = words.min(f64::from(most)) as f32;
-        panel.room = panel.room.max(words.ceil());
-        panel.room.clamp(LEAST, most).floor()
+        panel.room.max(words.ceil()).clamp(LEAST, most).floor()
     }
 
     fn panel_tab(&self) -> Option<usize> {
@@ -636,17 +635,24 @@ impl Desk {
         };
         let serial = tab.serial;
         let ready = tab.data.snapshot().status == ev_live::Status::Live;
+        let laid_out = tab.data.laid_out();
         let page = cx.rect(crate::pane_ops::pane_node(self.panes.command()));
         let reveal = cx.rect(Id::within(page_scope(serial), Id::new("reveal")));
         let (Some(page), Some(reveal)) = (page, reveal) else {
             return;
         };
+        if let Some(panel) = &mut self.panel {
+            panel.composer = page.h - reveal.h;
+        }
+        let wants = self.panel_wants(index);
         let Some(panel) = &mut self.panel else {
             return;
         };
-        panel.composer = page.h - reveal.h;
-        let at = panel.height.at;
-        if (ready && !panel.placed) || (self.panel_wants(index) - at).abs() > f32::EPSILON {
+        // rows not laid out yet can be estimated too high
+        if laid_out {
+            panel.room = wants;
+        }
+        if (ready && !panel.placed) || (wants - panel.height.at).abs() > f32::EPSILON {
             cx.request_frame();
         }
     }

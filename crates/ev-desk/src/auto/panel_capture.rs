@@ -98,6 +98,8 @@ impl Source for Fixture {
             let events =
                 events.map(|line| Signal::Event(serde_json::from_str(line).expect("event")));
             let origin = Signal::FollowOrigin(Arc::new(ev_live::DirectoryRoute::staged().0));
+            // the page is on screen before a server's answer comes
+            tokio::time::sleep(Duration::from_millis(50)).await;
             let first = [Signal::Connected, origin, Signal::Lineage("fixture".into())];
             let _ = out
                 .send(Batch::now(first.into_iter().chain(events).collect()))
@@ -208,6 +210,15 @@ fn open_under(talk: Talk, dark: bool, height: f32) -> Window {
     let (width, height) = (crate::panel::SIZE.0 as u16, height as u16);
     let mut window = Window::new(setup, width, height, dark);
     window.desk().panel_shown(true);
+    let started = std::time::Instant::now();
+    while talk != Talk::Without
+        && !(window.desk().tabs.iter())
+            .any(|tab| tab.data.snapshot().status == ev_live::Status::Live)
+    {
+        assert!(started.elapsed().as_secs() < 20, "no conversation");
+        window.draw();
+        std::thread::sleep(Duration::from_millis(1));
+    }
     settle(&mut window);
     window
 }
@@ -275,7 +286,10 @@ fn a_press_beside_the_card_is_a_click_elsewhere() {
 #[test]
 fn a_hidden_panel_has_seen_nothing() {
     let mut window = open(Talk::Short, false);
-    assert_eq!(asked(&mut window), ["seen assistant"]);
+    // once for each snapshot it was shown
+    let mut seen = asked(&mut window);
+    seen.dedup();
+    assert_eq!(seen, ["seen assistant"]);
     window.desk().panel_shown(false);
     let own = SessionKey::new("local", "assistant");
     let at = window.desk().tabs.find(&own).unwrap();
@@ -534,7 +548,8 @@ fn the_card_is_as_high_as_the_last_exchange() {
     long.desk().panel_shown(false);
     long.desk().panel_shown(true);
     settle(&mut long);
-    assert!((card(&mut long) - tall).abs() < 1.0);
+    let again = card(&mut long);
+    assert!((again - tall).abs() < 1.0, "{again} after {tall}");
 }
 
 /// The composer is the last thing on the card: it stays on a low screen.

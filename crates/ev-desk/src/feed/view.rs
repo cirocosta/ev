@@ -938,6 +938,11 @@ impl FeedTab {
         self.view.surface().content_extent()
     }
 
+    /// No message in view is still as estimated.
+    pub(crate) fn laid_out(&self) -> bool {
+        self.view.layout().is_some_and(|l| l.placeholders == 0)
+    }
+
     /// How high the last message of the reader and all after it are: all
     /// there is before the first. It looks for that message only when there
     /// are other rows than the last time.
