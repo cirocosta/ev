@@ -18,6 +18,10 @@ private func schedule(_ fields: String) throws -> Schedule {
         #""state":"active","next_run":1800000600,"interval":{"interval":600,"revision":1,"paused":false}"#,
         "Every 10 minutes until"
     ),
+    (
+        #""state":"paused","interval":{"interval":60,"revision":1,"paused":true}"#,
+        "Every minute until"
+    ),
     (#""kind":"ticker","state":"cancelled","error":"its session was archived""#, "Ended: its session was archived"),
 ])
 func aScheduleSaysWhenItRuns(fields: String, words: String) throws {
@@ -39,6 +43,16 @@ func aScheduleSaysWhatCameOfItsLastRun(observation: String, words: String) throw
     let last = try #require(try schedule(#""state":"active","# + run).lastRun(now: now))
     #expect(last.text.hasSuffix(words), "\(last.text)")
     #expect(last.failed == (words == "failed"))
+}
+
+@Test func whatStillRunsIsListedFirst() throws {
+    let rows = [
+        try schedule(#""kind":"timer","state":"done","expires":5"#),
+        try schedule(#""kind":"timer","state":"active","next_run":20"#),
+        try schedule(#""kind":"timer","state":"cancelled","expires":9"#),
+        try schedule(#""state":"active","next_run":10"#),
+    ]
+    #expect(rows.nextFirst.map { $0.nextRun ?? $0.expires } == [10, 20, 9, 5])
 }
 
 /// A timer has one run: there is nothing to pause.

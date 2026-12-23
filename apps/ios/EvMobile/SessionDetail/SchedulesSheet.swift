@@ -31,7 +31,7 @@ final class SessionSchedules {
         do {
             let loaded = try await client.schedules(of: session)
             guard !Task.isCancelled else { return }
-            rows = loaded
+            rows = loaded?.nextFirst
             canOpen = loaded != nil
             notice = nil
         } catch {
@@ -199,7 +199,7 @@ extension Schedule {
 
     func when(now: Date = .now) -> String {
         let at = { (epoch: Int64?) in epoch.map { Self.moment($0, now: now) } ?? "an unknown time" }
-        let every = Self.period.string(from: TimeInterval(interval?.seconds ?? 0)).map { "Every \($0)" } ?? "Repeats"
+        let every = "Every \(Self.period(interval?.seconds ?? 0))"
         switch state {
         case "active":
             let waits = putOff != nil && nextRun.map { TimeInterval($0) < now.timeIntervalSince1970 } == true
@@ -240,10 +240,24 @@ extension Schedule {
         return date.formatted(date: isToday ? .omitted : .abbreviated, time: .shortened)
     }
 
-    private static let period: DateComponentsFormatter = {
+    /// How it reads after "Every": "minute", "10 minutes".
+    private static func period(_ seconds: Int64) -> String {
         let formatter = DateComponentsFormatter()
         formatter.allowedUnits = [.day, .hour, .minute, .second]
         formatter.unitsStyle = .full
-        return formatter
-    }()
+        let text = formatter.string(from: TimeInterval(seconds)) ?? ""
+        return text.hasPrefix("1 ") && !text.contains(",") ? String(text.dropFirst(2)) : text
+    }
+}
+
+extension [Schedule] {
+    /// What can still run, the next first, then what ended last.
+    var nextFirst: [Schedule] {
+        filter(\.canRun).sorted { ($0.nextRun ?? .max) < ($1.nextRun ?? .max) }
+            + filter { !$0.canRun }.sorted { $0.lastDue > $1.lastDue }
+    }
+}
+
+private extension Schedule {
+    var lastDue: Int64 { history?.last?.run.occurrence.due ?? expires ?? 0 }
 }
