@@ -418,7 +418,7 @@ impl Manager {
                 self.compose(&session, cancel, timed_out, progress)
             })
         } else {
-            self.compose(&session, &attempt.cancel, &AtomicBool::new(true), progress)
+            self.compose(&session, &attempt.cancel, &AtomicBool::new(false), progress)
         };
         drop(attempt);
         if result.is_ok() {

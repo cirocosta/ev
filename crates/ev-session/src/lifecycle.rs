@@ -366,20 +366,10 @@ impl Manager {
     }
 
     pub fn fork(&self, source: &str, target: &str, seq: u64) -> Result<Arc<Session>> {
-        self.fork_checked(source, target, seq, None)
+        self.fork_with_labels(source, target, seq, None, None)
     }
 
     /// Require the source incarnation if supplied, including on a target retry.
-    pub fn fork_checked(
-        &self,
-        source: &str,
-        target: &str,
-        seq: u64,
-        expected: Option<&str>,
-    ) -> Result<Arc<Session>> {
-        self.fork_with_labels(source, target, seq, expected, None)
-    }
-
     pub fn fork_with_labels(
         &self,
         source: &str,
@@ -1765,11 +1755,7 @@ impl Session {
         ))
     }
 
-    pub(crate) fn close_preflighted(
-        &self,
-        client: &str,
-        archive: Option<ArchiveRequest>,
-    ) -> Result<()> {
+    fn close_preflighted(&self, client: &str, archive: Option<ArchiveRequest>) -> Result<()> {
         let owner = self.settle_close(lock(&self.inner), client, archive)?;
         self.release_closed(owner)
     }
@@ -2862,7 +2848,7 @@ mod tests {
         assert!(
             fixture
                 .manager
-                .fork_checked(&id, &target, boundary, Some("missing-proof"))
+                .fork_with_labels(&id, &target, boundary, Some("missing-proof"), None)
                 .is_err()
         );
         let fork = fixture.manager.fork(&id, &target, boundary).unwrap();
@@ -2883,7 +2869,7 @@ mod tests {
         assert!(
             fixture
                 .manager
-                .fork_checked(&id, &target, boundary, Some("missing-proof"))
+                .fork_with_labels(&id, &target, boundary, Some("missing-proof"), None)
                 .is_err()
         );
         fixture.manager.fork(&id, &target, boundary).unwrap();
@@ -3100,7 +3086,7 @@ mod tests {
                 assert!(
                     fixture
                         .manager
-                        .fork_checked(&id, &target, boundary, Some(&expected))
+                        .fork_with_labels(&id, &target, boundary, Some(&expected), None)
                         .is_err()
                 );
                 fixture.manager.fork(&id, &target, boundary).unwrap();
