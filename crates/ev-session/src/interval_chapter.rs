@@ -1,5 +1,6 @@
 //! Resolve a schedule's standing assistant without creating or repairing chapters.
-use crate::input::{bound_input, check_resubmitted_input, recorded};
+use crate::input::{check_resubmitted_input, recorded};
+use crate::interval_admission::bound_input;
 use crate::interval_runner::Tick;
 use crate::{
     Admission, IntervalDispatchError as DispatchError, Manager, Result, Session, SessionError,

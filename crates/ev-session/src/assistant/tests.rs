@@ -249,7 +249,7 @@ fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
                 )
                 .unwrap();
             if matches!(case, "admitted" | "mismatched") {
-                let mut value = json!(crate::input::bound_input(&binding));
+                let mut value = json!(crate::interval_admission::bound_input(&binding));
                 if case == "mismatched" {
                     value["text"] = json!("different payload");
                 }
@@ -394,7 +394,7 @@ fn a_bound_run_survives_a_restart_and_a_cancel_counts_it_once() {
             &chapter,
             "input",
             "input",
-            json!(crate::input::bound_input(&binding)),
+            json!(crate::interval_admission::bound_input(&binding)),
         );
         record(
             &chapter,
