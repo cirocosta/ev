@@ -500,7 +500,6 @@ fn commit_shas(
     );
 }
 
-#[allow(clippy::too_many_lines)] // commit list and its inspector share the row selection
 fn history(
     ui: &mut Ui,
     styles: &Styles,
@@ -518,283 +517,11 @@ fn history(
     ui.container(Id::new("history-body"), &body, |ui| {
         let list = Style::column().size(Sizing::GROW, Sizing::GROW);
         ui.container(Id::new("commit-list"), &list, |ui| {
-            ui.container(Id::new("search-row"), &bar(), |ui| {
-                if let Some(repo) = &rv.repo {
-                    let mut scope = |line: &str| {
-                        text(
-                            ui,
-                            styles,
-                            "history-scope",
-                            line,
-                            Type::UI,
-                            role::TEXT_2,
-                            false,
-                        );
-                    };
-                    match (&repo.branch, &repo.head) {
-                        (Some(branch), _) => scope(ref_label(branch)),
-                        (None, Some(id)) => {
-                            written(format_args!("HEAD ({})", short_id(id)), scope);
-                        }
-                        (None, None) => scope("HEAD"),
-                    }
-                }
-                let field = field(ui, styles);
-                let search = ui.text_field(
-                    Id::new("search"),
-                    &mut rv.search,
-                    "Search commit messages…",
-                    &field,
-                );
-                if search.changed || search.submitted {
-                    rv.search_changed(ui, search.submitted);
-                }
-            });
-            rule(ui, "search-edge", false);
-            if rv.worktree_summary_unavailable {
-                let message = if rv.worktree_rows == [0; 3] {
-                    "Worktree changes are unavailable."
-                } else {
-                    "Worktree changes are unavailable. Showing last known counts."
-                };
-                ui.container(Id::new("worktree-summary-status"), &bar(), |ui| {
-                    text(ui, styles, "status", message, Type::UI, role::DANGER, true);
-                });
-            }
-            let searching = !rv.search.text().trim().is_empty();
-            let repo = rv.repo.as_ref();
-            let id = Id::new("history-list");
-            let len = rv.history.commits.len();
-            if rv.history_reset_scroll {
-                ui.set_scroll_offset(id, 0.0);
-                rv.history_reset_scroll = false;
-            }
-            // new commits come in above a reader who scrolled down
-            let added = std::mem::take(&mut rv.history_added);
-            let offset = ui.scroll_offset_of(id);
-            if added > 0 && offset > 0.0 {
-                ui.set_scroll_offset(id, offset + rows::height(added, HISTORY_ROW));
-            }
-            // Worktree rows and commits share one scroll coordinate space.
-            let prefix_rows = if searching {
-                0
-            } else {
-                rv.worktree_rows.iter().filter(|&&count| count != 0).count()
-            };
-            let visible = rows::near(ui, id, prefix_rows + len, HISTORY_ROW);
-            let rows =
-                visible.start.saturating_sub(prefix_rows)..visible.end.saturating_sub(prefix_rows);
-            rv.graph.clip = Some(ui.scoped(id));
-            ui.scroll(id, &list, |ui| {
-                if !searching && rows.start == 0 {
-                    let lane = rv.graph.width(if wide { 8 } else { 4 });
-                    for (row_side, mark) in WorktreeSide::ALL.into_iter().zip(["○", "◇", "!"]) {
-                        let count = rv.worktree_rows[row_side as usize];
-                        if count == 0 {
-                            continue;
-                        }
-                        let label = row_side.label();
-                        let key = Id::new(label);
-                        // the mark stands in the lane of the commit dots below
-                        let row = Style::row()
-                            .size(Sizing::GROW, Sizing::Fixed(HISTORY_ROW))
-                            .padding(Edges::xy(space::S12, 0.0))
-                            .gap(space::S12)
-                            .align(Align::Start, Align::Center)
-                            .radius(radius::CONTROL);
-                        let row = selectable(ui, row, ui.scoped(key), side == Some(row_side));
-                        if ui
-                            .control(key, Role::Button, label, &row, |ui, _| {
-                                let cell = Style::row()
-                                    .size(lane.map_or(Sizing::FIT, Sizing::Fixed), Sizing::FIT)
-                                    .align(Align::Center, Align::Center);
-                                ui.container(Id::new("lane"), &cell, |ui| {
-                                    text(ui, styles, "mark", mark, Type::MONO, role::BLUE, false);
-                                });
-                                text(ui, styles, "label", label, Type::UI, role::TEXT, false);
-                                spacer(ui);
-                                let files = if count == 1 { "file" } else { "files" };
-                                written(format_args!("{count} {files}"), |line| {
-                                    text(
-                                        ui,
-                                        styles,
-                                        "count",
-                                        line,
-                                        Type::CAPTION,
-                                        role::TEXT_2,
-                                        false,
-                                    );
-                                });
-                            })
-                            .clicked()
-                        {
-                            // the first press shows the files beside the list
-                            if !wide || side == Some(row_side) {
-                                open = Some(super::OpenReview::Worktree(row_side, None));
-                            }
-                            picked = Some(Picked::Side(row_side));
-                        }
-                    }
-                }
-                let skipped = if rows.start == 0 {
-                    0
-                } else {
-                    prefix_rows + rows.start
-                };
-                rows::skipped(ui, "before", skipped, HISTORY_ROW, 0.0);
-                for index in rows.clone() {
-                    let PreparedCommit {
-                        meta: commit, by, ..
-                    } = &rv.history.commits[index];
-                    let head = repo.and_then(|repo| repo.head.as_deref()) == Some(&commit.id);
-                    let branch = repo.and_then(|repo| {
-                        repo.refs
-                            .iter()
-                            .find(|r| r.commit == commit.id && r.name.starts_with("refs/heads/"))
-                    });
-                    let refs = if head {
-                        "HEAD"
-                    } else {
-                        branch.map_or("", |r| ref_label(&r.name))
-                    };
-                    let row = Style::row()
-                        .size(Sizing::GROW, Sizing::Fixed(HISTORY_ROW))
-                        .padding(Edges::xy(space::S12, 0.0))
-                        .gap(space::S8)
-                        .align(Align::Start, Align::Center)
-                        .radius(radius::CONTROL);
-                    let id = Id::within(Id::new("commit"), Id::new(&commit.id));
-                    let pick = Id::new("pick");
-                    let pick_id = Id::within(ui.scoped(id), pick);
-                    let selected = !unknown && side.is_none() && rv.history.selected == index;
-                    let row = selectable(ui, row, pick_id, selected);
-                    ui.container(id, &row, |ui| {
-                        let nav = Style::row()
-                            .grow()
-                            .gap(space::S12)
-                            .align(Align::Start, Align::Center)
-                            .radius(radius::CONTROL);
-                        let response =
-                            ui.control(pick, Role::Button, &commit.subject, &nav, |ui, _| {
-                                if !searching
-                                    && let Some(width) = rv.graph.width(if wide { 8 } else { 4 })
-                                {
-                                    let graph = Id::new("lane");
-                                    rv.graph.marks.push((ui.scoped(graph), index));
-                                    ui.container(
-                                        graph,
-                                        &Style::row().size(Sizing::Fixed(width), Sizing::GROW),
-                                        |_| {},
-                                    );
-                                } else {
-                                    text(
-                                        ui,
-                                        styles,
-                                        "dot",
-                                        "●",
-                                        Type::MONO,
-                                        if head { role::BLUE } else { role::TEXT_3 },
-                                        false,
-                                    );
-                                }
-                                ui.container(
-                                    Id::new("summary"),
-                                    &Style::column().size(Sizing::GROW, Sizing::FIT),
-                                    |ui| {
-                                        text(
-                                            ui,
-                                            styles,
-                                            "subject",
-                                            &commit.subject,
-                                            Type::UI,
-                                            role::TEXT,
-                                            false,
-                                        );
-                                        let between = if refs.is_empty() { "" } else { " · " };
-                                        written(format_args!("{by}{between}{refs}"), |line| {
-                                            text(
-                                                ui,
-                                                styles,
-                                                "meta",
-                                                line,
-                                                Type::CAPTION,
-                                                role::TEXT_2,
-                                                false,
-                                            );
-                                        });
-                                    },
-                                );
-                            });
-                        if response.clicked() {
-                            picked = Some(Picked::Commit(index));
-                            if !wide {
-                                open = Some(super::OpenReview::Commit(OpenCommit {
-                                    id: commit.id.clone(),
-                                    file: None,
-                                    split: false,
-                                }));
-                            }
-                        }
-                        rv.sha_copy.button(
-                            ui,
-                            styles,
-                            clipboard,
-                            "Copy full commit SHA",
-                            &commit.id,
-                        );
-                    });
-                }
-                rows::skipped(ui, "after", len - rows.end, HISTORY_ROW, 0.0);
-                if rv.history.commits.is_empty() && rv.error.is_none() {
-                    state(
-                        ui,
-                        styles,
-                        if !rv.history.loaded {
-                            "Loading history…"
-                        } else if !searching {
-                            "No commits yet."
-                        } else {
-                            "No commits match."
-                        },
-                    );
-                }
-                if rv.history.next.is_some()
-                    && button(
-                        ui,
-                        styles,
-                        None,
-                        Id::new("older"),
-                        Button::new(Kind::Ghost, "Load older commits"),
-                    )
-                {
-                    rv.more = true;
-                }
-            });
+            history_controls(ui, styles, rv);
+            picked = history_list(ui, styles, rv, clipboard, wide);
         });
         if wide && (!rv.history.commits.is_empty() || side.is_some()) {
-            let grip = Id::new("inspector-divider");
-            let max = width - HISTORY_LIST_MIN - HISTORY_GRIP - 1.0;
-            let mut style = Style::row()
-                .size(Sizing::Fixed(HISTORY_GRIP), Sizing::GROW)
-                .cursor(ev_host::Cursor::ResizeHorizontal);
-            if rv.inspector_drag.is_some() || ui.hovered() == Some(ui.scoped(grip)) {
-                style = style.fill(Paint::indexed(role::FILL_2));
-            }
-            let drag = ui.drag_handle(grip, &style).drag();
-            rule(ui, "inspector-edge", true);
-            if let Some(drag) = drag {
-                let start = *rv
-                    .inspector_drag
-                    .get_or_insert(rv.inspector_width.clamp(INSPECTOR_MIN, max));
-                rv.inspector_width =
-                    (start + drag.start.x - drag.current.x).clamp(INSPECTOR_MIN, max);
-                if drag.ended {
-                    rv.inspector_drag = None;
-                }
-            } else {
-                rv.inspector_drag = None;
-            }
-            let panel = rv.inspector_width.clamp(INSPECTOR_MIN, max);
+            let panel = inspector_divider(ui, rv, width);
             if let Some(side) = side {
                 rv.inspecting = true;
                 if let Some(asked) = side_inspector(ui, styles, rv, side, panel) {
@@ -817,9 +544,20 @@ fn history(
             Picked::Commit(index) => {
                 rv.history.selected = index;
                 rv.history.pick = Pick::Commit;
+                if !wide {
+                    open = Some(super::OpenReview::Commit(OpenCommit {
+                        id: rv.history.commits[index].meta.id.clone(),
+                        file: None,
+                        split: false,
+                    }));
+                }
             }
-            Picked::Side(side) => {
-                rv.history.pick = Pick::Side(side);
+            Picked::Side(pressed) => {
+                // the first press shows the files beside the list
+                if !wide || side == Some(pressed) {
+                    open = Some(super::OpenReview::Worktree(pressed, None));
+                }
+                rv.history.pick = Pick::Side(pressed);
                 if wide {
                     // read the files now, not at the next idle poll
                     rv.live_after = None;
@@ -830,6 +568,313 @@ fn history(
         ui.request_frame();
     }
     open
+}
+
+/// The uncommitted sides and the commits. Returns the row pressed.
+fn history_list(
+    ui: &mut Ui,
+    styles: &Styles,
+    rv: &mut Review,
+    clipboard: &mut FeedClipboard,
+    wide: bool,
+) -> Option<Picked> {
+    let mut picked = None;
+    let side = rv.selected_side();
+    let unknown = rv.side_unknown();
+    let searching = !rv.search.text().trim().is_empty();
+    let id = Id::new("history-list");
+    let len = rv.history.commits.len();
+    if rv.history_reset_scroll {
+        ui.set_scroll_offset(id, 0.0);
+        rv.history_reset_scroll = false;
+    }
+    // new commits come in above a reader who scrolled down
+    let added = std::mem::take(&mut rv.history_added);
+    let offset = ui.scroll_offset_of(id);
+    if added > 0 && offset > 0.0 {
+        ui.set_scroll_offset(id, offset + rows::height(added, HISTORY_ROW));
+    }
+    // Worktree rows and commits share one scroll coordinate space.
+    let prefix_rows = if searching {
+        0
+    } else {
+        rv.worktree_rows.iter().filter(|&&count| count != 0).count()
+    };
+    let visible = rows::near(ui, id, prefix_rows + len, HISTORY_ROW);
+    let rows = visible.start.saturating_sub(prefix_rows)..visible.end.saturating_sub(prefix_rows);
+    rv.graph.clip = Some(ui.scoped(id));
+    let lane = if searching {
+        None
+    } else {
+        rv.graph.width(if wide { 8 } else { 4 })
+    };
+    ui.scroll(
+        id,
+        &Style::column().size(Sizing::GROW, Sizing::GROW),
+        |ui| {
+            if !searching && rows.start == 0 {
+                for row_side in WorktreeSide::ALL {
+                    let count = rv.worktree_rows[row_side as usize];
+                    if count == 0 {
+                        continue;
+                    }
+                    let selected = side == Some(row_side);
+                    if worktree_row(ui, styles, row_side, count, lane, selected) {
+                        picked = Some(Picked::Side(row_side));
+                    }
+                }
+            }
+            let skipped = if rows.start == 0 {
+                0
+            } else {
+                prefix_rows + rows.start
+            };
+            rows::skipped(ui, "before", skipped, HISTORY_ROW, 0.0);
+            for index in rows.clone() {
+                let selected = !unknown && side.is_none() && rv.history.selected == index;
+                if commit_row(ui, styles, rv, clipboard, index, lane, selected) {
+                    picked = Some(Picked::Commit(index));
+                }
+            }
+            rows::skipped(ui, "after", len - rows.end, HISTORY_ROW, 0.0);
+            if rv.history.commits.is_empty() && rv.error.is_none() {
+                state(
+                    ui,
+                    styles,
+                    if !rv.history.loaded {
+                        "Loading history…"
+                    } else if !searching {
+                        "No commits yet."
+                    } else {
+                        "No commits match."
+                    },
+                );
+            }
+            if rv.history.next.is_some()
+                && button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new("older"),
+                    Button::new(Kind::Ghost, "Load older commits"),
+                )
+            {
+                rv.more = true;
+            }
+        },
+    );
+    picked
+}
+
+/// What the list shows, its search, and why the counts may be old.
+fn history_controls(ui: &mut Ui, styles: &Styles, rv: &mut Review) {
+    ui.container(Id::new("search-row"), &bar(), |ui| {
+        if let Some(repo) = &rv.repo {
+            let mut scope = |line: &str| {
+                text(
+                    ui,
+                    styles,
+                    "history-scope",
+                    line,
+                    Type::UI,
+                    role::TEXT_2,
+                    false,
+                );
+            };
+            match (&repo.branch, &repo.head) {
+                (Some(branch), _) => scope(ref_label(branch)),
+                (None, Some(id)) => {
+                    written(format_args!("HEAD ({})", short_id(id)), scope);
+                }
+                (None, None) => scope("HEAD"),
+            }
+        }
+        let field = field(ui, styles);
+        let search = ui.text_field(
+            Id::new("search"),
+            &mut rv.search,
+            "Search commit messages…",
+            &field,
+        );
+        if search.changed || search.submitted {
+            rv.search_changed(ui, search.submitted);
+        }
+    });
+    rule(ui, "search-edge", false);
+    if rv.worktree_summary_unavailable {
+        let message = if rv.worktree_rows == [0; 3] {
+            "Worktree changes are unavailable."
+        } else {
+            "Worktree changes are unavailable. Showing last known counts."
+        };
+        ui.container(Id::new("worktree-summary-status"), &bar(), |ui| {
+            text(ui, styles, "status", message, Type::UI, role::DANGER, true);
+        });
+    }
+}
+
+/// One uncommitted side above the commits. Returns whether it was pressed.
+fn worktree_row(
+    ui: &mut Ui,
+    styles: &Styles,
+    side: WorktreeSide,
+    count: usize,
+    lane: Option<f32>,
+    selected: bool,
+) -> bool {
+    let label = side.label();
+    let key = Id::new(label);
+    let mark = match side {
+        WorktreeSide::Unstaged => "○",
+        WorktreeSide::Staged => "◇",
+        WorktreeSide::Conflicted => "!",
+    };
+    // the mark stands in the lane of the commit dots below
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(HISTORY_ROW))
+        .padding(Edges::xy(space::S12, 0.0))
+        .gap(space::S12)
+        .align(Align::Start, Align::Center)
+        .radius(radius::CONTROL);
+    let row = selectable(ui, row, ui.scoped(key), selected);
+    ui.control(key, Role::Button, label, &row, |ui, _| {
+        let cell = Style::row()
+            .size(lane.map_or(Sizing::FIT, Sizing::Fixed), Sizing::FIT)
+            .align(Align::Center, Align::Center);
+        ui.container(Id::new("lane"), &cell, |ui| {
+            text(ui, styles, "mark", mark, Type::MONO, role::BLUE, false);
+        });
+        text(ui, styles, "label", label, Type::UI, role::TEXT, false);
+        spacer(ui);
+        let files = if count == 1 { "file" } else { "files" };
+        written(format_args!("{count} {files}"), |line| {
+            text(
+                ui,
+                styles,
+                "count",
+                line,
+                Type::CAPTION,
+                role::TEXT_2,
+                false,
+            );
+        });
+    })
+    .clicked()
+}
+
+/// One commit. Returns whether it was pressed.
+fn commit_row(
+    ui: &mut Ui,
+    styles: &Styles,
+    rv: &mut Review,
+    clipboard: &mut FeedClipboard,
+    index: usize,
+    lane: Option<f32>,
+    selected: bool,
+) -> bool {
+    let PreparedCommit {
+        meta: commit, by, ..
+    } = &rv.history.commits[index];
+    let repo = rv.repo.as_ref();
+    let head = repo.and_then(|repo| repo.head.as_deref()) == Some(&commit.id);
+    let branch = repo.and_then(|repo| {
+        repo.refs
+            .iter()
+            .find(|r| r.commit == commit.id && r.name.starts_with("refs/heads/"))
+    });
+    let refs = if head {
+        "HEAD"
+    } else {
+        branch.map_or("", |r| ref_label(&r.name))
+    };
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(HISTORY_ROW))
+        .padding(Edges::xy(space::S12, 0.0))
+        .gap(space::S8)
+        .align(Align::Start, Align::Center)
+        .radius(radius::CONTROL);
+    let id = Id::within(Id::new("commit"), Id::new(&commit.id));
+    let pick = Id::new("pick");
+    let pick_id = Id::within(ui.scoped(id), pick);
+    let row = selectable(ui, row, pick_id, selected);
+    let mut pressed = false;
+    ui.container(id, &row, |ui| {
+        let nav = Style::row()
+            .grow()
+            .gap(space::S12)
+            .align(Align::Start, Align::Center)
+            .radius(radius::CONTROL);
+        let response = ui.control(pick, Role::Button, &commit.subject, &nav, |ui, _| {
+            if let Some(width) = lane {
+                let graph = Id::new("lane");
+                rv.graph.marks.push((ui.scoped(graph), index));
+                ui.container(
+                    graph,
+                    &Style::row().size(Sizing::Fixed(width), Sizing::GROW),
+                    |_| {},
+                );
+            } else {
+                text(
+                    ui,
+                    styles,
+                    "dot",
+                    "●",
+                    Type::MONO,
+                    if head { role::BLUE } else { role::TEXT_3 },
+                    false,
+                );
+            }
+            ui.container(
+                Id::new("summary"),
+                &Style::column().size(Sizing::GROW, Sizing::FIT),
+                |ui| {
+                    text(
+                        ui,
+                        styles,
+                        "subject",
+                        &commit.subject,
+                        Type::UI,
+                        role::TEXT,
+                        false,
+                    );
+                    let between = if refs.is_empty() { "" } else { " · " };
+                    written(format_args!("{by}{between}{refs}"), |line| {
+                        text(ui, styles, "meta", line, Type::CAPTION, role::TEXT_2, false);
+                    });
+                },
+            );
+        });
+        rv.sha_copy
+            .button(ui, styles, clipboard, "Copy full commit SHA", &commit.id);
+        pressed = response.clicked();
+    });
+    pressed
+}
+
+/// The grip between the list and the inspector. Returns the inspector's width.
+fn inspector_divider(ui: &mut Ui, rv: &mut Review, width: f32) -> f32 {
+    let grip = Id::new("inspector-divider");
+    let max = width - HISTORY_LIST_MIN - HISTORY_GRIP - 1.0;
+    let mut style = Style::row()
+        .size(Sizing::Fixed(HISTORY_GRIP), Sizing::GROW)
+        .cursor(ev_host::Cursor::ResizeHorizontal);
+    if rv.inspector_drag.is_some() || ui.hovered() == Some(ui.scoped(grip)) {
+        style = style.fill(Paint::indexed(role::FILL_2));
+    }
+    let drag = ui.drag_handle(grip, &style).drag();
+    rule(ui, "inspector-edge", true);
+    if let Some(drag) = drag {
+        let start = *rv
+            .inspector_drag
+            .get_or_insert(rv.inspector_width.clamp(INSPECTOR_MIN, max));
+        rv.inspector_width = (start + drag.start.x - drag.current.x).clamp(INSPECTOR_MIN, max);
+        if drag.ended {
+            rv.inspector_drag = None;
+        }
+    } else {
+        rv.inspector_drag = None;
+    }
+    rv.inspector_width.clamp(INSPECTOR_MIN, max)
 }
 
 #[derive(Clone, Copy)]
