@@ -1,5 +1,5 @@
-//! One prepared patch entering a loaded Pinned or Walk stack. The sample
-//! includes the shared Diff and Surface adoption, before layout or paint.
+//! What a long review costs before layout or paint: the split format, a
+//! patch built by the worker, a patch let go, and patches that arrive.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -7,7 +7,7 @@ use ev_draw::arena::{Arena, HeapBlocks};
 use ev_draw::atlas::Atlas;
 use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
 use ev_gauge::{Case, Run};
-use ev_host::{Appearance, Time, Waker};
+use ev_host::{Appearance, Waker};
 use ev_protocol::{
     DiffFacts, Hunk,
     git_review::{File, FileStatus, Patch},
@@ -18,31 +18,18 @@ use ev_ui::{
 };
 
 use super::diff::{Diff, PreparedPatch};
-use super::{Received, Review};
 
 mod arrival;
 pub(crate) use arrival::CASES as ARRIVAL_CASES;
 
 pub(crate) const CASES: &[Case] = &[
-    Case::new("desk.review_stack_end_1k", 0, adopt::<10, false>).report_only(),
-    Case::new("desk.review_stack_above_1k", 0, adopt::<10, true>).report_only(),
-    Case::new("desk.review_stack_end_10k", 0, adopt::<100, false>).report_only(),
-    Case::new("desk.review_stack_above_10k", 0, adopt::<100, true>).report_only(),
-    Case::new("desk.review_stack_end_50k", 0, adopt::<500, false>).report_only(),
-    Case::new("desk.review_stack_above_50k", 0, adopt::<500, true>).report_only(),
-    Case::new("desk.review_files_50", 0, sweep::<50, false>).report_only(),
-    Case::new("desk.review_files_500", 0, sweep::<500, false>).report_only(),
-    Case::new("desk.review_files_5000", 0, sweep::<5000, false>).report_only(),
-    Case::new("desk.review_split_50", 0, sweep::<50, true>).report_only(),
-    Case::new("desk.review_split_500", 0, sweep::<500, true>).report_only(),
-    Case::new("desk.review_split_5000", 0, sweep::<5000, true>).report_only(),
+    Case::new("desk.review_split_50", 0, split::<50>).report_only(),
+    Case::new("desk.review_split_500", 0, split::<500>).report_only(),
+    Case::new("desk.review_split_5000", 0, split::<5000>).report_only(),
     Case::new("desk.review_compare_split_50k", 0, comparison).report_only(),
     Case::new("desk.review_retired_payload", 0, retired_payload).report_only(),
     Case::new("desk.review_worker_adopt", 0, worker_adopt).report_only(),
 ];
-
-// Six context lines, 46 replacements, one hunk header, one file header.
-const ROWS_PER_FILE: u16 = 100;
 
 fn context() -> Context {
     let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
@@ -65,6 +52,8 @@ fn context() -> Context {
     }
 }
 
+/// Six context lines, 46 replacements, one row for the line skipped before
+/// the hunk, one file header.
 fn patch(file: &File) -> PreparedPatch {
     patch_rows(file, 100)
 }
@@ -83,9 +72,9 @@ fn patch_rows(file: &File, rows: usize) -> PreparedPatch {
         diff: DiffFacts {
             path: file.path.clone(),
             hunks: vec![Hunk {
-                old_start: 1,
+                old_start: 2,
                 old_lines: (edits + contexts) as u64,
-                new_start: 1,
+                new_start: 2,
                 new_lines: (edits + contexts) as u64,
                 section: String::new(),
                 lines,
@@ -94,70 +83,6 @@ fn patch_rows(file: &File, rows: usize) -> PreparedPatch {
         },
         ..Patch::default()
     })
-}
-
-fn adopt<const LOADED: u16, const ABOVE: bool>(run: &mut Run) {
-    let cx = context();
-    let loaded = usize::from(LOADED);
-    let held = if ABOVE { 0 } else { loaded };
-    let files: Vec<_> = (0..=loaded)
-        .map(|index| File {
-            path: if index == held {
-                "held.txt".to_owned()
-            } else {
-                format!("file-{index:04}.txt")
-            },
-            status: FileStatus::Modified,
-            added: 46,
-            removed: 46,
-            binary: false,
-            mode: None,
-            unreadable_path: false,
-        })
-        .collect();
-    let mut patches: super::StackPatches = files
-        .iter()
-        .enumerate()
-        .filter(|&(index, _)| index != held)
-        .map(|(index, file)| (index, patch(file)))
-        .collect();
-    let mut arriving = patch(&files[held]);
-
-    // the held file's heading already exists before the patch arrives
-    let expected_rows = loaded * usize::from(ROWS_PER_FILE) + 1;
-    let added_rows = usize::from(ROWS_PER_FILE - 1);
-    for _ in 0..41 {
-        let mut diff = Diff::new(&cx);
-        diff.show_stack(&files, &patches, false, false);
-        assert!(!diff.patch_ready(held));
-        let id = diff.heading_id(loaded / 2).expect("middle heading");
-        let surface = diff.view.surface_mut();
-        assert_eq!(surface.len(), expected_rows);
-        let top = surface.row_content_top(id).expect("anchor top");
-        surface.set_external_offset(top);
-        let anchor = Anchor::Row { id, offset: 0.0 };
-        assert_eq!(surface.anchor(), anchor);
-
-        patches.insert(held, arriving);
-        run.sample(|| diff.show_stack(&files, &patches, false, false));
-        arriving = patches.remove(&held).expect("arriving patch");
-
-        assert!(diff.patch_ready(held));
-        let surface = diff.view.surface();
-        assert_eq!(surface.len(), expected_rows + added_rows);
-        assert_eq!(surface.anchor(), anchor);
-        let after = surface.row_content_top(id).expect("surviving anchor top");
-        if ABOVE {
-            assert!(after > top);
-        } else {
-            assert!((after - top).abs() < 1e-6);
-        }
-    }
-    run.note(
-        "resident_rows",
-        f64::from(LOADED) * f64::from(ROWS_PER_FILE) + 1.0,
-    );
-    run.note("adopted_rows", f64::from(ROWS_PER_FILE - 1));
 }
 
 fn file(index: usize, edits: usize) -> File {
@@ -172,7 +97,8 @@ fn file(index: usize, edits: usize) -> File {
     }
 }
 
-fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
+/// Changing a stack of 50,000 rows to the split format.
+fn split<const N: usize>(run: &mut Run) {
     let cx = context();
     let rows = 50_000 / N;
     let edits = if rows == 100 { 46 } else { (rows - 2) / 2 };
@@ -180,50 +106,15 @@ fn sweep<const N: usize, const FORMAT: bool>(run: &mut Run) {
         .map(|i| file(i, if i == 0 { 46 } else { edits }))
         .collect();
     let patches: super::StackPatches = (1..=N).map(|i| (i, patch_rows(&files[i], rows))).collect();
-    let bytes: usize = patches.values().map(PreparedPatch::fixture_bytes).sum();
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "gauge notes report byte counts as f64"
-    )]
-    let reported_bytes = bytes as f64;
-    run.note("prepared_bytes_excluding_map", reported_bytes);
     for _ in 0..41 {
-        let mut review = Review::new(&cx, "local".into(), "/fixture".into(), Some("head".into()));
-        review.pinned = Some(super::body::PreparedCommit::new(
-            ev_protocol::git_review::Commit {
-                id: "head".into(),
-                parents: Vec::new(),
-                author: String::new(),
-                date: String::new(),
-                subject: String::new(),
-                message: String::new(),
-            },
-        ));
-        review.sync_patch();
-        review.patch.files = Some(files.clone().into());
-        review.patch.patches = patches.clone();
-        review.adopt_stack(false, false, || {});
-        let heading = review.diff.heading_id(N / 2).unwrap();
-        let surface = review.diff.view.surface_mut();
+        let mut diff = Diff::new(&cx);
+        diff.show_stack(&files, &patches, false, false);
+        let heading = diff.heading_id(N / 2).unwrap();
+        let surface = diff.view.surface_mut();
         assert_eq!(surface.len(), 50_001);
         surface.set_external_offset(surface.row_content_top(heading).unwrap());
-        let anchor = surface.anchor();
-        if FORMAT {
-            run.sample(|| {
-                review.adopt_stack(true, true, || {});
-            });
-            assert_eq!(review.diff.view.surface().len(), 50_001 - N * edits);
-        } else {
-            let arriving = patch(&files[0]);
-            review.pending = Some((1, review.patch_request().unwrap()));
-            run.sample(|| {
-                assert!(review.answer(Time::default(), 1, Ok(Received::Patch(arriving))));
-                review.adopt_stack(false, false, || {});
-            });
-            assert!(review.diff.patch_ready(0));
-            assert_eq!(review.diff.view.surface().len(), 50_100);
-            assert_eq!(review.diff.view.surface().anchor(), anchor);
-        }
+        run.sample(|| diff.show_stack(&files, &patches, true, true));
+        assert_eq!(diff.view.surface().len(), 50_001 - N * edits);
     }
 }
 
