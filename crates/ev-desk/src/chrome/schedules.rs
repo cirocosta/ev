@@ -73,18 +73,21 @@ impl State {
     }
 
     /// The tab is not shown: the next showing reads the schedules again.
+    /// An answer that waits is taken in, for the reason a change failed.
     pub(super) fn leave(&mut self) {
+        self.accept();
         self.read_at = None;
-        if self.shelf.take().is_some() {
-            self.asked = false;
-        }
     }
 
-    pub(super) fn poll(&mut self, hub: &Hub, key: &SessionKey, snap: &SessionSnap, wake: &Waker) {
+    fn accept(&mut self) {
         if let Some(answer) = self.shelf.take() {
             self.asked = false;
             self.take(answer);
         }
+    }
+
+    pub(super) fn poll(&mut self, hub: &Hub, key: &SessionKey, snap: &SessionSnap, wake: &Waker) {
+        self.accept();
         let at = (snap.totals.turns, snap.running);
         if self.asked || (self.act.is_none() && self.read_at == Some(at)) {
             return;
@@ -375,6 +378,20 @@ mod tests {
         ] {
             assert_eq!(when(&status(&over), &now()), expected);
         }
+    }
+
+    #[test]
+    fn a_failed_change_is_still_told_when_the_tab_was_hidden_meanwhile() {
+        let mut state = State {
+            asked: true,
+            ..State::default()
+        };
+        let waker = Waker::new(Arc::default(), Arc::new(|| {}));
+        state.shelf.put(Err("the schedule changed".into()), &waker);
+        state.leave();
+        assert_eq!(state.error.as_deref(), Some("the schedule changed"));
+        assert!(!state.asked && state.read_at.is_none(), "it reads again");
+        assert!(!state.answer_waiting(), "a hidden tab asks for no frames");
     }
 
     #[test]
