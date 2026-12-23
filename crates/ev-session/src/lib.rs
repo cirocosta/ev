@@ -836,15 +836,18 @@ impl Manager {
         if let Some(session) = self.loaded(id) {
             // read before the summary: a change between them re-describes
             // the session next time rather than going unseen.
+            let version = session.summary_version.load(Ordering::Acquire);
+            let shells = session.running_shells();
             let source = Source::Loaded {
                 session: Arc::downgrade(&session),
-                version: session.summary_version.load(Ordering::Acquire),
-                shells: session.running_shells(),
+                version,
+                shells,
             };
             if let Some(shared) = shared.as_mut().and_then(|s| s.get(id, &source)) {
                 return Some(Ok(shared));
             }
-            let summary = Arc::new(session.info());
+            // The row and its reuse key must carry the same observation.
+            let summary = Arc::new(session.info_with_shells(shells));
             let head = match shared {
                 Some(shared) => shared.put(id, source, &summary),
                 None => head(&summary),
@@ -1865,10 +1868,12 @@ impl Session {
     }
 
     pub fn info(&self) -> Value {
+        self.info_with_shells(self.running_shells())
+    }
+    fn info_with_shells(&self, shells: usize) -> Value {
         // a listing or a client reads it: keep the summary current for
         // the next one.
         self.summaries_read.store(uptime(), Ordering::Relaxed);
-        let shells = self.running_shells();
         let mut info = self.summary();
         info["shells"] = json!(shells);
         info
