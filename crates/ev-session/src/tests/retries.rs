@@ -122,6 +122,7 @@ fn decision_take_control_only_claims_for_a_fresh_durable_decision() {
                         } else {
                             "not now".into()
                         },
+                        delegated: None,
                     },
                     take_control,
                 )
@@ -236,6 +237,7 @@ fn matching_takeover_retries_leave_mixed_pending_decisions_fenced() {
                             ..Default::default()
                         }],
                         reason: String::new(),
+                        delegated: None,
                     },
                     true,
                 )

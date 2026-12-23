@@ -1206,6 +1206,7 @@ fn session_changes_are_commands() {
             ..ev_protocol::Reply::default()
         }],
         reason: String::new(),
+        delegated: None,
     };
     client.answer(s, &answer).unwrap();
     client

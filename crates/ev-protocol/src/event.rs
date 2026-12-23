@@ -1621,6 +1621,10 @@ pub struct Answer {
     pub answers: Vec<Reply>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    /// Where an answer the standing assistant gave came from; the server
+    /// writes it and the answer command has no such field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegated: Option<serde_json::Value>,
 }
 
 /// The chosen option indexes and the reader's own words; either may be

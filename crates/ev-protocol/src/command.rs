@@ -387,6 +387,7 @@ impl From<AnswerCommand> for crate::Answer {
             question: value.question,
             answers: value.answers,
             reason: value.reason,
+            delegated: None,
         }
     }
 }

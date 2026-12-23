@@ -112,6 +112,15 @@ fn query_projection_keeps_source_and_inline_semantics() {
     );
 }
 
+/// Marks the replies the standing assistant wrote, which would otherwise
+/// read as the person's.
+pub(super) fn by_assistant(mut row: QueryRow) -> QueryRow {
+    if !row.answer.is_empty() {
+        row.answer = format!("{}{}", crate::FROM_ASSISTANT, row.answer).into();
+    }
+    row
+}
+
 /// `text` cut to `chars` characters with an ellipsis, borrowed when it
 /// fits.
 fn clipped(text: &str, chars: usize) -> std::borrow::Cow<'_, str> {
@@ -478,6 +487,11 @@ pub fn plain_entry(entry: &Entry, cwd: &str, state: &State) -> Option<RowBody> {
 pub(super) fn async_question(state: &State, id: &str) -> Option<RowBody> {
     let card = state.async_card(id)?;
     let answers = card.answers.as_deref();
+    let delegated = card
+        .answer
+        .as_ref()
+        .and_then(|receipt| state.async_operation(&receipt.operation_id))
+        .is_some_and(|(reply, _)| reply.origin.is_some());
     Some(RowBody::AsyncQuestion(AsyncQuestionRow {
         id: id.into(),
         status: card.status,
@@ -487,6 +501,7 @@ pub(super) fn async_question(state: &State, id: &str) -> Option<RowBody> {
             .iter()
             .enumerate()
             .map(|(i, query)| query_row(query, answers.and_then(|a| a.get(i))))
+            .map(|row| if delegated { by_assistant(row) } else { row })
             .collect(),
         attempt: card.attempt.as_deref().map(Into::into),
         delivery_uncertain: card.delivery_uncertain,
