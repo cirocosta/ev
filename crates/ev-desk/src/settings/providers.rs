@@ -481,18 +481,19 @@ impl Providers {
 
     /// Puts the server's configuration on screen, over the edits.
     pub fn accept(&mut self, reply: Arc<Reply>) {
+        let connections = &reply.snapshot.config.connections;
+        self.connection = self.connection.and_then(|index| {
+            self.draft
+                .connections
+                .get(index)
+                .and_then(|old| connections.iter().position(|new| new.id == old.id))
+                .or_else(|| (index < connections.len()).then_some(index))
+        });
         self.draft = reply.snapshot.config.clone();
         self.reply = Some(reply);
         self.status.clear();
         self.confirm_reload = false;
         self.fill();
-        // the selected connection stays when it still exists
-        if self
-            .connection
-            .is_some_and(|i| i >= self.draft.connections.len())
-        {
-            self.connection = None;
-        }
         self.fill_connection();
         // the connection at the same place may be another one now
         let selected = self

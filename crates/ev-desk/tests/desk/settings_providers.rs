@@ -91,6 +91,49 @@ fn the_local_machine_lists_its_connections_and_a_new_one_is_saved_over_the_revis
 }
 
 #[test]
+fn reloading_providers_keeps_the_selected_connection() {
+    use ev_live::providers::Config;
+    use ev_protocol::providers::Connection;
+
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig, "Providers");
+    rig.click_label("Router");
+    assert!(has(rig, "Set key"), "Router details are open");
+    let config = Config {
+        connections: vec![
+            Connection {
+                id: "router".into(),
+                name: "Router".into(),
+                adapter: "chat".into(),
+                base_url: "https://router.example/v1".into(),
+                models: vec!["synthetic".into(), "synthetic-large".into()],
+            },
+            Connection {
+                id: "codex".into(),
+                name: "Codex".into(),
+                adapter: "codex".into(),
+                ..Connection::default()
+            },
+        ],
+        ..Config::default()
+    };
+    elsewhere(
+        rig,
+        "alpha",
+        ProviderRequest::Settings {
+            revision: "r1".into(),
+            config,
+        },
+    );
+    wait_for_answer(rig, "the reordered list arrived", |rig| {
+        rig.click_label("Reload");
+    });
+    assert!(rig.rect_of("Router").unwrap().1 < rig.rect_of("Codex").unwrap().1);
+    assert!(has(rig, "Set key"), "Router details are still open");
+}
+
+#[test]
 fn a_remote_machine_is_read_only_for_connections_and_editable_for_defaults() {
     let mut w = world();
     let rig = &mut w.rig;
