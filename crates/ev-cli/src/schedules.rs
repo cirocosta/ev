@@ -1,4 +1,4 @@
-//! Owner-authorized interval controls. These commands do not claim a session.
+//! Owner-authorized timers and tickers. These commands do not claim a session.
 use std::io::Write as _;
 
 use ev_client::{Client, ScheduleControl, ScheduleCreate, ScheduleRevision};
@@ -6,9 +6,16 @@ use ev_protocol::peer::valid_session;
 
 use crate::{Error, Result, args::Args};
 
+/// How long a timer waits for its session when `--expires` is not given.
+const TIMER_WAIT: i64 = 7 * 86_400;
+
 pub(crate) enum Command {
-    Target,
-    List(Option<String>),
+    Target(Option<String>),
+    List {
+        after: Option<String>,
+        session: Option<String>,
+        kind: String,
+    },
     Show(String),
     Delete(String),
     Create(ScheduleCreate),
@@ -22,7 +29,7 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
     };
     let (values, flags): (&[&str], &[&str]) = match verb.as_str() {
         "target" | "show" | "delete" => (&["remote"], &[]),
-        "list" => (&["remote", "after"], &[]),
+        "list" => (&["remote", "after", "session", "kind"], &[]),
         "create" => (
             &[
                 "remote",
@@ -66,20 +73,28 @@ pub(crate) fn parse(input: &[String]) -> Result<(String, Command)> {
         }
     };
     let command = match (verb.as_str(), args.words.as_slice()) {
-        ("target", []) => Command::Target,
-        ("list", []) => Command::List(
-            args.has("after")
-                .then(|| id(args.get("after")))
-                .transpose()?,
-        ),
+        ("target", []) => Command::Target(None),
+        ("target", [session]) => Command::Target(Some(id(session)?)),
+        ("list", []) => {
+            let kind = args.get("kind");
+            if !matches!(kind, "" | "timer" | "ticker") {
+                return Err(Error::Usage("--kind takes timer or ticker".into()));
+            }
+            Command::List {
+                after: optional_id(&args, "after")?,
+                session: optional_id(&args, "session")?,
+                kind: kind.into(),
+            }
+        }
         ("show", [schedule]) => Command::Show(id(schedule)?),
         ("delete", [schedule]) => Command::Delete(id(schedule)?),
         ("create", []) => {
             let terms = approved_terms(verb, &args, required, 1)?;
             Command::Create(ScheduleCreate {
-                id: id(required("id")?)?,
+                id: optional_id(&args, "id")?.unwrap_or_else(ev_client::new_input_id),
                 session: id(required("session")?)?,
-                incarnation: id(required("incarnation")?)?,
+                // observed just before the request when not given.
+                incarnation: optional_id(&args, "incarnation")?.unwrap_or_default(),
                 first_due: terms.first_due,
                 interval: terms.interval,
                 revision: terms.revision,
@@ -120,15 +135,24 @@ fn approved_terms<'a>(
         )));
     }
     let first_due = timestamp("first-due", required("first-due")?)?;
-    let expires = timestamp("expires", required("expires")?)?;
+    let expires = if args.has("every") || args.has("expires") {
+        timestamp("expires", required("expires")?)?
+    } else {
+        first_due + TIMER_WAIT
+    };
     if first_due >= expires {
         return Err(Error::Usage("--first-due must be before --expires".into()));
     }
-    let interval = required("every")?
-        .parse::<i64>()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| Error::Usage("--every requires positive integer seconds".into()))?;
+    // without it, the schedule is a timer.
+    let interval = if args.has("every") {
+        required("every")?
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| Error::Usage("--every requires positive integer seconds".into()))?
+    } else {
+        0
+    };
     Ok(ScheduleRevision {
         first_due,
         expires,
@@ -142,6 +166,10 @@ fn revision(value: &str) -> Result<u64> {
     value
         .parse()
         .map_err(|_| Error::Usage("--revision needs the observed integer revision".into()))
+}
+
+fn optional_id(args: &Args, name: &str) -> Result<Option<String>> {
+    args.has(name).then(|| id(args.get(name))).transpose()
 }
 
 fn id(value: &str) -> Result<String> {
@@ -166,31 +194,39 @@ fn timestamp(name: &str, value: &str) -> Result<i64> {
 impl Command {
     pub(crate) fn run(self, client: &Client) -> Result<()> {
         let output = match self {
-            Self::Target => {
+            Self::Target(Some(session)) => {
+                serde_json::json!({"incarnation":incarnation(client, &session)?,"session":session})
+            }
+            Self::Target(None) => {
                 let mut rows = client.list()?.into_iter().filter(|row| {
                     row.assistant.is_some() && row.status != ev_client::SESSION_CLOSED
                 });
                 let row = rows.next().filter(|_| rows.next().is_none()).ok_or_else(|| {
                     Error::Message("no single open standing-assistant chapter; open the assistant before scheduling".into())
                 })?;
-                let observed = client.session(&row.id)?;
-                let incarnation = observed
-                    .incarnation
-                    .filter(|_| {
-                        observed.assistant.is_some() && observed.status != ev_client::SESSION_CLOSED
-                    })
-                    .ok_or_else(|| {
-                        Error::Message("assistant chapter changed; observe the target again".into())
-                    })?;
-                serde_json::json!({"session":observed.id,"incarnation":incarnation})
+                serde_json::json!({"session":row.id,"incarnation":incarnation(client, &row.id)?})
             }
-            Self::List(after) => serde_json::to_value(client.schedule_page(after.as_deref())?)?,
+            Self::List {
+                after,
+                session,
+                kind,
+            } => {
+                let mut page = client.schedule_page(after.as_deref(), session.as_deref())?;
+                page.schedules
+                    .retain(|row| kind.is_empty() || row.kind == kind);
+                serde_json::to_value(page)?
+            }
             Self::Show(id) => serde_json::to_value(client.schedule(&id)?)?,
             Self::Delete(id) => {
                 client.delete_schedule(&id)?;
                 serde_json::json!({"id":id})
             }
-            Self::Create(request) => serde_json::to_value(client.create_schedule(&request)?)?,
+            Self::Create(mut request) => {
+                if request.incarnation.is_empty() {
+                    request.incarnation = incarnation(client, &request.session)?;
+                }
+                serde_json::to_value(client.create_schedule(&request)?)?
+            }
             Self::Revise(id, edit) => serde_json::to_value(client.revise_schedule(&id, &edit)?)?,
             Self::Control(id, revision, control) => {
                 serde_json::to_value(client.control_schedule(&id, revision, control)?)?
@@ -201,6 +237,15 @@ impl Command {
         writeln!(out)?;
         Ok(())
     }
+}
+
+/// The incarnation of an open session, which a schedule is granted to.
+fn incarnation(client: &Client, session: &str) -> Result<String> {
+    let observed = client.session(session)?;
+    observed
+        .incarnation
+        .filter(|_| observed.status != ev_client::SESSION_CLOSED)
+        .ok_or_else(|| Error::Message(format!("session {session} is not open")))
 }
 
 #[cfg(test)]
@@ -239,6 +284,33 @@ mod tests {
         assert_eq!(request.expires - request.first_due, 3600);
         assert_eq!(request.revision, 1);
         assert_eq!(request.instruction, "check progress");
+    }
+
+    #[test]
+    fn a_timer_needs_only_a_session_an_instruction_and_a_time() {
+        let id = "a".repeat(32);
+        let mut words: Vec<String> = [
+            "create",
+            "--approve",
+            "--session",
+            &id,
+            "--instruction",
+            "check progress",
+            "--first-due",
+            "2030-01-01T12:00:00-05:00",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let (_, Command::Create(request)) = parse(&words).unwrap() else {
+            panic!("create");
+        };
+        assert_eq!(request.interval, 0);
+        assert_eq!(request.expires - request.first_due, TIMER_WAIT);
+        assert!(valid_session(&request.id));
+        // a ticker has no end of its own.
+        words.extend(["--every".into(), "60".into()]);
+        assert!(matches!(parse(&words), Err(Error::Usage(error)) if error.contains("--expires")));
     }
 
     #[test]

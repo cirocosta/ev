@@ -1,5 +1,6 @@
 use crate::{Client, Error};
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 
 const SCHEDULES: &str = "/v1/schedules";
 
@@ -10,6 +11,7 @@ pub struct ScheduleCreate {
     pub session: String,
     pub incarnation: String,
     pub first_due: i64,
+    /// Seconds between runs; zero for a timer, which runs once.
     pub interval: i64,
     pub revision: u64,
     pub instruction: String,
@@ -57,10 +59,14 @@ pub struct ScheduleBudget {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ScheduleStatus {
     pub id: String,
-    /// `active`, `paused`, `cancelled`, `expired`, `exhausted` or `unreadable`.
+    /// `timer` or `ticker`; empty from a server that has only tickers.
+    #[serde(default)]
+    pub kind: String,
+    /// `active`, `paused`, `cancelled`, `expired`, `exhausted`, `done` or
+    /// `unreadable`.
     #[serde(default)]
     pub state: String,
-    /// What each run tells the assistant.
+    /// What each run asks the session to do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
     /// The session the next run goes to.
@@ -80,9 +86,10 @@ pub struct ScheduleStatus {
     /// Why the last attempt did not run, if none has run since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub put_off: Option<SchedulePutOff>,
+    /// Why it cannot be read, or why the server ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Present on detail responses. Each row separates admission from delivery and turn outcome.
+    /// Present on detail responses and lists of one session. Each row separates admission from delivery and turn outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<Vec<serde_json::Value>>,
 }
@@ -139,14 +146,21 @@ impl Client {
         Ok(receipt)
     }
 
-    pub fn schedule_page(&self, after: Option<&str>) -> Result<SchedulePage, Error> {
-        match after {
-            None => self.get_json(SCHEDULES),
-            Some(id) => {
+    /// One page after `after`, of one session's schedules if it is named.
+    pub fn schedule_page(
+        &self,
+        after: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<SchedulePage, Error> {
+        let mut query = String::new();
+        for (key, id) in [("after", after), ("session", session)] {
+            if let Some(id) = id {
                 check_id(id)?;
-                self.get_json(&format!("{SCHEDULES}?after={id}"))
+                let mark = if query.is_empty() { '?' } else { '&' };
+                let _ = write!(query, "{mark}{key}={id}");
             }
         }
+        self.get_json(&format!("{SCHEDULES}{query}"))
     }
 
     pub fn schedule(&self, id: &str) -> Result<ScheduleStatus, Error> {

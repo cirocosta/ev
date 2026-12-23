@@ -14,10 +14,10 @@ Usage:
   ev questions reply [--remote NAME] --target FILE --operation-id ID --answers FILE [--take-control]  Admits a typed reply once
   ev questions resume [--remote NAME] --target FILE --operation-id ID --interrupted-input ID [--take-control]  Requeues a saved answer after interrupted delivery
   ev questions close [--remote NAME] --target FILE --operation-id ID [--take-control]  Closes an open or interrupted card
-  ev schedules target [--remote NAME]  Observe the open assistant chapter and incarnation
-  ev schedules list [--remote NAME] [--after ID] | show ID [--remote NAME]  Read schedule state as JSON
-  ev schedules create [--remote NAME] --approve --id ID --session ID --incarnation ID --first-due TIME --every SECONDS --expires TIME --instruction TEXT  Use RFC 3339 or UTC epoch seconds for TIME. Keep all arguments identical if a create reply is lost.
-  ev schedules revise ID [--remote NAME] --approve --revision N --first-due TIME --every SECONDS --expires TIME --instruction TEXT  Change future admissions; a bound occurrence must be reconciled before editing.
+  ev schedules target [SESSION] [--remote NAME]  Observe a session, or the assistant, and its incarnation
+  ev schedules list [--remote NAME] [--session ID] [--kind timer|ticker] [--after ID] | show ID [--remote NAME]  Read schedule state as JSON
+  ev schedules create [--remote NAME] --approve --session ID --first-due TIME [--every SECONDS --expires TIME] --instruction TEXT [--id ID] [--incarnation ID]  Run an instruction in a session once, or with --every repeatedly until --expires. Use RFC 3339 or UTC epoch seconds for TIME. To retry safely if the reply is lost, give --id and --incarnation and keep all arguments identical.
+  ev schedules revise ID [--remote NAME] --approve --revision N --first-due TIME [--every SECONDS] --expires TIME --instruction TEXT  Change future admissions; a bound occurrence must be reconciled before editing.
   ev schedules pause|resume|cancel ID [--remote NAME] --revision N  Control future admissions, not already admitted turns
   ev schedules delete ID [--remote NAME]  Remove a cancelled or finished schedule
   ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Removes a closed session and its volume
