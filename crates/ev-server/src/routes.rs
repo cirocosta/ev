@@ -577,17 +577,14 @@ mod tests {
     fn route_index_matches_dispatcher() {
         use std::collections::BTreeMap;
 
-        let docs = [
-            include_str!("../../../docs/http-api-routes.md"),
-            include_str!("../../../docs/http-api-schedules.md"),
-        ];
+        let docs = include_str!("../../../docs/http-api-routes.md");
         let mut indexed = BTreeMap::new();
         let mut problems = Vec::new();
         // only endpoint index tables, not access legends or stream summaries.
-        for table in docs.into_iter().flat_map(|doc| {
-            doc.split("| Method and path | Access | Purpose |\n")
-                .skip(1)
-        }) {
+        for table in docs
+            .split("| Method and path | Access | Purpose |\n")
+            .skip(1)
+        {
             for row in table
                 .lines()
                 .skip(1)

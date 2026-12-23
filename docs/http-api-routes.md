@@ -18,54 +18,15 @@ object of at most 2 MiB with no unknown fields; a route without a body ignores o
 ## Server
 | Method and path | Access | Purpose |
 | --- | --- | --- |
-| `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, `owner_domain`, provider configuration, and a `host` report. [Server info](#server-info) lists the fields. |
+| `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, `owner_domain`, provider configuration, and a `host` report. [Server info](http-api.md#server-info) lists the fields. |
 | `GET /v1/pairing` | local | Phone pairing target as `address` and optional `token`, or `null` without a network listener. Prefers the active tailnet address without a token; otherwise reports the TCP bind and includes its token only for a concrete non-loopback address. With `?override=true`, prefers the TCP bind and includes its active token so a caller can use a separately validated destination. The response is not cacheable. |
 | `POST /v1/shutdown` | open, local | Stops the server. `ev stop` calls it. |
 | `GET /v1/server/machine` | client | Health report of the server's machine. |
-| `GET /v1/server/timing` | client | Duration histograms of journal syncs, contended lock waits and requests by route, each turn thread's time by regime, and subscriber counts (`fanout`), per loaded session with each of its subscribers and in total, since the server started. [Timing metrics](#timing-metrics) lists them. |
+| `GET /v1/server/timing` | client | Duration histograms of journal syncs, contended lock waits and requests by route, each turn thread's time by regime, and subscriber counts (`fanout`), per loaded session with each of its subscribers and in total, since the server started. [Timing metrics](http-api.md#inspect-server-timings) lists them. |
 | `GET /v1/machines` | local | Servers found on the tailnet and over SSH. `?refresh=true` skips the cache. |
 | `GET /v1/directories` | local | Names of the immediate folders at `?path=`, an absolute path or one under `~/`: `names` (at most 2,000, no symbolic links) and `truncated`. Two reads run at once; the next gets `503` with code `directory_busy` and may be sent again. |
 | `GET /v1/compute-pools` | local | Configured compute pools, as `{"pools": [...]}`. `?refresh=true` skips the cache. |
 | `GET /v1/activity` | client | Per-session activity since a time. `?since=` takes an RFC 3339 time or a duration such as `90m` (units `ms`, `s`, `m`, `h`); the default is one hour. |
-
-See [interval schedule routes](http-api-schedules.md) for owner-side assistant schedules.
-
-### Server info
-
-`GET /v1/info` returns this object. Check `api` and capabilities separately before a guarded write. See [API version](http-api.md#api-version).
-
-| Field | Meaning |
-| --- | --- |
-| `api` | The API version, a number. |
-| `build` | The server's build string. |
-| `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
-| `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
-| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-routes.md#session-pages-and-input-recovery). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"assistant-v1"` advertises the [assistant](#assistant). `"pull-write-viewer-v1"` advertises `expected_login` on a pull request write and the repository-scoped operation read. `"jira-browse-v1"` requires configured [Jira](#jira). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
-| `sessions_directory` | The directory that holds the session logs. |
-| `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
-| `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [provider configuration source](../crates/ev-server/src/providers.rs). |
-| `host` | A report of the machine: `os`, `arch`, `cpus`, `dir`, `checkouts`, `sessions` (counts of loaded sessions), `shells`, and load, memory, and disk figures. |
-
-### Timing metrics
-`GET /v1/server/timing` accumulates since server start. A histogram is `{counts,upper_ns,count,sum_ns}`: 24 doubling buckets from 1 µs, with exclusive upper edges and an open last bucket from 2³² ns. The server reports turn regimes under `turn` and subscriber counts under `fanout`, globally and per loaded session. Sessions also list `worst_sync_ns` and `subscribers` (`id`, `passive`, `fanout`). A session includes its current turn; server-wide totals count finished regimes. Missing counters are empty; ignore unknown fields.
-
-`requests` lists `{route,time}` histograms in router order for routes observed so far, then `other` for unmatched or refused requests. The key uses the method and route pattern, not the raw path. Time starts after reading the request head and ends when the response is ready, excluding compression, socket writes, and backpressure. A stream counts once; if the caller leaves before the response is ready, it does not count.
-
-| Metric | Kind | Unit | Meaning |
-| --- | --- | --- | --- |
-| `journal_sync` | histogram | ns | The duration of each journal sync. |
-| `worst_sync_ns` | maximum | ns | A session's longest sync of its written records since it loaded. |
-| `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
-| `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: the server's processing time, from reading the request head to the handler's response being ready, before compression and any socket write. |
-| `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
-| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair) and the hosted Claude Code runtime's run. |
-| `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |
-| `human_ns` | counter | ns | Turn-thread time waiting for a person's approval or answer. |
-| `journal_ns` | counter | ns | Turn-thread time writing and syncing journal records. |
-| `lock_ns` | counter | ns | Turn-thread time blocked on a contended lock in the session code. |
-| `dropped` | counter | count | Transient frames a full subscriber queue could not take. |
-| `removed` | counter | count | Subscribers removed because their full queue could not take a record, a `live` frame, or a passive subscriber's text delta. |
-| `reattached` | counter | count | Event streams that attached again to a loaded session after their subscription ended, within the same response. |
 
 ## Jira
 See [Jira route implementation](../crates/ev-server/src/jira.rs) for response shapes and errors. Both routes use the server's credential, not a caller's.
@@ -147,6 +108,33 @@ Retry with the same ID and creation identity (directory or General, project, par
 On both create routes, asking for read-only yields `409` if that ID is already writable. The reverse returns the existing read-only session. Always read the returned permission.
 
 For a parent on this server, a child of a read-only session must also be read-only (`400` otherwise). For a parent on another server, the caller supplies the child's mode; the serving machine cannot read that parent. An invalid working directory, permissions, or provider, General with a directory or parent, and a child request with an explicit project are `400`.
+
+## Interval schedules
+
+Schedules run on the owner server and target the [standing assistant](#assistant), not a client connection.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/schedules` | client | List the stored schedules in ID order, up to 64 per page. Response: `{schedules, next_after}`, each row as [described below](#schedule-status-and-limits) without `history`. Pass `after=<next_after>` to read the next page; null means no further page. This does not create storage or advance cursors. |
+| `GET /v1/schedules/{id}` | client | Read `{id, state, instruction, session, expires, interval, bound, budget, next_run, put_off, history}`. See [status and limits](#schedule-status-and-limits). Returns 404 if absent. This does not advance cursors, load sessions, or create storage. |
+| `DELETE /v1/schedules/{id}` | client | Remove a schedule that is cancelled, expired or exhausted. Returns `{id}`, 404 if absent, or 409 while it is active or paused. |
+| `POST /v1/schedules/{id}/cancel` | client | Revoke the schedule grant. Body: `{revision}`. Returns `{id}`, 404 if absent, or 409 if the revision or stored schedule changed. |
+| `POST /v1/schedules/{id}/pause` | client | Pause future admissions and clear the pending occurrence. Body: `{revision}`. Returns `{id}`, 404 if absent, or 409 if the revision or stored schedule changed. Already admitted work is not cancelled. |
+| `POST /v1/schedules/{id}/resume` | client | Resume an actively granted schedule, skipping elapsed paused ticks. Body: `{revision}`. Returns `{id}`, 404 if absent, or 409 if the grant is inactive or the revision or stored schedule changed. |
+| `POST /v1/schedules/{id}/revise` | client | Authorize replacement of future instruction and timing. Body: observed `revision`, `first_due`, `interval`, `expires`, and `instruction`. Returns `{id, revision}`. A new edit refuses stale revisions, expired or revoked grants, exhausted budgets, or unresolved bindings. An identical retry of the latest edit recovers the receipt without renewing revoked consent. Admitted turns, history, budget, and pause state are unchanged. |
+| `POST /v1/schedules` | client | Create a granted interval schedule. Body: `id`, observed assistant `session` and `incarnation`, `first_due`, `interval`, `revision`, `instruction`, and `expires`. Returns `{id}`, 400 for terms outside the [limits](#schedule-status-and-limits), or 409 when 32 schedules are already active. An exact retry returns the same receipt even if the schedule or assistant has since changed; reusing an ID with a different creation payload returns 409. A changed assistant target on a new creation returns 409. The server starts the schedule worker. |
+
+### Schedule status and limits
+
+Times are UTC epoch seconds. `interval` is `{interval, next_due, pending, revision, paused}`; send its `revision` with pause, resume, cancel, and revise. `state` is `active`, `paused`, `cancelled`, `expired`, `exhausted`, or `unreadable`. `instruction`, `session`, and `expires` are what was last consented to; a cancel keeps them for reading. `next_run` is the next eligible occurrence, not a promise of admission. It is null when there is no eligible next run, including when a schedule is paused, cancelled, expired, or exhausted. `bound` indicates an occurrence is in flight. A record that cannot be read is listed as `{id, state, error}` and does not fail the list.
+
+A run is admitted only when the assistant is idle, and missed occurrences coalesce instead of queueing behind human work. A viewer holding control of the session does not hold a run back. `put_off` is `{at, reason}` for the last attempt that did not run, or null once one runs or while the schedule is not active. It is kept in memory: after a restart the next attempt finds the reason again. Repeated failures are retried less often, up to once a minute. An expired grant admits no runs; its worker checks again with backoff in case the server's wall clock is corrected.
+
+The assistant's model receives each run under a header naming the schedule and saying the person is not speaking now. The journaled input keeps the bare instruction.
+
+Creating or revising a schedule needs an interval of at least 60 seconds and an expiry at most 366 days away. The first run must be due before the expiry. At most 32 schedules can be active, paused ones included. New schedules stop at expiry or 256 admitted runs, whichever comes first. Admissions count even if the turn fails or needs approval. `history` contains up to 32 recent admissions with separate journal-derived delivery and turn outcomes. A missing or replaced journal is unknown, and delivery alone is not completion.
+
+Session shells carry no marker that says a model is running them, so the server cannot tell a `create` or `revise` made by a run from one made by the person.
 
 ## Session commands
 

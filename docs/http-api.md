@@ -66,7 +66,23 @@ Check `GET /v1/info` before using a server. Match the protocol version
 (currently `9`), then check capabilities separately. The example below
 requires `session-inputs-v3` for guarded submission. For remote work,
 retain both fields from `owner_domain` to recognize the same owner on
-reconnect. See the [info response](http-api-routes.md#server-info).
+reconnect.
+
+### Server info
+
+`GET /v1/info` returns this object. Check `api` and capabilities separately before a guarded write.
+
+| Field | Meaning |
+| --- | --- |
+| `api` | The API version, a number. |
+| `build` | The server's build string. |
+| `name` | The machine's name on the tailnet; empty when the tailnet listener is not up. |
+| `defaults` | The settings a new session gets: `provider`, `model`, `effort`, `permissions`. |
+| `capabilities` | A list of strings. `"session-page-v1"` and `"session-inputs-v3"` advertise [session paging and guarded input](http-api-routes.md#session-pages-and-input-recovery). `"conditional-file-read-v1"` advertises [conditional file reads](http-api-routes.md#session-files). `"assistant-v1"` advertises the [assistant](http-api-routes.md#assistant). `"pull-write-viewer-v1"` advertises `expected_login` on a pull request write and the repository-scoped operation read. `"jira-browse-v1"` requires configured [Jira](http-api-routes.md#jira). `"goals-v2"` requires [goal tools](http-api-routes.md#goal-tools). |
+| `sessions_directory` | The directory that holds the session logs. |
+| `owner_domain` | `server_id` and `account_id`: 32 hexadecimal characters each, stable for this installation and account. |
+| `service_providers`, `service_defaults` | The configured providers and the effective role assignments; see [provider configuration source](../crates/ev-server/src/providers.rs). |
+| `host` | A report of the machine: `os`, `arch`, `cpus`, `dir`, `checkouts`, `sessions` (counts of loaded sessions), `shells`, and load, memory, and disk figures. |
 
 ## A complete exchange
 
@@ -429,6 +445,27 @@ An ephemeral transcript entry has `type: "transcript"`, `id`, `role` (`user` or 
 The durable `voice` payload carries `action` and `by`; utterances add `role`, `text` and optionally `utterance_id`. Native records carry `room` and `generation`: within one server and session, match preview `id` to `utterance_id` only under that same room and generation. Keep a preview until its journal row is displayed. A correction updates the same row; never deduplicate by text. Legacy utterance IDs are scoped to the previous legacy Start and do not match native-room previews. A missing ID is not a match.
 
 For delegated work, `input.voice` records `request`, `human`, `revision`, and optional `correction`. Link delivery by `input.id` to the user message's `message.input` and `message.from: "voice"`. Corrections may revise pending work, not authorize repeating completed work. Room controls neither claim the coding session nor interrupt its turn or answer an approval. Ending voice leaves the coding session open.
+
+## Inspect server timings
+`GET /v1/server/timing` accumulates since server start. A histogram is `{counts,upper_ns,count,sum_ns}`: 24 doubling buckets from 1 µs, with exclusive upper edges and an open last bucket from 2³² ns. The server reports turn regimes under `turn` and subscriber counts under `fanout`, globally and per loaded session. Sessions also list `worst_sync_ns` and `subscribers` (`id`, `passive`, `fanout`). A session includes its current turn; server-wide totals count finished regimes. Missing counters are empty; ignore unknown fields.
+
+`requests` lists `{route,time}` histograms in router order for routes observed so far, then `other` for unmatched or refused requests. The key uses the method and route pattern, not the raw path. Time starts after reading the request head and ends when the response is ready, excluding compression, socket writes, and backpressure. A stream counts once; if the caller leaves before the response is ready, it does not count.
+
+| Metric | Kind | Unit | Meaning |
+| --- | --- | --- | --- |
+| `journal_sync` | histogram | ns | The duration of each journal sync. |
+| `worst_sync_ns` | maximum | ns | A session's longest sync of its written records since it loaded. |
+| `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
+| `requests` | histogram | ns | Time to answer each HTTP request, as a histogram per route: the server's processing time, from reading the request head to the handler's response being ready, before compression and any socket write. |
+| `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
+| `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair) and the hosted Claude Code runtime's run. |
+| `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |
+| `human_ns` | counter | ns | Turn-thread time waiting for a person's approval or answer. |
+| `journal_ns` | counter | ns | Turn-thread time writing and syncing journal records. |
+| `lock_ns` | counter | ns | Turn-thread time blocked on a contended lock in the session code. |
+| `dropped` | counter | count | Transient frames a full subscriber queue could not take. |
+| `removed` | counter | count | Subscribers removed because their full queue could not take a record, a `live` frame, or a passive subscriber's text delta. |
+| `reattached` | counter | count | Event streams that attached again to a loaded session after their subscription ended, within the same response. |
 
 ## Related
 
