@@ -26,8 +26,13 @@ struct SessionHeader: ViewModifier {
                     .padding(.vertical, Space.tight)
                     .background(Theme.background)
             }
-            .toolbar(removing: .title)
             .toolbar {
+                // stands where the bar would repeat the title. removing the
+                // title is not enough: a page that showed one while it
+                // loaded, as the assistant's does, keeps it.
+                ToolbarItem(placement: .principal) {
+                    Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     SessionMenu(
                         model: model,
