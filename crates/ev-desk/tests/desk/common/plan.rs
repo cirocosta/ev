@@ -70,9 +70,17 @@ impl Rig {
     /// Pumps until `done` holds of the frame on screen. The same wait as
     /// `settle`, for what only the rig can see (a node's label).
     pub fn settle_frame(&mut self, what: &str, mut done: impl FnMut(&Rig) -> bool) {
+        self.settle_step(what, |rig| {
+            rig.pump();
+            done(rig)
+        });
+    }
+
+    /// Waits with the usual settle deadline but lets exact-frame tests
+    /// advance one frame at a time instead of draining all pending work.
+    pub fn settle_step(&mut self, what: &str, mut done: impl FnMut(&mut Rig) -> bool) {
         let started = Instant::now();
         loop {
-            self.pump();
             if done(self) {
                 return;
             }

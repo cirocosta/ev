@@ -5,7 +5,7 @@
 //! it was (`docs/desk.md`, "Messages"). A streamed chunk shows in
 //! the first frame after the data plane takes it.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::common;
 
@@ -152,23 +152,6 @@ fn text_frame(offset: usize, delta: &str) -> String {
     .to_string()
 }
 
-/// Waits, drawing nothing, until the data plane has published a snapshot
-/// whose rows `done` likes: the moment the window can take it.
-fn published(rig: &mut Rig, what: &str, done: impl Fn(&ev_live::SessionSnap) -> bool) {
-    let started = Instant::now();
-    loop {
-        let snap = rig.desk().feed().expect("feed").slot().load();
-        if done(&snap) {
-            return;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "never published: {what}"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
 fn live_text(snap: &ev_live::SessionSnap) -> String {
     snap.rows
         .iter()
@@ -184,7 +167,17 @@ fn live_text(snap: &ev_live::SessionSnap) -> String {
 fn one_frame(rig: &mut Rig) -> bool {
     rig.pool.run_pending(usize::MAX);
     rig.script.wake_pending();
-    rig.script.frame(rig.window)
+    // do not advance timers: the chunk and prepare must wake the window.
+    rig.script.frame_now(rig.window)
+}
+
+/// Wait for the requested frame that actually takes the chunk. The slot's
+/// snapshot can be visible before the publisher has delivered its wake.
+fn take_chunk(rig: &mut Rig, text: &str) {
+    rig.settle_step(
+        &format!("the chunk asks for a frame and takes {text:?}"),
+        |rig| one_frame(rig) && taken(rig) == text,
+    );
 }
 
 /// The text the feed tab took from the data plane.
@@ -198,10 +191,17 @@ fn a_streamed_chunk_shows_in_the_frame_after_it_is_taken_and_the_answer_replaces
     assert_eq!(answers(&mut rig), vec![], "no answer yet");
     // the first chunk is a new row: the frame that takes it prepares it
     // on the UI thread and paints it
+    // exercise inline preparation without relying on the default refresh
+    // deadline leaving enough time for the first row on a busy machine.
+    let inline = Duration::from_secs(1);
+    rig.script.set_refresh_interval(inline);
+    rig.desk()
+        .feed()
+        .unwrap()
+        .view()
+        .set_budget(inline, Duration::ZERO);
     bus.append(&text_frame(0, "Hello"));
-    published(&mut rig, "the first chunk", |s| live_text(s) == "Hello");
-    assert!(one_frame(&mut rig), "the chunk asks for a frame");
-    assert_eq!(taken(&mut rig), "Hello");
+    take_chunk(&mut rig, "Hello");
     let tail = answers(&mut rig);
     assert_eq!(tail.len(), 1, "one stream row at the end of the turn");
     let first = screen::row(&mut rig, tail[0].1).expect("the stream row is on screen");
@@ -209,15 +209,18 @@ fn a_streamed_chunk_shows_in_the_frame_after_it_is_taken_and_the_answer_replaces
 
     // a later chunk grows the row: the frame that takes it draws the
     // row's previous chunk while the pool prepares the grown one, and
-    // the next frame shows it (`ev-ui` `Surface::inline_round`)
+    // the next frame shows it. keep inline work out of this worker check.
+    rig.desk()
+        .feed()
+        .unwrap()
+        .view()
+        .set_budget(Duration::ZERO, Duration::ZERO);
     for (offset, delta, whole) in [
         (5, ", world", "Hello, world"),
         (12, " again", "Hello, world again"),
     ] {
         bus.append(&text_frame(offset, delta));
-        published(&mut rig, whole, |s| live_text(s) == whole);
-        assert!(one_frame(&mut rig), "the chunk asks for a frame");
-        assert_eq!(taken(&mut rig), whole, "this frame took it");
+        take_chunk(&mut rig, whole);
         assert!(one_frame(&mut rig), "the prepared row asks for a frame");
         let grown = screen::row(&mut rig, tail[0].1).expect("still on screen");
         assert_eq!(grown.line(), whole, "the frame after it was taken shows it");
