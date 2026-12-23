@@ -378,6 +378,47 @@ async fn delayed_create_cannot_resurrect_deleted_schedule() {
 }
 
 #[tokio::test]
+async fn deleted_schedules_do_not_consume_visible_page_slots() {
+    let (_root, app) = fixture(true);
+    let directory = app.config.state_dir.join("schedules");
+    let id = |n: u32| format!("{n:032x}");
+    let path = |n| directory.join(format!("{}.json", id(n)));
+    let template = crate::schedules::store(&app.config.state_dir, &id(0)).unwrap();
+    template.create(100, 60, 1).unwrap();
+    let visible_record = std::fs::read(path(0)).unwrap();
+    assert!(template.delete(20).unwrap());
+    let erased_record = std::fs::read(path(0)).unwrap();
+
+    // Long runs of tombstones before and between visible records.
+    for n in (1..65).chain(200..265) {
+        std::fs::write(path(n), &erased_record).unwrap();
+    }
+    for n in (100..164).chain(std::iter::once(301)) {
+        std::fs::write(path(n), &visible_record).unwrap();
+    }
+    std::fs::write(path(300), b"bad json").unwrap();
+
+    let page = value(request(app.clone(), "GET", "/v1/schedules", "").await).await;
+    let rows = page["schedules"].as_array().unwrap();
+    let expected = (100..164).map(id).collect::<Vec<_>>();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(page["next_after"], id(163));
+    let after = format!("/v1/schedules?after={}", id(163));
+    let final_page = value(request(app.clone(), "GET", &after, "").await).await;
+    assert_eq!(final_page["schedules"].as_array().unwrap().len(), 2);
+    assert_eq!(final_page["schedules"][0]["id"], id(300));
+    assert_eq!(final_page["schedules"][0]["state"], "unreadable");
+    assert_eq!(final_page["schedules"][1]["id"], id(301));
+    assert!(final_page["next_after"].is_null());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn asking_about_an_unknown_schedule_leaves_no_storage() {
     let (_root, app) = fixture(true);
     let path = format!("/v1/schedules/{}", "a".repeat(32));

@@ -86,11 +86,9 @@ impl Runners {
         manager: &Arc<Manager>,
         now: i64,
     ) -> ev_store::Result<()> {
-        let directory = state_dir.join("schedules");
-        if !directory.exists() {
+        let Some(directory) = passive_directory(state_dir)? else {
             return Ok(());
-        }
-        ev_store::fs::check_private_dir(&directory)?;
+        };
         for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -100,9 +98,9 @@ impl Runners {
             if !ev_protocol::peer::valid_session(id) {
                 continue;
             }
-            if let Err(error) =
-                store(state_dir, id).and_then(|store| self.start(id, manager, store, now))
-            {
+            // The directory already exists. Discovery must not allocate or
+            // sync it again for every retained record.
+            if let Err(error) = self.start(id, manager, Store::open(entry.path()), now) {
                 eprintln!("ev: could not resume schedule {id}: {error}");
             }
         }
@@ -253,10 +251,14 @@ pub(crate) fn list(call: &crate::routes::Call) -> crate::routes::Reply {
     if let Some(directory) = passive_directory(&call.app.config.state_dir)? {
         let mut ids = std::collections::BTreeSet::new();
         for entry in std::fs::read_dir(&directory).map_err(ev_store::Error::from)? {
-            let name = entry.map_err(ev_store::Error::from)?.file_name();
+            let entry = entry.map_err(ev_store::Error::from)?;
+            let name = entry.file_name();
             if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
                 && id > after
                 && ev_protocol::peer::valid_session(id)
+                // Do not stat or inspect records which cannot enter this page.
+                && (ids.len() <= PAGE || ids.last().is_some_and(|last: &String| id < last.as_str()))
+                && !Store::open(entry.path()).has_deleted_marker()
             {
                 ids.insert(id.to_owned());
                 if ids.len() > PAGE + 1 {
