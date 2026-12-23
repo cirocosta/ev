@@ -592,7 +592,6 @@ fn menu(
                             chosen = Some(Pick::Machine(Some(key.clone())));
                         }
                     }
-                    Popup::MENU.rule(ui, Id::new("rule"));
                     // after every machine's place
                     let labels_first = choices.machines.len() as u64 + 1;
                     let on = &filters.label;
