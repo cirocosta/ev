@@ -897,7 +897,7 @@ impl Store {
                     "a timer cannot be paused; cancel it instead".into(),
                 ));
             }
-            if !paused && record.active_target(now).is_none() {
+            if record.active_target(now).is_none() {
                 return Err(Error::Conflict("schedule grant is not active".into()));
             }
             if !record.interval.set_paused(expected_revision, paused, now) {

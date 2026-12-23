@@ -4029,7 +4029,10 @@ fn a_session_schedules_itself_only_when_a_person_approves() {
     assert_eq!(created[0].0, session.id());
     assert!(text(&result_of(&session, "approved"), "text").contains(&created[0].1));
 
-    // a scheduled run cannot arrange more of them, and nobody is asked.
+    // a scheduled run cannot arrange more of them, and nobody is asked. the
+    // note that Plan mode ended comes after its words, and is no person's.
+    session.planning("client", true).unwrap();
+    session.planning("client", false).unwrap();
     let nested = json!({"action":"create","instruction":"again","in_seconds":600});
     fixture
         .script("planner")

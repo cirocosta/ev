@@ -2198,6 +2198,17 @@ async fn schedule_pause_is_revision_guarded() {
     let path = format!("/v1/schedules/{id}/pause");
     let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
     store.create(2_000_000_000, 60, 2).unwrap();
+    let record = store.read().unwrap().unwrap();
+    store
+        .grant(
+            &record,
+            "test".into(),
+            "a".repeat(32),
+            "b".repeat(32),
+            i64::MAX,
+            1,
+        )
+        .unwrap();
     let before = store.read().unwrap().unwrap();
     assert_eq!(
         request(app.clone(), "POST", &path, r#"{"revision":1}"#)

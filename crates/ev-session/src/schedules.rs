@@ -77,15 +77,17 @@ impl Session {
             }
             ScheduleRequest::Cancel(id) => control(id, ScheduleControl::Cancel, "cancelled"),
             ScheduleRequest::Pause(id) => control(id, ScheduleControl::Pause, "paused"),
+            // a run nobody watches must not arrange the next ones.
+            ScheduleRequest::Resume(_) | ScheduleRequest::Create(_)
+                if self.answers_a_schedule() =>
+            {
+                Err(SessionError::new(
+                    ErrorCode::Forbidden,
+                    "a scheduled run cannot create or resume schedules; tell the user what you would schedule",
+                ))
+            }
             ScheduleRequest::Resume(id) => control(id, ScheduleControl::Resume, "active"),
             ScheduleRequest::Create(terms) => {
-                // a run nobody watches must not arrange the next ones.
-                if self.answers_a_schedule() {
-                    return Err(SessionError::new(
-                        ErrorCode::Forbidden,
-                        "a scheduled run cannot create schedules; tell the user what you would schedule",
-                    ));
-                }
                 schedules.check(&terms, now)?;
                 match self.approve_with(call, &effect(&terms), true, cancel)? {
                     Ok(()) => {}
@@ -111,7 +113,8 @@ impl Session {
         }
     }
 
-    /// Whether the last words to this session are a schedule's, not a person's.
+    /// Whether the last input is a schedule's, not a person's. Context that
+    /// ev adds has the user's role too, but is no input.
     fn answers_a_schedule(&self) -> bool {
         lock(&self.inner)
             .state
@@ -119,7 +122,7 @@ impl Session {
             .iter()
             .rev()
             .map(ev_protocol::authority::MessageRecord::value)
-            .find(|message| text(message, "role") == "user")
+            .find(|message| text(message, "role") == "user" && !text(message, "input").is_empty())
             .is_some_and(|message| text(&message, "from") == ev_protocol::INPUT_FROM_SCHEDULE)
     }
 }

@@ -299,7 +299,7 @@ impl Schedules for Runners {
         let revision = record.interval.revision();
         match control {
             ScheduleControl::Cancel => store.revoke(&record),
-            ScheduleControl::Pause => store.set_paused(&record, revision, true, 0),
+            ScheduleControl::Pause => store.set_paused(&record, revision, true, epoch()?),
             ScheduleControl::Resume => self.resume(manager, id, revision, epoch()?),
         }
         .map_err(store_error)
@@ -426,7 +426,9 @@ impl Runners {
                     "error": format!("this schedule cannot be read: {error}"),
                 }),
             };
-            if rows.len() == PAGE {
+            // one session's rows come together: its tool and its page have
+            // no use for a part of them.
+            if session.is_none() && rows.len() == PAGE {
                 let last = rows[PAGE - 1]["id"].as_str().map(str::to_owned);
                 return Ok((rows, last));
             }
@@ -496,8 +498,7 @@ pub(crate) fn pause(call: &Call) -> Reply {
     let request: ObservedRevision = call.json()?;
     let id = call.param(0);
     let (store, record) = call.app.schedule_runners.existing(id)?;
-    // The clock is only used when resuming; pausing does not advance the cursor.
-    store.set_paused(&record, request.revision, true, 0)?;
+    store.set_paused(&record, request.revision, true, epoch()?)?;
     Ok(json_response(json!({"id": id})))
 }
 
