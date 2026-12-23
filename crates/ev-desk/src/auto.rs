@@ -2646,20 +2646,11 @@ impl Auto {
                         (Vec::new(), "Fix the flaky upload test @re")
                     }
                     HomeScene::Chips => (
-                        vec![
-                            Mention::Project {
-                                id: "p-research".into(),
-                                name: "Research".into(),
-                            },
-                            Mention::Machine("beta".into()),
-                        ],
+                        vec![Mention::Machine("beta".into())],
                         "Fix the flaky upload test and show me the diff",
                     ),
                     HomeScene::Pills => (
-                        vec![Mention::Project {
-                            id: "p-research".into(),
-                            name: "Research".into(),
-                        }],
+                        Vec::new(),
                         "In @cirocosta/ev find the issue that \
                          @https://acme.atlassian.net/browse/EV-212 describes and fix it the way \
                          @cirocosta/ev#4127 started ",
@@ -2668,13 +2659,9 @@ impl Auto {
                         (Vec::new(), "Port the glyph cache from @cirocosta/ev-fonts")
                     }
                     HomeScene::Broken => (Vec::new(), "Review @gh-pr:cirocosta/ev#tip and ship it"),
-                    HomeScene::Preparing | HomeScene::Failed => (
-                        vec![Mention::Project {
-                            id: "p-research".into(),
-                            name: "Research".into(),
-                        }],
-                        "Fix the flaky upload test and show me the diff",
-                    ),
+                    HomeScene::Preparing | HomeScene::Failed => {
+                        (Vec::new(), "Fix the flaky upload test and show me the diff")
+                    }
                 };
                 desk.stage_home(&HOME_PROJECTS, taken, text);
                 match scene {

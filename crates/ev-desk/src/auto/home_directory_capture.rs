@@ -19,15 +19,9 @@ fn native_home_directory() {
         setup.clock = crate::showcase::clock();
         let mut window = Window::new(setup, width, 750, dark);
         let project = [("ev", "ev")];
-        let mentions = || {
-            vec![Mention::Project {
-                id: "ev".into(),
-                name: "ev".into(),
-            }]
-        };
         window
             .desk()
-            .stage_home(&project, mentions(), "fix the picker @dir:~/workspace/e");
+            .stage_home(&project, Vec::new(), "fix the picker @dir:~/workspace/e");
         let field = |w: &Window| {
             w.script
                 .handler()
@@ -49,8 +43,7 @@ fn native_home_directory() {
         assert_eq!(field(&window), before);
         window.save(path, &format!("home-directory-{width}"));
 
-        let mut taken = mentions();
-        taken.push(Mention::Directory("~/workspace/ev".into()));
+        let taken = vec![Mention::Directory("~/workspace/ev".into())];
         window.desk().stage_home(&project, taken, "fix the picker");
         window.draw();
         window.save(path, &format!("home-context-{width}"));

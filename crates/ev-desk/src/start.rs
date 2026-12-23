@@ -326,9 +326,7 @@ struct PickerKey {
 struct LineKey {
     rev: u64,
     machines: u64,
-    projects: u64,
     machine: Option<String>,
-    project: Option<String>,
 }
 
 impl Start {
@@ -359,8 +357,8 @@ impl Start {
 
     /// Holds nothing a reader would miss: Home, not the directory page,
     /// with no words, sources, directory or repository, pinned pull
-    /// request or request on its way. The machine and project come from
-    /// the sidebar's filters, and come back with the next Home.
+    /// request or request on its way. The machine comes from the
+    /// sidebar's filters, and comes back with the next Home.
     pub(crate) fn blank(&self) -> bool {
         self.kind == Kind::Home
             && self.message.text().trim().is_empty()
@@ -370,7 +368,7 @@ impl Start {
             && self
                 .mentions
                 .iter()
-                .all(|m| matches!(m.kind(), MentionKind::Machine | MentionKind::Project))
+                .all(|m| m.kind() == MentionKind::Machine)
     }
 
     /// The picks Home starts from on the machine it now targets: the
@@ -844,10 +842,10 @@ impl Desk {
             .unwrap_or(false)
     }
 
-    /// What Home's line above the box says: machine, project, place.
-    pub fn start_line(&self) -> Option<[&str; 3]> {
+    /// What Home's line above the box says: machine, place.
+    pub fn start_line(&self) -> Option<[&str; 2]> {
         let line = &self.start.as_ref()?.line;
-        Some([&line.machine, &line.project, &line.place])
+        Some([&line.machine, &line.place])
     }
 
     /// Why Home did not take a mention, while it says so.
@@ -1126,7 +1124,6 @@ impl Desk {
         for mention in &start.mentions {
             match mention {
                 Mention::Machine(name) => context.machine = Some(name.clone()),
-                Mention::Project { id, .. } => context.project = Some(id.clone()),
                 Mention::Directory(path) => context.directory = Some(path.clone()),
                 Mention::Repository(_) => {}
             }
@@ -1173,10 +1170,6 @@ impl Desk {
                 return;
             }
         };
-        if context.project.is_some() {
-            self.notify("Remove the obsolete project selection before starting a session.".into());
-            return;
-        }
         let Some(machine) = context.machine else {
             self.notify(NO_SERVER.to_owned());
             return;
@@ -1243,13 +1236,9 @@ impl Desk {
 
     /// Makes the line above Home's box again when what it says changed.
     fn refresh_line(&self, start: &mut Start) {
-        let (machines, projects) = (self.dir_taken, self.projects_taken);
+        let machines = self.dir_taken;
         let same = start.made.as_ref().is_some_and(|k| {
-            k.rev == start.rev
-                && k.machines == machines
-                && k.projects == projects
-                && k.machine == self.filters.machine
-                && k.project == self.filters.project
+            k.rev == start.rev && k.machines == machines && k.machine == self.filters.machine
         });
         if same {
             return;
@@ -1259,23 +1248,6 @@ impl Desk {
             start.target.clone_from(&context.machine);
             start.target_rev += 1;
         }
-        let project = match &context.project {
-            None => "+ project".to_owned(),
-            Some(id) => start
-                .mentions
-                .iter()
-                .find_map(|m| match m {
-                    Mention::Project { id: i, name } if i == id => Some(name.clone()),
-                    _ => None,
-                })
-                .or_else(|| {
-                    self.side_projects
-                        .iter()
-                        .find(|(i, _)| i == id)
-                        .map(|(_, name)| name.clone())
-                })
-                .unwrap_or_else(|| "Project unavailable".to_owned()),
-        };
         let repository = start.mentions.iter().find_map(|mention| match mention {
             Mention::Repository(spec) => Some(spec.as_str()),
             _ => None,
@@ -1285,7 +1257,6 @@ impl Desk {
                 .machine
                 .as_ref()
                 .map_or_else(|| NO_SERVER.to_owned(), |m| format!("Runs on {m}")),
-            project,
             repository: repository.is_some(),
             place: repository
                 .map(str::to_owned)
@@ -1294,7 +1265,6 @@ impl Desk {
             machines: self.side_machines.len() > 1,
             remove: [
                 MentionKind::Machine,
-                MentionKind::Project,
                 if repository.is_some() {
                     MentionKind::Repository
                 } else {
@@ -1306,9 +1276,7 @@ impl Desk {
         start.made = Some(LineKey {
             rev: start.rev,
             machines,
-            projects,
             machine: self.filters.machine.clone(),
-            project: self.filters.project.clone(),
         });
     }
 
@@ -1359,7 +1327,6 @@ impl Desk {
         }
         let catalog = Catalog {
             machines: &self.side_machines,
-            projects: &self.side_projects,
             taken: &start.mentions,
             replacing,
             recents: &[],
@@ -2933,7 +2900,6 @@ impl Desk {
     /// the picker to offer again; one entry per source, at most twenty.
     fn remember_sources(&mut self, start: &Start) {
         use crate::record::workbench::{HomePicks, RecentKind, RecentSource};
-        let project = self.context(start).project.unwrap_or_default();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -2971,7 +2937,6 @@ impl Desk {
                     label,
                     kind,
                     url: source.url.clone(),
-                    project: project.clone(),
                     used: now,
                 },
             );
@@ -2984,13 +2949,12 @@ impl Desk {
         }
     }
 
-    /// The sources the picker offers again: those used with the project
-    /// chosen first, then the rest, newest first; none already attached.
+    /// The sources the picker offers again, newest first; none already
+    /// attached.
     fn recents_for(&self, start: &Start) -> Vec<crate::mention::Recent> {
         let Some(home) = &self.restored.home else {
             return Vec::new();
         };
-        let project = self.context(start).project.unwrap_or_default();
         let mut recent: Vec<_> = home
             .recent
             .iter()
@@ -3006,7 +2970,7 @@ impl Desk {
                 !start.refs.pills.iter().any(|p| p.source.same_as(&source))
             })
             .collect();
-        recent.sort_by_key(|(r, _)| (r.project != project, std::cmp::Reverse(r.used)));
+        recent.sort_by_key(|(r, _)| std::cmp::Reverse(r.used));
         recent
             .into_iter()
             .map(|(r, token)| crate::mention::Recent {

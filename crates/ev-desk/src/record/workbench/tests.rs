@@ -384,3 +384,14 @@ fn a_recent_kind_keeps_its_stored_words() {
         RecentKind::Repository
     );
 }
+
+#[test]
+fn a_recent_source_saved_with_a_project_still_loads() {
+    let saved = json!({"machine": "mac", "recent": [{
+        "token": "acme/app", "label": "acme/app", "kind": "repository",
+        "url": "https://github.com/acme/app.git", "project": "p1", "used": 3
+    }]});
+    let picks: HomePicks = serde_json::from_value(saved).unwrap();
+    assert_eq!(picks.recent[0].token, "acme/app");
+    assert_eq!(picks.recent[0].used, 3);
+}

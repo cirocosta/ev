@@ -749,9 +749,6 @@ pub struct RecentSource {
     pub kind: RecentKind,
     /// What the server copies from, to tell one source from another.
     pub url: String,
-    /// The project it was attached with; empty for none.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub project: String,
     /// When, in seconds since the epoch.
     pub used: u64,
 }

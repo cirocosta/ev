@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{Rig, calm};
 use ev_desk::app::Setup;
-use ev_desk::mention::{NO_MATCH, ONE_PROJECT, PINNED};
+use ev_desk::mention::{NO_MATCH, ONE_MACHINE, PINNED};
 use ev_host::{Key, Modifiers, code};
 use ev_live::{
     Command, Create, DirectoryUpdate, Firehose, Params, RequestError, SessionKey, Source,
@@ -267,7 +267,7 @@ fn created(ledger: &Ledger) -> Vec<(String, Create)> {
     ledger.created.lock().expect("created").clone()
 }
 
-fn line(rig: &mut Rig) -> [String; 3] {
+fn line(rig: &mut Rig) -> [String; 2] {
     rig.pump();
     rig.desk()
         .start_line()
@@ -313,10 +313,11 @@ fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
     let (mut rig, ledger) = rig();
     assert_eq!(
         line(&mut rig),
-        ["Runs on alpha", "+ project", "+ directory"],
-        "no filter: the first machine, no project, a General session"
+        ["Runs on alpha", "+ directory"],
+        "no filter: the first machine, a General session"
     );
-    // the sidebar filters to beta and to a project: the line follows
+    // the sidebar filters to beta and to a project: the line follows the
+    // machine, and the project no longer goes into the session
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.click_label("Filter sessions");
     rig.click_label("beta");
@@ -324,11 +325,11 @@ fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
     rig.click_label("Website");
     rig.click_label("New session");
     assert_eq!(rig.desk().start_page(), Some("home"));
-    assert_eq!(line(&mut rig), ["Runs on beta", "Website", "+ directory"]);
+    assert_eq!(line(&mut rig), ["Runs on beta", "+ directory"]);
     rig.type_text("ship it");
     let (machine, create) = send(&mut rig, &ledger);
     assert_eq!(machine, "beta");
-    assert_eq!(create.project_id.as_deref(), Some("p2"));
+    assert_eq!(create.project_id, None);
     assert!(create.general && create.cwd.is_empty());
 }
 
@@ -344,42 +345,46 @@ fn at_opens_a_picker_that_filters_moves_and_takes_a_mention_as_a_chip() {
             "Pull request",
             "Jira ticket",
             "Git URL",
-            "Research",
-            "Website",
             "alpha",
             "beta",
             "Existing directory"
         ]
     );
-    rig.type_text("w");
-    assert_eq!(rows(&mut rig), ["Website"]);
+    rig.type_text("bet");
+    assert_eq!(rows(&mut rig), ["beta"]);
     // backspace widens the query again; Down and Up move the keyboard's
     // row, round the ends
+    for _ in 0.."bet".len() {
+        key(&mut rig, Key::Backspace, code::BACKSPACE);
+    }
+    rig.type_text("p");
+    // "p" begins pull, a word of the pull requests, and is in alpha
+    assert_eq!(rows(&mut rig), ["Pull request", "alpha"]);
     key(&mut rig, Key::Backspace, code::BACKSPACE);
-    rig.type_text("s");
-    // "s" begins ssh, a word of git:
-    assert_eq!(rows(&mut rig), ["Git URL", "Research", "Website"]);
     assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(0));
-    key(&mut rig, Key::Down, code::ARROW_DOWN);
-    key(&mut rig, Key::Down, code::ARROW_DOWN);
-    key(&mut rig, Key::Down, code::ARROW_DOWN);
+    for _ in 0..6 {
+        key(&mut rig, Key::Down, code::ARROW_DOWN);
+    }
     key(&mut rig, Key::Up, code::ARROW_UP);
-    assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(2));
+    assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(5));
     // Tab takes it: a chip, and the query leaves the text
     key(&mut rig, Key::Tab, code::TAB);
-    assert_eq!(rig.desk().start_mentions(), ["Website"]);
+    assert_eq!(rig.desk().start_mentions(), ["beta"]);
     assert_eq!(rig.desk().start_picker(), None);
-    assert_eq!(line(&mut rig)[1], "Website");
-    assert!(rig.center_of("Website").is_some(), "the chip is drawn");
-    rig.type_text("first");
-    let (_, create) = send(&mut rig, &ledger);
-    assert_eq!(create.project_id.as_deref(), Some("p2"));
+    assert_eq!(line(&mut rig)[0], "Runs on beta");
+    assert!(
+        rig.center_of("Change machine").is_some(),
+        "the chip is drawn"
+    );
+    assert_eq!(rig.desk().start_message(), Some("fix the tests "));
+    let (machine, _) = send(&mut rig, &ledger);
+    assert_eq!(machine, "beta");
     rig.settle("the first message is sent", |_| {
         !ledger.sent.lock().expect("sent").is_empty()
     });
     let sent = ledger.sent.lock().expect("sent").clone();
     assert!(
-        matches!(&sent[0].1, Command::PlanQueue { expected_planning: false, text, .. } if text == "fix the tests first"),
+        matches!(&sent[0].1, Command::PlanQueue { expected_planning: false, text, .. } if text == "fix the tests"),
         "a mention is context, not words of the message: {sent:?}"
     );
 }
@@ -388,14 +393,14 @@ fn at_opens_a_picker_that_filters_moves_and_takes_a_mention_as_a_chip() {
 fn escape_closes_the_picker_and_keeps_the_text_and_the_page() {
     let (mut rig, ledger) = rig();
     open_a_session(&mut rig, &ledger);
-    rig.type_text("hello @re");
+    rig.type_text("hello @bet");
     assert!(rig.desk().start_picker().is_some());
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert_eq!(rig.desk().start_picker(), None);
     assert_eq!(rig.desk().start_page(), Some("home"), "the page stays");
     // the text is kept: typing on reopens the picker on the same query
-    rig.type_text("s");
-    assert_eq!(rows(&mut rig), ["Research"]);
+    rig.type_text("a");
+    assert_eq!(rows(&mut rig), ["beta"]);
     // a second Escape closes it, a third leaves the page
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
@@ -422,23 +427,23 @@ fn backspace_at_the_start_of_the_box_removes_a_chip_as_one_unit() {
 }
 
 #[test]
-fn a_second_project_is_refused_in_the_old_words_and_the_prompt_stays() {
+fn a_second_machine_is_refused_in_the_old_words_and_the_prompt_stays() {
     let (mut rig, ledger) = rig();
     let field = rig.rect_of("New session message").expect("Home field");
-    rig.type_text("@res");
-    let (_, y, _, h) = rig.rect_of("Research").expect("project result");
+    rig.type_text("@bet");
+    let (_, y, _, h) = rig.rect_of("beta").expect("machine result");
     assert!(y + h <= field.1, "picker opens above the field");
     rig.enter(false);
-    rig.type_text("go @web");
+    rig.type_text("go @alp");
     rig.enter(false);
-    assert_eq!(rig.desk().start_notice(), Some(ONE_PROJECT));
+    assert_eq!(rig.desk().start_notice(), Some(ONE_MACHINE));
     rig.pump();
     assert_eq!(rig.rect_of("New session message"), Some(field));
-    for name in ["Remove project", ONE_PROJECT] {
+    for name in ["Remove machine", ONE_MACHINE] {
         let (_, y, _, h) = rig.rect_of(name).expect("context or its refusal");
         assert!(y + h <= field.1, "{name} above the field");
     }
-    assert_eq!(rig.desk().start_mentions(), ["Research"]);
+    assert_eq!(rig.desk().start_mentions(), ["beta"]);
     assert!(
         created(&ledger).is_empty(),
         "Enter took no row and sent nothing"
@@ -470,7 +475,7 @@ fn a_typed_directory_runs_in_place_on_the_machine_it_was_named_on() {
     assert_eq!(rows(&mut rig), ["~/src/app"]);
     rig.enter(false);
     assert_eq!(rig.desk().start_mentions(), ["~/src/app"]);
-    assert_eq!(line(&mut rig), ["Runs on alpha", "+ project", "~/src/app"]);
+    assert_eq!(line(&mut rig), ["Runs on alpha", "~/src/app"]);
     // the directory is alpha's: another machine is refused while it is named
     rig.type_text("@beta");
     rig.enter(false);
@@ -519,25 +524,25 @@ fn accepting_with_no_match_sends_nothing_and_a_slash_is_text() {
 fn a_word_of_the_line_opens_the_picker_for_its_kind_and_a_pick_replaces() {
     let (mut rig, ledger) = rig();
     rig.type_text("plan the release");
-    // no project yet: the + starts a token, and its picker has the projects
+    // no machine named yet: the + starts a token
     rig.click_label("Add context");
-    rig.type_text("project:");
-    assert_eq!(rows(&mut rig), ["Research", "Website"]);
+    rig.type_text("machine:bet");
+    assert_eq!(rows(&mut rig), ["beta"]);
     rig.enter(false);
-    assert_eq!(rig.desk().start_mentions(), ["Research"]);
-    // the project's word changes it: a pick replaces, it is not refused
-    rig.click_label("Change project");
-    rig.type_text("web");
+    assert_eq!(rig.desk().start_mentions(), ["beta"]);
+    // the machine's word changes it: a pick replaces, it is not refused
+    rig.click_label("Change machine");
+    assert_eq!(rows(&mut rig), ["alpha", "beta"]);
+    rig.type_text("alp");
     rig.enter(false);
-    assert_eq!(rig.desk().start_mentions(), ["Website"]);
+    assert_eq!(rig.desk().start_mentions(), ["alpha"]);
     assert_eq!(rig.desk().start_notice(), None);
     // opened from the line and left untouched, Escape takes the query away
     rig.click_label("Change machine");
-    assert_eq!(rows(&mut rig), ["alpha", "beta"]);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert_eq!(rig.desk().start_picker(), None);
-    let (_, create) = send(&mut rig, &ledger);
-    assert_eq!(create.project_id.as_deref(), Some("p2"));
+    let (machine, _) = send(&mut rig, &ledger);
+    assert_eq!(machine, "alpha");
     rig.settle("the first message is sent", |_| {
         !ledger.sent.lock().expect("sent").is_empty()
     });
@@ -552,14 +557,14 @@ fn a_word_of_the_line_opens_the_picker_for_its_kind_and_a_pick_replaces() {
 fn mentions_survive_leaving_and_reopening_the_page() {
     let (mut rig, ledger) = rig();
     open_a_session(&mut rig, &ledger);
-    rig.type_text("@res");
+    rig.type_text("@bet");
     rig.enter(false);
     rig.type_text("half a thought");
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert_eq!(rig.desk().start_page(), None);
     rig.cmd('n', code::N);
-    assert_eq!(rig.desk().start_mentions(), ["Research"]);
-    assert_eq!(line(&mut rig)[1], "Research");
+    assert_eq!(rig.desk().start_mentions(), ["beta"]);
+    assert_eq!(line(&mut rig)[0], "Runs on beta");
 }
 
 #[test]
@@ -572,11 +577,6 @@ fn a_catalog_that_is_still_being_asked_for_says_so() {
     assert!(rig.center_of(ev_desk::mention::LOADING).is_some());
     ledger.hold_projects.store(false, Ordering::SeqCst);
     catalogs_answered(&mut rig, 2);
-    let shown = rows(&mut rig);
-    assert!(
-        shown.windows(2).any(|w| w == ["Research", "Website"]),
-        "{shown:?}"
-    );
     assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
 }
 
@@ -766,9 +766,9 @@ fn browse_complete_open_go_up_and_take_context() {
     key(&mut rig, Key::Down, code::ARROW_DOWN);
     rig.enter(false);
     assert_eq!(rig.desk().start_message(), Some("fix the picker "));
-    assert_eq!(line(&mut rig)[2], "~/workspace/ev site");
+    assert_eq!(line(&mut rig)[1], "~/workspace/ev site");
     rig.click_label("Remove directory");
-    assert_eq!(line(&mut rig)[2], "+ directory");
+    assert_eq!(line(&mut rig)[1], "+ directory");
 }
 
 #[test]
@@ -781,7 +781,7 @@ fn a_path_browses_folders_without_naming_its_kind() {
     });
     rig.enter(false);
     assert_eq!(rig.desk().start_message(), Some("fix the picker "));
-    assert_eq!(line(&mut rig)[2], "~/workspace");
+    assert_eq!(line(&mut rig)[1], "~/workspace");
 }
 
 #[test]
@@ -804,7 +804,7 @@ fn a_slow_listing_does_not_gate_the_typed_path() {
     assert_eq!(rows(&mut rig), ["~/waiting"]);
     rig.enter(false);
     assert_eq!(rig.desk().start_message(), Some("check "));
-    assert_eq!(line(&mut rig)[2], "~/waiting");
+    assert_eq!(line(&mut rig)[1], "~/waiting");
 }
 
 #[test]
@@ -1152,7 +1152,7 @@ fn an_exact_spelling_beats_a_sibling_of_another_case() {
     assert_eq!(rows(&mut rig), ["project", "Project", "~/case/project"]);
     rig.enter(false);
     assert_eq!(rig.desk().start_mentions(), ["~/case/project"]);
-    assert_eq!(line(&mut rig)[2], "~/case/project");
+    assert_eq!(line(&mut rig)[1], "~/case/project");
     let (_, create) = send(&mut rig, &ledger);
     assert_eq!(create.cwd, "~/case/project");
 }
@@ -1435,16 +1435,16 @@ fn tab_takes_a_picker_row_while_a_repository_mention_hides_directories() {
     // a repository mention leaves no directory browsing: the field takes
     // its keys without the directory hook
     rig.desk().stage_home(
-        &[("p9", "Platform")],
+        &[],
         vec![ev_desk::mention::Mention::Repository("acme/app".into())],
         "",
     );
     rig.nudge();
-    rig.type_text("@plat");
-    assert_eq!(rows(&mut rig).first().map(String::as_str), Some("Platform"));
+    rig.type_text("@bet");
+    assert_eq!(rows(&mut rig).first().map(String::as_str), Some("beta"));
     key(&mut rig, Key::Tab, code::TAB);
     assert!(
-        rig.desk().start_mentions().contains(&"Platform".to_owned()),
+        rig.desk().start_mentions().contains(&"beta".to_owned()),
         "{:?}",
         rig.desk().start_mentions()
     );

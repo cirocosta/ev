@@ -358,27 +358,6 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
     );
 }
 
-#[test]
-fn stale_project_mention_blocks_home_start() {
-    let (mut rig, ledger) = rig();
-    rig.desk().stage_home(
-        &[("project-1", "Project")],
-        vec![Mention::Project {
-            id: "project-1".into(),
-            name: "Project".into(),
-        }],
-        "keep this prompt",
-    );
-    rig.nudge();
-    rig.click_label("Start");
-    assert_eq!(rig.desk().start_message(), Some("keep this prompt"));
-    assert!(
-        rig.center_of("Remove the obsolete project selection before starting a session.")
-            .is_some()
-    );
-    nothing_created(&ledger);
-}
-
 const LABELS: &str = "Labels (comma separated)";
 
 #[test]
@@ -2122,7 +2101,6 @@ fn an_old_numeric_branch_recent_stays_distinct_from_a_pull_request() {
             label: label.into(),
             kind,
             url: url.into(),
-            project: String::new(),
             used,
         }
     };

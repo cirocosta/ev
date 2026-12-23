@@ -24,14 +24,12 @@ pub const PICKER_WIDTH: f32 = 360.0;
 pub struct Line {
     /// "Runs on alpha", or that no server answers.
     pub machine: String,
-    /// The project's name, or "No project".
-    pub project: String,
     /// The selected repository or directory, or "+ directory".
     pub place: String,
     pub repository: bool,
     /// The machine can be changed: there is more than one.
     pub machines: bool,
-    pub remove: [Option<usize>; 3],
+    pub remove: [Option<usize>; 2],
 }
 
 /// What the reader did to the place chips.
@@ -46,7 +44,7 @@ pub struct ChipsOut {
 }
 
 /// Where the session runs, as chips at the card's top: the machine, the
-/// project, the directory or repository, each with its icon. A chip that
+/// directory or repository, each with its icon. A chip that
 /// says what was chosen has a cross; a click on one changes it through the
 /// picker. What is not chosen is not shown; the `+` after them starts an
 /// `@` token, whose picker has the rest.
@@ -80,14 +78,6 @@ pub fn chips(
             machine,
             live && words.machines,
             true,
-        ),
-        (
-            Kind::Project,
-            Icon::Folder,
-            "Change project",
-            words.project.as_str(),
-            false,
-            words.remove[1].is_some(),
         ),
         (
             place_kind,
@@ -144,7 +134,6 @@ pub fn chips(
                         .align(Align::Center, Align::Center);
                     let label = match kind {
                         Kind::Machine => "Remove machine",
-                        Kind::Project => "Remove project",
                         Kind::Directory => "Remove directory",
                         Kind::Repository => "Remove repository",
                     };

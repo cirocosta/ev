@@ -5,17 +5,14 @@
 //! A mention is context for the session the page creates, never text of
 //! the first message: taking one removes its `@query` from the box and
 //! shows it as a chip in the box, which Backspace removes as one unit.
-//! Home can name a project, machine, in-place directory, or GitHub
-//! repository to copy into a session volume.
+//! Home can name a machine, in-place directory, or GitHub repository
+//! to copy into a session volume.
 //!
 //! Everything here is pure: the page calls [`entries`] when the query or
 //! the lists change, not every frame.
 
 use std::ops::Range;
 
-/// What the old page says when a second project is taken.
-pub const ONE_PROJECT: &str =
-    "Only one project can organize a session. Remove the existing project mention first.";
 /// What it says when a second directory is taken.
 pub const ONE_DIRECTORY: &str =
     "Only one directory can be used. Remove the existing directory mention first.";
@@ -39,7 +36,6 @@ const BAD_REPOSITORY: &str = "Enter @repo:OWNER/NAME or @repo:OWNER/NAME#BRANCH.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Machine,
-    Project,
     Directory,
     Repository,
 }
@@ -49,7 +45,6 @@ impl Kind {
     pub fn prefix(self) -> &'static str {
         match self {
             Kind::Machine => "machine:",
-            Kind::Project => "project:",
             Kind::Directory => "dir:",
             Kind::Repository => "repo:",
         }
@@ -61,8 +56,6 @@ impl Kind {
 pub enum Mention {
     /// The machine whose server runs the session, by name.
     Machine(String),
-    /// The project that organizes the session.
-    Project { id: String, name: String },
     /// A directory on the machine, used in place.
     Directory(String),
     /// A GitHub owner/name, optionally followed by #branch.
@@ -73,7 +66,6 @@ impl Mention {
     pub fn kind(&self) -> Kind {
         match self {
             Mention::Machine(_) => Kind::Machine,
-            Mention::Project { .. } => Kind::Project,
             Mention::Directory(_) => Kind::Directory,
             Mention::Repository(_) => Kind::Repository,
         }
@@ -82,10 +74,7 @@ impl Mention {
     /// What its chip reads.
     pub fn label(&self) -> &str {
         match self {
-            Mention::Machine(name)
-            | Mention::Directory(name)
-            | Mention::Repository(name)
-            | Mention::Project { name, .. } => name,
+            Mention::Machine(name) | Mention::Directory(name) | Mention::Repository(name) => name,
         }
     }
 }
@@ -167,14 +156,12 @@ pub fn query(text: &str, (anchor, head): (usize, usize)) -> Option<(Range<usize>
 pub struct Catalog<'a> {
     /// The machines as `(name, label)`.
     pub machines: &'a [(String, String)],
-    /// The projects as `(id, name)`.
-    pub projects: &'a [(String, String)],
     /// The mentions taken.
     pub taken: &'a [Mention],
     /// The kind a context chip opened the picker to change: a mention of
     /// it is replaced, not refused.
     pub replacing: Option<Kind>,
-    /// Sources used before, best first for the project chosen.
+    /// Sources used before, most recent first.
     pub recents: &'a [Recent],
 }
 
@@ -188,9 +175,6 @@ impl Catalog<'_> {
     /// row and the sentence for a take.
     pub(crate) fn refusal(&self, kind: Kind) -> Option<(&'static str, &'static str)> {
         match kind {
-            Kind::Project if self.holds(Kind::Project) => {
-                Some(("A project is already selected", ONE_PROJECT))
-            }
             Kind::Repository if self.holds(Kind::Repository) => {
                 Some(("A repository is already selected", ONE_REPOSITORY))
             }
@@ -233,7 +217,7 @@ pub fn lists_recents(typed: &str, replacing: bool) -> bool {
 /// The most rows of mentions the picker lists before its actions.
 pub const MAX_ROWS: usize = 12;
 
-/// The rows for `typed` (the query after `@`): the projects and machines
+/// The rows for `typed` (the query after `@`): the machines
 /// whose token holds it, best matches first, then a typed directory, then
 /// the actions. Matching ignores case.
 #[allow(clippy::too_many_lines)] // one ordered list of every kind of row
@@ -421,16 +405,13 @@ mod tests {
 
     #[test]
     fn a_late_exact_match_outranks_a_full_prefix_bucket() {
-        let projects: Vec<_> = (0..24)
-            .map(|i| (i.to_string(), format!("alpha {i:02}")))
+        let machines: Vec<_> = (0..24)
+            .map(|i| format!("alpha {i:02}"))
+            .chain(["alpha".into()])
+            .map(|name| (name.clone(), name))
             .collect();
-        let machines = [
-            ("alpha".into(), "Alpha".into()),
-            ("away".into(), "Away".into()),
-        ];
         let catalog = Catalog {
             machines: &machines,
-            projects: &projects,
             taken: &[],
             replacing: None,
             recents: &[],
@@ -438,7 +419,7 @@ mod tests {
         let rows = entries("alpha", &catalog);
         assert_eq!(rows.len(), MAX_ROWS);
         assert_eq!(rows[0].pick, Pick::Take(Mention::Machine("alpha".into())));
-        for (row, (_, name)) in rows[1..].iter().zip(&projects) {
+        for (row, (name, _)) in rows[1..].iter().zip(&machines) {
             assert_eq!(&row.label, name);
         }
     }
@@ -448,15 +429,6 @@ mod tests {
         let picker: Vec<&str> = SOURCE_KINDS.iter().map(|&(prefix, ..)| prefix).collect();
         let refs: Vec<&str> = crate::chrome::refs::source_prefixes().collect();
         assert_eq!(picker, refs);
-    }
-
-    fn projects() -> Vec<(String, String)> {
-        vec![
-            (String::new(), "Unassigned".into()),
-            ("p1".into(), "Research".into()),
-            ("p2".into(), "Website".into()),
-            ("p3".into(), "Re".into()),
-        ]
     }
 
     fn machines() -> Vec<(String, String)> {
@@ -486,10 +458,9 @@ mod tests {
 
     #[test]
     fn an_empty_query_lists_sources_machines_and_the_directory_action() {
-        let (p, m) = (projects(), machines());
+        let m = machines();
         let catalog = Catalog {
             machines: &m,
-            projects: &p,
             taken: &[],
             replacing: None,
             recents: &[],
@@ -518,10 +489,9 @@ mod tests {
 
     #[test]
     fn typing_filters_with_exact_and_prefix_matches_first() {
-        let (p, m) = (projects(), machines());
+        let m = machines();
         let catalog = Catalog {
             machines: &m,
-            projects: &p,
             taken: &[],
             replacing: None,
             recents: &[],
@@ -531,7 +501,6 @@ mod tests {
             labels(&entries("re", &catalog)),
             ["GitHub repository", "Pull request"]
         );
-        assert_eq!(labels(&entries("project:web", &catalog)), [] as [&str; 0]);
         assert_eq!(labels(&entries("BET", &catalog)), ["beta"]);
         assert_eq!(labels(&entries("dir", &catalog)), ["Existing directory"]);
         assert_eq!(labels(&entries("zzz", &catalog)), [] as [&str; 0]);
@@ -539,10 +508,9 @@ mod tests {
 
     #[test]
     fn a_typed_directory_is_offered_once_its_path_can_be_sent() {
-        let (p, m) = (projects(), machines());
+        let m = machines();
         let catalog = Catalog {
             machines: &m,
-            projects: &p,
             taken: &[],
             replacing: None,
             recents: &[],
@@ -565,23 +533,15 @@ mod tests {
 
     #[test]
     fn a_second_directory_is_refused_in_the_old_words() {
-        let (p, m) = (projects(), machines());
-        let taken = vec![
-            Mention::Project {
-                id: "p1".into(),
-                name: "Research".into(),
-            },
-            Mention::Directory("/srv/app".into()),
-        ];
+        let m = machines();
+        let taken = vec![Mention::Directory("/srv/app".into())];
         let catalog = Catalog {
             machines: &m,
-            projects: &p,
             taken: &taken,
             replacing: None,
             recents: &[],
         };
         let rows = entries("", &catalog);
-        assert!(!labels(&rows).contains(&"Research"));
         let machine = rows.iter().find(|e| e.label == "alpha").expect("alpha");
         assert_eq!(machine.refused, Some(PINNED));
         let action = rows.last().expect("the action");
