@@ -283,6 +283,7 @@ impl From<InputCommand> for crate::Input {
             voice: value.voice,
             compact: value.compact,
             from: String::new(),
+            schedule: String::new(),
         }
     }
 }
