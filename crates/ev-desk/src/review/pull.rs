@@ -80,6 +80,8 @@ pub(super) struct Pull {
     patches: Vec<Option<PullPatch>>,
     /// The file page as the diff reader's list shows it.
     roster: Vec<File>,
+    /// The selected path while its replacement roster is being read.
+    reselect_file: Option<String>,
     files_request: Option<u32>,
     files_error: Option<String>,
     /// What the tab says when the checkout resolves to another repository.
@@ -133,6 +135,7 @@ impl Pull {
             files: None,
             patches: Vec::new(),
             roster: Vec::new(),
+            reselect_file: None,
             files_request: None,
             files_error: None,
             other_repository: if monitor {
@@ -329,7 +332,11 @@ impl Pull {
                     self.files = Some(reply);
                     self.patches = files;
                     self.files_error = None;
-                    self.view.selected_file = 0;
+                    self.view.selected_file = self
+                        .reselect_file
+                        .take()
+                        .and_then(|path| self.roster.iter().position(|file| file.path == path))
+                        .unwrap_or_default();
                     self.view.patch_scroll_reset = true;
                 }
                 Err(message) => {
@@ -439,6 +446,9 @@ impl Pull {
     }
 
     fn reset_files(&mut self) {
+        if let Some(file) = self.roster.get(self.view.selected_file) {
+            self.reselect_file = Some(file.path.clone());
+        }
         self.files = None;
         self.patches.clear();
         self.roster.clear();

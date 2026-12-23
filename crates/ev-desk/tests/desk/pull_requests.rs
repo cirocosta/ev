@@ -593,6 +593,49 @@ fn a_changed_pull_revision_does_not_display_the_new_patch_under_an_old_summary()
     assert_eq!(server.seen_where("GET", &files).len(), 2);
 }
 
+#[test]
+fn refreshing_changes_keeps_the_selected_file_by_path() {
+    let server = FakeServer::start("alpha");
+    let detail = format!("{}/42", repo(&server, "paint"));
+    let files = format!("{detail}/files");
+    let mut summary = conversation("paint", 42, "Fix paint", "Original summary", &[]);
+    let page = |head: &str, names: &[&str]| {
+        json!({
+            "repository": "example/paint", "number": 42, "page": 1,
+            "head_sha": head.repeat(40), "base_sha": "2".repeat(40),
+            "items": names.iter().map(|name| json!({
+                "path": format!("src/{name}.rs"), "status": "modified",
+                "additions": 1, "deletions": 0, "patch_state": "available",
+                "patch": format!("@@ -1,0 +1 @@\n+{name} at {head}")
+            })).collect::<Vec<_>>()
+        })
+    };
+    summary["head_sha"] = json!("1".repeat(40));
+    summary["base_sha"] = json!("2".repeat(40));
+    server.set_route("GET", &detail, 200, summary.clone());
+    server.set_route("GET", &files, 200, page("1", &["a", "b"]));
+    let mut rig = open_pulls(&server);
+    wait_label(&mut rig, "#42 Fix paint");
+    click_row(&mut rig, "#42 Fix paint");
+    wait_label(&mut rig, "Original summary");
+    click_row(&mut rig, "Changes");
+    wait_label(&mut rig, "src/b.rs");
+    click_row(&mut rig, "src/b.rs");
+    rig.settle("the selected patch is painted", |desk| {
+        painted_patch(desk, "b at 1")
+    });
+
+    summary["head_sha"] = json!("3".repeat(40));
+    server.set_route("GET", &detail, 200, summary);
+    server.set_route("GET", &files, 200, page("3", &["new", "a", "b"]));
+    click_row(&mut rig, "Refresh");
+    wait_label(&mut rig, "src/new.rs");
+    assert!(selected(&rig, "src/b.rs"), "the same file stays selected");
+    rig.settle("the refreshed selected patch is painted", |desk| {
+        painted_patch(desk, "b at 3")
+    });
+}
+
 fn painted_patch(desk: &Desk, needle: &str) -> bool {
     let views = desk.views();
     let Body::Review(review) = &views.get(views.shown.unwrap()).unwrap().body else {
