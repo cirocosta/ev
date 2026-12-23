@@ -983,6 +983,7 @@ impl Desk {
         &mut self,
         ui: &mut Ui,
         completed_starts: &mut Vec<(u64, Result<ev_live::CreatedSession, ev_live::RequestError>)>,
+        budget: Duration,
     ) -> Vec<u64> {
         let mut reloads = Vec::new();
         let mut sync_picker = false;
@@ -1115,7 +1116,7 @@ impl Desk {
                 Mail::Found(found) => self.found_sessions(found, ui.frame_time().now),
             }
             // budget between completions: one oversized answer still makes progress
-            if start.elapsed() >= Duration::from_millis(2) {
+            if start.elapsed() >= budget {
                 break;
             }
         }
