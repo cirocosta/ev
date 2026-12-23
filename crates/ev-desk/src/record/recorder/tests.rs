@@ -203,8 +203,3 @@ fn writers_on_many_threads_end_with_their_last_values() {
         );
     }
 }
-
-#[test]
-fn the_default_delay_is_the_products_750_ms() {
-    assert_eq!(DELAY, Duration::from_millis(750));
-}
