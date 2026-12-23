@@ -95,6 +95,9 @@ pub fn confirms_creation(root: &Path, binding: &CreationOwnership) -> bool {
         fs::check_file(&lock, Path::new(&binding.handle)).ok()?;
         // Busy is unproven for this passive check, not a reason to wait.
         lock.try_lock_shared().ok()?;
+        // released by unlocking: closing alone could leave it held by a child
+        // forked meanwhile, and `hold_now` would take that for a reader.
+        let _shared = Lock(lock);
         let live = openat(&root, "live", dir, mode).ok()?;
         let handle = openat(&live, binding.handle.as_str(), dir, mode).ok()?;
         let header = File::from(openat(&handle, METADATA, read, mode).ok()?);
