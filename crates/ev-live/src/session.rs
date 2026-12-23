@@ -1452,6 +1452,8 @@ fn label(input: &ev_protocol::Input) -> String {
     }
     if ev_protocol::delegated_input_source(&input.from).is_some() {
         out.insert_str(0, crate::FROM_ASSISTANT);
+    } else if input.from == ev_protocol::INPUT_FROM_SCHEDULE {
+        out.insert_str(0, "Scheduled run: ");
     }
     out
 }
