@@ -305,6 +305,18 @@ impl Rig {
         }
     }
 
+    pub fn left_pointer(&mut self, kind: PointerKind, position: (f32, f32)) {
+        self.send(Event::Pointer(Pointer {
+            kind,
+            position,
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        }));
+        self.pump();
+    }
+
     /// A click at a window point.
     pub fn click(&mut self, x: f32, y: f32) {
         let at = |kind| {

@@ -1,22 +1,9 @@
 //! Index accounting follows actual slot, UI, brush and retirement owners.
 
-use crate::common::Rig;
 use crate::common::timeline::TimelineRig;
 use crate::timeline_range::turn;
-use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
+use ev_host::PointerKind;
 use ev_ui::Role;
-
-fn pointer(rig: &mut Rig, kind: PointerKind, position: (f32, f32)) {
-    rig.send(Event::Pointer(Pointer {
-        kind,
-        position,
-        button: Some(Button::Left),
-        clicks: 1,
-        modifiers: Modifiers::NONE,
-        time: ev_host::Time::default(),
-    }));
-    rig.pump();
-}
 
 #[test]
 fn shared_indexes_count_once_through_a_frozen_drag_and_runtime_retirement() {
@@ -47,9 +34,9 @@ fn shared_indexes_count_once_through_a_frozen_drag_and_runtime_retirement() {
         .rect();
     let start = (rect.x + rect.w * 0.2, rect.y + rect.h / 2.0);
     let end = (rect.x + rect.w * 0.7, start.1);
-    pointer(&mut rig, PointerKind::Moved, start);
-    pointer(&mut rig, PointerKind::Down, start);
-    pointer(&mut rig, PointerKind::Moved, end);
+    rig.left_pointer(PointerKind::Moved, start);
+    rig.left_pointer(PointerKind::Down, start);
+    rig.left_pointer(PointerKind::Moved, end);
     let stall =
         crate::common::timeline::complete("retirement gate", rig.desk().hub().hold_retirement());
     let (mut all_arrays, mut all_bytes) = (initial_arrays, initial_bytes);

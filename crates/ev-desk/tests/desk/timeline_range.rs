@@ -3,7 +3,7 @@
 use crate::common::Rig;
 use crate::common::timeline::TimelineRig;
 use ev_draw::geom::Rect;
-use ev_host::{Button, Event, Key, Modifiers, Pointer, PointerKind, code};
+use ev_host::{Key, Modifiers, PointerKind, code};
 use ev_ui::Role;
 use serde_json::json;
 
@@ -70,18 +70,6 @@ fn chart(rig: &Rig) -> Rect {
         .rect()
 }
 
-fn pointer(rig: &mut Rig, kind: PointerKind, x: f32, y: f32) {
-    rig.send(Event::Pointer(Pointer {
-        kind,
-        position: (x, y),
-        button: Some(Button::Left),
-        clicks: 1,
-        modifiers: Modifiers::NONE,
-        time: ev_host::Time::default(),
-    }));
-    rig.pump();
-}
-
 #[test]
 fn a_zoom_stays_on_the_same_real_times_when_idle_gaps_rescale() {
     let mut rig = rig();
@@ -109,11 +97,11 @@ fn a_drag_keeps_its_initiating_mapping_when_a_publish_rescales_the_axis() {
         view.snapshot().axis.time_at(from + (to - from) * 0.2),
         view.snapshot().axis.time_at(from + (to - from) * 0.7),
     );
-    pointer(&mut rig, PointerKind::Moved, start, y);
-    pointer(&mut rig, PointerKind::Down, start, y);
-    pointer(&mut rig, PointerKind::Moved, end, y);
+    rig.left_pointer(PointerKind::Moved, (start, y));
+    rig.left_pointer(PointerKind::Down, (start, y));
+    rig.left_pointer(PointerKind::Moved, (end, y));
     append(&mut rig);
-    pointer(&mut rig, PointerKind::Up, end, y);
+    rig.left_pointer(PointerKind::Up, (end, y));
     let after = real_range(&mut rig);
     assert!(
         (after.0 - expected.0).abs() <= 1 && (after.1 - expected.1).abs() <= 1,

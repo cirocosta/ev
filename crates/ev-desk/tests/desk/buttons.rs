@@ -9,7 +9,7 @@ use ev_desk::chrome::controls::{Kind, Look, State, look};
 use ev_desk::theme::{role, slots};
 use ev_draw::color::{Paint, PaletteIndex, Rgba};
 use ev_draw::geom::Rect;
-use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
+use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
 
 fn node(rig: &Rig, label: &str) -> Rect {
     let (x, y, w, h) = rig.rect_of(label).unwrap_or_else(|| panic!("no {label}"));
@@ -73,18 +73,6 @@ fn empty_card() -> Rig {
     rig
 }
 
-fn pointer(rig: &mut Rig, kind: PointerKind, at: (f32, f32)) {
-    rig.send(Event::Pointer(Pointer {
-        kind,
-        position: at,
-        button: Some(Button::Left),
-        clicks: 1,
-        modifiers: Modifiers::NONE,
-        time: ev_host::Time::default(),
-    }));
-    rig.pump();
-}
-
 #[test]
 fn every_kind_takes_its_colors_from_the_roles() {
     let quiet = |state, slot| {
@@ -131,7 +119,7 @@ fn question_actions_use_the_question_blue() {
     let journal = fixture.lines().take(6).collect::<Vec<_>>().join("\n");
     let (mut rig, _) = Rig::with_bus(&journal);
     for label in ["Next question", "Send answers"] {
-        pointer(&mut rig, PointerKind::Moved, (0.0, 0.0));
+        rig.left_pointer(PointerKind::Moved, (0.0, 0.0));
         let at = node(&rig, label);
         assert_eq!(
             fill_at(&rig, at).map(|f| f.0),
@@ -167,7 +155,7 @@ fn a_primary_button_is_ink_and_28_tall_at_rest_hover_and_pressed() {
         Some(Paint::indexed(role::INK_HOVER)),
         "hover"
     );
-    pointer(&mut rig, PointerKind::Down, center);
+    rig.left_pointer(PointerKind::Down, center);
     rig.pump();
     assert_eq!(
         fill_at(&rig, at).map(|f| f.0),
@@ -199,15 +187,15 @@ fn a_click_paints_no_ring_and_tab_paints_one_a_point_outside() {
     let at = node(&rig, "New directory session");
     let center = (at.x + at.w / 2.0, at.y + at.h / 2.0);
     // the pointer goes down on the button: it has focus, and no ring
-    pointer(&mut rig, PointerKind::Moved, center);
-    pointer(&mut rig, PointerKind::Down, center);
+    rig.left_pointer(PointerKind::Moved, center);
+    rig.left_pointer(PointerKind::Down, center);
     rig.pump();
     assert!(
         rings(&rig).is_empty(),
         "no ring after the pointer: {:?}",
         rings(&rig)
     );
-    pointer(&mut rig, PointerKind::Up, center);
+    rig.left_pointer(PointerKind::Up, center);
     rig.pump();
     // Tab asks for one: 2 points wide, on a button's rectangle grown by
     // one, with the corner of the control plus one

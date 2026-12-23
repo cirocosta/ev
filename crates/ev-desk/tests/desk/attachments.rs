@@ -16,7 +16,7 @@ enum Variant {
 }
 use ev_draw::geom::Rect;
 use ev_draw::image::ImageState;
-use ev_host::{Button, Event, Key, Modifiers, Pointer, PointerKind, code};
+use ev_host::{Event, Key, Modifiers, Pointer, PointerKind, code};
 use ev_live::RowBody;
 use ev_ui::Click;
 use ev_ui::surface::SurfaceHit;
@@ -164,18 +164,6 @@ fn a_row_whose_size_was_unknown_paints_again_when_it_is_known_and_when_a_load_fa
     });
 }
 
-fn pointer(rig: &mut Rig, kind: PointerKind, at: (f32, f32)) {
-    rig.send(Event::Pointer(Pointer {
-        kind,
-        position: at,
-        button: Some(Button::Left),
-        clicks: 1,
-        modifiers: Modifiers::NONE,
-        time: ev_host::Time::default(),
-    }));
-    rig.pump();
-}
-
 fn has_overlay(rig: &Rig, rect: Rect) -> bool {
     let theme = rig.script.handler().app().theme();
     rig.script
@@ -296,14 +284,14 @@ fn preview_zoom_anchors_and_pan_clamps_until_fit() {
     assert_eq!(draw.y + draw.h, stage.y + stage.h);
     assert_eq!(draw.intersect(stage), stage);
     let button = rig.center_of("Fit").expect("Fit button");
-    pointer(&mut rig, PointerKind::Down, (button.x, button.y));
+    rig.left_pointer(PointerKind::Down, (button.x, button.y));
     rig.send(Event::Scroll(
         Scroll::new((0.0, -10.0), ScrollUnit::Pixels)
             .with_position(at)
             .with_phase(ScrollPhase::Momentum),
     ));
     rig.pump();
-    pointer(&mut rig, PointerKind::Up, (button.x, button.y));
+    rig.left_pointer(PointerKind::Up, (button.x, button.y));
     assert_eq!(rig.desk().preview_drawn(), Some((panel, fit)));
     assert_eq!(rig.images.stats().loads, loads);
 }
@@ -427,14 +415,14 @@ fn preview_magnify_packets_do_not_cancel_a_button_press() {
         let zoom = rig.desk().preview_drawn().unwrap().1;
         assert_eq!(zoom.w, 2.0 * fit.w);
         let button = rig.center_of("Fit").unwrap();
-        pointer(&mut rig, PointerKind::Down, (button.x, button.y));
+        rig.left_pointer(PointerKind::Down, (button.x, button.y));
         pinch(&mut rig, phase, position, 0.25);
         if phase == ScrollPhase::Ended || position != inside {
             assert_eq!(rig.desk().preview_drawn(), Some((panel, zoom)));
         } else {
             assert_eq!(rig.desk().preview_drawn().unwrap().1.w, 2.5 * fit.w);
         }
-        pointer(&mut rig, PointerKind::Up, (button.x, button.y));
+        rig.left_pointer(PointerKind::Up, (button.x, button.y));
         assert_eq!(
             rig.desk().preview_drawn(),
             Some((panel, fit)),
@@ -947,7 +935,7 @@ fn preview_owns_commands_before_first_frame_and_through_dismissal() {
             .with_position(at)
             .with_phase(ScrollPhase::Began),
     ));
-    pointer(&mut rig, PointerKind::Down, at);
+    rig.left_pointer(PointerKind::Down, at);
     rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Escape)));
     rig.script.command(command());
     rig.pump();
@@ -959,7 +947,7 @@ fn preview_owns_commands_before_first_frame_and_through_dismissal() {
         sidebar,
         "dismissal owns commands"
     );
-    pointer(&mut rig, PointerKind::Up, at);
+    rig.left_pointer(PointerKind::Up, at);
     rig.send(Event::Scroll(
         Scroll::new((0.0, 900.0), ScrollUnit::Pixels)
             .with_position(thumbnail)
@@ -1000,16 +988,16 @@ fn preview_surfaces_absorb_clicks_without_hover_or_press_overlays() {
     assert!(panel.w > 0.0 && picture.w > 0.0 && picture.h > 0.0);
     let padding = (panel.x + 3.0, panel.y + panel.h / 2.0);
     for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
-        pointer(&mut rig, kind, padding);
+        rig.left_pointer(kind, padding);
         assert!(!has_overlay(&rig, panel), "the preview panel must not tint");
         assert!(rig.desk().preview().is_some(), "panel absorbs clicks");
     }
     let window = Rect::new(0.0, 0.0, common::WIDTH, common::HEIGHT);
     for kind in [PointerKind::Moved, PointerKind::Down] {
-        pointer(&mut rig, kind, (4.0, 4.0));
+        rig.left_pointer(kind, (4.0, 4.0));
         assert!(!has_overlay(&rig, window), "the scrim must not tint");
     }
-    pointer(&mut rig, PointerKind::Up, (4.0, 4.0));
+    rig.left_pointer(PointerKind::Up, (4.0, 4.0));
     assert!(rig.desk().preview().is_none());
 }
 
