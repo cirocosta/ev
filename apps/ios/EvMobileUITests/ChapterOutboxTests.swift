@@ -57,6 +57,42 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertTrue(app.buttons["Resume"].firstMatch.waitForExistence(timeout: 5))
     }
 
+    func testTransientScheduleDiscoveryCanBeRetriedWithoutLeavingAssistant() async throws {
+        let address = try await fixture(mode: "schedule-retry")
+        let app = openAssistant(address)
+        let readsURL = try XCTUnwrap(URL(string: address + "/fixture/schedule-reads"))
+        var reads = 0
+        for _ in 0 ..< 100 {
+            let (data, _) = try await URLSession.shared.data(from: readsURL)
+            reads = try JSONDecoder().decode(Int.self, from: data)
+            if reads > 0 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(reads, 1, "the first read is the transient 503")
+        XCTAssertFalse(app.buttons["Check the build every 30 minutes for the next two hours."].exists)
+        app.buttons["session-menu"].tap()
+        let schedules = app.buttons["Schedules"].firstMatch
+        guard schedules.waitForExistence(timeout: 5) else {
+            XCTFail("A transient first schedule read must not hide its retry entry point")
+            return
+        }
+        keep("schedules-retry-menu", of: app)
+        schedules.tap()
+        let retry = app.buttons["Retry"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 10), "a second failed read offers an explicit retry")
+        keep("schedules-retry-error", of: app)
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["Check the build"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Every 10 minutes"].exists)
+        let (data, _) = try await URLSession.shared.data(from: readsURL)
+        XCTAssertGreaterThanOrEqual(try JSONDecoder().decode(Int.self, from: data), 3)
+        let sent = try await posts(address)
+        XCTAssertTrue(sent.isEmpty, "opening schedules sends no input")
+        keep("schedules-retry-recovered", of: app)
+    }
+
     func testDirectOpenKeepsEarlierChapterReadableAndOffersContinuation() async throws {
         let address = try await fixture(mode: "direct-open")
         let app = XCUIApplication()

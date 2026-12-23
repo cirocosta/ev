@@ -309,6 +309,56 @@ private final class ChapterVisitStub: URLProtocol, @unchecked Sendable {
     #expect(try row(1).glyph == "question")
 }
 
+/// Unsupported schedules are hidden; a transient read failure must leave a retry entry.
+@MainActor @Test(arguments: [200, 404, 503])
+func scheduleMenuSeparatesUnsupportedFromRetryableDiscovery(status: Int) async {
+    let model = AssistantSchedules(client: ScheduleDiscoveryStub.makeClient(status: status))
+    #expect(!model.canOpen)
+    await model.refresh()
+    #expect(model.canOpen == (status != 404))
+    #expect((model.rows != nil) == (status == 200))
+    #expect((model.notice != nil) == (status == 503))
+}
+
+private final class ScheduleDiscoveryStub: URLProtocol, @unchecked Sendable {
+    static func makeClient(status: Int) -> EvClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ScheduleDiscoveryStub.self]
+        return EvClient(
+            fixtureEndpoint: Endpoint(baseURL: URL(string: "http://status-\(status).invalid")!, token: ""),
+            configuration: config
+        )
+    }
+
+    override class func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let host = url.host(),
+              let status = Int(host.dropFirst("status-".count).dropLast(".invalid".count)),
+              let reply = HTTPURLResponse(
+                  url: url, statusCode: status, httpVersion: nil,
+                  headerFields: ["Content-Type": "application/json"]
+              )
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let body = status == 200 ? #"{"schedules":[],"next_after":null}"# : #"{"error":"fixture unavailable"}"#
+        client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 private final class ChapterStatusStub: URLProtocol, @unchecked Sendable {
     static func makeClient() -> EvClient {
         let config = URLSessionConfiguration.ephemeral
