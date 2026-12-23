@@ -137,32 +137,6 @@ impl Session {
         Ok(receipt)
     }
 
-    /// Admit an already-authorized delegated reply. The caller must authenticate
-    /// the origin and authorize this exact request before entering this method.
-    #[cfg(test)]
-    pub(super) fn delegated_question_operation(
-        self: &Arc<Self>,
-        domain: &ev_protocol::OwnerDomain,
-        origin: &str,
-        request: &Request,
-    ) -> Result<Receipt> {
-        if &request.target.owner != domain
-            || origin.trim().is_empty()
-            || request.take_control
-            || !matches!(request.action, Action::Reply { .. })
-        {
-            return Err(SessionError::invalid("invalid delegated async reply"));
-        }
-        let mut owner = lock(&self.inner);
-        let (receipt, start_turn) =
-            self.question_operation_locked(&mut owner, origin, request, Some(origin))?;
-        drop(owner);
-        if start_turn {
-            self.start_turn();
-        }
-        Ok(receipt)
-    }
-
     pub(super) fn question_operation_locked(
         &self,
         owner: &mut Inner,
