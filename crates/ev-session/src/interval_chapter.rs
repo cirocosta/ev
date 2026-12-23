@@ -29,7 +29,12 @@ impl Manager {
             return Ok(Tick::Retire);
         };
         let Some((old, old_incarnation, revision)) = record.active_target(now) else {
-            return self.reconcile_inactive(store, &record, now);
+            let tick = self.reconcile_inactive(store, &record, now)?;
+            return Ok(if tick == Tick::Retire && record.state(now) == "expired" {
+                Tick::Expired
+            } else {
+                tick
+            });
         };
         if record.interval.is_paused() {
             self.reconcile_inactive(store, &record, now)?;
