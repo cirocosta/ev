@@ -819,6 +819,25 @@ fn set_a_goal_opens_the_description_editor() {
     assert!(labelled(&rig, "What is this session for?"));
 }
 
+#[test]
+fn a_goal_set_meanwhile_leaves_the_description_editor_in_reach() {
+    let journal = journal_titled("A named session", &[("hi", "hello")]);
+    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
+    let seq = journal.lines().count() + 1;
+    let set = node_from(&rig, "Set a goal", 272.0).expect("the button");
+    click_at(&mut rig, set);
+    rig.type_text("Half a sentence");
+    bus.append(&format!(r#"{{"seq":{seq},"time":"2026-10-18T10:00:06Z","type":"goal","goal":{{"id":"g","action":"set","objective":"Another goal"}}}}"#));
+    rig.settle("the goal", |desk| {
+        desk.feed().is_some_and(|f| f.facts().facts.goal.is_some())
+    });
+    rig.pump();
+    assert!(labelled(&rig, "What is this session for?"));
+    escape(&mut rig);
+    rig.pump();
+    assert!(labelled(&rig, "Another goal"));
+}
+
 const HINT: &str = ev_desk::chrome::details::HINT;
 
 fn session() -> ev_live::SessionKey {

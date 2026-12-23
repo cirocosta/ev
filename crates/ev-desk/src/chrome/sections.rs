@@ -1104,11 +1104,13 @@ fn goal(
         edit_box(ui, look, edit, "What should the session reach?", None, out);
         return;
     }
+    // also when a goal was set meanwhile: an editor out of sight could be
+    // neither finished nor put away
+    if edit.is(Field::Description) {
+        edit_box(ui, look, edit, "What is this session for?", None, out);
+        return;
+    }
     let Some(goal) = explicit else {
-        if edit.is(Field::Description) {
-            edit_box(ui, look, edit, "What is this session for?", None, out);
-            return;
-        }
         purpose(ui, look, edit, snap, out);
         return;
     };
