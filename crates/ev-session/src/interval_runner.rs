@@ -1,6 +1,6 @@
 //! Owner-local lifecycle for one explicitly authorized interval schedule.
 //!
-//! The schedule store owns the grant and the manager resolves each chapter.
+//! The schedule store owns the grant and the manager finds the session.
 use crate::{IntervalDispatchError, Manager};
 use std::{
     sync::{Arc, Condvar, Mutex},

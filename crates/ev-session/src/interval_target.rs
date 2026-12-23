@@ -42,17 +42,19 @@ impl Manager {
                 tick
             });
         };
-        if record.interval.is_paused() {
+        let paused = record.interval.is_paused();
+        let nothing_due = record.interval.pending().is_none()
+            && record.interval.next_due().is_none_or(|due| now < due);
+        let idle = || {
+            // a run bound before the pause may still have to be settled.
             self.reconcile_inactive(store, &record, now)?;
-            return Ok(Tick::Waiting);
-        }
-        // Most polls find nothing due: they must not read a session's file.
-        if record.bound.is_none()
-            && self.loaded(old).is_none_or(|session| !session.is_closed())
-            && record.interval.pending().is_none()
-            && record.interval.next_due().is_none_or(|due| now < due)
-        {
-            return Ok(Tick::Waiting);
+            Ok(Tick::Waiting)
+        };
+        let rests = paused || (record.bound.is_none() && nothing_due);
+        // Most polls find nothing to do. An open session in memory needs no
+        // look at its file, and another one a look at the file's metadata.
+        if rests && self.loaded(old).is_some_and(|session| !session.is_closed()) {
+            return idle();
         }
         let row = match self.listed(old) {
             Ok(row) => row,
@@ -62,10 +64,14 @@ impl Manager {
             }
             Err(error) => return Err(error.into()),
         };
-        if !is_assistant(&row) {
-            if text(&row, "status") == "closed" {
-                return self.end_schedule(store, &record, now);
-            }
+        let assistant = is_assistant(&row);
+        if !assistant && text(&row, "status") == "closed" {
+            return self.end_schedule(store, &record, now);
+        }
+        if rests {
+            return idle();
+        }
+        if !assistant {
             let session = self.get(old)?;
             if session.is_closed() {
                 return self.end_schedule(store, &record, now);
@@ -386,6 +392,20 @@ mod tests {
     }
 
     #[test]
+    fn an_archived_session_ends_its_paused_ticker() {
+        let on = Scheduled::new();
+        let store = Store::open(on.root.join("ticker.json"));
+        on.session
+            .create_granted_interval(&store, &on.incarnation, 10, 60, 1, "check".into(), 1000, 0)
+            .unwrap();
+        let record = store.read().unwrap().unwrap();
+        store.set_paused(&record, 1, true, 0).unwrap();
+        on.session.close("desk").unwrap();
+        assert_eq!(on.manager.tick_schedule(&store, 1).unwrap(), Tick::Retire);
+        assert!(store.read().unwrap().unwrap().ended().is_some());
+    }
+
+    #[test]
     fn an_archive_after_binding_settles_the_run_before_it_ends_the_schedule() {
         let on = Scheduled::new();
         let store = timer(&on);
@@ -403,7 +423,7 @@ mod tests {
         let store = timer(&on);
         on.session.close("desk").unwrap();
         on.manager.delete(&on.session.id()).unwrap();
-        assert_eq!(on.manager.tick_schedule(&store, 10).unwrap(), Tick::Retire);
+        assert_eq!(on.manager.tick_schedule(&store, 1).unwrap(), Tick::Retire);
         assert_eq!(
             store.read().unwrap().unwrap().ended(),
             Some("its session was deleted")
