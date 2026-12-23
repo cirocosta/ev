@@ -1164,17 +1164,24 @@ mod tests {
                 .unwrap();
             // The replacement is visible, but the durable directory sync is held.
             let marker_visible = store.read().unwrap().is_none();
-            let lock = fs::open_file(
-                &store.path.with_extension("lock"),
-                fs::OpenMode::ReadWriteCreate,
-            )
-            .unwrap();
-            let writer_fenced = lock.try_lock().is_err();
-            drop(lock);
-            let retry = scope
-                .spawn(|| store.creation_replay(100, 60, 1, "test", SESSION, INCARNATION, 1000));
+            let (attempted, attempt) = std::sync::mpsc::channel();
+            let replay_store = &store;
+            let retry = scope.spawn(move || {
+                let lock = fs::open_file(
+                    &replay_store.path.with_extension("lock"),
+                    fs::OpenMode::ReadWriteCreate,
+                )
+                .unwrap();
+                // Probe the actual writer lock in the competing replay lane,
+                // then announce that it has reached the publication fence.
+                let blocked = matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+                drop(lock);
+                attempted.send(blocked).unwrap();
+                replay_store.creation_replay(100, 60, 1, "test", SESSION, INCARNATION, 1000)
+            });
+            let writer_fenced = attempt.recv_timeout(std::time::Duration::from_secs(5));
             release.send(()).unwrap();
-            assert!(marker_visible && writer_fenced);
+            assert!(marker_visible && writer_fenced.unwrap());
             assert!(deleting.join().unwrap().unwrap());
             assert!(matches!(retry.join().unwrap(), Err(Error::Conflict(_))));
         });
