@@ -285,6 +285,12 @@ fn question_tint(alpha: u8) -> Paint {
     }
 }
 
+/// Each question owns its controls across frames; a press on one
+/// cannot become an answer to another question.
+pub(super) fn panel_id(question: &str) -> Id {
+    Id::within(Id::new("question"), Id::new(question))
+}
+
 /// Whether the focused node in the presented tree belongs to this panel.
 pub(super) fn owns_focus(ui: &Ui, question_root: Id) -> bool {
     let geometry = ui.geometry();
@@ -319,8 +325,9 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         .fill(background)
         .border(1.0, question_tint(if focused { 140 } else { 77 }))
         .radius(8.0);
-    let question_root = ui.scoped(Id::new("question"));
-    ui.container(Id::new("question"), &shell, |ui| {
+    let panel = panel_id(&view.question.id);
+    let question_root = ui.scoped(panel);
+    ui.container(panel, &shell, |ui| {
         if !ui.focus_requests_allowed() && form.focus_options == OptionFocus::Pending {
             form.focus_options = OptionFocus::Deferred;
         } else if ui.focus_requests_allowed() && form.focus_options == OptionFocus::Deferred {

@@ -2594,12 +2594,12 @@ pub(crate) fn show(
     }
     composer.form.track(view.question);
     let answer_focus = match (&composer.answered, view.question) {
-        (Some(_), None) => {
-            composer.answered = None;
+        (Some(answered), None) => {
             let root = Id::within(
                 Id::within(ui.scoped(Id::new("composer")), Id::new("column")),
-                Id::new("question"),
+                answer::panel_id(answered),
             );
+            composer.answered = None;
             Some(ui.focused().is_none() || answer::owns_focus(ui, root))
         }
         // the next question's options take the keyboard themselves
