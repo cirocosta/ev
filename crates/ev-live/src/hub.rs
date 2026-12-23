@@ -407,7 +407,7 @@ struct Inner {
     config: Config,
     directory: Slot<DirectorySnap>,
     /// What the UI asks of the directory task.
-    directory_control: UnboundedSender<DirectoryControl>,
+    directory_filter: UnboundedSender<Box<Filter>>,
     requests: Slot<Requests>,
     /// The unread notifications of the machines being followed.
     notifications: Slot<crate::notifications::Notifications>,
@@ -496,7 +496,7 @@ impl Hub {
             handle: runtime.handle().clone(),
             source,
             directory: Slot::new(Arc::new(empty), &wakes),
-            directory_control: control_tx,
+            directory_filter: control_tx,
             requests: Slot::new(Arc::new(Requests::default()), &wakes),
             notifications: Slot::new(Arc::default(), &wakes),
             projects: Slot::new(Arc::default(), &wakes),
@@ -879,10 +879,7 @@ impl Hub {
     /// sessions are never filtered on the UI thread. An empty filter
     /// ([`Filter::default`]) keeps every top session.
     pub fn set_directory_filter(&self, filter: Filter) {
-        let _ = self
-            .inner
-            .directory_control
-            .send(DirectoryControl::Filter(Box::new(filter)));
+        let _ = self.inner.directory_filter.send(Box::new(filter));
     }
 
     /// The wakes the slots signal.
@@ -3024,16 +3021,11 @@ async fn garbage_task(inner: Arc<Inner>) {
     }
 }
 
-/// What the UI asks of the directory task.
-enum DirectoryControl {
-    Filter(Box<Filter>),
-}
-
 /// Owns the directory: applies what the source reports and publishes at
 /// the paced rate.
 async fn directory_task(
     mut updates: Receiver<DirectoryUpdate>,
-    mut control: UnboundedReceiver<DirectoryControl>,
+    mut control: UnboundedReceiver<Box<Filter>>,
     slot: Slot<DirectorySnap>,
     cancel: CancellationToken,
     interval: Duration,
@@ -3045,8 +3037,7 @@ async fn directory_task(
         tokio::select! {
             biased;
             () = cancel.cancelled() => return,
-            Some(ask) = control.recv() => {
-                let DirectoryControl::Filter(filter) = ask;
+            Some(filter) = control.recv() => {
                 directory.set_filter(*filter);
                 // the reader asked and waits for it.
                 slot.publish(directory.snapshot());

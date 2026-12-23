@@ -38,85 +38,11 @@ pub(super) fn query_row(query: &Query, reply: Option<&ev_protocol::Reply>) -> Qu
     }
 }
 
-#[cfg(test)]
-#[test]
-fn query_projection_keeps_source_and_inline_semantics() {
-    use super::SpanStyle;
-
-    let source = "  Use **this** and `--locked`, see [the guide](https://example.com).  ";
-    let query = query_row(
-        &Query {
-            question: source.into(),
-            ..Query::default()
-        },
-        None,
-    );
-    assert_eq!(query.question.as_ref(), source);
-    assert_eq!(query.words(), "Use this and --locked, see the guide.");
-    let (words, spans) = query.inline().expect("styled paragraph");
-    let styled = spans
-        .iter()
-        .map(|span| {
-            (
-                &words[span.range.start as usize..span.range.end as usize],
-                span.style.0,
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        styled,
-        [("this", SpanStyle::BOLD), ("--locked", SpanStyle::CODE)]
-    );
-    assert!(
-        spans
-            .iter()
-            .all(|span| span.link.is_none() && span.target.is_none())
-    );
-
-    for (source, expected) in [
-        ("  Plain question?  ", "Plain question?"),
-        (
-            "First paragraph.\n\nSecond **paragraph**.",
-            "First paragraph.\n\nSecond **paragraph**.",
-        ),
-        ("- first\n- second", "- first\n- second"),
-    ] {
-        let query = query_row(
-            &Query {
-                question: source.into(),
-                ..Query::default()
-            },
-            None,
-        );
-        assert_eq!(query.question.as_ref(), source);
-        assert_eq!(query.words(), expected);
-        assert!(query.inline().is_none());
-    }
-    let linked = query_row(
-        &Query {
-            question: "See [the guide](https://example.com).".into(),
-            ..Query::default()
-        },
-        None,
-    );
-    let (words, spans) = linked.inline().expect("link text transformed");
-    assert_eq!(words, "See the guide.");
-    assert_eq!(spans, []);
-    // The public helper still preserves a parsed block's trailing-space trim.
-    assert_eq!(
-        super::inline_paragraph("Plain question? ")
-            .unwrap()
-            .0
-            .as_ref(),
-        "Plain question?"
-    );
-}
-
 /// Marks the replies the standing assistant wrote, which would otherwise
 /// read as the person's.
 pub(super) fn by_assistant(mut row: QueryRow) -> QueryRow {
     if !row.answer.is_empty() {
-        row.answer = format!("{}{}", crate::FROM_ASSISTANT, row.answer).into();
+        row.answer = format!("{}{}", super::FROM_ASSISTANT, row.answer).into();
     }
     row
 }

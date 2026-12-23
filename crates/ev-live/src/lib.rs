@@ -30,10 +30,6 @@ pub mod source;
 pub mod status;
 pub mod summary;
 mod supervise;
-
-/// Leads words the standing assistant wrote where a reader would take them
-/// for their own. A delivered input says so in its own text.
-const FROM_ASSISTANT: &str = "From the assistant: ";
 pub mod terminal;
 pub mod timeline;
 #[cfg(feature = "probe")]

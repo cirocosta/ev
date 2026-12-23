@@ -1451,9 +1451,9 @@ fn label(input: &ev_protocol::Input) -> String {
         out.push_str("...");
     }
     if ev_protocol::delegated_input_source(&input.from).is_some() {
-        out.insert_str(0, crate::FROM_ASSISTANT);
+        out.insert_str(0, crate::row::FROM_ASSISTANT);
     } else if input.from == ev_protocol::INPUT_FROM_SCHEDULE {
-        out.insert_str(0, "Scheduled run: ");
+        out.insert_str(0, crate::row::SCHEDULED_RUN);
     }
     out
 }
@@ -1467,9 +1467,6 @@ fn mode_of(mode: &str) -> SubmitMode {
     }
 }
 
-/// The title of a session: its first prompt, as the server titles it.
-/// Asked on every snapshot until there is one, so only turns are walked,
-/// not the notes between them.
 impl Folder {
     /// The title of a session whose first message waits for its sources.
     fn opening_title(&self) -> Arc<str> {
@@ -1479,6 +1476,9 @@ impl Folder {
     }
 }
 
+/// The title of a session: its first prompt, as the server titles it.
+/// Asked on every snapshot until there is one, so only turns are walked,
+/// not the notes between them.
 fn first_prompt(transcript: &Transcript) -> Option<Arc<str>> {
     transcript.indexed_turns().find_map(|turn| {
         turn.items.iter().find_map(|item| match item {

@@ -46,6 +46,12 @@ pub(crate) mod tools;
 mod turn;
 mod waits;
 
+/// Leads words the standing assistant wrote where a reader would take them
+/// for their own. A delivered input says so in its own text.
+pub(crate) const FROM_ASSISTANT: &str = "From the assistant: ";
+/// Leads the input of a schedule, which nobody typed just now.
+pub(crate) const SCHEDULED_RUN: &str = "Scheduled run: ";
+
 pub use derive::duplicate_id;
 pub(crate) use derive::{EntryIndex, derive, turn_key};
 pub use detail::changed_words;

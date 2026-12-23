@@ -564,7 +564,8 @@ pub struct DirectorySnap {
     /// name. Shared between snapshots while unchanged.
     pub assistants: Arc<[Arc<Summary>]>,
     /// Organization labels from all sessions, sorted by ID. If sessions
-    /// disagree on a name for an ID, the lexicographically first name wins.
+    /// disagree on a name for an ID, a real name wins over a project's ID,
+    /// then the lexicographically first.
     pub label_choices: Arc<[ev_protocol::session_labels::Label]>,
     /// Counts the snapshots built, so a reader can tell two apart.
     pub generation: u64,
@@ -1012,10 +1013,10 @@ impl Directory {
             self.assistants.insert(summary.key.clone());
             self.assistants_snap = None;
         }
-        if let Some(old) = &old {
         if old.as_deref().and_then(Summary::labels) != summary.labels() {
             self.label_choices_snap = None;
         }
+        if let Some(old) = &old {
             self.count(old.status, false);
             // a status change does not move the link: skip the sets.
             if old.parent != summary.parent {
@@ -1046,10 +1047,10 @@ impl Directory {
         if self.assistants.remove(key) {
             self.assistants_snap = None;
         }
-        self.touch(&entry.summary);
         if entry.summary.labels().is_some() {
             self.label_choices_snap = None;
         }
+        self.touch(&entry.summary);
         self.count(entry.summary.status, false);
         self.child_of(entry.summary.parent.as_ref(), key, false);
         self.machine_count(&key.machine, false);
