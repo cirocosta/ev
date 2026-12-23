@@ -2,9 +2,10 @@
 //! text is saved back to the box, a reopen in the same run restores it.
 
 use crate::common;
+use crate::common::editor::{command, press};
 
 use common::{Rig, calm, key_of};
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
+use ev_host::{Key, Modifiers, code};
 
 fn composer_text(rig: &mut Rig) -> String {
     rig.desk()
@@ -20,21 +21,6 @@ fn editor_open(rig: &mut Rig) -> bool {
     rig.desk()
         .feed()
         .is_some_and(|f| f.composer.draft.is_some())
-}
-
-/// A NORMAL mode key, as the editor's own tests press it.
-fn press(rig: &mut Rig, c: char) {
-    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(Event::Key(event));
-    rig.pump();
-}
-
-fn command(rig: &mut Rig, text: &str) {
-    press(rig, ':');
-    for c in text.chars() {
-        press(rig, c);
-    }
-    rig.enter(false);
 }
 
 #[test]

@@ -5,10 +5,10 @@
 //! controls.
 
 use crate::common;
+use crate::common::screen::{node_from, says};
 
 use common::Rig;
 use ev_desk::chrome::composer::Composer;
-use ev_draw::geom::Rect;
 use ev_live::{Command, RequestError};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -60,21 +60,6 @@ fn a_goal_cut_off_keeps_its_text_and_says_it_may_have_been_applied() {
     assert!(error.starts_with("Could not confirm the request to change the goal"));
     assert!(error.contains("may have been applied"), "{error}");
     assert_eq!(composer(&mut rig).field.text(), "ship it");
-}
-
-fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label && n.rect().x >= from)
-        .map(|n| n.rect())
-}
-
-fn says(rig: &Rig, text: &str) -> bool {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .any(|n| n.label().contains(text))
 }
 
 #[test]

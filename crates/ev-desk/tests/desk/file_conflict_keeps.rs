@@ -2,23 +2,12 @@
 //! screen, and reloading keeps the cursor's line.
 
 use crate::common;
+use crate::common::editor::press;
+use crate::common::screen::says;
 
 use common::{Rig, journal_titled};
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
+use ev_host::{Key, Modifiers, code};
 use ev_live::SaveError;
-
-fn press(rig: &mut Rig, c: char) {
-    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(Event::Key(event));
-    rig.pump();
-}
-
-fn says(rig: &Rig, text: &str) -> bool {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .any(|n| n.label().contains(text))
-}
 
 fn click_label(rig: &mut Rig, label: &str) {
     let geometry = rig.script.handler().geometry();

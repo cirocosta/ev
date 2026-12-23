@@ -3,6 +3,8 @@
 //! again when it held.
 
 use crate::common;
+use crate::common::editor::{command, consumed, press};
+use crate::common::screen::says;
 
 use common::{Bus, Rig, journal_titled};
 use ev_draw::geom::Rect;
@@ -15,36 +17,6 @@ fn node_from(rig: &Rig, label: &str) -> Option<Rect> {
         .filter_map(|i| geometry.node(i))
         .find(|n| n.label() == label)
         .map(|n| n.rect())
-}
-
-fn says(rig: &Rig, text: &str) -> bool {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .any(|n| n.label().contains(text))
-}
-
-fn press(rig: &mut Rig, c: char) {
-    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(Event::Key(event));
-    rig.pump();
-}
-
-fn command(rig: &mut Rig, text: &str) {
-    press(rig, ':');
-    for c in text.chars() {
-        press(rig, c);
-    }
-    rig.enter(false);
-}
-
-fn consumed(rig: &mut Rig, answer: impl FnOnce()) {
-    let before = rig.desk().documents_consumed();
-    answer();
-    rig.settle("the answer is consumed", |desk| {
-        desk.documents_consumed() > before
-    });
-    rig.pump();
 }
 
 fn dirty(rig: &mut Rig) -> bool {

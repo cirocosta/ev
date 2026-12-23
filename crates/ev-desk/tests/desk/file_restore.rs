@@ -3,6 +3,8 @@
 //! first shown. Unsaved text is never kept.
 
 use crate::common;
+use crate::common::editor::consumed;
+use crate::common::screen::says;
 
 use common::{Bus, Rig, journal_titled};
 use ev_host::{Event, Key, KeyEvent, KeyState};
@@ -10,22 +12,6 @@ use ev_live::FileReadError;
 
 fn journal() -> String {
     journal_titled("A named session", &[("hi", "hello")])
-}
-
-fn consumed(rig: &mut Rig, answer: impl FnOnce()) {
-    let before = rig.desk().documents_consumed();
-    answer();
-    rig.settle("the answer is consumed", |desk| {
-        desk.documents_consumed() > before
-    });
-    rig.pump();
-}
-
-fn says(rig: &Rig, text: &str) -> bool {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .any(|n| n.label().contains(text))
 }
 
 /// A window that had `notes.txt` (at line 3, edited) and `gone.txt` open,

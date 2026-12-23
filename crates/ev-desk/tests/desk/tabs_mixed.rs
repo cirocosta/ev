@@ -3,24 +3,19 @@
 //! view, a restart brings all three back, and a dirty file stops a quit.
 
 use crate::common;
+use crate::common::editor::press;
 
 use std::sync::Arc;
 
 use common::{Bus, Rig, calm, journal_titled};
 use ev_desk::file_tabs::Staged;
 use ev_desk::showcase;
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
+use ev_host::{Key, Modifiers, code};
 use ev_live::SyntheticTerminals;
 use ev_ui::Role;
 
 fn journal() -> String {
     journal_titled("A named session", &[("hi", "hello")])
-}
-
-fn press(rig: &mut Rig, c: char) {
-    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(Event::Key(event));
-    rig.pump();
 }
 
 fn open_terminal(rig: &mut Rig) {

@@ -2,25 +2,13 @@
 //! one frame.
 
 use crate::common;
+use crate::common::editor::{command, press};
 
 use common::{Bus, Rig, journal_titled};
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
 
 fn key_event(c: char) -> Event {
     Event::Key(KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string()))
-}
-
-fn press(rig: &mut Rig, c: char) {
-    rig.send(key_event(c));
-    rig.pump();
-}
-
-fn command(rig: &mut Rig, text: &str) {
-    press(rig, ':');
-    for c in text.chars() {
-        press(rig, c);
-    }
-    rig.enter(false);
 }
 
 /// `notes.txt` open on `text` at version `v1`, in NORMAL mode.

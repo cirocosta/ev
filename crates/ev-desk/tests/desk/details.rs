@@ -2,6 +2,7 @@
 //! sections fold, and what its edits send.
 
 use crate::common;
+use crate::common::screen::says;
 
 use common::{Rig, journal_titled};
 use ev_draw::geom::Rect;
@@ -876,14 +877,6 @@ fn settled(rig: &mut Rig) {
             .is_none_or(|s| s.outcomes.is_empty())
     });
     rig.pump();
-}
-
-/// Whether some node's label contains `text`.
-fn says(rig: &Rig, text: &str) -> bool {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .any(|n| n.label().contains(text))
 }
 
 /// Pumps until a node says `text`.

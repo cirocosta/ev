@@ -10,6 +10,7 @@ pub mod barrier;
 pub mod connection_display;
 pub mod credentials;
 pub mod details_view;
+pub mod editor;
 pub mod events;
 pub mod feed_mcp;
 pub mod feed_wait_states;

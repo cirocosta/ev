@@ -2,9 +2,10 @@
 //! in and back, and how it closes. Nothing it does ever sends the message.
 
 use crate::common;
+use crate::common::editor::{command, press};
 
 use common::{Bus, Rig};
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
+use ev_host::{Event, Key, Modifiers, code};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
 
@@ -50,22 +51,6 @@ fn opened(text: &str) -> (Rig, Bus) {
     });
     rig.pump();
     (rig, bus)
-}
-
-/// A NORMAL or VISUAL mode key, as ev-edit's own tests press it.
-fn press(rig: &mut Rig, c: char) {
-    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(Event::Key(event));
-    rig.pump();
-}
-
-/// `:` and the command, then Enter.
-fn command(rig: &mut Rig, text: &str) {
-    press(rig, ':');
-    for c in text.chars() {
-        press(rig, c);
-    }
-    rig.enter(false);
 }
 
 /// Types `typed` before the text, leaving INSERT mode.

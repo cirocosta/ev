@@ -3,23 +3,12 @@
 //! the same thing.
 
 use crate::common;
+use crate::common::editor::press;
+use crate::common::screen::says;
 
 use common::{Bus, Rig, journal_titled};
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
+use ev_host::{Key, Modifiers, code};
 use ev_live::SaveError;
-
-fn press(rig: &mut Rig, c: char) {
-    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(Event::Key(event));
-    rig.pump();
-}
-
-fn says(rig: &Rig, text: &str) -> bool {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .any(|n| n.label().contains(text))
-}
 
 /// A save of `X` before `abc` that the server answers with `error`.
 fn failed_with(error: SaveError) -> (Rig, Bus) {

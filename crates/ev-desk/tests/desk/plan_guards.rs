@@ -4,6 +4,7 @@
 //! with the usage instead of "No command matches".
 
 use crate::common;
+use crate::common::editor::press;
 
 use common::Rig;
 use ev_desk::chrome::composer::Composer;
@@ -18,13 +19,6 @@ fn head(n: usize) -> String {
 
 fn composer(rig: &mut Rig) -> &mut Composer {
     &mut rig.desk().feed().expect("feed").composer
-}
-
-fn press(rig: &mut Rig, c: char) {
-    let event =
-        ev_host::KeyEvent::new(ev_host::KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(ev_host::Event::Key(event));
-    rig.pump();
 }
 
 #[test]

@@ -2,15 +2,10 @@
 //! like a quit, shows the first dirty file and says why.
 
 use crate::common;
+use crate::common::editor::press;
 
 use common::{Bus, Rig, journal_titled};
-use ev_host::{Command, Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time, code};
-
-fn press(rig: &mut Rig, c: char) {
-    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(Event::Key(event));
-    rig.pump();
-}
+use ev_host::{Command, Event, Key, Modifiers, TextEvent, Time, code};
 
 fn open_file() -> (Rig, Bus) {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));

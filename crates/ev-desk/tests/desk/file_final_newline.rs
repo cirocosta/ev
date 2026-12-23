@@ -2,29 +2,14 @@
 //! last empty line, and the bus receives the bytes Vim would write.
 
 use crate::common;
+use crate::common::editor::{command, consumed, press};
 
 use common::{Bus, Rig, journal_titled};
 use ev_draw::geom::Rect;
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
+use ev_host::{Key, Modifiers, code};
 
 fn click_at(rig: &mut Rig, rect: Rect) {
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-}
-
-/// A NORMAL or VISUAL mode key, as ev-edit's own tests press it.
-fn press(rig: &mut Rig, c: char) {
-    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(Event::Key(event));
-    rig.pump();
-}
-
-/// `:` and the command, then Enter.
-fn command(rig: &mut Rig, text: &str) {
-    press(rig, ':');
-    for c in text.chars() {
-        press(rig, c);
-    }
-    rig.enter(false);
 }
 
 /// A rig with `notes.txt` open on `text` at version `v1`, the editor in
@@ -41,16 +26,6 @@ fn opened(text: &str) -> (Rig, Bus) {
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
     consumed(&mut rig, || bus.answer_read(0, Ok((text, "v1"))));
     (rig, bus)
-}
-
-/// Runs `answer` and waits until the window consumed what it caused.
-fn consumed(rig: &mut Rig, answer: impl FnOnce()) {
-    let before = rig.desk().documents_consumed();
-    answer();
-    rig.settle("the answer is consumed", |desk| {
-        desk.documents_consumed() > before
-    });
-    rig.pump();
 }
 
 fn text(rig: &mut Rig) -> String {

@@ -3,25 +3,11 @@
 //! the test says so, so each state can be looked at while it lasts.
 
 use crate::common;
+use crate::common::screen::{node_from, says};
 
 use common::{Bus, Rig, journal_titled};
 use ev_draw::geom::Rect;
 use ev_live::FileReadError;
-
-fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label && n.rect().x >= from)
-        .map(|n| n.rect())
-}
-
-fn says(rig: &Rig, text: &str) -> bool {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .any(|n| n.label().contains(text))
-}
 
 fn click_at(rig: &mut Rig, rect: Rect) {
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);

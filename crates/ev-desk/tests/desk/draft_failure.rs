@@ -3,6 +3,7 @@
 //! close button over unsaved text. The draft is never lost.
 
 use crate::common;
+use crate::common::editor::{command, press};
 
 use common::{Bus, Rig, calm, digit};
 use ev_desk::document::Phase;
@@ -52,20 +53,6 @@ fn opened_in(rig: &mut Rig, text: &str) {
     rig.type_text(text);
     rig.key(Key::char('g'), Modifiers::CTRL, code::G);
     ready(rig);
-}
-
-fn press(rig: &mut Rig, c: char) {
-    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
-    rig.send(Event::Key(event));
-    rig.pump();
-}
-
-fn command(rig: &mut Rig, text: &str) {
-    press(rig, ':');
-    for c in text.chars() {
-        press(rig, c);
-    }
-    rig.enter(false);
 }
 
 fn type_in(rig: &mut Rig, typed: &str) {

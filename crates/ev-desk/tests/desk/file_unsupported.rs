@@ -2,16 +2,10 @@
 //! the viewer's limits is for the limits only.
 
 use crate::common;
+use crate::common::screen::says;
 
 use common::{Rig, journal_titled};
 use ev_live::{FileReadError, Unsupported};
-
-fn says(rig: &Rig, text: &str) -> bool {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .any(|n| n.label().contains(text))
-}
 
 fn refused(kind: Unsupported, message: &str) -> Rig {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));

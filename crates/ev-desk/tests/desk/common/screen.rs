@@ -197,3 +197,18 @@ pub fn click_on(rig: &mut Rig, id: u64, hit: ev_desk::feed::hit::Hit) {
         .unwrap_or_else(|| panic!("row {id} has no {hit:?} region on screen"));
     rig.click(x, y);
 }
+
+pub fn says(rig: &Rig, text: &str) -> bool {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .any(|n| n.label().contains(text))
+}
+
+pub fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|n| n.label() == label && n.rect().x >= from)
+        .map(|n| n.rect())
+}
