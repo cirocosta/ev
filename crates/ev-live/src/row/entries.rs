@@ -101,7 +101,7 @@ fn query_projection_keeps_source_and_inline_semantics() {
     );
     let (words, spans) = linked.inline().expect("link text transformed");
     assert_eq!(words, "See the guide.");
-    assert!(spans.is_empty());
+    assert_eq!(spans, []);
     // The public helper still preserves a parsed block's trailing-space trim.
     assert_eq!(
         super::inline_paragraph("Plain question? ")
