@@ -30,6 +30,10 @@ pub(crate) struct Assistants {
     asks: u64,
     /// The machines whose assistant was clicked and is on its way.
     opening: Vec<Arc<str>>,
+    /// The number of the latest request each machine answered with its
+    /// assistant. Answers arrive in any order: one to an earlier request
+    /// says where the conversation was.
+    heard: Vec<(Arc<str>, u64)>,
     /// The assistants whose turn ran in the snapshot last read.
     running: Vec<SessionKey>,
     /// The session each machine's open conversation is in: the one whose
@@ -469,8 +473,10 @@ impl Desk {
         }
         let (inbox, waker) = (self.inbox.clone(), self.cx.waker.clone());
         let name = Arc::clone(machine);
+        self.assistants.asks += 1;
+        let number = self.assistants.asks;
         self.wiring.hub().assistant(machine, move |answer| {
-            inbox.push(Mail::Assistant(name, ask, answer), &waker);
+            inbox.push(Mail::Assistant(name, ask, number, answer), &waker);
         });
         self.again = true;
     }
@@ -481,6 +487,7 @@ impl Desk {
         &mut self,
         machine: &Arc<str>,
         ask: Ask,
+        number: u64,
         answer: Result<CreatedSession, RequestError>,
     ) {
         if ask == Ask::Open {
@@ -503,6 +510,12 @@ impl Desk {
                 return;
             }
         };
+        let mut heard = self.assistants.heard.iter_mut();
+        match heard.find(|(name, _)| name == machine) {
+            Some((_, latest)) if number < *latest => return,
+            Some((_, latest)) => *latest = number,
+            None => self.assistants.heard.push((Arc::clone(machine), number)),
+        }
         if ask == Ask::Open {
             self.show_session(&to);
             return;

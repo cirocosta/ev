@@ -29,6 +29,10 @@ pub struct Server {
     refuses: AtomicBool,
     /// The sessions hold a message, and those before the last a close.
     said: AtomicBool,
+    /// The next request is answered as of now, but arrives late: once
+    /// `release` is set.
+    late: AtomicBool,
+    release: AtomicBool,
     /// How many requests for the assistant fail first.
     away: std::sync::atomic::AtomicUsize,
     /// How many requests for the capabilities fail first.
@@ -230,7 +234,12 @@ impl Source for Assisted {
             self.0.moved.fetch_add(1, Ordering::SeqCst);
         }
         let id = chapter(1 + self.0.moved.load(Ordering::SeqCst));
+        let late = self.0.late.swap(false, Ordering::SeqCst);
+        let server = Arc::clone(&self.0);
         Box::pin(async move {
+            while late && !server.release.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
             Ok(ev_live::CreatedSession {
                 key: SessionKey::new(&machine, &id),
                 incarnation: Some(format!("life-{id}")),
@@ -412,6 +421,37 @@ fn an_answer_stays_until_it_was_read_and_left() {
     rig.nudge();
     rig.click_label("Show earlier messages");
     assert_eq!(rig.desk().active_key(), Some(&at(1)));
+}
+
+/// Answers can arrive out of order. An older one says where the
+/// conversation was, and must not take it and its draft back there.
+#[test]
+fn a_late_answer_does_not_take_the_conversation_back() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    let row = "Assistant, alpha";
+    let at = |at| SessionKey::new("alpha", &chapter(at));
+    // asked while the first chapter is the one in use, answered last.
+    server.late.store(true, Ordering::SeqCst);
+    rig.click_label(row);
+    rig.settle("the assistant is open", |desk| {
+        desk.active_key() == Some(&at(1))
+    });
+    assert!(!server.late.load(Ordering::SeqCst), "it was asked for");
+    server.moved.store(1, Ordering::SeqCst);
+    rig.click_label(row);
+    rig.settle("the second chapter is on screen", |desk| {
+        desk.active_key() == Some(&at(2))
+    });
+    rig.type_text("half a thought");
+    server.release.store(true, Ordering::SeqCst);
+    for _ in 0..20 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(rig.desk().active_key(), Some(&at(2)));
+    let text = rig.desk().feed().unwrap().composer.field.text().to_owned();
+    assert_eq!(text, "half a thought");
 }
 
 /// The answer to the window's own request can be ahead of the list.
