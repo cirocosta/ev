@@ -44,7 +44,11 @@ impl PreparedCommit {
         let body = Source::new(std::mem::take(&mut meta.message));
         let date = chrono::DateTime::parse_from_rfc3339(&meta.date);
         let by = match date {
-            Ok(date) => format!("{} · {}", meta.author, date.format("%b %-d, %Y %H:%M")),
+            Ok(date) => format!(
+                "{} · {}",
+                meta.author,
+                crate::zone::local(date, "%b %-d, %Y %H:%M")
+            ),
             Err(_) => format!("{} · {}", meta.author, meta.date),
         };
         Self { meta, by, body }
