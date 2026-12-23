@@ -38,7 +38,7 @@ use crate::md_preview_ops::{PreviewOpen, Source};
 use crate::panes::Resource;
 use crate::record::workbench::{FileReference, OpenFile};
 use crate::table_preview::{self, Format as TableFormat};
-use crate::views::{Body, View, Views};
+use crate::views::{Body, Closing, View, Views};
 use crate::wiring::Mail;
 
 /// Which file a tab shows.
@@ -754,9 +754,9 @@ impl Desk {
         let queued = tab.host.pump();
         tab.describe();
         if answered == Answered::Applied(Step::Close) {
-            self.views.file_closing.push((serial, true, None));
+            self.views.file_closing.push((serial, Closing::Saved));
         } else if queued == Step::Close {
-            self.views.file_closing.push((serial, false, None));
+            self.views.file_closing.push((serial, Closing::Asked));
         } else {
             self.admit_file_route(serial);
             self.follow_ready_preview(serial);
@@ -771,7 +771,7 @@ impl Desk {
             let step = tab.host.settle_hidden_reload(ui);
             tab.describe();
             if step == Step::Close {
-                self.views.file_closing.push((serial, false, None));
+                self.views.file_closing.push((serial, Closing::Asked));
             } else {
                 self.admit_file_route(serial);
                 self.follow_ready_preview(serial);
@@ -787,13 +787,13 @@ impl Desk {
         };
         if *tab.host.phase() != Phase::Ready {
             // nothing of the reader's is in it
-            self.views.file_closing.push((serial, false, None));
+            self.views.file_closing.push((serial, Closing::Asked));
             self.again = true;
             return;
         }
         tab.host.editor_mut().request_close();
         if tab.host.pump() == Step::Close {
-            self.views.file_closing.push((serial, false, None));
+            self.views.file_closing.push((serial, Closing::Asked));
         } else {
             // the question is on the tab: show it, with its conversation
             // and the keyboard, as showing the file does
@@ -816,13 +816,15 @@ impl Desk {
 
     /// Removes the tabs that closed this frame.
     pub(crate) fn apply_file_closes(&mut self) {
-        for (serial, saved, warned) in std::mem::take(&mut self.views.file_closing) {
-            if let Some(revision) = warned
+        for (serial, closing) in std::mem::take(&mut self.views.file_closing) {
+            let saved = closing == Closing::Saved;
+            if let Closing::Discard { revision } = closing
                 && self
                     .views
                     .file(serial)
                     .is_some_and(|tab| tab.host.editor().document().buffer().revision() != revision)
             {
+                // edited after the reader agreed: ask about the edits
                 self.close_file(serial);
                 continue;
             }
@@ -1105,7 +1107,7 @@ impl Desk {
             self.note_companion_editor_top(serial, top);
         }
         if closed {
-            self.views.file_closing.push((serial, false, None));
+            self.views.file_closing.push((serial, Closing::Asked));
             self.again = true;
         } else if preview_key {
             self.open_preview_tab(serial);

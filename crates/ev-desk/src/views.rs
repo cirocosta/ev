@@ -105,6 +105,18 @@ pub struct View {
     pub body: Body,
 }
 
+/// Why a file's tab closes, which says what of its text may go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Closing {
+    /// The reader closed it, and answered for any unsaved edits.
+    Asked,
+    /// A save was answered. Later keys may have changed the text: then the
+    /// tab stays.
+    Saved,
+    /// The reader agreed to lose the edits up to `revision`.
+    Discard { revision: u64 },
+}
+
 /// The open views and which one shows.
 #[derive(Default)]
 pub struct Views {
@@ -112,9 +124,8 @@ pub struct Views {
     pub(crate) serial: u64,
     /// The serial of the view on screen, if one is.
     pub shown: Option<u64>,
-    /// Files to close after input, with a flag for save-and-close and an
-    /// optional revision confirmed for discard by a session deletion.
-    pub(crate) file_closing: Vec<(u64, bool, Option<u64>)>,
+    /// Files to close once the frame's input is in.
+    pub(crate) file_closing: Vec<(u64, Closing)>,
     /// Terminals gone from the strip whose close the server has not
     /// answered (see [`term_tabs`](crate::term_tabs)).
     pub(crate) term_closing: Vec<TermTab>,

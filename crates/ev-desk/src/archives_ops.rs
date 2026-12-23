@@ -25,6 +25,7 @@ use crate::chrome::archives::{self, Out};
 use crate::icons::Icon;
 use crate::sidebar::row_id;
 use crate::theme::{icon, radius, role, space};
+use crate::views::Closing;
 use crate::wiring::Mail;
 
 /// What the data plane answered a request of the page.
@@ -741,7 +742,7 @@ impl Desk {
                 {
                     self.views
                         .file_closing
-                        .push((serial, false, Some(revision)));
+                        .push((serial, Closing::Discard { revision }));
                 } else {
                     self.close_file(serial);
                 }
