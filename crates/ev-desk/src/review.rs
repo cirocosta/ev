@@ -84,15 +84,31 @@ impl History {
     /// with, above the ones read before, and returns how many they are.
     /// None when the rest of the history may differ too: the old tip is
     /// gone, or a merge brought other commits in below it.
-    fn prepend_new(&mut self, page: &mut Vec<body::PreparedCommit>) -> Option<usize> {
+    fn prepend_new(
+        &mut self,
+        page: &mut Vec<body::PreparedCommit>,
+        more: bool,
+        searched: bool,
+    ) -> Option<usize> {
         let tip = &self.commits.first()?.meta.id;
         let added = page.iter().position(|commit| commit.meta.id == *tip)?;
-        let known = &page[..=added];
-        let follows = known[..added]
-            .iter()
-            .flat_map(|commit| &commit.meta.parents)
-            .all(|parent| known.iter().any(|commit| commit.meta.id == *parent));
-        if !follows {
+        let same = if searched {
+            // the matches leave out parents, so compare the rest of the page
+            let rest = &page[added..];
+            rest.len() <= self.commits.len()
+                && (more || rest.len() == self.commits.len())
+                && rest
+                    .iter()
+                    .zip(&self.commits)
+                    .all(|(new, old)| new.meta.id == old.meta.id)
+        } else {
+            let known = &page[..=added];
+            known[..added]
+                .iter()
+                .flat_map(|commit| &commit.meta.parents)
+                .all(|parent| known.iter().any(|commit| commit.meta.id == *parent))
+        };
+        if !same {
             return None;
         }
         self.commits.splice(..0, page.drain(..added));
@@ -1274,10 +1290,10 @@ impl Review {
         search: &str,
     ) {
         let reload = std::mem::take(&mut self.history_reload);
-        // a merge can bring older matches of a search in anywhere
         if reload
-            && search.is_empty()
-            && let Some(added) = self.history.prepend_new(&mut commits)
+            && let Some(added) =
+                self.history
+                    .prepend_new(&mut commits, next.is_some(), !search.is_empty())
         {
             self.history_added += added;
         } else {

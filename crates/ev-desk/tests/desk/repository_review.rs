@@ -232,12 +232,33 @@ fn move_head(rig: &mut Rig, bus: &Bus, head: usize, page: Answer) {
 
 #[test]
 fn a_new_commit_keeps_the_readers_place_in_the_history() {
-    let (mut rig, bus) = history_from(history_page([40, 39], Some(2)), 40);
+    let (rig, bus) = history_from(history_page([40, 39], Some(2)), 40);
+    a_new_commit_keeps_the_place(rig, &bus);
+}
+
+#[test]
+fn a_new_match_keeps_the_readers_place_in_a_searched_history() {
+    let (mut rig, bus) = history_from(history_page([40, 39], None), 40);
+    search_history(&mut rig, &bus, history_page([40, 39], Some(2)));
+    a_new_commit_keeps_the_place(rig, &bus);
+}
+
+fn search_history(rig: &mut Rig, bus: &Bus, found: Answer) {
+    rig.click_label("Search commit messages…");
+    rig.type_text("fix");
+    rig.script.advance(std::time::Duration::from_secs(1));
+    rig.nudge();
+    reply_to(rig, bus, is_history, found);
+    reply_to(rig, bus, is_files, Answer::Files(Vec::new()));
+}
+
+/// Commit 41 arrives above a reader of commits 40 and 39 who loads the older ones.
+fn a_new_commit_keeps_the_place(mut rig: Rig, bus: &Bus) {
     rig.click_label("Load older commits");
     let older = history_page((0..=38).rev(), None);
-    reply_to(&mut rig, &bus, is_history, older);
+    reply_to(&mut rig, bus, is_history, older);
     rig.click_label("Commit 38");
-    reply_to(&mut rig, &bus, is_files, Answer::Files(Vec::new()));
+    reply_to(&mut rig, bus, is_files, Answer::Files(Vec::new()));
     let list = rig.rect_of("Commit 36").unwrap();
     let scroll = ev_host::Scroll::new((0.0, -60.0), ev_host::ScrollUnit::Pixels);
     rig.send(ev_host::Event::Scroll(
@@ -247,7 +268,7 @@ fn a_new_commit_keeps_the_readers_place_in_the_history() {
     let place = rig.rect_of("Commit 36").unwrap();
     assert!(place.1 < list.1, "the list scrolled");
 
-    move_head(&mut rig, &bus, 41, history_page([41, 40], Some(2)));
+    move_head(&mut rig, bus, 41, history_page([41, 40], Some(2)));
 
     let calls = bus.git.lock().unwrap();
     let shown = calls
@@ -269,12 +290,7 @@ fn a_new_commit_keeps_the_readers_place_in_the_history() {
 #[test]
 fn a_searched_history_shows_matches_a_merge_brings_in_below_the_first() {
     let (mut rig, bus) = history_from(history_page([3, 2, 1], None), 3);
-    rig.click_label("Search commit messages…");
-    rig.type_text("fix");
-    rig.script.advance(std::time::Duration::from_secs(1));
-    rig.nudge();
-    reply_to(&mut rig, &bus, is_history, history_page([3, 1], None));
-    reply_to(&mut rig, &bus, is_files, Answer::Files(Vec::new()));
+    search_history(&mut rig, &bus, history_page([3, 1], None));
     assert!(rig.rect_of("Commit 2").is_none(), "the search is shown");
 
     move_head(&mut rig, &bus, 9, history_page([3, 7, 1], None));
