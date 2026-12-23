@@ -225,9 +225,10 @@ fn current_time() -> Result<i64, ServerError> {
 
 fn status_row(id: &str, record: &Record, now: i64, put_off: Option<&PutOff>) -> serde_json::Value {
     let terms = record.terms();
+    let state = record.state(now);
     serde_json::json!({
         "id": id,
-        "state": record.state(now),
+        "state": state,
         "instruction": terms.map(|terms| terms.0),
         "session": terms.map(|terms| terms.1),
         "expires": terms.map(|terms| terms.2),
@@ -235,7 +236,8 @@ fn status_row(id: &str, record: &Record, now: i64, put_off: Option<&PutOff>) -> 
         "bound": record.bound.is_some(),
         "budget": record.budget,
         "next_run": record.next_run(now),
-        "put_off": put_off,
+        // a schedule that is paused or over is not waiting for the session.
+        "put_off": put_off.filter(|_| state == "active"),
     })
 }
 
@@ -466,6 +468,29 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn only_an_active_schedule_says_why_it_did_not_run() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let id = "a".repeat(32);
+        let store = store(root.path(), &id).unwrap();
+        store.create(10, 60, 1).unwrap();
+        let read = || store.read().unwrap().unwrap();
+        store
+            .grant(&read(), "x".into(), id.clone(), id.clone(), 100, 0)
+            .unwrap();
+        let busy = PutOff {
+            at: 10,
+            reason: "the session is not idle".into(),
+        };
+        let said = || status_row(&id, &read(), 10, Some(&busy))["put_off"].clone();
+        assert_eq!(said()["reason"], "the session is not idle");
+        store.set_paused(&read(), 1, true, 10).unwrap();
+        assert!(said().is_null(), "paused");
+        store.revoke(&read()).unwrap();
+        assert!(said().is_null(), "cancelled");
     }
 
     #[test]
