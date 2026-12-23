@@ -70,7 +70,7 @@ reconnect.
 
 ### Server info
 
-`GET /v1/info` returns this object. Check `api` and capabilities separately before a guarded write.
+`GET /v1/info` returns this object.
 
 | Field | Meaning |
 | --- | --- |

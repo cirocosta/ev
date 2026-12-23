@@ -100,12 +100,12 @@ one machine, the row names the machine. The row shows **Approval**, **Question**
 The assistant has no **Archive** action. Long conversations continue in a new, empty chapter after
 you read the last answer and leave. The tab carries your draft, images, and model choice forward;
 **Show earlier messages** opens the prior chapter. If another client starts a chapter while you type,
-Desk moves the draft; if you're only reading, choose **Continue conversation** when ready.
+Desk moves the draft; readers stay in the old chapter until **Continue conversation**.
 
 ### The panel in the menu bar
 
-On macOS, click ev's menu-bar waves to open the local assistant over any app. The panel grows
-with the latest answer; scroll for older messages, paste images, or drop image files onto it.
+On macOS, click ev's menu-bar waves to open the local assistant over any app. It opens at the latest
+exchange's height and grows as the answer arrives. Scroll for older messages; paste or drop images.
 
 - **Esc**, **Cmd-W**, or a click elsewhere hides the panel. A running turn goes
   on; **Stop** in the header ends it.
@@ -144,7 +144,7 @@ set the next message's model or reasoning effort, `/stop` to interrupt, `/rename
 and `/help` to show suggestions. Desk does not change permissions in the composer; the Details tab
 reports the current mode.
 
-The feed shows **Thinking...** until the first reply, thought, or tool call.
+A running model turn shows **Thinking...** until its first reply, thought, or tool call.
 
 ### Run one shell command
 
@@ -385,10 +385,10 @@ off`. Switching tabs doesn't move the call. Use the menu-bar item to return to i
 an interruption. Closing the owning tab ends the call.
 
 **System-wide dictation** types into the focused macOS app; it is not a session or live conversation. In
-Settings > General enable it and save, then grant Microphone and Accessibility to ev. Hold **left Option
-+ Space** with no other modifiers, speak, and release to finalize; Esc while holding cancels and removes
-what it typed if the app still has focus. Moving focus stops it and leaves text already typed. It does
-not submit forms or chat. Closing the last window leaves dictation running; quitting ev stops it.
+Settings > General enable it and save, then grant Microphone and Accessibility to ev. Hold
+**left Option + Space** with no other modifiers, speak, and release to finalize. Esc while holding
+cancels and removes what it typed if the app still has focus. Moving focus stops it and leaves typed
+text. It does not submit forms or chat. Closing the last window leaves dictation running; quitting ev stops it.
 
 Dictation is off by default. Enabled dictation installs a keyboard tap for the login session; a
 dictation sends audio to `chatgpt.com` under the local machine's configured Codex Dictation role and
