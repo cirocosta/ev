@@ -154,11 +154,11 @@ struct Attempt: Equatable {
     /// machine" changes as machines get busy.
     static func next(
         after last: Attempt?, place: Workplace, project: String?, labels: [SessionLabel] = [],
-        live: Bool = false, chosen: URL?, target: URL, resolveLabels: (URL) -> [SessionLabel]? = { _ in nil }
+        live: Bool = false, chosen: URL?, target: URL, resolveLabels: (URL) -> [SessionLabel]? = { _ in [] }
     ) -> Attempt {
-        if let last, last.matches(
+        if let last, last.match(
             place: place, project: project, labels: labels, live: live, chosen: chosen, resolveLabels: resolveLabels
-        ) {
+        ) != .different {
             return last
         }
         return Attempt(
@@ -167,25 +167,38 @@ struct Attempt: Equatable {
         )
     }
 
-    /// Whether a start asking for this is this attempt again: the same
-    /// place, project, label identity and kind, and no other machine
-    /// picked by hand. A different fleet representative may still name
-    /// the same label on the owner; compare its resolved IDs there.
-    func matches(
+    enum Match: Equatable {
+        case same, different, unresolved
+    }
+
+    /// Whether a start asks for the same place, project, label identity
+    /// and kind, without picking another machine. A changed same-name
+    /// selection may resolve to the same IDs on the original owner.
+    func match(
         place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?,
-        resolveLabels: (URL) -> [SessionLabel]? = { _ in nil }
-    ) -> Bool {
+        resolveLabels: (URL) -> [SessionLabel]? = { _ in [] }
+    ) -> Match {
         guard self.place == place, self.project == project, self.live == live, chosen == nil || chosen == machine
-        else { return false }
+        else { return .different }
         let selected = Set(labels.map(\.id))
-        if chosenLabelIDs == selected { return true }
+        if chosenLabelIDs == selected { return .same }
         let sent = self.labels ?? []
         let sentIDs = Set(sent.map(\.id))
-        if sentIDs == selected { return true }
-        guard Set(sent.map(\.name)) == Set(labels.map(\.name)), let resolved = resolveLabels(machine) else {
-            return false
-        }
-        return sentIDs == Set(resolved.map(\.id))
+        if sentIDs == selected { return .same }
+        guard Set(sent.map(\.name)) == Set(labels.map(\.name)) else { return .different }
+        // Losing the owner is not evidence that the changed representative
+        // identifies another label, or that the first create did not land.
+        guard let resolved = resolveLabels(machine) else { return .unresolved }
+        return sentIDs == Set(resolved.map(\.id)) ? .same : .different
+    }
+
+    func matches(
+        place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?,
+        resolveLabels: (URL) -> [SessionLabel]? = { _ in [] }
+    ) -> Bool {
+        match(
+            place: place, project: project, labels: labels, live: live, chosen: chosen, resolveLabels: resolveLabels
+        ) == .same
     }
 
     static func next(

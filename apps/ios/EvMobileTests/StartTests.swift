@@ -351,6 +351,13 @@ func aRetryResumesTheRequestItFirstSent() {
         return [replacement]
     }
     #expect(another.id != first.id)
+    #expect(first.match(
+        place: .ownFolder, project: nil, labels: [replacement], live: false, chosen: nil, resolveLabels: { _ in nil }
+    ) == .unresolved)
+    let unavailable = Attempt.next(
+        after: first, place: .ownFolder, project: nil, labels: [replacement], chosen: nil, target: a
+    ) { _ in nil }
+    #expect(unavailable == first, "owner loss must not allocate a fresh create ID")
 }
 
 /// Two labels can have the same display name while identifying distinct

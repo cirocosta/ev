@@ -214,6 +214,17 @@ struct NewSessionView: View {
         try? model.labels(labels, startingOn: owner)
     }
 
+    private func checkLabelRetry(live: Bool) throws {
+        guard let saved = sessionStart.created?.attempt ?? sessionStart.attempt else { return }
+        if saved.match(
+            place: place, project: project, labels: labels, live: live, chosen: machine, resolveLabels: labels(on:)
+        ) == .unresolved {
+            throw StartRefusal(
+                "Cannot verify the changed labels. Reconnect the original machine or restore the selection."
+            )
+        }
+    }
+
     /// The chosen machine, or the least busy one that answers: fewest
     /// sessions at work, then the lowest load.
     private var target: Machine? {
@@ -263,6 +274,7 @@ private extension NewSessionView {
                 error = failure
                 return
             }
+            try checkLabelRetry(live: live)
             let session: SessionInfo, done: Attempt
             if !live, uploadsAgain, let created = sessionStart.created {
                 (session, done) = created
