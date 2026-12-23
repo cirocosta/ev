@@ -235,6 +235,16 @@ impl Find {
         self.waker = Some(waker);
     }
 
+    /// Drops the matches of a text that another one replaces: its
+    /// revisions count from the start again, so they would pass for the
+    /// new text's. The worker goes too, with an answer on its way.
+    pub(crate) fn forget_matches(&mut self) {
+        self.worker = None;
+        self.results = None;
+        self.asked = None;
+        self.active = None;
+    }
+
     /// Whether the query has matches in `revision`: Previous and Next
     /// have somewhere to go.
     pub fn has_matches(&self, revision: u64) -> bool {

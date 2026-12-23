@@ -432,6 +432,18 @@ fn a_linewise_paste_keeps_blank_lines_at_its_end() {
 }
 
 #[test]
+fn a_reload_forgets_where_the_old_text_matched() {
+    let mut d = doc("foo bar");
+    d.set_find_query("foo");
+    d.find_wait();
+    d.load("é é foo", 1);
+    d.find_maintain();
+    d.find_wait();
+    let revision = d.buffer().revision();
+    assert!(matches!(d.find().matches(revision), [found] if *found == (6..9)));
+}
+
+#[test]
 fn a_paste_into_a_read_only_document_leaves_the_cursor() {
     let mut d = doc("éé");
     d.set_read_only(true);

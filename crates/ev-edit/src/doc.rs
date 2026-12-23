@@ -394,7 +394,8 @@ impl Document {
     /// Replaces the whole text (a load or a reload): no history, saved state,
     /// cursor at line `line` (from 1).
     pub fn load(&mut self, text: &str, line: usize) {
-        let find = std::mem::take(&mut self.find);
+        let mut find = std::mem::take(&mut self.find);
+        find.forget_matches();
         let read_only = self.read_only;
         *self = Document::new(text);
         self.find = find;
