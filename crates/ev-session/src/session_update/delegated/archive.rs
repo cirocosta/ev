@@ -183,6 +183,9 @@ impl Session {
             || state.approval.is_some()
             || state.question.is_some()
             || !state.queue().is_empty()
+            // between two turns of a goal nothing runs and nothing waits,
+            // but unload and chapter rollover still call it unfinished.
+            || state.view.goal.as_ref().is_some_and(|goal| goal.status == "working")
             || state.view.outstanding_questions().next().is_some()
             || owner.journal.pending()
             || target.running_shells() != 0
