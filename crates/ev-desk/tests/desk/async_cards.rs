@@ -344,7 +344,10 @@ fn a_held_send_press_cannot_answer_a_different_question() {
         Pointer::new(PointerKind::Up, at).with_button(Button::Left),
     ));
     h.rig.pump();
-    h.settle();
+    assert!(
+        !h.rig.desk().feed().unwrap().composer.form.sending(),
+        "a press on the async card cannot start an answer to the blocking question"
+    );
     assert!(
         h.entered.try_recv().is_err(),
         "a press on the async card cannot answer the blocking question"
