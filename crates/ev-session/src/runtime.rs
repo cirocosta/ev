@@ -2388,6 +2388,17 @@ mod compaction_tests {
         );
         let stop = crate::delegation::stop_request("child", "turn");
         assert_eq!(super::input_message(&stop, "session")["from"], "parent");
+        let scheduled = crate::Input {
+            from: ev_protocol::INPUT_FROM_SCHEDULE.into(),
+            ..plain.clone()
+        };
+        let replayed: crate::Input =
+            serde_json::from_value(serde_json::to_value(&scheduled).unwrap()).unwrap();
+        for input in [&scheduled, &replayed] {
+            let message = super::input_message(input, "session");
+            assert_eq!(message["from"], ev_protocol::INPUT_FROM_SCHEDULE);
+            assert_eq!(crate::peers::origin(&message), "schedule");
+        }
         let mut voice = plain.clone();
         voice.voice = Some(ev_protocol::VoiceInput {
             request: "r1".into(),

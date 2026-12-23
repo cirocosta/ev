@@ -126,6 +126,11 @@ pub fn run(input: &[String]) -> Result<()> {
         }),
         "sessions" => App::sessions(rest),
         "questions" => App::questions(rest),
+        "schedules" => {
+            let (remote, command) = crate::schedules::parse(rest)?;
+            let client = App::find()?.connect_to(&remote, LocalServer::Observe)?;
+            command.run(&client)
+        }
         "show" => App::show(rest),
         "volumes" => App::volumes(rest),
         "machines" => App::machines(rest),

@@ -813,8 +813,14 @@ mod tests {
             decode(r#"{"type":"input.submit","id":"i","mode":"queue","text":"t","from":"parent"}"#)
                 .is_err()
         );
+        assert!(
+            decode(
+                r#"{"type":"input.submit","id":"i","mode":"queue","text":"t","from":"schedule"}"#
+            )
+            .is_err()
+        );
         let input = crate::Input {
-            from: crate::INPUT_FROM_PARENT.into(),
+            from: crate::INPUT_FROM_SCHEDULE.into(),
             ..crate::Input::default()
         };
         let command = serde_json::to_value(InputCommand::from(&input)).unwrap();

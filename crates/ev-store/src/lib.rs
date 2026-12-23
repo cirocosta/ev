@@ -3,6 +3,7 @@
 
 pub mod fs;
 pub mod instructions;
+pub mod interval;
 pub mod notify;
 pub mod project;
 pub mod routine;

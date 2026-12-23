@@ -241,6 +241,13 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/terminals/{}", CLIENT, Empty, Blocking(terminal::describe)),
         route(M::DELETE, "/v1/terminals/{}", CLIENT, Empty, Blocking(terminal::close)),
         // sessions
+        route(M::GET, "/v1/schedules", CLIENT, Empty, Blocking(crate::schedules::list)),
+        route(M::POST, "/v1/schedules", CLIENT, JSON, Blocking(crate::schedules::create)),
+        route(M::GET, "/v1/schedules/{}", CLIENT, Empty, Blocking(crate::schedules::status)),
+        route(M::POST, "/v1/schedules/{}/cancel", CLIENT, JSON, Blocking(crate::schedules::cancel)),
+        route(M::POST, "/v1/schedules/{}/pause", CLIENT, JSON, Blocking(crate::schedules::pause)),
+        route(M::POST, "/v1/schedules/{}/resume", CLIENT, JSON, Blocking(crate::schedules::resume)),
+        route(M::POST, "/v1/schedules/{}/revise", CLIENT, JSON, Blocking(crate::schedules::revise)),
         route(M::GET, "/v1/session-page", CLIENT, Empty, Handler::SessionPage),
         route(M::GET, "/v1/sessions", CLIENT, Empty, Handler::SessionList),
         route(M::POST, "/v1/sessions", CLIENT, JSON, Blocking(sessions::create)),
@@ -567,14 +574,17 @@ mod tests {
     fn route_index_matches_dispatcher() {
         use std::collections::BTreeMap;
 
-        let docs = include_str!("../../../docs/http-api-routes.md");
+        let docs = [
+            include_str!("../../../docs/http-api-routes.md"),
+            include_str!("../../../docs/http-api-schedules.md"),
+        ];
         let mut indexed = BTreeMap::new();
         let mut problems = Vec::new();
         // only endpoint index tables, not access legends or stream summaries.
-        for table in docs
-            .split("| Method and path | Access | Purpose |\n")
-            .skip(1)
-        {
+        for table in docs.into_iter().flat_map(|doc| {
+            doc.split("| Method and path | Access | Purpose |\n")
+                .skip(1)
+        }) {
             for row in table
                 .lines()
                 .skip(1)

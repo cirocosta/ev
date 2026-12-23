@@ -314,6 +314,23 @@ impl Journal {
     pub(crate) fn fold(path: &Path, each: impl FnMut(&str, Bytes) -> Result<()>) -> Result<()> {
         scan_text(&open_bounded(path)?, each).map(|_| ())
     }
+    /// Unlike a reader displaying a valid prefix, proof of absence must
+    /// reject any bytes the scan could not account for. No tail is repaired.
+    pub(crate) fn fold_complete(
+        path: &Path,
+        each: impl FnMut(&str, Bytes) -> Result<()>,
+    ) -> Result<()> {
+        let file = open_bounded(path)?;
+        let size = file.metadata()?.len();
+        let (_, end) = scan_text(&file, each)?;
+        if end != size || file.metadata()?.len() != size {
+            return Err(SessionError::conflict(
+                "journal changed or has an incomplete tail",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn open(path: &Path) -> Result<Self> {
         Self::open_with_lines(path, |_, _| Ok(()), || {})
     }

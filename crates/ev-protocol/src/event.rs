@@ -813,7 +813,7 @@ pub struct Input {
     )]
     pub voice: Option<VoiceInput>,
     /// Who wrote the text when a person did not: [`INPUT_FROM_PARENT`],
-    /// [`INPUT_FROM_NOTIFICATION`] or [`INPUT_FROM_GOAL`]. The server sets
+    /// [`INPUT_FROM_NOTIFICATION`], [`INPUT_FROM_GOAL`] or [`INPUT_FROM_SCHEDULE`]. The server sets
     /// it; the input command
     /// has no such field. Empty, as in journals older than the field, it
     /// reads as a person's.
@@ -836,6 +836,8 @@ pub fn delegated_input_source(from: &str) -> Option<(&str, &str)> {
     (crate::is_lower_hex(session, 32) && crate::is_lower_hex(incarnation, 32))
         .then_some((session, incarnation))
 }
+/// A scheduled prompt written by the server.
+pub const INPUT_FROM_SCHEDULE: &str = "schedule";
 /// Server-owned receipt of an explicit shell command, never ordinary input.
 pub const INPUT_FROM_HUMAN_SHELL: &str = "human_shell";
 /// A shell receipt was handed to its dedicated worker.
