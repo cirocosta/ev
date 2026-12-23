@@ -1,4 +1,5 @@
-//! Interval occurrence state. All timestamps are UTC epoch seconds.
+//! Timers, which run once, and tickers, which run at an interval. All
+//! timestamps are UTC epoch seconds.
 
 use crate::{Error, Result, fs, invalid};
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ pub struct Occurrence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Interval {
+    /// Seconds between ticks; zero for a timer.
     #[serde(rename = "interval")]
     period: i64,
     next_due: Option<i64>,
@@ -25,9 +27,10 @@ pub struct Interval {
 }
 
 impl Interval {
-    /// `first_due` is the first anchored tick; `interval` must be positive.
+    /// `first_due` is the first anchored tick. An `interval` of zero makes a
+    /// timer, whose first tick is the only one.
     pub fn new(first_due: i64, interval: i64, revision: u64) -> Option<Self> {
-        (interval > 0).then_some(Self {
+        (interval >= 0).then_some(Self {
             period: interval,
             next_due: Some(first_due),
             pending: None,
@@ -38,6 +41,10 @@ impl Interval {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn is_timer(&self) -> bool {
+        self.period == 0
     }
 
     pub fn is_paused(&self) -> bool {
@@ -69,6 +76,7 @@ impl Interval {
 
     /// Advance to `now`, coalescing elapsed ticks into the latest occurrence.
     /// A tick expires at the next anchored tick. Paused ticks are skipped.
+    /// A timer's only tick waits until its schedule expires.
     pub fn advance(&mut self, now: i64) {
         if self
             .pending
@@ -79,6 +87,11 @@ impl Interval {
         let Some(due) = self.next_due.filter(|due| *due <= now) else {
             return;
         };
+        if self.is_timer() {
+            self.next_due = None;
+            self.pending = Some(Occurrence { due, expires: None });
+            return;
+        }
         // Wider arithmetic handles the entire i64 timestamp range without overflow.
         let interval = i128::from(self.period);
         let latest = i128::from(due) + (i128::from(now) - i128::from(due)) / interval * interval;
@@ -176,10 +189,10 @@ pub struct RunBudget {
     pub admitted: u32,
 }
 
-impl Default for RunBudget {
-    fn default() -> Self {
+impl RunBudget {
+    fn of(interval: &Interval) -> Self {
         Self {
-            limit: RUN_LIMIT,
+            limit: if interval.is_timer() { 1 } else { RUN_LIMIT },
             admitted: 0,
         }
     }
@@ -225,6 +238,9 @@ pub struct Record {
     /// The consent a cancel withdrew, kept so it can still be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revoked: Option<Grant>,
+    /// Why the server withdrew it, when no person did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended: Option<String>,
     /// The most recent admitted runs, oldest first. The journal owns outcomes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Run>,
@@ -326,6 +342,7 @@ impl Record {
     /// Where the schedule stands, in one word.
     pub fn state(&self, now: i64) -> &'static str {
         match &self.grant {
+            Some(_) if self.interval.is_timer() && !self.has_run_capacity() => "done",
             None if self.revoked.is_some() => "cancelled",
             None => "ungranted",
             Some(grant) if now >= grant.expires => "expired",
@@ -333,6 +350,11 @@ impl Record {
             Some(_) if self.interval.paused => "paused",
             Some(_) => "active",
         }
+    }
+
+    /// Why this schedule ended before its time, if no person ended it.
+    pub fn ended(&self) -> Option<&str> {
+        self.ended.as_deref()
     }
 
     /// Return the target of a currently authorized revision.
@@ -502,7 +524,7 @@ impl Store {
             return Err(invalid("unknown schedule format version"));
         }
         let record: Record = serde_json::from_value(value)?;
-        if record.interval.period <= 0 {
+        if record.interval.period < 0 {
             return Err(invalid("invalid interval"));
         }
         if record.history.len() > MAX_HISTORY {
@@ -583,6 +605,7 @@ impl Store {
     pub fn create(&self, first_due: i64, interval: i64, revision: u64) -> Result<()> {
         let interval = Interval::new(first_due, interval, revision)
             .ok_or_else(|| invalid("invalid interval"))?;
+        let budget = RunBudget::of(&interval);
         self.update(None, |current| {
             *current = Some(Record {
                 version: FORMAT,
@@ -593,8 +616,9 @@ impl Store {
                 bound_revision: None,
                 grant: None,
                 revoked: None,
+                ended: None,
                 history: Vec::new(),
-                budget: RunBudget::default(),
+                budget,
             });
             Ok(())
         })
@@ -690,6 +714,7 @@ impl Store {
             expires,
             now,
         )?;
+        let budget = RunBudget::of(&interval);
         let guard = validate_owner()?;
         let record = Record {
             version: FORMAT,
@@ -700,8 +725,9 @@ impl Store {
             bound_revision: None,
             grant: Some(grant),
             revoked: None,
+            ended: None,
             history: Vec::new(),
-            budget: RunBudget::default(),
+            budget,
         };
         let result = fs::replace(&self.path, &serde_json::to_vec_pretty(&record)?);
         drop(guard);
@@ -794,6 +820,11 @@ impl Store {
         }
         let mut interval = Interval::new(edit.first_due, edit.interval, revision)
             .ok_or_else(|| invalid("invalid interval"))?;
+        if interval.is_timer() != record.interval.is_timer() {
+            return Err(invalid(
+                "a timer cannot become a ticker, nor a ticker a timer; create another",
+            ));
+        }
         interval.paused = record.interval.paused;
         record.grant = Some(Grant::new(
             revision,
@@ -815,6 +846,21 @@ impl Store {
             if let Some(grant) = record.grant.take() {
                 record.revoked = Some(grant);
             }
+            Ok(())
+        })
+    }
+
+    /// End a schedule whose session can take no more runs. The caller has
+    /// settled any binding that session's journal can answer for.
+    pub fn end(&self, previous: &Record, reason: &str) -> Result<()> {
+        self.update(Some(previous), |current| {
+            let record = current.as_mut().unwrap();
+            if let Some(grant) = record.grant.take() {
+                record.revoked = Some(grant);
+                record.ended = Some(reason.into());
+            }
+            record.bound = None;
+            record.bound_revision = None;
             Ok(())
         })
     }
@@ -846,6 +892,11 @@ impl Store {
     ) -> Result<()> {
         self.update(Some(previous), |current| {
             let record = current.as_mut().unwrap();
+            if record.interval.is_timer() {
+                return Err(Error::Conflict(
+                    "a timer cannot be paused; cancel it instead".into(),
+                ));
+            }
             if !paused && record.active_target(now).is_none() {
                 return Err(Error::Conflict("schedule grant is not active".into()));
             }
@@ -1283,7 +1334,7 @@ mod tests {
     fn create_granted_rejects_invalid_and_existing_records() {
         let (_root, store) = empty();
         for (interval, instruction, session, incarnation, expires) in [
-            (0, "ok".to_string(), SESSION.into(), INCARNATION.into(), 10),
+            (-1, "ok".to_string(), SESSION.into(), INCARNATION.into(), 10),
             (10, " ".to_string(), SESSION.into(), INCARNATION.into(), 10),
             (
                 10,
@@ -1705,6 +1756,99 @@ mod tests {
         assert_eq!(store.read().unwrap(), before);
     }
 
+    fn receipt(seq: u64) -> AdmissionReceipt {
+        AdmissionReceipt { seq, lineage: None }
+    }
+
+    fn timer(due: i64, expires: i64) -> (tempfile::TempDir, Store) {
+        let (root, store) = empty();
+        store
+            .create_granted(
+                due,
+                0,
+                1,
+                "check the rollout".into(),
+                SESSION.into(),
+                INCARNATION.into(),
+                expires,
+                0,
+                || Ok(()),
+            )
+            .unwrap();
+        (root, store)
+    }
+
+    #[test]
+    fn a_timer_waits_past_its_due_time_and_runs_once() {
+        let (_root, store) = timer(100, 1000);
+        let read = || store.read().unwrap().unwrap();
+        assert!(read().interval.is_timer());
+        assert_eq!(read().next_run(50), Some(100));
+        // the server was down, or the session busy, long after it was due.
+        assert_eq!(read().next_run(700), Some(100));
+        let binding = bind(&store, 700, ID).unwrap();
+        assert_eq!(binding.occurrence.due, 100);
+        // given back while the session is busy, it still waits.
+        store
+            .binding_guard(&binding)
+            .unwrap()
+            .release(&binding, 800)
+            .unwrap();
+        let binding = bind(&store, 900, ID).unwrap();
+        store
+            .dispatch_guard(&binding, 1, 900)
+            .unwrap()
+            .complete(&binding, Some(receipt(3)))
+            .unwrap();
+        assert_eq!(read().state(900), "done");
+        assert_eq!(read().state(5000), "done");
+        assert_eq!(read().next_run(900), None);
+        assert_eq!(read().active_target(900), None);
+        assert!(store.delete(900).unwrap());
+    }
+
+    #[test]
+    fn a_timer_that_never_ran_expires() {
+        let (_root, store) = timer(100, 200);
+        let record = store.read().unwrap().unwrap();
+        assert_eq!(record.state(200), "expired");
+        assert_eq!(record.next_run(200), None);
+        assert!(bind(&store, 200, ID).is_err());
+    }
+
+    #[test]
+    fn a_timer_cannot_pause_or_become_a_ticker() {
+        let (_root, store) = timer(100, 1000);
+        let record = store.read().unwrap().unwrap();
+        assert!(store.set_paused(&record, 1, true, 0).is_err());
+        let edit = |interval, first_due| Revision {
+            revision: 1,
+            first_due,
+            interval,
+            expires: 900,
+            instruction: "later".into(),
+        };
+        assert!(store.revise(edit(60, 300), 10).is_err());
+        assert_eq!(store.read().unwrap().unwrap(), record);
+        store.revise(edit(0, 300), 10).unwrap();
+        assert_eq!(store.read().unwrap().unwrap().next_run(10), Some(300));
+        let (_root, ticker) = granted();
+        assert!(ticker.revise(edit(0, 300), 10).is_err());
+    }
+
+    #[test]
+    fn an_ended_schedule_says_why_and_stays_ended() {
+        let (_root, store) = timer(100, 1000);
+        let record = store.read().unwrap().unwrap();
+        store.end(&record, "its session was archived").unwrap();
+        let record = store.read().unwrap().unwrap();
+        assert_eq!(record.state(10), "cancelled");
+        assert_eq!(record.ended(), Some("its session was archived"));
+        assert_eq!(record.terms().unwrap().0, "check the rollout");
+        assert_eq!(record.active_target(10), None);
+        assert!(bind(&store, 100, ID).is_err());
+    }
+
     #[test]
     fn anchored_ticks_coalesce_and_expire() {
         let mut state = Interval::new(10, 5, 1).unwrap();
@@ -1772,7 +1916,6 @@ mod tests {
 
     #[test]
     fn validates_and_handles_extreme_clock_values() {
-        assert!(Interval::new(0, 0, 0).is_none());
         assert!(Interval::new(0, -1, 0).is_none());
         let mut state = Interval::new(i64::MIN, 2, 0).unwrap();
         state.advance(i64::MAX);
