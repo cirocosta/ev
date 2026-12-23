@@ -34,6 +34,8 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     public var archived: Bool
     public var approval: Approval?
     public var question: Question?
+    /// A question the turn did not stop for, which still waits for a reply.
+    public var waitingQuestion: WaitingQuestion?
     /// The revision of a plan presented in Plan mode that waits for
     /// review; empty when none does. The server lists it only while no
     /// turn runs.
@@ -193,6 +195,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         archived = (try? c.decodeNil(forKey: .archive)) == false
         approval = c.lenient(.approval, nil)
         question = c.lenient(.question, nil)
+        waitingQuestion = c.lenient(.waitingQuestion, nil)
         struct Proposal: Decodable { var version: String }
         proposal = c.lenient(.proposal, Proposal?.none)?.version ?? ""
         projectID = c.lenient(.projectID, "")
@@ -240,6 +243,7 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         case general, assistant, volume, provisioning, ended, goal, incarnation
         case lastSeq = "last_seq"
         case projectID = "project_id"
+        case waitingQuestion = "waiting_question"
     }
 
     /// A person's title, else the label's, else the start of the first input.
@@ -277,7 +281,24 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     }
 
     public var needsAttention: Bool {
-        status == "approval" || status == "question" || planReady
+        status == "approval" || status == "question" || planReady || questionWaits
+    }
+
+    /// A question waits that no turn stopped for: the session itself can
+    /// be at rest or at work. A closed session takes no reply.
+    public var questionWaits: Bool {
+        waitingQuestion != nil && status != "closed"
+    }
+
+    /// The questions that wait beside the conversation, by the oldest.
+    public struct WaitingQuestion: Decodable, Hashable, Sendable {
+        public var count: Int
+        public var text: String
+
+        public init(count: Int, text: String) {
+            self.count = count
+            self.text = text
+        }
     }
 
     /// A presented plan waits for the person to review it.

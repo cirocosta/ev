@@ -295,6 +295,20 @@ private final class ChapterVisitStub: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+/// A question the turn did not stop for: the row asks it, at rest or at work.
+@Test(arguments: ["idle", "running"])
+@MainActor func aRowAsksTheQuestionThatWaits(status: String) throws {
+    let row = { (count: Int) in
+        try JSONDecoder().decode(SessionInfo.self, from: Data(#"""
+        {"id":"s","status":"\#(status)","activity":"reading",
+         "waiting_question":{"count":\#(count),"text":"Use the **iPhone 17**?"}}
+        """#.utf8))
+    }
+    #expect(try row(1).detail == "Asks: Use the iPhone 17?")
+    #expect(try row(3).detail == "Asks: Use the iPhone 17? (and 2 more)")
+    #expect(try row(1).glyph == "question")
+}
+
 private final class ChapterStatusStub: URLProtocol, @unchecked Sendable {
     static func makeClient() -> EvClient {
         let config = URLSessionConfiguration.ephemeral

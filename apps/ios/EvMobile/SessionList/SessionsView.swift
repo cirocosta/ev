@@ -463,6 +463,10 @@ extension SessionInfo {
             let more = (session.question?.questions.count ?? 1) - 1
             return "Asks: \(asked)" + (more > 0 ? " (and \(more) more)" : "")
         }
+        if session.questionWaits, let waiting = session.waitingQuestion {
+            let more = waiting.count - 1
+            return "Asks: \(Self.plain(waiting.text))" + (more > 0 ? " (and \(more) more)" : "")
+        }
         if session.planReady {
             return "Plan ready for review"
         }
@@ -505,6 +509,9 @@ extension SessionInfo {
     /// The status a row's glyph shows: a plan that waits for review and a
     /// setback of a session at rest each have a mark of their own.
     var glyph: String {
+        if questionWaits, status == "idle" || status == "running" {
+            return "question"
+        }
         if planReady {
             return "plan"
         }

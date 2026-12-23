@@ -88,6 +88,16 @@ func json(_ c: Command) throws -> [String: JSONValue] {
     #expect(try !entry("running", #","proposal":{"version":"v1"}"#).planReady)
 }
 
+/// The session rests or works on beside such a question; a closed one takes no reply.
+@Test(arguments: [("idle", true), ("running", true), ("closed", false)])
+func sessionEntryNeedsAReplyToAWaitingQuestion(status: String, needs: Bool) throws {
+    let entry = try JSONDecoder().decode(SessionInfo.self, from: Data(#"""
+    {"id":"s","status":"\#(status)","waiting_question":{"count":2,"text":"Which one?"}}
+    """#.utf8))
+    #expect(entry.needsAttention == needs)
+    #expect(entry.waitingQuestion == .init(count: 2, text: "Which one?"))
+}
+
 @Test func serverInfoReadsTheMachine() throws {
     let info = try JSONDecoder().decode(ServerInfo.self, from: Data(#"""
     {"api":9,"build":"b","name":"","host":{"os":"macos","arch":"aarch64","cpus":12,"load1":6.0,
