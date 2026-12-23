@@ -1516,6 +1516,61 @@ fn a_clean_details_editor_requires_an_explicit_finish_too() {
     assert!(labelled(&rig, "What is this session for?"));
 }
 
+#[test]
+fn a_queued_goal_edit_survives_a_title_click_in_the_same_frame() {
+    use ev_host::{Button, Event, Pointer, PointerKind, TextEvent, Time};
+    let mut rig = details(Rig::with_journal(&session_with_goal()));
+    press(&mut rig, "Edit");
+    let title = node_from(&rig, "hi", 272.0).expect("title action");
+    let at = (title.x + title.w / 2.0, title.y + title.h / 2.0);
+    rig.send(Event::Text(
+        TextEvent::Commit(" queued".into()),
+        Time::default(),
+    ));
+    for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
+        rig.send(Event::Pointer(
+            Pointer::new(kind, at).with_button(Button::Left),
+        ));
+    }
+    rig.pump();
+    rig.nudge();
+    assert!(labelled(&rig, "What should the session reach?"));
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("Ship the viewer queued")
+    );
+}
+
+#[test]
+fn a_description_draft_remains_visible_when_a_goal_arrives() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
+    press(&mut rig, "Set a goal");
+    rig.type_text("Unsent description");
+    bus.append(r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"goal","goal":{"id":"g1","action":"set","objective":"New goal"}}"#);
+    rig.settle("the explicit goal arrives", |desk| {
+        desk.feed().is_some_and(|feed| {
+            feed.facts()
+                .facts
+                .goal
+                .as_ref()
+                .is_some_and(|goal| goal.id == "g1")
+        })
+    });
+    assert!(labelled(&rig, "What is this session for?"));
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("Unsent description")
+    );
+    escape(&mut rig);
+    assert!(labelled(&rig, "New goal"));
+}
+
 fn press(rig: &mut Rig, label: &str) {
     let button = node_from(rig, label, 272.0).unwrap_or_else(|| panic!("the {label} button"));
     click_at(rig, button);
