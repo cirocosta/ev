@@ -137,7 +137,6 @@ impl Manager {
             &chapter_id(server, chapter),
             environment,
             settings,
-            None,
             Some(assistant),
             None,
         )

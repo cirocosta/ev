@@ -92,20 +92,9 @@ fn add_source(session: &Session) {
         )
         .unwrap();
 }
-fn general_project_session(manager: &Manager) -> Arc<Session> {
-    let project = ev_protocol::WorkProject {
-        id: new_id(),
-        name: "work".into(),
-        description: None,
-        archived: false,
-    };
-    manager
-        .work_projects()
-        .unwrap()
-        .put(project.clone(), None)
-        .unwrap();
+fn general_session(manager: &Manager) -> Arc<Session> {
     let session = manager
-        .create_general_in_project(
+        .create_general(
             &new_id(),
             vec![],
             Settings {
@@ -113,19 +102,10 @@ fn general_project_session(manager: &Manager) -> Arc<Session> {
                 permissions: "full-access".into(),
                 ..Default::default()
             },
-            Some(&project.id),
+            None,
         )
         .unwrap();
     assert!(lock(&session.inner).state.view.session.general);
-    assert_eq!(
-        lock(&session.inner)
-            .state
-            .view
-            .session
-            .project_id
-            .as_deref(),
-        Some(project.id.as_str())
-    );
     add_source(&session);
     session
 }
@@ -184,7 +164,7 @@ fn refresh_general_project_root_is_durable_and_idempotent() {
     let script = Script::default();
     script.reply(said(&label_reply()));
     let (root, manager, background) = fixture(script.clone(), 10);
-    let session = general_project_session(&manager);
+    let session = general_session(&manager);
     let id = text(&session.info(), "id").to_owned();
     let label = background
         .refresh_label(&id, &AtomicBool::new(false))
@@ -243,7 +223,7 @@ fn tick_labels_general_roots_but_skips_children() {
     let script = Script::default();
     script.reply(said(&label_reply()));
     let (root, manager, background) = fixture(script.clone(), 10);
-    let general = general_project_session(&manager);
+    let general = general_session(&manager);
     let child = child_session(&manager, &root);
     // the child's parent is a real ordinary root and is also eligible.
     script.reply(said(&label_reply()));

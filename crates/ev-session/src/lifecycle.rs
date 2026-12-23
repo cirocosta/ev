@@ -20,13 +20,10 @@ use tokio_util::sync::CancellationToken;
 
 /// The identity fields used to match an ordinary session creation retry.
 pub(crate) enum CreateIdentity<'a> {
-    General {
-        project_id: Option<&'a str>,
-    },
+    General,
     Directory {
         cwd: &'a str,
         parent: Option<ev_protocol::Parent>,
-        project_id: Option<&'a str>,
     },
 }
 
@@ -47,68 +44,6 @@ impl Manager {
         Ok(())
     }
 
-    /// Moves session `id` to a work project, answering the recorded result
-    /// and the log's length read under the deciding session's lock. Grouping
-    /// only: it never changes the creation intent or execution resources.
-    pub fn associate_project(
-        &self,
-        id: &str,
-        client: &str,
-        request: ev_protocol::ProjectAssociation,
-    ) -> Result<(ev_protocol::ProjectAssociationAck, u64)> {
-        let session = self.get(id)?;
-        let mut owner = lock(&session.inner);
-        session.action(&owner, client)?;
-        if let Some(previous) = owner.state.view.project_requests.get(&request.request_id) {
-            if previous != &request {
-                return Err(SessionError::conflict(
-                    "project request identity belongs to different content",
-                ));
-            }
-        } else {
-            if owner.state.view.explicit_labels().is_some() {
-                return Err(SessionError::conflict(
-                    "session has explicit labels; edit labels instead",
-                ));
-            }
-            // existing owners precede catalog admission; catalog writers never lock sessions.
-            let _admission = self
-                .work_projects()?
-                .admit_active(&request.project_id)
-                .map_err(dirty_as_conflict)?;
-            if request.expected_revision != owner.state.view.project_revision {
-                return Err(SessionError::conflict(
-                    "project association changed; reload before moving",
-                ));
-            }
-            session.append(
-                &mut owner,
-                "project.association",
-                "project_association",
-                serde_json::to_value(&request)?,
-                AppendClass::Normal,
-            )?;
-        }
-        let ack = ev_protocol::ProjectAssociationAck {
-            revision: request.expected_revision + 1,
-            current_revision: owner.state.view.project_revision,
-            current_project_id: owner
-                .state
-                .view
-                .effective_project_id()
-                .unwrap_or_default()
-                .into(),
-            request,
-        };
-        Ok((ack, owner.state.last_seq))
-    }
-
-    pub fn work_projects(&self) -> Result<ev_store::work_project::Catalog> {
-        Ok(ev_store::work_project::Catalog::open(
-            self.state_directory()?.join("project-catalog/catalog.json"),
-        ))
-    }
-
     /// Match an already committed request after its provider became unavailable.
     pub fn existing_create(
         &self,
@@ -120,14 +55,12 @@ impl Manager {
             Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let project_id = request.project_id.as_deref();
         let identity = if request.general {
-            CreateIdentity::General { project_id }
+            CreateIdentity::General
         } else {
             CreateIdentity::Directory {
                 cwd,
                 parent: request.parent.clone(),
-                project_id,
             }
         };
         self.check_create_identity(&session, &identity, request.labels.as_deref())?;
@@ -180,23 +113,14 @@ impl Manager {
             ));
         }
         match identity {
-            CreateIdentity::General { project_id } => {
-                if header["project_id"].as_str() != *project_id {
-                    return Err(SessionError::conflict(
-                        "session id belongs to a different project association",
-                    ));
-                }
+            CreateIdentity::General => {
                 if !header["general"].as_bool().unwrap_or(false) || header["fork"].is_object() {
                     return Err(SessionError::conflict(
                         "session id belongs to a different creation mode",
                     ));
                 }
             }
-            CreateIdentity::Directory {
-                cwd,
-                parent,
-                project_id,
-            } => {
+            CreateIdentity::Directory { cwd, parent } => {
                 let same_parent = match (parent, &owner.state.view.session.parent) {
                     (None, None) => true,
                     (Some(request), Some(recorded)) => {
@@ -209,14 +133,8 @@ impl Manager {
                     }
                     _ => false,
                 };
-                let project_matches = if project_id.is_some() {
-                    header["project_id"].as_str() == *project_id
-                } else {
-                    parent.is_some() || !header["project_id"].is_string()
-                };
                 if text(header, "cwd") != *cwd
                     || !same_parent
-                    || !project_matches
                     || header["general"].as_bool().unwrap_or(false)
                     || header["workspace"].is_object()
                     || header["volume"].is_object()
@@ -231,71 +149,14 @@ impl Manager {
         Ok(())
     }
 
-    /// Associate an unmanaged directory at creation without allocating or copying it.
-    pub fn create_in_project(
-        &self,
-        id: &str,
-        cwd: &str,
-        environment: Vec<String>,
-        settings: &Settings,
-        project_id: &str,
-    ) -> Result<Arc<Session>> {
-        validate_id(id)?;
-        let identity = CreateIdentity::Directory {
-            cwd,
-            parent: None,
-            project_id: Some(project_id),
-        };
-        let same = |session: Arc<Session>| {
-            self.check_create_identity(&session, &identity, None)?;
-            Ok(session)
-        };
-        let existing = {
-            let _operation = self.operation();
-            self.existing_lifecycle(id)?
-        };
-        if let Some(existing) = existing {
-            return same(existing);
-        }
-        // refuse an archived project before discovery; the create checks
-        // again under the catalog lease, after discovery.
-        if self
-            .work_projects()?
-            .get(project_id)
-            .map_err(dirty_as_conflict)?
-            .archived
-        {
-            return Err(SessionError::invalid(
-                "archived projects cannot receive sessions",
-            ));
-        }
-        // discovery reads the directory and runs git outside the operation
-        // lock, which every other create and load waits for.
-        same(self.create_raw_admitted(
-            json!({"id":id,"cwd":cwd,"settings":settings,"project_id":project_id}),
-            environment,
-            Some(project_id),
-        )?)
-    }
-
-    pub fn create_general_in_project(
+    pub fn create_general(
         &self,
         id: &str,
         environment: Vec<String>,
         settings: Settings,
-        project_id: Option<&str>,
+        labels: Option<&[ev_protocol::session_labels::Label]>,
     ) -> Result<Arc<Session>> {
-        self.create_general_described(id, environment, settings, project_id, None, None)
-    }
-
-    pub fn create_general_with_labels(
-        &self,
-        id: &str,
-        environment: Vec<String>,
-        settings: Settings,
-        labels: &[ev_protocol::session_labels::Label],
-    ) -> Result<Arc<Session>> {
-        self.create_general_described(id, environment, settings, None, None, Some(labels))
+        self.create_general_described(id, environment, settings, None, labels)
     }
 
     /// `assistant` is what the header of an assistant's chapter says of it.
@@ -304,16 +165,12 @@ impl Manager {
         id: &str,
         environment: Vec<String>,
         settings: Settings,
-        project_id: Option<&str>,
         assistant: Option<Value>,
         labels: Option<&[ev_protocol::session_labels::Label]>,
     ) -> Result<Arc<Session>> {
         validate_id(id)?;
         let mut description =
             json!({"id":id,"settings":serde_json::to_value(settings)?,"general":true});
-        if let Some(project_id) = project_id {
-            description["project_id"] = json!(project_id);
-        }
         if let Some(labels) = labels {
             description["labels"] = json!(labels);
         }
@@ -324,26 +181,14 @@ impl Manager {
         } else {
             id
         };
-        let session =
-            self.create_with_admission(id, description, environment, project_id, |description| {
-                if let Some(project_id) = project_id
-                    && self
-                        .work_projects()?
-                        .get(project_id)
-                        .map_err(dirty_as_conflict)?
-                        .archived
-                {
-                    return Err(SessionError::invalid(
-                        "archived projects cannot receive sessions",
-                    ));
-                }
-                let general = private_directory(&self.config.directory, "general")?;
-                description["cwd"] = json!(private_directory(&general, folder)?);
-                self.discover_general(description)?;
-                self.check_new(description)?;
-                Ok(())
-            })?;
-        self.check_create_identity(&session, &CreateIdentity::General { project_id }, labels)?;
+        let session = self.create_with_admission(id, description, environment, |description| {
+            let general = private_directory(&self.config.directory, "general")?;
+            description["cwd"] = json!(private_directory(&general, folder)?);
+            self.discover_general(description)?;
+            self.check_new(description)?;
+            Ok(())
+        })?;
+        self.check_create_identity(&session, &CreateIdentity::General, labels)?;
         Ok(session)
     }
 
@@ -449,7 +294,7 @@ impl Manager {
             None if references.is_empty() => self.branch_stage()?,
             None => self.stage_branch_blobs(source, &references)?,
         };
-        self.organize_fork(&mut events[0]["session"], &original, labels);
+        Self::organize_fork(&mut events[0]["session"], &original, labels);
         let origin = fork_origin(&source_state, source, seq);
         let mut branch = validate_history(&events)?;
         let time = json!(now());
@@ -481,9 +326,9 @@ impl Manager {
     }
 
     /// Give a fork's header the labels asked for, or those of the source at
-    /// the selected message, and the project older clients read.
+    /// the selected message. a source without labels of its own keeps the
+    /// project it was recorded with, which its labels derive from.
     fn organize_fork(
-        &self,
         header: &mut Value,
         original: &AuthoritativeState,
         labels: Option<&[ev_protocol::session_labels::Label]>,
@@ -492,19 +337,7 @@ impl Manager {
             header["labels"] = json!(labels);
             header["fork_labels_override"] = json!(labels);
         }
-        let source_project = original.view.effective_project_id();
-        let project = source_project
-            .map(str::to_owned)
-            .or_else(|| self.fork_ancestor_project(original));
-        // The ancestor fallback serves older project clients only. It must
-        // not turn a source with no labels into a fork with a legacy label.
-        if labels.is_none()
-            && original.view.explicit_labels().is_none()
-            && project.as_deref() != source_project
-        {
-            header["labels"] = json!(original.view.effective_labels());
-        }
-        if let Some(id) = project {
+        if let Some(id) = original.view.effective_project_id() {
             header["project_id"] = json!(id);
         } else if let Some(header) = header.as_object_mut() {
             header.remove("project_id");
@@ -582,36 +415,6 @@ impl Manager {
         crate::pods::refuse_open_fork(header, state)?;
         self.verify_lifecycle_binding(&state.session, state.workspace.as_ref())?;
         Ok(())
-    }
-
-    // Preserve the old project field for forks of previously unassigned
-    // children. This fallback is not a label authority.
-    fn fork_ancestor_project(&self, original: &AuthoritativeState) -> Option<String> {
-        let source = &original.session;
-        let mut parent = source
-            .get("parent")?
-            .as_object()
-            .map(|_| source["parent"].clone())?;
-        let mut seen = std::collections::HashSet::from([text(source, "id").to_owned()]);
-        loop {
-            let id = text(&parent, "session");
-            if !text(&parent, "machine").is_empty() || !valid_id(id) || !seen.insert(id.to_owned())
-            {
-                return None;
-            }
-            let ancestor = self.listed(id).ok()?;
-            if !text(&ancestor, "damaged").is_empty() {
-                return None;
-            }
-            if ancestor["parent"].is_object() {
-                parent = ancestor["parent"].clone();
-            } else {
-                return ancestor["project_id"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned);
-            }
-        }
     }
 
     fn record_fork_created(
@@ -2884,54 +2687,6 @@ mod tests {
     }
 
     #[test]
-    fn fork_keeps_project_association_at_boundary_after_source_moves() {
-        let fixture = Fixture::new();
-        let source = fixture.session();
-        let id = text(&source.info(), "id").to_owned();
-        let catalog = fixture.manager.work_projects().unwrap();
-        let projects = ["boundary", "latest"].map(|name| ev_protocol::WorkProject {
-            id: new_id(),
-            name: name.into(),
-            description: None,
-            archived: false,
-        });
-        for project in &projects {
-            catalog.put(project.clone(), None).unwrap();
-        }
-        fixture
-            .manager
-            .associate_project(
-                &id,
-                "c",
-                ev_protocol::ProjectAssociation {
-                    request_id: new_id(),
-                    expected_revision: 0,
-                    project_id: projects[0].id.clone(),
-                },
-            )
-            .unwrap();
-        let boundary = transcript(&source);
-        fixture
-            .manager
-            .associate_project(
-                &id,
-                "c",
-                ev_protocol::ProjectAssociation {
-                    request_id: new_id(),
-                    expected_revision: 1,
-                    project_id: projects[1].id.clone(),
-                },
-            )
-            .unwrap();
-        assert!(source.events()[0]["session"]["project_id"].is_null());
-        assert_eq!(source.info()["project_id"], projects[1].id);
-
-        let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
-        assert_eq!(fork.events()[0]["session"]["project_id"], projects[0].id);
-        assert_eq!(fork.info()["project_id"], projects[0].id);
-    }
-
-    #[test]
     fn fork_rejects_deleted_source_with_closed_error() {
         let fixture = Fixture::new();
         for loaded in [true, false] {
@@ -3133,648 +2888,94 @@ mod tests {
     }
 
     #[test]
-    fn unmanaged_creation_can_explicitly_associate_without_owning_the_directory() {
-        let fixture = Fixture::new();
-        let project = ev_protocol::WorkProject {
-            id: new_id(),
-            name: "Research".into(),
-            description: None,
-            archived: false,
-        };
-        fixture
-            .manager
-            .work_projects()
-            .unwrap()
-            .put(project.clone(), None)
-            .unwrap();
-        let id = new_id();
-        let cwd = fixture.root.to_str().unwrap();
-        let session = fixture
-            .manager
-            .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id)
-            .unwrap();
-        let header = session.events()[0]["session"].clone();
-        assert_eq!(header["project_id"], project.id);
-        assert_eq!(header["cwd"], cwd);
-        assert!(!header["workspace"].is_object());
-        assert!(!header["volume"].is_object());
-        fixture
-            .manager
-            .work_projects()
-            .unwrap()
-            .remove(&project)
-            .unwrap();
-        assert!(Arc::ptr_eq(
-            &session,
-            &fixture
-                .manager
-                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id)
-                .unwrap()
-        ));
-        assert!(
-            fixture
-                .manager
-                .create(&id, cwd, Vec::new(), settings(), None)
-                .is_err(),
-            "retrying without the creation association must refuse"
-        );
-        assert!(
-            fixture
-                .manager
-                .create_in_project(&id, cwd, Vec::new(), &settings(), &new_id())
-                .is_err()
-        );
-        assert!(
-            fixture
-                .manager
-                .create_in_project(&new_id(), cwd, Vec::new(), &settings(), &project.id)
-                .is_err()
-        );
-        fixture
-            .manager
-            .archive(&id, "client", false, false)
-            .unwrap();
-        assert!(fixture.root.is_dir());
-    }
-
-    /// A project and whether a separate descriptor finds the catalog lease
-    /// free; a test of lease order must not block on it.
-    fn leased_project(fixture: &Fixture) -> (ev_protocol::WorkProject, impl Fn() -> bool + use<>) {
-        let project = ev_protocol::WorkProject {
-            id: new_id(),
-            name: "Research".into(),
-            description: None,
-            archived: false,
-        };
-        fixture
-            .manager
-            .work_projects()
-            .unwrap()
-            .put(project.clone(), None)
-            .unwrap();
-        let lock = fixture
+    fn a_session_recorded_with_a_project_replays_forks_and_takes_labels() {
+        let mut fixture = Fixture::new();
+        let projects = [new_id(), new_id()];
+        let catalog = fixture
             .manager
             .state_directory()
             .unwrap()
-            .join("project-catalog/catalog.lock");
-        let free = move || match fs::File::open(&lock).unwrap().try_lock() {
-            Ok(()) => true,
-            Err(fs::TryLockError::WouldBlock) => false,
-            Err(error) => panic!("{error:?}"),
-        };
-        (project, free)
-    }
-
-    #[test]
-    fn project_archived_during_discovery_refuses_the_creation() {
-        let fixture = Fixture::new();
-        let (project, free) = leased_project(&fixture);
-        let catalog = fixture.manager.work_projects().unwrap();
-        crate::AFTER_DISCOVERY.set(Some(Box::new({
-            let (catalog, project) = (catalog.clone(), project.clone());
-            move || {
-                // discovery runs without the lease other projects share.
-                assert!(free(), "discovery held the catalog lease");
-                let archived = ev_protocol::WorkProject {
-                    archived: true,
-                    ..project.clone()
-                };
-                catalog.put(archived, Some(&project)).unwrap();
-            }
-        })));
+            .join("project-catalog");
+        ev_store::fs::private_dir(&catalog).unwrap();
+        let names = json!({"projects": {
+            projects[0].clone(): {"id": projects[0], "name": "Alpha"},
+            projects[1].clone(): {"id": projects[1], "name": "Beta"},
+        }});
+        ev_store::fs::replace(&catalog.join("catalog.json"), names.to_string().as_bytes()).unwrap();
+        // creation with a project and the move are gone: record both as
+        // journals from before labels hold them.
         let id = new_id();
-        let cwd = fixture.root.to_str().unwrap();
-        let refused =
-            fixture
-                .manager
-                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id);
-        assert!(crate::AFTER_DISCOVERY.take().is_none(), "discovery ran");
-        let error = refused.err().expect("an archived project refuses");
-        assert_eq!(error.code, ErrorCode::Invalid, "{error:?}");
-        assert!(!fixture.manager.path(&id).exists());
-        assert!(
-            fixture
-                .manager
-                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id)
-                .is_err()
-        );
-        assert!(!fixture.manager.path(&id).exists());
-    }
-
-    #[test]
-    fn project_creation_holds_the_catalog_lease_through_its_first_record() {
-        let fixture = Fixture::new();
-        let (project, free) = leased_project(&fixture);
-        let catalog = fixture.manager.work_projects().unwrap();
-        let id = new_id();
-        let (sender, archive) = std::sync::mpsc::channel();
-        let mut queued = Some((catalog, project.clone(), id.clone()));
-        crate::BEFORE_NOTE.set(Some(Box::new(move |noted: &str| {
-            let Some((catalog, project, id)) = queued.take() else {
-                return;
-            };
-            assert_eq!(noted, id);
-            // the ordering proof: the first record is durable, and the
-            // lease is still held.
-            assert!(!free(), "the lease was released before the first record");
-            // an archive queued now proceeds only after the create releases.
-            sender
-                .send(std::thread::spawn(move || {
-                    let archived = ev_protocol::WorkProject {
-                        archived: true,
-                        ..project.clone()
-                    };
-                    catalog.put(archived, Some(&project)).unwrap();
-                }))
-                .unwrap();
-        })));
-        let cwd = fixture.root.to_str().unwrap();
-        let created =
-            fixture
-                .manager
-                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id);
-        crate::BEFORE_NOTE.take();
-        let session = created.unwrap();
-        archive.recv().unwrap().join().unwrap();
-        assert!(Arc::ptr_eq(
-            &session,
-            &fixture
-                .manager
-                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id)
-                .unwrap()
-        ));
-        let other = new_id();
-        assert!(
-            fixture
-                .manager
-                .create_in_project(&other, cwd, Vec::new(), &settings(), &project.id)
-                .is_err()
-        );
-        assert!(!fixture.manager.path(&other).exists());
-    }
-
-    #[test]
-    fn project_move_refuses_missing_archived_and_child_targets() {
-        let fixture = Fixture::new();
-        let source = fixture.session();
-        let source_id = text(&source.info(), "id").to_owned();
-        let project = ev_protocol::WorkProject {
-            archived: false,
-            id: new_id(),
-            name: "Work".into(),
-            description: None,
-        };
-        let catalog = fixture.manager.work_projects().unwrap();
-        let change = || ev_protocol::ProjectAssociation {
-            request_id: new_id(),
-            expected_revision: 0,
-            project_id: project.id.clone(),
-        };
-        assert!(
-            fixture
-                .manager
-                .associate_project(&source_id, "c", change())
-                .is_err()
-        );
-        catalog.put(project.clone(), None).unwrap();
-        let archived = ev_protocol::WorkProject {
-            archived: true,
-            ..project.clone()
-        };
-        catalog.put(archived.clone(), Some(&project)).unwrap();
-        assert!(
-            fixture
-                .manager
-                .associate_project(&source_id, "c", change())
-                .is_err()
-        );
-        assert!(
-            fixture
-                .manager
-                .create_general_in_project(&new_id(), Vec::new(), settings(), Some(&project.id))
-                .is_err()
-        );
-        catalog.put(project.clone(), Some(&archived)).unwrap();
-        {
-            let mut description = json!({"id":new_id(),"cwd":fixture.root,"settings":settings()});
-            description["parent"] = json!({"session":source_id,"machine":"mac","call":"c"});
-            let session = fixture.manager.create_raw(description, Vec::new()).unwrap();
-            assert!(
-                fixture
-                    .manager
-                    .associate_project(text(&session.info(), "id"), "c", change())
-                    .is_err()
-            );
-            assert_eq!(session.events().len(), 1);
-        }
-        assert_eq!(source.events().len(), 1);
-    }
-
-    #[test]
-    fn concurrent_project_moves_compare_only_association_revision() {
-        let fixture = Fixture::new();
-        let source = fixture.session();
-        let source_id = text(&source.info(), "id").to_owned();
-        let catalog = fixture.manager.work_projects().unwrap();
-        let projects = ["one", "two"].map(|name| ev_protocol::WorkProject {
-            archived: false,
-            id: new_id(),
-            name: name.into(),
-            description: None,
-        });
-        for project in &projects {
-            catalog.put(project.clone(), None).unwrap();
-        }
-        let barrier = std::sync::Barrier::new(3);
-        let results = std::thread::scope(|scope| {
-            let workers = projects
-                .iter()
-                .map(|project| {
-                    let barrier = &barrier;
-                    let manager = &fixture.manager;
-                    let id = &source_id;
-                    scope.spawn(move || {
-                        barrier.wait();
-                        manager.associate_project(
-                            id,
-                            "c",
-                            ev_protocol::ProjectAssociation {
-                                request_id: new_id(),
-                                expected_revision: 0,
-                                project_id: project.id.clone(),
-                            },
-                        )
-                    })
-                })
-                .collect::<Vec<_>>();
-            barrier.wait();
-            workers
-                .into_iter()
-                .map(|w| w.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-        assert_eq!(
-            results
-                .iter()
-                .filter(|r| r.as_ref().is_err_and(|e| e.code == ErrorCode::Conflict))
-                .count(),
-            1
-        );
-        assert_eq!(source.info()["project_revision"], 1);
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one lifecycle verifies retries, fork boundaries, and restart without losing creation intent"
-    )]
-    fn project_move_is_durable_retryable_and_does_not_rewrite_creation() {
-        let fixture = Fixture::new();
-        let catalog = fixture.manager.work_projects().unwrap();
-        let a = ev_protocol::WorkProject {
-            archived: false,
-            id: new_id(),
-            name: "a".into(),
-            description: None,
-        };
-        let b = ev_protocol::WorkProject {
-            archived: false,
-            id: new_id(),
-            name: "b".into(),
-            description: None,
-        };
-        catalog.put(a.clone(), None).unwrap();
-        catalog.put(b.clone(), None).unwrap();
-        let id = new_id();
-        let session = fixture
-            .manager
-            .create_general_in_project(&id, Vec::new(), settings(), Some(&a.id))
-            .unwrap();
-        let original = session.events()[0].clone();
-        let boundary = transcript(&session);
-        let request = ev_protocol::ProjectAssociation {
-            request_id: new_id(),
-            expected_revision: 0,
-            project_id: b.id.clone(),
-        };
-        let ack = fixture
-            .manager
-            .associate_project(&id, "c", request.clone())
-            .unwrap()
-            .0;
-        assert_eq!(ack.current_revision, 1);
-        assert_eq!(session.info()["project_id"], b.id);
-        let fork_before_move = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
-        assert_eq!(
-            fork_before_move.info()["project_id"],
-            a.id,
-            "fork uses its chosen point, not latest membership"
-        );
-        assert_eq!(session.events()[0], original);
-        assert_eq!(session.info()["cwd"], original["session"]["cwd"]);
+        let description = json!({"id":id,"cwd":fixture.root,"settings":settings(),
+            "project_id":projects[0]});
+        let source = fixture.manager.create_raw(description, Vec::new()).unwrap();
+        let first_boundary = transcript(&source);
         record(
-            &session,
-            "message",
-            "message",
-            json!({"role":"tool","tool_call_id":"unsettled","text":"synthetic result"}),
+            &source,
+            "project.association",
+            "project_association",
+            json!({"request_id":new_id(),"expected_revision":0,"project_id":projects[1]}),
         );
         record(
-            &session,
+            &source,
             "message",
             "message",
             json!({"role":"assistant","text":"after the move"}),
         );
-        let moved_boundary = lock(&session.inner).state.last_seq;
-        let fork_after_move = fixture
+        let moved_boundary = lock(&source.inner).state.last_seq;
+        let recorded = source.events();
+        drop(source);
+        let mut config = (*fixture.manager.config).clone();
+        config.bugs = None;
+        fixture.manager.shutdown().unwrap();
+        fixture.manager = Manager::open(config).unwrap();
+
+        let label = |project: &str| json!([{"id":format!("project:{project}"),"name":project}]);
+        assert_eq!(
+            fixture.manager.list().unwrap()[0]["labels"],
+            label(&projects[1])
+        );
+        let source = fixture.manager.get(&id).unwrap();
+        assert!(
+            source.events().starts_with(&recorded),
+            "a journal is never rewritten"
+        );
+        assert_eq!(source.info()["labels"], label(&projects[1]));
+        // a fork takes the project of the message it starts from.
+        for (boundary, project) in [(first_boundary, 0), (moved_boundary, 1)] {
+            let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
+            assert_eq!(fork.info()["labels"], label(&projects[project]));
+        }
+        // a child's header is written under the name the catalog still has.
+        let child = fixture.child(&source);
+        assert_eq!(
+            child.events()[0]["session"]["labels"],
+            json!([{"id":format!("project:{}", projects[1]),"name":"Beta"}])
+        );
+        let edit = ev_protocol::session_labels::SetLabels {
+            request_id: new_id(),
+            expected_incarnation: text(&source.info(), "incarnation").to_owned(),
+            expected_revision: 1,
+            labels: Vec::new(),
+        };
+        fixture.manager.set_labels(&id, edit).unwrap();
+        assert_eq!(source.info()["labels"], json!([]));
+        let fork = fixture
             .manager
             .fork(&id, &new_id(), moved_boundary)
             .unwrap();
-        assert_eq!(fork_after_move.info()["project_id"], b.id);
         assert_eq!(
-            session.info()["project_revision"],
-            1,
-            "unrelated streaming is not an association conflict"
+            fork.info()["labels"],
+            label(&projects[1]),
+            "a fork takes the labels of its message, from before the edit"
         );
-        // retry creation continues comparing immutable intent, not current grouping.
-        fixture
-            .manager
-            .create_general_in_project(&id, Vec::new(), settings(), Some(&a.id))
-            .unwrap();
-        let second = ev_protocol::ProjectAssociation {
-            request_id: new_id(),
-            expected_revision: 1,
-            project_id: a.id.clone(),
-        };
-        fixture.manager.associate_project(&id, "c", second).unwrap();
-        let delayed = fixture
-            .manager
-            .associate_project(&id, "c", request.clone())
-            .unwrap()
-            .0;
-        assert_eq!(delayed.revision, 1);
-        assert_eq!(delayed.current_revision, 2);
-        assert_eq!(delayed.current_project_id, a.id);
-        let mut reused = request.clone();
-        reused.project_id = a.id.clone();
-        assert!(fixture.manager.associate_project(&id, "c", reused).is_err());
-        let mut stale = request.clone();
-        stale.request_id = new_id();
-        assert!(fixture.manager.associate_project(&id, "c", stale).is_err());
-        let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
-        assert_eq!(fork.info()["project_id"], a.id);
-        let replay = validate_history(&session.events()).unwrap();
-        assert_eq!(replay.view.project_revision, 2);
-        assert_eq!(replay.view.effective_project_id(), Some(a.id.as_str()));
-        assert_eq!(
-            fixture
-                .manager
-                .list()
-                .unwrap()
-                .iter()
-                .find(|s| s["id"] == id)
-                .unwrap()["project_revision"],
-            2
-        );
-        session.claim("another").unwrap();
-        assert!(
-            fixture
-                .manager
-                .associate_project(
-                    &id,
-                    "c",
-                    ev_protocol::ProjectAssociation {
-                        request_id: new_id(),
-                        expected_revision: 2,
-                        project_id: b.id
-                    }
-                )
-                .is_err()
-        );
+        drop((source, child, fork));
         let mut config = (*fixture.manager.config).clone();
         config.bugs = None;
         fixture.manager.shutdown().unwrap();
-        let reopened = Manager::open(config).unwrap();
-        let listed = reopened.list().unwrap();
+        fixture.manager = Manager::open(config).unwrap();
         assert_eq!(
-            listed.iter().find(|s| s["id"] == id).unwrap()["project_id"],
-            a.id
-        );
-        assert_eq!(
-            listed.iter().find(|s| s["id"] == id).unwrap()["project_revision"],
-            2
-        );
-        assert!(
-            lock(&reopened.sessions).is_empty(),
-            "listing must not load sessions"
-        );
-        let loaded = reopened.get(&id).unwrap();
-        assert_eq!(loaded.info()["project_id"], a.id);
-        assert_eq!(loaded.events()[0], original);
-        let (retry, _) = reopened.associate_project(&id, "c", request).unwrap();
-        assert_eq!(retry.revision, 1);
-        assert_eq!(retry.current_revision, 2);
-        assert_eq!(retry.current_project_id, a.id);
-        reopened.shutdown().unwrap();
-    }
-
-    #[test]
-    fn child_fork_inherits_the_current_local_root_project() {
-        let fixture = Fixture::new();
-        let project = ev_protocol::WorkProject {
-            archived: false,
-            id: new_id(),
-            name: "work".into(),
-            description: None,
-        };
-        fixture
-            .manager
-            .work_projects()
-            .unwrap()
-            .put(project.clone(), None)
-            .unwrap();
-        let root = fixture
-            .manager
-            .create_general_in_project(&new_id(), Vec::new(), settings(), Some(&project.id))
-            .unwrap();
-        let child = fixture.child(&fixture.child(&root));
-        let boundary = transcript(&child);
-        let fork = fixture
-            .manager
-            .fork(&child.id(), &new_id(), boundary)
-            .unwrap();
-        assert_eq!(fork.info()["project_id"], project.id);
-        assert!(fork.info()["parent"].is_null());
-        assert!(child.info()["project_id"].is_null());
-        let moved = ev_protocol::WorkProject {
-            id: new_id(),
-            name: "moved".into(),
-            ..project.clone()
-        };
-        let catalog = fixture.manager.work_projects().unwrap();
-        catalog.put(moved.clone(), None).unwrap();
-        fixture
-            .manager
-            .associate_project(
-                &root.id(),
-                "owner",
-                ev_protocol::ProjectAssociation {
-                    request_id: new_id(),
-                    expected_revision: 0,
-                    project_id: moved.id.clone(),
-                },
-            )
-            .unwrap();
-        let fork = fixture
-            .manager
-            .fork(&child.id(), &new_id(), boundary)
-            .unwrap();
-        assert_eq!(fork.info()["project_id"], moved.id);
-        assert_eq!(fork.info()["labels"], child.info()["labels"]);
-        assert_eq!(
-            fork.info()["labels"][0]["id"],
-            format!("project:{}", project.id)
-        );
-        catalog.remove(&moved).unwrap();
-        let mut config = (*fixture.manager.config).clone();
-        config.bugs = None;
-        fixture.manager.shutdown().unwrap();
-        let reopened = Manager::open(config).unwrap();
-        let fork = reopened.fork(&child.id(), &new_id(), boundary).unwrap();
-        assert_eq!(fork.info()["project_id"], moved.id);
-        assert!(
-            reopened.loaded(&root.id()).is_none(),
-            "forking must not load the ancestor"
-        );
-        reopened.shutdown().unwrap();
-    }
-
-    #[test]
-    fn child_forks_with_remote_missing_or_cyclic_ancestry_keep_source_labels() {
-        let fixture = Fixture::new();
-        let cycle = [new_id(), new_id()];
-        let missing = new_id();
-        let cases = [
-            (
-                new_id(),
-                Parent {
-                    session: missing.clone(),
-                    machine: "remote".into(),
-                    call: "c".into(),
-                },
-            ),
-            (
-                new_id(),
-                Parent {
-                    session: missing,
-                    call: "c".into(),
-                    ..Default::default()
-                },
-            ),
-            (
-                cycle[0].clone(),
-                Parent {
-                    session: cycle[1].clone(),
-                    call: "c".into(),
-                    ..Default::default()
-                },
-            ),
-            (
-                cycle[1].clone(),
-                Parent {
-                    session: cycle[0].clone(),
-                    call: "c".into(),
-                    ..Default::default()
-                },
-            ),
-        ];
-        let mut sources = Vec::new();
-        for (id, parent) in cases {
-            // legacy journals can outlive a parent or contain cyclic links.
-            let child = fixture
-                .manager
-                .write_new(
-                    &id,
-                    json!({
-                        "id":id, "cwd":fixture.root, "settings":settings(), "parent":parent,
-                        "project_id":new_id(),
-                    }),
-                    Vec::new(),
-                )
-                .unwrap();
-            let boundary = transcript(&child);
-            fixture.manager.publish_loaded(&id, &child).unwrap();
-            sources.push((child, boundary));
-        }
-        let nested = fixture.child(&sources[0].0);
-        let boundary = transcript(&nested);
-        sources.push((nested, boundary));
-        for (child, boundary) in sources {
-            let fork = fixture
-                .manager
-                .fork(&child.id(), &new_id(), boundary)
-                .unwrap();
-            let source = child.info();
-            assert_ne!(
-                source["labels"].as_array().unwrap().as_slice(),
-                [] as [Value; 0]
-            );
-            assert_eq!(fork.info()["labels"], source["labels"]);
-            assert_eq!(fork.info()["project_id"], source["project_id"]);
-            assert!(fork.info()["parent"].is_null());
-        }
-    }
-
-    #[test]
-    fn organizational_project_is_durable_and_inherited_with_retry_identity() {
-        let fixture = Fixture::new();
-        let project = ev_protocol::WorkProject {
-            archived: false,
-            id: new_id(),
-            name: "work".into(),
-            description: None,
-        };
-        let catalog = fixture.manager.work_projects().unwrap();
-        catalog.put(project.clone(), None).unwrap();
-        let id = new_id();
-        let session = fixture
-            .manager
-            .create_general_in_project(&id, Vec::new(), settings(), Some(&project.id))
-            .unwrap();
-        assert_eq!(session.events()[0]["session"]["project_id"], project.id);
-        let typed: ev_protocol::Session =
-            serde_json::from_value(session.events()[0]["session"].clone()).unwrap();
-        assert_eq!(typed.project_id.as_deref(), Some(project.id.as_str()));
-        assert_eq!(fixture.manager.list().unwrap()[0]["project_id"], project.id);
-        let boundary = transcript(&session);
-        let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
-        assert_eq!(fork.info()["project_id"], project.id);
-        assert!(
-            fixture
-                .manager
-                .create_general_in_project(&id, Vec::new(), settings(), None)
-                .is_err()
-        );
-        assert!(
-            fixture
-                .manager
-                .create_general_in_project(&new_id(), Vec::new(), settings(), Some(&new_id()))
-                .is_err()
-        );
-        catalog.remove(&project).unwrap();
-        // an accepted identity survives deletion of its catalog entry.
-        assert!(Arc::ptr_eq(
-            &session,
-            &fixture
-                .manager
-                .create_general_in_project(&id, Vec::new(), settings(), Some(&project.id))
-                .unwrap()
-        ));
-        let path = fixture.manager.path(&id);
-        let events = Journal::snapshot(&path).unwrap();
-        assert_eq!(
-            validate_history(&events).unwrap().session["project_id"],
-            project.id
+            fixture.manager.get(&id).unwrap().info()["labels"],
+            json!([])
         );
     }
 
@@ -4574,7 +3775,7 @@ mod tests {
                     resume_rx.recv().unwrap();
                 })));
                 manager
-                    .create_general_in_project(&general, Vec::new(), settings(), None)
+                    .create_general(&general, Vec::new(), settings(), None)
                     .unwrap()
             });
             entered.recv().unwrap();
@@ -4614,7 +3815,7 @@ mod tests {
         let id = new_id();
         let session = fixture
             .manager
-            .create_general_in_project(&id, Vec::new(), settings(), None)
+            .create_general(&id, Vec::new(), settings(), None)
             .unwrap();
         assert_eq!(session.info()["general"], true);
         assert_eq!(
@@ -4630,14 +3831,14 @@ mod tests {
             &session,
             &fixture
                 .manager
-                .create_general_in_project(&id, Vec::new(), settings(), None)
+                .create_general(&id, Vec::new(), settings(), None)
                 .unwrap()
         ));
         let other = fixture.session();
         assert!(
             fixture
                 .manager
-                .create_general_in_project(text(&other.info(), "id"), Vec::new(), settings(), None)
+                .create_general(text(&other.info(), "id"), Vec::new(), settings(), None)
                 .is_err()
         );
     }
@@ -4647,7 +3848,7 @@ mod tests {
         let fixture = Fixture::new();
         let source = fixture
             .manager
-            .create_general_in_project(&new_id(), Vec::new(), settings(), None)
+            .create_general(&new_id(), Vec::new(), settings(), None)
             .unwrap();
         let boundary = transcript(&source);
         let target = new_id();
@@ -4657,7 +3858,7 @@ mod tests {
             .unwrap();
         let error = fixture
             .manager
-            .create_general_in_project(&target, Vec::new(), settings(), None)
+            .create_general(&target, Vec::new(), settings(), None)
             .err()
             .expect("fork must not match general creation");
         assert_eq!(error.code, ErrorCode::Conflict);
@@ -4769,7 +3970,7 @@ mod tests {
         assert!(
             fixture
                 .manager
-                .create_general_in_project(&new_id(), Vec::new(), settings(), None)
+                .create_general(&new_id(), Vec::new(), settings(), None)
                 .is_err()
         );
         assert!(fs::read_dir(target).unwrap().next().is_none());

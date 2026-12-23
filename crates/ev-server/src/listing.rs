@@ -474,19 +474,6 @@ pub(crate) fn row(app: &App, id: &str) -> Result<Result<(Bytes, String), String>
     let tag = format!("\"{:016x}\"", entry.hash);
     Ok(Ok((Bytes::from(entry.bytes), tag)))
 }
-/// A legacy label may display a catalog name instead of its original id.
-pub(crate) fn project_names_changed(app: &App) {
-    if let Some(listed) = &mut app
-        .listing
-        .kept
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .listed
-    {
-        listed.until = Instant::now();
-    }
-}
-
 /// What the listing keeps, brought up to date.
 fn current(app: &App) -> Result<std::sync::MutexGuard<'_, Kept>, ServerError> {
     let decisions = decisions(app);

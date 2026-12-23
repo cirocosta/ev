@@ -2665,115 +2665,25 @@ async fn the_assistant_is_one_session_that_no_client_can_end() {
 }
 
 #[tokio::test]
-async fn project_association_http_cas_and_controller_admission() {
+async fn a_create_that_names_a_project_is_refused() {
     let (_root, app) = fixture(true);
-    let project = ev_protocol::WorkProject {
-        archived: false,
-        id: "a".repeat(32),
-        name: "Work".into(),
-        description: None,
-    };
-    app.sessions
-        .work_projects()
-        .unwrap()
-        .put(project.clone(), None)
-        .unwrap();
-    let id = "b".repeat(32);
-    let create = json!({"id":id,"general":true}).to_string();
-    assert_eq!(
-        request(app.clone(), "POST", "/v1/sessions", &create)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    let path = format!("/v1/sessions/{id}/commands");
-    let change = json!({"type":"project.move","request_id":"c".repeat(32),"expect":{"revision":0},"project_id":project.id});
-    let first = value(request(app.clone(), "POST", &path, &change.to_string()).await).await;
-    assert_eq!(first["project"]["current_revision"], 1, "{first}");
-    // the association is the session's second record.
-    assert_eq!(first["seq"], 2);
-    let meta = request(
-        app.clone(),
-        "POST",
-        &path,
-        r#"{"type":"meta.change","title":"Later"}"#,
-    )
-    .await;
-    assert_eq!(meta.status(), StatusCode::OK);
-    let later = value(meta).await;
-    let repeat = request(app.clone(), "POST", &path, &change.to_string()).await;
-    assert_eq!(repeat.status(), StatusCode::OK);
-    let repeat = value(repeat).await;
-    assert_eq!(repeat["project"], first["project"]);
-    assert_eq!(repeat["seq"], later["seq"]);
-    assert_eq!(repeat["seq"], 3);
-    let mut stale = change.clone();
-    stale["request_id"] = json!("d".repeat(32));
-    assert_eq!(
-        request(app.clone(), "POST", &path, &stale.to_string())
-            .await
-            .status(),
-        StatusCode::CONFLICT
-    );
-    let mut unknown = change.clone();
-    unknown["force"] = json!(true);
-    assert_eq!(
-        request(app.clone(), "POST", &path, &unknown.to_string())
-            .await
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    app.sessions.get(&id).unwrap().claim("other").unwrap();
-    assert_eq!(
-        request(app.clone(), "POST", &path, &change.to_string())
-            .await
-            .status(),
-        StatusCode::CONFLICT
-    );
-    app.sessions.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn organizational_project_catalog_cas_and_workspace_associations() {
-    let (_root, app) = fixture(true);
-    let id = "a".repeat(32);
-    let project = json!({"id":id,"name":"Work","description":"independent of Git"});
-    let path = format!("/v1/projects/{id}");
-    let body = json!({"definition":project,"previous":null}).to_string();
-    assert_eq!(
-        request(app.clone(), "PUT", &path, &body).await.status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        request(app.clone(), "PUT", &path, &body).await.status(),
-        StatusCode::CONFLICT
-    );
-    assert_eq!(
-        value(request(app.clone(), "GET", "/v1/projects", "").await).await,
-        json!([project])
-    );
-    let create = json!({"id":"b".repeat(32),"general":true,"project_id":id}).to_string();
-    let response = request(app.clone(), "POST", "/v1/sessions", &create).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(value(response).await["project_id"], id);
-    let directory = json!({"id":"e".repeat(32),"cwd":app.config.cwd,"project_id":id}).to_string();
-    for _ in 0..2 {
-        let response = request(app.clone(), "POST", "/v1/sessions", &directory).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let info = value(response).await;
-        assert_eq!(info["project_id"], id);
-        assert_eq!(info["cwd"], json!(app.config.cwd));
-        assert!(info["workspace"].is_null());
-        assert!(info["volume"].is_null());
+    for (path, body) in [
+        (
+            "/v1/sessions",
+            json!({"id":"a".repeat(32),"general":true,"project_id":"b".repeat(32)}),
+        ),
+        (
+            "/v1/volume-sessions",
+            json!({"id":"a".repeat(32),"inputs":[],"project_id":"b".repeat(32)}),
+        ),
+    ] {
+        let response = request(app.clone(), "POST", path, &body.to_string()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let refused = value(response).await.to_string();
+        assert!(refused.contains("projects are retired"), "{refused}");
+        assert!(refused.contains("labels"), "{refused}");
     }
-    let missing =
-        json!({"id":"c".repeat(32),"general":true,"project_id":"d".repeat(32)}).to_string();
-    assert_eq!(
-        request(app.clone(), "POST", "/v1/sessions", &missing)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(app.sessions.list().unwrap(), [] as [Value; 0]);
     app.sessions.shutdown().unwrap();
 }
 
@@ -2832,23 +2742,8 @@ fn directory_home_is_expanded_only_by_the_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "volume retry spans restart and source changes"
-)]
-async fn organizational_project_volume_http_preserves_inputs_and_retry() {
+async fn volume_http_preserves_inputs_and_retry() {
     let (root, app) = fixture(true);
-    let project = ev_protocol::WorkProject {
-        archived: false,
-        id: "a".repeat(32),
-        name: "Research".into(),
-        description: None,
-    };
-    app.sessions
-        .work_projects()
-        .unwrap()
-        .put(project.clone(), None)
-        .unwrap();
     let source = root.path().join("notes");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("interview.md"), "original").unwrap();
@@ -2878,7 +2773,7 @@ async fn organizational_project_volume_http_preserves_inputs_and_retry() {
     ]);
     let commit = git(&["rev-parse", "HEAD"]);
     let id = "b".repeat(32);
-    let body = json!({"id":id,"project_id":project.id,"inputs":[{"name":"notes","directory":source},{"name":"extras","repository":source,"branch":"main"}],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
+    let body = json!({"id":id,"inputs":[{"name":"notes","directory":source},{"name":"extras","repository":source,"branch":"main"}],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
     let mut original = None;
     let mut app = app;
     for _ in 0..2 {
@@ -2894,7 +2789,6 @@ async fn organizational_project_volume_http_preserves_inputs_and_retry() {
         .unwrap();
         assert_eq!(terminal["type"], "result", "{terminal}");
         let info = &terminal["result"];
-        assert_eq!(info["project_id"], project.id);
         assert_eq!(info["provisioning"]["ready"], true);
         assert_eq!(info["volume"]["inputs"][1]["commit"], commit);
         let copied = std::path::Path::new(info["cwd"].as_str().unwrap()).join("notes/interview.md");
@@ -2948,10 +2842,6 @@ async fn organizational_project_volume_http_preserves_inputs_and_retry() {
             .unwrap();
         }
     }
-    assert_eq!(
-        app.sessions.get(&id).unwrap().events()[0]["session"]["project_id"],
-        project.id
-    );
     app.sessions.shutdown().unwrap();
 }
 
@@ -4659,21 +4549,9 @@ async fn create_checks_the_target_models_effort() {
 #[tokio::test]
 async fn create_retry_survives_removed_provider() {
     let (_root, app) = settings_fixture();
-    let project = ev_protocol::WorkProject {
-        archived: false,
-        id: "f".repeat(32),
-        name: "retry".into(),
-        description: None,
-    };
-    app.sessions
-        .work_projects()
-        .unwrap()
-        .put(project.clone(), None)
-        .unwrap();
     let requests = [
         json!({"id":"1".repeat(32),"provider":"claude","model":"claude-sonnet-5-5","effort":"low"}),
         json!({"id":"2".repeat(32),"provider":"claude","model":"claude-sonnet-5-5","effort":"low","general":true}),
-        json!({"id":"3".repeat(32),"provider":"claude","model":"claude-sonnet-5-5","effort":"low","project_id":project.id}),
     ];
     for body in &requests {
         let response = request(app.clone(), "POST", "/v1/sessions", &body.to_string()).await;
@@ -4701,16 +4579,6 @@ async fn create_retry_survives_removed_provider() {
     let mut collision = requests[0].clone();
     collision["general"] = json!(true);
     let response = request(app.clone(), "POST", "/v1/sessions", &collision.to_string()).await;
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let mut other_project = requests[2].clone();
-    other_project["project_id"] = json!("e".repeat(32));
-    let response = request(
-        app.clone(),
-        "POST",
-        "/v1/sessions",
-        &other_project.to_string(),
-    )
-    .await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
     app.sessions.shutdown().unwrap();
 }

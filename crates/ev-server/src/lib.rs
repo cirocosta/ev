@@ -28,7 +28,6 @@ mod routes;
 pub mod schedules;
 mod sessions;
 mod ssh;
-mod stores;
 mod stream;
 mod targets;
 mod terminal;

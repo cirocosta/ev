@@ -1217,7 +1217,6 @@ impl Desk {
         } else {
             let request = VolumeSessionCreate {
                 id: create.id,
-                project_id: create.project_id,
                 labels: create.labels,
                 inputs,
                 settings: ev_protocol::Settings {

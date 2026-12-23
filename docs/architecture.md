@@ -77,7 +77,7 @@ field is `review`; for `question.async`, it is `async_question`.
 | `workspace_error` | Preparing the volume failed |
 | `workspace_retry` | Preparation began again; clears the error |
 | `pod.restart` | The pod was gone and the server started another from the session's volume |
-| `project.association` | Legacy organizational project move |
+| `project.association` | A move between work projects, in journals from before labels; only replayed |
 | `labels.set` | Guarded organizational label replacement; never changes execution or resources |
 | `settings` | Provider, model, or effort changes from the next turn on |
 | `meta` | A person's edit of the session's title or other naming fields |

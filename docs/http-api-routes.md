@@ -96,18 +96,19 @@ A journal has a size limit, so the conversation is kept in chapters. When an idl
 | `id` | Client-chosen session ID: 32 lowercase hexadecimal characters. |
 | `cwd` | Existing absolute directory on the server, or a path under `~/`. Omit or leave empty for the server's working directory. |
 | `general` | Allocate a persistent private directory without a selected working directory. If true, leave `cwd` blank and omit `parent`. |
-| `project_id` | Legacy work project to group the session under. Do not combine with `parent` or `labels`. |
 | `labels` | Optional array of [organizational labels](#session-labels), stored at creation. Omission snapshots a local parent's labels if there is one. `[]` overrides inheritance. |
 | `provider`, `model`, `effort` | Override the server defaults. |
 | `permissions` | `full-access` (default), `ask`, or `read-only`. Cannot change after creation. |
 | `env` | Array of `NAME=value` strings. Only honored on the Unix socket; otherwise the server supplies its own environment. |
 | `parent` | Child's parent: `session`, `machine`, and `call`. |
 
-Retry with the same ID and creation identity (directory or General, project, parent, and original label selection). A matching retry returns the current session entry without changing settings; a different identity yields `409`. If provider settings cannot be resolved, any nonempty `provider`, `model`, or `effort` in the retry must match the creation journal record, not the current settings, or the server returns `409`.
+Retry with the same ID and creation identity (directory or General, parent, and original label selection). A matching retry returns the current session entry without changing settings; a different identity yields `409`. If provider settings cannot be resolved, any nonempty `provider`, `model`, or `effort` in the retry must match the creation journal record, not the current settings, or the server returns `409`.
 
 On both create routes, asking for read-only yields `409` if that ID is already writable. The reverse returns the existing read-only session. Always read the returned permission.
 
-For a parent on this server, a child of a read-only session must also be read-only (`400` otherwise). For a parent on another server, the caller supplies the child's mode; the serving machine cannot read that parent. An invalid working directory, permissions, or provider, General with a directory or parent, and a child request with an explicit project are `400`.
+For a parent on this server, a child of a read-only session must also be read-only (`400` otherwise). For a parent on another server, the caller supplies the child's mode; the serving machine cannot read that parent. An invalid working directory, permissions, or provider, and General with a directory or parent are `400`.
+
+Work projects are retired: a create request on either route that still has `project_id` is `400`. Organize sessions with `labels`.
 
 ## Schedules
 
@@ -207,17 +208,13 @@ Metadata accepts `title` (200 characters), `description` (16 KiB), optional `req
 
 Planning accepts `enabled` and optional `expected_incarnation`; needs an open session and a workspace, refuses a working goal. No turn starts. The current turn keeps its mode; the next uses the latest selection, including queued and child results. Repeating selection is a no-op; reselecting the active mode clears a pending switch. Returns `seq` and `lineage`. Implementing the presented plan requires idle.
 
-### `project.move`
-
-Project move requires `request_id`, `project_id` and `expect.revision`. It changes grouping, not workspace; a stale revision conflicts. Exact replay returns `project.request` and recorded `revision` alongside current `current_revision`/`current_project_id` and sampled `seq`; different data with the same ID conflicts. Fresh legacy moves conflict once the session has an explicit set of labels (including the empty set).
-
 ### Session labels
 
-Check for `session-labels-v1` on the selected server before sending `labels` to either create route or to `POST /v1/sessions/{id}/forks`. Labels are separate from workspace inputs, permissions, and the automatic title routine. Each entry is `{id,name}`. Use a stable lowercase 32-hex ID for a new label; `project:<id>` identifies a migrated project. Names need not be unique. A set holds at most 32 distinct IDs, with nonblank names of at most 256 UTF-8 bytes and no control characters. The server sorts sets by ID. Omission and an explicit empty array have different creation identities. Local children inherit a creation snapshot; remote children do not implicitly inherit. Forks snapshot labels at the selected message unless `labels` overrides them. Subsequent edits to either side do not propagate.
+Check for `session-labels-v1` on the selected server before sending `labels` to either create route or to `POST /v1/sessions/{id}/forks`. Labels are separate from workspace inputs, permissions, and the automatic title routine. Each entry is `{id,name}`. Use a stable lowercase 32-hex ID for a new label; `project:<id>` identifies a label migrated from a retired work project. Names need not be unique. A set holds at most 32 distinct IDs, with nonblank names of at most 256 UTF-8 bytes and no control characters. The server sorts sets by ID. Omission and an explicit empty array have different creation identities. Local children inherit a creation snapshot; remote children do not implicitly inherit. Forks snapshot labels at the selected message unless `labels` overrides them. Subsequent edits to either side do not propagate.
 
 Read `labels`, `label_revision`, and `incarnation` from `GET /v1/sessions/{id}`. Send `PUT /v1/sessions/{id}/labels` with `{request_id,expected_incarnation,expected_revision,labels}` to replace the entire set. The request ID is a fresh lowercase 32-hex ID. Stale revisions, wrong incarnations, and reuse of a request ID with different content conflict (`409`). Exact retries return the original `{request_id,revision,labels}` and the current revision as `current_revision`. On an uncertain result retry with the same ID and content. The route does not require or transfer session control, prepare a workspace, or start a turn. Archived history can be labeled unless it's fenced for reclamation. A journal that predates incarnations has no `incarnation` to read: send an empty `expected_incarnation` for it.
 
-Without an explicit set, the latest recorded project move (or initial project) appears as one label. Its revision tracks legacy moves until the first replacement, so an old label edit cannot overwrite a newer project move. Listings and detail reads use the retained catalog name when available, otherwise the full project ID. A journal alone records only the ID, so an edit or a local child that names a migrated label by that ID is committed with the catalog name. Replays never materialize or duplicate the migration; an explicit set stays authoritative even if empty. No workspace data is changed. Older clients may still group by legacy project and won't see edited labels. Do not serve label-enabled state with an older server: its write paths and fork handling don't preserve the new label contract. Never share a state directory between daemons.
+Without an explicit set, a session recorded with a work project shows the last one as one label, at a revision that counts its recorded moves. Listings and detail reads use the name the retained project catalog has, otherwise the full project ID. A journal alone records only the ID, so an edit or a local child that names a migrated label by that ID is committed with the catalog name. Replays never materialize or duplicate the migration; an explicit set stays authoritative even if empty. No workspace data is changed. Do not serve label-enabled state with an older server: its write paths and fork handling don't preserve the new label contract. Never share a state directory between daemons.
 
 ### Goals
 
@@ -349,19 +346,8 @@ A terminal is a shell that the server runs in a session's working directory.
 
 `appearance=light` selects the light palette; otherwise it is dark. It applies before shell start and is ignored on a repeated create. On attach the new controller's palette replaces the current one. Send palette changes only if the upgrade returned `x-ev-terminal-appearance: 1` (older servers close on unknown input); stale attachments cannot change it. A palette update does not resend rows. Limits: 32 live terminals, 128 attachments (`409` past either). Terminals do not survive restart. See the [binary frame format](../crates/ev-protocol/src/terminal.rs).
 
-## Work projects
-A work project groups sessions. It is a label, independent of any directory or repository.
-
-| Method and path | Access | Purpose |
-| --- | --- | --- |
-| `GET /v1/projects` | client | The project catalog. |
-| `PUT /v1/projects/{id}` | client | Creates or updates a project. Body: `definition` (`id`, `name`, optional `description`, `archived`) and `previous`, the definition that you read, or `null` to create. |
-| `DELETE /v1/projects/{id}` | client | Removes a project. Body: `previous`. |
-
-`previous` makes both writes compare-and-swap. The `id` in the body must match the path.
-
 ## Peers
-Peer routes let sessions find and message each other. They read committed logs without loading or waking a session. Peer summaries include an optional `project` ID. The native `session_list` tool applies its filters to the returned candidate page; these routes do not take filter parameters.
+Peer routes let sessions find and message each other. They read committed logs without loading or waking a session. The native `session_list` tool applies its filters to the returned candidate page; these routes do not take filter parameters.
 
 | Method and path | Access | Purpose |
 | --- | --- | --- |
@@ -380,7 +366,7 @@ A volume is a server-owned session directory. Its handle is 32 or 64 lowercase h
 | `DELETE /v1/volumes/{handle}` | client | Removes the volume. |
 | `GET /v1/volumes/{handle}/archive` | client | The volume as a tar stream (`application/x-tar`). A failure after the first byte aborts the response. |
 | `POST /v1/volumes/pull` | local | Copies a volume from another machine's server. Body: `machine`, `volume`. Streams progress; the limit is one hour. |
-| `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `project_id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. An explicit `pod.image` takes precedence over the best-effort checkout image in `pod.image_hint`. Streams progress; the limit is 20 minutes. |
+| `POST /v1/volume-sessions` | client | Creates a session whose directory is composed from inputs. Body: `id`, `inputs`, `settings`, `env`, `pod`; at most 64 KiB. An explicit `pod.image` takes precedence over the best-effort checkout image in `pod.image_hint`. Streams progress; the limit is 20 minutes. |
 | `POST /v1/sessions/{id}/workspace` | client | Prepares the sources of a session again after one failed. Returns once the attempt is recorded; the session's events report it. An attempt in progress is left alone. |
 
 With `?early=true`, a session with sources from the network is recorded before they are resolved. One `progress` frame then also carries `session`, the recorded session. It queues input at once and runs its first turn when the sources are ready. If a source fails, the session and its queue stay. A pod session is always recorded last.

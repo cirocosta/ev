@@ -30,8 +30,6 @@ use tokio_util::sync::CancellationToken;
 #[serde(deny_unknown_fields)]
 struct Request {
     id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    project_id: Option<String>,
     #[serde(default)]
     labels: Option<Vec<ev_protocol::session_labels::Label>>,
     #[serde(default)]
@@ -48,7 +46,9 @@ struct Identity<'a> {
     id: &'a str,
     inputs: &'a [VolumeInput],
     pod: Option<IdentityPod<'a>>,
-    project_id: Option<&'a str>,
+    // always null. recorded hashes have the field of retired work projects,
+    // and an exact retry of an older session has to match them.
+    project_id: (),
     // preserve the exact serialization (and retry hash) of older requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     labels: Option<&'a [ev_protocol::session_labels::Label]>,
@@ -85,7 +85,7 @@ impl Request {
             id: &self.id,
             inputs: &self.inputs,
             pod,
-            project_id: self.project_id.as_deref(),
+            project_id: (),
             labels: self.labels.as_deref(),
         })
     }
@@ -211,11 +211,6 @@ impl Manager {
         let mut request: Request = serde_json::from_value(raw)?;
         validate_id(&request.id)?;
         if let Some(labels) = &mut request.labels {
-            if request.project_id.is_some() {
-                return Err(SessionError::invalid(
-                    "labels and project_id cannot be combined",
-                ));
-            }
             ev_protocol::session_labels::canonicalize(labels).map_err(SessionError::invalid)?;
         }
         // Keep named admission before lifecycle load. An exact recorded
@@ -244,11 +239,6 @@ impl Manager {
                 && request.inputs.iter().any(needs_network);
             let (inputs, pod) = (|| {
                 let named = named?;
-                // reject placement before input or cluster discovery can have effects.
-                if let Some(id) = &request.project_id {
-                    let catalog = self.work_projects()?;
-                    catalog.admit_active(id).map_err(dirty_as_conflict)?;
-                }
                 if early {
                     check_requests(&request.inputs)?;
                     // what is on this server is checked now: a path that is
@@ -315,9 +305,6 @@ impl Manager {
                 };
                 let mut description =
                     json!({"id":request.id,"cwd":cwd,"settings":settings,"volume":volume});
-                if let Some(id) = &request.project_id {
-                    description["project_id"] = json!(id);
-                }
                 if let Some(labels) = &request.labels {
                     description["labels"] = json!(labels);
                 }
@@ -332,18 +319,6 @@ impl Manager {
                 validate_history(&[
                     json!({"seq":1,"time":now(),"type":"session","session":description}),
                 ])?;
-                // inputs and pod discovery are slow; recheck only after both, then fence
-                // retirement through durable admission, not later materialization.
-                let _admission = request
-                    .project_id
-                    .as_deref()
-                    .map(|id| {
-                        self.work_projects()?
-                            .admit_active(id)
-                            .map_err(dirty_as_conflict)
-                    })
-                    .transpose()
-                    .map_err(before_volume_journal)?;
                 if cancellation.is_cancelled() {
                     return Err(before_volume_journal(SessionError::unavailable(
                         "workspace preparation cancelled",

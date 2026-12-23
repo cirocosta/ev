@@ -381,7 +381,6 @@ fn home_composer_sends_labels_separately_from_the_first_message() {
     let made = created(&ledger);
     assert_eq!(made.len(), 1);
     assert!(made[0].1.general);
-    assert_eq!(made[0].1.project_id, None);
     let labels = made[0].1.labels.as_ref().unwrap();
     assert_eq!(labels.len(), 2);
     assert!(labels.iter().any(|label| label.name == "release"));
@@ -1383,7 +1382,6 @@ fn sources_send_ordered_settings_and_retry_the_frozen_request_before_first_messa
     );
     let (machine, request) = &volumes[0];
     assert_eq!(machine, "beta");
-    assert_eq!(request.project_id, None);
     assert_eq!(
         request.settings,
         ev_protocol::Settings {

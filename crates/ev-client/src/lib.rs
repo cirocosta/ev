@@ -5,8 +5,6 @@
 //!
 //! Calls block, so the viewer runs them on threads of their own.
 
-mod work_projects;
-pub use work_projects::WorkProject;
 mod children;
 mod discovery;
 pub use discovery::{Server, default_socket, discover, discover_fresh, machine_client};
@@ -420,18 +418,6 @@ impl Client {
             effort: change.effort.clone(),
         };
         self.accepted(session, &Command::Configure(configure))
-    }
-
-    /// Changes organizational grouping with session-controller admission.
-    /// Retain this exact request on an uncertain response; do not generate another id.
-    pub fn associate_project(
-        &self,
-        session: &str,
-        request: &ev_protocol::ProjectAssociation,
-    ) -> Result<ev_protocol::ProjectAssociationAck, Error> {
-        self.command(session, &Command::Project(request.into()))?
-            .project
-            .ok_or_else(|| Error::Decode("a project command answered no result".into()))
     }
 
     /// Sets a session's title or description: `None` keeps a field and an

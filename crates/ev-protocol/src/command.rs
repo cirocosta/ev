@@ -13,9 +13,7 @@
 //! control on acceptance.
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    Attachment, Edited, PlanImplementation, ProjectAssociationAck, Reply, Review, VoiceInput,
-};
+use crate::{Attachment, Edited, PlanImplementation, Reply, Review, VoiceInput};
 
 /// One command, tagged by `type`: what it changes, then how.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,9 +59,6 @@ pub enum Command {
     GoalResume(GoalGuard),
     #[serde(rename = "goal.clear")]
     GoalClear(GoalGuard),
-    /// Moves the session to another work project.
-    #[serde(rename = "project.move")]
-    Project(Project),
     /// Records what a voice conversation did.
     #[serde(rename = "voice.record")]
     Voice(VoiceEvent),
@@ -583,41 +578,6 @@ impl From<&crate::Goal> for ExpectGoal {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Project {
-    /// Makes a repeat return the recorded result.
-    pub request_id: String,
-    pub project_id: String,
-    pub expect: ExpectRevision,
-}
-/// The project revision the client saw.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExpectRevision {
-    pub revision: u64,
-}
-impl From<Project> for crate::ProjectAssociation {
-    fn from(value: Project) -> Self {
-        Self {
-            request_id: value.request_id,
-            expected_revision: value.expect.revision,
-            project_id: value.project_id,
-        }
-    }
-}
-impl From<&crate::ProjectAssociation> for Project {
-    fn from(value: &crate::ProjectAssociation) -> Self {
-        Self {
-            request_id: value.request_id.clone(),
-            project_id: value.project_id.clone(),
-            expect: ExpectRevision {
-                revision: value.expected_revision,
-            },
-        }
-    }
-}
-
 /// `start`, `end`, or an `utterance` of `role` `user` or `assistant`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -673,8 +633,6 @@ pub struct Accepted {
     /// handling, not a command-specific record ID, proof of a write, or
     /// turn outcome. `input` identifies the input record when provided.
     /// `meta.change` returns its metadata record's sequence even on replay.
-    /// `project.move` samples the mark under the manager's session lock;
-    /// on replay it need not equal the original association sequence.
     pub seq: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<InputReceipt>,
@@ -682,10 +640,6 @@ pub struct Accepted {
     /// owner samples it with `input.seq`, independently of the high-water mark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lineage: Option<String>,
-    /// The recorded result of a `project.move` command; its `request` is
-    /// the association as the log records it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project: Option<ProjectAssociationAck>,
     /// The exact custom-title version written by a guarded title save.
     /// Clearing the title records an explicit null inside the receipt.
     #[serde(skip_serializing_if = "Option::is_none")]

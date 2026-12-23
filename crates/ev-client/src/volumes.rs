@@ -17,8 +17,6 @@ use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, SessionInfo, answer, encode, e
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeSessionCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<ev_protocol::session_labels::Label>>,
     pub id: String,
     pub inputs: Vec<VolumeInput>,
@@ -162,7 +160,6 @@ impl Client {
     ) -> Result<VolumeSessionCreate, Error> {
         let info = self.info()?;
         Ok(VolumeSessionCreate {
-            project_id: None,
             labels: None,
             id: crate::new_input_id(),
             inputs,
@@ -330,35 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn volume_creation_retry_accepts_effective_project_after_move() {
-        let mut request = chosen_by_labels();
-        request.project_id = Some("b".repeat(32));
-        let original = serde_json::json!({"id":request.id,"cwd":"/v","status":"idle",
-            "updated":"2026-10-25T00:00:00Z","project_id":request.project_id,
-            "volume":{"handle":"h"},"provisioning":{"ready":true}});
-        let change = ev_protocol::ProjectAssociation {
-            request_id: "d".repeat(32),
-            expected_revision: 0,
-            project_id: "c".repeat(32),
-        };
-        let ack = serde_json::json!({"seq":2,"project":{"request":change,"revision":1,"current_revision":1,"current_project_id":change.project_id}});
-        let mut moved = original.clone();
-        moved["project_id"] = change.project_id.clone().into();
-        moved["project_revision"] = 1.into();
-        let frame = |result| format!("{}\n", serde_json::json!({"type":"result","result":result}));
-        let (client, task) =
-            crate::tests::server(vec![frame(original), ack.to_string(), frame(moved)]);
-        client
-            .create_volume_session(&request, |_| ControlFlow::Continue(()))
-            .unwrap();
-        client.associate_project(&request.id, &change).unwrap();
-        let retried = client.create_volume_session(&request, |_| ControlFlow::Continue(()));
-        let requests = task.join().unwrap();
-        assert_eq!(requests[0].1, requests[2].1);
-        assert_eq!(retried.unwrap().project_id, Some(change.project_id));
-    }
-
-    #[test]
     fn older_servers_give_an_actionable_jira_input_refusal() {
         let mut request = chosen_by_labels();
         request.inputs.push(
@@ -401,7 +369,6 @@ mod tests {
 
     fn chosen_by_labels() -> VolumeSessionCreate {
         VolumeSessionCreate {
-            project_id: None,
             labels: None,
             id: "a".repeat(32),
             inputs: Vec::new(),

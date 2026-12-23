@@ -1940,7 +1940,6 @@ fn desktop_sdk_roundtrips_files_and_session_metadata() {
         "SDK title"
     );
     desktop_files(&client, &session.id);
-    desktop_work_projects(&client);
     desktop_watch_and_provider_settings(&client);
     client.close(&session.id, &Close::default()).unwrap();
     assert_eq!(
@@ -1998,60 +1997,6 @@ fn desktop_files(client: &Client, session: &str) {
         r#"{"tailscale":false}"#
     );
     assert!(client.files(session, "../home").is_err());
-}
-
-fn desktop_work_projects(client: &Client) {
-    let original = ev_client::WorkProject {
-        archived: false,
-        id: ev_client::new_input_id(),
-        name: "Research".into(),
-        description: Some("No Git resource required".into()),
-    };
-    assert_eq!(client.work_projects().unwrap(), []);
-    assert_eq!(client.put_work_project(&original, None).unwrap(), original);
-    assert!(client.put_work_project(&original, None).is_err());
-    let edited = ev_client::WorkProject {
-        name: "Planning".into(),
-        ..original.clone()
-    };
-    client.put_work_project(&edited, Some(&original)).unwrap();
-    assert_eq!(client.work_projects().unwrap(), vec![edited.clone()]);
-    assert!(client.remove_work_project(&original).is_err());
-    let create = ev_client::Create {
-        id: ev_client::new_input_id(),
-        general: true,
-        project_id: Some(original.id.clone()),
-        ..ev_client::Create::default()
-    };
-    let session = client.create(&create).unwrap();
-    assert_eq!(session.project_id.as_deref(), Some(original.id.as_str()));
-    let destination = ev_client::WorkProject {
-        id: ev_client::new_input_id(),
-        name: "Moved".into(),
-        ..original.clone()
-    };
-    client.put_work_project(&destination, None).unwrap();
-    client.claim(&session.id).unwrap();
-    client
-        .associate_project(
-            &session.id,
-            &ev_protocol::ProjectAssociation {
-                request_id: ev_client::new_input_id(),
-                expected_revision: 0,
-                project_id: destination.id.clone(),
-            },
-        )
-        .unwrap();
-    let retried = client.create(&create).unwrap();
-    assert_eq!(retried.project_id, Some(destination.id.clone()));
-    assert_eq!(retried.cwd, session.cwd);
-    assert_eq!(retried.project_revision, 1);
-    client.remove_work_project(&destination).unwrap();
-    client.remove_work_project(&edited).unwrap();
-    assert_eq!(client.work_projects().unwrap(), []);
-    assert_eq!(client.create(&create).unwrap().id, session.id);
-    client.claim(&session.id).unwrap();
-    client.close(&session.id, &Close::default()).unwrap();
 }
 
 fn desktop_watch_and_provider_settings(client: &Client) {

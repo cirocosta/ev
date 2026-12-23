@@ -267,15 +267,8 @@ pub(crate) fn create_session(call: Call) -> Pending {
 }
 fn start_session(call: &Call) -> Reply {
     let app = &call.app;
-    let mut request: Value = call.decode(&[
-        "id",
-        "project_id",
-        "inputs",
-        "settings",
-        "env",
-        "pod",
-        "labels",
-    ])?;
+    crate::sessions::refuse_project_id(call)?;
+    let mut request: Value = call.decode(&["id", "inputs", "settings", "env", "pod", "labels"])?;
     // a network caller must not read server directories, whether named
     // as one or as a local Git repository; the session admits its pool.
     if !app.trusted

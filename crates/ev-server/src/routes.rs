@@ -208,7 +208,7 @@ fn table() -> Vec<Route> {
     use Handler::{Async, Blocking};
     use Limit::{Empty, Read, Stream};
     use Method as M;
-    use crate::{api, github, jira, mcp, notifications, peers, providers, sessions, ssh, stores, voice, volumes, terminal};
+    use crate::{api, github, jira, mcp, notifications, peers, providers, sessions, ssh, voice, volumes, terminal};
     let file = Read(ev_protocol::FILE_JSON_BYTES);
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
@@ -292,10 +292,6 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/skill/files", CLIENT, Empty, Blocking(sessions::list_skill_files)),
         route(M::GET, "/v1/sessions/{}/skill/files/status", CLIENT, Empty, Blocking(sessions::skill_file_status)),
         route(M::GET, "/v1/sessions/{}/skill/image", CLIENT, Empty, Blocking(sessions::skill_image)),
-        // projects
-        route(M::GET, "/v1/projects", CLIENT, Empty, Blocking(stores::list_projects)),
-        route(M::PUT, "/v1/projects/{}", CLIENT, JSON, Blocking(stores::put_project)),
-        route(M::DELETE, "/v1/projects/{}", CLIENT, JSON, Blocking(stores::remove_project)),
         // validated coordination can load owners; passive peer routes cannot.
         route(M::POST, "/v1/sessions/{}/coordination", CLIENT, Read(64 << 10), Blocking(peers::coordinate)),
         // peers

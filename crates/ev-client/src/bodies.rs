@@ -173,11 +173,6 @@ pub struct SessionInfo {
     pub watchers: u64,
     #[serde(default)]
     pub fork: Option<ev_protocol::Fork>,
-    /// The effective organizational association, including durable moves.
-    #[serde(default)]
-    pub project_id: Option<String>,
-    #[serde(default)]
-    pub project_revision: u64,
     /// Effective organization labels, absent on older servers.
     #[serde(default)]
     pub labels: Option<Vec<ev_protocol::session_labels::Label>>,

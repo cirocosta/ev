@@ -630,36 +630,6 @@ fn header(session: &Session) -> SessionVolume {
 }
 
 #[test]
-fn invalid_project_destination_never_resolves_or_materializes_inputs() {
-    let fixture = Fixture::new();
-    let project = ev_protocol::WorkProject {
-        archived: true,
-        id: new_id(),
-        name: "Archived".into(),
-        description: None,
-    };
-    fixture
-        .manager
-        .work_projects()
-        .unwrap()
-        .put(project.clone(), None)
-        .unwrap();
-    assert!(!fixture.root.join("managed").exists());
-    for destination in [new_id(), project.id] {
-        let result = fixture.manager.create_volumes(
-            json!({"id":new_id(),"project_id":destination,"inputs":[{"name":"app","repository":fixture.source,"branch":"main"}],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
-            Vec::new(), false, &CancellationToken::new(), &|_| panic!("invalid placement must never provision"),
-        );
-        assert!(result.is_err());
-        assert!(
-            !fixture.root.join("managed").exists(),
-            "invalid destination must refuse before invoking the input provisioner"
-        );
-        assert_eq!(fixture.manager.list().unwrap(), [] as [Value; 0]);
-    }
-}
-
-#[test]
 fn new_root_inputs_are_refused_before_any_acquisition() {
     let fixture = Fixture::new();
     let missing = fixture.root.join("missing");
@@ -1372,46 +1342,14 @@ fn directory_copies_leave_out_what_git_ignores() {
 }
 
 #[test]
-fn organizational_project_is_part_of_the_volume_request_identity() {
+fn a_volume_request_keeps_the_retry_identity_older_sessions_recorded() {
     let fixture = Fixture::new();
-    let catalog = fixture.manager.work_projects().unwrap();
-    let project = ev_protocol::WorkProject {
-        archived: false,
-        id: new_id(),
-        name: "work".into(),
-        description: None,
-    };
-    catalog.put(project.clone(), None).unwrap();
     let id = new_id();
-    let plain = fixture.create(&id, &json!([])).unwrap();
+    let session = fixture.create(&id, &json!([])).unwrap();
     assert_eq!(
-        header(&plain).request_hash,
+        header(&session).request_hash,
         hash_json(&json!({"id":id,"inputs":[],"pod":null,"project_id":null})).unwrap()
     );
-    let mut request = json!({"id":new_id(),"inputs":[],"project_id":project.id,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
-    let create = |request| {
-        fixture.manager.create_volumes(
-            request,
-            Vec::new(),
-            false,
-            &CancellationToken::new(),
-            &|_| {},
-        )
-    };
-    let session = create(request.clone()).unwrap();
-    assert_eq!(session.info()["project_id"], project.id);
-    let events = session.events();
-    assert_eq!(
-        crate::lifecycle::validate_history(&events).unwrap().session["project_id"],
-        project.id
-    );
-    request["project_id"] = json!(new_id());
-    assert!(create(request.clone()).is_err());
-    request["project_id"] = json!(project.id);
-    catalog.remove(&project).unwrap();
-    assert!(Arc::ptr_eq(&session, &create(request.clone()).unwrap()));
-    request.as_object_mut().unwrap().remove("project_id");
-    assert!(create(request).is_err());
 }
 
 /// Fixture GitHub for pull request 1 of `o/r`, whose base repository is a

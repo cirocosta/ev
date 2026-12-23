@@ -68,6 +68,13 @@ impl Manager {
         Ok(receipt(&state, &named, appended))
     }
 
+    /// the catalog work projects left behind, read for their names.
+    pub fn work_projects(&self) -> Result<ev_store::work_project::Catalog> {
+        Ok(ev_store::work_project::Catalog::open(
+            self.state_directory()?.join("project-catalog/catalog.json"),
+        ))
+    }
+
     /// Give migrated labels their project's name before they are written
     /// down. An id the catalog cannot name keeps standing in for itself.
     pub(crate) fn name_projects(&self, labels: &mut [Label]) {

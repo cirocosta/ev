@@ -53,8 +53,6 @@ pub struct ForkSession {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CreateSession {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
     /// Omission permits a local child to snapshot its parent; empty overrides inheritance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<session_labels::Label>>,

@@ -70,15 +70,22 @@ pub(crate) async fn page(call: Call) -> Reply {
     .await
 }
 
+/// work projects are retired. say what replaced them, where an older
+/// client would otherwise only read of an unknown field.
+pub(crate) fn refuse_project_id(call: &Call) -> Result<(), ServerError> {
+    if call.json::<Value>()?.get("project_id").is_some() {
+        return Err(ServerError::invalid(
+            "projects are retired: remove project_id and organize sessions with labels",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn create(call: &Call) -> Reply {
     let app = &call.app;
+    refuse_project_id(call)?;
     let mut request: CreateSession = call.json()?;
     if let Some(labels) = &mut request.labels {
-        if request.project_id.is_some() {
-            return Err(ServerError::invalid(
-                "labels and project_id cannot be combined",
-            ));
-        }
         ev_protocol::session_labels::canonicalize(labels).map_err(ServerError::invalid)?;
     }
     if !request.permissions.is_empty() && !ev_protocol::valid_permissions(&request.permissions) {
@@ -89,11 +96,6 @@ pub(crate) fn create(call: &Call) -> Reply {
     if request.general && (!request.cwd.is_empty() || request.parent.is_some()) {
         return Err(ServerError::invalid(
             "general sessions cannot specify cwd or parent",
-        ));
-    }
-    if request.project_id.is_some() && request.parent.is_some() {
-        return Err(ServerError::invalid(
-            "a child inherits its project association",
         ));
     }
     let cwd = if request.cwd.is_empty() {
@@ -120,21 +122,13 @@ pub(crate) fn create(call: &Call) -> Reply {
     }
     let permissions = settings.permissions.clone();
     let environment = app.environment(request.env);
-    let session = if request.general
-        && let Some(labels) = &request.labels
-    {
-        app.sessions
-            .create_general_with_labels(&request.id, environment, settings, labels)?
-    } else if request.general {
-        app.sessions.create_general_in_project(
+    let session = if request.general {
+        app.sessions.create_general(
             &request.id,
             environment,
             settings,
-            request.project_id.as_deref(),
+            request.labels.as_deref(),
         )?
-    } else if let Some(project_id) = request.project_id.as_deref() {
-        app.sessions
-            .create_in_project(&request.id, &cwd, environment, &settings, project_id)?
     } else {
         app.sessions.create_with_labels(
             &request.id,
@@ -324,19 +318,6 @@ pub(crate) fn command(call: &Call) -> Reply {
         }
         Command::GoalClear(guard) => {
             session.goal_guarded(client, json!({"action":"clear"}), guard)?;
-        }
-        Command::Project(project) => {
-            // the manager decides under the lock of the session it loads,
-            // which an unload in between can make another than `session`.
-            let (ack, seq) =
-                call.app
-                    .sessions
-                    .associate_project(call.param(0), client, project.into())?;
-            return Ok(json_response(Accepted {
-                seq,
-                project: Some(ack),
-                ..Accepted::default()
-            }));
         }
         Command::Voice(voice) => session.record_voice(client, encode(&voice)?)?,
     }

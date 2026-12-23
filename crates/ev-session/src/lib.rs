@@ -342,15 +342,7 @@ impl Manager {
             description["labels"] = json!(labels);
         }
         let session = self.create_raw(description, environment)?;
-        self.check_create_identity(
-            &session,
-            &CreateIdentity::Directory {
-                cwd,
-                parent,
-                project_id: None,
-            },
-            labels,
-        )?;
+        self.check_create_identity(&session, &CreateIdentity::Directory { cwd, parent }, labels)?;
         Ok(session)
     }
     /// Create a session, or return the one `id` already names. Discovery,
@@ -358,18 +350,8 @@ impl Manager {
     /// outside the operation lock, under a reservation of `id`.
     #[doc(hidden)]
     pub fn create_raw(&self, description: Value, environment: Vec<String>) -> Result<Arc<Session>> {
-        self.create_raw_admitted(description, environment, None)
-    }
-    /// `create_raw`, admitting a new journal to `project` only if the
-    /// catalog has it active under the catalog lease.
-    fn create_raw_admitted(
-        &self,
-        description: Value,
-        environment: Vec<String>,
-        project: Option<&str>,
-    ) -> Result<Arc<Session>> {
         let id = self.check_new(&description)?;
-        self.create_with_admission(&id, description, environment, project, |_| Ok(()))
+        self.create_with_admission(&id, description, environment, |_| Ok(()))
     }
 
     /// Prepare a new journal only after reserving its ID. Retries return
@@ -379,7 +361,6 @@ impl Manager {
         id: &str,
         mut description: Value,
         environment: Vec<String>,
-        project: Option<&str>,
         prepare: impl FnOnce(&mut Value) -> Result<()>,
     ) -> Result<Arc<Session>> {
         let parent_id = self.local_parent(&description);
@@ -435,10 +416,6 @@ impl Manager {
         // The journal needs no bound: each loaded session keeps it open.
         prepare(&mut description)?;
         self.discover(&mut description)?;
-        #[cfg(test)]
-        if let Some(hook) = AFTER_DISCOVERY.take() {
-            hook();
-        }
         running.leave_slot();
         // the parent's state lock can be held across a sync, so check it
         // while running, as late as possible: archive closes the parent
@@ -446,18 +423,7 @@ impl Manager {
         if let Some(parent) = &parent {
             self.admit_child(parent, &mut description)?;
         }
-        // the catalog lease is one lock for every project: take it after
-        // discovery and hold it only until the first record is durable, so
-        // retirement cannot pass a journal it would have refused.
-        let admission = project
-            .map(|id| {
-                self.work_projects()?
-                    .admit_active(id)
-                    .map_err(crate::error::dirty_as_conflict)
-            })
-            .transpose()?;
         let session = self.write_new(id, description, environment)?;
-        drop(admission);
         self.insert_loaded(id, &session);
         drop(running);
         drop(reservation);
@@ -3758,8 +3724,6 @@ type NoteHook = Box<dyn FnMut(&str)>;
 thread_local! {
     /// The hook of this thread.
     static BEFORE_NOTE: std::cell::Cell<Option<NoteHook>> = const { std::cell::Cell::new(None) };
-    /// What the next create on this thread runs after its discovery.
-    static AFTER_DISCOVERY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// When a listing last stamped every kept journal, and the sessions
@@ -3881,8 +3845,7 @@ fn summarize(
     watchers: usize,
     activity: &str,
 ) -> Value {
-    let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"],
-        "project_id":state.view.effective_project_id(),"project_revision":state.view.project_revision});
+    let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"]});
     let object = result.as_object_mut().expect("session description");
     list_labels(state, object);
     list_header(state, object);
