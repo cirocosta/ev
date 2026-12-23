@@ -1274,7 +1274,11 @@ impl Review {
         search: &str,
     ) {
         let reload = std::mem::take(&mut self.history_reload);
-        if reload && let Some(added) = self.history.prepend_new(&mut commits) {
+        // a merge can bring older matches of a search in anywhere
+        if reload
+            && search.is_empty()
+            && let Some(added) = self.history.prepend_new(&mut commits)
+        {
             self.history_added += added;
         } else {
             if reload {

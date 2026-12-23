@@ -158,62 +158,86 @@ fn visible_history_reloads_when_head_moves() {
     assert!(rig.rect_of("New tip").is_some());
 }
 
-#[test]
-fn a_new_commit_keeps_the_readers_place_in_the_history() {
-    use ev_protocol::git_review::HistoryTip;
-
-    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    wait_for(&mut rig, &bus, 1);
-    let commit = |id: usize| Commit {
+/// Commit `id` of a straight line of commits that starts at 0.
+fn numbered(id: usize) -> Commit {
+    let parent = id.checked_sub(1).map(|id| format!("{id:040}"));
+    Commit {
         id: format!("{id:040}"),
-        parents: id
-            .checked_sub(1)
-            .map(|id| format!("{id:040}"))
-            .into_iter()
-            .collect(),
+        parents: parent.into_iter().collect(),
         author: "Alex".to_owned(),
         date: "2026-11-19T09:00:00Z".to_owned(),
         subject: format!("Commit {id}"),
         message: String::new(),
-    };
-    let page = |ids: std::ops::RangeInclusive<usize>, next| {
-        Answer::History(History {
-            commits: ids.rev().map(commit).collect(),
-            next,
-            ..History::default()
-        })
-    };
-    let asked = |bus: &Bus, wanted: &dyn Fn(&Operation) -> bool| {
+    }
+}
+
+fn history_page(ids: impl IntoIterator<Item = usize>, next: Option<usize>) -> Answer {
+    Answer::History(History {
+        commits: ids.into_iter().map(numbered).collect(),
+        next,
+        ..History::default()
+    })
+}
+
+fn is_history(operation: &Operation) -> bool {
+    matches!(operation, Operation::History { .. })
+}
+
+fn is_files(operation: &Operation) -> bool {
+    matches!(operation, Operation::Files { .. })
+}
+
+/// Answers the first open request that `wanted` accepts, once it is made.
+fn reply_to(rig: &mut Rig, bus: &Bus, wanted: impl Fn(&Operation) -> bool, value: Answer) {
+    let open = || {
         let calls = bus.git.lock().unwrap();
         calls
             .iter()
             .position(|call| call.reply.is_some() && wanted(&call.query.operation))
     };
-    let reply = |rig: &mut Rig, wanted: &dyn Fn(&Operation) -> bool, value: Answer| {
-        rig.settle("the request arrives", |_| asked(&bus, wanted).is_some());
-        let index = asked(&bus, wanted).unwrap();
-        draw_reply(rig, &bus, index, value);
-    };
-    let history = |operation: &Operation| matches!(operation, Operation::History { .. });
+    rig.settle("the request arrives", |_| open().is_some());
+    draw_reply(rig, bus, open().unwrap(), value);
+}
+
+/// History with its newest commits, `first`, read.
+fn history_from(first: Answer, head: usize) -> (Rig, Bus) {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
     let repository = Repository {
         root: "/w".to_owned(),
-        head: Some(commit(40).id),
+        head: Some(numbered(head).id),
         ..Repository::default()
     };
     draw_reply(&mut rig, &bus, 0, Answer::Repository(repository));
-    let files = |operation: &Operation| matches!(operation, Operation::Files { .. });
-    reply(
-        &mut rig,
-        &|operation| *operation == Operation::WorktreeSummary,
-        unstaged_summary(0),
-    );
-    reply(&mut rig, &history, page(39..=40, Some(2)));
-    reply(&mut rig, &files, Answer::Files(Vec::new()));
+    let summary = |operation: &Operation| *operation == Operation::WorktreeSummary;
+    reply_to(&mut rig, &bus, summary, unstaged_summary(0));
+    reply_to(&mut rig, &bus, is_history, first);
+    reply_to(&mut rig, &bus, is_files, Answer::Files(Vec::new()));
+    (rig, bus)
+}
+
+/// The next poll finds `head`, and the history read for it is `page`.
+fn move_head(rig: &mut Rig, bus: &Bus, head: usize, page: Answer) {
+    rig.script.advance(std::time::Duration::from_secs(3));
+    rig.nudge();
+    let tip = ev_protocol::git_review::HistoryTip {
+        head: Some(numbered(head).id),
+        branch: None,
+    };
+    let asks_tip = |operation: &Operation| *operation == Operation::HistoryTip;
+    reply_to(rig, bus, asks_tip, Answer::HistoryTip(tip));
+    reply_to(rig, bus, is_history, page);
+}
+
+#[test]
+fn a_new_commit_keeps_the_readers_place_in_the_history() {
+    let (mut rig, bus) = history_from(history_page([40, 39], Some(2)), 40);
     rig.click_label("Load older commits");
-    reply(&mut rig, &history, page(0..=38, None));
+    let older = history_page((0..=38).rev(), None);
+    reply_to(&mut rig, &bus, is_history, older);
     rig.click_label("Commit 38");
-    reply(&mut rig, &files, Answer::Files(Vec::new()));
+    reply_to(&mut rig, &bus, is_files, Answer::Files(Vec::new()));
     let list = rig.rect_of("Commit 36").unwrap();
     let scroll = ev_host::Scroll::new((0.0, -60.0), ev_host::ScrollUnit::Pixels);
     rig.send(ev_host::Event::Scroll(
@@ -223,18 +247,7 @@ fn a_new_commit_keeps_the_readers_place_in_the_history() {
     let place = rig.rect_of("Commit 36").unwrap();
     assert!(place.1 < list.1, "the list scrolled");
 
-    rig.script.advance(std::time::Duration::from_secs(3));
-    rig.nudge();
-    let tip = HistoryTip {
-        head: Some(commit(41).id),
-        branch: None,
-    };
-    reply(
-        &mut rig,
-        &|operation| *operation == Operation::HistoryTip,
-        Answer::HistoryTip(tip),
-    );
-    reply(&mut rig, &history, page(40..=41, Some(2)));
+    move_head(&mut rig, &bus, 41, history_page([41, 40], Some(2)));
 
     let calls = bus.git.lock().unwrap();
     let shown = calls
@@ -245,12 +258,27 @@ fn a_new_commit_keeps_the_readers_place_in_the_history() {
             _ => None,
         });
     drop(calls);
-    assert_eq!(shown, Some(commit(38).id), "the selected commit stays");
+    assert_eq!(shown, Some(numbered(38).id), "the selected commit stays");
     assert_eq!(
         rig.rect_of("Commit 36").map(|row| row.1),
         Some(place.1),
         "the commits already read stay where they are"
     );
+}
+
+#[test]
+fn a_searched_history_shows_matches_a_merge_brings_in_below_the_first() {
+    let (mut rig, bus) = history_from(history_page([3, 2, 1], None), 3);
+    rig.click_label("Search commit messages…");
+    rig.type_text("fix");
+    rig.script.advance(std::time::Duration::from_secs(1));
+    rig.nudge();
+    reply_to(&mut rig, &bus, is_history, history_page([3, 1], None));
+    reply_to(&mut rig, &bus, is_files, Answer::Files(Vec::new()));
+    assert!(rig.rect_of("Commit 2").is_none(), "the search is shown");
+
+    move_head(&mut rig, &bus, 9, history_page([3, 7, 1], None));
+    assert!(rig.rect_of("Commit 7").is_some());
 }
 
 fn unstaged_summary(unstaged: usize) -> Answer {
