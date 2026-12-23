@@ -722,9 +722,7 @@ pub(super) fn show(
         && !edit.is(Field::Goal)
     {
         // nothing to say: one faint line, with the way to say it
-        empty_line(ui, look, "No goal", "Set a goal", || {
-            let _ = edit.start(Field::Description, "", out);
-        });
+        empty_line(ui, look, "No goal", "Set a goal", edit, out);
     } else {
         section(ui, look, marks, closed, "Goal", "", |ui, _| {
             goal(
@@ -1029,6 +1027,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out:
                     {
                         let _ = edit.start(Field::Description, text.text, out);
                     }
+                    edit.pointer_focus(ui, Id::new("desc"));
                 },
             );
             ui.container(
@@ -1071,6 +1070,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out:
                     {
                         let _ = edit.start(Field::Description, "", out);
                     }
+                    edit.pointer_focus(ui, Id::new("set"));
                 },
             );
         }
@@ -1157,7 +1157,9 @@ fn goal(
             if action(ui, look, "act", label, !change.busy, true) {
                 out.goal = Some(target.map(|shown| (act, shown.clone())));
             }
-            if action(ui, look, "edit", "Edit", !change.busy, false) && edit.can_start(out) {
+            let clicked = action(ui, look, "edit", "Edit", !change.busy, false);
+            edit.pointer_focus(ui, Id::new("edit"));
+            if clicked && edit.can_start(out) {
                 match target {
                     Ok(shown) => {
                         if let Some(open) = edit.start(Field::Goal, &goal.objective, out) {
@@ -1199,7 +1201,7 @@ fn goal(
 /// way.
 /// A section with nothing in it: its words in the faint ink and its action
 /// as a ghost button on the same line.
-fn empty_line(ui: &mut Ui, look: &Look, text: &str, label: &str, on: impl FnOnce()) {
+fn empty_line(ui: &mut Ui, look: &Look, text: &str, label: &str, edit: &mut Editor, out: &mut Out) {
     // a column at its least width cannot hold the words and the button on
     // one line: the words wrap, so the button stays inside the column
     let row = Style::row()
@@ -1211,9 +1213,10 @@ fn empty_line(ui: &mut Ui, look: &Look, text: &str, label: &str, on: impl FnOnce
         ui.label(Id::new("none"), text, &look.muted, true);
         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         clicked = action(ui, look, "set", label, true, false);
+        edit.pointer_focus(ui, Id::new("set"));
     });
     if clicked {
-        on();
+        let _ = edit.start(Field::Description, "", out);
     }
 }
 

@@ -212,6 +212,35 @@ impl Editor {
         true
     }
 
+    /// A rejected pointer action must not take the field's keyboard
+    /// ownership before the next build processes its queued text.
+    pub(super) fn pointer_focus(&self, ui: &mut Ui, id: Id) {
+        if let Some(node) = self.open.as_ref().and_then(|edit| edit.node) {
+            ui.pointer_focus(id, node);
+        }
+    }
+
+    /// The stable field ID is known before the overview declares its hit
+    /// targets, even on the first frame a lower editor will be visible.
+    fn name_field(&mut self, viewport: Id) {
+        if let Some(edit) = &mut self.open {
+            let body = Id::within(viewport, Id::new("body"));
+            let scope = match edit.field {
+                Field::Title => Id::within(body, Id::new("overview")),
+                Field::Labels => {
+                    Id::within(Id::within(body, Id::new("overview")), Id::new("labels"))
+                }
+                Field::Description | Field::Goal => {
+                    Id::within(Id::within(body, Id::new("Goal")), Id::new("body"))
+                }
+            };
+            edit.node = Some(Id::within(
+                Id::within(scope, Id::new("editor")),
+                Id::new("field"),
+            ));
+        }
+    }
+
     /// Opens the editor only after the previous one was finished.
     pub(super) fn start(&mut self, field: Field, text: &str, out: &mut Out) -> Option<&mut Edit> {
         if self.can_start(out) {
@@ -926,6 +955,7 @@ pub(crate) fn show(
     let before = details.shape();
     let mut out = Out::default();
     let viewport = ui.scoped(Id::new("details"));
+    details.edit.name_field(viewport);
     if ui.focus_requests_allowed()
         && details
             .edit
@@ -1064,6 +1094,7 @@ fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, o
                 details.edit.open_new(Field::Labels, text).label_base =
                     Some((draft, route.clone()));
             }
+            details.edit.pointer_focus(ui, Id::new("open"));
         }
         if details.edit.is(Field::Labels) {
             let blocked = details
@@ -1155,6 +1186,7 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         ui.clickable(Id::new("field"), Role::Button, title, &style, |ui, _| {
             ui.label_truncated(Id::new("t"), title, &look.text);
         });
+        details.edit.pointer_focus(ui, Id::new("field"));
     });
     let inset = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
