@@ -234,7 +234,7 @@ mutations cannot repair it.
 | --- | --- |
 | HTTP | Bounded blocking pool (256 handlers); streams and routes marked async run on Tokio. |
 | Turns | One worker thread per active turn; parallel reads use its scoped threads. |
-| Schedules | One worker thread for each schedule that can still run. See [interval schedules](http-api-schedules.md). |
+| Schedules | One worker thread for each schedule that can still run. See [interval schedules](http-api-routes.md#interval-schedules). |
 | Maintenance | `ev-background` resumes unfinished source preparations, unloads idle sessions, resumes bug reports and runs model-backed labels and goal audits. Constructing a Manager does not start it. |
 | Shell and stdio MCP | Shell output and exit have separate waiting threads; stdio MCP has one reader. These are not the turn or UI threads. |
 | Remote tools | The session owner keeps the journal and provider calls; the worker operates on its assigned workspace. The latest successful workspace checkpoint is a recovery point, not a per-record transaction with the journal. |

@@ -208,7 +208,7 @@ ev schedules delete ID   # once it is cancelled or finished
 You choose the ID of a new schedule: 32 lowercase hexadecimal characters.
 `--approve` allows unattended runs of that exact instruction until it
 expires. A run starts only while the assistant is idle, and missed runs
-become one. See the [limits and status](http-api-schedules.md#status-and-limits).
+become one. See the [limits and status](http-api-routes.md#schedule-status-and-limits).
 
 ## Work in the terminal
 
