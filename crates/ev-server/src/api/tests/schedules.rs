@@ -294,6 +294,90 @@ async fn a_finished_or_cancelled_schedule_can_be_deleted() {
 }
 
 #[tokio::test]
+async fn delayed_create_cannot_resurrect_deleted_schedule() {
+    let (_root, app) = fixture(true);
+    let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
+    let id = "a".repeat(32);
+    let base = unix_now() + 3600;
+    let mut body = json!({"id":id,"session":assistant["id"],"incarnation":assistant["incarnation"],
+        "first_due":base,"interval":60,"revision":1,"instruction":"private fixture instruction",
+        "expires":base + 86400});
+    let path = format!("/v1/schedules/{id}");
+    let create = |app: App, body: Value| async move {
+        request(app, "POST", "/v1/schedules", &body.to_string())
+            .await
+            .status()
+    };
+    assert_eq!(create(app.clone(), body.clone()).await, StatusCode::OK);
+    assert_eq!(
+        request(
+            app.clone(),
+            "POST",
+            &format!("{path}/cancel"),
+            r#"{"revision":1}"#
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    // Exact replay before delete must return the receipt without reinstating the grant.
+    assert_eq!(create(app.clone(), body.clone()).await, StatusCode::OK);
+    assert_eq!(
+        value(request(app.clone(), "GET", &path, "").await).await["state"],
+        "cancelled"
+    );
+    assert_eq!(
+        request(app.clone(), "DELETE", &path, "").await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        create(app.clone(), body.clone()).await,
+        StatusCode::CONFLICT
+    );
+
+    app.schedule_runners.shutdown();
+    let config = (*app.config).clone();
+    app.sessions.shutdown().unwrap();
+    drop(app);
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let mut app = crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
+    app.trusted = true;
+    assert_eq!(app.schedule_runners.count(), 0);
+    let chapter = app.sessions.current_assistant_chapter().unwrap().unwrap();
+    let before = chapter.info()["last_seq"].clone();
+    assert_eq!(
+        create(app.clone(), body.clone()).await,
+        StatusCode::CONFLICT
+    );
+    body["instruction"] = json!("different terms");
+    assert_eq!(
+        create(app.clone(), body.clone()).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(app.clone(), "GET", &path, "").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        value(request(app.clone(), "GET", "/v1/schedules", "").await).await["schedules"],
+        json!([])
+    );
+    assert_eq!(app.schedule_runners.count(), 0);
+    assert_eq!(chapter.info()["last_seq"], before);
+    body["id"] = json!("b".repeat(32));
+    assert_eq!(create(app.clone(), body).await, StatusCode::OK);
+    assert_eq!(app.schedule_runners.count(), 1);
+    app.schedule_runners.shutdown();
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn asking_about_an_unknown_schedule_leaves_no_storage() {
     let (_root, app) = fixture(true);
     let path = format!("/v1/schedules/{}", "a".repeat(32));
