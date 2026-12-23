@@ -202,7 +202,7 @@ Ask in the session: "check the rollout at 10:30 on Tuesday", or "every three
 minutes for the next half hour, check this deployment and post what
 changed". ev's own model loop proposes it with `session_schedule`, and you
 approve the exact instruction and times, even with full access. A scheduled
-run cannot create more schedules, and subagents have no such tool. The
+run cannot create or resume schedules with it, and subagents have no such tool. The
 Details tab in [Desk](desk.md#inspect-a-session-and-its-timeline) and **Schedules** on the
 [phone](ios.md) show a session's timers and tickers.
 

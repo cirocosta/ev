@@ -7,8 +7,6 @@ use serde_json::{Value, json};
 pub const SCHEDULE: &str = "session_schedule";
 /// The person approves the whole instruction, so it must fit the approval.
 const MAX_INSTRUCTION: usize = 4 << 10;
-/// How long a timer waits for its session when the call gives no end.
-const TIMER_WAIT: i64 = 7 * 86_400;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleRequest {
@@ -111,7 +109,7 @@ fn terms(args: Args, now: i64) -> Result<ScheduleTerms> {
     let end = moment("until", args.until, "for_seconds", args.for_seconds, now)?;
     let expires = match (end, interval) {
         (Some(end), _) => end,
-        (None, None) => first_due + TIMER_WAIT,
+        (None, None) => first_due + ev_protocol::TIMER_WAIT,
         (None, Some(_)) => {
             return Err(ToolError(
                 "a repeating run needs until or for_seconds".into(),
@@ -207,7 +205,7 @@ mod tests {
         let timer = create(&json!({"at":"2027-01-15T10:30:00-08:00"})).unwrap();
         assert_eq!(timer.first_due, 1_800_037_800);
         assert_eq!(timer.interval, 0);
-        assert_eq!(timer.expires, timer.first_due + TIMER_WAIT);
+        assert_eq!(timer.expires, timer.first_due + ev_protocol::TIMER_WAIT);
         assert_eq!(
             create(&json!({"in_seconds":0,"for_seconds":60}))
                 .unwrap()

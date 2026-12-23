@@ -6,9 +6,6 @@ use ev_protocol::peer::valid_session;
 
 use crate::{Error, Result, args::Args};
 
-/// How long a timer waits for its session when `--expires` is not given.
-const TIMER_WAIT: i64 = 7 * 86_400;
-
 pub(crate) enum Command {
     Target(Option<String>),
     List {
@@ -135,10 +132,11 @@ fn approved_terms<'a>(
         )));
     }
     let first_due = timestamp("first-due", required("first-due")?)?;
-    let expires = if args.has("every") || args.has("expires") {
+    // a revision of a timer must not move its end unasked.
+    let expires = if args.has("every") || args.has("expires") || verb == "revise" {
         timestamp("expires", required("expires")?)?
     } else {
-        first_due + TIMER_WAIT
+        first_due + ev_protocol::TIMER_WAIT
     };
     if first_due >= expires {
         return Err(Error::Usage("--first-due must be before --expires".into()));
@@ -306,7 +304,7 @@ mod tests {
             panic!("create");
         };
         assert_eq!(request.interval, 0);
-        assert_eq!(request.expires - request.first_due, TIMER_WAIT);
+        assert_eq!(request.expires - request.first_due, ev_protocol::TIMER_WAIT);
         assert!(valid_session(&request.id));
         // a ticker has no end of its own.
         words.extend(["--every".into(), "60".into()]);

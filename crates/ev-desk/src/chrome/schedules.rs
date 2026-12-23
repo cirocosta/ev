@@ -93,6 +93,9 @@ impl State {
         self.read_at = Some(at);
         let act = self.act.take();
         let acts = act.is_some();
+        if acts {
+            self.error = None;
+        }
         let (answers, waker) = (Arc::clone(&self.shelf), wake.clone());
         hub.schedules(key.clone(), act, move |answer| {
             let answer = match answer {
@@ -110,7 +113,6 @@ impl State {
         self.moves += 1;
         match answer {
             Ok(rows) => {
-                self.error = None;
                 self.list(&rows, &chrono::Local::now().fixed_offset());
             }
             Err(error) if error.is_empty() => {}

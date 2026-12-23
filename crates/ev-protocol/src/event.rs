@@ -1094,6 +1094,10 @@ pub fn scheduled_message(schedule: &str, instruction: &str) -> String {
     )
 }
 
+/// How many seconds a timer waits for its session to be idle, unless it is
+/// given an end.
+pub const TIMER_WAIT: i64 = 7 * 86_400;
+
 /// A ticker's interval as it reads after "every": `hour`, `3 minutes`.
 pub fn schedule_period(seconds: i64) -> String {
     let (size, unit) = [(86_400, "day"), (3600, "hour"), (60, "minute")]
