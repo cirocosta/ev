@@ -17,7 +17,7 @@ Commands:
   Sessions   assistant  ask  decide  questions  resume  sessions  show  close
   Clients    open  view  dictate  pair
   Machines   machines  compute  top  pod  vm  volumes
-  Server     serve  restart  stop  remote  mcp
+  Server     serve  restart  stop  remote  mcp  schedules
   General    help  version
 
   ev help COMMAND    Usage for one command
