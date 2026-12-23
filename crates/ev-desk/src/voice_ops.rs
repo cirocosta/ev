@@ -280,7 +280,6 @@ fn buttons(ui: &mut Ui, styles: &Styles, items: &[(&'static str, Act)]) -> Optio
             word,
             &styles.label,
             Edges::xy(space::S8, space::S4),
-            true,
         ) {
             picked = Some(action);
         }

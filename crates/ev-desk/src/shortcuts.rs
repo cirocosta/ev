@@ -184,8 +184,7 @@ impl Keymap {
     }
 
     /// The file's bytes: the overrides as they were read, with the
-    /// changes made since (`144c5067:crates/ev-view/src/shortcuts/store.rs`
-    /// writes the map it holds). A key pinned to what is the default
+    /// changes made since. A key pinned to what is the default
     /// today stays in the file, so that a later change of the default
     /// does not move it. Pretty printed because people edit it.
     pub fn encode(&self) -> Vec<u8> {

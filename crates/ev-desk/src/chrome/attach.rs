@@ -1,8 +1,7 @@
 //! The images attached to the next message: the chips above the box.
 //!
-//! Follows `docs/desk.md#attachments` and the old viewer's
-//! `144c5067:crates/ev-view/src/session/attaching.rs`. An image comes
-//! from a paste (named `Screenshot 1`, `Screenshot 2`, ...) or from a
+//! See `docs/desk.md#attachments`. An image comes from a paste
+//! (named `Screenshot 1`, `Screenshot 2`, ...) or from a
 //! dropped file. It is prepared (decoded, scaled to 2048 pixels on its
 //! longer side, encoded to fit 8 MiB: `ev_raster::prepare`), then
 //! uploaded to the session's server with its progress, and is ready.
@@ -33,8 +32,7 @@ use ev_raster::prepare::{self, Prepared};
 use crate::feed::paint::fmt;
 use crate::record::workbench::SavedChip;
 
-/// What the box says for a file that is not an image
-/// (`144c5067:crates/ev-view/src/session/attaching.rs:519`).
+/// What the box says for a file that is not an image.
 pub const NOT_IMAGES: &str = "Only images can be attached";
 
 /// The largest file read for an image. The old viewer read any size; a

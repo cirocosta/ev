@@ -20,16 +20,12 @@
 //! Only the text is the draft. The composer's attachment chips are not in
 //! the field, so a save never touches them and the revision the conflict
 //! check compares moves only with the text.
-//!
-//! The words are the old viewer's
-//! (`144c5067:crates/ev-view-ui/src/editor.rs:298`, `apply_draft`).
 
 use ev_ui::TextFieldState;
 
 use crate::document::{Actions, Adapter, Answer, Loaded, Port, SaveFailure};
 
-/// What a conflict tells the reader: the old viewer's words
-/// (`144c5067:crates/ev-view-ui/src/editor.rs:307`).
+/// What a conflict tells the reader.
 pub const CONFLICT: &str =
     "The composer changed. Copy your edits before closing; its newer draft was not replaced.";
 

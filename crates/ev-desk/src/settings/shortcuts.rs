@@ -2,9 +2,7 @@
 //! keymap, the search, the recorder, and the file `view-shortcuts.json`
 //! with its safe write.
 //!
-//! The old viewer's rules and words are kept
-//! (`144c5067:crates/ev-view/src/shortcuts.rs`, `shortcuts/store.rs`):
-//! one keystroke is recorded, then Saved or Cancelled; Escape can be
+//! One keystroke is recorded, then Saved or Cancelled; Escape can be
 //! recorded too; a change is checked as a whole (`Keymap::with`) and
 //! written only if the file is still what was read (`Shortcuts changed on
 //! disk. Reload before saving again.`); the file holds only what the
@@ -207,7 +205,7 @@ impl Recording {
     /// Until a key is held it takes every one. With one held it lets the
     /// page's control keys through, so the reader can move to Save or
     /// Cancel and press it, and still keeps every command away from the
-    /// window (`144c5067:crates/ev-view/src/shortcuts.rs:373`).
+    /// window.
     pub fn takes(&self, key: &ev_host::KeyEvent) -> bool {
         if self.candidate.is_none() {
             return true;

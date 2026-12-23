@@ -236,7 +236,6 @@ impl Desk {
                     "Back to source",
                     &self.styles.ui,
                     Edges::xy(space::S8, space::S4),
-                    true,
                 );
                 ui.label(
                     Id::new("snapshot"),

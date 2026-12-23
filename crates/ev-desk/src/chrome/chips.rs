@@ -1,6 +1,5 @@
 //! The chips above the composer's box: one slim pill for each image,
-//! after the old viewer's `chip` (`144c5067:crates/ev-view/src/session/
-//! attaching.rs:1229`): a control tall, a 20 point thumbnail 4 in (so
+//! a control tall, a 20 point thumbnail 4 in (so
 //! its corner is concentric with the pill's), the name (at most 180
 //! points), what the chip says (`Preparing`, `37%`, the size, or
 //! `Failed`), a Retry on a failed chip, and a remove cross. On editable

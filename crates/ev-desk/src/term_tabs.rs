@@ -548,7 +548,6 @@ fn error_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
                 "Reconnect",
                 &styles.control,
                 Edges::xy(8.0, 2.0),
-                true,
             );
         }
     });

@@ -106,8 +106,6 @@ pub enum Mail {
     Fork(crate::fork_ops::Event),
     /// Nonblocking question card progress, whichever tab shows the card.
     Question(crate::question_ops::Event),
-    /// A bounded per-tab control channel has an event for the window.
-    BrowserWake,
     /// A second launch asked for something.
     Request(Request),
     /// A search of the directory (made off the UI thread) found these

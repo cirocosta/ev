@@ -1,7 +1,6 @@
 //! What the Plan line does to the window: reading the draft, opening it,
 //! and implementing a ready plan (`docs/desk.md`, "Draft and
-//! review" and "Implement the plan"). The old viewer's version is
-//! `144c5067:crates/ev-view/src/session/planning.rs`.
+//! review" and "Implement the plan").
 //!
 //! The snapshot says whether Plan mode is on, the draft's path and the
 //! version the model presented; whether the saved file still matches is
@@ -123,7 +122,7 @@ impl PlanCheck {
 
 /// The line of a session, borrowed from its snapshot; `None` where the
 /// session shows none (no plan state, or Plan mode is off while a goal
-/// runs: `144c5067:crates/ev-view/src/session/planning.rs:263`).
+/// runs).
 pub(crate) fn line<'a>(snap: &'a SessionSnap, check: Option<&'a PlanCheck>) -> Option<View<'a>> {
     let plan = snap.facts.planning.as_deref()?;
     if !plan.enabled

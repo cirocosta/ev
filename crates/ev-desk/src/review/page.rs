@@ -354,7 +354,6 @@ pub(super) fn heading(
                 Id::new("refresh-changes"),
                 "Refresh Changes",
                 Icon::RefreshCw,
-                false,
             )
         {
             rv.request_worktree_refresh();
@@ -409,7 +408,6 @@ fn modes(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, review: &mut Revie
         Id::new("refresh"),
         "Refresh repository",
         Icon::RefreshCw,
-        false,
     ) {
         review.refresh();
     }

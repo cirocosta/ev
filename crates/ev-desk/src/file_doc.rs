@@ -4,8 +4,7 @@
 //!
 //! The words are the old viewer's: a file that is not text or too large
 //! says what the server said (`Could not open {path}: ...`), and a refused
-//! save keeps the draft and names the code
-//! (`144c5067:crates/ev-view/src/session/files.rs`, `file_save_failed`).
+//! save keeps the draft and names the code.
 
 use std::sync::Arc;
 

@@ -1,5 +1,4 @@
-//! The machine page: what one ev server is doing, as a full-window page
-//! (`144c5067:crates/ev-view/src/machine.rs`), on the page shell
+//! The machine page: what one ev server is doing, on the page shell
 //! ([`super::page_shell`]): the machine's name as the page's title, its
 //! system and uptime under it, Refresh and "Back to app" on its row, and
 //! a failed poll's error under them while the last report stays; the

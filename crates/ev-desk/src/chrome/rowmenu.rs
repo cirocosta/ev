@@ -72,7 +72,7 @@ impl RowMenu {
 /// What the archive item says: "Archive" for a session that is not
 /// archived, "Retry archive cleanup" for an archived one whose
 /// workspace is still to be cleaned up, and nothing for one that is
-/// done (`144c5067:crates/ev-view/src/root/card.rs:984`). Archiving a
+/// done. Archiving a
 /// closed session would write a review it never had. An assistant that is
 /// open is not archived: it does not end.
 pub fn archive_label(summary: &ev_live::Summary) -> Option<&'static str> {

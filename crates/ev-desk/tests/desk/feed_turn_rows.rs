@@ -100,8 +100,7 @@ fn a_turns_end_says_how_long_it_worked_its_tokens_its_cost_or_its_error() {
     let failed = painted(&mut rig, ends[1]);
     assert_eq!(failed.texts[0].text, "Worked for 9.0s", "{}", failed.line());
     assert!(failed.has("100 in \u{b7} 7 out"), "{}", failed.line());
-    // on the same line, after the tokens, as the old viewer sets it
-    // (`144c5067:crates/ev-view/src/cards.rs:285`)
+    // on the same line, after the tokens
     let meta = failed.text(" in ").expect("the tokens");
     let error = failed.text("model refused").expect("the error");
     assert!(
@@ -165,8 +164,7 @@ fn a_turn_with_no_api_key_ends_with_the_connection_and_a_compact_the_same_way() 
             "{what}: the ordinary footer stays beneath recovery: {}",
             row.line()
         );
-        // what to do, as the old viewer says it under the line
-        // (`144c5067:crates/ev-view/src/session/credentials.rs:48`)
+        // recovery instructions go below the line
         let advice = row
             .text("Nothing was sent.")
             .unwrap_or_else(|| panic!("{what}: no advice: {}", row.line()));

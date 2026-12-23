@@ -1,8 +1,7 @@
 //! The Settings page's state: which tab shows and what the viewer's
 //! settings file said.
 //!
-//! The page has four tabs, as the old viewer's had
-//! (`144c5067:crates/ev-view/src/settings.rs:67`). General is the
+//! The page has four tabs. General is the
 //! viewer's own file (`store`); Providers and Defaults belong to a
 //! machine; Shortcuts is `view-shortcuts.json`.
 //!

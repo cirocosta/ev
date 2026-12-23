@@ -307,12 +307,6 @@ impl TimelineView {
         self.watch.slot().is_watched()
     }
 
-    /// The last publication whose wake was dispatched, for tests.
-    #[cfg(feature = "probe")]
-    pub fn published_generation(&self) -> u64 {
-        self.watch.published_generation()
-    }
-
     /// Per-watch completion barriers for tests.
     #[cfg(feature = "probe")]
     pub fn watch_probe(&self) -> ev_live::timeline::TimelineProbe {

@@ -104,26 +104,15 @@ pub fn icon_button(
 
 /// Declares a text button of the same look (a padded row with a corner
 /// and a hover); returns whether it was clicked.
-pub fn text_button(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    text: &TextStyle,
-    padding: Edges,
-    enabled: bool,
-) -> bool {
+pub fn text_button(ui: &mut Ui, id: Id, label: &str, text: &TextStyle, padding: Edges) -> bool {
     let style = Style::row()
         .padding(padding)
         .radius(6.0)
         .align(Align::Center, Align::Center);
-    let draw = |ui: &mut Ui| ui.label(Id::new("l"), label, text, false);
-    if enabled {
-        ui.clickable(id, Role::Button, label, &style, |ui, _| draw(ui))
-            .clicked()
-    } else {
-        ui.group(id, Role::Button, label, &style, draw);
-        false
-    }
+    ui.clickable(id, Role::Button, label, &style, |ui, _| {
+        ui.label(Id::new("l"), label, text, false);
+    })
+    .clicked()
 }
 
 /// What a button is for. Every button of the window is one of these, at
@@ -545,14 +534,7 @@ pub fn button_styled(
 /// square, an icon of [`icon::ROW`] in the second ink, no fill at rest and
 /// the Ghost fills under the pointer. `name` is what a screen reader says.
 /// Returns whether it was clicked.
-pub fn ghost_icon(
-    ui: &mut Ui,
-    marks: &mut Vec<Mark>,
-    id: Id,
-    name: &str,
-    icon: Icon,
-    on: bool,
-) -> bool {
+pub fn ghost_icon(ui: &mut Ui, marks: &mut Vec<Mark>, id: Id, name: &str, icon: Icon) -> bool {
     let node = ui.scoped(id);
     let state = if ui.pressed() == Some(node) && ui.hovered() == Some(node) {
         State::Pressed
@@ -560,12 +542,6 @@ pub fn ghost_icon(
         State::Hover
     } else {
         State::Rest
-    };
-    // what it opens is open: the pressed fill, as a menu button shows it
-    let state = if on && state != State::Pressed {
-        State::Pressed
-    } else {
-        state
     };
     let look = look(Kind::Ghost, state);
     let mut style = Style::row()

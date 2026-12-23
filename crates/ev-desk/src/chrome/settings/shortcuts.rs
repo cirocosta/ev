@@ -1,5 +1,5 @@
-//! The Shortcuts tab (`144c5067:crates/ev-view/src/shortcuts.rs:500-580`):
-//! a hint, a search field and "Retry / Reload", the status, the recorder
+//! The Shortcuts tab: a hint, a search field and "Retry / Reload",
+//! the status, the recorder
 //! while one is open, then the commands in two groups, Application and
 //! Composer, each row with its key, whether it is Modified, and Record,
 //! Clear and Reset.

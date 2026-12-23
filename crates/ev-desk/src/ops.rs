@@ -1004,7 +1004,6 @@ impl Desk {
             let start = *started.get_or_insert_with(Instant::now);
             match mail {
                 Mail::Request(request) => self.apply_instance_request(request),
-                Mail::BrowserWake => (),
                 Mail::Created(id, answer) => {
                     if let Some(serial) = self.pending_start_serial(&id) {
                         completed_starts.push((serial, answer));

@@ -222,10 +222,8 @@ mod mac {
         auto: Option<Auto>,
         real: bool,
         shots_dir: Option<PathBuf>,
-        pending_shot: Option<usize>,
         previous_start: Option<Time>,
         allocs_before: u64,
-        wants_resize: Option<(f32, f32)>,
         lag_now: Option<u64>,
         focused: bool,
     }
@@ -315,10 +313,8 @@ mod mac {
                 }),
                 real: real.is_some(),
                 shots_dir: shots,
-                pending_shot: None,
                 previous_start: None,
                 allocs_before: 0,
-                wants_resize: None,
                 lag_now: None,
                 focused: false,
             }
@@ -439,7 +435,6 @@ mod mac {
         fn shot(&mut self, ui: &mut Ui, auto: &mut Auto, index: usize) {
             if self.shots_dir.is_some() && auto.screenshots && !auto.shots_taken[index] {
                 auto.shots_taken[index] = true;
-                self.pending_shot = Some(index);
                 ui.capture(index as u64);
             }
         }
@@ -595,7 +590,6 @@ mod mac {
                 Kind::Resize => {
                     if auto.sent == 0 {
                         auto.sent = 1;
-                        self.wants_resize = Some(RESIZED);
                         ui.request_window_size(RESIZED.0, RESIZED.1);
                         self.type_str("clear\nboxes\ncolors\n");
                     }

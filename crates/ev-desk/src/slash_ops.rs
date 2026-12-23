@@ -35,7 +35,7 @@ enum Then {
 /// Asks the server to turn Plan mode on or off. The rules the server
 /// checks are checked first, in its words, so that the reader hears
 /// them without a round trip; a refusal of the server's own is shown
-/// all the same (`144c5067:crates/ev-view/src/session/composing.rs:723`).
+/// all the same.
 fn change_planning(
     composer: &mut composer::Composer,
     hub: &ev_live::Hub,

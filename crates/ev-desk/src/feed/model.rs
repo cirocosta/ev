@@ -415,19 +415,6 @@ impl FeedRow {
         self.found = Found::of(look, self.row.id.0);
         self
     }
-
-    /// A row in a cut message, for painters' tests.
-    #[must_use]
-    pub fn clipped(mut self, clip: Clip, open: bool) -> Self {
-        self.default = if matches!(clip.kind, ClipKind::Cut { .. }) {
-            Fold::Closed
-        } else {
-            Fold::None
-        };
-        self.open = open;
-        self.clip = Some(clip);
-        self
-    }
 }
 
 /// The fold a row defaults to: the one function that decides it. An
@@ -809,11 +796,6 @@ impl FeedList {
         self.history_folded
     }
 
-    /// Whether groups default to closed.
-    pub fn compact(&self) -> bool {
-        self.compact
-    }
-
     /// The rows.
     pub fn rows(&self) -> &Tree<LiveRow> {
         &self.rows
@@ -982,11 +964,6 @@ impl FeedList {
             default: row.default,
             open: row.open,
         })
-    }
-
-    /// Whether the key is open under the reader's folds.
-    pub fn is_open(&self, key: u64, default: Fold) -> bool {
-        self.folds.is_open(key, default)
     }
 }
 

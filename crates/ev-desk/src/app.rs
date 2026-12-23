@@ -2349,7 +2349,7 @@ impl App for Desk {
 
     #[cfg(feature = "linux-preview")]
     fn pointer_gesture_canceled(&mut self, cx: &mut EventCx) {
-        let expansion = self.cancel_expansion_primary();
+        let expansion = self.expansion.cancel_primary();
         let tab_drag = self.tab_drag.take().is_some();
         let canvas = self
             .canvas

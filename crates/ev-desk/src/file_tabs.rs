@@ -332,23 +332,11 @@ impl Desk {
         path: &str,
         line: u32,
     ) {
-        self.open_workspace_file_as(session, cwd, path, line, false);
+        self.open_workspace_file_as_in(self.panes.command(), session, cwd, path, line, false);
     }
 
-    /// Opens `path` under `cwd` as [`Desk::open_workspace_file_in`] does,
-    /// as a preview when `preview` and the file is Markdown (a link was
-    /// followed), in the editor otherwise: the way it opens decides.
-    pub(crate) fn open_workspace_file_as(
-        &mut self,
-        session: &SessionKey,
-        cwd: &Arc<str>,
-        path: &str,
-        line: u32,
-        preview: bool,
-    ) {
-        self.open_workspace_file_as_in(self.panes.command(), session, cwd, path, line, preview);
-    }
-
+    /// Opens Markdown in preview when a link was followed (`preview`),
+    /// otherwise opens the editor.
     pub(crate) fn open_workspace_file_as_in(
         &mut self,
         origin: crate::panes::PaneId,

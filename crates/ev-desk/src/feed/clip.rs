@@ -61,11 +61,6 @@ impl Clips {
         self.rows.get(&id)
     }
 
-    /// Whether no message is cut.
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
     /// Makes `id` part of a cut message, or no longer one.
     pub fn set(&mut self, id: u64, clip: Option<Clip>) {
         match clip {

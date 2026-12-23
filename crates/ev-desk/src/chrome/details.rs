@@ -401,11 +401,6 @@ impl Details {
         self.sections.schedules.leave();
     }
 
-    /// Whether the call index is watched.
-    pub fn watches_calls(&self) -> bool {
-        self.sections.watches_calls()
-    }
-
     /// Whether the data plane answered a read of the calls' rows that the
     /// next frame takes.
     pub fn answers_waiting(&self) -> bool {

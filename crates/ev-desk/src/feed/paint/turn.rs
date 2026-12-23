@@ -89,7 +89,6 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     let mut top = edited::card(c, &end.edited);
     let (x, right) = (c.left, c.right());
     // recovery guidance wraps in full, with its action below it
-    // (`144c5067:crates/ev-view/src/session/credentials.rs:30-64`).
     if let Some(connection) = &end.missing_key {
         let label = lined(st.small, LABEL);
         let heading = format!("No API key for connection {connection}");
@@ -112,7 +111,6 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         );
         c.hit(rect, Hit::OpenSettings);
         // the recovery block also keeps the ordinary summary below it
-        // (`144c5067:crates/ev-view/src/session/credentials.rs:65`).
         top = rect.y + rect.h + ACTION_GAP;
     }
     let failed = end.error.is_some() || end.missing_key.is_some();
@@ -146,7 +144,6 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         at += c.label(&meta, st.small, at, top) + 12.0;
     }
     // the error follows, one line cut to the room left
-    // (`144c5067:crates/ev-view/src/cards.rs:285`)
     if let Some(error) = end.error.as_deref().filter(|e| !e.is_empty())
         && at < right
     {

@@ -105,11 +105,6 @@ impl State {
         }
     }
 
-    /// Whether the call index is watched.
-    pub(super) fn watches_calls(&self) -> bool {
-        self.watch.is_some()
-    }
-
     /// Takes the answer of the data plane to the rows of the calls
     /// listed, reads each line from its row, and asks again when what was
     /// listed or the session moved since the last ask. One ask is out at

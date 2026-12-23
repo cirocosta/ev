@@ -29,7 +29,7 @@ chrono.workspace = true
 bytes = "1"
 ev-client.workspace = true
 ev-draw.workspace = true
-# the editor of the file tabs; the composer's draft editor will reuse it.
+# the editor for file tabs and composer drafts.
 ev-edit = { path = "../ev-edit" }
 # IBM Plex, the old viewer's faces, registered with the text backend.
 ev-fonts.workspace = true

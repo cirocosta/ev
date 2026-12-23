@@ -1,5 +1,4 @@
-//! The Providers and Defaults tabs' state
-//! (`144c5067:crates/ev-view/src/settings/providers.rs`): a machine's
+//! The Providers and Defaults tabs' state: a machine's
 //! provider configuration as its server last said it, the edits on
 //! screen over it, and what the last call said.
 //!

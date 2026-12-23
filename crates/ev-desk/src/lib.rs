@@ -5,8 +5,8 @@
 //! records, shortcuts, panic log, and the `sessions` and `dump` commands.
 //! The window (`app`, `page`, `sidebar`, `feed`, `chrome`) is built on
 //! `ev-ui` and `ev-live`; its headless tests run on the scripted host and
-//! the null presenter, also on Linux. Only `window` (the real run, the
-//! scripted run, the showcase) needs macOS.
+//! the null presenter, also on Linux. The native `window` module is
+//! macOS-only; Linux has a separate preview path.
 //!
 //! See `docs/architecture.md` for where this crate sits.
 

@@ -1,7 +1,6 @@
 //! The Archives page: a list column with the page's title, the search
 //! and the records, the selected record beside it, and the delete dialog
-//! over both (`144c5067:crates/ev-view/src/archives.rs`,
-//! `root/delete.rs`).
+//! over both.
 //!
 //! The old page had a header row of its own under the toolbar and its
 //! list on the panel tone behind a hairline. Here it is a page of the

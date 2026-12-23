@@ -1,6 +1,5 @@
-//! The Providers and Defaults tabs
-//! (`144c5067:crates/ev-view/src/settings/providers.rs:528-1075`): the
-//! machine chips, the notice, then either the connections (cards, the
+//! The Providers and Defaults tabs: the machine chips, the notice,
+//! then either the connections (cards, the
 //! editor of the selected one, what can be added) or the five roles of
 //! the defaults; a footer with the status, Save, Discard edits and
 //! Reload.

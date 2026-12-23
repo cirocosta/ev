@@ -3,8 +3,7 @@
 //! the file) or a note about it, the "Plan changed" note, the button
 //! that implements a ready plan, and the refresh icon "Recheck plan".
 //!
-//! `144c5067:crates/ev-view/src/session/planning.rs:221` is the old
-//! line. Everything it shows is borrowed from the snapshot and from
+//! Everything it shows is borrowed from the snapshot and from
 //! constants, so a steady frame formats nothing.
 
 use ev_draw::color::Paint;

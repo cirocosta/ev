@@ -106,11 +106,6 @@ impl Desk {
         self.expansion.barrier = true;
     }
 
-    #[cfg(feature = "linux-preview")]
-    pub(crate) fn cancel_expansion_primary(&mut self) -> bool {
-        self.expansion.cancel_primary()
-    }
-
     pub(crate) fn expansion_owns_event(&self, event: &Event) -> bool {
         self.expansion.owns_queued_events()
             && matches!(

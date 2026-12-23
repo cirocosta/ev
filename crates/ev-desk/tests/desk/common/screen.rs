@@ -127,11 +127,6 @@ pub fn row(rig: &mut Rig, id: u64) -> Option<Shown> {
     shown(rig).into_iter().find(|s| s.id == id)
 }
 
-/// The presented row whose texts contain `needle`.
-pub fn row_with(rig: &mut Rig, needle: &str) -> Option<Shown> {
-    shown(rig).into_iter().find(|s| s.has(needle))
-}
-
 /// `(index, id)` of the snapshot's rows whose body `pick` likes.
 pub fn rows_where(rig: &mut Rig, pick: impl Fn(&RowBody) -> bool) -> Vec<(usize, u64)> {
     let feed = rig.desk().feed().expect("feed");

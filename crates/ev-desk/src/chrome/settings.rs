@@ -13,8 +13,8 @@
 //!                               [ Discard edits ] [ Reload ] [ Save ]
 //! ```
 //!
-//! The old viewer's page (`144c5067:crates/ev-view/src/settings.rs:683-793`)
-//! put the navigation on the panel color behind a hairline, under a
+//! The old viewer put the navigation on the panel color behind a
+//! hairline, under a
 //! "Settings" caption. Here the whole page is on the background, so the
 //! navigation reads as part of the page and not as a second sidebar: its
 //! rows are list rows, the selected one on `fill_2`. In a window too

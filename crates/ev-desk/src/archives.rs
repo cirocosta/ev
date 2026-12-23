@@ -1,5 +1,4 @@
-//! The Archives page: the library of archived sessions, as the old
-//! viewer draws it (`144c5067:crates/ev-view/src/archives.rs`).
+//! The Archives page: the library of archived sessions.
 //!
 //! The list is a surface over the data plane's `ArchiveSnap`: the hub
 //! filters by the search and sorts on its runtime (`Hub::set_archives`),
@@ -618,7 +617,7 @@ impl Library {
 }
 
 /// The context block "Start from context" writes into the new session's
-/// box (`144c5067:crates/ev-view/src/archives.rs:71`).
+/// box.
 pub fn context(record: &ArchiveRecord) -> String {
     let line = record.line();
     let labels = line.map(|l| l.labels.iter().map(|l| &**l).collect::<Vec<_>>().join(", "));
@@ -635,8 +634,7 @@ pub fn context(record: &ArchiveRecord) -> String {
     )
 }
 
-/// The words the old dialog says of what a deletion removes
-/// (`144c5067:crates/ev-view/src/root/delete.rs:describe`).
+/// The dialog text describing what a deletion removes.
 pub fn describe(plan: &DeletePlan) -> String {
     use std::fmt::Write as _;
     let mut about = if plan.targets.len() == 1 {

@@ -83,9 +83,9 @@ pub mod slots {
     pub const MODEL: u8 = 38;
     /// The activity bar's tool stretches.
     pub const TOOL: u8 = 39;
-    /// Plan mode's violet (`144c5067:crates/ev-view-ui/src/theme.rs:226`).
+    /// Plan mode's violet.
     pub const PLANNING: u8 = 56;
-    /// A goal's teal (`144c5067:crates/ev-view-ui/src/theme.rs:231`).
+    /// A goal's teal.
     pub const GOAL: u8 = 57;
     pub const FORK: u8 = 58;
     /// The ink button's fill under the pointer: the ink a step toward the

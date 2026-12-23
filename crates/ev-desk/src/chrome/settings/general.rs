@@ -1,5 +1,4 @@
-//! The General tab (`144c5067:crates/ev-view/src/settings.rs:597-680`,
-//! `settings/workers.rs:95-191`): Preferences (notification sounds,
+//! The General tab: Preferences (notification sounds,
 //! system-wide dictation), Connections (SSH workers), and a footer with
 //! the status, Reload and Save changes. A banner asks what to do with
 //! unsaved edits when the reader closes the page.

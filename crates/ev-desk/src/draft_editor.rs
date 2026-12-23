@@ -1,9 +1,8 @@
 //! The draft editor: the composer's draft in the same `ev-edit` editor as a
 //! file tab, replacing the compact editing surface at the bottom of the pane.
 //!
-//! The old viewer's workflow is the specification
-//! (`144c5067:crates/ev-view/src/draft_editor.rs`, `docs/desk.md`
-//! "The draft editor"): Ctrl-G opens it, `:w` writes the text back to the
+//! See "The draft editor" in `docs/desk.md`: Ctrl-G opens it, `:w`
+//! writes the text back to the
 //! composer, Cmd-Enter and `:wq` write it back and close, and nothing is
 //! ever sent. `:q` over unsaved edits is refused, `:q!` discards, and the
 //! close control asks (`Save changes before closing?`). Closing puts the
@@ -49,16 +48,14 @@ pub const FRACTION: f32 = 0.5;
 pub const FRACTION_RANGE: (f32, f32) = (0.2, 0.9);
 /// The height of the divider that resizes, in points (the old viewer's).
 const DIVIDER: f32 = 7.0;
-/// The words of the opening refused while the box has marked text
-/// (`144c5067:crates/ev-view-ui/src/editor.rs:280`).
+/// The notice when marked text prevents opening the draft editor.
 pub const COMPOSING: &str = "Finish text composition before opening the draft editor.";
 
 /// What the window says when a tab with unsaved draft text is closed.
 pub const CLOSE_BLOCKED: &str =
     "Save or explicitly discard the draft editor's text before closing this tab";
 
-/// What the window says when the box is not there to edit
-/// (`144c5067:crates/ev-view-ui/src/editor.rs:302`).
+/// What the window says when the box is not there to edit.
 pub const UNAVAILABLE: &str = "The original composer is unavailable.";
 
 /// A composer's open draft editor.

@@ -87,7 +87,6 @@ pub struct Work {
     pub excluded_keys: usize,
     pub overflow_occurrences: usize,
     pub painted_ticket: Option<u64>,
-    pub painted_as_of: i64,
     pub painted_window: Option<(u64, u64, u32)>,
     pub clock_admissions: u64,
     pub clock_deadlines: u64,

@@ -410,7 +410,6 @@ impl Labels {
             work.excluded_keys = flushed.exclusions.tracked_keys;
             work.overflow_occurrences = flushed.exclusions.overflow_occurrences;
             work.painted_ticket = self.settled().then_some(self.ticket);
-            work.painted_as_of = self.now;
             work.painted_window = work
                 .painted_ticket
                 .and(self.basis.map(|basis| (basis.from, basis.to, basis.scroll)));

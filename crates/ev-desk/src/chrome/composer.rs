@@ -568,8 +568,7 @@ pub enum Action {
     Stop,
 }
 
-/// What the box is for, as the session's modes say
-/// (`144c5067:crates/ev-view/src/composer.rs:60`): Plan mode wins over a
+/// What the box is for: Plan mode wins over a
 /// goal, which colors the box and names itself above the input.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -881,8 +880,7 @@ impl Composer {
 
     /// Whether closing the tab would lose what the reader did here: a
     /// draft editor with unsaved text, text in the box, answers, chips, or a send
-    /// on its way (the old viewer's `has_local_work`,
-    /// `144c5067:crates/ev-view/src/session/composing.rs:68`).
+    /// on its way.
     pub fn has_local_work(&self) -> bool {
         self.draft
             .as_ref()

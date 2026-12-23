@@ -1,5 +1,5 @@
 //! The General tab's form: the edits on screen over the file as it was
-//! read (`144c5067:crates/ev-view/src/settings.rs:92`, `workers.rs`).
+//! read.
 //!
 //! The form is what the reader sees; the snapshot is what is on disk.
 //! `dirty` says they differ, worked out when something changed and kept,
