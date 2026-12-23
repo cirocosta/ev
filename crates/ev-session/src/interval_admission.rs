@@ -17,6 +17,18 @@ pub(crate) enum IntervalDispatchError {
     EmptyAdmission,
 }
 
+impl From<ev_store::Error> for IntervalDispatchError {
+    fn from(error: ev_store::Error) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<SessionError> for IntervalDispatchError {
+    fn from(error: SessionError) -> Self {
+        Self::Admission(error)
+    }
+}
+
 impl IntervalDispatchError {
     /// What a person is told about why a run was put off.
     pub(crate) fn reason(&self) -> String {
@@ -46,29 +58,22 @@ impl Session {
                 .expires
                 .is_some_and(|expiry| now >= expiry)
         {
-            let guard = store
-                .expired_binding_guard(binding, now)
-                .map_err(IntervalDispatchError::Store)?;
-            let input = self
-                .interval_binding_input(binding)
-                .map_err(IntervalDispatchError::Admission)?;
+            let guard = store.expired_binding_guard(binding, now)?;
+            let input = self.interval_binding_input(binding)?;
             if binding.incarnation != incarnation {
                 return Err(IntervalDispatchError::Admission(SessionError::conflict(
                     "the schedule targets another session",
                 )));
             }
             let owner = lock(&self.inner);
-            check_loaded(&owner).map_err(IntervalDispatchError::Admission)?;
-            let receipt = recorded(&owner, &input, Some(&binding.incarnation), None)
-                .map_err(IntervalDispatchError::Admission)?;
+            check_loaded(&owner)?;
+            let receipt = recorded(&owner, &input, Some(&binding.incarnation), None)?;
             if receipt.is_none() && owner.journal.pending() {
                 return Err(IntervalDispatchError::Admission(SessionError::unavailable(
                     "cannot reconcile expired binding with pending storage",
                 )));
             }
-            guard
-                .complete(binding, receipt.as_ref().map(Admission::schedule_receipt))
-                .map_err(IntervalDispatchError::Store)?;
+            guard.complete(binding, receipt.as_ref().map(Admission::schedule_receipt))?;
             drop(owner);
             if let Some(receipt) = receipt {
                 return Ok(receipt);
@@ -91,24 +96,20 @@ impl Session {
             binding.clone()
         } else {
             if record.interval.revision() != revision {
-                return Err(IntervalDispatchError::Store(ev_store::Error::Conflict(
-                    "schedule revision changed".into(),
-                )));
+                return Err(ev_store::Error::Conflict("schedule revision changed".into()).into());
             }
             // before binding: a bound occurrence refuses every edit.
             if self.busy() {
                 return Err(IntervalDispatchError::Busy);
             }
             // refused if the record changed since it was read.
-            let (binding, _) = store
-                .bind_granted(
-                    &record,
-                    now,
-                    crate::new_id(),
-                    self.id(),
-                    incarnation.to_owned(),
-                )
-                .map_err(IntervalDispatchError::Store)?;
+            let (binding, _) = store.bind_granted(
+                &record,
+                now,
+                crate::new_id(),
+                self.id(),
+                incarnation.to_owned(),
+            )?;
             binding
         };
         self.dispatch_interval_binding(store, &binding, revision, now)
@@ -129,24 +130,16 @@ impl Session {
         now: i64,
     ) -> std::result::Result<bool, IntervalDispatchError> {
         // the schedule lock first, as dispatch takes them.
-        let guard = store
-            .binding_guard(binding)
-            .map_err(IntervalDispatchError::Store)?;
-        let input = self
-            .interval_binding_input(binding)
-            .map_err(IntervalDispatchError::Admission)?;
+        let guard = store.binding_guard(binding)?;
+        let input = self.interval_binding_input(binding)?;
         let owner = lock(&self.inner);
-        check_loaded(&owner).map_err(IntervalDispatchError::Admission)?;
+        check_loaded(&owner)?;
         if owner.journal.pending()
-            || recorded(&owner, &input, Some(&binding.incarnation), None)
-                .map_err(IntervalDispatchError::Admission)?
-                .is_some()
+            || recorded(&owner, &input, Some(&binding.incarnation), None)?.is_some()
         {
             return Ok(false);
         }
-        guard
-            .release(binding, now)
-            .map_err(IntervalDispatchError::Store)?;
+        guard.release(binding, now)?;
         Ok(true)
     }
 
@@ -158,16 +151,11 @@ impl Session {
         revision: u64,
         now: i64,
     ) -> std::result::Result<Admission, IntervalDispatchError> {
-        let guard = store
-            .dispatch_guard(binding, revision, now)
-            .map_err(IntervalDispatchError::Store)?;
+        let guard = store.dispatch_guard(binding, revision, now)?;
         let admission = self
-            .submit_interval_binding(binding)
-            .map_err(IntervalDispatchError::Admission)?
+            .submit_interval_binding(binding)?
             .ok_or(IntervalDispatchError::EmptyAdmission)?;
-        guard
-            .complete(binding, Some(admission.schedule_receipt()))
-            .map_err(IntervalDispatchError::Store)?;
+        guard.complete(binding, Some(admission.schedule_receipt()))?;
         Ok(admission)
     }
 
@@ -178,18 +166,13 @@ impl Session {
         record: &Record,
         binding: &Binding,
     ) -> std::result::Result<Option<Admission>, IntervalDispatchError> {
-        let input = self
-            .interval_binding_input(binding)
-            .map_err(IntervalDispatchError::Admission)?;
+        let input = self.interval_binding_input(binding)?;
         let receipt = {
             let owner = lock(&self.inner);
-            recorded(&owner, &input, Some(&binding.incarnation), None)
-                .map_err(IntervalDispatchError::Admission)?
+            recorded(&owner, &input, Some(&binding.incarnation), None)?
         };
         if let Some(admission) = &receipt {
-            store
-                .complete(record, binding, admission.schedule_receipt())
-                .map_err(IntervalDispatchError::Store)?;
+            store.complete(record, binding, admission.schedule_receipt())?;
         }
         Ok(receipt)
     }
@@ -225,12 +208,8 @@ impl Admission {
 }
 
 fn read_schedule(store: &Store) -> std::result::Result<Record, IntervalDispatchError> {
-    store
-        .read()
-        .map_err(IntervalDispatchError::Store)?
-        .ok_or_else(|| {
-            IntervalDispatchError::Store(ev_store::Error::Conflict("missing schedule".into()))
-        })
+    let missing = || ev_store::Error::Conflict("missing schedule".into());
+    Ok(store.read()?.ok_or_else(missing)?)
 }
 
 pub(crate) fn bound_input(binding: &Binding) -> Input {

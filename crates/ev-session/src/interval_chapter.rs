@@ -26,7 +26,7 @@ impl Manager {
         store: &Store,
         now: i64,
     ) -> std::result::Result<Tick, DispatchError> {
-        let Some(record) = store.read().map_err(DispatchError::Store)? else {
+        let Some(record) = store.read()? else {
             return Ok(Tick::Retire);
         };
         let Some((old, old_incarnation, revision)) = record.active_target(now) else {
@@ -48,26 +48,20 @@ impl Manager {
         {
             return Ok(Tick::Waiting);
         }
-        let Some(current) = self
-            .current_assistant_chapter()
-            .map_err(DispatchError::Admission)?
-        else {
+        let Some(current) = self.current_assistant_chapter()? else {
             return Ok(Tick::PutOff("no open assistant chapter".into()));
         };
-        let (id, incarnation, assistant) =
-            observe_chapter(&current).map_err(DispatchError::Admission)?;
+        let (id, incarnation, assistant) = observe_chapter(&current)?;
         if old != id {
-            store
-                .roll_target(
-                    &record,
-                    (&id, &incarnation),
-                    now,
-                    |old, old_incarnation, binding| {
-                        self.verify_successor(assistant, old, old_incarnation, binding)
-                            .map_err(|error| ev_store::Error::Conflict(error.message))
-                    },
-                )
-                .map_err(DispatchError::Store)?;
+            store.roll_target(
+                &record,
+                (&id, &incarnation),
+                now,
+                |old, old_incarnation, binding| {
+                    self.verify_successor(assistant, old, old_incarnation, binding)
+                        .map_err(|error| ev_store::Error::Conflict(error.message))
+                },
+            )?;
             // Reload next tick, including the budget after receipt reconciliation.
             return Ok(Tick::Waiting);
         }
@@ -193,26 +187,22 @@ impl Manager {
             // an open chapter is not proof of anything until it is loaded,
             // as after a restart; a closed one is read from disk below.
             None => self
-                .current_assistant_chapter()
-                .map_err(DispatchError::Admission)?
+                .current_assistant_chapter()?
                 .filter(|chapter| chapter.id() == binding.session),
         };
         let receipt = if let Some(session) = &session {
             let owner = lock(&session.inner);
-            check_loaded(&owner).map_err(DispatchError::Admission)?;
+            check_loaded(&owner)?;
             recorded(
                 &owner,
                 &bound_input(binding),
                 Some(&binding.incarnation),
                 None,
-            )
-            .map_err(DispatchError::Admission)?
+            )?
             .as_ref()
             .map(Admission::schedule_receipt)
         } else {
-            let chapter = self
-                .closed_chapter(&binding.session, Some(binding))
-                .map_err(DispatchError::Admission)?;
+            let chapter = self.closed_chapter(&binding.session, Some(binding))?;
             if chapter.incarnation != binding.incarnation {
                 return Err(DispatchError::Admission(SessionError::conflict(
                     "historical assistant incarnation changed",
@@ -221,9 +211,7 @@ impl Manager {
             chapter.receipt
         };
         if let Some(receipt) = receipt {
-            store
-                .complete(record, binding, receipt)
-                .map_err(DispatchError::Store)?;
+            store.complete(record, binding, receipt)?;
         } else if let Some(session) = &session {
             // an unresolved write keeps the binding for a later attempt.
             if !session.release_unadmitted(store, binding, now)? {
@@ -233,8 +221,7 @@ impl Manager {
             // the closed journal is complete and can take no more input.
             store
                 .binding_guard(binding)
-                .and_then(|guard| guard.release(binding, now))
-                .map_err(DispatchError::Store)?;
+                .and_then(|guard| guard.release(binding, now))?;
         }
         Ok(settled)
     }
