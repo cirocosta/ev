@@ -162,9 +162,13 @@ pub(crate) fn join(first: &str, then: &str) -> String {
 /// The box after the server accepted `sent`: what follows the sent text
 /// when the box still starts with it (the reader typed on), nothing when
 /// it holds only that, and the box as it is when the reader rewrote the
-/// sent part (that is a new draft).
+/// sent part (that is a new draft) or none of it was sent. A space at the
+/// end stays: the reader may be between two words.
 fn remainder(now: &str, sent: &str) -> String {
-    match now.trim_end().strip_prefix(sent) {
+    if sent.is_empty() {
+        return now.to_owned();
+    }
+    match now.strip_prefix(sent) {
         // removing an accepted prefix must not introduce Shell mode
         Some(rest) if shell_source(rest).is_some() => format!(" {rest}"),
         Some(rest) if shell_source(rest.trim_start()).is_some() => rest.to_owned(),
@@ -3657,6 +3661,15 @@ mod tests {
         assert_eq!(spent.typed("x", None), Mode::GoalSpent);
         assert_eq!(spent.typed("x", Some(Aim::Goal)), Mode::Goal);
         assert_eq!(Mode::of(true, Some(Stand::BudgetLimited)), Mode::Plan);
+    }
+
+    #[test]
+    fn an_accepted_send_leaves_the_space_just_typed() {
+        // the next key would join two words
+        assert_eq!(remainder("sent and ", "sent"), "and ");
+        // a mode change sends none of the box's text
+        assert_eq!(remainder("fix ", ""), "fix ");
+        assert_eq!(remainder("sent \n", "sent"), "");
     }
 
     #[test]
