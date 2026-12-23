@@ -44,6 +44,18 @@ struct BulkSelect: ViewModifier {
                         }
                         .disabled(count == 0 || bulk.working)
                         .accessibilityIdentifier("bulk-archive")
+                        // on the button: the popover points at what it hangs on.
+                        .confirmationDialog(
+                            bulk.pending.count == 1 ? "Archive 1 session?" : "Archive \(bulk.pending.count) sessions?",
+                            isPresented: $confirming, titleVisibility: .visible
+                        ) {
+                            Button("Archive \(bulk.pending.count)") {
+                                Task { await bulk.archive { await model.archive(picked: $0) } }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text(Self.explanation)
+                        }
                     }
                 } else if !sections.isEmpty {
                     // only over rows to pick: an empty scope has none (#1544).
@@ -52,17 +64,6 @@ struct BulkSelect: ViewModifier {
                             .accessibilityIdentifier("bulk-select")
                     }
                 }
-            }
-            .confirmationDialog(
-                bulk.pending.count == 1 ? "Archive 1 session?" : "Archive \(bulk.pending.count) sessions?",
-                isPresented: $confirming, titleVisibility: .visible
-            ) {
-                Button("Archive \(bulk.pending.count)") {
-                    Task { await bulk.archive { await model.archive(picked: $0) } }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(Self.explanation)
             }
     }
 
