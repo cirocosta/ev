@@ -1418,6 +1418,20 @@ fn short_id(id: &str) -> &str {
 }
 
 impl Desk {
+    /// Supplies the patch surface's inline preparation clock in a test.
+    #[cfg(feature = "probe")]
+    pub fn set_patch_clock(&mut self, serial: u64, clock: ev_ui::surface::Clock) {
+        let view = self
+            .views
+            .list
+            .iter_mut()
+            .find(|view| view.serial == serial);
+        let Some(Body::Review(review)) = view.map(|view| &mut view.body) else {
+            panic!("expected a review view");
+        };
+        review.diff.view.surface_mut().set_clock(clock);
+    }
+
     pub(crate) fn open_local_review(&mut self, root: String) {
         self.close_archives();
         self.close_machine_page();

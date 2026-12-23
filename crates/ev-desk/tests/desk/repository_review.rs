@@ -1093,6 +1093,8 @@ fn history_copies_full_shas_without_changing_the_selected_commit() {
 #[test]
 #[allow(clippy::too_many_lines)] // the pending jump and its resolution share one patch request
 fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
+    use std::time::Duration;
+
     use ev_draw::geom::{Point, Rect};
     use ev_host::{Button, Event, Pointer, PointerKind, Scroll, ScrollUnit};
     use ev_protocol::{DiffFacts, Hunk, git_review::Patch};
@@ -1325,6 +1327,11 @@ fn an_unloaded_last_file_keeps_its_jump_until_the_patch_arrives() {
             };
             let ticket = review.pending_patch_ticket().unwrap();
             queue_reply(&mut rig, &bus, 7, b, Some((serial, ticket)));
+            // exercise the first-frame layout and paint with inline work
+            // available, independent of both wall-clock budget checks.
+            rig.script.set_refresh_interval(Duration::from_secs(1));
+            rig.desk()
+                .set_patch_clock(serial, std::sync::Arc::new(|| Duration::ZERO));
             rig.script.wake_pending();
             assert!(rig.script.frame_now(rig.window));
             assert_eq!(rig.frames(), before + 1);
