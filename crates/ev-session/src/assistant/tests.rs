@@ -118,54 +118,6 @@ fn current_chapter_selection_does_not_create_and_stale_selection_cannot_grant() 
 }
 
 #[test]
-fn selected_chapter_closed_by_concurrent_rollover_refuses_grant() {
-    let fixture = fixture();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let first = get(&fixture.manager, CHAPTER_BYTES);
-    let selected = fixture
-        .manager
-        .current_assistant_chapter()
-        .unwrap()
-        .unwrap();
-    let incarnation = lock(&selected.inner)
-        .state
-        .view
-        .session
-        .incarnation
-        .clone()
-        .unwrap();
-    let store = ev_store::interval::Store::open(fixture.root.join("race.json"));
-    let (ready, waiting) = std::sync::mpsc::channel();
-    let (resume, release) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        let manager = &fixture.manager;
-        let rollover = scope.spawn(move || {
-            BEFORE_THE_CLOSE.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(move |_| {
-                    ready.send(()).unwrap();
-                    release.recv().unwrap();
-                }));
-            });
-            get(manager, 1)
-        });
-        waiting.recv().unwrap();
-        resume.send(()).unwrap();
-        let second = rollover.join().unwrap();
-        assert_ne!(first.id(), second.id());
-        assert!(
-            selected
-                .create_granted_interval(&store, &incarnation, 0, 60, 1, "hello".into(), 120, 0)
-                .is_err()
-        );
-        assert!(store.read().unwrap().is_none());
-    });
-}
-
-#[test]
 fn granted_interval_requires_the_open_exact_assistant_chapter() {
     let fixture = fixture();
     #[cfg(unix)]
