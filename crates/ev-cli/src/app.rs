@@ -2519,13 +2519,17 @@ fn prompt_from(input: impl Read) -> Result<String> {
 /// several unmarked arguments are indistinguishable from an unknown
 /// command and must not start a session or a paid turn.
 fn check_implicit_prompt(args: &Args, terminal: bool) -> Result<()> {
-    // Keep the existing specific typo hints for unescaped commands.
-    if args.literal_from().is_none()
-        && let Some(refusal) = misspelled(&args.words)
-    {
+    // At a terminal, keep the existing separator behavior. In scripts,
+    // only a separator before any prompt word is explicit intent.
+    let escaped = if terminal {
+        args.literal_from().is_some()
+    } else {
+        args.literal_from() == Some(0)
+    };
+    if !escaped && let Some(refusal) = misspelled(&args.words) {
         return Err(Error::Usage(refusal));
     }
-    if !terminal && args.words.len() > 1 && args.literal_from() != Some(0) {
+    if !terminal && !escaped && args.words.len() > 1 {
         return Err(Error::Usage(format!(
             "unknown command {:?}; use ev ask \"...\" or ev -- ... for a multi-word prompt",
             args.words[0]
@@ -2701,6 +2705,7 @@ mod prompt_tests {
             &["--model", "--", "projects", "list"],
             &["projects", "list", "--"],
             &["projects", "--", "list"],
+            &["ls", "--"],
         ] {
             let args = words(input);
             assert!(check_implicit_prompt(&args, true).is_ok(), "{input:?}");
@@ -2714,6 +2719,7 @@ mod prompt_tests {
             &["--", "projects", "list"],
             &["--model", "m", "--", "projects", "list"],
             &["fix"],
+            &["--", "ls"],
             &[],
         ] {
             assert!(
