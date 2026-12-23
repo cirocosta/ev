@@ -190,6 +190,7 @@ mod manager_state {
         pub(super) jira: super::jira::Service,
         pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
         pub(crate) operations: operations::Operations,
+        pub(crate) fork_staging: Mutex<()>,
         pub(crate) blob_proofs: Mutex<crate::blobs::Proofs>,
         pub(crate) stopped: AtomicBool,
         /// Summaries of unloaded sessions, kept across restarts.
@@ -265,6 +266,7 @@ impl Manager {
             config: Arc::new(config),
             sessions: Mutex::default(),
             operations: operations::Operations::default(),
+            fork_staging: Mutex::new(()),
             blob_proofs: Mutex::default(),
             stopped: AtomicBool::new(false),
             summaries: Mutex::new(summaries::KeptSummaries {
@@ -1368,6 +1370,8 @@ impl Manager {
         // launches still waiting resume when their parents load again.
         self.launches.stop();
         self.followers.stop();
+        // Let private fork staging clean up before another manager can open this directory.
+        drop(lock(&self.fork_staging));
         let operation = self.operation();
         let sessions: Vec<_> = lock(&self.sessions)
             .iter()
