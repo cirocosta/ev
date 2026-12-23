@@ -215,6 +215,60 @@ fn a_held_reply_survives_close_and_reopen_without_stalling_the_new_preview() {
 }
 
 #[test]
+fn csv_preview_keeps_its_scroll_when_reselecting_the_tab() {
+    table_scroll_round_trip("long.csv", ',');
+}
+
+#[test]
+fn tsv_preview_keeps_its_scroll_when_reselecting_the_tab() {
+    table_scroll_round_trip("long.tsv", '\t');
+}
+
+fn table_scroll_round_trip(path: &str, separator: char) {
+    use ev_host::{Event, Scroll, ScrollUnit};
+    use std::fmt::Write;
+
+    let mut text = String::new();
+    for row in 0..2_000 {
+        writeln!(&mut text, "entry-{row}{separator}value-{row}").unwrap();
+    }
+    let (mut rig, _) = with_file(path, &text);
+    let serial = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    wait_cell(&mut rig, "entry-0");
+    let point = rig.center_of("entry-0").unwrap();
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, -4_800.0), ScrollUnit::Pixels).with_position((point.x, point.y)),
+    ));
+    wait_cell(&mut rig, "entry-200");
+    let before = rig.center_of("entry-200").unwrap();
+    rig.desk().open_file("other.txt", 0);
+    rig.nudge();
+    assert_ne!(rig.desk().views().shown, Some(serial));
+    assert!(rig.center_of("entry-200").is_none());
+    let hidden = rig.frames();
+    for frame in 0..12 {
+        rig.resize(
+            super::common::WIDTH + if frame % 2 == 0 { 1.0 } else { 0.0 },
+            super::common::HEIGHT,
+        );
+        rig.nudge();
+    }
+    assert!(
+        rig.frames() >= hidden + 12,
+        "the preview stayed hidden past the UI state grace period"
+    );
+
+    rig.desk().show_file(serial);
+    rig.nudge();
+    rig.pump();
+    let after = rig
+        .center_of("entry-200")
+        .expect("the same table cell after reselecting");
+    assert!((after.y - before.y).abs() <= 1.0, "{before:?} -> {after:?}");
+}
+
+#[test]
 fn scrolling_a_long_table_replaces_offscreen_rows_and_keeps_column_letters() {
     use ev_host::{Event, Scroll, ScrollUnit};
     use std::fmt::Write;

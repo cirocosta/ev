@@ -16,6 +16,46 @@ fn wait_label(rig: &mut Rig, label: &str) {
 }
 
 #[test]
+fn json_preview_keeps_its_scroll_when_reselecting_the_tab() {
+    let input = format!("[{}{{\"tail\":1}}]", r#"{"record":0},"#.repeat(400));
+    let (mut rig, _) = with_file("long.json", &input);
+    rig.resize(640.0, 520.0);
+    let serial = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    wait_label(&mut rig, "Collapse array");
+    let root = rig.center_of("Collapse array").unwrap();
+    for delta in [-1_000_000.0, 200.0] {
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, delta), ScrollUnit::Pixels).with_position((root.x, root.y + 32.0)),
+        ));
+        rig.nudge();
+    }
+    wait_label(&mut rig, r#""tail""#);
+    let before = rig.center_of(r#""tail""#).unwrap();
+    rig.desk().open_file("other.txt", 0);
+    rig.nudge();
+    assert_ne!(rig.desk().views().shown, Some(serial));
+    assert!(rig.center_of(r#""tail""#).is_none());
+    let hidden = rig.frames();
+    for frame in 0..12 {
+        rig.resize(640.0 + if frame % 2 == 0 { 1.0 } else { 0.0 }, 520.0);
+        rig.nudge();
+    }
+    assert!(
+        rig.frames() >= hidden + 12,
+        "the preview stayed hidden past the UI state grace period"
+    );
+
+    rig.desk().show_file(serial);
+    rig.nudge();
+    rig.pump();
+    let after = rig
+        .center_of(r#""tail""#)
+        .expect("the same JSON tail after reselecting");
+    assert!((after.y - before.y).abs() <= 1.0, "{before:?} -> {after:?}");
+}
+
+#[test]
 fn same_tab_preview_folds_nested_rows_and_returns_to_the_unchanged_editor() {
     let input = "{\"array\":[\"child\"],\"other\":false}\r\n";
     let (mut rig, _) = with_file("fixture.json", input);
