@@ -27,6 +27,8 @@ const HISTORY_GRIP: f32 = 6.0;
 pub(super) const SPLIT: f32 = 540.0;
 const COMPACT_HEADING: f32 = 680.0;
 const HISTORY_ROW: f32 = 44.0;
+/// The inset of a commit id inside its button.
+const SHA_PAD: f32 = space::S4;
 
 #[derive(Default)]
 pub(super) struct ShaCopy {
@@ -62,7 +64,7 @@ impl ShaCopy {
         self.label.push_str(short);
         let mono = typed(styles, Type::MONO, role::TEXT_2);
         let spec = Button {
-            pad: space::S4,
+            pad: SHA_PAD,
             ..Button::new(Kind::Ghost, short)
                 .named(&self.label)
                 .on(self.feedback.is_some_and(|(active, _)| active == full))
@@ -789,7 +791,11 @@ fn commit_row(
     };
     let row = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(HISTORY_ROW))
-        .padding(Edges::xy(space::S12, 0.0))
+        // the id's button has its own inset: its text ends where the counts do
+        .padding(Edges {
+            right: space::S12 - SHA_PAD,
+            ..Edges::xy(space::S12, 0.0)
+        })
         .gap(space::S8)
         .align(Align::Start, Align::Center)
         .radius(radius::CONTROL);
