@@ -930,6 +930,10 @@ fn decline_reports_stale_question_or_missing_binding() {
         (head("question", 6), "q1"),
     ] {
         let (mut rig, bus) = Rig::with_bus(&journal);
+        let panel = "Answering question \u{b7} 1 of 2";
+        let refusal = "Wait for the displayed question to catch up; nothing was sent.";
+        assert!(rig.center_of(panel).is_some());
+        assert!(rig.center_of(refusal).is_none());
         rig.desk().composer_outcome(&Outcome {
             answer: answer::Out {
                 decline: Some(id.into()),
@@ -937,11 +941,14 @@ fn decline_reports_stale_question_or_missing_binding() {
             },
             ..Default::default()
         });
-        assert!(bus.sent().is_empty());
-        assert_eq!(
-            rig.desk().feed().unwrap().composer.notice(),
-            Some("Wait for the displayed question to catch up; nothing was sent.")
+        // the injected outcome bypasses input, so request a new host frame
+        rig.resize(1200.0, 800.0);
+        assert!(bus.sent().is_empty(), "no decline or takeover for {id}");
+        assert!(
+            rig.center_of(panel).is_some(),
+            "question still open for {id}"
         );
+        assert!(rig.center_of(refusal).is_some(), "refusal visible for {id}");
     }
 }
 
