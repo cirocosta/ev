@@ -1505,7 +1505,7 @@ fn unattended_unknown_command_does_not_start_a_session() {
     // An already-running synthetic server, so refusal cannot be confused
     // with an unavailable server or real provider credentials.
     checked(invoke(&["__app-server"]));
-    assert!(server.0.list().unwrap().is_empty());
+    assert_eq!(server.0.list().unwrap().len(), 0);
     let refused = invoke(&["projects", "list"]);
     let after = server.0.list().unwrap();
     assert_eq!(
@@ -1516,7 +1516,7 @@ fn unattended_unknown_command_does_not_start_a_session() {
         String::from_utf8_lossy(&refused.stderr)
     );
     assert_eq!(refused.status.code(), Some(2));
-    assert!(refused.stdout.is_empty());
+    assert_eq!(refused.stdout, [] as [u8; 0]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("unknown command \"projects\""), "{stderr}");
     assert!(
