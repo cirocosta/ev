@@ -74,6 +74,130 @@ fn workerless_post(session: &Session, domain: &ev_protocol::OwnerDomain) -> Deta
 }
 
 #[test]
+fn delegated_async_reply_binds_origin_and_target() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let owner = domain();
+    let card = workerless_post(&session, &owner);
+    let request = answer(&card);
+    let origin = format!("delegated/{}/{}", new_id(), new_id());
+    assert!(
+        session
+            .delegated_question_operation(&domain(), &origin, &request)
+            .is_err()
+    );
+    let mut altered = request.clone();
+    altered.target.lineage = new_id();
+    assert!(
+        session
+            .delegated_question_operation(&owner, &origin, &altered)
+            .is_err()
+    );
+    altered = request.clone();
+    altered.take_control = true;
+    assert!(
+        session
+            .delegated_question_operation(&owner, &origin, &altered)
+            .is_err()
+    );
+    let receipt = session
+        .delegated_question_operation(&owner, &origin, &request)
+        .unwrap();
+    assert_eq!(
+        session
+            .delegated_question_operation(&owner, &origin, &request)
+            .unwrap(),
+        receipt
+    );
+    assert!(
+        session
+            .delegated_question_operation(&owner, "other", &request)
+            .is_err()
+    );
+    assert!(session.question_operation("human", &request).is_err());
+    let state = lock(&session.inner);
+    assert_eq!(
+        state
+            .state
+            .view
+            .async_operation(&request.operation_id)
+            .unwrap()
+            .0
+            .origin
+            .as_deref(),
+        Some(origin.as_str())
+    );
+    drop(state);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn replay_restores_reply_origin_after_interruption() {
+    use ev_protocol::async_question::{Operation as RecordOperation, Record};
+
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let card = workerless_post(&session, &domain());
+    let request = answer(&card);
+    let first_input = new_id();
+    let origin = format!("delegated/{}/{}", new_id(), new_id());
+    let reply = Record::Operation(RecordOperation {
+        question: card.target.question.clone(),
+        operation_id: request.operation_id,
+        action: request.action,
+        origin: Some(origin.clone()),
+        input: Some(first_input.clone()),
+    });
+    let append = |record: &Record| {
+        session
+            .append(
+                &mut lock(&session.inner),
+                ev_protocol::async_question::EVENT,
+                "async_question",
+                json!(record),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    };
+    append(&reply);
+    let reply_events: Vec<ev_protocol::Event> = session
+        .events()
+        .iter()
+        .map(|event| serde_json::from_value(event.clone()).unwrap())
+        .collect();
+    let reply_replay = ev_protocol::Transcript::from_events(&reply_events);
+    assert_eq!(reply_replay.state.queue()[0].from, origin);
+    append(&Record::Interrupted {
+        input: first_input.clone(),
+        reason: "test".into(),
+    });
+    let resumed_input = new_id();
+    append(&Record::Operation(RecordOperation {
+        question: card.target.question,
+        operation_id: new_id(),
+        action: Action::Resume {
+            interrupted_input: first_input,
+        },
+        origin: Some("different-resumer".into()),
+        input: Some(resumed_input.clone()),
+    }));
+    let events: Vec<ev_protocol::Event> = session
+        .events()
+        .iter()
+        .map(|event| serde_json::from_value(event.clone()).unwrap())
+        .collect();
+    let replay = ev_protocol::Transcript::from_events(&events);
+    let queued = replay
+        .state
+        .queue()
+        .iter()
+        .find(|input| input.id == resumed_input)
+        .unwrap();
+    assert_eq!(queued.from, origin);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn replay_touches_one_card_and_fork_never_inherits_reply_authority() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let domain = domain();

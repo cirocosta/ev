@@ -105,6 +105,57 @@ It differs from other sessions:
   chapter closes, stays readable, and can then be archived and deleted. The
   new one can read it.
 
+### Inspect sessions on demand
+
+Ask the assistant to list sessions by project ID, status, or age since
+the last journal update. A filtered page can be empty even when another
+page exists; continue from `next_after` while `has_more` is true.
+`project_filter_unknown` counts remote candidates without project data,
+which may include matches on older servers.
+
+`session_inspect` takes an exact session ID on the same server. It follows
+the same verified-tree and `approvals.sessions.read_outside_tree` rules as
+`session_read`. Inspection does not claim, load, recover, or start the target.
+For unloaded targets it reports committed records, with live activity
+unknown. A recorded idle state or an empty blocker list does not establish
+that the work is finished or that it is safe to archive.
+
+### Edit session metadata on demand
+
+The standing assistant can propose local title and summary edits in
+`session_update`. A controller must approve the exact batch, including
+replacement of any human-set title. Review the full approval details before
+deciding. Each target has its own outcome: if a supplied field changed, the
+server refuses both fields for that target, but may apply other rows. Omitted
+fields stay unchanged. A saved summary includes the target journal sequence
+it covers and the assistant that saved it.
+
+Delegated edits require a loaded target without a controller. They neither
+load a dormant target nor claim control or start a turn. A too-large batch
+is refused rather than clipped. Setting either `approvals.sessions.update_metadata`
+or `approvals.sessions.read_outside_tree` to `deny` blocks delegated edits.
+Neither `allow` nor `ask` waives the exact-batch approval.
+
+A committed retry can return the original sequence. Reconcile an uncertain
+result only with the same target, incarnation, operation ID and arguments;
+do not refresh revisions or send a new operation to compensate for a lost
+reply. The assistant's ordinary self-edit path is unchanged.
+
+### Ask the assistant to submit a follow-up
+
+`session_submit` asks the controller to approve one exact ordinary-text
+input to a loaded local session. Queue may start an idle session; steer
+requires the observed running turn and never becomes a queued follow-up.
+The target receives attributed assistant text, not a human message or a
+tool approval. The tool neither takes control nor recovers a dormant or
+damaged session. `approvals.sessions.submit_input`, `read_outside_tree`,
+and `send_outside_tree` can each deny this operation.
+
+Acceptance records the input, not delivery or turn completion. An exact
+retry can return the original admission and the input's current state. If
+the outcome is uncertain, keep the original operation ID, target, mode,
+turn, and text. Do not submit a fresh duplicate.
+
 ## Work in the terminal
 
 | Action | How |

@@ -34,6 +34,32 @@ pub(super) struct Sessions {
     pub list_machine: Mode,
     pub read_outside_tree: Mode,
     pub send_outside_tree: Mode,
+    pub update_metadata: Mode,
+    pub submit_input: Mode,
+    pub archive: Mode,
+}
+
+pub(crate) fn allow_delegated_archive(directory: &Path) -> Result<()> {
+    let policy = Sessions::load(directory)?;
+    policy.read_outside_tree.check("read_outside_tree")?;
+    policy.archive.check("archive")?;
+    Ok(())
+}
+
+pub(crate) fn allow_delegated_submit(directory: &Path) -> Result<()> {
+    let policy = Sessions::load(directory)?;
+    policy.read_outside_tree.check("read_outside_tree")?;
+    policy.send_outside_tree.check("send_outside_tree")?;
+    policy.submit_input.check("submit_input")?;
+    Ok(())
+}
+
+/// Required approval of each exact batch is independent of these policy gates.
+pub(crate) fn allow_delegated_metadata(directory: &Path) -> Result<()> {
+    let policy = Sessions::load(directory)?;
+    policy.read_outside_tree.check("read_outside_tree")?;
+    policy.update_metadata.check("update_metadata")?;
+    Ok(())
 }
 
 #[derive(Default, Deserialize)]

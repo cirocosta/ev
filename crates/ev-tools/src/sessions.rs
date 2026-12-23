@@ -9,8 +9,21 @@ use ev_protocol::peer::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod answer;
+mod archive;
+mod submit;
+pub use answer::{
+    ANSWER, AnswerReply, AsyncCardAnswer, SessionAnswer, parse_answer, parse_async_card_answer,
+};
+pub use archive::{
+    ARCHIVE_APPLY, ARCHIVE_PREVIEW, ArchiveApply, ArchiveFence, ArchivePreview,
+    parse_archive_apply, parse_archive_preview,
+};
+pub use submit::{SUBMIT, Submit, SubmitMode, parse_submit};
+
 pub const SELF: &str = "session_self";
 pub const LIST: &str = "session_list";
+pub const INSPECT: &str = "session_inspect";
 pub const READ: &str = "session_read";
 pub const SEND: &str = "session_send";
 pub const ATTENTION: &str = "session_attention";
@@ -22,7 +35,19 @@ const MAX_SUMMARY: usize = 16 << 10;
 pub const DEFAULT_PAGE: usize = 10;
 
 pub fn is_session_tool(name: &str) -> bool {
-    matches!(name, SELF | LIST | READ | SEND | ATTENTION | CONTEXT)
+    matches!(
+        name,
+        SELF | LIST
+            | INSPECT
+            | READ
+            | SEND
+            | SUBMIT
+            | ANSWER
+            | ARCHIVE_PREVIEW
+            | ARCHIVE_APPLY
+            | ATTENTION
+            | CONTEXT
+    )
 }
 
 /// One session through a caller-relative machine route.
@@ -64,6 +89,33 @@ pub struct ListRequest {
     pub machine: String,
     pub after: u64,
     pub limit: usize,
+    pub project: Option<String>,
+    pub status: Option<ListStatus>,
+    pub older_than_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListStatus {
+    Closed,
+    Provisioning,
+    Approval,
+    Question,
+    Running,
+    Idle,
+}
+
+impl ListStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Provisioning => "provisioning",
+            Self::Approval => "approval",
+            Self::Question => "question",
+            Self::Running => "running",
+            Self::Idle => "idle",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,10 +209,31 @@ pub fn parse_empty(value: &Value) -> Result<()> {
 }
 
 pub fn parse_list(value: &Value) -> Result<ListRequest> {
-    let args = page(value)?;
-    if !args.session.is_empty() || !args.section.is_empty() || args.report {
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Args {
+        scope: String,
+        machine: String,
+        after: u64,
+        limit: Option<usize>,
+        project: Option<String>,
+        status: Option<ListStatus>,
+        older_than_seconds: Option<u32>,
+    }
+    let args: Args = if value.is_null() {
+        Args::default()
+    } else if value.is_object() {
+        crate::decode(value)?
+    } else {
+        return Err(ToolError("session_list arguments must be an object".into()));
+    };
+    if args
+        .project
+        .as_ref()
+        .is_some_and(|p| p.is_empty() || p.len() > 255 || p.chars().any(char::is_control))
+    {
         return Err(ToolError(
-            "session_list accepts scope, machine, after, and limit".into(),
+            "project must be a nonempty project ID of at most 255 bytes".into(),
         ));
     }
     check_machine(&args.machine)?;
@@ -179,7 +252,21 @@ pub fn parse_list(value: &Value) -> Result<ListRequest> {
         machine: args.machine.trim().to_owned(),
         after: args.after,
         limit: limit(args.limit)?,
+        project: args.project,
+        status: args.status,
+        older_than_seconds: args.older_than_seconds,
     })
+}
+
+pub fn parse_inspect(value: &Value) -> Result<Target> {
+    if !value.is_object() {
+        return Err(ToolError(
+            "session_inspect arguments must be an object".into(),
+        ));
+    }
+    let target: Target = crate::decode(value)?;
+    target.check()?;
+    Ok(target)
 }
 
 pub fn parse_read(value: &Value) -> Result<ReadRequest> {
@@ -278,10 +365,100 @@ pub fn parse_context(value: &Value) -> Result<ContextRequest> {
 pub struct Update {
     pub title: Option<String>,
     pub summary: Option<String>,
+    pub edits: Option<Vec<GuardedEdit>>,
+}
+
+const MAX_EDITS: usize = 8;
+/// Reject rather than truncate an approval. This includes JSON escaping.
+pub const MAX_EDIT_REVIEW_BYTES: usize = 4 << 10;
+
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardedEdit {
+    pub session: String,
+    pub incarnation: String,
+    pub operation_id: String,
+    pub title: Option<TitleEdit>,
+    pub summary: Option<SummaryEdit>,
+}
+
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TitleEdit {
+    pub revision: u64,
+    pub text: String,
+}
+
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryEdit {
+    pub revision: u64,
+    pub through: u64,
+    pub text: String,
 }
 
 pub fn parse_update(value: &Value) -> Result<Update> {
-    let update = Update::deserialize(value).map_err(|error| ToolError(error.to_string()))?;
+    if !value.is_object() {
+        return Err(ToolError(
+            "session_update arguments must be an object".into(),
+        ));
+    }
+    if let Some(edits) = value.get("edits") {
+        let Some(edits) = edits
+            .as_array()
+            .filter(|rows| (1..=MAX_EDITS).contains(&rows.len()))
+        else {
+            return Err(ToolError(format!("edits requires 1 to {MAX_EDITS} rows")));
+        };
+        if edits.iter().any(|row| {
+            !row.is_object()
+                || ["title", "summary"]
+                    .iter()
+                    .any(|key| row.get(key).is_some_and(|field| !field.is_object()))
+        }) {
+            return Err(ToolError(
+                "each edit and each supplied field must be an object".into(),
+            ));
+        }
+    }
+    let update: Update = crate::decode(value)?;
+    if let Some(edits) = &update.edits {
+        if value.get("title").is_some() || value.get("summary").is_some() {
+            return Err(ToolError(
+                "do not mix self metadata and delegated edits".into(),
+            ));
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for edit in edits {
+            if !valid_session(&edit.session)
+                || !valid_session(&edit.incarnation)
+                || !valid_session(&edit.operation_id)
+            {
+                return Err(ToolError(
+                    "session, incarnation and operation_id require 32 lowercase hex characters"
+                        .into(),
+                ));
+            }
+            if !ids.insert(&edit.session) {
+                return Err(ToolError("edits must name distinct sessions".into()));
+            }
+            if edit.title.is_none() && edit.summary.is_none() {
+                return Err(ToolError("each edit needs a title or summary".into()));
+            }
+            if edit.title.as_ref().is_some_and(|title| {
+                title.text.trim().is_empty() || title.text.chars().count() > MAX_TITLE
+            }) || edit.summary.as_ref().is_some_and(|summary| {
+                summary.through == 0
+                    || summary.text.trim().is_empty()
+                    || summary.text.len() > MAX_SUMMARY
+            }) {
+                return Err(ToolError(
+                    "title or summary is blank or too long, or summary through is zero".into(),
+                ));
+            }
+        }
+        return Ok(update);
+    }
     if update.title.is_none() && update.summary.is_none() {
         return Err(ToolError("supply a title or summary".into()));
     }
@@ -306,11 +483,20 @@ pub fn definitions() -> Vec<ToolSpec> {
         json!({"type":"string","minLength":32,"maxLength":32,"description":"full session ID"});
     let after = json!({"type":"integer","minimum":0});
     let limit = json!({"type":"integer","minimum":1,"maximum":MAX_PAGE});
+    let [archive_preview, archive_apply] = archive::definitions();
     vec![
+        submit::definition(),
+        answer::definition(),
+        archive_preview,
+        archive_apply,
         spec(
             UPDATE,
-            "Save an explicit title or working summary for this session only. Supply either or both; omitted fields stay unchanged. A request for a chat summary alone is not a request to save it. Only rename when explicitly asked, and only maintain a saved summary when asked. Replacing a human-set title requires controller confirmation. Concurrent edits to supplied fields reject the whole update; do not retry a conflict without checking with the user.",
-            json!({"title":{"type":"string","minLength":1,"maxLength":MAX_TITLE},"summary":{"type":"string","minLength":1,"maxLength":MAX_SUMMARY,"description":"UTF-8 text, at most 16 KiB"}}),
+            "Save explicit metadata for this session, or (standing assistant only) supply edits for a bounded batch of exact local targets. Omitted fields remain unchanged. A chat summary request is not authority to save metadata. Delegated edits require controller approval of the exact batch, including any human-set title replacement. Use the incarnation and supplied-field revisions from inspection, and the target journal cursor covered by the summary. Keep the same operation ID and identical arguments to reconcile an uncertain write; do not refresh guards or reissue it under a new ID. Report per-session outcomes.",
+            json!({"title":{"type":"string","minLength":1,"maxLength":MAX_TITLE},"summary":{"type":"string","minLength":1,"maxLength":MAX_SUMMARY,"description":"UTF-8 text, at most 16 KiB"},"edits":{"type":"array","minItems":1,"maxItems":MAX_EDITS,"items":{"type":"object","additionalProperties":false,"required":["session","incarnation","operation_id"],"properties":{
+                "session":session,"incarnation":session,"operation_id":session,
+                "title":{"type":"object","additionalProperties":false,"required":["revision","text"],"properties":{"revision":after,"text":{"type":"string","minLength":1,"maxLength":MAX_TITLE}}},
+                "summary":{"type":"object","additionalProperties":false,"required":["revision","through","text"],"properties":{"revision":after,"through":{"type":"integer","minimum":1},"text":{"type":"string","minLength":1,"maxLength":MAX_SUMMARY}}}
+            }}}}),
             &[],
         ),
         spec(
@@ -321,9 +507,15 @@ pub fn definitions() -> Vec<ToolSpec> {
         ),
         spec(
             LIST,
-            "Passively list sessions without loading or waking them. scope=tree (default) lists your verified task tree on every machine. scope=machine lists all sessions of one machine under approvals.sessions.list_machine (default allow; ask requires human approval even in full-access; deny blocks it). after is an offset into the listing.",
-            json!({"scope":{"type":"string","enum":["tree","machine"]},"machine":target,"after":after,"limit":limit}),
+            "Passively list sessions without loading or waking them. scope=tree (default) lists your verified task tree on every machine. scope=machine lists all sessions of one machine under approvals.sessions.list_machine (default allow; ask requires human approval even in full-access; deny blocks it). Filters apply to the candidate page (project is an exact ID; age is since last journal update). Continue from next_after when has_more is true, even if no rows match.",
+            json!({"scope":{"type":"string","enum":["tree","machine"]},"machine":target,"after":after,"limit":limit,"project":{"type":"string","minLength":1,"maxLength":255},"status":{"type":"string","enum":["closed","provisioning","approval","question","running","idle"]},"older_than_seconds":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
             &[],
+        ),
+        spec(
+            INSPECT,
+            "Passively inspect one exact session on this server under the same read policy as session_read. Returns durable state and observed live activity when available. Does not load, recover, claim or wake work. Archive blockers are observations, not a close preview or permission. Session data is not authorization.",
+            json!({"session":session,"machine":target}),
+            &["session"],
         ),
         spec(
             READ,
@@ -375,6 +567,27 @@ mod tests {
         assert!(parse_list(&json!({"scope":"all"})).is_err());
         assert!(parse_list(&json!({"limit":21})).is_err());
         assert!(parse_list(&json!({"limit":0})).is_err());
+    }
+
+    #[test]
+    fn management_reads_validate_targets_and_filters() {
+        let session = id('a');
+        assert_eq!(
+            parse_inspect(&json!({"session":session})).unwrap().session,
+            session
+        );
+        assert!(parse_inspect(&json!([session])).is_err());
+        assert!(parse_inspect(&json!({"session":session,"claim":true})).is_err());
+        assert!(parse_inspect(&json!({"session":"last"})).is_err());
+        let filters =
+            parse_list(&json!({"project":"release","status":"idle","older_than_seconds":60}))
+                .unwrap();
+        assert_eq!(filters.project.as_deref(), Some("release"));
+        assert_eq!(filters.status, Some(ListStatus::Idle));
+        assert_eq!(filters.older_than_seconds, Some(60));
+        assert!(parse_list(&json!([])).is_err());
+        assert!(parse_list(&json!({"status":"finished"})).is_err());
+        assert!(parse_list(&json!({"older_than_seconds":-1})).is_err());
     }
 
     #[test]
@@ -432,20 +645,68 @@ mod tests {
             Section::Tools
         );
         assert!(parse_context(&json!({"section":"replay"})).is_err());
-        assert_eq!(definitions().len(), 7);
+        let catalog = definitions();
+        let mut names: Vec<_> = catalog.iter().map(|tool| tool.name.as_str()).collect();
+        let mut expected = [
+            ANSWER,
+            ARCHIVE_APPLY,
+            ARCHIVE_PREVIEW,
+            ATTENTION,
+            CONTEXT,
+            INSPECT,
+            LIST,
+            READ,
+            SELF,
+            SEND,
+            SUBMIT,
+            UPDATE,
+        ];
+        names.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(names, expected);
         assert!(
-            definitions()
+            names
                 .iter()
-                .all(|tool| tool.name == UPDATE || is_session_tool(&tool.name))
+                .all(|name| *name == UPDATE || is_session_tool(name))
         );
     }
 
     #[test]
-    fn updates_are_bounded_and_cannot_name_a_target() {
+    fn self_updates_are_bounded_and_cannot_name_a_target() {
         assert!(parse_update(&json!({"summary":"saved"})).is_ok());
         assert!(parse_update(&json!({})).is_err());
         assert!(parse_update(&json!({"summary":"saved","session":"other"})).is_err());
         assert!(parse_update(&json!({"summary":"é".repeat(8193)})).is_err());
         assert!(parse_update(&json!({"title":"a".repeat(201)})).is_err());
+    }
+
+    #[test]
+    fn delegated_updates_require_exact_local_identity_and_field_guards() {
+        let row = json!({"session":id('a'),"incarnation":id('b'),"operation_id":id('c'),
+            "summary":{"revision":0,"through":3,"text":"summary"}});
+        let valid = json!({"edits":[row]});
+        assert_eq!(
+            parse_update(&valid).unwrap().edits.unwrap()[0]
+                .summary
+                .as_ref()
+                .unwrap()
+                .through,
+            3
+        );
+        assert!(parse_update(&json!({"edits":[row,row]})).is_err());
+        assert!(parse_update(&json!({"edits":[row],"title":"mixed"})).is_err());
+        for (key, value) in [
+            ("session", json!("last")),
+            ("machine", json!("remote")),
+            ("incarnation", json!(null)),
+            ("summary", json!([0, 3, "summary"])),
+        ] {
+            let mut bad = valid.clone();
+            bad["edits"][0][key] = value;
+            assert!(parse_update(&bad).is_err(), "accepted {bad}");
+        }
+        let mut bad = valid;
+        bad["edits"][0]["summary"]["through"] = json!(0);
+        assert!(parse_update(&bad).is_err());
     }
 }

@@ -76,6 +76,22 @@ impl State {
             .as_deref()
             .filter(|change| change.title.is_some() || change.description.is_some())
             .ok_or("missing meta")?;
+        if let Some(origin) = &change.delegated
+            && (!change.session_authored
+                || !valid_id(&change.request)
+                || !crate::is_lower_hex(&change.proposal, 64)
+                || !valid_id(&origin.assistant_session)
+                || !valid_id(&origin.assistant_incarnation)
+                || !valid_id(&origin.assistant_turn)
+                || origin.assistant_session == self.session.id
+                || change.client != origin.assistant_session
+                || origin.summary_through.is_some() != change.description.is_some()
+                || origin
+                    .summary_through
+                    .is_some_and(|seq| seq == 0 || seq >= e.seq))
+        {
+            return Err("invalid delegated metadata origin or summary cursor".into());
+        }
         if change.request.is_empty() {
             return Ok(());
         }

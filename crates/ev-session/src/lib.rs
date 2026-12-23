@@ -87,6 +87,7 @@ impl RuntimeFactory for ev_provider::Factory {
     }
 }
 pub type Changed = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub type ArchiveTerminalIdle = Arc<dyn Fn(&Arc<Session>) -> bool + Send + Sync>;
 pub type ToolExtensions =
     Arc<dyn Fn(&Session) -> Vec<Arc<dyn ev_tools::ToolExtension>> + Send + Sync>;
 #[derive(Clone)]
@@ -111,6 +112,10 @@ pub struct Config {
     pub github: Option<Arc<github::Service>>,
     pub remote_children: Option<Arc<dyn RemoteChildren>>,
     pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
+    /// The authoritative owner domain, when configured by the server.
+    pub owner_domain: Option<ev_protocol::OwnerDomain>,
+    /// Must be nonblocking: called under the session owner to verify no terminal is reserved.
+    pub archive_terminal_idle: Option<ArchiveTerminalIdle>,
     /// Where pod sessions' pods run.
     pub(crate) pods: Arc<dyn Pods>,
     /// How long a loaded session stays idle before the background sweep
@@ -148,6 +153,8 @@ impl Config {
             github: None,
             remote_children: None,
             machine: None,
+            owner_domain: None,
+            archive_terminal_idle: None,
             pods: Arc::new(Compute::installed()),
             unload_after: UNLOAD_AFTER,
             config_directory,
@@ -1448,6 +1455,8 @@ struct Inner {
     state: AuthoritativeState,
     journal: Journal,
     controller: String,
+    /// Changes on each control transfer, even if the old client returns.
+    controller_revision: u64,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
     turn_goal: Option<String>,
@@ -1739,6 +1748,7 @@ impl Session {
                 state: AuthoritativeState::default(),
                 journal,
                 controller: String::new(),
+                controller_revision: 0,
                 next_subscriber: 0,
                 cancel: None,
                 turn_goal: None,
@@ -2006,6 +2016,9 @@ impl Session {
     }
     fn claim_locked(&self, owner: &mut Inner, client: &str) {
         let changed = owner.controller != client;
+        if changed {
+            owner.controller_revision += 1;
+        }
         client.clone_into(&mut owner.controller);
         lock(&self.subscribers).active = std::time::Instant::now();
         self.summary_changed();
@@ -2120,6 +2133,11 @@ impl Session {
         mut change: MetaChange,
         expected: Option<&MetaExpect>,
     ) -> Result<(u64, Option<TitleEdit>)> {
+        if change.session_authored || change.delegated.is_some() || !change.proposal.is_empty() {
+            return Err(SessionError::invalid(
+                "metadata authorship is set by the owner",
+            ));
+        }
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         if !change.request.is_empty() && !ev_protocol::is_lower_hex(&change.request, 32) {
@@ -2480,7 +2498,65 @@ impl Session {
     }
     fn answer_raw(&self, client: &str, answer: Value, take_control: bool) -> Result<()> {
         let mut owner = lock(&self.inner);
-        let transfer = self.admit_with_control(&owner, client, take_control)?;
+        self.answer_locked(&mut owner, client, answer, take_control)
+    }
+
+    /// Answer only the blocking question observed on the named turn and incarnation.
+    #[cfg(test)]
+    pub(crate) fn answer_blocking_guarded(
+        &self,
+        client: &str,
+        expected_incarnation: &str,
+        turn: &str,
+        answer: ev_protocol::Answer,
+    ) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        self.answer_blocking_locked(
+            &mut owner,
+            client,
+            expected_incarnation,
+            turn,
+            serde_json::to_value(answer)?,
+        )
+    }
+
+    fn answer_blocking_locked(
+        &self,
+        owner: &mut Inner,
+        client: &str,
+        expected_incarnation: &str,
+        turn: &str,
+        answer: Value,
+    ) -> Result<()> {
+        input::check_incarnation(
+            owner,
+            Some(expected_incarnation),
+            "session_incarnation_mismatch",
+        )?;
+        if turn.is_empty() || owner.state.turn.as_deref() != Some(turn) {
+            return Err(SessionError::conflict(
+                "the turn changed; reload before answering",
+            ));
+        }
+        let question = text(&answer, "question");
+        if question.is_empty()
+            || owner.state.question.as_ref().map(|q| text(q, "id")) != Some(question)
+        {
+            return Err(SessionError::conflict(
+                "answer for a question that does not wait",
+            ));
+        }
+        self.answer_locked(owner, client, answer, false)
+    }
+
+    fn answer_locked(
+        &self,
+        owner: &mut Inner,
+        client: &str,
+        answer: Value,
+        take_control: bool,
+    ) -> Result<()> {
+        let transfer = self.admit_with_control(owner, client, take_control)?;
         let question = text(&answer, "question");
         let matches = |e: &Value| {
             text(e, "type") == "answer"
@@ -2499,7 +2575,7 @@ impl Session {
         }
         if take_control && owner.broken.is_some() {
             let other_pending = owner.state.approval.is_some();
-            return self.repair_decision(&mut owner, other_pending, matches);
+            return self.repair_decision(owner, other_pending, matches);
         }
         let queries: Vec<ev_protocol::Query> = serde_json::from_value(
             owner
@@ -2512,7 +2588,7 @@ impl Session {
         let typed: ev_protocol::Answer = serde_json::from_value(answer.clone())?;
         questions::validate_answer(&queries, &typed)?;
         self.append(
-            &mut owner,
+            owner,
             "answer",
             "answer",
             answer.clone(),
@@ -2520,7 +2596,7 @@ impl Session {
         )?;
         owner.answer = Some(answer);
         if transfer {
-            self.claim_locked(&mut owner, client);
+            self.claim_locked(owner, client);
         }
         self.changed.notify_all();
         Ok(())

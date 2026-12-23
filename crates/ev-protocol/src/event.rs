@@ -152,8 +152,10 @@ pub const CODEMODE_FORBIDDEN: &[&str] = &[
     "report_bug",
     "session_self",
     "session_list",
+    "session_inspect",
     "session_read",
     "session_send",
+    "session_submit",
     "session_attention",
     "session_context",
     "session_update",
@@ -648,12 +650,26 @@ pub struct MetaChange {
     /// Set by the native tool, never by an HTTP client.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub session_authored: bool,
+    /// Set by the owner for an approved cross-session edit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegated: Option<DelegatedMeta>,
     /// Digest of the original native proposal, including any unchanged fields.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub proposal: String,
     /// The request that made the change; a repeat answers this record.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub request: String,
+}
+
+/// Server-recorded origin of a delegated edit. `MetaChange.client` also
+/// names the assistant session, not a controller credential.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DelegatedMeta {
+    pub assistant_session: String,
+    pub assistant_incarnation: String,
+    pub assistant_turn: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_through: Option<u64>,
 }
 
 /// What people set of a session; it wins over the label routine's.
@@ -670,6 +686,10 @@ pub struct Meta {
     pub description_revision: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub title_session_authored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_delegated: Option<DelegatedMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_delegated: Option<DelegatedMeta>,
 }
 
 impl Meta {
@@ -685,12 +705,15 @@ impl Meta {
         };
         if field(&mut self.title, &mut self.title_revision, &change.title) {
             self.title_session_authored = change.session_authored && self.title.is_some();
+            self.title_delegated.clone_from(&change.delegated);
         }
-        field(
+        if field(
             &mut self.description,
             &mut self.description_revision,
             &change.description,
-        );
+        ) {
+            self.summary_delegated.clone_from(&change.delegated);
+        }
     }
 }
 
@@ -799,6 +822,17 @@ pub struct Input {
 // message without `from` is a person's.
 /// A parent session's task or stop request.
 pub const INPUT_FROM_PARENT: &str = "parent";
+/// Prefix of server-authored delegated input: assistant session/incarnation.
+pub const INPUT_FROM_DELEGATED_PREFIX: &str = "delegated/";
+
+/// Decode the immutable server-owned source of a delegated input.
+pub fn delegated_input_source(from: &str) -> Option<(&str, &str)> {
+    let (session, incarnation) = from
+        .strip_prefix(INPUT_FROM_DELEGATED_PREFIX)?
+        .split_once('/')?;
+    (crate::is_lower_hex(session, 32) && crate::is_lower_hex(incarnation, 32))
+        .then_some((session, incarnation))
+}
 /// Server-owned receipt of an explicit shell command, never ordinary input.
 pub const INPUT_FROM_HUMAN_SHELL: &str = "human_shell";
 /// A shell receipt was handed to its dedicated worker.

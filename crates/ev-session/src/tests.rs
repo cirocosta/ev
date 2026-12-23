@@ -1901,13 +1901,22 @@ fn native_question_schema_accepts_model_output_and_records_answer() {
     let (root, manager, session) = fixture(&script);
     session.submit("client", input("ask a question")).unwrap();
     wait(|| session.info()["status"] == "question");
-    let question = session.info()["question"].clone();
+    let info = session.info();
+    let question = info["question"].clone();
+    let answer: ev_protocol::Answer = serde_json::from_value(
+        json!({"question":question["id"],"answers":[{"text":"small","options":[]}]}),
+    )
+    .unwrap();
+    let incarnation = info["incarnation"].as_str().unwrap();
+    let turn = info["turn"].as_str().unwrap();
+    assert!(
+        session
+            .answer_blocking_guarded("client", incarnation, "stale-turn", answer.clone())
+            .is_err()
+    );
+    assert_eq!(session.info()["question"]["id"], question["id"]);
     session
-        .answer_raw(
-            "client",
-            json!({"question":question["id"],"answers":[{"text":"small","options":[]}]}),
-            false,
-        )
+        .answer_blocking_guarded("client", incarnation, turn, answer)
         .unwrap();
     done(&session);
     let requests = lock(&script.requests);
