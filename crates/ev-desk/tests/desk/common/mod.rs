@@ -857,6 +857,26 @@ impl ev_live::Source for Fixture {
         })
     }
 
+    fn request_labels(
+        &self,
+        _session: SessionKey,
+        edit: ev_protocol::session_labels::SetLabels,
+        _route: ev_live::DirectoryRoute,
+    ) -> ev_live::BoxFuture<
+        'static,
+        Result<ev_protocol::session_labels::Receipt, ev_live::RequestError>,
+    > {
+        let receipt = ev_protocol::session_labels::Receipt {
+            request_id: edit.request_id.clone(),
+            revision: edit.expected_revision + 1,
+            current_revision: edit.expected_revision + 1,
+            labels: edit.labels.clone(),
+        };
+        let command = ev_live::Command::SetLabels(edit);
+        self.commands.lock().expect("commands").push(command);
+        Box::pin(async { Ok(receipt) })
+    }
+
     fn git_review(
         &self,
         _machine: Arc<str>,

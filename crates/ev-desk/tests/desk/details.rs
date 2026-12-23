@@ -1696,3 +1696,46 @@ fn keyboard_title_activation_opens_without_submitting() {
         assert_eq!(metas(&bus), ["replacement"]);
     }
 }
+
+/// Opens the labels' editor by its `caption`, replaces its text with
+/// `text` and returns what was sent.
+fn relabel(
+    rig: &mut Rig,
+    bus: &common::Bus,
+    caption: &str,
+    text: &str,
+) -> ev_protocol::session_labels::SetLabels {
+    let open = node_from(rig, caption, 272.0).expect("the labels");
+    click_at(rig, open);
+    assert!(labelled(rig, "Labels separated by commas"), "the editor");
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text(text);
+    rig.enter(false);
+    rig.settle("the labels reached the source", |_| !bus.sent().is_empty());
+    match bus.sent().pop() {
+        Some(Command::SetLabels(edit)) => edit,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_session_without_an_incarnation_can_be_labelled() {
+    let journal = session_with_title().replace(r#""incarnation":"fixture-life","#, "");
+    assert!(!journal.contains("incarnation"));
+    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
+    let edit = relabel(&mut rig, &bus, "Add labels", "release");
+    assert_eq!(edit.expected_incarnation, "");
+    assert_eq!(edit.labels[0].name, "release");
+}
+
+#[test]
+fn a_closed_session_can_be_labelled() {
+    let journal = format!(
+        "{}\n{}",
+        session_with_title(),
+        r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"close"}"#
+    );
+    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
+    let edit = relabel(&mut rig, &bus, "Add labels", "release");
+    assert_eq!(edit.expected_incarnation, "fixture-life");
+}

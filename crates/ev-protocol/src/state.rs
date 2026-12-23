@@ -219,10 +219,9 @@ impl State {
         let edit = e.labels_set.as_deref().ok_or("missing label set")?;
         if self.session.companion.is_some()
             || !valid_id(&edit.request_id)
-            || !valid_id(&edit.expected_incarnation)
-            || self.session.incarnation.as_deref() != Some(&edit.expected_incarnation)
+            || self.session.incarnation.as_deref().unwrap_or_default() != edit.expected_incarnation
         {
-            return Err("label edit requires a request id and the session incarnation".into());
+            return Err("label edit requires a request id and the recorded incarnation".into());
         }
         if edit.expected_revision != self.label_revision() || edit.expected_revision == u64::MAX {
             return Err("label revision changed".into());

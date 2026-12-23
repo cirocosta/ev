@@ -472,3 +472,41 @@ async fn a_migrated_label_is_committed_under_its_project_name() {
     }
     app.sessions.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn a_session_without_an_incarnation_can_be_labelled() {
+    let (_root, app) = fixture(true);
+    let id = "1".repeat(32);
+    let other = "2".repeat(32);
+    for id in [&id, &other] {
+        let create = json!({"id":id,"general":true});
+        write(&app, "POST", "/v1/sessions", &create, StatusCode::OK).await;
+    }
+    app.sessions.unload_idle(Duration::ZERO);
+    // as journals were before incarnations were recorded.
+    let journal = app.config.state_dir.join(format!("sessions/{id}.jsonl"));
+    let mut events = journal_events(&app, &id);
+    events[0]["session"]
+        .as_object_mut()
+        .unwrap()
+        .remove("incarnation");
+    let lines = events.iter().map(|event| format!("{event}\n"));
+    std::fs::write(&journal, lines.collect::<String>()).unwrap();
+
+    let release = json!([{"id":"a".repeat(32),"name":"release"}]);
+    let path = format!("/v1/sessions/{id}");
+    let labels_path = format!("{path}/labels");
+    let mut edit = json!({"request_id":"c".repeat(32),"expected_incarnation":"d".repeat(32),
+        "expected_revision":0,"labels":release});
+    write(&app, "PUT", &labels_path, &edit, StatusCode::CONFLICT).await;
+    edit["expected_incarnation"] = json!("");
+    write(&app, "PUT", &labels_path, &edit, StatusCode::OK).await;
+    // the journal replays and the retry is recognized.
+    write(&app, "PUT", &labels_path, &edit, StatusCode::OK).await;
+    assert_eq!(get(&app, &path).await["labels"], release);
+    // a recorded incarnation is still required.
+    edit["expected_revision"] = json!(0);
+    let path = format!("/v1/sessions/{other}/labels");
+    write(&app, "PUT", &path, &edit, StatusCode::CONFLICT).await;
+    app.sessions.shutdown().unwrap();
+}
