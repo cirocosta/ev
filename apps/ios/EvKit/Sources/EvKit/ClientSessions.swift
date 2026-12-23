@@ -29,11 +29,14 @@ public extension EvClient {
         case directory(String)
     }
 
-    /// Creates a session on this server's machine.
+    /// Creates a session on this server's machine. `labels` are for a
+    /// server that keeps them: left out and empty are two different
+    /// requests, so a retry says what the first try said.
     func createSession(
         id: String = EvID.make(),
         place: Place,
         project: String? = nil,
+        labels: [SessionLabel]? = nil,
         permissions: String? = nil,
         provider: String? = nil,
         model: String? = nil,
@@ -41,6 +44,7 @@ public extension EvClient {
     ) async throws -> SessionInfo {
         struct Body: Encodable {
             var projectID: String?
+            var labels: [SessionLabel]?
             var id: String
             var cwd: String
             var general: Bool?
@@ -51,12 +55,12 @@ public extension EvClient {
 
             enum CodingKeys: String, CodingKey {
                 case projectID = "project_id"
-                case id, cwd, general, permissions, provider, model, effort
+                case labels, id, cwd, general, permissions, provider, model, effort
             }
         }
         let nonempty = { (s: String?) in s.flatMap { $0.isEmpty ? nil : $0 } }
         var body = Body(
-            projectID: nonempty(project), id: id, cwd: "",
+            projectID: nonempty(project), labels: labels, id: id, cwd: "",
             permissions: nonempty(permissions), provider: nonempty(provider),
             model: nonempty(model), effort: nonempty(effort)
         )

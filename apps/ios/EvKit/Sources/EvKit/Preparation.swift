@@ -110,6 +110,7 @@ public extension EvClient {
         from repositories: [Repository],
         issues: [GitHubIssueInput] = [],
         project: String? = nil,
+        labels: [SessionLabel]? = nil,
         permissions: String? = nil,
         provider: String? = nil,
         model: String? = nil,
@@ -121,6 +122,7 @@ public extension EvClient {
             "inputs": Self.sessionInputs(repositories, issues: issues),
         ]
         body["project_id"] = nonempty(project)
+        body["labels"] = labels.map { $0.map { ["id": $0.id, "name": $0.name] } }
         var settings: [String: String] = [:]
         settings["permissions"] = nonempty(permissions)
         settings["provider"] = nonempty(provider)

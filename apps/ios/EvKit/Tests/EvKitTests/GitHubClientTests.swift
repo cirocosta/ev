@@ -234,7 +234,7 @@ private func logJSON(attempt: Int, job: Int, text: String) -> Data {
     }
 }
 
-private extension URLRequest {
+extension URLRequest {
     /// URLSession hands a protocol the body as a stream.
     func bodyStreamData() -> Data {
         guard let stream = httpBodyStream else { return Data() }

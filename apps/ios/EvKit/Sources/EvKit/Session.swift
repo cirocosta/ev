@@ -61,6 +61,10 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// How the session's goal stands, as the server names it (`working`,
     /// `paused`, `blocked`, `complete`, ...); empty with no goal.
     public var goal: String
+    /// The names a person groups it under, in the order they are read, and
+    /// the revision an edit of them is checked against.
+    public var labels: [SessionLabel]
+    public var labelRevision: UInt64
     /// The name of `projectID`, which the session list fills in from
     /// `GET /v1/projects`.
     public var projectName = ""
@@ -202,6 +206,8 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         general = c.lenient(.general, false)
         assistant = c.lenient(.assistant, nil)
         goal = c.lenient(.goal, Standing()).status ?? ""
+        labels = c.lenient(.labels, [SessionLabel]()).byName
+        labelRevision = c.lenient(.labelRevision, 0)
         struct Volume: Decodable {
             struct Input: Decodable { var name: String }
             var inputs: [Input]
@@ -240,7 +246,8 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         case id, cwd, title, status, created, updated, controller, repo, provider, model, effort
         case permissions, turn, activity, queued, meta, label, parent, archive, approval, question
         case proposal
-        case general, assistant, volume, provisioning, ended, goal, incarnation
+        case general, assistant, volume, provisioning, ended, goal, incarnation, labels
+        case labelRevision = "label_revision"
         case lastSeq = "last_seq"
         case projectID = "project_id"
         case waitingQuestion = "waiting_question"
@@ -374,6 +381,11 @@ public struct ServerInfo: Decodable, Sendable {
     /// Whether the server keeps an assistant.
     public var hasAssistant: Bool {
         capabilities.contains("assistant-v1")
+    }
+
+    /// Whether the server keeps labels on sessions, and takes edits of them.
+    public var hasSessionLabels: Bool {
+        capabilities.contains("session-labels-v1")
     }
 
     /// Whether guarded session writes are supported by this API version.
