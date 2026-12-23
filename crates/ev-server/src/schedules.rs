@@ -1,10 +1,17 @@
-//! Server-owned locations for durable interval schedules.
+//! Interval schedules: where they are stored, their workers and their routes.
 
+use crate::error::ServerError;
+use ev_session::{
+    Manager,
+    interval_runner::{IntervalRunner, PutOff},
+};
+use ev_store::interval::{Record, Store};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Allocate the stable store location beneath an existing private state directory.
 /// The state directory and its ancestors must already be durable.
-pub fn store(state_dir: &Path, id: &str) -> ev_store::Result<ev_store::interval::Store> {
+pub fn store(state_dir: &Path, id: &str) -> ev_store::Result<Store> {
     if !ev_protocol::peer::valid_session(id) {
         return Err(ev_store::Error::Invalid("invalid schedule id".into()));
     }
@@ -14,16 +21,8 @@ pub fn store(state_dir: &Path, id: &str) -> ev_store::Result<ev_store::interval:
     // Sync even when the directory already exists: another allocator may have
     // created it without yet making its directory entry durable.
     ev_store::fs::sync(state_dir)?;
-    Ok(ev_store::interval::Store::open(
-        directory.join(format!("{id}.json")),
-    ))
+    Ok(Store::open(directory.join(format!("{id}.json"))))
 }
-
-use ev_session::{
-    Manager,
-    interval_runner::{IntervalRunner, PutOff},
-};
-use std::sync::Arc;
 
 /// Every run is an unattended model turn, so how often, for how long and how
 /// many at once are bounded.
@@ -56,7 +55,7 @@ fn active(state_dir: &Path, now: i64) -> ev_store::Result<usize> {
         if path
             .extension()
             .is_some_and(|extension| extension == "json")
-            && let Ok(Some(record)) = ev_store::interval::Store::open(path).read()
+            && let Ok(Some(record)) = Store::open(path).read()
             && record.active_target(now).is_some()
         {
             count += 1;
@@ -114,7 +113,7 @@ impl Runners {
         &self,
         id: &str,
         manager: &Arc<Manager>,
-        store: ev_store::interval::Store,
+        store: Store,
         now: i64,
     ) -> ev_store::Result<bool> {
         let mut state = self.state.lock().unwrap();
@@ -137,7 +136,7 @@ impl Runners {
         runners: &mut std::collections::HashMap<String, IntervalRunner>,
         id: &str,
         manager: &Arc<Manager>,
-        store: ev_store::interval::Store,
+        store: Store,
     ) -> Option<IntervalRunner> {
         if runners.get(id).is_some_and(IntervalRunner::wake) {
             return None;
@@ -151,14 +150,14 @@ impl Runners {
         &self,
         id: &str,
         manager: &Arc<Manager>,
-        store: ev_store::interval::Store,
+        store: Store,
         edit: ev_store::interval::Revision,
         now: i64,
-    ) -> Result<u64, crate::error::ServerError> {
+    ) -> Result<u64, ServerError> {
         let mut state = self.state.lock().unwrap();
         let runners = state
             .as_mut()
-            .ok_or_else(|| crate::error::ServerError::conflict("schedule runner is unavailable"))?;
+            .ok_or_else(|| ServerError::conflict("schedule runner is unavailable"))?;
         // Shutdown takes this registry before stopping its workers. A new
         // edit cannot commit after shutdown wins the fence.
         let revision = store.revise(edit, now)?;
@@ -201,20 +200,30 @@ fn passive_directory(state: &Path) -> ev_store::Result<Option<std::path::PathBuf
     }
 }
 
-fn current_time() -> Result<i64, crate::error::ServerError> {
+fn not_found() -> ServerError {
+    ServerError::not_found("schedule not found")
+}
+
+/// Open a stored schedule without creating storage for an unknown one.
+fn existing(state_dir: &Path, id: &str) -> Result<(Store, Record), ServerError> {
+    if !ev_protocol::peer::valid_session(id) {
+        return Err(ev_store::Error::Invalid("invalid schedule id".into()).into());
+    }
+    let directory = passive_directory(state_dir)?.ok_or_else(not_found)?;
+    let store = Store::open(directory.join(format!("{id}.json")));
+    let record = store.read()?.ok_or_else(not_found)?;
+    Ok((store, record))
+}
+
+fn current_time() -> Result<i64, ServerError> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .ok_or_else(|| crate::error::ServerError::internal("system clock out of range"))
+        .ok_or_else(|| ServerError::internal("system clock out of range"))
 }
 
-fn status_row(
-    id: &str,
-    record: &ev_store::interval::Record,
-    now: i64,
-    put_off: Option<&PutOff>,
-) -> serde_json::Value {
+fn status_row(id: &str, record: &Record, now: i64, put_off: Option<&PutOff>) -> serde_json::Value {
     let terms = record.terms();
     serde_json::json!({
         "id": id,
@@ -258,7 +267,7 @@ pub(crate) fn list(call: &crate::routes::Call) -> crate::routes::Reply {
             next_after = ids.last().cloned();
         }
         for id in ids {
-            match ev_store::interval::Store::open(directory.join(format!("{id}.json"))).read() {
+            match Store::open(directory.join(format!("{id}.json"))).read() {
                 Ok(Some(record)) => {
                     let put_off = call.app.schedule_runners.put_off(&id);
                     rows.push(status_row(&id, &record, now, put_off.as_ref()));
@@ -280,14 +289,7 @@ pub(crate) fn list(call: &crate::routes::Call) -> crate::routes::Reply {
 
 pub(crate) fn status(call: &crate::routes::Call) -> crate::routes::Reply {
     let id = call.param(0);
-    if !ev_protocol::peer::valid_session(id) {
-        return Err(ev_store::Error::Invalid("invalid schedule id".into()).into());
-    }
-    let not_found = || crate::error::ServerError::not_found("schedule not found");
-    let directory = passive_directory(&call.app.config.state_dir)?.ok_or_else(not_found)?;
-    let record = ev_store::interval::Store::open(directory.join(format!("{id}.json")))
-        .read()?
-        .ok_or_else(not_found)?;
+    let (_, record) = existing(&call.app.config.state_dir, id)?;
     let observations = call.app.sessions.interval_history(&record.history);
     let history: Vec<_> = record
         .history
@@ -303,75 +305,57 @@ pub(crate) fn status(call: &crate::routes::Call) -> crate::routes::Reply {
 
 pub(crate) fn delete(call: &crate::routes::Call) -> crate::routes::Reply {
     let id = call.param(0);
-    let store = store(&call.app.config.state_dir, id)?;
+    let (store, _) = existing(&call.app.config.state_dir, id)?;
     if !store.delete(current_time()?)? {
-        return Err(crate::error::ServerError::not_found("schedule not found"));
+        return Err(not_found());
     }
     Ok(crate::routes::json_response(serde_json::json!({"id": id})))
 }
 
+/// The revision a caller last read, so a change it has not seen is not undone.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Cancel {
+struct ObservedRevision {
     revision: u64,
 }
 
 pub(crate) fn cancel(call: &crate::routes::Call) -> crate::routes::Reply {
-    let request: Cancel = call.json()?;
+    let request: ObservedRevision = call.json()?;
     let id = call.param(0);
-    let store = store(&call.app.config.state_dir, id)?;
-    let record = store
-        .read()?
-        .ok_or_else(|| crate::error::ServerError::not_found("schedule not found"))?;
+    let (store, record) = existing(&call.app.config.state_dir, id)?;
     if record.interval.revision() != request.revision {
-        return Err(crate::error::ServerError::conflict(
-            "schedule revision changed",
-        ));
+        return Err(ServerError::conflict("schedule revision changed"));
     }
     store.revoke(&record)?;
     Ok(crate::routes::json_response(serde_json::json!({"id": id})))
 }
 
 pub(crate) fn pause(call: &crate::routes::Call) -> crate::routes::Reply {
-    let request: Cancel = call.json()?;
+    let request: ObservedRevision = call.json()?;
     let id = call.param(0);
-    let store = store(&call.app.config.state_dir, id)?;
-    let record = store
-        .read()?
-        .ok_or_else(|| crate::error::ServerError::not_found("schedule not found"))?;
+    let (store, record) = existing(&call.app.config.state_dir, id)?;
     // The clock is only used when resuming; pausing does not advance the cursor.
     store.set_paused(&record, request.revision, true, 0)?;
     Ok(crate::routes::json_response(serde_json::json!({"id": id})))
 }
 
 pub(crate) fn resume(call: &crate::routes::Call) -> crate::routes::Reply {
-    let request: Cancel = call.json()?;
+    let request: ObservedRevision = call.json()?;
     let id = call.param(0);
-    let store = store(&call.app.config.state_dir, id)?;
-    let record = store
-        .read()?
-        .ok_or_else(|| crate::error::ServerError::not_found("schedule not found"))?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| crate::error::ServerError::internal("system clock before epoch"))?;
-    let now = i64::try_from(now.as_secs())
-        .map_err(|_| crate::error::ServerError::internal("system clock out of range"))?;
+    let (store, record) = existing(&call.app.config.state_dir, id)?;
+    let now = current_time()?;
     if record
         .active_target(now)
         .is_none_or(|(_, _, revision)| revision != request.revision)
     {
-        return Err(crate::error::ServerError::conflict(
-            "schedule target or grant changed",
-        ));
+        return Err(ServerError::conflict("schedule target or grant changed"));
     }
     if !call
         .app
         .schedule_runners
         .start(id, &call.app.sessions, store.clone(), now)?
     {
-        return Err(crate::error::ServerError::conflict(
-            "schedule runner is unavailable",
-        ));
+        return Err(ServerError::conflict("schedule runner is unavailable"));
     }
     store.set_paused(&record, request.revision, false, now)?;
     Ok(crate::routes::json_response(serde_json::json!({"id": id})))
@@ -380,15 +364,8 @@ pub(crate) fn resume(call: &crate::routes::Call) -> crate::routes::Reply {
 pub(crate) fn revise(call: &crate::routes::Call) -> crate::routes::Reply {
     let request: ev_store::interval::Revision = call.json()?;
     let id = call.param(0);
-    let store = store(&call.app.config.state_dir, id)?;
-    if store.read()?.is_none() {
-        return Err(crate::error::ServerError::not_found("schedule not found"));
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .ok_or_else(|| crate::error::ServerError::internal("system clock out of range"))?;
+    let (store, _) = existing(&call.app.config.state_dir, id)?;
+    let now = current_time()?;
     check_terms(request.interval, request.expires, now)?;
     let revision = call
         .app
@@ -424,15 +401,9 @@ pub(crate) fn create(call: &crate::routes::Call) -> crate::routes::Reply {
         &request.incarnation,
         request.expires,
     )? {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|duration| i64::try_from(duration.as_secs()).ok());
-        if let Some(now) = now {
-            call.app
-                .schedule_runners
-                .start(&request.id, &call.app.sessions, store, now)?;
-        }
+        call.app
+            .schedule_runners
+            .start(&request.id, &call.app.sessions, store, current_time()?)?;
         return Ok(crate::routes::json_response(
             serde_json::json!({"id": request.id}),
         ));
@@ -441,21 +412,15 @@ pub(crate) fn create(call: &crate::routes::Call) -> crate::routes::Reply {
         .app
         .sessions
         .current_assistant_chapter()?
-        .ok_or_else(|| crate::error::ServerError::conflict("no open assistant chapter"))?;
+        .ok_or_else(|| ServerError::conflict("no open assistant chapter"))?;
     if chapter.info()["id"].as_str() != Some(request.session.as_str()) {
-        return Err(crate::error::ServerError::conflict(
-            "assistant chapter changed",
-        ));
+        return Err(ServerError::conflict("assistant chapter changed"));
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| crate::error::ServerError::internal("system clock before epoch"))?;
-    let now = i64::try_from(now.as_secs())
-        .map_err(|_| crate::error::ServerError::internal("system clock out of range"))?;
+    let now = current_time()?;
     check_terms(request.interval, request.expires, now)?;
     let creating = call.app.schedule_runners.creating.lock().unwrap();
     if active(&call.app.config.state_dir, now)? >= MAX_ACTIVE {
-        return Err(crate::error::ServerError::conflict(format!(
+        return Err(ServerError::conflict(format!(
             "there are already {MAX_ACTIVE} active schedules; cancel one first"
         )));
     }

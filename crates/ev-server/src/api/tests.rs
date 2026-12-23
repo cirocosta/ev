@@ -2168,7 +2168,7 @@ async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
 }
 
 #[tokio::test]
-async fn schedule_status_is_authenticated_and_read_only() {
+async fn schedule_status_is_read_only() {
     let (_root, app) = fixture(true);
     let id = "a".repeat(32);
     let path = format!("/v1/schedules/{id}");
@@ -2178,18 +2178,6 @@ async fn schedule_status_is_authenticated_and_read_only() {
         StatusCode::NOT_FOUND
     );
     assert!(!directory.exists());
-    let (_network_root, network) = fixture(false);
-    let denied = crate::router(network.clone())
-        .oneshot(
-            Request::get(&path)
-                .header("X-Ev-Client", "schedule-test")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-    network.sessions.shutdown().unwrap();
     let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
     store.create(2_000_000_000, 60, 1).unwrap();
     let before = store.read().unwrap();
@@ -2204,7 +2192,7 @@ async fn schedule_status_is_authenticated_and_read_only() {
 }
 
 #[tokio::test]
-async fn schedule_pause_is_authenticated_and_revision_guarded() {
+async fn schedule_pause_is_revision_guarded() {
     let (_root, app) = fixture(true);
     let id = "c".repeat(32);
     let path = format!("/v1/schedules/{id}/pause");
@@ -2218,18 +2206,6 @@ async fn schedule_pause_is_authenticated_and_revision_guarded() {
         StatusCode::CONFLICT
     );
     assert_eq!(store.read().unwrap().unwrap(), before);
-    let (_root, network) = fixture(false);
-    let denied = crate::router(network.clone())
-        .oneshot(
-            Request::post(&path)
-                .header("X-Ev-Client", "schedule-test")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"revision":2}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         request(app.clone(), "POST", &path, r#"{"revision":2}"#)
             .await
@@ -2241,7 +2217,6 @@ async fn schedule_pause_is_authenticated_and_revision_guarded() {
         serde_json::to_value(&record.interval).unwrap()["paused"],
         true
     );
-    network.sessions.shutdown().unwrap();
     app.sessions.shutdown().unwrap();
 }
 
@@ -2267,18 +2242,6 @@ async fn schedule_resume_requires_current_grant_and_revision() {
     let record = store.read().unwrap().unwrap();
     store.set_paused(&record, 2, true, 0).unwrap();
     let before = store.read().unwrap().unwrap();
-    let (_root, network) = fixture(false);
-    let denied = crate::router(network.clone())
-        .oneshot(
-            Request::post(&path)
-                .header("X-Ev-Client", "schedule-test")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"revision":2}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         request(app.clone(), "POST", &path, r#"{"revision":1}"#)
             .await
@@ -2333,7 +2296,6 @@ async fn schedule_resume_requires_current_grant_and_revision() {
         StatusCode::CONFLICT
     );
     assert_eq!(store.read().unwrap().unwrap(), expired);
-    network.sessions.shutdown().unwrap();
     app.sessions.shutdown().unwrap();
 }
 
@@ -2370,24 +2332,11 @@ async fn schedule_cancel_checks_revision_and_revokes() {
         StatusCode::OK
     );
     assert!(store.read().unwrap().unwrap().active_target(1).is_none());
-    let (_root, network) = fixture(false);
-    let denied = crate::router(network.clone())
-        .oneshot(
-            Request::post(&path)
-                .header("X-Ev-Client", "schedule-test")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"revision":2}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-    network.sessions.shutdown().unwrap();
     app.sessions.shutdown().unwrap();
 }
 
 #[tokio::test]
-async fn schedule_revise_is_authenticated_revision_guarded_and_replayable() {
+async fn schedule_revise_is_revision_guarded_and_replayable() {
     let (_root, app) = fixture(true);
     // a schedule may last a year at most, so these follow the clock.
     let base = unix_now() + 3600;
@@ -2416,19 +2365,6 @@ async fn schedule_revise_is_authenticated_revision_guarded_and_replayable() {
     );
     let revise = format!("{path}/revise");
     let edit = json!({"revision":1,"first_due":base + 10,"interval":90,"instruction":"after","expires":base + 86401});
-    let (_network_root, network) = fixture(false);
-    let denied = crate::router(network.clone())
-        .oneshot(
-            Request::post(&revise)
-                .header("X-Ev-Client", "schedule-test")
-                .header("Content-Type", "application/json")
-                .body(Body::from(edit.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-    network.sessions.shutdown().unwrap();
     let response = request(app.clone(), "POST", &revise, &edit.to_string()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let receipt = value(response).await;
@@ -2487,19 +2423,6 @@ async fn schedule_creation_requires_the_observed_assistant() {
         "first_due":base,"interval":60,"revision":1,"instruction":"check",
         "expires":base + 86400});
     let correct = body.clone();
-    let (_network_root, network) = fixture(false);
-    let denied = crate::router(network.clone())
-        .oneshot(
-            Request::post("/v1/schedules")
-                .header("X-Ev-Client", "schedule-test")
-                .header("Content-Type", "application/json")
-                .body(Body::from(correct.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-    network.sessions.shutdown().unwrap();
     let unauthenticated = crate::router(app.clone())
         .oneshot(
             Request::post("/v1/schedules")

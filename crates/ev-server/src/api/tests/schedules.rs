@@ -292,3 +292,61 @@ async fn a_finished_or_cancelled_schedule_can_be_deleted() {
     }
     app.sessions.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn asking_about_an_unknown_schedule_leaves_no_storage() {
+    let (_root, app) = fixture(true);
+    let path = format!("/v1/schedules/{}", "a".repeat(32));
+    let edit = r#"{"revision":1,"first_due":1,"interval":60,"expires":2,"instruction":"x"}"#;
+    for (method, action, body) in [
+        ("GET", "", ""),
+        ("DELETE", "", ""),
+        ("POST", "/cancel", r#"{"revision":1}"#),
+        ("POST", "/pause", r#"{"revision":1}"#),
+        ("POST", "/resume", r#"{"revision":1}"#),
+        ("POST", "/revise", edit),
+    ] {
+        let response = request(app.clone(), method, &format!("{path}{action}"), body).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{method} {action}"
+        );
+        assert!(
+            !app.config.state_dir.join("schedules").exists(),
+            "{method} {action}"
+        );
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn every_schedule_route_asks_who_is_calling() {
+    let (_root, app) = fixture(false);
+    let path = format!("/v1/schedules/{}", "a".repeat(32));
+    for (method, path) in [
+        ("GET", "/v1/schedules".into()),
+        ("POST", "/v1/schedules".into()),
+        ("GET", path.clone()),
+        ("DELETE", path.clone()),
+        ("POST", format!("{path}/cancel")),
+        ("POST", format!("{path}/pause")),
+        ("POST", format!("{path}/resume")),
+        ("POST", format!("{path}/revise")),
+    ] {
+        let denied = crate::router(app.clone())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(&path)
+                    .header("X-Ev-Client", "schedule-test")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+    app.sessions.shutdown().unwrap();
+}
