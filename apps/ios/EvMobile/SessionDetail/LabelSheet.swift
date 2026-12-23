@@ -104,6 +104,17 @@ struct LabelPicker: View {
                 .listRowBackground(Color.clear)
             }
             Section {
+                // a field, not the bar's search, which takes the place of
+                // Save while it is in use.
+                TextField("Find or create a label", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { choose(from: labels) }
+                    .accessibilityIdentifier("label-name")
+            }
+            .listRowBackground(Theme.raised)
+            Section {
                 // names are told apart by case, as the ids made from them are.
                 if !name.isEmpty, !labels.contains(where: { $0.name == name }) {
                     create.disabled(isFull)
@@ -122,13 +133,6 @@ struct LabelPicker: View {
             }
             .listRowBackground(Theme.raised)
         }
-        .searchable(
-            text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find or create a label"
-        )
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .submitLabel(.done)
-        .onSubmit(of: .search) { choose(from: labels) }
         // the keyboard follows a drag down and goes, as in Messages.
         .scrollDismissesKeyboard(.interactively)
         .paper()

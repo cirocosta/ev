@@ -105,11 +105,9 @@ struct SessionSheet: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Labels")
         .accessibilityValue(names.isEmpty ? "None" : names)
         .accessibilityHint("Changes the labels")
-        .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("session-labels")
     }
 
