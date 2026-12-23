@@ -1,7 +1,7 @@
 //! Workspace-preserving archive for idle, childless directory sessions only.
 use super::{
-    AppendClass, Arc, AtomicBool, ErrorCode, Inner, Manager, Ordering, Result, Session,
-    SessionError, Source, TargetGuard, ToolCall, Value, check_loaded, json, lock,
+    AppendClass, Arc, AtomicBool, ErrorCode, Inner, Manager, Ordering, Recorded, Result, Session,
+    SessionError, Source, TargetGuard, ToolCall, Value, check_loaded, json, lock, records,
 };
 use ev_tools::sessions::{ArchiveApply, ArchiveFence};
 
@@ -50,12 +50,11 @@ impl Session {
             serde_json::to_string_pretty(request)?,
         );
         let source = self.approve_delegated(call, &effect, cancel, policy)?;
-        let manager = self.manager()?;
         let results: Vec<_> = request
             .previews
             .iter()
             .map(|fence| {
-                self.apply_archive_row(&source, cancel, &manager, fence).unwrap_or_else(|error| {
+                self.apply_archive_row(&source, cancel, fence).unwrap_or_else(|error| {
                 json!({"session":fence.session,"status":"refused","message":error.message})
             })
             })
@@ -67,15 +66,14 @@ impl Session {
         &self,
         source: &Source,
         cancel: &AtomicBool,
-        manager: &Manager,
         fence: &ArchiveFence,
     ) -> Result<Value> {
-        let (target, result) = self.with_delegated_owner(
+        let applied = self.with_delegated_owner(
             source,
             cancel,
-            manager,
             (&fence.session, TargetGuard::Incarnation(&fence.incarnation)),
             crate::peers::allow_delegated_archive,
+            |found| Ok(recorded_archive(source, fence, found).map(Applied::Done)),
             |target, owner| {
                 // Archive and delete take lifecycle before inner. Never wait here.
                 let _lifecycle = target
@@ -107,9 +105,13 @@ impl Session {
                         }), AppendClass::Finalization)?;
                         Ok(owner.state.last_seq)
                     });
-                Ok((target.clone(), result))
+                Ok(Applied::Closed(target.clone(), result))
             },
         )?;
+        let (target, result) = match applied {
+            Applied::Done(row) => return Ok(row),
+            Applied::Closed(target, result) => (target, result),
+        };
         let owner = lock(&target.inner);
         match result {
             Ok(seq) => {
@@ -206,4 +208,33 @@ fn loaded(manager: &Manager, id: &str) -> Result<Arc<Session>> {
     manager.loaded(id).ok_or_else(|| {
         SessionError::unavailable("target owner is not loaded; no recovery was attempted")
     })
+}
+
+enum Applied {
+    /// Answered without writing: an earlier success, or nothing readable.
+    Done(Value),
+    Closed(Arc<Session>, Result<u64>),
+}
+
+fn recorded_archive(source: &Source, fence: &ArchiveFence, found: Recorded<'_>) -> Option<Value> {
+    let journal = match found {
+        Recorded::Unreadable(why) => {
+            return Some(
+                json!({"session":fence.session,"status":"uncertain","message":super::unreadable(&why)}),
+            );
+        }
+        Recorded::Journal(journal) if journal.is(&fence.incarnation) => journal,
+        Recorded::Journal(_) => return None,
+    };
+    records(journal.lines, &source.session)
+        .find(|record| {
+            let by = &record["archive"]["delegated"];
+            record["type"] == "archive"
+                && by["session"].as_str() == Some(&source.session)
+                && by["incarnation"].as_str() == Some(&source.incarnation)
+                && by["preview_seq"].as_u64() == Some(fence.last_seq)
+        })
+        .map(|record| {
+            json!({"session":fence.session,"status":"closed","seq":record["seq"],"workspace":"kept","duplicate":true})
+        })
 }

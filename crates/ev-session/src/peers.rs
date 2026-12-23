@@ -174,6 +174,22 @@ impl Manager {
         })
     }
 
+    /// The incarnation and records of a session's committed journal, loaded
+    /// or not.
+    pub(crate) fn passive_journal<T>(
+        &self,
+        id: &str,
+        read: impl FnOnce(Option<&str>, &[Bytes]) -> T,
+    ) -> Result<T> {
+        self.passive_project(id, |projection| match projection {
+            PassiveProjection::Loaded(owner) => read(
+                owner.state.view.session.incarnation.as_deref(),
+                owner.journal.lines(),
+            ),
+            PassiveProjection::Folded(folded) => read(folded.incarnation.as_deref(), &folded.lines),
+        })
+    }
+
     fn passive_project<T>(
         &self,
         id: &str,

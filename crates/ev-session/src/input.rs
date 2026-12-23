@@ -319,7 +319,11 @@ pub(crate) fn recorded(
     }))
 }
 
-fn check_resubmitted_input(recorded: &Value, input: &Input, plan_only: bool) -> Result<()> {
+pub(crate) fn check_resubmitted_input(
+    recorded: &Value,
+    input: &Input,
+    plan_only: bool,
+) -> Result<()> {
     if (recorded["plan_only"] == true) != plan_only {
         return Err(input_id_conflict(
             "this input id belongs to a different Plan input request",
