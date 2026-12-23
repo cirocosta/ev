@@ -384,54 +384,77 @@ impl ev_ui::FrameRequest for Frames {
 
 #[test]
 fn a_replay_waiting_for_more_rows_diffs_once_per_publish() {
-    use ev_live::session::diffs_here;
-    // the tab opens with the replay, which publishes many rows at a time
-    let params = ev_live::Params {
-        replay_events: 60_000,
-        ..calm()
-    };
-    let mut rig = Rig::new_paused(params, 1);
-    let (mut waits, mut repeated) = (0u32, 0u64);
-    let mut waited = None;
-    let started = std::time::Instant::now();
-    while !(caught_up(rig.desk())
-        && rig
-            .desk()
-            .feed()
-            .is_some_and(|f| matches!(f.snapshot().status, Status::Live)))
-    {
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(30),
-            "the replay ends"
-        );
-        let look = |rig: &mut Rig| {
-            let feed = rig.desk().feed().expect("a tab");
-            (feed.slot().generation(), feed.stale(), feed.catching())
-        };
-        let (before, _, catching) = look(&mut rig);
-        let diffs = diffs_here();
-        // one frame, which takes no wake: what it diffs is its own choice
-        rig.send(ev_host::Event::Visibility(true));
-        rig.pool.run_pending(usize::MAX);
-        rig.script.frame(rig.window);
-        let diffs = diffs_here() - diffs;
-        let (after, newer, catching_after) = look(&mut rig);
-        if before == after && newer && !catching && !catching_after {
-            // the frame judged this generation and left it waiting
-            if waited == Some(before) {
-                repeated += diffs;
-            }
-            waited = Some(before);
-            waits += 1;
-        }
-        rig.pump();
-        std::thread::sleep(std::time::Duration::from_millis(1));
+    use common::connection_display::{self as connection, Harness};
+    use ev_live::{Signal, session::diffs_here};
+
+    fn signals(lines: &str) -> impl Iterator<Item = Signal> + '_ {
+        lines
+            .lines()
+            .map(|line| Signal::Event(Box::new(serde_json::from_str(line).expect("event"))))
     }
-    assert!(waits > 0, "the replay never waited for more rows");
-    assert_eq!(
-        repeated, 0,
-        "a frame diffed again a generation it had judged"
-    );
+
+    // Let the first large replay prefix finish its worker build before the
+    // source releases any more history. Each later batch is larger than the
+    // inline threshold, but smaller than the already displayed prefix.
+    let mut initial = vec![Signal::Connected];
+    initial.extend(signals(&journal(&refs(&turns(0..120)))));
+    let mut h = Harness::with_initial(initial, |s| s.status == Status::Replaying && s.seq == 601);
+    let shown = h.rig.desk().feed().expect("feed").snapshot().clone();
+    let slot = h.slot();
+    for range in [120..160, 160..180] {
+        let seq = 1 + 5 * range.end as u64;
+        let more: Vec<_> = signals(&more_turns(range.start, &refs(&turns(range)))).collect();
+        let before = slot.generation();
+        h.hold(more).send(()).expect("release history prefix");
+        Harness::published(&slot, before, |s| {
+            s.status == Status::Replaying && s.seq == seq
+        });
+        let generation = slot.generation();
+        let additional = slot.load().rows.len() - shown.rows.len();
+        assert!(
+            additional > ev_desk::feed::view::CATCH_UP_ROWS && additional < shown.rows.len(),
+            "waiting-path size: {additional} more than {} shown",
+            shown.rows.len()
+        );
+
+        let diffs = diffs_here();
+        h.rig.send(ev_host::Event::Visibility(true));
+        assert!(h.rig.frame_once(), "first frame");
+        let feed = h.rig.desk().feed().expect("feed");
+        assert!(feed.stale() && !feed.catching() && Arc::ptr_eq(feed.snapshot(), &shown));
+        assert_eq!(
+            diffs_here() - diffs,
+            1,
+            "the new generation was judged once"
+        );
+
+        for _ in 0..8 {
+            h.rig.send(ev_host::Event::Visibility(true));
+            assert!(h.rig.frame_once(), "forced frame while waiting");
+            let feed = h.rig.desk().feed().expect("feed");
+            assert!(feed.stale() && !feed.catching() && Arc::ptr_eq(feed.snapshot(), &shown));
+            assert_eq!(slot.generation(), generation, "the source stayed held");
+        }
+        assert_eq!(
+            diffs_here() - diffs,
+            1,
+            "a frame diffed again a generation it had judged"
+        );
+    }
+
+    // The completion signal makes the retained short prefix eligible for
+    // adoption, even though the number of remaining rows is smaller.
+    h.send(vec![connection::live()], |s| s.status == Status::Live);
+    h.rig.settle("all replay rows shown", |desk| {
+        caught_up(desk)
+            && desk
+                .feed()
+                .is_some_and(|f| Arc::ptr_eq(f.snapshot(), &slot.load()))
+    });
+    let final_snap = slot.load();
+    assert_eq!(final_snap.seq, 901);
+    assert_eq!(final_snap.status, Status::Live);
+    assert!(final_snap.rows.len() > shown.rows.len());
 }
 
 #[test]
