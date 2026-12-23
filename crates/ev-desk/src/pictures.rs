@@ -153,7 +153,29 @@ impl Drop for DocumentBytes {
 }
 
 /// The diagrams laid out so far, by the key of their source.
-type Layouts = FxHashMap<ImageKey, Result<Arc<Diagram>, String>>;
+const LAYOUT_LIMIT: usize = 32;
+
+type LayoutResult = Result<Arc<Diagram>, String>;
+
+#[derive(Default)]
+struct Layouts {
+    entries: FxHashMap<ImageKey, (u64, LayoutResult)>,
+    used: u64,
+}
+
+impl Layouts {
+    fn insert(&mut self, key: ImageKey, result: LayoutResult) {
+        self.used += 1;
+        self.entries.insert(key, (self.used, result));
+    }
+
+    fn touch(&mut self, key: ImageKey) -> Option<&LayoutResult> {
+        let (used, result) = self.entries.get_mut(&key)?;
+        self.used += 1;
+        *used = self.used;
+        Some(result)
+    }
+}
 
 /// Where the layout of a diagram stands.
 #[derive(Clone)]
@@ -430,8 +452,13 @@ impl Pictures {
         row: Option<(&SessionKey, u64)>,
     ) -> (ImageKey, Layout) {
         let key = Self::layout_key(source);
-        // a layout outlives the store's one-pixel completion marker.
-        if let Some(layout) = self.cached_layout(key) {
+        // eviction must not come between the cache miss and arming the row
+        let mut layouts = self.layouts.lock();
+        if let Some(result) = layouts.touch(key) {
+            let layout = match result {
+                Ok(diagram) => Layout::Ready(Arc::clone(diagram)),
+                Err(reason) => Layout::Failed(reason.clone()),
+            };
             return (key, layout);
         }
         let (text, table) = (source.to_owned(), Arc::clone(&self.layouts));
@@ -443,19 +470,13 @@ impl Pictures {
             // the store holds pixels for a key: this stands for the layout
             Pixels::from_straight(1, 1, vec![0; 4])
         });
-        let state = match self.demand_metadata(key, row) {
-            ImageState::Ready(_) => self.cached_layout(key).unwrap_or(Layout::Pending),
+        let state = self.demand_metadata(key, row);
+        drop(layouts);
+        let layout = match state {
             ImageState::Failed(reason) => Layout::Failed(reason.to_string()),
-            ImageState::Pending { .. } => Layout::Pending,
+            _ => Layout::Pending,
         };
-        (key, state)
-    }
-
-    fn cached_layout(&self, key: ImageKey) -> Option<Layout> {
-        Some(match self.layouts.lock().get(&key)? {
-            Ok(diagram) => Layout::Ready(Arc::clone(diagram)),
-            Err(reason) => Layout::Failed(reason.clone()),
-        })
+        (key, layout)
     }
 
     #[cfg(feature = "probe")]
@@ -468,7 +489,7 @@ impl Pictures {
     #[cfg(any(test, feature = "perf"))]
     pub(crate) fn ready_layout(&self, key: ImageKey) -> Option<Arc<Diagram>> {
         let layouts = self.layouts.try_lock()?;
-        layouts.get(&key)?.as_ref().ok().map(Arc::clone)
+        layouts.entries.get(&key)?.1.as_ref().ok().map(Arc::clone)
     }
 
     pub(crate) fn attach_expanded(&self, observer: &Arc<crate::diagram::observe::Observer>) {
@@ -491,7 +512,7 @@ impl Pictures {
     /// out already: for an estimate, which starts nothing.
     pub fn laid_out_size(&self, source: &str) -> Option<(f32, f32)> {
         let key = Self::layout_key(source);
-        match self.layouts.lock().get(&key) {
+        match self.layouts.lock().touch(key) {
             Some(Ok(diagram)) => Some(diagram.size()),
             _ => None,
         }
@@ -499,10 +520,27 @@ impl Pictures {
 
     /// The diagram `key` laid out, in the colors of `dark`.
     pub fn themed(&self, key: ImageKey, dark: bool) -> Result<Arc<Themed>, String> {
-        let diagram = match self.layouts.lock().get(&key) {
-            Some(Ok(diagram)) => Arc::clone(diagram),
+        self.theme_for_tile(key, dark, None)
+    }
+
+    fn theme_for_tile(
+        &self,
+        key: ImageKey,
+        dark: bool,
+        tile: Option<ImageKey>,
+    ) -> Result<Arc<Themed>, String> {
+        // keep the layout locked until its theme is installed so eviction removes both
+        let mut layouts = self.layouts.lock();
+        let diagram = match layouts.touch(key) {
+            Some(Ok(diagram)) => diagram,
             Some(Err(reason)) => return Err(reason.clone()),
-            None => return Err("the diagram is not laid out".to_owned()),
+            None => {
+                // discard an orphaned tile's answer so a later registration can load it
+                if let Some(tile) = tile {
+                    self.store.remove(tile);
+                }
+                return Err("the diagram is not laid out".to_owned());
+            }
         };
         Ok(Arc::clone(
             self.themed
@@ -545,7 +583,7 @@ impl Pictures {
         let (col, row) = (at.0 / diagram::TILE, at.1 / diagram::TILE);
         self.store.register(key, Some((at.2, at.3)), move |_| {
             let pictures = pictures.upgrade().ok_or("the diagrams are gone")?;
-            let themed = pictures.themed(layout, dark)?;
+            let themed = pictures.theme_for_tile(layout, dark, Some(key))?;
             pixels_of(themed.tile(per_unit, col, row)?)
         });
     }
@@ -568,7 +606,11 @@ impl Pictures {
             self.store.register(key, Some((at.2, at.3)), move |_| {
                 gate.wait();
                 let pictures = pictures.upgrade().ok_or("the diagrams are gone")?;
-                pixels_of(pictures.themed(layout, dark)?.tile(per_unit, col, row)?)
+                pixels_of(
+                    pictures
+                        .theme_for_tile(layout, dark, Some(key))?
+                        .tile(per_unit, col, row)?,
+                )
             });
         }
     }
@@ -673,9 +715,48 @@ impl Pictures {
         self.rows.lock().values().map(Vec::len).sum()
     }
 
+    fn trim_layouts(&self) {
+        // rendering from a prepared chunk must not wait for the cache
+        let Some(mut layouts) = self.layouts.try_lock() else {
+            return;
+        };
+        let excess = layouts.entries.len().saturating_sub(LAYOUT_LIMIT);
+        if excess == 0 {
+            return;
+        }
+        let mut themed = self.themed.lock();
+        let waiting = self.rows.lock();
+        let mut unused = Vec::new();
+        for (&key, (used, result)) in &layouts.entries {
+            // a waiting row needs the store's completion before it can hold a layout
+            if waiting.contains_key(&key) {
+                continue;
+            }
+            let internal_refs = 1
+                + usize::from(themed.contains_key(&(key, false)))
+                + usize::from(themed.contains_key(&(key, true)));
+            // prepared chunks and expanded diagrams own their layout while they can draw it
+            if !result
+                .as_ref()
+                .is_ok_and(|diagram| Arc::strong_count(diagram) > internal_refs)
+            {
+                unused.push((*used, key));
+            }
+        }
+        unused.sort_unstable_by_key(|&(used, _)| used);
+        for (_, key) in unused.into_iter().take(excess) {
+            themed.remove(&(key, false));
+            themed.remove(&(key, true));
+            layouts.entries.remove(&key);
+            // without its layout, a ready completion marker would prevent another load
+            self.store.remove(key);
+        }
+    }
+
     /// The rows to paint again for the keys that changed since the last
     /// call, by session. a capacity wake only retries deferred metadata.
     pub fn changed(&self) -> Vec<(SessionKey, u64)> {
+        self.trim_layouts();
         self.retry_metadata();
         let mut keys = Vec::new();
         if self.store.drain_changed(&mut keys) == 0 {
@@ -781,6 +862,49 @@ mod tests {
             Pictures::tile_key(key, false, 1.0, (0, 0)),
             Pictures::tile_key(key, true, 1.0, (0, 0)),
         );
+    }
+
+    #[test]
+    fn mermaid_cache_evicts_the_oldest_unused_layout_and_its_themes() {
+        let pictures = Arc::new(Pictures::none());
+        let load = |n| {
+            let source = format!("flowchart LR\nA --> B{n}");
+            let (key, _) = pictures.layout(&source);
+            assert!(pictures.store.wait_idle(Duration::from_secs(10)));
+            let (_, Layout::Ready(diagram)) = pictures.layout(&source) else {
+                panic!("diagram {n} did not lay out");
+            };
+            (key, diagram)
+        };
+        let (visible, _painted) = load(0);
+        let (recent, _) = load(1);
+        let (old, _) = load(2);
+        let tile = Pictures::tile_key(old, false, 1.0, (0, 0));
+        pictures.register_tile(old, tile, false, 1.0, (0, 0, 64, 64));
+        for dark in [false, true] {
+            pictures.themed(old, dark).unwrap();
+        }
+        for n in 3..LAYOUT_LIMIT {
+            load(n);
+        }
+        load(1);
+        load(LAYOUT_LIMIT);
+        pictures.changed();
+        assert!(
+            pictures.ready_layout(old).is_none(),
+            "the least recently used unpinned layout should be gone"
+        );
+        assert!(pictures.ready_layout(visible).is_some());
+        assert!(pictures.ready_layout(recent).is_some());
+        assert!(pictures.themed.lock().is_empty());
+        assert!(!matches!(pictures.store.peek(old), ImageState::Ready(_)));
+        pictures.store.demand(tile);
+        assert!(pictures.store.wait_idle(Duration::from_secs(10)));
+        load(2);
+        pictures.register_tile(old, tile, false, 1.0, (0, 0, 64, 64));
+        pictures.store.demand(tile);
+        assert!(pictures.store.wait_idle(Duration::from_secs(10)));
+        assert!(matches!(pictures.store.peek(tile), ImageState::Ready(_)));
     }
 
     #[test]
