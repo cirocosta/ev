@@ -1,9 +1,9 @@
 //! Owner-local lifecycle for one explicitly authorized interval schedule.
 //!
 //! The schedule store owns the grant and the manager resolves each chapter.
-use crate::Manager;
 #[cfg(test)]
-use crate::{IntervalDispatchError, Session};
+use crate::Session;
+use crate::{IntervalDispatchError, Manager};
 use std::{
     sync::{Arc, Condvar, Mutex, Weak},
     thread::{self, JoinHandle},
@@ -26,23 +26,59 @@ pub(crate) enum Tick {
     /// Nothing is due.
     Waiting,
     Ran,
+    /// Expected to pass by itself, and cheap to try again.
     PutOff(String),
+    /// Trying again costs a journal read or more, so tries spread out.
+    Failed(String),
+}
+
+/// What the worker does after an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Retire,
+    Again,
+    Back,
+}
+
+impl From<bool> for Next {
+    fn from(active: bool) -> Self {
+        if active { Self::Again } else { Self::Retire }
+    }
+}
+
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+
+/// How long to wait after `failures` consecutive failed attempts.
+fn delay(poll: Duration, failures: u32) -> Duration {
+    if failures == 0 {
+        return poll;
+    }
+    poll.saturating_mul(1 << failures.min(16))
+        .min(MAX_BACKOFF.max(poll))
 }
 
 type Slot = Arc<Mutex<Option<PutOff>>>;
 
-/// Make one attempt at `now`. False retires the worker.
-fn attempt(manager: &Manager, store: &ev_store::interval::Store, now: i64, slot: &Slot) -> bool {
+/// Make one attempt at `now`.
+fn attempt(manager: &Manager, store: &ev_store::interval::Store, now: i64, slot: &Slot) -> Next {
     let tick = manager
         .tick_assistant_interval(store, now)
-        .unwrap_or_else(|error| Tick::PutOff(error.reason()));
-    match tick {
-        Tick::Retire => return false,
-        Tick::Waiting => {}
-        Tick::Ran => *crate::lock(slot) = None,
-        Tick::PutOff(reason) => *crate::lock(slot) = Some(PutOff { at: now, reason }),
-    }
-    true
+        .unwrap_or_else(|error| match error {
+            IntervalDispatchError::Busy => Tick::PutOff(error.reason()),
+            error => Tick::Failed(error.reason()),
+        });
+    let (next, reason) = match tick {
+        Tick::Retire => return Next::Retire,
+        Tick::Waiting => return Next::Again,
+        Tick::Ran => {
+            *crate::lock(slot) = None;
+            return Next::Again;
+        }
+        Tick::PutOff(reason) => (Next::Again, reason),
+        Tick::Failed(reason) => (Next::Back, reason),
+    };
+    *crate::lock(slot) = Some(PutOff { at: now, reason });
+    next
 }
 
 #[derive(Default)]
@@ -64,14 +100,14 @@ impl IntervalRunner {
         let slot = Arc::clone(&put_off);
         let mut runner = Self::spawn(Duration::from_secs(1), move || {
             let Some(manager) = manager.upgrade() else {
-                return false;
+                return Next::Retire;
             };
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()
                 .and_then(|d| i64::try_from(d.as_secs()).ok());
             // Conflicts and unavailable evidence defer, never issue a fresh input.
-            now.is_none_or(|now| attempt(&manager, &store, now, &slot))
+            now.map_or(Next::Again, |now| attempt(&manager, &store, now, &slot))
         });
         runner.put_off = put_off;
         runner
@@ -119,26 +155,35 @@ impl IntervalRunner {
         })
     }
 
-    fn spawn(poll: Duration, mut tick: impl FnMut() -> bool + Send + 'static) -> Self {
+    fn spawn<N: Into<Next>>(poll: Duration, mut tick: impl FnMut() -> N + Send + 'static) -> Self {
         assert!(!poll.is_zero(), "poll interval must be positive");
         let control = Arc::new((Mutex::new(Control::default()), Condvar::new()));
         let worker = Arc::clone(&control);
         let thread = thread::spawn(move || {
             let (flags, changed) = &*worker;
             let mut state = flags.lock().unwrap();
+            let mut failures = 0_u32;
             while !state.stopped {
-                state.wake = false;
+                // a wake means something changed, so try at the usual pace.
+                if std::mem::take(&mut state.wake) {
+                    failures = 0;
+                }
                 drop(state);
-                let active = tick();
+                let next: Next = tick().into();
+                failures = if next == Next::Back {
+                    failures.saturating_add(1)
+                } else {
+                    0
+                };
                 state = flags.lock().unwrap();
                 // A wake published after this tick began might follow a new
                 // revision. Observe it before retiring on the old record.
-                if !active && !state.wake {
+                if next == Next::Retire && !state.wake {
                     state.stopped = true;
                     break;
                 }
                 (state, _) = changed
-                    .wait_timeout_while(state, poll, |s| !s.stopped && !s.wake)
+                    .wait_timeout_while(state, delay(poll, failures), |s| !s.stopped && !s.wake)
                     .unwrap();
             }
         });
@@ -397,12 +442,22 @@ mod tests {
             )
             .unwrap();
         let slot = Slot::default();
-        assert!(attempt(&manager, &store, 10, &slot));
+        assert_eq!(attempt(&manager, &store, 10, &slot), Next::Again);
         let put_off = crate::lock(&slot).clone().unwrap();
         assert_eq!(put_off.at, 10);
         assert!(put_off.reason.contains("assistant"), "{}", put_off.reason);
         manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repeated_failures_back_off_up_to_a_bound() {
+        let poll = Duration::from_secs(1);
+        let waits: Vec<_> = (0..8).map(|n| delay(poll, n).as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(delay(poll, u32::MAX), MAX_BACKOFF);
+        let slow = Duration::from_secs(3600);
+        assert_eq!(delay(slow, 3), slow);
     }
 
     #[test]
