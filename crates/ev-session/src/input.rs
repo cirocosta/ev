@@ -642,6 +642,7 @@ pub(crate) fn bound_input(binding: &ev_store::interval::Binding) -> Input {
         text: binding.instruction.clone(),
         mode: "queue".into(),
         from: ev_protocol::INPUT_FROM_SCHEDULE.into(),
+        schedule: binding.schedule.clone(),
         ..Input::default()
     }
 }
@@ -731,6 +732,7 @@ mod idle_tests {
             )
             .unwrap();
         let binding = ev_store::interval::Binding {
+            schedule: "schedule".into(),
             occurrence: ev_store::interval::Occurrence {
                 due: 0,
                 expires: None,
@@ -956,6 +958,7 @@ mod idle_tests {
             )
             .unwrap();
         let binding = ev_store::interval::Binding {
+            schedule: "schedule".into(),
             occurrence: ev_store::interval::Occurrence {
                 due: 0,
                 expires: None,

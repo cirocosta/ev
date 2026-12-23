@@ -224,6 +224,7 @@ fn label(input: &Input) -> Cow<'_, str> {
         ev_protocol::INPUT_FROM_HUMAN_SHELL => "Shell command".into(),
         ev_protocol::INPUT_FROM_VOICE => "Voice input".into(),
         ev_protocol::INPUT_FROM_NOTIFICATION => "Notification".into(),
+        ev_protocol::INPUT_FROM_SCHEDULE => "Scheduled run".into(),
         "" if has_preview(&input.text) => input.text.as_str().into(),
         "" if input.attachments.len() == 1 => "1 image".into(),
         "" if !input.attachments.is_empty() => format!("{} images", input.attachments.len()).into(),
@@ -274,6 +275,7 @@ mod tests {
             voice,
             wrapped(ev_protocol::INPUT_FROM_HUMAN_SHELL),
             wrapped(ev_protocol::INPUT_FROM_GOAL),
+            wrapped(ev_protocol::INPUT_FROM_SCHEDULE),
             Input {
                 compact: true,
                 ..Input::default()
@@ -286,7 +288,7 @@ mod tests {
         assert_eq!(
             snapshot(&inputs, false, 80),
             format!(
-                "5 recorded inputs\nqueue  check the build\nqueue  Shell command\nqueue  Goal continuation\nqueue  {}\nqueue  1 image",
+                "6 recorded inputs\nqueue  check the build\nqueue  Shell command\nqueue  Goal continuation\nqueue  Scheduled run\nqueue  {}\nqueue  1 image",
                 ev_protocol::COMPACT_LABEL
             )
         );

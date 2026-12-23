@@ -819,6 +819,9 @@ pub struct Input {
     /// reads as a person's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub from: String,
+    /// The schedule behind [`INPUT_FROM_SCHEDULE`], set by the server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub schedule: String,
 }
 
 // who wrote an input's text, as its message records it in `from`; a

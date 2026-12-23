@@ -121,6 +121,8 @@ impl Interval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
+    /// The schedule this run belongs to, for the model to name.
+    pub schedule: String,
     pub occurrence: Occurrence,
     pub input_id: String,
     pub session: String,
@@ -410,6 +412,15 @@ impl Grant {
 impl Store {
     pub fn open(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
+    }
+
+    /// The record's file name, which the server makes the schedule id.
+    fn id(&self) -> String {
+        self.path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
     }
 
     pub fn read(&self) -> Result<Option<Record>> {
@@ -940,6 +951,7 @@ impl Store {
                 .take(now)
                 .ok_or_else(|| Error::Conflict("no eligible schedule occurrence".into()))?;
             let binding = Binding {
+                schedule: self.id(),
                 occurrence,
                 input_id,
                 session,
@@ -990,6 +1002,7 @@ impl Store {
             .take(now)
             .ok_or_else(|| Error::Conflict("no eligible schedule occurrence".into()))?;
         let binding = Binding {
+            schedule: self.id(),
             occurrence,
             input_id,
             session,
