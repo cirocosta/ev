@@ -215,24 +215,24 @@ struct ItemPage: View {
         } message: {
             Text(labelNotice?.summary ?? "")
         }
-        .sheet(item: $writing, onDismiss: {
-            // a merge that was refused: the page shows what is there now.
-            if merging != nil {
-                merging = nil
-                Task { await load() }
-            }
-        }) { target in
+        .sheet(item: $writing) { target in
             WriteSheet(
-                client: client, repository: repository, target: target, base: base(for: target),
-                merge: target.purpose == "merge" ? merging : nil
-            ) { _ in
-                Task {
-                    await client.forgetGitHubOpen(
-                        GitHub.ListQuery(server: server, repository: repository, kind: kind, state: "open")
-                    )
-                    await load(afterWrite: true)
-                }
+                client: client, repository: repository, target: target, base: base(for: target)
+            ) { _ in written() }
+        }
+        .sheet(item: $merging, onDismiss: { Task { await load() } }) { offer in
+            WriteSheet(client: client, repository: repository, target: target("merge"), merge: offer) { _ in
+                written()
             }
+        }
+    }
+
+    private func written() {
+        Task {
+            await client.forgetGitHubOpen(
+                GitHub.ListQuery(server: server, repository: repository, kind: kind, state: "open")
+            )
+            await load(afterWrite: true)
         }
     }
 
@@ -340,7 +340,6 @@ struct ItemPage: View {
             if displayed.isCurrent, let offer = detail.mergeOffer {
                 Button {
                     merging = offer
-                    writing = target("merge")
                 } label: {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {

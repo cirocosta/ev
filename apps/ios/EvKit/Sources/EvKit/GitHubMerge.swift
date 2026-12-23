@@ -48,7 +48,8 @@ public extension GitHub {
 
     /// A merge of the commit that was read into the branch that was read:
     /// a later push, or another base, makes the server refuse it.
-    struct MergeOffer: Hashable, Sendable {
+    struct MergeOffer: Hashable, Identifiable, Sendable {
+        public var id: Self { self }
         public let number: Int
         public let head: String
         public let base: String
