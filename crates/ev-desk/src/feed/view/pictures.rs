@@ -187,19 +187,10 @@ impl FeedTab {
     /// The ids of the rows of this feed that hold a diagram or an SVG
     /// picture: the rows a theme switch paints again.
     pub fn diagram_rows(&self) -> Vec<u64> {
-        use ev_live::RowBody;
-        use ev_live::row::model::BlockKind;
         self.list
             .rows()
             .iter()
-            .filter(|row| match &*row.body {
-                RowBody::Text(t) => match &t.kind {
-                    BlockKind::Diagram { .. } => true,
-                    BlockKind::Code { lang, .. } => &**lang == "svg",
-                    _ => false,
-                },
-                _ => false,
-            })
+            .filter(|row| paints_theme(&row.body))
             .map(|row| row.id.0)
             .collect()
     }
@@ -259,5 +250,19 @@ impl FeedTab {
         self.view
             .surface_mut()
             .set_rows(self.list.clone(), &[one(index)]);
+    }
+}
+
+/// Whether the row holds a diagram or an SVG picture, whose pixels follow
+/// the theme.
+pub(crate) fn paints_theme(body: &ev_live::RowBody) -> bool {
+    use ev_live::row::model::BlockKind;
+    let ev_live::RowBody::Text(text) = body else {
+        return false;
+    };
+    match &text.kind {
+        BlockKind::Diagram { .. } => true,
+        BlockKind::Code { lang, .. } => &**lang == "svg",
+        _ => false,
     }
 }

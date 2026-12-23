@@ -36,7 +36,7 @@ use super::paint::find;
 /// The most matches counted: past it the count reads `100,000+`.
 pub const CAP: usize = 100_000;
 /// The longest query, in bytes.
-pub const QUERY_LIMIT: usize = 4096;
+const QUERY_LIMIT: usize = 4096;
 
 /// One place the query occurs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,6 +274,16 @@ pub struct Search {
 }
 
 impl Search {
+    /// The text of the field, which is cut at [`QUERY_LIMIT`].
+    pub(crate) fn take_query(&mut self) -> String {
+        let text = self.field.text();
+        let query = text[..text.floor_char_boundary(QUERY_LIMIT)].to_owned();
+        if query.len() < text.len() {
+            self.field.set_text(&query);
+        }
+        query
+    }
+
     /// A search that starts where the reader is (`saved`) and gives the
     /// keyboard back to `back` when it closes.
     pub fn new(waker: Waker, saved: Anchor, back: Back) -> Self {

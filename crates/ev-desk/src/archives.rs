@@ -674,11 +674,6 @@ pub fn trees(n: usize) -> String {
     }
 }
 
-/// The first eight characters of an id, as a notice names a session.
-pub fn short(id: &str) -> String {
-    id.chars().take(8).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

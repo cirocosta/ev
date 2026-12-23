@@ -100,11 +100,6 @@ fn status_word(status: SessionStatus) -> &'static str {
     }
 }
 
-/// A session's id cut to the length the old viewer shows.
-fn short(id: &str) -> &str {
-    id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
-}
-
 /// A row of the list.
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -190,7 +185,7 @@ impl Item {
     /// The item of a listed session.
     fn of_summary(summary: &Summary, recent: &FxHashMap<SessionKey, usize>) -> Self {
         let label = if summary.title.trim().is_empty() {
-            short(&summary.key.id).to_owned()
+            crate::sessions::short(&summary.key.id).to_owned()
         } else {
             summary.title.to_string()
         };

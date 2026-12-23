@@ -55,6 +55,7 @@ pub(crate) use crate::diagram::pose::Scene as PanScene;
 pub use catch_up::CATCH_UP_ROWS;
 #[cfg(feature = "probe")]
 pub use catch_up::CatchGate;
+pub(crate) use pictures::paints_theme;
 
 /// What the records say of the session when it opens.
 #[derive(Clone, Debug, Default)]

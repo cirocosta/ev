@@ -810,7 +810,7 @@ impl Desk {
             .map(|s| s.title.trim().to_owned())
             .filter(|title| !title.is_empty())
             .map_or_else(
-                || crate::archives::short(&key.id),
+                || crate::feed::view::short(&key.id).to_owned(),
                 |title| format!("\u{201c}{title}\u{201d}"),
             )
     }
@@ -903,7 +903,7 @@ impl Desk {
                     host,
                     format!(
                         "Archiving {} may or may not have finished: {error}",
-                        crate::archives::short(&stopped.id)
+                        crate::feed::view::short(&stopped.id)
                     ),
                 );
             }
@@ -912,7 +912,7 @@ impl Desk {
                     host,
                     format!(
                         "Could not archive {}: {error}",
-                        crate::archives::short(&stopped.id)
+                        crate::feed::view::short(&stopped.id)
                     ),
                 );
             }

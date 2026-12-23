@@ -19,7 +19,7 @@ use super::FeedTab;
 use crate::feed::clip::ClipKind;
 use crate::feed::model::one;
 use crate::feed::paint::message::lines_end;
-use crate::feed::search::{Back, Look, Match, QUERY_LIMIT, Search};
+use crate::feed::search::{Back, Look, Match, Search};
 
 /// The rows around the view whose paint a new set of matches asks for.
 const WINDOW: usize = 400;
@@ -76,16 +76,7 @@ impl FeedTab {
         let Some(search) = &mut self.search else {
             return;
         };
-        if search.field.text().len() > QUERY_LIMIT {
-            let text = search.field.text();
-            let mut end = QUERY_LIMIT;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            let cut = text[..end].to_owned();
-            search.field.set_text(&cut);
-        }
-        let query = search.field.text().to_owned();
+        let query = search.take_query();
         search.start(self.list.rows().clone(), &query);
         // the old matches are not this query's: stop painting them
         let current = search.current();

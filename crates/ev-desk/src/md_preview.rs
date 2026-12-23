@@ -39,7 +39,7 @@ use rustc_hash::FxHashMap;
 
 use crate::feed::FeedPrepare;
 use crate::feed::model::{FeedList, FeedRow, Folds};
-use crate::feed::search::{Back, Look, QUERY_LIMIT, Search};
+use crate::feed::search::{Back, Look, Search};
 use crate::pictures::Pictures;
 use crate::text::{ellipsize, run};
 use crate::theme::{Styles, Type, role, space};
@@ -1029,22 +1029,13 @@ impl MdPreview {
 
     /// Prepares every diagram again, in the theme now shown.
     pub(crate) fn theme_changed(&mut self) {
-        use ev_live::RowBody;
-        use ev_live::row::model::BlockKind;
         self.theme_epoch = self.theme_epoch.wrapping_add(1);
         let ids: Vec<u64> = self
             .list
             .feed()
             .rows()
             .iter()
-            .filter(|row| match &*row.body {
-                RowBody::Text(t) => match &t.kind {
-                    BlockKind::Diagram { .. } => true,
-                    BlockKind::Code { lang, .. } => &**lang == "svg",
-                    _ => false,
-                },
-                _ => false,
-            })
+            .filter(|row| crate::feed::view::paints_theme(&row.body))
             .map(|row| row.id.0)
             .collect();
         self.bump(&ids);
@@ -1132,16 +1123,7 @@ impl MdPreview {
         let Some(search) = &mut self.search else {
             return;
         };
-        if search.field.text().len() > QUERY_LIMIT {
-            let text = search.field.text();
-            let mut end = QUERY_LIMIT;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            let cut = text[..end].to_owned();
-            search.field.set_text(&cut);
-        }
-        let query = search.field.text().to_owned();
+        let query = search.take_query();
         search.start(self.list.feed().rows().clone(), &query);
         self.show_look();
     }

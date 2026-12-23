@@ -273,13 +273,7 @@ impl Pull {
                         // read through it either way
                         self.refresh = Refresh::Read;
                     }
-                    _ => {
-                        self.error = Some(
-                            "The server returned a different GitHub result. Refresh to try again."
-                                .to_owned(),
-                        );
-                        self.stale = false;
-                    }
+                    _ => self.unexpected_reply(),
                 },
                 Err(error) => self.keep_last_read(error.to_string()),
             },
@@ -321,13 +315,7 @@ impl Pull {
                         self.stale = false;
                     }
                     Reply::ConversationFailed(failure) => self.read_failed(failure),
-                    _ => {
-                        self.error = Some(
-                            "The server returned a different GitHub result. Refresh to try again."
-                                .to_owned(),
-                        );
-                        self.stale = false;
-                    }
+                    _ => self.unexpected_reply(),
                 },
                 // a background read that did not finish keeps what reads and
                 // says that it is the last read, instead of hiding the failure
@@ -367,6 +355,12 @@ impl Pull {
         } else {
             message
         });
+    }
+
+    fn unexpected_reply(&mut self) {
+        self.error =
+            Some("The server returned a different GitHub result. Refresh to try again.".to_owned());
+        self.stale = false;
     }
 
     /// Adopts a conversation read that produced no conversation. A confirmed
