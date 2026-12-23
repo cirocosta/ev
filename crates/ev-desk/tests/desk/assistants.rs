@@ -463,6 +463,37 @@ fn a_late_answer_does_not_take_the_conversation_back() {
     assert_eq!(text, "half a thought");
 }
 
+/// The list can be ahead of the answer: the row then opens the next
+/// chapter, and what the reader picks there is not the older box's to take.
+#[test]
+fn a_pick_in_the_next_chapter_stays_when_the_conversation_moves_there() {
+    let server = Arc::new(Server::default());
+    let mut rig = rig(&server);
+    let row = "Assistant, alpha";
+    let at = |at| SessionKey::new("alpha", &chapter(at));
+    rig.click_label(row);
+    rig.settle("the assistant is open", |desk| {
+        desk.active_key() == Some(&at(1))
+    });
+    rest(&mut rig);
+    server.late.store(true, Ordering::SeqCst);
+    server.moved.store(1, Ordering::SeqCst);
+    rig.settle("the list says it moved on", |_| {
+        !server.late.load(Ordering::SeqCst)
+    });
+    server.late.store(true, Ordering::SeqCst);
+    rig.click_label(row);
+    assert_eq!(rig.desk().active_key(), Some(&at(2)));
+    rig.desk().feed().unwrap().composer.staged.model = "gpt-6.2-sol".into();
+    rig.type_text("/goal ");
+    server.release.store(true, Ordering::SeqCst);
+    rest(&mut rig);
+    assert_eq!(rig.desk().active_key(), Some(&at(2)));
+    let composer = &rig.desk().feed().unwrap().composer;
+    assert_eq!(composer.staged.model, "gpt-6.2-sol");
+    assert_eq!(composer.aim(), Some(ev_desk::chrome::composer::Aim::Goal));
+}
+
 /// The answer to the window's own request can be ahead of the list.
 #[test]
 fn a_click_opens_the_chapter_the_list_does_not_show_yet() {

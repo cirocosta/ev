@@ -1061,7 +1061,8 @@ impl Composer {
     }
 
     /// Moves the unsent draft into `next`, the empty box of the session the
-    /// conversation goes on in. Returns the image work to run there.
+    /// conversation goes on in. What the reader picked there already stays.
+    /// Returns the image work to run there.
     pub(crate) fn hand_on(
         &mut self,
         next: &mut Composer,
@@ -1069,9 +1070,14 @@ impl Composer {
     ) -> Vec<crate::chrome::attach::Work> {
         std::mem::swap(&mut self.field, &mut next.field);
         std::mem::swap(&mut self.attach, &mut next.attach);
-        std::mem::swap(&mut self.staged, &mut next.staged);
+        if next.staged.is_empty() {
+            std::mem::swap(&mut self.staged, &mut next.staged);
+        }
         std::mem::swap(&mut self.draft, &mut next.draft);
-        std::mem::swap(&mut self.aim, &mut next.aim);
+        // a mode picked there is for words typed there, not for the moved ones
+        if next.aim.is_none() || !next.field.text().is_empty() {
+            std::mem::swap(&mut self.aim, &mut next.aim);
+        }
         // the other session cannot know the input of a failed send: there
         // the text is a new message, which the reader may have sent already
         if self.has_uncertain_input_retry() {
