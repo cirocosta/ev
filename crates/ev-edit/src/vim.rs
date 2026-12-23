@@ -1046,11 +1046,19 @@ impl Document {
         };
         // a word goes into every row of a block, lines go in once
         let every_row = !linewise && !text.contains('\n');
+        // a row that ends before the block has nothing in it, but at the
+        // margin every row starts in it
+        let margin = at == self.buf.start_of_line(at);
         // undo goes back to where the selection began
         self.cursor = at;
         self.change(|d| {
             for (row, range) in ranges.iter().enumerate().rev() {
-                let new = if row == 0 || every_row { &*block } else { "" };
+                let reached = margin || !range.is_empty();
+                let new = if row == 0 || every_row && reached {
+                    &*block
+                } else {
+                    ""
+                };
                 d.splice(range.clone(), new);
             }
             d.cursor = if lines || linewise {

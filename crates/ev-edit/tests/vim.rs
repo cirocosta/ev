@@ -462,6 +462,14 @@ fn a_reload_during_a_search_keeps_the_line_it_was_asked_for() {
 }
 
 #[test]
+fn a_block_paste_leaves_the_rows_that_end_before_the_block() {
+    let text = "Q\nabcd\nx\n\nabcd";
+    assert_eq!(run(text, "yljll<c-v>jjjp"), "Q\nabQd\nx\n\nabQd");
+    // at the margin an empty row is in the block
+    assert_eq!(run("Q\nab\n\nab", "ylj<c-v>jjp"), "Q\nQb\nQ\nQb");
+}
+
+#[test]
 fn a_paste_into_a_read_only_document_leaves_the_cursor() {
     let mut d = doc("éé");
     d.set_read_only(true);
