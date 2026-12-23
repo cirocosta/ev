@@ -195,7 +195,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/user":
             return self.reply(200, {"login": "fixture-bot"})
         if path == REPO:
-            return self.reply(200, {"permissions": {"push": True, "pull": True}, "private": False, "default_branch": "main"})
+            return self.reply(200, {"permissions": {"push": True, "pull": True}, "private": False, "default_branch": "main",
+                                    "allow_squash_merge": True, "allow_rebase_merge": True})
         if path == REPO + "/labels":
             return self.label_page(int(query.get("page", ["1"])[0]))
         if path == REPO + "/issues":
@@ -405,6 +406,19 @@ class Handler(BaseHTTPRequestHandler):
         if number == 7 and not await_gate(state["hold_issue_labels"]):
             return self.reply(504, {"message": "issue labels gate expired"})
         return self.reply(200, current)
+
+    def do_PUT(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if urlparse(self.path).path != REPO + "/pulls/42/merge":
+            return self.reply(404, {"message": "Not Found"})
+        with lock:
+            if PULL["state"] != "open":
+                return self.reply(405, {"message": "Pull Request is not mergeable"})
+            if body.get("sha") != HEAD:
+                return self.reply(409, {"message": "Head branch was modified. Review and try the merge again."})
+            PULL.update(state="closed", merged=True, merged_at="2026-11-24T10:00:00Z",
+                        merged_by=user("fixture-bot"), merge_commit_sha=BASE)
+        return self.reply(200, {"sha": BASE, "merged": True, "message": "Pull Request successfully merged"})
 
     def do_DELETE(self):
         match = re.fullmatch(REPO + r"/issues/(\d+)/labels/([^/]+)", urlparse(self.path).path)

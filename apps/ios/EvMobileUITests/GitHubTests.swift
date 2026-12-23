@@ -8,6 +8,8 @@ import XCTest
 ///   Fixture evidence.
 /// - `EV_GITHUB_LABEL_FIXTURE`: `url,token` of a label-capable server on
 ///   scripts/github-fixture.py with `--reject-pull-labels-once`.
+/// - `EV_GITHUB_MERGE_FIXTURE`: `url,token` of a server on a fresh
+///   scripts/github-fixture.py. Merges its pull request.
 /// - `EV_GITHUB_COUNTS_GATE`: path passed to the fixture's `--hold-counts`.
 /// - `EV_GITHUB_LIVE`: `url,token` of a server configured for
 ///   cirocosta/ev. Its tests read, and one comments on the evidence issue
@@ -51,6 +53,39 @@ final class GitHubTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["github-item-title"].label, "Verify native PR creation")
         XCTAssertTrue(app.staticTexts["fixture:ios/simulator into release"].exists)
         keep("native-pull-receipt", of: app)
+    }
+
+    /// Merges #42, so it needs a fixture started for this test alone.
+    func testAMergedPullRequestLeavesTheOpenList() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = try launch("EV_GITHUB_MERGE_FIXTURE", name: "fixture")
+        open(app, repository: "app")
+        app.buttons["github-pulls"].firstMatch.tap()
+        let row = app.buttons["item-42"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+
+        // another sheet first: the merge once opened empty after it.
+        let comment = app.buttons["Comment"].firstMatch
+        XCTAssertTrue(comment.waitForExistence(timeout: 20))
+        comment.tap()
+        app.buttons["Close"].firstMatch.tap()
+        let merge = app.buttons["merge-row"].firstMatch
+        XCTAssertTrue(merge.waitForExistence(timeout: 10))
+        XCTAssertTrue(merge.label.contains("Some checks have not passed"), merge.label)
+        merge.tap()
+        XCTAssertTrue(app.staticTexts["Merge #42 into main?"].waitForExistence(timeout: 5))
+        app.buttons["merge-method"].firstMatch.tap()
+        app.buttons["Rebase"].firstMatch.tap()
+        keep("merge-sheet", of: app)
+        app.buttons["composer-send"].firstMatch.tap()
+
+        XCTAssertTrue(app.staticTexts["Merged"].waitForExistence(timeout: 20))
+        XCTAssertTrue(merge.waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["item-43"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10), "a merged pull request is not open")
+        keep("merged-list", of: app)
     }
 
     func testIssueTitleAndDescriptionShareAReadingColumn() throws {

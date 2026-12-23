@@ -232,6 +232,8 @@ struct ItemPage: View {
             await client.forgetGitHubOpen(
                 GitHub.ListQuery(server: server, repository: repository, kind: kind, state: "open")
             )
+            // the list under this page: a merged or closed row leaves it.
+            GitHubListWrites.shared.wrote(server: server, repository: repository, kind: kind)
             await load(afterWrite: true)
         }
     }
