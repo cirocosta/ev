@@ -2,7 +2,7 @@
 
 use crate::{Error, Result, fs, invalid};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// An occurrence remains valid until its exclusive expiry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,18 +65,6 @@ impl Interval {
             self.pending = None;
         }
         true
-    }
-
-    /// Replace the revision and invalidate an outstanding pause decision.
-    pub fn set_revision(&mut self, revision: u64, now: i64) {
-        if revision > self.revision {
-            if self.paused {
-                self.advance(now);
-            }
-            self.revision = revision;
-            self.paused = false;
-            self.pending = None;
-        }
     }
 
     /// Advance to `now`, coalescing elapsed ticks into the latest occurrence.
@@ -237,9 +225,7 @@ pub struct Record {
     /// The most recent admitted runs, oldest first. The journal owns outcomes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Run>,
-    /// Older records without a known lifetime count can be read, but not run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<RunBudget>,
+    pub budget: RunBudget,
 }
 
 impl Record {
@@ -263,12 +249,10 @@ impl Record {
             let revision = self
                 .bound_revision
                 .ok_or_else(|| invalid("schedule binding lacks a revision"))?;
-            if let Some(budget) = &mut self.budget {
-                if budget.admitted >= budget.limit {
-                    return Err(Error::Conflict("schedule run limit reached".into()));
-                }
-                budget.admitted += 1;
+            if !self.has_run_capacity() {
+                return Err(Error::Conflict("schedule run limit reached".into()));
             }
+            self.budget.admitted += 1;
             if self.history.len() == MAX_HISTORY {
                 self.history.remove(0);
             }
@@ -303,8 +287,7 @@ impl Record {
     }
 
     fn has_run_capacity(&self) -> bool {
-        self.budget
-            .is_some_and(|budget| budget.admitted < budget.limit)
+        self.budget.admitted < self.budget.limit
     }
 
     /// Next eligible anchored tick, not a promise of admission. Read-only.
@@ -431,6 +414,10 @@ impl Grant {
     }
 }
 
+fn changed() -> Error {
+    Error::Conflict("schedule changed; reload and retry".into())
+}
+
 impl Store {
     pub fn open(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
@@ -443,6 +430,23 @@ impl Store {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned()
+    }
+
+    fn parent(&self) -> Result<&Path> {
+        self.path
+            .parent()
+            .ok_or_else(|| invalid("schedule needs parent"))
+    }
+
+    /// Take the writer lock. Its file outlives the record.
+    fn lock(&self) -> Result<std::fs::File> {
+        fs::check_private_dir(self.parent()?)?;
+        let lock = fs::open_file(
+            &self.path.with_extension("lock"),
+            fs::OpenMode::ReadWriteCreate,
+        )?;
+        lock.lock()?;
+        Ok(lock)
     }
 
     pub fn read(&self) -> Result<Option<Record>> {
@@ -465,12 +469,12 @@ impl Store {
         if record.history.len() > MAX_HISTORY {
             return Err(invalid("schedule history exceeds its bound"));
         }
-        if record.budget.is_some_and(|budget| {
-            budget.limit == 0
-                || budget.limit > RUN_LIMIT
-                || budget.admitted > budget.limit
-                || usize::try_from(budget.admitted).unwrap_or(0) < record.history.len()
-        }) {
+        let RunBudget { limit, admitted } = record.budget;
+        if limit == 0
+            || limit > RUN_LIMIT
+            || admitted > limit
+            || usize::try_from(admitted).unwrap_or(0) < record.history.len()
+        {
             return Err(invalid("invalid schedule run budget"));
         }
         if let Some(binding) = &record.bound {
@@ -486,23 +490,11 @@ impl Store {
         revision: u64,
         now: i64,
     ) -> Result<DispatchGuard> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid("schedule needs parent"))?;
-        fs::check_private_dir(parent)?;
-        let lock = fs::open_file(
-            &self.path.with_extension("lock"),
-            fs::OpenMode::ReadWriteCreate,
-        )?;
-        lock.lock()?;
-        let record = self
-            .read()?
-            .ok_or_else(|| Error::Conflict("schedule changed; reload and retry".into()))?;
+        let guard = self.binding_guard(binding)?;
+        let record = &guard.record;
         if !record.has_run_capacity()
             || record.interval.paused
             || record.interval.revision != revision
-            || record.bound.as_ref() != Some(binding)
             || record.bound_revision != Some(revision)
             || binding
                 .occurrence
@@ -518,11 +510,7 @@ impl Store {
         {
             return Err(Error::Conflict("schedule binding is not eligible".into()));
         }
-        Ok(DispatchGuard {
-            _lock: lock,
-            path: self.path.clone(),
-            record,
-        })
+        Ok(guard)
     }
 
     /// Lock and verify the exact expired binding before reconciling admission.
@@ -540,19 +528,8 @@ impl Store {
     /// Lock the schedule while it still holds exactly `binding`. No dispatch
     /// of it is in flight while the guard lives.
     pub fn binding_guard(&self, binding: &Binding) -> Result<DispatchGuard> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid("schedule needs parent"))?;
-        fs::check_private_dir(parent)?;
-        let lock = fs::open_file(
-            &self.path.with_extension("lock"),
-            fs::OpenMode::ReadWriteCreate,
-        )?;
-        lock.lock()?;
-        let record = self
-            .read()?
-            .ok_or_else(|| Error::Conflict("schedule changed; reload and retry".into()))?;
+        let lock = self.lock()?;
+        let record = self.read()?.ok_or_else(changed)?;
         if record.bound.as_ref() != Some(binding) {
             return Err(Error::Conflict("schedule binding changed".into()));
         }
@@ -578,7 +555,7 @@ impl Store {
                 grant: None,
                 revoked: None,
                 history: Vec::new(),
-                budget: Some(RunBudget::default()),
+                budget: RunBudget::default(),
             });
             Ok(())
         })
@@ -596,16 +573,7 @@ impl Store {
         incarnation: &str,
         expires: i64,
     ) -> Result<bool> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid("schedule needs parent"))?;
-        fs::check_private_dir(parent)?;
-        let lock = fs::open_file(
-            &self.path.with_extension("lock"),
-            fs::OpenMode::ReadWriteCreate,
-        )?;
-        lock.lock()?;
+        let _lock = self.lock()?;
         let Some(record) = self.read()? else {
             return Ok(false);
         };
@@ -621,10 +589,10 @@ impl Store {
             },
         };
         if record.creation.as_ref() == Some(&creation) {
-            fs::sync(parent)?;
+            fs::sync(self.parent()?)?;
             Ok(true)
         } else {
-            Err(Error::Conflict("schedule changed; reload and retry".into()))
+            Err(changed())
         }
     }
 
@@ -656,21 +624,12 @@ impl Store {
                 expires,
             },
         };
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid("schedule needs parent"))?;
-        fs::check_private_dir(parent)?;
-        let lock = fs::open_file(
-            &self.path.with_extension("lock"),
-            fs::OpenMode::ReadWriteCreate,
-        )?;
-        lock.lock()?;
+        let _lock = self.lock()?;
         if let Some(record) = self.read()? {
             return if record.creation.as_ref() == Some(&creation) {
-                fs::sync(parent)
+                fs::sync(self.parent()?)
             } else {
-                Err(Error::Conflict("schedule changed; reload and retry".into()))
+                Err(changed())
             };
         }
         let interval = Interval::new(first_due, interval, revision)
@@ -694,46 +653,27 @@ impl Store {
             grant: Some(grant),
             revoked: None,
             history: Vec::new(),
-            budget: Some(RunBudget::default()),
+            budget: RunBudget::default(),
         };
         let result = fs::replace(&self.path, &serde_json::to_vec_pretty(&record)?);
         drop(guard);
         result
     }
 
+    /// Change the record under the writer lock if it still is `previous`.
     fn update(
         &self,
         previous: Option<&Record>,
         transition: impl FnOnce(&mut Option<Record>) -> Result<()>,
     ) -> Result<()> {
-        self.update_guarded(previous, transition)
-    }
-
-    fn update_guarded<G>(
-        &self,
-        previous: Option<&Record>,
-        transition: impl FnOnce(&mut Option<Record>) -> Result<G>,
-    ) -> Result<()> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid("schedule needs parent"))?;
-        fs::check_private_dir(parent)?;
-        let lock = fs::open_file(
-            &self.path.with_extension("lock"),
-            fs::OpenMode::ReadWriteCreate,
-        )?;
-        lock.lock()?;
+        let _lock = self.lock()?;
         let mut current = self.read()?;
         if current.as_ref() != previous {
-            return Err(Error::Conflict("schedule changed; reload and retry".into()));
+            return Err(changed());
         }
-        let guard = transition(&mut current)?;
-        let bytes =
-            serde_json::to_vec_pretty(&current.ok_or_else(|| invalid("missing schedule"))?)?;
-        let result = fs::replace(&self.path, &bytes);
-        drop(guard);
-        result
+        transition(&mut current)?;
+        let record = current.ok_or_else(|| invalid("missing schedule"))?;
+        fs::replace(&self.path, &serde_json::to_vec_pretty(&record)?)
     }
 
     /// Store consent after the caller has authenticated and authorized the user.
@@ -765,16 +705,7 @@ impl Store {
     /// Replace only future consent. A bound occurrence might already have
     /// reached the journal, so refuse new edits until it is reconciled.
     pub fn revise(&self, edit: Revision, now: i64) -> Result<u64> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid("schedule needs parent"))?;
-        fs::check_private_dir(parent)?;
-        let lock = fs::open_file(
-            &self.path.with_extension("lock"),
-            fs::OpenMode::ReadWriteCreate,
-        )?;
-        lock.lock()?;
+        let _lock = self.lock()?;
         let mut record = self
             .read()?
             .ok_or_else(|| Error::Conflict("schedule not found".into()))?;
@@ -785,7 +716,7 @@ impl Store {
         if record.last_edit.as_ref() == Some(&edit) {
             // Recover the exact receipt even if the revision has since bound a
             // run, paused, expired or been revoked. Do not write new consent.
-            fs::sync(parent)?;
+            fs::sync(self.parent()?)?;
             return Ok(revision);
         }
         if record.interval.revision != edit.revision {
@@ -797,9 +728,7 @@ impl Store {
             ));
         }
         if !record.has_run_capacity() {
-            return Err(Error::Conflict(
-                "schedule run limit reached or unknown".into(),
-            ));
+            return Err(Error::Conflict("schedule run limit reached".into()));
         }
         let previous = record
             .grant
@@ -841,16 +770,7 @@ impl Store {
     /// Remove a schedule that can no longer run. False if there is none. The
     /// lock file stays, so every writer still serializes on one inode.
     pub fn delete(&self, now: i64) -> Result<bool> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid("schedule needs parent"))?;
-        fs::check_private_dir(parent)?;
-        let lock = fs::open_file(
-            &self.path.with_extension("lock"),
-            fs::OpenMode::ReadWriteCreate,
-        )?;
-        lock.lock()?;
+        let _lock = self.lock()?;
         let Some(record) = self.read()? else {
             return Ok(false);
         };
@@ -860,15 +780,8 @@ impl Store {
             ));
         }
         std::fs::remove_file(&self.path)?;
-        fs::sync(parent)?;
+        fs::sync(self.parent()?)?;
         Ok(true)
-    }
-
-    pub fn advance(&self, previous: &Record, now: i64) -> Result<()> {
-        self.update(Some(previous), |current| {
-            current.as_mut().unwrap().interval.advance(now);
-            Ok(())
-        })
     }
 
     pub fn set_paused(
@@ -886,17 +799,6 @@ impl Store {
             if !record.interval.set_paused(expected_revision, paused, now) {
                 return Err(Error::Conflict("schedule revision changed".into()));
             }
-            Ok(())
-        })
-    }
-
-    pub fn set_revision(&self, previous: &Record, revision: u64, now: i64) -> Result<()> {
-        self.update(Some(previous), |current| {
-            let interval = &mut current.as_mut().unwrap().interval;
-            if revision <= interval.revision {
-                return Err(Error::Conflict("schedule revision must advance".into()));
-            }
-            interval.set_revision(revision, now);
             Ok(())
         })
     }
@@ -985,9 +887,7 @@ impl Store {
             }
             let revision = record.interval.revision;
             if !record.has_run_capacity() {
-                return Err(Error::Conflict(
-                    "schedule run limit reached or unknown".into(),
-                ));
+                return Err(Error::Conflict("schedule run limit reached".into()));
             }
             let grant = record
                 .grant
@@ -1020,61 +920,58 @@ impl Store {
         })?;
         Ok(result.expect("successful transition produces a binding"))
     }
-
-    /// Bind the eligible occurrence atomically, consuming it from the cursor.
-    #[cfg(test)]
-    fn bind(
-        &self,
-        previous: &Record,
-        now: i64,
-        input_id: String,
-        session: String,
-        incarnation: String,
-        instruction: String,
-    ) -> Result<Binding> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| invalid("schedule needs parent"))?;
-        fs::check_private_dir(parent)?;
-        let lock = fs::open_file(
-            &self.path.with_extension("lock"),
-            fs::OpenMode::ReadWriteCreate,
-        )?;
-        lock.lock()?;
-        let mut current = self
-            .read()?
-            .ok_or_else(|| Error::Conflict("schedule changed; reload and retry".into()))?;
-        if &current != previous {
-            return Err(Error::Conflict("schedule changed; reload and retry".into()));
-        }
-        if current.bound.is_some() {
-            return Err(Error::Conflict("schedule occurrence already bound".into()));
-        }
-        let occurrence = current
-            .interval
-            .take(now)
-            .ok_or_else(|| Error::Conflict("no eligible schedule occurrence".into()))?;
-        let binding = Binding {
-            schedule: self.id(),
-            occurrence,
-            input_id,
-            session,
-            incarnation,
-            instruction,
-        };
-        binding.validate()?;
-        current.bound = Some(binding.clone());
-        current.bound_revision = Some(current.interval.revision);
-        let bytes = serde_json::to_vec_pretty(&current)?;
-        fs::replace(&self.path, &bytes)?;
-        Ok(binding)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SESSION: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const INCARNATION: &str = "cccccccccccccccccccccccccccccccc";
+    const OTHER: &str = "dddddddddddddddddddddddddddddddd";
+
+    fn empty() -> (tempfile::TempDir, Store) {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("schedule");
+        fs::private_dir(&parent).unwrap();
+        let store = Store::open(parent.join("state.json"));
+        (root, store)
+    }
+
+    fn grant(store: &Store, session: &str, incarnation: &str, expires: i64) {
+        store
+            .grant(
+                &store.read().unwrap().unwrap(),
+                "deliver".into(),
+                session.into(),
+                incarnation.into(),
+                expires,
+                0,
+            )
+            .unwrap();
+    }
+
+    /// A schedule due every 10 seconds from 0, with consent until 100.
+    fn granted() -> (tempfile::TempDir, Store) {
+        let (root, store) = empty();
+        store.create(0, 10, 1).unwrap();
+        grant(&store, SESSION, INCARNATION, 100);
+        (root, store)
+    }
+
+    fn bind(store: &Store, now: i64, input_id: &str) -> Result<Binding> {
+        let record = store.read()?.unwrap();
+        store
+            .bind_granted(
+                &record,
+                now,
+                input_id.into(),
+                SESSION.into(),
+                INCARNATION.into(),
+            )
+            .map(|(binding, _)| binding)
+    }
 
     #[test]
     fn creation_holds_owner_guard_through_publication() {
@@ -1085,10 +982,7 @@ mod tests {
                 self.1.store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
+        let (_root, store) = empty();
         let dropped = std::sync::atomic::AtomicBool::new(false);
         store
             .create_granted(
@@ -1096,8 +990,8 @@ mod tests {
                 10,
                 1,
                 "ok".into(),
-                "b".repeat(32),
-                "c".repeat(32),
+                SESSION.into(),
+                INCARNATION.into(),
                 10,
                 0,
                 || {
@@ -1118,17 +1012,14 @@ mod tests {
 
     #[test]
     fn declined_owner_validation_leaves_no_record() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
+        let (_root, store) = empty();
         let result = store.create_granted(
             0,
             10,
             1,
             "ok".into(),
-            "b".repeat(32),
-            "c".repeat(32),
+            SESSION.into(),
+            INCARNATION.into(),
             10,
             0,
             || -> Result<()> { Err(Error::Conflict("owner declined".into())) },
@@ -1139,28 +1030,25 @@ mod tests {
 
     #[test]
     fn create_granted_reopens_with_authorized_delivery() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let path = parent.join("state.json");
-        Store::open(&path)
+        let (_root, created) = empty();
+        created
             .create_granted(
                 5,
                 10,
                 7,
                 "authorized".into(),
-                "b".repeat(32),
-                "c".repeat(32),
+                SESSION.into(),
+                INCARNATION.into(),
                 20,
                 0,
                 || Ok(()),
             )
             .unwrap();
-        let store = Store::open(&path);
+        let store = Store::open(&created.path);
         let record = store.read().unwrap().unwrap();
         assert_eq!(record.interval.next_due(), Some(5));
         let (binding, revision) = store
-            .bind_granted(&record, 5, "a".repeat(32), "b".repeat(32), "c".repeat(32))
+            .bind_granted(&record, 5, ID.into(), SESSION.into(), INCARNATION.into())
             .unwrap();
         assert_eq!(binding.instruction, "authorized");
         assert_eq!(revision, 7);
@@ -1169,10 +1057,7 @@ mod tests {
 
     #[test]
     fn concurrent_granted_creation_keeps_only_the_winning_grant() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
+        let (_root, store) = empty();
         let start = std::sync::Barrier::new(2);
         let results = std::thread::scope(|scope| {
             let launch = |instruction: &'static str| {
@@ -1185,8 +1070,8 @@ mod tests {
                         10,
                         1,
                         instruction.into(),
-                        "b".repeat(32),
-                        "c".repeat(32),
+                        SESSION.into(),
+                        INCARNATION.into(),
                         20,
                         0,
                         || Ok(()),
@@ -1208,24 +1093,27 @@ mod tests {
         };
         let record = store.read().unwrap().unwrap();
         let (binding, _) = store
-            .bind_granted(&record, 5, "a".repeat(32), "b".repeat(32), "c".repeat(32))
+            .bind_granted(&record, 5, ID.into(), SESSION.into(), INCARNATION.into())
             .unwrap();
         assert_eq!(binding.instruction, winner);
     }
 
     #[test]
     fn create_granted_rejects_invalid_and_existing_records() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
+        let (_root, store) = empty();
         for (interval, instruction, session, incarnation, expires) in [
-            (0, "ok".to_string(), "b".repeat(32), "c".repeat(32), 10),
-            (10, " ".to_string(), "b".repeat(32), "c".repeat(32), 10),
-            (10, "x".repeat(65537), "b".repeat(32), "c".repeat(32), 10),
-            (10, "ok".to_string(), String::new(), "c".repeat(32), 10),
-            (10, "ok".to_string(), "b".repeat(32), String::new(), 10),
-            (10, "ok".to_string(), "b".repeat(32), "c".repeat(32), 0),
+            (0, "ok".to_string(), SESSION.into(), INCARNATION.into(), 10),
+            (10, " ".to_string(), SESSION.into(), INCARNATION.into(), 10),
+            (
+                10,
+                "x".repeat(65537),
+                SESSION.into(),
+                INCARNATION.into(),
+                10,
+            ),
+            (10, "ok".to_string(), String::new(), INCARNATION.into(), 10),
+            (10, "ok".to_string(), SESSION.into(), String::new(), 10),
+            (10, "ok".to_string(), SESSION.into(), INCARNATION.into(), 0),
         ] {
             assert!(
                 store
@@ -1250,8 +1138,8 @@ mod tests {
                 10,
                 1,
                 "ok".into(),
-                "b".repeat(32),
-                "c".repeat(32),
+                SESSION.into(),
+                INCARNATION.into(),
                 10,
                 0,
                 || Ok(()),
@@ -1264,8 +1152,8 @@ mod tests {
                 10,
                 1,
                 "ok".into(),
-                "b".repeat(32),
-                "c".repeat(32),
+                SESSION.into(),
+                INCARNATION.into(),
                 10,
                 100,
                 || -> Result<()> { panic!("replay must not reauthorize") },
@@ -1279,8 +1167,8 @@ mod tests {
                     20,
                     2,
                     "other".into(),
-                    "b".repeat(32),
-                    "c".repeat(32),
+                    SESSION.into(),
+                    INCARNATION.into(),
                     20,
                     0,
                     || Ok(())
@@ -1292,54 +1180,26 @@ mod tests {
 
     #[test]
     fn expired_guard_requires_exact_expired_binding() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
-        store.create(0, 10, 1).unwrap();
-        let initial = store.read().unwrap().unwrap();
-        let binding = store
-            .bind(
-                &initial,
-                0,
-                "a".repeat(32),
-                "b".repeat(32),
-                "c".repeat(32),
-                "deliver".into(),
-            )
-            .unwrap();
+        let (_root, store) = granted();
+        let binding = bind(&store, 0, ID).unwrap();
         let mut other = binding.clone();
-        other.input_id = "d".repeat(32);
+        other.input_id = OTHER.into();
         assert!(store.expired_binding_guard(&binding, 9).is_err());
         assert!(store.expired_binding_guard(&other, 10).is_err());
         let guard = store.expired_binding_guard(&binding, 10).unwrap();
         guard.complete(&binding, None).unwrap();
         assert!(store.expired_binding_guard(&binding, 10).is_err());
-        let record = store.read().unwrap().unwrap();
-        assert_eq!(record.history.len(), 0);
-        let next = store
-            .bind(
-                &record,
-                10,
-                "d".repeat(32),
-                "b".repeat(32),
-                "c".repeat(32),
-                "deliver".into(),
-            )
-            .unwrap();
-        assert_eq!(next.occurrence.due, 10);
+        assert_eq!(store.read().unwrap().unwrap().history.len(), 0);
+        assert_eq!(bind(&store, 10, OTHER).unwrap().occurrence.due, 10);
     }
 
     #[test]
     fn binding_requires_current_grant_and_uses_its_instruction() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
+        let (_root, store) = empty();
         store.create(0, 10, 1).unwrap();
         let initial = store.read().unwrap().unwrap();
         let bind = |record: &Record, now| {
-            store.bind_granted(record, now, "a".repeat(32), "b".repeat(32), "c".repeat(32))
+            store.bind_granted(record, now, ID.into(), SESSION.into(), INCARNATION.into())
         };
         assert!(bind(&initial, 0).is_err());
         assert_eq!(store.read().unwrap(), Some(initial.clone()));
@@ -1347,8 +1207,8 @@ mod tests {
             .grant(
                 &initial,
                 "authorized".into(),
-                "b".repeat(32),
-                "c".repeat(32),
+                SESSION.into(),
+                INCARNATION.into(),
                 10,
                 0,
             )
@@ -1357,12 +1217,12 @@ mod tests {
         assert!(bind(&granted, 10).is_err());
         assert!(
             store
-                .bind_granted(&granted, 0, "a".repeat(32), "d".repeat(32), "c".repeat(32))
+                .bind_granted(&granted, 0, ID.into(), OTHER.into(), INCARNATION.into())
                 .is_err()
         );
         assert!(
             store
-                .bind_granted(&granted, 0, "a".repeat(32), "b".repeat(32), "d".repeat(32))
+                .bind_granted(&granted, 0, ID.into(), SESSION.into(), OTHER.into())
                 .is_err()
         );
         assert_eq!(store.read().unwrap(), Some(granted.clone()));
@@ -1374,13 +1234,9 @@ mod tests {
 
     #[test]
     fn revise_preserves_admissions_and_replays_before_checking_a_binding() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let path = parent.join("state.json");
-        let store = Store::open(&path);
-        let session = "b".repeat(32);
-        let incarnation = "c".repeat(32);
+        let (_root, store) = empty();
+        let session: String = SESSION.into();
+        let incarnation: String = INCARNATION.into();
         store
             .create_granted(
                 0,
@@ -1396,13 +1252,7 @@ mod tests {
             .unwrap();
         let initial = store.read().unwrap().unwrap();
         let (old, revision) = store
-            .bind_granted(
-                &initial,
-                0,
-                "a".repeat(32),
-                session.clone(),
-                incarnation.clone(),
-            )
+            .bind_granted(&initial, 0, ID.into(), session.clone(), incarnation.clone())
             .unwrap();
         let edit = Revision {
             revision,
@@ -1426,14 +1276,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.revise(edit.clone(), 1).unwrap(), 2);
-        let reopened = Store::open(&path);
+        let reopened = Store::open(&store.path);
         let updated = reopened.read().unwrap().unwrap();
         assert_eq!(updated.history[0].input_id, old.input_id);
         assert_eq!(updated.history[0].revision, 1);
-        assert_eq!(updated.budget.unwrap().admitted, 1);
+        assert_eq!(updated.budget.admitted, 1);
         assert_eq!(updated.interval.next_due(), Some(20));
         let (next, revision) = reopened
-            .bind_granted(&updated, 20, "d".repeat(32), session, incarnation)
+            .bind_granted(&updated, 20, OTHER.into(), session, incarnation)
             .unwrap();
         assert_eq!((next.instruction.as_str(), revision), ("new", 2));
         let before = reopened.read().unwrap().unwrap();
@@ -1454,14 +1304,10 @@ mod tests {
 
     #[test]
     fn recovered_admission_counts_once_and_exhausts_budget_across_restart() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let path = parent.join("state.json");
-        let store = Store::open(&path);
+        let (_root, store) = empty();
         store.create(0, 10, 1).unwrap();
-        let session = "b".repeat(32);
-        let incarnation = "c".repeat(32);
+        let session: String = SESSION.into();
+        let incarnation: String = INCARNATION.into();
         let initial = store.read().unwrap().unwrap();
         store
             .grant(
@@ -1476,26 +1322,20 @@ mod tests {
         let granted = store.read().unwrap().unwrap();
         store
             .update(Some(&granted), |record| {
-                record.as_mut().unwrap().budget.as_mut().unwrap().limit = 1;
+                record.as_mut().unwrap().budget.limit = 1;
                 Ok(())
             })
             .unwrap();
         let one = store.read().unwrap().unwrap();
         let (binding, _) = store
-            .bind_granted(
-                &one,
-                0,
-                "a".repeat(32),
-                session.clone(),
-                incarnation.clone(),
-            )
+            .bind_granted(&one, 0, ID.into(), session.clone(), incarnation.clone())
             .unwrap();
         // The journal admitted that input, but publication of schedule state did not happen.
         let receipt = AdmissionReceipt {
             seq: 4,
-            lineage: Some("d".repeat(32)),
+            lineage: Some(OTHER.into()),
         };
-        let reopened = Store::open(&path);
+        let reopened = Store::open(&store.path);
         let bound = reopened.read().unwrap().unwrap();
         assert!(
             reopened
@@ -1512,14 +1352,14 @@ mod tests {
             .complete(&bound, &binding, receipt.clone())
             .unwrap();
         assert!(reopened.complete(&bound, &binding, receipt).is_err());
-        let reopened = Store::open(&path);
+        let reopened = Store::open(&store.path);
         let exhausted = reopened.read().unwrap().unwrap();
         assert_eq!(
             exhausted.budget,
-            Some(RunBudget {
+            RunBudget {
                 limit: 1,
                 admitted: 1
-            })
+            }
         );
         assert_eq!(exhausted.history.len(), 1);
         assert!(exhausted.active_target(10).is_none());
@@ -1532,36 +1372,21 @@ mod tests {
 
     #[test]
     fn dispatch_completion_preserves_intervening_schedule_changes() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
-        store.create(0, 10, 1).unwrap();
-        let initial = store.read().unwrap().unwrap();
-        store
-            .grant(
-                &initial,
-                "authorized".into(),
-                "b".repeat(32),
-                "c".repeat(32),
-                100,
-                0,
-            )
-            .unwrap();
-        let granted = store.read().unwrap().unwrap();
-        let (binding, revision) = store
-            .bind_granted(&granted, 0, "a".repeat(32), "b".repeat(32), "c".repeat(32))
-            .unwrap();
+        let (_root, store) = granted();
+        let binding = bind(&store, 0, ID).unwrap();
         let stale = store.read().unwrap().unwrap();
-        store.advance(&stale, 10).unwrap();
+        store.set_paused(&stale, 1, true, 0).unwrap();
+        let paused = store.read().unwrap().unwrap();
+        store.set_paused(&paused, 1, false, 10).unwrap();
         let changed = store.read().unwrap().unwrap();
+        assert_ne!(changed.interval, stale.interval);
         let admission = AdmissionReceipt {
             seq: 4,
             lineage: Some("e".repeat(32)),
         };
         assert!(store.complete(&stale, &binding, admission.clone()).is_err());
         store
-            .dispatch_guard(&binding, revision, 0)
+            .dispatch_guard(&binding, 1, 0)
             .unwrap()
             .complete(&binding, Some(admission.clone()))
             .unwrap();
@@ -1571,15 +1396,12 @@ mod tests {
         assert_eq!(completed.history.len(), 1);
         assert_eq!(completed.history[0].admission, admission);
         assert_eq!(completed.history[0].input_id, binding.input_id);
-        assert_eq!(completed.history[0].revision, revision);
+        assert_eq!(completed.history[0].revision, 1);
     }
 
     #[test]
     fn a_record_names_its_format_version() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
+        let (_root, store) = empty();
         store.create(0, 60, 1).unwrap();
         let mut value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
@@ -1593,18 +1415,15 @@ mod tests {
 
     #[test]
     fn a_clock_that_goes_backward_does_not_run_a_tick_twice() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
+        let (_root, store) = empty();
         store
             .create_granted(
                 10,
                 60,
                 1,
                 "ok".into(),
-                "b".repeat(32),
-                "c".repeat(32),
+                SESSION.into(),
+                INCARNATION.into(),
                 600,
                 0,
                 || Ok(()),
@@ -1612,7 +1431,7 @@ mod tests {
             .unwrap();
         let bind = |now| {
             let record = store.read().unwrap().unwrap();
-            store.bind_granted(&record, now, "a".repeat(32), "b".repeat(32), "c".repeat(32))
+            store.bind_granted(&record, now, ID.into(), SESSION.into(), INCARNATION.into())
         };
         let (binding, _) = bind(70).unwrap();
         let record = store.read().unwrap().unwrap();
@@ -1641,189 +1460,68 @@ mod tests {
 
     #[test]
     fn bound_tick_cannot_be_recreated_and_completion_is_exact() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let path = parent.join("state.json");
-        let store = Store::open(&path);
-        store.create(0, 10, 1).unwrap();
-        let initial = store.read().unwrap().unwrap();
-        let args = || {
-            (
-                "a".repeat(32),
-                "b".repeat(32),
-                "c".repeat(32),
-                "deliver".to_owned(),
-            )
-        };
-        let (id, session, incarnation, instruction) = args();
-        let first = store
-            .bind(&initial, 0, id, session, incarnation, instruction)
-            .unwrap();
-        let reopened = Store::open(&path);
+        let (_root, store) = granted();
+        let first = bind(&store, 0, ID).unwrap();
+        let reopened = Store::open(&store.path);
         let bound = reopened.read().unwrap().unwrap();
         assert_eq!(bound.bound.as_ref(), Some(&first));
         let mut wrong = first.clone();
         wrong.instruction.push('!');
         let receipt = AdmissionReceipt {
             seq: 3,
-            lineage: Some("d".repeat(32)),
+            lineage: Some(OTHER.into()),
         };
         assert!(reopened.complete(&bound, &wrong, receipt.clone()).is_err());
-        let (id, session, incarnation, instruction) = args();
-        assert!(
-            reopened
-                .bind(&bound, 0, id, session, incarnation, instruction)
-                .is_err()
-        );
+        assert!(bind(&reopened, 0, ID).is_err());
         reopened.complete(&bound, &first, receipt.clone()).unwrap();
         let completed = reopened.read().unwrap().unwrap();
         assert_eq!(completed.history.len(), 1);
         assert_eq!(completed.history[0].admission, receipt);
-        let (id, session, incarnation, instruction) = args();
-        assert!(
-            reopened
-                .bind(&completed, 0, id, session, incarnation, instruction)
-                .is_err()
-        );
+        assert!(bind(&reopened, 0, ID).is_err());
         assert!(reopened.complete(&bound, &first, receipt.clone()).is_err());
-        let (id, session, incarnation, instruction) = args();
-        let second = reopened
-            .bind(&completed, 10, id, session, incarnation, instruction)
-            .unwrap();
-        assert_eq!(second.occurrence.due, 10);
+        assert_eq!(bind(&reopened, 10, ID).unwrap().occurrence.due, 10);
         let second_bound = reopened.read().unwrap().unwrap();
         assert!(reopened.complete(&second_bound, &first, receipt).is_err());
         assert_eq!(reopened.read().unwrap(), Some(second_bound));
     }
 
     #[test]
-    fn dispatch_guard_rejects_paused_and_revised_binding() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
-        store.create(0, 10, 1).unwrap();
-        let initial = store.read().unwrap().unwrap();
-        let binding = store
-            .bind(
-                &initial,
-                0,
-                "a".repeat(32),
-                "b".repeat(32),
-                "c".repeat(32),
-                "deliver".into(),
-            )
-            .unwrap();
-        assert!(store.dispatch_guard(&binding, 1, 0).is_err());
-        let record = store.read().unwrap().unwrap();
-        store
-            .grant(
-                &record,
-                "deliver".into(),
-                "b".repeat(32),
-                "c".repeat(32),
-                100,
-                0,
-            )
-            .unwrap();
+    fn dispatch_guard_needs_the_exact_binding_under_current_consent() {
+        let (_root, store) = granted();
+        let binding = bind(&store, 0, ID).unwrap();
+        let refused = |revision, now| store.dispatch_guard(&binding, revision, now).is_err();
         drop(store.dispatch_guard(&binding, 1, 0).unwrap());
-        let record = store.read().unwrap().unwrap();
-        store
-            .grant(
-                &record,
-                "deliver".into(),
-                "d".repeat(32),
-                "c".repeat(32),
-                100,
-                0,
-            )
-            .unwrap();
-        assert!(store.dispatch_guard(&binding, 1, 0).is_err());
-        let record = store.read().unwrap().unwrap();
-        store
-            .grant(
-                &record,
-                "deliver".into(),
-                "b".repeat(32),
-                "d".repeat(32),
-                100,
-                0,
-            )
-            .unwrap();
-        assert!(store.dispatch_guard(&binding, 1, 0).is_err());
-        let record = store.read().unwrap().unwrap();
-        store
-            .grant(
-                &record,
-                "deliver".into(),
-                "b".repeat(32),
-                "c".repeat(32),
-                100,
-                0,
-            )
-            .unwrap();
-        assert!(store.dispatch_guard(&binding, 1, 10).is_err());
+        assert!(refused(2, 0), "another revision");
+        assert!(refused(1, 10), "an expired occurrence");
         let mut wrong = binding.clone();
         wrong.instruction.push('!');
         assert!(store.dispatch_guard(&wrong, 1, 0).is_err());
-        let bound = store.read().unwrap().unwrap();
-        store.set_paused(&bound, 1, true, 0).unwrap();
-        assert!(store.dispatch_guard(&binding, 1, 0).is_err());
-        let paused = store.read().unwrap().unwrap();
-        store.set_revision(&paused, 2, 0).unwrap();
-        assert!(store.dispatch_guard(&binding, 1, 0).is_err());
-        assert!(store.dispatch_guard(&binding, 2, 0).is_err());
-        let revised = store.read().unwrap().unwrap();
+        for (session, incarnation) in [(OTHER, INCARNATION), (SESSION, OTHER)] {
+            grant(&store, session, incarnation, 100);
+            assert!(refused(1, 0), "consent for {session}/{incarnation}");
+        }
+        grant(&store, SESSION, INCARNATION, 5);
+        assert!(refused(1, 5), "expired consent");
+        grant(&store, SESSION, INCARNATION, 100);
+        drop(store.dispatch_guard(&binding, 1, 0).unwrap());
         store
-            .grant(
-                &revised,
-                "deliver".into(),
-                "b".repeat(32),
-                "c".repeat(32),
-                10,
-                0,
-            )
+            .set_paused(&store.read().unwrap().unwrap(), 1, true, 0)
             .unwrap();
-        assert!(store.dispatch_guard(&binding, 2, 0).is_err());
-        let granted = store.read().unwrap().unwrap();
-        store.revoke(&granted).unwrap();
-        assert!(store.dispatch_guard(&binding, 2, 0).is_err());
+        assert!(refused(1, 0), "a paused schedule");
+        store
+            .set_paused(&store.read().unwrap().unwrap(), 1, false, 0)
+            .unwrap();
+        drop(store.dispatch_guard(&binding, 1, 0).unwrap());
+        store.revoke(&store.read().unwrap().unwrap()).unwrap();
+        assert!(refused(1, 0), "withdrawn consent");
     }
 
     #[test]
     fn invalid_binding_does_not_consume_occurrence() {
-        let root = tempfile::tempdir().unwrap();
-        let parent = root.path().join("schedule");
-        fs::private_dir(&parent).unwrap();
-        let store = Store::open(parent.join("state.json"));
-        store.create(0, 10, 1).unwrap();
-        let initial = store.read().unwrap().unwrap();
-        assert!(
-            store
-                .bind(
-                    &initial,
-                    0,
-                    "bad".into(),
-                    "b".repeat(32),
-                    "c".repeat(32),
-                    "text".into()
-                )
-                .is_err()
-        );
-        assert!(
-            store
-                .bind(
-                    &initial,
-                    0,
-                    "a".repeat(32),
-                    "b".repeat(32),
-                    "c".repeat(32),
-                    "x".repeat(64 * 1024 + 1)
-                )
-                .is_err()
-        );
-        assert_eq!(store.read().unwrap(), Some(initial));
+        let (_root, store) = granted();
+        let before = store.read().unwrap();
+        assert!(bind(&store, 0, "bad").is_err());
+        assert_eq!(store.read().unwrap(), before);
     }
 
     #[test]
@@ -1854,8 +1552,7 @@ mod tests {
         assert!(!state.set_paused(0, true, 0));
         assert!(state.set_paused(1, true, 0));
         assert_eq!(state.take(25), None);
-        state.set_revision(2, 25);
-        assert!(!state.set_paused(1, true, 0));
+        assert!(state.set_paused(1, false, 25));
         assert_eq!(state.take(29), None);
         assert_eq!(
             state.take(30),
@@ -1876,15 +1573,6 @@ mod tests {
     }
 
     #[test]
-    fn revision_resume_skips_ticks_without_an_intervening_advance() {
-        let mut state = Interval::new(0, 10, 1).unwrap();
-        assert!(state.set_paused(1, true, 0));
-        state.set_revision(2, 25);
-        assert_eq!(state.take(25), None);
-        assert_eq!(state.take(30).unwrap().due, 30);
-    }
-
-    #[test]
     fn final_tick_at_max_remains_pending() {
         let mut state = Interval::new(i64::MAX, 1, 1).unwrap();
         state.advance(i64::MAX);
@@ -1899,19 +1587,6 @@ mod tests {
         assert!(state.set_paused(1, true, 0));
         assert!(state.set_paused(1, false, 0));
         assert_eq!(state.take(1), None);
-    }
-
-    #[test]
-    fn revisions_only_move_forward_and_discard_pending() {
-        let mut state = Interval::new(0, 10, 2).unwrap();
-        state.advance(0);
-        state.set_revision(3, 25);
-        assert_eq!(state.pending(), None);
-        assert!(state.set_paused(3, true, 0));
-        state.set_revision(2, 25);
-        state.set_revision(3, 25);
-        assert!(!state.set_paused(2, false, 0));
-        assert_eq!(state.take(10), None);
     }
 
     #[test]

@@ -2558,7 +2558,7 @@ async fn schedule_creation_requires_the_observed_assistant() {
     );
     let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
     let original = store.read().unwrap().unwrap();
-    store.set_revision(&original, 2, base + 1).unwrap();
+    store.set_paused(&original, 1, true, base + 1).unwrap();
     let modified = store.read().unwrap();
     let retry = request(app.clone(), "POST", "/v1/schedules", &correct.to_string()).await;
     assert_eq!(retry.status(), StatusCode::OK);

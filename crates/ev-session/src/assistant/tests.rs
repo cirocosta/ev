@@ -299,10 +299,7 @@ fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
                 Some((target_id.as_str(), target_incarnation.as_str(), 1))
             );
             assert!(after.bound.is_none());
-            assert_eq!(
-                after.budget.unwrap().admitted,
-                u32::from(case == "admitted")
-            );
+            assert_eq!(after.budget.admitted, u32::from(case == "admitted"));
             assert!(
                 store
                     .creation_replay(10, 60, 1, "check progress", &old_id, &incarnation, 120)
@@ -413,7 +410,7 @@ fn a_bound_run_survives_a_restart_and_a_cancel_counts_it_once() {
         }
         let after = store.read().unwrap().unwrap();
         assert!(after.bound.is_none(), "{cancelled}");
-        assert_eq!(after.budget.unwrap().admitted, 1);
+        assert_eq!(after.budget.admitted, 1);
         assert_eq!(after.history.len(), 1);
         assert_eq!(after.history[0].input_id, binding.input_id);
         reopened.shutdown().unwrap();
