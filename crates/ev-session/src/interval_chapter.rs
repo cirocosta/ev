@@ -29,10 +29,10 @@ impl Manager {
             return Ok(Tick::Retire);
         };
         let Some((old, old_incarnation, revision)) = record.active_target(now) else {
-            return self.reconcile_inactive(store, &record);
+            return self.reconcile_inactive(store, &record, now);
         };
         if record.interval.is_paused() {
-            self.reconcile_inactive(store, &record)?;
+            self.reconcile_inactive(store, &record, now)?;
             return Ok(Tick::Waiting);
         }
         // Avoid listing chapters on every poll of a schedule not yet due.
@@ -168,15 +168,32 @@ impl Manager {
         Ok(chapter)
     }
 
+    /// Settle a binding nothing will dispatch: record the admission the
+    /// journal shows, or release one it proves never happened.
     fn reconcile_inactive(
         &self,
         store: &Store,
         record: &Record,
+        now: i64,
     ) -> std::result::Result<Tick, DispatchError> {
         let Some(binding) = &record.bound else {
             return Ok(Tick::Retire);
         };
-        let receipt = if let Some(session) = self.loaded(&binding.session) {
+        let settled = if record.interval.is_paused() {
+            Tick::Waiting
+        } else {
+            Tick::Retire
+        };
+        let session = match self.loaded(&binding.session) {
+            Some(session) => Some(session),
+            // an open chapter is not proof of anything until it is loaded,
+            // as after a restart; a closed one is read from disk below.
+            None => self
+                .current_assistant_chapter()
+                .map_err(DispatchError::Admission)?
+                .filter(|chapter| chapter.id() == binding.session),
+        };
+        let receipt = if let Some(session) = &session {
             let owner = lock(&session.inner);
             check_loaded(&owner).map_err(DispatchError::Admission)?;
             recorded(
@@ -205,11 +222,19 @@ impl Manager {
             store
                 .complete(record, binding, receipt)
                 .map_err(DispatchError::Store)?;
-            return Ok(Tick::Retire);
+        } else if let Some(session) = &session {
+            // an unresolved write keeps the binding for a later attempt.
+            if !session.release_unadmitted(store, binding, now)? {
+                return Ok(Tick::Waiting);
+            }
+        } else {
+            // the closed journal is complete and can take no more input.
+            store
+                .binding_guard(binding)
+                .and_then(|guard| guard.release(binding, now))
+                .map_err(DispatchError::Store)?;
         }
-        // Absence here is not permission to issue a replacement: the grant
-        // may resume, or the old owner may still have an unresolved write.
-        Ok(Tick::Waiting)
+        Ok(settled)
     }
 }
 

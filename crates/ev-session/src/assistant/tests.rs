@@ -332,6 +332,43 @@ fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
 }
 
 #[test]
+fn a_binding_in_an_unloaded_open_chapter_is_settled() {
+    for paused in [false, true] {
+        let fixture = fixture();
+        let schedule_dir = fixture.root.join("schedules");
+        ev_store::fs::private_dir(&schedule_dir).unwrap();
+        let chapter = get(&fixture.manager, CHAPTER_BYTES);
+        let incarnation = text(&chapter.info(), "incarnation").to_owned();
+        let store = ev_store::interval::Store::open(schedule_dir.join("stuck.json"));
+        chapter
+            .create_granted_interval(&store, &incarnation, 10, 60, 1, "hello".into(), 120, 0)
+            .unwrap();
+        let granted = store.read().unwrap().unwrap();
+        store
+            .bind_granted(&granted, 10, crate::new_id(), chapter.id(), incarnation)
+            .unwrap();
+        let bound = store.read().unwrap().unwrap();
+        if paused {
+            store.set_paused(&bound, 1, true, 0).unwrap();
+        } else {
+            store.revoke(&bound).unwrap();
+        }
+        fixture.manager.shutdown().unwrap();
+        let reopened = open(&fixture.root);
+        let tick = reopened.tick_assistant_interval(&store, 10).unwrap();
+        let after = store.read().unwrap().unwrap();
+        assert!(after.bound.is_none(), "{paused}");
+        assert!(after.history.is_empty());
+        assert_eq!(
+            tick == crate::interval_runner::Tick::Retire,
+            !paused,
+            "{tick:?}"
+        );
+        reopened.shutdown().unwrap();
+    }
+}
+
+#[test]
 fn everyone_who_asks_gets_one_conversation_and_each_server_has_its_own() {
     let fixture = fixture();
     let first = get(&fixture.manager, CHAPTER_BYTES);
