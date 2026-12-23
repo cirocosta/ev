@@ -1,11 +1,13 @@
 import EvKit
 import SwiftUI
 
+/// A session's timers and tickers, an assistant's across its chapters.
 @MainActor @Observable
-final class AssistantSchedules {
+final class SessionSchedules {
     static let example = "Check the build every 30 minutes for the next two hours."
 
     let client: EvClient
+    let session: String
     private(set) var rows: [Schedule]?
     /// A failed discovery is retryable; only an explicit unsupported response
     /// hides the menu. Keep the entry while a retry is in flight or cancelled.
@@ -13,7 +15,10 @@ final class AssistantSchedules {
     private(set) var busy = false
     private(set) var notice: ErrorText?
 
-    init(client: EvClient) { self.client = client }
+    init(client: EvClient, session: String) {
+        self.client = client
+        self.session = session
+    }
 
     func refresh() async {
         guard !busy else { return }
@@ -24,7 +29,7 @@ final class AssistantSchedules {
 
     private func read() async {
         do {
-            let loaded = try await client.schedules()
+            let loaded = try await client.schedules(of: session)
             guard !Task.isCancelled else { return }
             rows = loaded
             canOpen = loaded != nil
@@ -45,9 +50,11 @@ final class AssistantSchedules {
 
         static func available(for row: Schedule) -> [Self] {
             switch row.state {
+            // a timer has one run, which cancelling stops.
+            case "active" where row.isTimer: [.cancel]
             case "active" where row.interval != nil: [.pause, .cancel]
             case "paused" where row.interval != nil: [.resume, .cancel]
-            case "cancelled", "expired", "exhausted": [.delete]
+            case "cancelled", "expired", "exhausted", "done": [.delete]
             default: []
             }
         }
@@ -80,12 +87,12 @@ final class AssistantSchedules {
 }
 
 struct SchedulesSheet: View {
-    let model: AssistantSchedules
+    let model: SessionSchedules
     @Environment(\.dismiss) private var dismiss
     @State private var confirmation: Confirmation?
 
     private struct Confirmation {
-        let action: AssistantSchedules.Action
+        let action: SessionSchedules.Action
         let row: Schedule
     }
 
@@ -99,8 +106,8 @@ struct SchedulesSheet: View {
                     if rows.isEmpty {
                         VStack(alignment: .leading, spacing: Space.close) {
                             Text("No schedules").font(.headline)
-                            Text("Ask the assistant to set one up. For example:")
-                            Text(AssistantSchedules.example).foregroundStyle(Theme.inkDim)
+                            Text("Ask in the session to set one up. For example:")
+                            Text(SessionSchedules.example).foregroundStyle(Theme.inkDim)
                         }
                         .listRowBackground(Theme.raised)
                     }
@@ -146,26 +153,15 @@ struct SchedulesSheet: View {
     }
 
     private func scheduleRow(_ row: Schedule) -> some View {
-        let actions = AssistantSchedules.Action.available(for: row)
-        return VStack(alignment: .leading, spacing: Space.close) {
+        let actions = SessionSchedules.Action.available(for: row)
+        return VStack(alignment: .leading, spacing: Space.tight) {
             Text(row.instruction ?? (row.state == "unreadable" ? "Unreadable schedule" : "Schedule"))
-                .font(.headline)
-            VStack(alignment: .leading, spacing: Space.tight) {
-                if let error = row.error { Text(error) }
-                if let seconds = row.interval?.seconds, let period = Self.period.string(from: TimeInterval(seconds)) {
-                    Text("Every \(period)")
+                .foregroundStyle(row.canRun ? Theme.ink : Theme.inkDim)
+            Group {
+                Text(row.when())
+                if let last = row.lastRun() {
+                    Text(last.text).foregroundStyle(last.failed ? Theme.failed : Theme.inkDim)
                 }
-                if let deferral = row.putOff {
-                    Text("Put off: \(deferral.reason)")
-                } else if let next = row.nextRun {
-                    Text("Next run: \(date(next))")
-                } else if row.state == "active" {
-                    Text("No next run")
-                }
-                if row.state != "active", row.state != "unreadable" {
-                    Text(row.state.capitalized)
-                }
-                if let expires = row.expires { Text("Ends: \(date(expires))") }
             }
             .font(.subheadline)
             .foregroundStyle(Theme.inkDim)
@@ -181,19 +177,67 @@ struct SchedulesSheet: View {
                         }
                     }
                 }
+                .font(.subheadline)
                 .disabled(model.busy)
                 .accessibilityHint(row.instruction ?? "")
+                .padding(.top, Space.tight)
             }
         }
         .padding(.vertical, Space.tight)
     }
 
-    private func apply(_ action: AssistantSchedules.Action, to row: Schedule) {
+    private func apply(_ action: SessionSchedules.Action, to row: Schedule) {
         Task { await model.apply(action, to: row) }
     }
+}
 
-    private func date(_ epoch: Int64) -> String {
-        Date(timeIntervalSince1970: TimeInterval(epoch)).formatted(date: .abbreviated, time: .shortened)
+/// What a schedule's row says, in the words Desk uses.
+extension Schedule {
+    var isTimer: Bool { kind == "timer" }
+
+    var canRun: Bool { state == "active" || state == "paused" }
+
+    func when(now: Date = .now) -> String {
+        let at = { (epoch: Int64?) in epoch.map { Self.moment($0, now: now) } ?? "an unknown time" }
+        let every = Self.period.string(from: TimeInterval(interval?.seconds ?? 0)).map { "Every \($0)" } ?? "Repeats"
+        switch state {
+        case "active":
+            let waits = putOff != nil && nextRun.map { TimeInterval($0) < now.timeIntervalSince1970 } == true
+            let next = at(nextRun)
+            return switch (isTimer, waits) {
+            case (true, true): "Due since \(next), waits until the session is idle"
+            case (true, false): "Once at \(next)"
+            case (false, true): "\(every) until \(at(expires)) · waits until the session is idle"
+            case (false, false): "\(every) until \(at(expires)) · next at \(next)"
+            }
+        case "paused": return "\(every) until \(at(expires)) · paused"
+        case "done": return "Timer, done"
+        case "exhausted": return "\(every), ended after its last allowed run"
+        case "expired": return isTimer ? "Did not run before \(at(expires))" : "\(every), ended at \(at(expires))"
+        case "cancelled": return error.map { "Ended: \($0)" } ?? "Cancelled"
+        default: return error ?? state.capitalized
+        }
+    }
+
+    /// What came of the latest run.
+    func lastRun(now: Date = .now) -> (text: String, failed: Bool)? {
+        guard let entry = history?.last else { return nil }
+        let at = Self.moment(entry.run.occurrence.due, now: now)
+        switch entry.observation.outcome?.status {
+        case "done": return ("Last run \(at), finished", false)
+        case "failed": return ("Last run \(at), failed", true)
+        case .some: return ("Last run \(at), stopped", false)
+        case nil where entry.observation.needsAttention == true: return ("Run of \(at) waits for you", false)
+        case nil where ["queued", "delivered"].contains(entry.observation.delivery):
+            return ("Run of \(at) is in progress", false)
+        case nil: return nil
+        }
+    }
+
+    private static func moment(_ epoch: Int64, now: Date) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(epoch))
+        let isToday = Calendar.current.isDate(date, inSameDayAs: now)
+        return date.formatted(date: isToday ? .omitted : .abbreviated, time: .shortened)
     }
 
     private static let period: DateComponentsFormatter = {

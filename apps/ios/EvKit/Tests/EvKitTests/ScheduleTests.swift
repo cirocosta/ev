@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 private let scheduleID = String(repeating: "a", count: 32)
+private let sessionID = String(repeating: "c", count: 32)
 private let unreadableID = String(repeating: "b", count: 32)
 
 // The shape emitted by status_row and interval_history; IDs and times are fixtures.
@@ -19,17 +20,17 @@ private let statusFields = #"""
         #expect(request.httpMethod == "GET")
         #expect(request.url?.path() == "/v1/schedules")
         if index == 0 {
-            #expect(request.url?.query() == nil)
+            #expect(request.url?.query() == "session=\(sessionID)")
             return .init(body: Data(#"{"schedules":[{\#(statusFields)}],"next_after":"\#(scheduleID)"}"#.utf8))
         }
-        #expect(request.url?.query() == "after=\(scheduleID)")
+        #expect(request.url?.query() == "session=\(sessionID)&after=\(scheduleID)")
         let page = #"""
         {"schedules":[{"id":"\#(unreadableID)","state":"unreadable","error":"this schedule cannot be read: invalid JSON"},
         {"id":"dddddddddddddddddddddddddddddddd","state":"future-state"}],"next_after":null}
         """#
         return .init(body: Data(page.utf8))
     }
-    let rows = try #require(await client.schedules())
+    let rows = try #require(await client.schedules(of: sessionID))
     #expect(rows.map(\.state) == ["active", "unreadable", "future-state"])
     let active = try #require(rows.first)
     #expect(active.instruction == "check the build")
@@ -84,9 +85,9 @@ private let statusFields = #"""
         default: .init(status: 404)
         }
     }
-    #expect(try await client.schedules() == nil)
-    #expect(try await client.schedules() == [])
-    let error = await #expect(throws: EvError.self) { try await client.schedules() }
+    #expect(try await client.schedules(of: sessionID) == nil)
+    #expect(try await client.schedules(of: sessionID) == [])
+    let error = await #expect(throws: EvError.self) { try await client.schedules(of: sessionID) }
     #expect(error?.status == 404, "a later page failure must not masquerade as an unsupported server")
 }
 

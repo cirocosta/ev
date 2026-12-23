@@ -72,11 +72,12 @@ creates the conversation; later taps go on in it, on any device. It has no
 message, the assistant offers example requests. Tapping one fills an empty
 composer without sending it.
 
-On a machine that supports schedules, open **Schedules** from the
-assistant’s menu. You can see when a schedule next runs or why it was put
-off, pause or resume it, or cancel future runs. Delete removes a schedule
-that has ended and its history. If the list could not load, open **Schedules**
-and retry. Ask the assistant to set up a new one.
+**Schedules** in a session's menu lists its [timers and
+tickers](sessions.md): when each runs next, or that it waits until the
+session is idle, and what came of its latest run. Pause or resume a ticker,
+or cancel the runs to come of either. Delete removes one that has ended and
+its history. If the list could not load, open **Schedules** and retry. Ask in
+the session to set up a new one.
 
 A long conversation goes on in a new chapter, which starts empty. **Show
 earlier messages** at its top opens the one before. If another client starts

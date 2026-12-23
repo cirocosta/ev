@@ -4,6 +4,9 @@ import Foundation
 /// All timestamps are UTC epoch seconds.
 public struct Schedule: Decodable, Identifiable, Equatable, Sendable {
     public let id: String
+    /// "timer" runs once, "ticker" at an interval. Absent from older servers,
+    /// which have only the second.
+    public let kind: String?
     /// The wire value, kept verbatim so a newer state does not hide the row.
     public let state: String
     public let instruction: String?
@@ -15,11 +18,11 @@ public struct Schedule: Decodable, Identifiable, Equatable, Sendable {
     public let nextRun: Int64?
     public let putOff: Deferral?
     public let error: String?
-    /// Absent on list rows, empty on details with no admitted runs.
+    /// Absent on the machine's whole list, empty when nothing ran.
     public let history: [HistoryEntry]?
 
     private enum CodingKeys: String, CodingKey {
-        case id, state, instruction, session, expires, interval, bound, budget, error, history
+        case id, kind, state, instruction, session, expires, interval, bound, budget, error, history
         case nextRun = "next_run"
         case putOff = "put_off"
     }
@@ -98,9 +101,10 @@ public struct Schedule: Decodable, Identifiable, Equatable, Sendable {
 }
 
 public extension EvClient {
-    /// Lists all pages. `nil` means the machine does not have the route;
-    /// an empty array means the route exists and there are no schedules.
-    func schedules() async throws -> [Schedule]? {
+    /// Lists every page of one session's schedules, an assistant's across
+    /// its chapters. `nil` means the machine does not have the route; an
+    /// empty array means the route exists and there are no schedules.
+    func schedules(of session: String) async throws -> [Schedule]? {
         struct Page: Decodable {
             let schedules: [Schedule]
             let nextAfter: String?
@@ -113,7 +117,8 @@ public extension EvClient {
         var rows: [Schedule] = []
         var after: String?
         repeat {
-            let query = after.map { [URLQueryItem(name: "after", value: $0)] } ?? []
+            let query = [URLQueryItem(name: "session", value: session)]
+                + (after.map { [URLQueryItem(name: "after", value: $0)] } ?? [])
             let page: Page
             do {
                 page = try await send(request("/v1/schedules", query: query), as: Page.self)

@@ -349,7 +349,7 @@ private final class ChapterVisitStub: URLProtocol, @unchecked Sendable {
 /// Unsupported schedules are hidden; a transient read failure must leave a retry entry.
 @MainActor @Test(arguments: [200, 404, 503])
 func scheduleMenuSeparatesUnsupportedFromRetryableDiscovery(status: Int) async {
-    let model = AssistantSchedules(client: ScheduleDiscoveryStub.makeClient(status: status))
+    let model = SessionSchedules(client: ScheduleDiscoveryStub.makeClient(status: status), session: "s")
     #expect(!model.canOpen)
     await model.refresh()
     #expect(model.canOpen == (status != 404))
@@ -359,7 +359,7 @@ func scheduleMenuSeparatesUnsupportedFromRetryableDiscovery(status: Int) async {
 
 @MainActor @Test func scheduleRetryCancellationPreservesDiscoveryFailure() async {
     let (client, entered) = HeldScheduleDiscoveryStub.makeClient()
-    let model = AssistantSchedules(client: client)
+    let model = SessionSchedules(client: client, session: "s")
     await model.refresh()
     let notice = model.notice
     #expect(notice != nil)

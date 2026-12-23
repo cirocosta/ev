@@ -108,7 +108,7 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertTrue(sent.isEmpty, "choosing an example only fills the draft")
     }
 
-    func testAssistantSchedulesReloadAfterConflictAtLargeType() async throws {
+    func testSchedulesReloadAfterConflictAtLargeType() async throws {
         let address = try await fixture(mode: "schedules")
         let app = openAssistant(address, launchArguments: [
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
@@ -118,7 +118,7 @@ final class ChapterOutboxTests: XCTestCase {
         app.buttons["session-menu"].tap()
         app.buttons["Schedules"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Check the build"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Every 10 minutes"].exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Every 10 minutes")).firstMatch.exists)
         let actions = app.buttons["Actions"].firstMatch
         if !actions.isHittable { app.swipeUp() }
         actions.tap()
@@ -169,7 +169,7 @@ final class ChapterOutboxTests: XCTestCase {
         keep("schedules-retry-error", of: app)
         retry.tap()
         XCTAssertTrue(app.staticTexts["Check the build"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Every 10 minutes"].exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Every 10 minutes")).firstMatch.exists)
         let (data, _) = try await URLSession.shared.data(from: readsURL)
         XCTAssertGreaterThanOrEqual(try JSONDecoder().decode(Int.self, from: data), 3)
         let sent = try await posts(address)

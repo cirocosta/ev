@@ -9,7 +9,7 @@ import SwiftUI
 /// session view's.
 struct SessionHeader: ViewModifier {
     let model: SessionModel
-    let schedules: AssistantSchedules
+    let schedules: SessionSchedules
     /// The machines, to name an assistant's; none in a fixture.
     @Environment(SessionsModel.self) private var sessions: SessionsModel?
     @State private var showing = false
@@ -26,7 +26,7 @@ struct SessionHeader: ViewModifier {
                 ToolbarItem(placement: .topBarTrailing) {
                     SessionMenu(
                         model: model,
-                        openSchedules: model.info?.assistant != nil && schedules.canOpen
+                        openSchedules: schedules.canOpen
                             ? { showingSchedules = true } : nil,
                         rename: { renaming = true }
                     )
