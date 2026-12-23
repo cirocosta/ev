@@ -216,6 +216,7 @@ fn granted_interval_requires_the_open_exact_assistant_chapter() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one restart, told for each case
 fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
     for case in ["idle", "unadmitted", "admitted", "mismatched", "torn"] {
         let fixture = fixture();
@@ -281,7 +282,7 @@ fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
                 .unwrap();
         }
         let reopened = open(&fixture.root);
-        assert!(reopened.loaded_infos().is_empty());
+        assert_eq!(reopened.loaded_infos().len(), 0);
         let result = reopened.tick_assistant_interval(&store, 10);
         let after = store.read().unwrap().unwrap();
         if matches!(case, "mismatched" | "torn") {
@@ -316,7 +317,7 @@ fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
                 );
                 assert!(after.interval.pending().is_none());
             } else {
-                assert!(after.history.is_empty());
+                assert_eq!(after.history.len(), 0);
                 let (bound, _) = store
                     .bind_granted(&after, 10, crate::new_id(), target_id, target_incarnation)
                     .unwrap();
@@ -362,7 +363,7 @@ fn a_binding_in_an_unloaded_open_chapter_is_settled() {
         let tick = reopened.tick_assistant_interval(&store, 10).unwrap();
         let after = store.read().unwrap().unwrap();
         assert!(after.bound.is_none(), "{paused}");
-        assert!(after.history.is_empty());
+        assert_eq!(after.history.len(), 0);
         assert_eq!(
             tick == crate::interval_runner::Tick::Retire,
             !paused,

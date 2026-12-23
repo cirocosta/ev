@@ -183,7 +183,7 @@ impl Runners {
             .lock()
             .unwrap()
             .as_ref()
-            .map_or(0, |runners| runners.len())
+            .map_or(0, std::collections::HashMap::len)
     }
 
     pub(crate) fn shutdown(&self) {
@@ -213,7 +213,7 @@ fn status_row(
     id: &str,
     record: &ev_store::interval::Record,
     now: i64,
-    put_off: Option<PutOff>,
+    put_off: Option<&PutOff>,
 ) -> serde_json::Value {
     let terms = record.terms();
     serde_json::json!({
@@ -261,7 +261,7 @@ pub(crate) fn list(call: &crate::routes::Call) -> crate::routes::Reply {
             match ev_store::interval::Store::open(directory.join(format!("{id}.json"))).read() {
                 Ok(Some(record)) => {
                     let put_off = call.app.schedule_runners.put_off(&id);
-                    rows.push(status_row(&id, &record, now, put_off));
+                    rows.push(status_row(&id, &record, now, put_off.as_ref()));
                 }
                 Ok(None) => {}
                 // one bad record must not hide the others.
@@ -296,7 +296,7 @@ pub(crate) fn status(call: &crate::routes::Call) -> crate::routes::Reply {
         .map(|(run, observation)| serde_json::json!({"run": run, "observation": observation}))
         .collect();
     let put_off = call.app.schedule_runners.put_off(id);
-    let mut status = status_row(id, &record, current_time()?, put_off);
+    let mut status = status_row(id, &record, current_time()?, put_off.as_ref());
     status["history"] = serde_json::json!(history);
     Ok(crate::routes::json_response(status))
 }
