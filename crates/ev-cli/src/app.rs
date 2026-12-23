@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The commands a person may mean; `worker` is not one.
-const COMMANDS: &[&str] = &[
+pub(crate) const COMMANDS: &[&str] = &[
     "ask",
     ASSISTANT,
     "close",
@@ -36,6 +36,7 @@ const COMMANDS: &[&str] = &[
     "remote",
     "restart",
     "resume",
+    "schedules",
     "serve",
     "sessions",
     "show",

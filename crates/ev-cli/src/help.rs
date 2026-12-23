@@ -88,3 +88,20 @@ pub(super) fn print(args: &[String]) -> Result<()> {
     writeln!(out, "\nExamples:\n{examples}")?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_documented_command_can_be_asked_about() {
+        let named = USAGE
+            .lines()
+            .filter_map(|line| line.strip_prefix("  ev ")?.split_ascii_whitespace().next())
+            .filter(|name| !name.starts_with(['[', '-']));
+        for name in named {
+            // else `ev help NAME WORD` becomes a prompt, and a paid turn.
+            assert!(crate::app::COMMANDS.contains(&name), "{name}");
+        }
+    }
+}

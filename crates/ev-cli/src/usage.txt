@@ -5,7 +5,7 @@ Usage:
   ev ask [--json] [--stdin] [--plan] [flags] [PROMPT]  --json: one JSON object on stdout, with session, turn, status, answer, usage. --plan: Plan mode before the prompt
   ev ask --id ID|PREFIX|last [flags] [PROMPT]  Continues that idle session, taking control of it
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
-  ev assistant [--remote NAME] [flags] [PROMPT]  This machine's assistant, or NAME's: one conversation that never ends. With no terminal, prints the answer to PROMPT. The word assistant also works wherever a session ID does.
+  ev assistant [--remote NAME] [flags] [PROMPT]  This machine's assistant, or NAME's: one conversation that never ends. With no terminal, prints the answer to PROMPT and takes --json, --stdin and --plan. The word assistant also works wherever a session ID does.
   ev resume [--observe] [flags] [ID|PREFIX|last]  Follow a session. --observe leaves its controller in place.
   ev show [--remote NAME] [--answer|--transcript [--last N] [--plain]] [--json] ID|PREFIX|last  Shows the last ended turn's answer or a transcript without taking control. --last N shows the most recent N turns in order. --plain uses the piped transcript format.
   ev sessions [--remote NAME] [--status STATUSES] [--top-level] [--search TEXT] [--last N] [--plain]  With --last, lists the newest matches across machines. Pipes and --plain use tab-separated rows.
@@ -16,10 +16,8 @@ Usage:
   ev questions close [--remote NAME] --target FILE --operation-id ID [--take-control]  Closes an open or interrupted card
   ev schedules target [--remote NAME]  Observe the open assistant chapter and incarnation
   ev schedules list [--remote NAME] [--after ID] | show ID [--remote NAME]  Read schedule state as JSON
-  ev schedules create [--remote NAME] --approve --id ID --session ID --incarnation ID --first-due TIME --every SECONDS --expires TIME --instruction TEXT
-    Use RFC 3339 or UTC epoch seconds for TIME. Keep all arguments identical if a create reply is lost.
-  ev schedules revise ID [--remote NAME] --approve --revision N --first-due TIME --every SECONDS --expires TIME --instruction TEXT
-    Change future admissions; a bound occurrence must be reconciled before editing.
+  ev schedules create [--remote NAME] --approve --id ID --session ID --incarnation ID --first-due TIME --every SECONDS --expires TIME --instruction TEXT  Use RFC 3339 or UTC epoch seconds for TIME. Keep all arguments identical if a create reply is lost.
+  ev schedules revise ID [--remote NAME] --approve --revision N --first-due TIME --every SECONDS --expires TIME --instruction TEXT  Change future admissions; a bound occurrence must be reconciled before editing.
   ev schedules pause|resume|cancel ID [--remote NAME] --revision N  Control future admissions, not already admitted turns
   ev schedules delete ID [--remote NAME]  Remove a cancelled or finished schedule
   ev sessions delete [--remote NAME] [--yes] ID|PREFIX  Removes a closed session and its volume
