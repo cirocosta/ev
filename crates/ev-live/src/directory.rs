@@ -755,19 +755,20 @@ impl Directory {
                     for label in choices.iter() {
                         labels
                             .entry(label.id.clone())
-                            .and_modify(|name: &mut String| {
-                                if label.name < *name {
-                                    name.clone_from(&label.name);
+                            .and_modify(|kept: &mut ev_protocol::session_labels::Label| {
+                                // a server without the project lists its id.
+                                let rank = |label: &ev_protocol::session_labels::Label| {
+                                    label.unnamed_project().is_some()
+                                };
+                                if (rank(label), &label.name) < (rank(kept), &kept.name) {
+                                    kept.name.clone_from(&label.name);
                                 }
                             })
-                            .or_insert_with(|| label.name.clone());
+                            .or_insert_with(|| label.clone());
                     }
                 }
             }
-            labels
-                .into_iter()
-                .map(|(id, name)| ev_protocol::session_labels::Label { id, name })
-                .collect()
+            labels.into_values().collect()
         }));
         let shown_full = !self.view.take_changes(&mut self.changed_view);
         let shown_changes = if self.changed_view.is_empty() {

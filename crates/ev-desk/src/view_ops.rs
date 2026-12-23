@@ -320,7 +320,7 @@ impl Desk {
         let dir = self.wiring.directory().load();
         let now = crate::zone::now((self.clock)());
         let details = self.details.entry(key.clone()).or_default();
-        details.list(&dir, &key);
+        details.list(&dir, &key, &self.filters.names);
         let pending = snap.facts.goal.as_ref().and_then(|goal| {
             snap.live_incarnation()?;
             let binding = details
