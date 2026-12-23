@@ -791,19 +791,6 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async move { read.await.map(|file| (file, None)) })
     }
 
-    /// Opens a file only on the registration that supplied its path.
-    fn open_file_routed(
-        &self,
-        session: SessionKey,
-        path: String,
-        route: DirectoryRoute,
-    ) -> BoxFuture<'static, OpenFile> {
-        if !route.is_current() || self.registered_route(&session.machine).as_ref() != Some(&route) {
-            return Box::pin(async { Err(RequestError::new(START_ROUTE_LOST).into()) });
-        }
-        self.open_file(session, path)
-    }
-
     /// A conditional read for a background file watch. `None` means this source cannot follow files.
     fn check_file(
         &self,

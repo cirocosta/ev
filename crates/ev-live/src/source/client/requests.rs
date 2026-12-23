@@ -1453,16 +1453,9 @@ pub(super) async fn open_file(
     inner: Arc<Inner>,
     session: SessionKey,
     path: String,
-    expected: Option<crate::DirectoryRoute>,
 ) -> crate::OpenFile {
     let unknown = || RequestError::new(&inner.registry.unknown(&session.machine));
-    let route = if let Some(expected) = expected {
-        inner
-            .registry
-            .routed(&session.machine)
-            .filter(|route| expected.is_current() && Arc::ptr_eq(&expected.current, &route.current))
-            .ok_or_else(|| RequestError::new(crate::source::START_ROUTE_LOST))?
-    } else if let Some(route) = inner.registry.routed(&session.machine) {
+    let route = if let Some(route) = inner.registry.routed(&session.machine) {
         route
     } else {
         inner.discover_for_request().await;

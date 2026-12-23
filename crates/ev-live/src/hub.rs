@@ -2327,21 +2327,6 @@ impl FileRequests {
         run_file(&self.inner, FileClass::Interactive, None, future, done);
     }
 
-    /// Opens an ordinary file without retargeting to another machine registration.
-    pub fn open_file_routed(
-        &self,
-        session: &SessionKey,
-        path: &str,
-        route: crate::DirectoryRoute,
-        done: impl FnOnce(crate::OpenFile) + Send + 'static,
-    ) {
-        let future = self
-            .inner
-            .source
-            .open_file_routed(session.clone(), path.to_owned(), route);
-        run_file(&self.inner, FileClass::Interactive, None, future, done);
-    }
-
     /// Follows the saved file through the existing route. Only changed state
     /// wakes Desk. The first changed text is compared to a confirmed
     /// `baseline`: that runs on a blocking worker, never on the caller's

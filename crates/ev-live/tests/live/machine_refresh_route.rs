@@ -112,8 +112,6 @@ fn working_reply_cannot_cross_a_registry_route_replacement() {
         let key = SessionKey::new("ssh:remote", "s1");
         let refresh = || source.refresh_machine(Arc::clone(&key.machine));
         refresh().await.unwrap();
-        let old_route = source.registered_route(&key.machine).unwrap();
-        let pinned = source.open_file_routed(key.clone(), "a.txt".into(), old_route);
         for moved in [false, true] {
             let gate = a.hold_next_route(file);
             let read = tokio::spawn(source.open_file(key.clone(), "a.txt".into()));
@@ -133,7 +131,6 @@ fn working_reply_cannot_cross_a_registry_route_replacement() {
                 assert!(head.is_none());
             }
         }
-        assert!(matches!(pinned.await, Err(error) if error.to_string().contains("nothing was sent")));
         let (working, head) = source.open_file(key, "a.txt".into()).await.unwrap();
         assert_eq!(working.content, "B");
         assert!(head.is_some());
