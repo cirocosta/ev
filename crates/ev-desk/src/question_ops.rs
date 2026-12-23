@@ -461,7 +461,14 @@ impl Desk {
         for (key, mut request, id, fate) in fates {
             self.wiring.hub().acknowledge(&key.0, id);
             match fate {
-                Ok(()) => self.settle_card(&key, *request),
+                Ok(()) => {
+                    if matches!(request.action, Action::Reply { .. })
+                        && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == key.0)
+                    {
+                        tab.data.composer.reply_drafts.remove(key.1.as_ref());
+                    }
+                    self.settle_card(&key, *request);
+                }
                 // nothing was admitted: the same operation goes again,
                 // taking control with itself alone, kept that way first
                 Err(Some(RequestError::NotController { .. })) if !request.take_control => {

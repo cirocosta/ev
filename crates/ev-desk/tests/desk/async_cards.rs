@@ -84,6 +84,55 @@ fn later_folds_a_card_and_a_reply_still_goes_after_the_turn_ended() {
 }
 
 #[test]
+fn a_refused_reply_keeps_the_typed_answer_until_accepted() {
+    let dir = tempfile::tempdir().expect("records");
+    let mut h = Cards::new(dir.path());
+    h.post();
+    let row = h.row();
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    h.rig
+        .click_label("Write an answer or add detail to your choice");
+    h.rig.type_text("the release team");
+    h.rig.click_label("Send answer");
+    let gate = h.next();
+    let Command::QuestionOperation(request) = &gate.command else {
+        panic!("not a card operation: {:?}", gate.command);
+    };
+    assert_eq!(
+        request.action,
+        Action::Reply {
+            answers: vec![ev_protocol::Reply {
+                options: vec![],
+                text: "the release team".into(),
+            }],
+        }
+    );
+    h.finish(gate, Err(RequestError::new("reply refused")));
+    let shown = screen::painted(&mut h.rig, row);
+    assert!(shown.has("reply refused"), "{}", shown.line());
+
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    assert_eq!(
+        h.rig.desk().feed().unwrap().composer.form.field.text(),
+        "the release team",
+        "Reply must reopen with the unsent words"
+    );
+    h.rig.click_label("Message mode");
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    assert_eq!(
+        h.rig.desk().feed().unwrap().composer.form.field.text(),
+        "the release team",
+        "putting the panel away must not discard a refused reply"
+    );
+    h.rig.click_label("Send answer");
+    let gate = h.next();
+    h.finish(gate, Ok(()));
+    // The test has not published the receipt to the feed yet.
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    assert_eq!(h.rig.desk().feed().unwrap().composer.form.field.text(), "");
+}
+
+#[test]
 fn a_lost_reply_goes_again_with_its_operation_id_after_a_reconnect() {
     let dir = tempfile::tempdir().expect("records");
     let mut h = Cards::new(dir.path());

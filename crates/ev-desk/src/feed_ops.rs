@@ -619,6 +619,10 @@ impl Desk {
             {
                 if card.is_some() {
                     card_reply = Some((question.id.clone(), replies));
+                    composer.reply_drafts.insert(
+                        question.id.clone(),
+                        Some(std::mem::take(&mut composer.form)),
+                    );
                     composer.replying = None;
                     composer.focus();
                 } else {

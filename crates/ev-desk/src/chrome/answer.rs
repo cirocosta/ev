@@ -119,6 +119,10 @@ impl Asked {
 }
 
 impl Form {
+    pub(crate) fn question_id(&self) -> &str {
+        &self.question
+    }
+
     /// Follows which question is pending: a new one starts a new form,
     /// and the form of one that is gone is dropped (unless its answer
     /// is on its way).

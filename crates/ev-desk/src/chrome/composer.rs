@@ -413,6 +413,8 @@ pub struct Composer {
     /// The nonblocking question card the reader chose to reply to: its
     /// panel takes the box's place until it is sent or put away.
     pub replying: Option<Arc<Question>>,
+    /// Card drafts kept after Send. An empty slot means the form is open.
+    pub(crate) reply_drafts: rustc_hash::FxHashMap<String, Option<answer::Form>>,
     /// The question answered here. its panel holds the keyboard until the
     /// server takes the answer; then the message box gets it.
     answered: Option<String>,
@@ -2565,6 +2567,25 @@ pub(crate) fn show(
     {
         composer.shell_confirm = None;
         composer.confirm = None;
+    }
+    if view
+        .question
+        .is_none_or(|q| q.id != composer.form.question_id())
+        && let Some(slot @ None) = composer.reply_drafts.get_mut(composer.form.question_id())
+    {
+        *slot = Some(std::mem::take(&mut composer.form));
+    }
+    if let Some(question) = view.question
+        && composer
+            .replying
+            .as_deref()
+            .is_some_and(|card| std::ptr::eq(card, question))
+        && let Some(draft) = composer
+            .reply_drafts
+            .get_mut(&question.id)
+            .and_then(Option::take)
+    {
+        composer.form = draft;
     }
     composer.form.track(view.question);
     let answer_focus = match (&composer.answered, view.question) {
