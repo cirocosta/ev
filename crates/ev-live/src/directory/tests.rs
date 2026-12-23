@@ -52,6 +52,27 @@ fn label_choices_follow_unfiltered_sessions() {
     assert_eq!(&*directory.snapshot().label_choices, &[label("a", "Alpha")]);
 }
 
+#[test]
+fn a_label_choice_takes_a_name_over_a_project_id() {
+    use ev_protocol::session_labels::Label;
+
+    let project = "0".repeat(32);
+    let listed = |id: &str, name: &str| {
+        let mut session = summary(id, None, Idle, 1);
+        session.extra = Some(Arc::new(Extra {
+            organization_labels: Some(Arc::from([Label {
+                id: format!("project:{project}"),
+                name: name.into(),
+            }])),
+            ..Extra::default()
+        }));
+        session
+    };
+    let mut directory = Directory::new();
+    directory.relist(&m(), &[listed("a", &project), listed("b", "Research")]);
+    assert_eq!(&*directory.snapshot().label_choices[0].name, "Research");
+}
+
 fn order(directory: &Directory) -> Vec<(String, u8)> {
     directory
         .rows

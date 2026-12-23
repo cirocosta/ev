@@ -13,6 +13,7 @@
 //! section header, the title) starts 8 points to the left of its text,
 //! which is the old viewer's negative margin.
 
+use ev_protocol::session_labels::Label;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -254,6 +255,50 @@ impl ShownTitle {
     }
 }
 
+/// What can name a migrated label. A journal knows one by its project's id
+/// alone, so the name comes from the listing or the project catalog.
+#[derive(Default)]
+struct Known {
+    /// The labels the session's own server lists for it.
+    listed: Option<Arc<[Label]>>,
+    /// The labels of every listed session.
+    choices: Arc<[Label]>,
+    /// The projects as `(id, name)`, sorted by id.
+    projects: Arc<[(Arc<str>, Arc<str>)]>,
+    /// Counts the changes to the above.
+    rev: u64,
+}
+
+impl Known {
+    fn name<'a>(&'a self, label: &'a Label) -> &'a str {
+        let Some(project) = label.unnamed_project() else {
+            return &label.name;
+        };
+        self.listed
+            .iter()
+            .flat_map(|labels| labels.iter())
+            .chain(self.choices.iter())
+            .find(|other| other.id == label.id && other.unnamed_project().is_none())
+            .map(|other| other.name.as_str())
+            .or_else(|| {
+                let projects = &self.projects;
+                let at = projects.binary_search_by(|(id, _)| (**id).cmp(project));
+                at.ok().map(|at| &*projects[at].1)
+            })
+            .unwrap_or(&label.name)
+    }
+
+    fn named(&self, labels: &[Label]) -> Vec<Label> {
+        labels
+            .iter()
+            .map(|label| Label {
+                id: label.id.clone(),
+                name: self.name(label).to_owned(),
+            })
+            .collect()
+    }
+}
+
 /// The state of the tab for one session, kept in memory only.
 #[derive(Default)]
 pub struct Details {
@@ -269,6 +314,7 @@ pub struct Details {
     /// The directory listing's `cwd` of the session, and the listing it
     /// was read from: the snapshot of the session does not carry it.
     listed: (u64, Arc<str>),
+    known: Known,
 }
 
 impl Details {
@@ -369,7 +415,16 @@ impl Details {
 
     /// Reads the session's directory from the listing `dir` when that is
     /// a newer one than the last read.
-    pub fn list(&mut self, dir: &ev_live::DirectorySnap, key: &SessionKey) {
+    pub fn list(
+        &mut self,
+        dir: &ev_live::DirectorySnap,
+        key: &SessionKey,
+        projects: &Arc<[(Arc<str>, Arc<str>)]>,
+    ) {
+        if !Arc::ptr_eq(&self.known.projects, projects) {
+            self.known.projects = Arc::clone(projects);
+            self.known.rev += 1;
+        }
         if self.listed.0 == dir.generation && dir.generation != 0 && !self.sections.titles_stale() {
             return;
         }
@@ -379,6 +434,16 @@ impl Details {
             .map(|s| Arc::clone(&s.cwd))
             .unwrap_or_default();
         self.listed = (dir.generation, cwd);
+        let labels = dir
+            .session(key)
+            .and_then(|s| s.extra.as_ref())
+            .and_then(|extra| extra.organization_labels.clone());
+        let same = self.known.listed == labels && self.known.choices == dir.label_choices;
+        if !same {
+            self.known.listed = labels;
+            self.known.choices = Arc::clone(&dir.label_choices);
+            self.known.rev += 1;
+        }
     }
 }
 
@@ -401,6 +466,8 @@ struct Key {
     reason: usize,
     /// The clock in the unit the state line changes by.
     tick: i64,
+    /// [`Known::rev`].
+    names: u64,
 }
 
 /// The formatted text of the tab.
@@ -438,10 +505,11 @@ fn connection_reason(snap: &SessionSnap) -> Option<&Arc<str>> {
 }
 
 /// What `snap` is built from, at `now`.
-fn key_of(snap: &SessionSnap, listed: &Arc<str>, now: Time) -> Key {
+fn key_of(snap: &SessionSnap, listed: &Arc<str>, names: u64, now: Time) -> Key {
     let listed = address(listed);
     let running = snap.facts.can_stop;
     Key {
+        names,
         facts: address(&snap.facts),
         listed,
         model: address(&snap.model),
@@ -565,8 +633,15 @@ impl Texts {
     /// text only the parts whose own source changed: a session that
     /// streams replaces its facts every turn, but its permissions, its
     /// directory and its start do not change with them.
-    fn update(&mut self, snap: &SessionSnap, id: &str, listed: &Arc<str>, now: Time) {
-        let key = key_of(snap, listed, now);
+    fn update(
+        &mut self,
+        snap: &SessionSnap,
+        id: &str,
+        listed: &Arc<str>,
+        known: &Known,
+        now: Time,
+    ) {
+        let key = key_of(snap, listed, known.rev, now);
         if self.key == Some(key) {
             return;
         }
@@ -619,11 +694,18 @@ impl Texts {
                 self.settings.insert_str(0, "codex ");
             }
         }
-        if changed(|o, n| o.session_labels != n.session_labels) {
+        // a new name matters only to a label that has none.
+        if changed(|o, n| o.session_labels != n.session_labels)
+            || (was.names != key.names
+                && facts
+                    .session_labels
+                    .iter()
+                    .any(|label| label.unnamed_project().is_some()))
+        {
             self.session_labels = facts
                 .session_labels
                 .iter()
-                .map(|label| label.name.as_str())
+                .map(|label| known.name(label))
                 .collect::<Vec<_>>()
                 .join(", ");
         }
@@ -800,7 +882,9 @@ pub(crate) fn show(
 ) -> Out {
     let look = Look::new(styles);
     let listed = Arc::clone(&details.listed.1);
-    details.texts.update(snap, &cx.key.id, &listed, cx.now);
+    details
+        .texts
+        .update(snap, &cx.key.id, &listed, &details.known, cx.now);
     let first = marks.len();
     let before = details.shape();
     let mut out = Out::default();
@@ -922,8 +1006,11 @@ fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, o
                 .clicked()
             {
                 if let Some(route) = snap.image_origin().filter(|route| route.is_current())
-                    && let Some(draft) =
-                        crate::start::LabelEditDraft::new(uuid::Uuid::new_v4().to_string(), snap)
+                    && let Some(draft) = crate::start::LabelEditDraft::new(
+                        uuid::Uuid::new_v4().to_string(),
+                        snap,
+                        details.known.named(&snap.facts.session_labels),
+                    )
                 {
                     details.edit.start(Field::Labels, text).label_base =
                         Some((draft, route.clone()));
@@ -1507,17 +1594,17 @@ mod tests {
         let listed: Arc<str> = "".into();
         let mut texts = Texts::default();
         let now = at("2026-10-18T10:30:00Z");
-        texts.update(&snap, &snap.id, &listed, now);
+        texts.update(&snap, &snap.id, &listed, &Known::default(), now);
         assert!(texts.session_labels.is_empty());
         Arc::make_mut(&mut snap.facts).session_labels = vec![ev_protocol::session_labels::Label {
             id: "one".into(),
             name: "Work".into(),
         }]
         .into();
-        texts.update(&snap, &snap.id, &listed, now);
+        texts.update(&snap, &snap.id, &listed, &Known::default(), now);
         assert_eq!(texts.session_labels, "Work");
         Arc::make_mut(&mut snap.facts).session_labels = Arc::default();
-        texts.update(&snap, &snap.id, &listed, now);
+        texts.update(&snap, &snap.id, &listed, &Known::default(), now);
         assert!(texts.session_labels.is_empty());
     }
 
@@ -1535,7 +1622,13 @@ mod tests {
         });
         let listed: Arc<str> = "/tmp/work".into();
         let mut texts = Texts::default();
-        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        texts.update(
+            &snap,
+            &snap.id,
+            &listed,
+            &Known::default(),
+            at("2026-10-18T10:30:00Z"),
+        );
         assert_eq!(texts.word, "Idle");
         assert_eq!(texts.detail, "no turns yet");
         assert_eq!(texts.usage, "2 turns \u{b7} 36.9k in \u{b7} 1.8k out");
@@ -1545,7 +1638,13 @@ mod tests {
         // the same facts a minute later keep the same text: nothing is
         // formatted again while the clock stays in its unit
         let built = texts.detail.as_ptr();
-        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:31:00Z"));
+        texts.update(
+            &snap,
+            &snap.id,
+            &listed,
+            &Known::default(),
+            at("2026-10-18T10:31:00Z"),
+        );
         assert_eq!(texts.detail.as_ptr(), built);
     }
 
@@ -1555,10 +1654,22 @@ mod tests {
         snap.totals.turns = 1;
         let listed: Arc<str> = "/tmp/work".into();
         let mut texts = Texts::default();
-        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        texts.update(
+            &snap,
+            &snap.id,
+            &listed,
+            &Known::default(),
+            at("2026-10-18T10:30:00Z"),
+        );
         assert_eq!(texts.usage, "1 turn");
         snap.totals.input_tokens = 500;
-        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        texts.update(
+            &snap,
+            &snap.id,
+            &listed,
+            &Known::default(),
+            at("2026-10-18T10:30:00Z"),
+        );
         assert_eq!(texts.usage, "1 turn \u{b7} 500 in \u{b7} 0 out");
     }
 
@@ -1573,7 +1684,13 @@ mod tests {
         snap.question = Some(Arc::new(ev_protocol::Question::default()));
         let listed: Arc<str> = "/tmp/work".into();
         let mut texts = Texts::default();
-        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        texts.update(
+            &snap,
+            &snap.id,
+            &listed,
+            &Known::default(),
+            at("2026-10-18T10:30:00Z"),
+        );
         assert_eq!(texts.word, "Waiting for your answer");
         assert_eq!(
             tone_slots(texts.tone.expect("question tone")),
@@ -1583,7 +1700,7 @@ mod tests {
         let built = (texts.detail.as_ptr(), texts.key);
         for seconds in 1..=5 {
             let now = at("2026-10-18T10:30:00Z") + chrono::Duration::seconds(seconds);
-            texts.update(&snap, &snap.id, &listed, now);
+            texts.update(&snap, &snap.id, &listed, &Known::default(), now);
             assert_eq!(
                 (texts.detail.as_ptr(), texts.key),
                 built,
@@ -1592,7 +1709,13 @@ mod tests {
         }
         snap.question = None;
         snap.approval = Some(Arc::new(ev_protocol::Approval::default()));
-        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        texts.update(
+            &snap,
+            &snap.id,
+            &listed,
+            &Known::default(),
+            at("2026-10-18T10:30:00Z"),
+        );
         assert_eq!(texts.word, "Waiting for your approval");
         assert_eq!(
             tone_slots(texts.tone.expect("approval tone")),
@@ -1601,9 +1724,21 @@ mod tests {
         );
         // while the turn runs, the line counts seconds and is built again
         snap.approval = None;
-        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        texts.update(
+            &snap,
+            &snap.id,
+            &listed,
+            &Known::default(),
+            at("2026-10-18T10:30:00Z"),
+        );
         let running = texts.key;
-        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:01Z"));
+        texts.update(
+            &snap,
+            &snap.id,
+            &listed,
+            &Known::default(),
+            at("2026-10-18T10:30:01Z"),
+        );
         assert_ne!(texts.key, running, "a running turn ticks");
     }
 
@@ -1616,7 +1751,13 @@ mod tests {
         });
         let listed: Arc<str> = "/work/listing".into();
         let mut texts = Texts::default();
-        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        texts.update(
+            &snap,
+            &snap.id,
+            &listed,
+            &Known::default(),
+            at("2026-10-18T10:30:00Z"),
+        );
         assert_eq!(texts.cwd, "/work/facts", "the listing is the fallback");
     }
 

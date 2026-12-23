@@ -1739,3 +1739,25 @@ fn a_closed_session_can_be_labelled() {
     let edit = relabel(&mut rig, &bus, "Add labels", "release");
     assert_eq!(edit.expected_incarnation, "fixture-life");
 }
+
+#[test]
+fn a_migrated_label_shows_and_saves_the_project_name() {
+    let project = "a".repeat(32);
+    let journal = session_with_title().replace(
+        r#""incarnation":"fixture-life","#,
+        &format!(r#""incarnation":"fixture-life","project_id":"{project}","#),
+    );
+    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
+    assert!(labelled(&rig, &project), "nothing names the project yet");
+    rig.desk()
+        .set_projects(vec![(project.clone(), "Research".into())]);
+    rig.nudge();
+    assert!(labelled(&rig, "Research"));
+    assert!(!labelled(&rig, &project), "the id is not shown");
+    let edit = relabel(&mut rig, &bus, "Research", "Research, backend");
+    let mut names: Vec<_> = edit.labels.iter().map(|l| l.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Research", "backend"]);
+    let migrated = format!("project:{project}");
+    assert!(edit.labels.iter().any(|l| l.id == migrated));
+}
