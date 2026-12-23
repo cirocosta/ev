@@ -228,6 +228,7 @@ fn label(input: &Input) -> Cow<'_, str> {
         "" if has_preview(&input.text) => input.text.as_str().into(),
         "" if input.attachments.len() == 1 => "1 image".into(),
         "" if !input.attachments.is_empty() => format!("{} images", input.attachments.len()).into(),
+        from if ev_protocol::delegated_input_source(from).is_some() => "From the assistant".into(),
         _ => "Session input".into(),
     }
 }
@@ -276,6 +277,7 @@ mod tests {
             wrapped(ev_protocol::INPUT_FROM_HUMAN_SHELL),
             wrapped(ev_protocol::INPUT_FROM_GOAL),
             wrapped(ev_protocol::INPUT_FROM_SCHEDULE),
+            wrapped(&format!("delegated/{0}/{0}", "a".repeat(32))),
             Input {
                 compact: true,
                 ..Input::default()
@@ -288,7 +290,7 @@ mod tests {
         assert_eq!(
             snapshot(&inputs, false, 80),
             format!(
-                "6 recorded inputs\nqueue  check the build\nqueue  Shell command\nqueue  Goal continuation\nqueue  Scheduled run\nqueue  {}\nqueue  1 image",
+                "7 recorded inputs\nqueue  check the build\nqueue  Shell command\nqueue  Goal continuation\nqueue  Scheduled run\nqueue  From the assistant\nqueue  {}\nqueue  1 image",
                 ev_protocol::COMPACT_LABEL
             )
         );
