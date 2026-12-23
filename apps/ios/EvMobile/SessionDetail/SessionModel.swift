@@ -357,7 +357,7 @@ extension SessionModel {
             outbox.observeHandoff(discard.input, status: .discarded, incarnation: transcript.incarnation)
         case .turnEnd, .settings:
             scheduleInfoRefresh()
-        case .other where e.type == "close":
+        case .other where e.type == "close" || e.type == "labels.set":
             scheduleInfoRefresh()
         default:
             break

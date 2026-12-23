@@ -260,6 +260,16 @@ final class SessionsModel {
         machines.firstIndex { $0.id == id }.map(label)
     }
 
+    /// Whether the machine keeps labels on its sessions, as it said last.
+    func keepsLabels(_ id: URL) -> Bool {
+        machines.first { $0.id == id }?.info?.hasSessionLabels == true
+    }
+
+    /// The labels in use on the machine's sessions, to pick from.
+    func labels(on id: URL) -> [SessionLabel] {
+        (snapshots[id] ?? []).flatMap(\.labels).byName
+    }
+
     /// While a finger is on the list, rows keep their places and only
     /// their contents change, so nothing jumps out from under a tap.
     var holdingOrder = false {
@@ -367,10 +377,12 @@ extension SessionsModel {
     }
 
     /// The names a machine's rows wear: its own, as told apart from the
-    /// others, and its projects'.
+    /// others, and its projects'; and whether they wear labels, which
+    /// count only on a machine that says it keeps them.
     fileprivate struct Labels: Equatable {
         var machine: String
         var projects: [String: String]
+        var keepsLabels: Bool
     }
 
     /// Records what server `i` said and labels its sessions with it. Nil
@@ -400,7 +412,9 @@ extension SessionsModel {
             machines[i].error = nil
         }
         seen[id] = .now
-        let labels = Labels(machine: label(i), projects: projectNames[id] ?? [:])
+        let labels = Labels(
+            machine: label(i), projects: projectNames[id] ?? [:], keepsLabels: keepsLabels(id)
+        )
         let rows: [SessionInfo]
         if let sessions = fetched.sessions {
             rows = sessions
@@ -410,6 +424,12 @@ extension SessionsModel {
             // are labelled again only when a machine or a project was
             // renamed since.
             guard labels != labelled[id] else { return nil }
+            guard labels.keepsLabels == labelled[id]?.keepsLabels else {
+                // the rows kept left out what they should now show, or the
+                // other way: ask for them in full.
+                tags[id] = nil
+                return nil
+            }
             rows = kept
         } else {
             // unchanged since a list this no longer holds: an older answer
@@ -425,6 +445,9 @@ extension SessionsModel {
             s.server = id
             s.machine = labels.machine
             s.projectName = labels.projects[s.projectID] ?? ""
+            if !labels.keepsLabels {
+                s.labels = []
+            }
             return s
         }
         machines[i].tally(mine)
