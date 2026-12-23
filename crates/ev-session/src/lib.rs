@@ -3940,6 +3940,15 @@ fn summarize(
     if let Some(question) = &state.question {
         object.insert("question".into(), question.clone());
     }
+    let waiting = state.view.waiting_questions();
+    if !state.closed
+        && let Some(first) = waiting.first().and_then(|card| card.post.questions.first())
+    {
+        object.insert(
+            "waiting_question".into(),
+            json!({"count": waiting.len(), "text": first.question}),
+        );
+    }
     if let Some(plan) = state.plan() {
         object.insert("plan".into(), plan);
     }

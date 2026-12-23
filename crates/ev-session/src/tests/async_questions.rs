@@ -114,6 +114,21 @@ fn delegated_async_reply_binds_origin_and_target() {
 }
 
 #[test]
+fn a_listed_session_says_which_card_waits_for_a_reply() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    assert!(session.info().get("waiting_question").is_none());
+    let card = workerless_post(&session, &domain());
+    assert_eq!(
+        session.info()["waiting_question"],
+        json!({"count": 1, "text": "Who is the audience?"})
+    );
+    session.question_operation("human", &answer(&card)).unwrap();
+    assert!(session.info().get("waiting_question").is_none());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn replay_restores_reply_origin_after_interruption() {
     use ev_protocol::async_question::{Operation as RecordOperation, Record};
 

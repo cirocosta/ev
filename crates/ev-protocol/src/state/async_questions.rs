@@ -37,6 +37,17 @@ impl State {
             .map(|id| &self.async_questions.cards[id])
     }
 
+    /// The cards a person can reply to now, oldest first. One whose reply
+    /// is on its way to a turn waits for nobody.
+    pub fn waiting_questions(&self) -> Vec<&Card> {
+        let mut cards: Vec<_> = self
+            .outstanding_questions()
+            .filter(|card| matches!(card.status, Status::Open | Status::DeliveryInterrupted))
+            .collect();
+        cards.sort_unstable_by_key(|card| card.seq);
+        cards
+    }
+
     pub fn async_post(&self, turn: &str, call: &str) -> Option<&Post> {
         let id = self.async_questions.posts.get(turn)?.get(call)?;
         Some(&self.async_questions.cards[id].post)

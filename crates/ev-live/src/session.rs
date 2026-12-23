@@ -1363,16 +1363,7 @@ impl Folder {
             questions_waiting: if self.closed {
                 0
             } else {
-                state
-                    .outstanding_questions()
-                    .filter(|card| {
-                        matches!(
-                            card.status,
-                            ev_protocol::async_question::Status::Open
-                                | ev_protocol::async_question::Status::DeliveryInterrupted
-                        )
-                    })
-                    .count()
+                state.waiting_questions().len()
             },
             plan: shared(state.plan.as_ref(), prev.and_then(|p| p.plan.as_ref())),
             totals: Totals {

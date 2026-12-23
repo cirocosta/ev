@@ -168,6 +168,7 @@ current turn or proposal when presenting actions on those objects.
 | `ended` | Present after a turn ended: `turn`, `status`, `time`, `error`, and `usage` of the last one. |
 | `companion_usage` | Present once a session label recorded its model call: what those calls used, which no turn's `usage` includes. It holds `calls`, their summed `usage`, and `models`, a list with `model`, `calls`, and `usage` for each model. A `usage` leaves out `cost_usd` when the provider reported no cost. See [session context source](../crates/ev-session/src/lib.rs). |
 | `approval`, `question` | Present while one waits: the payload of the waiting record, including its `id`. |
+| `waiting_question` | Present while [nonblocking question cards](http-api-routes.md#nonblocking-session-questions) wait for a reply: `count`, and `text`, the first question of the oldest card. The status does not say so, because no turn waits for them. |
 | `proposal` | Present while a plan presented in Plan mode waits for review and no turn runs: `version`, the revision of the saved plan. |
 | `labels`, `label_revision` | Effective organizational labels and their guarded edit revision. See [session labels](http-api-routes.md#session-labels). |
 | `project_id`, `project_revision` | Legacy grouping and the revision that `project.move` expects. |
