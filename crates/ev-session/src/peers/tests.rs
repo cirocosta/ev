@@ -489,7 +489,7 @@ fn delegated_metadata_rechecks_each_target_after_one_controller_approval() {
         assistant.id()
     );
     assert_eq!(held.info()["controller"], "other client");
-    assert!(kinds(&second, "turn.start").is_empty());
+    assert_eq!(kinds(&second, "turn.start").len(), 0);
 
     let retry = json!({"edits":[args["edits"][1].clone()]});
     script.reply(call("retry", "session_update", retry.clone()));
@@ -625,7 +625,7 @@ fn native_submit_queues_attributed_text_once() {
                 && message.text.contains("not the human controller")
                 && message.text.contains("Report remaining work."))
     );
-    assert!(text(&target.info(), "controller").is_empty());
+    assert_eq!(text(&target.info(), "controller"), "");
 }
 
 #[test]
@@ -722,7 +722,7 @@ fn native_blocking_answer_cannot_authorize_a_future_tool_approval() {
     wait(|| target.info()["approval"].is_object());
     let approval = target.info()["approval"].clone();
     assert_eq!(approval["tool"], "write_file");
-    assert!(kinds(&target, "decision").is_empty());
+    assert_eq!(kinds(&target, "decision").len(), 0);
     assert!(!fixture.root.join("not-approved").exists());
     decide(&target, false);
     wait(|| target.info()["approval"].is_null());
@@ -799,8 +799,8 @@ fn native_async_answer_uses_exact_card_and_replays_without_starting_again() {
     changed["answers"][0]["text"] = json!("different action");
     assert_eq!(propose("changed-card", changed, 5)["failed"], true);
     assert_eq!(kinds(&target, "turn.start").len(), 2);
-    assert!(kinds(&target, "answer").is_empty());
-    assert!(text(&target.info(), "controller").is_empty());
+    assert_eq!(kinds(&target, "answer").len(), 0);
+    assert_eq!(text(&target.info(), "controller"), "");
     let operation = kinds(&target, "question.async")
         .into_iter()
         .find(|event| event["async_question"]["kind"] == "operation")
@@ -869,7 +869,7 @@ fn native_async_answer_cannot_decide_a_pending_tool_approval() {
     let replied = result_of(&assistant, "answer-card");
     assert_eq!(replied["failed"], false, "{replied}");
     assert_eq!(target.info()["approval"], approval);
-    assert!(kinds(&target, "decision").is_empty());
+    assert_eq!(kinds(&target, "decision").len(), 0);
     assert!(!fixture.root.join("not-approved").exists());
     decide(&target, false);
     wait(|| target.info()["approval"].is_null());
@@ -889,7 +889,7 @@ fn archive_preview_refuses_unverified_terminal_owner() {
         .delegated_archive_preview_row(&target.id())
         .unwrap();
     assert_eq!(preview["status"], "refused", "{preview}");
-    assert!(kinds(&target, "close").is_empty());
+    assert_eq!(kinds(&target, "close").len(), 0);
 }
 
 #[test]
@@ -937,7 +937,7 @@ fn native_archive_rechecks_preview_and_closes_only_the_eligible_row() {
     assert_eq!(rows[2]["status"], "refused");
     assert_eq!(rows[2]["recorded_descendants"][0]["session"], missing);
     assert_eq!(rows[2]["recorded_descendants"][0]["verified"], false);
-    assert!(kinds(&good, "close").is_empty());
+    assert_eq!(kinds(&good, "close").len(), 0);
     script.reply(call(
         "archive-apply",
         "session_archive_apply",
