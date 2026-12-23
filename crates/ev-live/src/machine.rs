@@ -1,6 +1,5 @@
 //! A machine page's report: what one server's machine is doing, polled
-//! while the page shows, as the old viewer's page polled it
-//! (`144c5067:crates/ev-view/src/feed.rs`, `health`, every 3 seconds).
+//! while the page shows.
 //!
 //! Contract:
 //!

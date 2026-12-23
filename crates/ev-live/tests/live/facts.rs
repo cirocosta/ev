@@ -85,7 +85,7 @@ fn meta_and_goal_events_say_what_a_person_set() {
         ),
     ]);
     let snap = snap(&mut folder);
-    assert!(snap.facts.title_edited && !snap.facts.description_edited);
+    assert!(snap.facts.title_edited);
     assert_eq!(snap.display_title(), "Mine");
     assert!(snap.description().is_none());
     let goal = snap.facts.goal.as_ref().expect("goal");

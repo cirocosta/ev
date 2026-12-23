@@ -650,14 +650,6 @@ impl FakeServer {
         });
     }
 
-    /// Makes `id` a session with the records of fixture `name`.
-    pub fn set_fixture(&self, id: &str, name: &str) -> usize {
-        let lines = fixture(name);
-        let count = lines.len();
-        self.set_journal(id, lines);
-        count
-    }
-
     /// Appends a persisted record to `id`'s journal and sends it to its
     /// open streams.
     pub fn push(&self, id: &str, line: &str) {

@@ -9,14 +9,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::notifications::{Msg, State};
 
-fn notification(n: u32, read: bool, minute_of_day: u32) -> Notification {
+fn notification(n: u32, minute_of_day: u32) -> Notification {
     let (hour, minute) = (minute_of_day / 60 % 24, minute_of_day % 60);
     let day = 1 + n / 1440 % 28;
     let at = format!("2026-10-{day:02}T{hour:02}:{minute:02}:00Z");
     serde_json::from_value(serde_json::json!({
         "id": format!("session/{n:08x}"), "kind": "approval",
         "level": if n.is_multiple_of(7) { "quiet" } else { "important" },
-        "title": "Approval needed", "created": at, "updated": at, "read": read,
+        "title": "Approval needed", "created": at, "updated": at, "read": false,
     }))
     .unwrap_or_else(|e| panic!("a notification: {e}"))
 }
@@ -29,7 +29,7 @@ pub(super) fn upsert_remove_100k(run: &mut Run) {
     const HELD: u32 = 100_000;
     let mut state = State::default();
     let all: Vec<Notification> = (0..HELD)
-        .map(|n| notification(n, false, n.wrapping_mul(7919) % 40_000))
+        .map(|n| notification(n, n.wrapping_mul(7919) % 40_000))
         .collect();
     let watch = CancellationToken::new();
     let on = |signal| Msg::Signal("m".into(), signal, watch.clone());
@@ -40,7 +40,7 @@ pub(super) fn upsert_remove_100k(run: &mut Run) {
         let changes: Vec<Notification> = (0..10u32)
             .map(|k| {
                 clock += 1;
-                notification((round * 10 + k) * 331 % HELD, false, clock)
+                notification((round * 10 + k) * 331 % HELD, clock)
             })
             .collect();
         let gone = (round * 17 + 3) * 977 % HELD;

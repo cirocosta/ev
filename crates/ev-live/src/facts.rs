@@ -58,7 +58,6 @@ pub struct SessionFacts {
     /// A person set the title, and the exact edit that can be reset.
     pub title_edited: bool,
     pub meta_title: Option<Arc<ev_protocol::Edited>>,
-    pub description_edited: bool,
     pub meta_description: Option<Arc<str>>,
     /// The goal, once one was set (a cleared goal stays, with its status).
     pub goal: Option<Arc<Goal>>,
@@ -125,7 +124,6 @@ impl SessionFacts {
                 state.meta.title.as_ref(),
                 prev.and_then(|p| p.meta_title.as_ref()),
             ),
-            description_edited: state.meta.description.is_some(),
             meta_description: state
                 .meta
                 .description

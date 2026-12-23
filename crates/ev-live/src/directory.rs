@@ -538,12 +538,6 @@ pub struct DirectorySnap {
     /// The rows the sidebar shows: the top sessions the filter keeps.
     /// See [`SidebarRow`].
     pub shown: Tree<SidebarRow>,
-    /// The regions that turn the `shown` of snapshot `prev_generation`
-    /// into these: as `changes` is for `rows`. Read it through
-    /// [`DirectorySnap::shown_changes_since`].
-    pub shown_changes: Arc<[Change]>,
-    /// The publisher has no list for `shown`: it was built whole.
-    pub shown_full: bool,
     /// The filter `shown` follows.
     pub filter: Arc<Filter>,
     pub running: u32,
@@ -581,8 +575,6 @@ impl DirectorySnap {
         Self {
             rows: Tree::new(),
             shown: Tree::new(),
-            shown_changes: Arc::from([]),
-            shown_full: false,
             filter: Arc::default(),
             running: 0,
             waiting: 0,
@@ -618,25 +610,6 @@ impl DirectorySnap {
         let recorded =
             (!self.full && seen_generation == self.prev_generation).then_some(&*self.changes);
         self.rows.changes_from(old_rows, recorded, Arc::ptr_eq, out);
-    }
-
-    /// [`DirectorySnap::changes_since`] for `shown`: the regions that
-    /// turn `old_shown`, the sidebar rows of the snapshot the reader last
-    /// applied, into these.
-    pub fn shown_changes_since(
-        &self,
-        seen_generation: u64,
-        old_shown: &Tree<SidebarRow>,
-        out: &mut Vec<Change>,
-    ) {
-        if seen_generation == self.generation {
-            out.clear();
-            return;
-        }
-        let recorded = (!self.shown_full && seen_generation == self.prev_generation)
-            .then_some(&*self.shown_changes);
-        self.shown
-            .changes_from(old_shown, recorded, SidebarRow::same, out);
     }
 }
 
@@ -694,7 +667,6 @@ pub struct Directory {
     /// reads. It follows `by_key`; see `find`.
     index: find::KeyIndex,
     filter: Arc<Filter>,
-    changed_view: Vec<Change>,
     /// A change left the rows out of step with the map; the batch ends
     /// with a full sort.
     stale_order: bool,
@@ -759,12 +731,6 @@ impl Directory {
             }
             labels.into_values().cloned().collect()
         }));
-        let shown_full = !self.view.take_changes(&mut self.changed_view);
-        let shown_changes = if self.changed_view.is_empty() {
-            Arc::clone(&self.no_changes)
-        } else {
-            Arc::from(&self.changed_view[..])
-        };
         let machines = Arc::clone(self.machines_snap.get_or_insert_with(|| {
             self.machines
                 .iter()
@@ -786,8 +752,6 @@ impl Directory {
         Arc::new(DirectorySnap {
             rows: self.rows.clone(),
             shown: self.view.clone(),
-            shown_changes,
-            shown_full,
             filter: Arc::clone(&self.filter),
             running: self.running,
             waiting: self.waiting,

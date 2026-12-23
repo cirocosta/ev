@@ -152,12 +152,9 @@ fn follow_random_changes(filter: &Filter) {
         if step % 3 == 0 || next(4) == 0 {
             let snap = directory.snapshot();
             let (old, new) = (detail(&last.shown), detail(&snap.shown));
-            if !snap.shown_full && last.generation == snap.prev_generation {
-                let recorded = patched(&old, &snap.shown_changes, &new);
-                assert_eq!(recorded, new, "step {step}: the published regions");
-            }
             let mut read = Vec::new();
-            snap.shown_changes_since(last.generation, &last.shown, &mut read);
+            snap.shown
+                .diff(&last.shown, SidebarRow::same, |c| read.push(c));
             assert_eq!(patched(&old, &read, &new), new, "step {step}: read");
             last = snap;
             let mut fresh = Directory::new();
@@ -259,7 +256,9 @@ fn children_never_have_rows_and_their_parent_says_what_they_hold() {
     );
     assert_eq!(row.summary.status, Idle);
     let mut changes = Vec::new();
-    after.shown_changes_since(before.generation, &before.shown, &mut changes);
+    after
+        .shown
+        .diff(&before.shown, SidebarRow::same, |c| changes.push(c));
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].new, 0..1);
     // a child is found on its parent's row
@@ -332,10 +331,10 @@ fn closing_a_session_changes_few_rows_while_closed_ones_are_hidden() {
     }
     directory.apply(&changes);
     let after = directory.snapshot();
-    assert!(!after.shown_full, "an update is not a rebuild");
-    let mut read = Vec::new();
-    after.shown_changes_since(before.generation, &before.shown, &mut read);
-    let rows: usize = read.iter().map(|c| c.old.len() + c.new.len()).sum();
+    let mut rows = 0;
+    after.shown.diff(&before.shown, SidebarRow::same, |c| {
+        rows += c.old.len() + c.new.len();
+    });
     assert!(rows <= 20 * 40, "{rows} sidebar rows changed");
     assert!(
         after.shown.len() < before.shown.len(),
@@ -368,15 +367,6 @@ fn few_changed_sessions_change_few_sidebar_rows() {
     }
     directory.apply(&changes);
     let after = directory.snapshot();
-    assert!(!after.shown_full);
-    let mut read = Vec::new();
-    after.shown_changes_since(before.generation, &before.shown, &mut read);
-    let rows: usize = read.iter().map(|c| c.old.len() + c.new.len()).sum();
-    assert!(
-        rows <= 20 * 40,
-        "{rows} sidebar rows changed for 20 sessions"
-    );
-    // a reader that skipped a snapshot still gets small changes.
     let mut diffed = 0;
     after.shown.diff(&before.shown, SidebarRow::same, |c| {
         diffed += c.old.len() + c.new.len();

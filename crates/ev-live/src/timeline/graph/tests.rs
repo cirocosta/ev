@@ -203,7 +203,7 @@ fn session(nodes: Vec<Node>) -> SessionTimeline {
     }
 }
 
-// pinned 144c5067 flame/depth_tests.rs:49-74. These are wall-time slices,
+// These are wall-time slices,
 // aggregate call time, and summed turn invocation time, respectively.
 #[test]
 fn pinned_slices_clip_before_aggregation_and_keep_inclusive_distinct() {
