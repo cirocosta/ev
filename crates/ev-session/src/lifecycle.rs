@@ -2410,6 +2410,7 @@ pub(crate) fn run_project<T>(
 thread_local! {
     static FORK_CAPTURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BEFORE_FORK_STAGING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static BEFORE_FORK_STAGING_DRAIN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static AFTER_BRANCH_BLOB_COPY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEFORE_BRANCH_BLOB_COPY: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BRANCH_BLOB_DIR_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3674,26 +3675,31 @@ mod tests {
 
     fn attachment_source(fixture: &Fixture) -> (Arc<Session>, u64, String) {
         let source = fixture.session();
+        let (boundary, reference) = record_attachment(&source);
+        (source, boundary, reference)
+    }
+
+    fn record_attachment(source: &Session) -> (u64, String) {
         let bytes = b"attachment";
         let reference = format!("{:x}", Sha256::digest(bytes));
         fs::create_dir(source.blob_directory()).unwrap();
         fs::write(source.blob_directory().join(&reference), bytes).unwrap();
         let input = new_id();
         record(
-            &source,
+            source,
             "input",
             "input",
             json!({"id":input,"mode":"queue","text":"image"}),
         );
-        record(&source, "turn.start", "turn_start", json!({"id":"turn"}));
+        record(source, "turn.start", "turn_start", json!({"id":"turn"}));
         record(
-            &source,
+            source,
             "message",
             "message",
             json!({"role":"user","input":input,"text":"image","attachments":[{"ref":reference,"mime":"image/png","size":bytes.len(),"width":1,"height":1}]}),
         );
         let boundary = lock(&source.inner).state.last_seq;
-        (source, boundary, reference)
+        (boundary, reference)
     }
 
     const FORK_TEST_WAIT: Duration = Duration::from_secs(5);
@@ -3783,18 +3789,171 @@ mod tests {
         );
     }
 
+    fn has_fork_stages(manager: &Manager) -> bool {
+        fs::read_dir(&manager.config.directory)
+            .unwrap()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".fork-")
+            })
+    }
+
     fn assert_no_fork_stages(manager: &Manager) {
-        assert!(
-            !fs::read_dir(&manager.config.directory)
-                .unwrap()
-                .any(|entry| {
-                    entry
-                        .unwrap()
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(".fork-")
-                })
+        assert!(!has_fork_stages(manager));
+    }
+
+    #[test]
+    fn shutdown_drains_private_fork_staging_before_reopen() {
+        let fixture = Fixture::new();
+        let manager = &fixture.manager;
+        let (source, boundary, reference) = attachment_source(&fixture);
+        let id = source.id();
+        let target = new_id();
+        let (entered, release, fork) = hold_fork_copy(
+            &AFTER_BRANCH_BLOB_COPY,
+            manager.clone(),
+            id.clone(),
+            target.clone(),
+            boundary,
         );
+        let entry = entered.recv_timeout(FORK_TEST_WAIT);
+        let stage_held = has_fork_stages(manager);
+        let (draining, drain_started) = std::sync::mpsc::sync_channel(0);
+        let shutdown_manager = manager.clone();
+        let shutdown = fork_test_task(move || {
+            BEFORE_FORK_STAGING_DRAIN.set(Some(Box::new(move || {
+                draining.send(()).unwrap();
+            })));
+            let result = shutdown_manager.shutdown();
+            (result, has_fork_stages(&shutdown_manager))
+        });
+        let drain = drain_started.recv_timeout(FORK_TEST_WAIT);
+        let early = shutdown.recv_timeout(Duration::from_millis(250));
+        let _ = release.send(());
+        let waited = matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+        let finished = if waited {
+            shutdown.recv_timeout(FORK_TEST_WAIT)
+        } else {
+            early
+        };
+        let forked = fork.recv_timeout(FORK_TEST_WAIT);
+        // A lock-order regression must fail within the timeout instead of
+        // calling shutdown again from Fixture::drop on the deadlocked manager.
+        if matches!(finished, Err(std::sync::mpsc::RecvTimeoutError::Timeout))
+            || matches!(forked, Err(std::sync::mpsc::RecvTimeoutError::Timeout))
+        {
+            std::mem::forget(fixture);
+            panic!("fork and shutdown did not both finish after releasing the copy");
+        }
+        entry.unwrap();
+        assert!(stage_held, "fork did not create a private stage");
+        drain.unwrap();
+        assert!(waited, "shutdown returned while a private stage was held");
+        let (result, stage_at_shutdown_return) = finished.unwrap();
+        result.unwrap();
+        assert!(
+            !stage_at_shutdown_return,
+            "shutdown returned while a private stage was held"
+        );
+        let error = forked
+            .unwrap()
+            .err()
+            .expect("shutdown allowed a fork to publish");
+        assert_eq!(error.code, ErrorCode::Closed);
+        assert!(!manager.path(&target).exists());
+        assert!(
+            !manager
+                .config
+                .directory
+                .join(format!("{target}.blobs"))
+                .exists()
+        );
+        assert_no_fork_stages(manager);
+        assert!(
+            !source
+                .events()
+                .iter()
+                .any(|event| text(event, "type") == ev_protocol::TYPE_FORK_CREATED)
+        );
+        let mut config = (*manager.config).clone();
+        config.bugs = None;
+        let reopened = Manager::open(config).unwrap();
+        let retry = reopened.fork(&id, &target, boundary).unwrap();
+        assert_eq!(retry.blob(&reference).unwrap(), b"attachment");
+        reopened.shutdown().unwrap();
+    }
+
+    #[test]
+    fn fork_staging_rechecks_volume_reader_before_publication() {
+        let fixture = Fixture::new();
+        let manager = &fixture.manager;
+        let id = new_id();
+        let source = manager.create_volumes(
+            json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+            Vec::new(), false, &CancellationToken::new(), &|_| {},
+        ).unwrap();
+        let (boundary, reference) = record_attachment(&source);
+        record(
+            &source,
+            "turn.end",
+            "turn_end",
+            json!({"id":"turn","status":"done"}),
+        );
+        let handle = text(&lock(&source.inner).state.session["volume"], "handle").to_owned();
+        let target = new_id();
+        let (entered, release, fork) = hold_fork_copy(
+            &AFTER_BRANCH_BLOB_COPY,
+            manager.clone(),
+            id.clone(),
+            target.clone(),
+            boundary,
+        );
+        let entry = entered.recv_timeout(FORK_TEST_WAIT);
+        let read_manager = manager.clone();
+        let read = fork_test_task(move || {
+            read_manager
+                .volume_store()?
+                .reader(&handle)
+                .map_err(dirty_as_conflict)
+        });
+        let reader = read.recv_timeout(FORK_TEST_WAIT);
+        let _ = release.send(());
+        entry.unwrap();
+        let reader = reader
+            .expect("a volume reader could not enter during the private copy")
+            .unwrap();
+        let error = fork
+            .recv_timeout(FORK_TEST_WAIT)
+            .unwrap()
+            .err()
+            .expect("fork published while the volume reader was held");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(
+            error.message,
+            "the volume is being copied or exported; retry the fork"
+        );
+        assert!(!manager.path(&target).exists());
+        assert!(
+            !manager
+                .config
+                .directory
+                .join(format!("{target}.blobs"))
+                .exists()
+        );
+        assert!(
+            !source
+                .events()
+                .iter()
+                .any(|event| text(event, "type") == ev_protocol::TYPE_FORK_CREATED)
+        );
+        assert_no_fork_stages(manager);
+        drop(reader);
+        let retry = manager.fork(&id, &target, boundary).unwrap();
+        assert_eq!(retry.blob(&reference).unwrap(), b"attachment");
+        assert_no_fork_stages(manager);
     }
 
     #[test]
