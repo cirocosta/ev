@@ -171,6 +171,7 @@ pub struct Revision {
     pub instruction: String,
 }
 
+const FORMAT: u32 = 1;
 const MAX_HISTORY: usize = 32;
 /// Each new schedule grants at most this many admitted turns before expiry.
 pub const RUN_LIMIT: u32 = 256;
@@ -216,6 +217,8 @@ pub struct Run {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
+    /// The stored shape. A reader refuses one it does not know.
+    version: u32,
     pub interval: Interval,
     #[serde(default)]
     creation: Option<Creation>,
@@ -394,7 +397,12 @@ impl Store {
             }
             Err(error) => return Err(error),
         };
-        let record: Record = serde_json::from_value(fs::unique_json(&bytes)?)?;
+        let value = fs::unique_json(&bytes)?;
+        // checked first: a later format may hold fields this one refuses.
+        if value["version"] != FORMAT {
+            return Err(invalid("unknown schedule format version"));
+        }
+        let record: Record = serde_json::from_value(value)?;
         if record.interval.period <= 0 {
             return Err(invalid("invalid interval"));
         }
@@ -498,6 +506,7 @@ impl Store {
             .ok_or_else(|| invalid("invalid interval"))?;
         self.update(None, |current| {
             *current = Some(Record {
+                version: FORMAT,
                 interval,
                 creation: None,
                 last_edit: None,
@@ -612,6 +621,7 @@ impl Store {
         )?;
         let guard = validate_owner()?;
         let record = Record {
+            version: FORMAT,
             interval,
             creation: Some(creation),
             last_edit: None,
@@ -1470,6 +1480,23 @@ mod tests {
         assert_eq!(completed.history[0].admission, admission);
         assert_eq!(completed.history[0].input_id, binding.input_id);
         assert_eq!(completed.history[0].revision, revision);
+    }
+
+    #[test]
+    fn a_record_names_its_format_version() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("schedule");
+        fs::private_dir(&parent).unwrap();
+        let store = Store::open(parent.join("state.json"));
+        store.create(0, 60, 1).unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
+        assert_eq!(value["version"], 1);
+        value["version"] = 2.into();
+        value["field_from_the_future"] = true.into();
+        fs::replace(&store.path, &serde_json::to_vec(&value).unwrap()).unwrap();
+        let error = store.read().unwrap_err().to_string();
+        assert!(error.contains("format version"), "{error}");
     }
 
     #[test]
