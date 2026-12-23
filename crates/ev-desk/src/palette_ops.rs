@@ -327,6 +327,7 @@ impl Desk {
                     .active_tab()
                     .and_then(|tab| tab.data.composer.field_id),
             )
+            && !self.restore_selected_draft(ui)
             && !self.covered()
         {
             self.focus_selected();
