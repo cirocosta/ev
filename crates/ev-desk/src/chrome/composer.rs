@@ -1663,16 +1663,22 @@ impl Composer {
             effort: &effort,
             voice: self.voice_choices,
         };
-        self.slash.items = slash::suggest(self.field.text(), &choices);
+        let items = slash::suggest(self.field.text(), &choices);
+        let shown = items.as_deref().unwrap_or_default();
+        let shown = &shown[..shown.len().min(slash::MAX_CHIPS)];
         if typed {
             self.slash.at = 0;
-        }
-        let shown = self
+        } else if let Some(old) = self
             .slash
             .items
             .as_ref()
-            .map_or(0, |items| items.len().min(slash::MAX_CHIPS));
-        self.slash.at = self.slash.at.min(shown.saturating_sub(1));
+            .and_then(|items| items.get(self.slash.at))
+            && let Some(at) = shown.iter().position(|item| item.pick == old.pick)
+        {
+            self.slash.at = at;
+        }
+        self.slash.at = self.slash.at.min(shown.len().saturating_sub(1));
+        self.slash.items = items;
     }
 
     /// Highlights chip `at` (a showcase pose).

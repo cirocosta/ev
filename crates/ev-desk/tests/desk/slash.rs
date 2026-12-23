@@ -618,6 +618,29 @@ fn a_pointer_model_pick_restores_focus_in_its_release_frame() {
 }
 
 #[test]
+fn a_refreshed_model_catalog_keeps_the_highlighted_model() {
+    use std::sync::Arc;
+
+    let (mut rig, _bus) = Rig::with_bus(&calm());
+    let catalog = |names: &[&str]| {
+        Some(Arc::new(ev_live::Models {
+            models: names.iter().map(|&name| name.to_owned()).collect(),
+            ..Default::default()
+        }))
+    };
+    composer(&mut rig).models = catalog(&["model-b", "model-c"]);
+    typed(&mut rig, "/model ");
+    press(&mut rig, Key::Down, code::ARROW_DOWN);
+    assert_eq!(composer(&mut rig).slash_at(), 1);
+
+    composer(&mut rig).models = catalog(&["model-a", "model-b", "model-c"]);
+    rig.nudge();
+    assert!(rig.center_of("model-a").is_some());
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert_eq!(composer(&mut rig).staged.model, "model-c");
+}
+
+#[test]
 fn a_multiline_model_draft_is_a_message() {
     use std::sync::Arc;
     let (mut rig, bus) = Rig::with_bus(&calm());
