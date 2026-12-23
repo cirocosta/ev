@@ -288,3 +288,17 @@ fn a_queued_input_the_assistant_wrote_says_so() {
         "From the assistant: report what is left"
     );
 }
+
+#[test]
+fn a_queued_scheduled_run_says_so() {
+    let rig = rig();
+    rig.record(
+        "input",
+        &json!({"id": "run", "text": "check the build", "mode": "queue", "from": "schedule"}),
+    );
+    wait_for("the queued row", || rig.pending().len() == 1);
+    assert_eq!(
+        &*rig.slot.load().pending[0].text,
+        "Scheduled run: check the build"
+    );
+}
