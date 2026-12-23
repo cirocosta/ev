@@ -2362,6 +2362,8 @@ fn an_uncertain_takeover_retry_never_claims_control_again() {
         desk.feed()
             .is_some_and(|f| f.composer.retry_id().is_some() && !f.composer.sending())
     });
+    // The later pending-input snapshot moves the Retry buttons below it.
+    rig.until_shown("Unconfirmed");
     rig.desk().feed().unwrap().composer.staged.effort = "high".into();
     rig.click_label("Retry queue");
     rig.click_label("Retry queue");
