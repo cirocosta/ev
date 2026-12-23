@@ -410,3 +410,65 @@ async fn socket_json(socket: &std::path::Path, method: &str, path: &str, body: &
     );
     serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
 }
+
+#[tokio::test]
+async fn a_migrated_label_is_committed_under_its_project_name() {
+    let (_root, app) = fixture(true);
+    let catalog = app.sessions.work_projects().unwrap();
+    let project = "a".repeat(32);
+    let named = ev_protocol::WorkProject {
+        id: project.clone(),
+        name: "release".into(),
+        description: None,
+        archived: false,
+    };
+    catalog.put(named.clone(), None).unwrap();
+    let cwd = app.config.cwd.clone();
+    let parent = "1".repeat(32);
+    let dormant = "2".repeat(32);
+    let child = "3".repeat(32);
+    for id in [&parent, &dormant] {
+        let create = json!({"id":id,"cwd":cwd,"project_id":project});
+        write(&app, "POST", "/v1/sessions", &create, StatusCode::OK).await;
+    }
+    let committed = json!([{"id":format!("project:{project}"),"name":"release"}]);
+    let create = json!({"id":child,"cwd":cwd,"parent":{"session":parent,"call":"child"}});
+    write(&app, "POST", "/v1/sessions", &create, StatusCode::OK).await;
+    assert_eq!(
+        journal_events(&app, &child)[0]["session"]["labels"],
+        committed
+    );
+
+    // what a client that folds the journal alone sends back.
+    let raw = json!([{"id":format!("project:{project}"),"name":project}]);
+    let mut edits = Vec::new();
+    for id in [&parent, &dormant] {
+        let row = get(&app, &format!("/v1/sessions/{id}")).await;
+        if *id == dormant {
+            app.sessions.unload_idle(Duration::ZERO);
+        }
+        let path = format!("/v1/sessions/{id}/labels");
+        let edit = edit('c', &row, raw.clone());
+        let receipt = write(&app, "PUT", &path, &edit, StatusCode::OK).await;
+        assert_eq!(receipt["labels"], committed);
+        edits.push((id, path, edit));
+    }
+    // a retry is the same request whatever the catalog says by then.
+    let renamed = ev_protocol::WorkProject {
+        name: "shipped".into(),
+        ..named.clone()
+    };
+    catalog.put(renamed, Some(&named)).unwrap();
+    for (id, path, edit) in edits {
+        let retry = write(&app, "PUT", &path, &edit, StatusCode::OK).await;
+        assert_eq!(retry["labels"], committed);
+        let events = journal_events(&app, id);
+        let set = events
+            .iter()
+            .filter(|e| e["type"] == "labels.set")
+            .collect::<Vec<_>>();
+        assert_eq!(set.len(), 1);
+        assert_eq!(set[0]["labels_set"]["labels"], committed);
+    }
+    app.sessions.shutdown().unwrap();
+}

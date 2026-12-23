@@ -439,7 +439,7 @@ impl Manager {
         // while running, as late as possible: archive closes the parent
         // after it releases the fence.
         if let Some(parent) = &parent {
-            admit_child(parent, &mut description)?;
+            self.admit_child(parent, &mut description)?;
         }
         // the catalog lease is one lock for every project: take it after
         // discovery and hold it only until the first record is durable, so
@@ -486,11 +486,39 @@ impl Manager {
         }
         self.discover(&mut description)?;
         if let Some(parent) = &parent {
-            admit_child(parent, &mut description)?;
+            self.admit_child(parent, &mut description)?;
         }
         let session = self.write_new(&id, description, environment)?;
         self.insert_loaded(&id, &session);
         Ok(session)
+    }
+    /// Refuse a child while its parent is closing or closed.
+    fn admit_child(&self, parent: &Session, child: &mut Value) -> Result<()> {
+        let (mut labels, explicit) = {
+            let parent = lock(&parent.inner);
+            if parent.ending() {
+                return Err(SessionError::closed());
+            }
+            // a child with more access would be the way around the parent's mode.
+            if parent.state.view.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY
+                && text(&child["settings"], "permissions") != ev_protocol::PERMISSIONS_READ_ONLY
+            {
+                return Err(SessionError::invalid(
+                    "a child of a read-only session must be read-only",
+                ));
+            }
+            (
+                parent.state.view.effective_labels().into_owned(),
+                parent.state.view.explicit_labels().is_some(),
+            )
+        };
+        if child.get("labels").is_none() && (!labels.is_empty() || explicit) {
+            // the catalog is read outside the parent's lock.
+            self.name_projects(&mut labels);
+            child["labels"] = json!(labels);
+            child["labels_inherited"] = json!(true);
+        }
+        Ok(())
     }
     /// The parent session on this server that a new session's description
     /// names, if any: one with no machine, or with this server's own name.
@@ -3771,30 +3799,6 @@ fn stamp(metadata: &fs::Metadata) -> String {
     }
     #[cfg(not(unix))]
     format!("{}:{:?}", metadata.len(), metadata.modified())
-}
-
-/// Refuse a child while its parent is closing or closed.
-fn admit_child(parent: &Session, child: &mut Value) -> Result<()> {
-    let parent = lock(&parent.inner);
-    if parent.ending() {
-        return Err(SessionError::closed());
-    }
-    // a child with more access would be the way around the parent's mode.
-    if parent.state.view.session.settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY
-        && text(&child["settings"], "permissions") != ev_protocol::PERMISSIONS_READ_ONLY
-    {
-        return Err(SessionError::invalid(
-            "a child of a read-only session must be read-only",
-        ));
-    }
-    if child.get("labels").is_none() {
-        let labels = parent.state.view.effective_labels();
-        if !labels.is_empty() || parent.state.view.explicit_labels().is_some() {
-            child["labels"] = json!(labels);
-            child["labels_inherited"] = json!(true);
-        }
-    }
-    Ok(())
 }
 
 /// Whether the server prepares this session's directory after recording it:

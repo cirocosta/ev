@@ -12,6 +12,16 @@ pub struct Label {
     pub name: String,
 }
 
+impl Label {
+    /// The project of a migrated label that has no name yet: a journal
+    /// records only the project's id, which then stands in for the name.
+    pub fn unnamed_project(&self) -> Option<&str> {
+        self.id
+            .strip_prefix("project:")
+            .filter(|project| *project == self.name)
+    }
+}
+
 pub fn valid_id(id: &str) -> bool {
     crate::is_lower_hex(id.strip_prefix("project:").unwrap_or(id), 32)
 }
@@ -56,6 +66,22 @@ pub struct SetLabels {
     pub expected_incarnation: String,
     pub expected_revision: u64,
     pub labels: Vec<Label>,
+}
+
+impl SetLabels {
+    /// Whether `request` asks for this committed edit again. Its sender may
+    /// have had no name for a migrated label, which the owner filled in.
+    pub fn answers(&self, request: &Self) -> bool {
+        self.request_id == request.request_id
+            && self.expected_incarnation == request.expected_incarnation
+            && self.expected_revision == request.expected_revision
+            && self.labels.len() == request.labels.len()
+            && self
+                .labels
+                .iter()
+                .zip(&request.labels)
+                .all(|(a, b)| a.id == b.id && (a.name == b.name || b.unnamed_project().is_some()))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
