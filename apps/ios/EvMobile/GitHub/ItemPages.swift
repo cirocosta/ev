@@ -285,6 +285,15 @@ struct ItemPage: View {
                         }
                         .accessibilityIdentifier("plan-issue-fix")
                     }
+                    if current, kind == .pull, detail.item.state == "open" || detail.item.state == "draft" {
+                        Button("Plan a review", systemImage: "checklist") {
+                            start(
+                                server, EvClient.Repository(pullRequest: webURL.absoluteString),
+                                "/plan\nPlan how to review \(webURL.absoluteString).", []
+                            )
+                        }
+                        .accessibilityIdentifier("plan-pull-review")
+                    }
                     labelAndReadyActions(detail, current: current)
                     if current, detail.item.actions?.edit == true {
                         Button("Edit", systemImage: "pencil") { writing = target("edit-item") }
