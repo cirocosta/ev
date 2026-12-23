@@ -20,6 +20,7 @@ mod records;
 mod requests;
 mod retries;
 mod save_attachment;
+pub(crate) mod schedules;
 mod shell_lifecycle;
 mod turn_notices;
 mod unload;

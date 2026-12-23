@@ -695,442 +695,148 @@ fn input_id_conflict(message: &str) -> SessionError {
 #[cfg(test)]
 mod idle_tests {
     use super::*;
-    use crate::tests::{Script, input, private_config, wait};
-    use crate::{Manager, Settings, new_id};
-    use std::sync::atomic::Ordering;
+    use crate::new_id;
+    use crate::tests::schedules::Scheduled;
+    use crate::tests::{input, wait};
+
+    fn bound(store: &ev_store::interval::Store) -> Option<ev_store::interval::Binding> {
+        store.read().unwrap().unwrap().bound
+    }
 
     #[test]
     fn stale_tick_does_not_bind_and_current_tick_succeeds() {
-        let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
-        std::fs::create_dir(&root).unwrap();
-        let script = Script::default();
-        script.release.store(false, Ordering::Release);
-        let mut config = private_config(root.join("sessions"));
-        config.runtime = Some(Arc::new(script.clone()));
-        let manager = Manager::open(config).unwrap();
-        let session = manager
-            .create(
-                &new_id(),
-                root.to_str().unwrap(),
-                vec!["PATH=/usr/bin:/bin".into()],
-                Settings {
-                    provider: "test".into(),
-                    model: "test-model".into(),
-                    permissions: "full-access".into(),
-                    ..Settings::default()
-                },
-                None,
-            )
+        let on = Scheduled::held();
+        let store = on.schedule("schedule.json", 0, 60);
+        let granted = store.read().unwrap();
+        on.session
+            .tick_interval("client", &store, &on.incarnation, 2, 0)
+            .unwrap_err();
+        assert_eq!(store.read().unwrap(), granted);
+        on.session
+            .tick_interval("client", &store, &on.incarnation, 1, 0)
             .unwrap();
-        let binding = ev_store::interval::Binding {
-            schedule: "schedule".into(),
-            occurrence: ev_store::interval::Occurrence {
-                due: 0,
-                expires: None,
-            },
-            input_id: new_id(),
-            session: session.id(),
-            incarnation: lock(&session.inner)
-                .state
-                .view
-                .session
-                .incarnation
-                .clone()
-                .unwrap(),
-            instruction: "scheduled".into(),
-        };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let regression = ev_store::interval::Store::open(root.join("regression.json"));
-        regression.create(0, 60, 1).unwrap();
-        let initial = regression.read().unwrap().unwrap();
-        regression
-            .grant(
-                &initial,
-                binding.instruction.clone(),
-                binding.session.clone(),
-                binding.incarnation.clone(),
-                60,
-                0,
-            )
-            .unwrap();
-        let granted = regression.read().unwrap().unwrap();
-        assert!(
-            session
-                .tick_interval("client", &regression, &binding.incarnation, 2, 0)
-                .is_err()
-        );
-        assert_eq!(regression.read().unwrap().unwrap(), granted);
-        assert!(
-            session
-                .tick_interval("client", &regression, &binding.incarnation, 1, 0)
-                .is_ok()
-        );
-        assert!(regression.read().unwrap().unwrap().bound.is_none());
-        script.release.store(true, Ordering::Release);
-        manager.shutdown().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(bound(&store), None);
     }
 
     #[test]
     fn a_held_session_does_not_hold_back_a_scheduled_run() {
-        let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
-        std::fs::create_dir(&root).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let mut config = private_config(root.join("sessions"));
-        config.runtime = Some(Arc::new(Script::default()));
-        let manager = Manager::open(config).unwrap();
-        let session = manager
-            .create(
-                &new_id(),
-                root.to_str().unwrap(),
-                vec!["PATH=/usr/bin:/bin".into()],
-                Settings {
-                    provider: "test".into(),
-                    model: "test-model".into(),
-                    permissions: "full-access".into(),
-                    ..Settings::default()
-                },
-                None,
-            )
-            .unwrap();
-        let incarnation = lock(&session.inner)
-            .state
-            .view
-            .session
-            .incarnation
-            .clone()
-            .unwrap();
-        let store = ev_store::interval::Store::open(root.join("schedule.json"));
-        store.create(0, 60, 1).unwrap();
-        store
-            .grant(
-                &store.read().unwrap().unwrap(),
-                "scheduled".into(),
-                session.id(),
-                incarnation.clone(),
-                120,
-                0,
-            )
-            .unwrap();
+        let on = Scheduled::new();
+        let store = on.schedule("schedule.json", 0, 120);
         // a viewer took control and went away without releasing it.
-        session.claim("desk").unwrap();
-        session
-            .tick_interval("interval", &store, &incarnation, 1, 0)
+        on.session.claim("desk").unwrap();
+        on.session
+            .tick_interval("interval", &store, &on.incarnation, 1, 0)
             .unwrap();
-        assert_eq!(session.info()["controller"], "desk");
-        assert!(store.read().unwrap().unwrap().bound.is_none());
+        assert_eq!(on.session.info()["controller"], "desk");
+        assert_eq!(bound(&store), None);
         // the exemption is the server's scheduled input, not the name it uses.
         let mut other = input("other");
         other.mode = "queue".into();
-        assert_eq!(
-            session
-                .submit_receipt("interval", other, None)
-                .unwrap_err()
-                .code,
-            ErrorCode::NotController
-        );
-        manager.shutdown().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        let refused = on.session.submit_receipt("interval", other, None);
+        assert_eq!(refused.unwrap_err().code, ErrorCode::NotController);
     }
 
     #[test]
     fn a_busy_session_leaves_the_schedule_free_to_revise() {
-        let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
-        std::fs::create_dir(&root).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let script = Script::default();
-        script.release.store(false, Ordering::Release);
-        let mut config = private_config(root.join("sessions"));
-        config.runtime = Some(Arc::new(script.clone()));
-        let manager = Manager::open(config).unwrap();
-        let session = manager
-            .create(
-                &new_id(),
-                root.to_str().unwrap(),
-                vec!["PATH=/usr/bin:/bin".into()],
-                Settings {
-                    provider: "test".into(),
-                    model: "test-model".into(),
-                    permissions: "full-access".into(),
-                    ..Settings::default()
-                },
-                None,
-            )
+        let on = Scheduled::held();
+        let store = on.schedule("schedule.json", 0, 600);
+        on.session
+            .submit("desk", input("the person's own"))
             .unwrap();
-        let incarnation = lock(&session.inner)
-            .state
-            .view
-            .session
-            .incarnation
-            .clone()
-            .unwrap();
-        let store = ev_store::interval::Store::open(root.join("schedule.json"));
-        store.create(0, 60, 1).unwrap();
-        store
-            .grant(
-                &store.read().unwrap().unwrap(),
-                "scheduled".into(),
-                session.id(),
-                incarnation.clone(),
-                600,
-                0,
-            )
-            .unwrap();
-        session.submit("desk", input("the person's own")).unwrap();
-        assert!(
-            session
-                .tick_interval("interval", &store, &incarnation, 1, 0)
-                .is_err()
-        );
-        assert!(store.read().unwrap().unwrap().bound.is_none());
+        on.session
+            .tick_interval("interval", &store, &on.incarnation, 1, 0)
+            .unwrap_err();
+        assert_eq!(bound(&store), None);
         // a binding left by a crash is given back too, with its occurrence.
-        let granted = store.read().unwrap().unwrap();
-        store
-            .bind_granted(&granted, 0, new_id(), session.id(), incarnation.clone())
-            .unwrap();
-        assert!(
-            session
-                .tick_interval("interval", &store, &incarnation, 1, 0)
-                .is_err()
-        );
+        on.bind(&store, 0);
+        on.session
+            .tick_interval("interval", &store, &on.incarnation, 1, 0)
+            .unwrap_err();
         let record = store.read().unwrap().unwrap();
-        assert!(record.bound.is_none());
+        assert_eq!(record.bound, None);
         assert_eq!(record.interval.pending().unwrap().due, 0);
-        store
-            .revise(
-                ev_store::interval::Revision {
-                    revision: 1,
-                    first_due: 60,
-                    interval: 60,
-                    expires: 600,
-                    instruction: "new".into(),
-                },
-                0,
-            )
-            .unwrap();
-        script.release.store(true, Ordering::Release);
-        manager.shutdown().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        let edit = ev_store::interval::Revision {
+            revision: 1,
+            first_due: 60,
+            interval: 60,
+            expires: 600,
+            instruction: "new".into(),
+        };
+        store.revise(edit, 0).unwrap();
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // each step builds on the last
-    fn idle_submission_replays_while_busy_and_rejects_new_input() {
-        let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
-        std::fs::create_dir(&root).unwrap();
-        let script = Script::default();
-        script.release.store(false, Ordering::Release);
-        let mut config = private_config(root.join("sessions"));
-        config.runtime = Some(Arc::new(script.clone()));
-        let manager = Manager::open(config).unwrap();
-        let session = manager
-            .create(
-                &new_id(),
-                root.to_str().unwrap(),
-                vec!["PATH=/usr/bin:/bin".into()],
-                Settings {
-                    provider: "test".into(),
-                    model: "test-model".into(),
-                    permissions: "full-access".into(),
-                    ..Settings::default()
-                },
-                None,
-            )
-            .unwrap();
-        let binding = ev_store::interval::Binding {
-            schedule: "schedule".into(),
-            occurrence: ev_store::interval::Occurrence {
-                due: 0,
-                expires: None,
-            },
-            input_id: new_id(),
-            session: session.id(),
-            incarnation: lock(&session.inner)
-                .state
-                .view
-                .session
-                .incarnation
-                .clone()
-                .unwrap(),
-            instruction: "scheduled".into(),
+    fn a_binding_is_admitted_once_and_only_as_it_was_bound() {
+        let on = Scheduled::held();
+        let session = &on.session;
+        let store = on.schedule("schedule.json", 0, 60);
+        let binding = on.bind(&store, 0);
+        let conflicts = |change: &dyn Fn(&mut ev_store::interval::Binding)| {
+            let mut other = binding.clone();
+            change(&mut other);
+            let refused = session.submit_interval_binding("client", &other);
+            assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
         };
-        let mut mismatch = binding.clone();
-        mismatch.session = new_id();
-        assert_eq!(
-            session
-                .submit_interval_binding("client", &mismatch)
-                .unwrap_err()
-                .code,
-            ErrorCode::Conflict
-        );
-        mismatch = binding.clone();
-        mismatch.incarnation = new_id();
-        assert_eq!(
-            session
-                .submit_interval_binding("client", &mismatch)
-                .unwrap_err()
-                .code,
-            ErrorCode::Conflict
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let store = ev_store::interval::Store::open(root.join("schedule.json"));
-        store.create(0, 60, 1).unwrap();
-        let initial = store.read().unwrap().unwrap();
-        store
-            .grant(
-                &initial,
-                binding.instruction.clone(),
-                binding.session.clone(),
-                binding.incarnation.clone(),
-                60,
-                0,
-            )
-            .unwrap();
-        let initial = store.read().unwrap().unwrap();
-        let (bound, _) = store
-            .bind_granted(
-                &initial,
-                0,
-                binding.input_id.clone(),
-                binding.session.clone(),
-                binding.incarnation.clone(),
-            )
-            .unwrap();
+        conflicts(&|other| other.session = new_id());
+        conflicts(&|other| other.incarnation = new_id());
+
+        // neither a stale revision nor a missing receipt gives the binding up.
         let record = store.read().unwrap().unwrap();
-        assert!(
-            session
-                .dispatch_interval_binding("client", &store, &record, &bound, 2, 0)
-                .is_err()
-        );
-        assert_eq!(store.read().unwrap().unwrap().bound, Some(bound.clone()));
-        assert_eq!(
-            session
-                .recover_interval_binding(&store, &record, &bound)
-                .unwrap(),
-            None
-        );
-        assert_eq!(store.read().unwrap().unwrap().bound, Some(bound.clone()));
-        let receipt = session.submit_interval_binding("client", &bound).unwrap();
-        assert!(store.dispatch_guard(&bound, 1, 60).is_err());
+        session
+            .dispatch_interval_binding("client", &store, &record, &binding, 2, 0)
+            .unwrap_err();
+        let recover = || {
+            let record = store.read().unwrap().unwrap();
+            session.recover_interval_binding(&store, &record, &binding)
+        };
+        assert_eq!(recover().unwrap(), None);
+        assert_eq!(bound(&store), Some(binding.clone()));
+
+        // admitted, but not recorded with the schedule: a crash in between.
+        let receipt = session.submit_interval_binding("client", &binding).unwrap();
+        assert!(store.dispatch_guard(&binding, 1, 60).is_err());
         store.revoke(&record).unwrap();
-        let revoked = store.read().unwrap().unwrap();
-        assert_eq!(
-            session
-                .recover_interval_binding(&store, &revoked, &bound)
-                .unwrap(),
-            receipt
-        );
-        assert!(
-            session
-                .recover_interval_binding(&store, &revoked, &bound)
-                .is_err()
-        );
-        assert!(store.read().unwrap().unwrap().bound.is_none());
+        assert_eq!(recover().unwrap(), receipt);
+        assert!(recover().is_err());
+        assert_eq!(bound(&store), None);
+
+        // while its turn runs, the same payload is a retry and no other is.
         wait(|| lock(&session.inner).state.turn.is_some());
-        assert_eq!(
-            session.submit_interval_binding("client", &binding).unwrap(),
-            receipt
-        );
-        mismatch = binding.clone();
-        mismatch.instruction = "different".into();
-        assert_eq!(
-            session
-                .submit_interval_binding("client", &mismatch)
-                .unwrap_err()
-                .code,
-            ErrorCode::Conflict
-        );
-        let mut new_input = input("new");
-        new_input.mode = "queue".into();
-        assert_eq!(
-            session
-                .submit_idle_receipt("client", new_input, None)
-                .unwrap_err()
-                .code,
-            ErrorCode::Conflict
-        );
-        // A busy target keeps the same durable identity across tick retries.
-        let second = ev_store::interval::Store::open(root.join("second.json"));
-        second.create(0, 60, 1).unwrap();
-        let initial = second.read().unwrap().unwrap();
-        second
-            .grant(
-                &initial,
-                "next".into(),
-                binding.session.clone(),
-                binding.incarnation.clone(),
-                180,
-                0,
-            )
-            .unwrap();
+        let retry = session.submit_interval_binding("client", &binding);
+        assert_eq!(retry.unwrap(), receipt);
+        conflicts(&|other| other.instruction = "different".into());
+        conflicts(&|other| other.input_id = new_id());
+    }
+
+    #[test]
+    fn a_binding_waits_out_a_target_that_cannot_answer_for_it() {
+        let on = Scheduled::held();
+        let session = &on.session;
+        session.submit("desk", input("the person's own")).unwrap();
+        let store = on.schedule("schedule.json", 0, 180);
+        let tick = |incarnation: &str| session.tick_interval("client", &store, incarnation, 1, 60);
         assert!(matches!(
-            session.tick_interval("client", &second, &binding.incarnation, 1, 0),
+            tick(&on.incarnation),
             Err(IntervalDispatchError::Busy)
         ));
-        let granted = second.read().unwrap().unwrap();
-        assert!(granted.bound.is_none());
-        // one bound before the session got busy, as a crash leaves it.
-        let (retained, _) = second
-            .bind_granted(
-                &granted,
-                0,
-                new_id(),
-                binding.session.clone(),
-                binding.incarnation.clone(),
-            )
-            .unwrap();
-        assert!(
-            session
-                .tick_interval("client", &second, &new_id(), 1, 60)
-                .is_err()
-        );
-        assert_eq!(
-            second.read().unwrap().unwrap().bound,
-            Some(retained.clone())
-        );
+        let binding = on.bind(&store, 0);
+        tick(&new_id()).unwrap_err();
+        assert_eq!(bound(&store), Some(binding.clone()));
         lock(&session.inner).unloaded = true;
-        assert!(
-            session
-                .tick_interval("client", &second, &binding.incarnation, 1, 60)
-                .is_err()
-        );
+        tick(&on.incarnation).unwrap_err();
         {
             let mut owner = lock(&session.inner);
             owner.unloaded = false;
             assert!(!owner.journal.pending());
             owner.broken = Some(SessionError::unavailable("broken test storage"));
         }
-        assert!(matches!(
-            session.tick_interval("client", &second, &binding.incarnation, 1, 60),
-            Err(IntervalDispatchError::Admission(error)) if error.to_string().contains("broken test storage")
-        ));
+        let error = tick(&on.incarnation).unwrap_err();
+        assert_eq!(error.reason(), "broken test storage");
         lock(&session.inner).broken = None;
-        assert_eq!(second.read().unwrap().unwrap().bound, Some(retained));
-        script.release.store(true, Ordering::Release);
+        assert_eq!(bound(&store), Some(binding));
+        on.release();
         wait(|| lock(&session.inner).state.turn.is_none());
-        assert!(
-            session
-                .tick_interval("client", &second, &binding.incarnation, 1, 60)
-                .is_ok()
-        );
-        assert!(second.read().unwrap().unwrap().bound.is_none());
-        manager.shutdown().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        tick(&on.incarnation).unwrap();
+        assert_eq!(bound(&store), None);
     }
 }

@@ -1,8 +1,6 @@
 //! Owner-local lifecycle for one explicitly authorized interval schedule.
 //!
 //! The schedule store owns the grant and the manager resolves each chapter.
-#[cfg(test)]
-use crate::Session;
 use crate::{IntervalDispatchError, Manager};
 use std::{
     sync::{Arc, Condvar, Mutex, Weak},
@@ -41,12 +39,6 @@ enum Next {
     Retire,
     Again,
     Back,
-}
-
-impl From<bool> for Next {
-    fn from(active: bool) -> Self {
-        if active { Self::Again } else { Self::Retire }
-    }
 }
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -122,44 +114,7 @@ impl IntervalRunner {
         crate::lock(&self.put_off).clone()
     }
 
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)] // fixture supplies its own clock and observations
-    fn start(
-        session: std::sync::Arc<Session>,
-        store: ev_store::interval::Store,
-        client: String,
-        incarnation: String,
-        revision: u64,
-        poll: Duration,
-        clock: impl Fn() -> i64 + Send + 'static,
-        report: impl Fn(std::result::Result<crate::Admission, IntervalDispatchError>) + Send + 'static,
-    ) -> Self {
-        Self::spawn(poll, move || {
-            let now = clock();
-            match store.read() {
-                Ok(Some(record)) => {
-                    if record.active_target(now)
-                        != Some((session.id().as_str(), incarnation.as_str(), revision))
-                    {
-                        return false;
-                    }
-                    // A pause does not revoke the grant or retire the runner.
-                    if record.interval.is_paused() {
-                        return true;
-                    }
-                }
-                Ok(None) => return false,
-                Err(error) => {
-                    report(Err(IntervalDispatchError::Store(error)));
-                    return true;
-                }
-            }
-            report(session.tick_interval(&client, &store, &incarnation, revision, now));
-            true
-        })
-    }
-
-    fn spawn<N: Into<Next>>(poll: Duration, mut tick: impl FnMut() -> N + Send + 'static) -> Self {
+    fn spawn(poll: Duration, mut tick: impl FnMut() -> Next + Send + 'static) -> Self {
         assert!(!poll.is_zero(), "poll interval must be positive");
         let control = Arc::new((Mutex::new(Control::default()), Condvar::new()));
         let worker = Arc::clone(&control);
@@ -173,7 +128,7 @@ impl IntervalRunner {
                     failures = 0;
                 }
                 drop(state);
-                let next: Next = tick().into();
+                let next = tick();
                 failures = if next == Next::Back {
                     failures.saturating_add(1)
                 } else {
@@ -235,6 +190,8 @@ impl Drop for IntervalRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::schedules::Scheduled;
+    use crate::tests::{private_config, wait};
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::mpsc;
 
@@ -245,7 +202,7 @@ mod tests {
         let now = Arc::clone(&clock);
         let runner = IntervalRunner::spawn(Duration::from_secs(3600), move || {
             events.send(now.load(Ordering::SeqCst)).unwrap();
-            true
+            Next::Again
         });
         assert_eq!(observed.recv().unwrap(), 10);
         clock.store(25, Ordering::SeqCst);
@@ -264,9 +221,9 @@ mod tests {
             ticks.send(()).unwrap();
             if std::mem::take(&mut first) {
                 finish_tick.recv_timeout(Duration::from_secs(2)).unwrap();
-                return false;
+                return Next::Retire;
             }
-            true
+            Next::Again
         });
         observed.recv_timeout(Duration::from_secs(2)).unwrap();
         let accepted = runner.wake();
@@ -279,209 +236,64 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)] // one schedule's whole life
-    fn runner_dispatches_authorized_schedule() {
-        use crate::tests::{Script, private_config};
-        use crate::{Manager, Settings, lock, new_id};
-        let root = std::env::temp_dir().join(format!("ev-runner-test-{}", new_id()));
-        std::fs::create_dir(&root).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let script = Script::default();
-        script.release.store(false, Ordering::Release);
-        let mut config = private_config(root.join("sessions"));
-        config.runtime = Some(Arc::new(script.clone()));
-        let manager = Manager::open(config.clone()).unwrap();
-        let session = manager
-            .create(
-                &new_id(),
-                root.to_str().unwrap(),
-                vec!["PATH=/usr/bin:/bin".into()],
-                Settings {
-                    provider: "test".into(),
-                    model: "test-model".into(),
-                    permissions: "full-access".into(),
-                    ..Settings::default()
-                },
-                None,
-            )
-            .unwrap();
-        let incarnation = lock(&session.inner)
-            .state
-            .view
-            .session
-            .incarnation
-            .clone()
-            .unwrap();
-        let store = ev_store::interval::Store::open(root.join("schedule.json"));
-        store.create(0, 60, 1).unwrap();
-        store
-            .grant(
-                &store.read().unwrap().unwrap(),
-                "scheduled".into(),
-                session.id(),
-                incarnation.clone(),
-                120,
-                0,
-            )
-            .unwrap();
-        let clock = Arc::new(AtomicI64::new(0));
-        let now = Arc::clone(&clock);
-        let (events, observed) = mpsc::channel();
-        let runner = IntervalRunner::start(
-            session.clone(),
-            store.clone(),
-            "client".into(),
-            incarnation.clone(),
-            1,
-            Duration::from_secs(3600),
-            move || now.load(Ordering::SeqCst),
-            move |result| events.send(result.is_ok()).unwrap(),
-        );
-        assert!(observed.recv().unwrap());
-        clock.store(60, Ordering::SeqCst);
-        assert!(runner.wake());
-        assert!(!observed.recv().unwrap());
-        runner.stop().unwrap();
-        // a busy session binds nothing; leave one as a crash after binding does.
-        let granted = store.read().unwrap().unwrap();
-        assert!(granted.bound.is_none());
-        let (bound, _) = store
-            .bind_granted(&granted, 60, new_id(), session.id(), incarnation.clone())
-            .unwrap();
-        script.release.store(true, Ordering::Release);
-        crate::tests::wait(|| lock(&session.inner).state.turn.is_none());
-        let (events, observed) = mpsc::channel();
-        let now = Arc::clone(&clock);
-        let restarted = IntervalRunner::start(
-            session.clone(),
-            ev_store::interval::Store::open(root.join("schedule.json")),
-            "client".into(),
-            incarnation.clone(),
-            1,
-            Duration::from_secs(3600),
-            move || now.load(Ordering::SeqCst),
-            move |result| events.send(result.is_ok()).unwrap(),
-        );
-        assert!(observed.recv_timeout(Duration::from_secs(10)).unwrap());
-        assert!(store.read().unwrap().unwrap().bound.is_none());
-        assert!(session.input_status(&bound.input_id).is_ok());
-        clock.store(120, Ordering::SeqCst);
-        assert!(restarted.wake());
-        assert!(matches!(
-            observed.recv_timeout(Duration::from_secs(10)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        ));
-        restarted.stop().unwrap();
-
-        let (events, observed) = mpsc::channel();
-        let revoked = IntervalRunner::start(
-            session.clone(),
-            store.clone(),
-            "client".into(),
-            incarnation,
-            1,
-            Duration::from_secs(3600),
-            || 60,
-            move |result| events.send(result.is_ok()).unwrap(),
-        );
-        observed.recv_timeout(Duration::from_secs(10)).unwrap();
-        store.revoke(&store.read().unwrap().unwrap()).unwrap();
-        assert!(revoked.wake());
-        assert!(matches!(
-            observed.recv_timeout(Duration::from_secs(10)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        ));
-        revoked.stop().unwrap();
-        crate::tests::wait(|| lock(&session.inner).state.turn.is_none());
-        assert_eq!(session.info()["controller"], "");
-        let runs = store.read().unwrap().unwrap().history;
+    fn a_run_cut_off_by_a_crash_runs_once_and_history_reads_the_journals() {
+        let on = Scheduled::held();
+        let store = on.schedule("schedule.json", 0, 180);
+        let tick = |now| {
+            on.session
+                .tick_interval("client", &store, &on.incarnation, 1, now)
+        };
+        tick(0).unwrap();
+        tick(60).unwrap_err();
+        let binding = on.bind(&store, 60);
+        on.release();
+        wait(|| crate::lock(&on.session.inner).state.turn.is_none());
+        tick(60).unwrap();
+        wait(|| crate::lock(&on.session.inner).state.turn.is_none());
+        assert_eq!(on.session.info()["controller"], "");
+        let record = store.read().unwrap().unwrap();
+        assert_eq!(record.bound, None);
+        let runs = record.history;
         assert_eq!(runs.len(), 2);
-        assert_eq!(runs[1].input_id, bound.input_id);
-        let observations = manager.interval_history(&runs);
+        assert_eq!(runs[1].input_id, binding.input_id);
+        let observations = on.manager.interval_history(&runs);
         assert!(
             observations.iter().all(|row| {
                 row["delivery"] == "delivered" && row["outcome"]["status"].is_string()
             }),
             "{observations:?}"
         );
-        manager.shutdown().unwrap();
-        let reopened = Manager::open(config).unwrap();
-        assert_eq!(reopened.loaded_infos().len(), 0);
+        // another server reads the same without loading a session.
+        on.manager.shutdown().unwrap();
+        let reopened = Manager::open(private_config(on.root.join("sessions"))).unwrap();
         assert_eq!(reopened.interval_history(&runs), observations);
         assert_eq!(reopened.loaded_infos().len(), 0);
         reopened.shutdown().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn a_run_that_is_put_off_keeps_its_reason_until_one_runs() {
-        use crate::tests::private_config;
-        let root = std::env::temp_dir().join(format!("ev-runner-test-{}", crate::new_id()));
-        std::fs::create_dir(&root).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
-        let store = ev_store::interval::Store::open(root.join("schedule.json"));
-        store.create(10, 60, 1).unwrap();
-        store
-            .grant(
-                &store.read().unwrap().unwrap(),
-                "scheduled".into(),
-                "a".repeat(32),
-                "b".repeat(32),
-                100,
-                0,
-            )
-            .unwrap();
+    fn a_run_that_is_put_off_says_why() {
+        let on = Scheduled::new();
+        let store = on.schedule("schedule.json", 10, 100);
         let slot = Slot::default();
-        assert_eq!(attempt(&manager, &store, 10, &slot), Next::Again);
+        assert_eq!(attempt(&on.manager, &store, 10, &slot), Next::Again);
         let put_off = crate::lock(&slot).clone().unwrap();
         assert_eq!(put_off.at, 10);
-        assert!(put_off.reason.contains("assistant"), "{}", put_off.reason);
-        manager.shutdown().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(put_off.reason, "no open assistant chapter");
     }
 
     #[test]
     fn a_clock_that_runs_ahead_and_back_does_not_retire_the_worker() {
-        use crate::tests::private_config;
-        let root = std::env::temp_dir().join(format!("ev-runner-test-{}", crate::new_id()));
-        std::fs::create_dir(&root).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
-        let store = ev_store::interval::Store::open(root.join("schedule.json"));
-        store.create(10, 60, 1).unwrap();
-        store
-            .grant(
-                &store.read().unwrap().unwrap(),
-                "scheduled".into(),
-                "a".repeat(32),
-                "b".repeat(32),
-                100,
-                0,
-            )
-            .unwrap();
+        let on = Scheduled::new();
+        let store = on.schedule("schedule.json", 10, 100);
         let slot = Slot::default();
-        assert_ne!(attempt(&manager, &store, 10_000, &slot), Next::Retire);
-        assert!(crate::lock(&slot).is_none());
+        assert_eq!(attempt(&on.manager, &store, 10_000, &slot), Next::Back);
+        assert_eq!(*crate::lock(&slot), None);
         // the clock is set right again, and the run is due.
-        assert_eq!(attempt(&manager, &store, 10, &slot), Next::Again);
+        assert_eq!(attempt(&on.manager, &store, 10, &slot), Next::Again);
         assert!(crate::lock(&slot).is_some(), "the run was not attempted");
         store.revoke(&store.read().unwrap().unwrap()).unwrap();
-        assert_eq!(attempt(&manager, &store, 10_000, &slot), Next::Retire);
-        manager.shutdown().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(attempt(&on.manager, &store, 10_000, &slot), Next::Retire);
     }
 
     #[test]
@@ -499,7 +311,7 @@ mod tests {
         let (events, observed) = mpsc::channel();
         let runner = IntervalRunner::spawn(Duration::from_secs(3600), move || {
             events.send(()).unwrap();
-            true
+            Next::Again
         });
         observed.recv().unwrap();
         drop(runner);
