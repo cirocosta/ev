@@ -156,11 +156,11 @@ impl Desk {
         };
         let Some((incarnation, origin)) = snap.transcript_owner() else {
             match &snap.status {
-                Status::Lost(why) | Status::MissingReason(why) => page.refuse(why),
-                Status::Missing => page.refuse("the session is missing"),
+                Status::Lost(why) | Status::MissingReason(why) => page.refuse(snap.seq, why),
+                Status::Missing => page.refuse(snap.seq, "the session is missing"),
                 // a server names the journals it reads by their session's identity
                 Status::Live if snap.live_incarnation().is_none() => {
-                    page.refuse("an earlier version of ev recorded this session");
+                    page.refuse(snap.seq, "an earlier version of ev recorded this session");
                 }
                 _ => {}
             }

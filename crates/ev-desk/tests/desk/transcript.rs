@@ -159,6 +159,25 @@ fn an_unreachable_sessions_transcript_says_why_and_loads_on_reconnect() {
 }
 
 #[test]
+fn a_transcript_read_to_its_end_stays_as_it_is_when_the_session_is_lost() {
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    let key = rig.desk().active_key().cloned().unwrap();
+    rig.desk().open_transcript(&key, None);
+    read(&mut rig);
+    bus.retire_follow();
+    bus.connection(false);
+    rig.settle("the session lost its route", |desk| {
+        let snap = desk.tabs().active_tab().unwrap().data.slot().load();
+        matches!(snap.status, ev_live::Status::Lost(_)) && snap.transcript_owner().is_none()
+    });
+    rig.nudge();
+    assert!(!shows(
+        &rig,
+        "Could not read the journal: connection refused"
+    ));
+}
+
+#[test]
 fn asking_again_retargets_the_one_view_and_closing_the_conversation_closes_it() {
     let mut rig = Rig::with_journal(&journal());
     click_context(&mut rig);

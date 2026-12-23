@@ -280,10 +280,12 @@ impl Page {
         self.settle();
     }
 
-    /// There is nothing to read, and why.
-    pub(crate) fn refuse(&mut self, why: &str) {
+    /// Says why the lines up to `seq` cannot be read, when some are missing
+    /// and no read of them is out.
+    pub(crate) fn refuse(&mut self, seq: u64, why: &str) {
+        let waits = matches!(self.load, Load::Reading) || self.behind(seq);
         // asked in each frame: only the first writes the words
-        if !matches!(self.load, Load::Failed(_)) {
+        if waits && self.reader.is_some() {
             self.fail(why);
         }
     }
