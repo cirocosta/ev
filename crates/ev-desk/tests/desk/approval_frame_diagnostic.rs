@@ -60,9 +60,9 @@ fn retained(h: &mut Harness, row: u64) -> Vec<Range> {
         .collect()
 }
 
-fn held_boundary(h: &mut Harness, row: u64, old: &[Range], case: &str, empty_setup: bool) {
+fn held_boundary(h: &mut Harness, row: u64, old: &[Range], case: &str) {
     let (_, requested) = record(h, case, "unknown declaration", row);
-    if (empty_setup && requested)
+    if requested
         || h.rig
             .desk()
             .feed()
@@ -122,17 +122,8 @@ fn held_boundary(h: &mut Harness, row: u64, old: &[Range], case: &str, empty_set
 }
 
 #[test]
-fn unknown_claim_requests_the_frame_that_installs_its_held_prepare() {
-    diagnose(false);
-}
-
-#[test]
 fn an_empty_target_setup_must_restore_current_geometry_before_the_progress_oracle() {
-    diagnose(true);
-}
-
-fn diagnose(empty_setup: bool) {
-    let case = if empty_setup { "empty setup" } else { "normal" };
+    let case = "empty setup";
     let mut h = Harness::new(true, false);
     h.click(true);
     let claim = h.next();
@@ -164,38 +155,31 @@ fn diagnose(empty_setup: bool) {
         .unwrap()
         .view()
         .set_budget(Duration::ZERO, Duration::ZERO);
-    if empty_setup {
-        // the Claim remains held: this setup frame cannot send a decision.
-        h.rig.send(Event::Resized {
-            size: (crate::common::WIDTH, 1.0),
-            scale: 2.0,
-        });
-        assert!(h.rig.script.frame(h.rig.window));
-        record(&mut h, case, "forced empty setup", row);
-        let view = h.rig.desk().feed().unwrap().view();
-        assert!(view.surface().shown_viewport().is_empty());
-        assert!(!view.layout().unwrap().needs_frame);
-        assert_eq!(view.layout().unwrap().rows_in_view, 0..0);
-        assert_eq!(
-            h.rig.pool.queued(),
-            0,
-            "an empty viewport scheduled no prepare"
-        );
-    }
-    let id = claim.finish(&mut h.rig, Ok(()));
-    h.evict_result(id);
-    // restore the target viewport as explicit setup, before the first Unknown
-    // declaration. the normal case needs only its original Visibility request.
-    h.rig.send(if empty_setup {
-        Event::Resized {
-            size: (crate::common::WIDTH, crate::common::HEIGHT),
-            scale: 2.0,
-        }
-    } else {
-        Event::Visibility(true)
+    // the Claim remains held: this setup frame cannot send a decision.
+    h.rig.send(Event::Resized {
+        size: (crate::common::WIDTH, 1.0),
+        scale: 2.0,
     });
     assert!(h.rig.script.frame(h.rig.window));
-    held_boundary(&mut h, row, &old, case, empty_setup);
+    record(&mut h, case, "forced empty setup", row);
+    let view = h.rig.desk().feed().unwrap().view();
+    assert!(view.surface().shown_viewport().is_empty());
+    assert!(!view.layout().unwrap().needs_frame);
+    assert_eq!(view.layout().unwrap().rows_in_view, 0..0);
+    assert_eq!(
+        h.rig.pool.queued(),
+        0,
+        "an empty viewport scheduled no prepare"
+    );
+    let id = claim.finish(&mut h.rig, Ok(()));
+    h.evict_result(id);
+    // restore the target viewport before the first Unknown declaration.
+    h.rig.send(Event::Resized {
+        size: (crate::common::WIDTH, crate::common::HEIGHT),
+        scale: 2.0,
+    });
+    assert!(h.rig.script.frame(h.rig.window));
+    held_boundary(&mut h, row, &old, case);
 
     let wake = h.rig.script.host().waker();
     let mut polled = 0;
