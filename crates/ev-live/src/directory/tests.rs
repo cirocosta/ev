@@ -37,7 +37,7 @@ fn label_choices_follow_unfiltered_sessions() {
         ..Extra::default()
     }));
     let mut directory = Directory::new();
-    directory.relist(&m(), &[a, b]);
+    directory.relist(&m(), &[a.clone(), b.clone()]);
     let expected = vec![label("a", "Alpha"), label("b", "Beta")];
     assert_eq!(&*directory.snapshot().label_choices, expected);
     directory.set_filter(Filter {
@@ -48,8 +48,24 @@ fn label_choices_follow_unfiltered_sessions() {
     let filtered = directory.snapshot();
     assert!(filtered.shown.is_empty());
     assert_eq!(&*filtered.label_choices, expected);
+    // a session that only works leaves the list as it is
+    let mut working = a.clone();
+    working.status = SessionStatus::Running;
+    working.updated_ms = 3;
+    directory.apply(&[SummaryChange::Upsert(working)]);
+    let kept = directory.snapshot();
+    assert_eq!(kept.running, 1);
+    assert!(Arc::ptr_eq(&kept.label_choices, &filtered.label_choices));
+    let mut labelled = b.clone();
+    labelled.extra = Some(Arc::new(Extra {
+        organization_labels: Some(Arc::from([label("c", "Gamma")])),
+        ..Extra::default()
+    }));
+    directory.apply(&[SummaryChange::Upsert(labelled)]);
+    let expected = [label("a", "Alpha"), label("b", "Beta"), label("c", "Gamma")];
+    assert_eq!(&*directory.snapshot().label_choices, &expected);
     directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "a"))]);
-    assert_eq!(&*directory.snapshot().label_choices, &[label("a", "Alpha")]);
+    assert_eq!(&*directory.snapshot().label_choices, &[label("c", "Gamma")]);
 }
 
 #[test]

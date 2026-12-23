@@ -199,10 +199,7 @@ impl Filter {
     }
 
     pub(super) fn label_excludes(&self, summary: &Summary) -> bool {
-        let labels = summary
-            .extra
-            .as_ref()
-            .and_then(|extra| extra.organization_labels.as_deref());
+        let labels = summary.labels();
         match &self.label {
             LabelFilter::Any => false,
             LabelFilter::Unlabeled => !labels.is_some_and(<[_]>::is_empty),

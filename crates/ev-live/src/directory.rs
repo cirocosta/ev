@@ -411,6 +411,11 @@ impl Summary {
         }
     }
 
+    /// The labels the session's server listed, if it lists any.
+    pub(crate) fn labels(&self) -> Option<&[ev_protocol::session_labels::Label]> {
+        self.extra.as_ref()?.organization_labels.as_deref()
+    }
+
     /// Whether this is its machine's assistant.
     pub fn is_assistant(&self) -> bool {
         self.extra.as_ref().is_some_and(|extra| extra.assistant)
@@ -741,18 +746,11 @@ impl Directory {
         } else {
             Arc::from(&self.changed[..])
         };
-        if full || !self.changed.is_empty() {
-            self.label_choices_snap = None;
-        }
         let label_choices = Arc::clone(self.label_choices_snap.get_or_insert_with(|| {
             let mut labels = BTreeMap::new();
             for summary in &self.rows {
-                if let Some(choices) = summary
-                    .extra
-                    .as_ref()
-                    .and_then(|extra| extra.organization_labels.as_ref())
-                {
-                    for label in choices.iter() {
+                if let Some(choices) = summary.labels() {
+                    for label in choices {
                         labels
                             .entry(label.id.clone())
                             .and_modify(|kept: &mut ev_protocol::session_labels::Label| {
@@ -1015,6 +1013,9 @@ impl Directory {
             self.assistants_snap = None;
         }
         if let Some(old) = &old {
+        if old.as_deref().and_then(Summary::labels) != summary.labels() {
+            self.label_choices_snap = None;
+        }
             self.count(old.status, false);
             // a status change does not move the link: skip the sets.
             if old.parent != summary.parent {
@@ -1046,6 +1047,9 @@ impl Directory {
             self.assistants_snap = None;
         }
         self.touch(&entry.summary);
+        if entry.summary.labels().is_some() {
+            self.label_choices_snap = None;
+        }
         self.count(entry.summary.status, false);
         self.child_of(entry.summary.parent.as_ref(), key, false);
         self.machine_count(&key.machine, false);
