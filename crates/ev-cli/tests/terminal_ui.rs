@@ -1354,7 +1354,8 @@ if mode == 'plain':
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 100, 0, 0))
 before = termios.tcgetattr(slave)
-process = subprocess.Popen([binary, '--compact='+str(presentation == 'compact').lower(), '--provider', 'fixture', '--model', 'fixture-model', 'test prompt'],
+# Split prompt words stay valid when both streams are a terminal.
+process = subprocess.Popen([binary, '--compact='+str(presentation == 'compact').lower(), '--provider', 'fixture', '--model', 'fixture-model', 'test', 'prompt'],
     cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
 raw = bytearray()
 decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
