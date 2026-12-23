@@ -86,9 +86,17 @@ impl Runners {
         manager: &Arc<Manager>,
         now: i64,
     ) -> ev_store::Result<()> {
-        let Some(directory) = passive_directory(state_dir)? else {
+        let directory = state_dir.join("schedules");
+        if !directory.exists() {
             return Ok(());
-        };
+        }
+        ev_store::fs::check_private_dir(&directory)?;
+        // The allocating helper previously checked this for every ID. Keep
+        // the same refusal to recover grants from an invalid state directory.
+        if let Err(error) = ev_store::fs::check_private_dir(state_dir) {
+            eprintln!("ev: could not resume schedules: {error}");
+            return Ok(());
+        }
         for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
             let name = entry.file_name();
