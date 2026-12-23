@@ -559,6 +559,7 @@ fn effects(attachment_ref: &str) -> Vec<(&'static str, Option<Value>)> {
         ("subagent", None),
         ("session_self", None),
         ("session_list", None),
+        ("session_inspect", None),
         ("session_read", None),
         ("session_attention", None),
         ("session_context", None),
