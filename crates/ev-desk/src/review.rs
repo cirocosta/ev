@@ -1358,8 +1358,18 @@ impl Review {
             && !self.reset_diff
             && let Some(file) = self.patch.files.as_ref().and_then(|files| files.get(index))
         {
-            self.diff
-                .update_stack_patch(index, file, &patch, self.drawn_split);
+            let split = self.drawn_split;
+            let change = |diff: &mut diff::Diff| {
+                // the rows of the file being read are all new ones
+                let above = !diff.anchored_in(index);
+                diff.update_stack_patch(index, file, &patch, split);
+                above
+            };
+            if let Some(reader) = &mut self.reader {
+                reader.keep_row(&mut self.diff, change);
+            } else {
+                change(&mut self.diff);
+            }
             self.patch.patches.insert(index, patch);
         } else {
             self.patch.patches.insert(index, patch);

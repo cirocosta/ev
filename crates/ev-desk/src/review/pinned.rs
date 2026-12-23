@@ -396,18 +396,31 @@ impl Reader {
         from: &[Option<usize>],
         split: bool,
     ) -> bool {
+        if !self.keep_row(diff, |diff| diff.relist(files, from, split)) {
+            return false;
+        }
+        self.file_jump = self
+            .file_jump
+            .and_then(|was| from.iter().position(|&from| from == Some(was)));
+        true
+    }
+
+    /// Changes the rows of `diff`, and keeps the row at the top of the
+    /// page there when `change` says so. Returns what it said.
+    pub(super) fn keep_row(
+        &mut self,
+        diff: &mut diff::Diff,
+        change: impl FnOnce(&mut diff::Diff) -> bool,
+    ) -> bool {
         let offset = self.flow.offset();
         let read = self.flow.anchor_at(offset);
         let within = read.and_then(|at| (at.block == diff::VIEW).then_some(at.within));
         if let Some(within) = within {
             diff.view.surface_mut().set_external_offset(within);
         }
-        if !diff.relist(files, from, split) {
+        if !change(diff) {
             return false;
         }
-        self.file_jump = self
-            .file_jump
-            .and_then(|was| from.iter().position(|&from| from == Some(was)));
         let surface = diff.view.surface();
         if let Some(within) = within
             && let Anchor::Row { id, offset: down } = surface.anchor()

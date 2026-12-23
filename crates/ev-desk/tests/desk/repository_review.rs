@@ -1108,31 +1108,41 @@ fn a_same_count_change_repaints_through_rotation() {
 }
 
 /// An agent that edits while the reader reads must not move them.
-#[test]
-fn a_changed_file_list_keeps_the_readers_place() {
+fn long_patch(path: &str, lines: usize) -> Answer {
+    let mut answer = worktree_patch(path, "");
+    if let Answer::Patch(patch) = &mut answer {
+        let hunk = &mut patch.diff.hunks[0];
+        hunk.new_lines = lines as _;
+        hunk.lines = (0..lines).map(|n| format!("+{path} {n}")).collect();
+    }
+    answer
+}
+
+/// The numbers of the lines of `d.txt` on screen.
+fn lines_of_d(rig: &mut Rig) -> Vec<usize> {
+    (0..120)
+        .filter(|n| shows_patch(rig.desk(), &format!("d.txt {n}")))
+        .collect()
+}
+
+fn until_shown(rig: &mut Rig, what: &str, shown: impl Fn(&mut Rig) -> bool) {
+    let started = std::time::Instant::now();
+    while !shown(rig) {
+        assert!(started.elapsed().as_secs() < 20, "never shown: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.pump();
+    }
+}
+
+/// Unstaged changes in `b.txt` and `d.txt`, scrolled into the second.
+fn reading_the_second_file() -> (Rig, Bus, Vec<ev_protocol::git_review::WorktreeFile>) {
     use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
 
-    let long = |path: &str| {
-        let Answer::Patch(mut patch) = worktree_patch(path, "") else {
-            unreachable!();
-        };
-        patch.diff.hunks[0].new_lines = 120;
-        patch.diff.hunks[0].lines = (0..120).map(|n| format!("+{path} {n}")).collect();
-        Answer::Patch(patch)
-    };
-    let mut rows = vec![modified("b.txt"), modified("d.txt")];
+    let rows = vec![modified("b.txt"), modified("d.txt")];
     let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
     let first = open_unstaged_roster(&mut rig, &bus, rows.clone());
-    draw_reply(&mut rig, &bus, first, long("b.txt"));
-    let settle = |rig: &mut Rig, line: &str| {
-        let started = std::time::Instant::now();
-        while !shows_patch(rig.desk(), line) {
-            assert!(started.elapsed().as_secs() < 5, "no {line}");
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            rig.pump();
-        }
-    };
-    settle(&mut rig, "b.txt 0");
+    draw_reply(&mut rig, &bus, first, long_patch("b.txt", 120));
+    until_shown(&mut rig, "b.txt", |rig| shows_patch(rig.desk(), "b.txt 0"));
     let at = (NARROW / 2.0, 500.0);
     rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
     let scroll = |rig: &mut Rig, by: f32| {
@@ -1142,22 +1152,33 @@ fn a_changed_file_list_keeps_the_readers_place() {
     };
     scroll(&mut rig, 9000.0);
     wait_for(&mut rig, &bus, first + 2);
-    draw_reply(&mut rig, &bus, first + 1, long("d.txt"));
+    draw_reply(&mut rig, &bus, first + 1, long_patch("d.txt", 120));
     scroll(&mut rig, 1500.0);
-    let shown = |rig: &mut Rig| -> Vec<String> {
-        (0..120)
-            .map(|n| format!("d.txt {n}"))
-            .filter(|line| shows_patch(rig.desk(), line))
-            .collect()
-    };
-    let started = std::time::Instant::now();
-    while shown(&mut rig).is_empty() {
-        assert!(started.elapsed().as_secs() < 5, "d.txt never shows");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        rig.pump();
-    }
-    let before = shown(&mut rig);
-    assert!(!before.is_empty() && !before.contains(&"d.txt 0".to_owned()));
+    until_shown(&mut rig, "d.txt", |rig| !lines_of_d(rig).is_empty());
+    assert!(!lines_of_d(&mut rig).contains(&0));
+    (rig, bus, rows)
+}
+
+/// Answers the next poll of the worktree with `rows`, and returns the
+/// index of the request that follows.
+fn poll_worktree(
+    rig: &mut Rig,
+    bus: &Bus,
+    rows: Vec<ev_protocol::git_review::WorktreeFile>,
+) -> usize {
+    let asked = bus.git.lock().unwrap().len();
+    rig.script.advance(std::time::Duration::from_secs(3));
+    rig.nudge();
+    wait_for(rig, bus, asked + 1);
+    draw_reply(rig, bus, asked, Answer::Worktree(rows));
+    wait_for(rig, bus, asked + 2);
+    asked + 1
+}
+
+#[test]
+fn a_changed_file_list_keeps_the_readers_place() {
+    let (mut rig, bus, mut rows) = reading_the_second_file();
+    let before = lines_of_d(&mut rig);
 
     // files come and go before and after it, and its own counts change
     rows[1].file.added = 2;
@@ -1165,21 +1186,27 @@ fn a_changed_file_list_keeps_the_readers_place() {
     rows.insert(0, modified("a.txt"));
     rows.insert(1, modified("c.txt"));
     rows.push(modified("e.txt"));
-    let asked = bus.git.lock().unwrap().len();
-    rig.script.advance(std::time::Duration::from_secs(3));
-    rig.nudge();
-    wait_for(&mut rig, &bus, asked + 1);
-    draw_reply(&mut rig, &bus, asked, Answer::Worktree(rows));
-    assert_eq!(shown(&mut rig), before);
+    let next = poll_worktree(&mut rig, &bus, rows);
+    assert_eq!(lines_of_d(&mut rig), before);
     // what changed is read again, under the reader
-    wait_for(&mut rig, &bus, asked + 2);
     assert_eq!(
-        bus.git.lock().unwrap()[asked + 1].query.operation,
+        bus.git.lock().unwrap()[next].query.operation,
         Operation::WorktreePatch {
             group: ev_protocol::git_review::ChangeGroup::Unstaged,
             path: "d.txt".into(),
         }
     );
+}
+
+#[test]
+fn a_longer_patch_above_keeps_the_readers_place() {
+    let (mut rig, bus, mut rows) = reading_the_second_file();
+    let before = lines_of_d(&mut rig);
+
+    rows[0].file.added = 10;
+    let next = poll_worktree(&mut rig, &bus, rows);
+    draw_reply(&mut rig, &bus, next, long_patch("b.txt", 130));
+    assert_eq!(lines_of_d(&mut rig), before);
 }
 
 #[test]

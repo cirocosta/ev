@@ -15,11 +15,9 @@ use ev_draw::{
 use ev_edit::highlight::{Language, highlight_language};
 use ev_live::{Tree, row::changed_words};
 use ev_protocol::git_review::{File, FileStatus, Patch, PatchUnavailable};
-#[cfg(feature = "perf")]
-use ev_ui::surface::Anchor;
 use ev_ui::{
     Context, Id, PaintCx, SurfaceView,
-    surface::{Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
+    surface::{Anchor, Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface},
 };
 
 use crate::feed::paint::shade;
@@ -107,6 +105,7 @@ impl Content {
 #[derive(Clone)]
 pub(super) struct Item {
     id: u64,
+    rev: u32,
     group: Option<usize>,
     content: Content,
 }
@@ -117,7 +116,7 @@ impl Row for Item {
     }
 
     fn rev(&self) -> u32 {
-        1
+        self.rev
     }
 
     fn depth(&self) -> u8 {
@@ -791,6 +790,7 @@ impl Diff {
         self.serial += 1;
         Item {
             id: self.serial,
+            rev: 1,
             group,
             content,
         }
@@ -999,9 +999,9 @@ impl Diff {
             let before = &old_groups[was];
             let mut first = start(was);
             let mut fresh = at;
-            if before.heading.content == heading.content {
-                heading.id = before.heading.id;
-            } else {
+            (heading.id, heading.rev) = (before.heading.id, before.heading.rev);
+            if before.heading.content != heading.content {
+                heading.rev += 1;
                 first += 1;
                 fresh += 1;
             }
@@ -1171,6 +1171,16 @@ impl Diff {
 
     pub(super) fn heading_id(&self, index: usize) -> Option<u64> {
         Some(self.groups.get(index)?.heading.id)
+    }
+
+    /// Whether the row the page is held at is in file `index`.
+    pub(super) fn anchored_in(&self, index: usize) -> bool {
+        let surface = self.view.surface();
+        let Anchor::Row { id, .. } = surface.anchor() else {
+            return false;
+        };
+        let row = surface.row_index(id).and_then(|at| self.rows.get(at));
+        row.is_some_and(|row| row.group == Some(index))
     }
 
     pub(super) fn patch_ready(&self, index: usize) -> bool {
@@ -1554,11 +1564,13 @@ mod tests {
         };
         let first = Item {
             id: 1,
+            rev: 1,
             group: None,
             content: Content::Split(Some(line("")), Some(line("right"))),
         };
         let next = Item {
             id: 2,
+            rev: 1,
             group: None,
             content: Content::Split(Some(line("before")), Some(line("after"))),
         };
@@ -1636,6 +1648,22 @@ mod relist_tests {
             unreadable_path: false,
             mode: None,
         }
+    }
+
+    #[test]
+    fn a_heading_at_the_top_stays_there_with_new_counts() {
+        let patch = PreparedPatch::unavailable("the patch");
+        let read = (0..2).map(|at| (at, patch.clone())).collect();
+        let mut diff = diff();
+        diff.show_stack_observed(&[file(0, 1), file(1, 1)], &read, false, true, None, || {});
+        let heading = |diff: &Diff| Anchor::Row {
+            id: diff.heading_id(1).unwrap(),
+            offset: 0.0,
+        };
+        let at = heading(&diff);
+        diff.view.surface_mut().scroll_to(at);
+        assert!(diff.relist(&[file(0, 1), file(1, 2)], &[Some(0), Some(1)], false));
+        assert_eq!(diff.view.surface().anchor(), heading(&diff));
     }
 
     /// Every list of four files to every other one, where the first of the
