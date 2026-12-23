@@ -406,8 +406,14 @@ are unavailable or too large to show in Desk.
 **Refresh** keeps the last visible conversation while rereading, and
 refuses a checkout whose origin now resolves to a different repository.
 **Copy GitHub link** copies the resolved PR URL. **Start session** stages the
-PR as an input; reading it doesn't create a checkout or volume. Review
-writes and check logs are not part of this desktop reader.
+PR as an input; reading it doesn't create a checkout or volume. Check logs
+are not part of this desktop reader.
+
+Below the conversation, Desk offers what the server says your account may
+do: **Comment**, **Approve**, and a merge by squash, merge commit, or rebase.
+**Approve** sends the text in the box with the review. A merge asks you to
+confirm. Both apply to the commit you are reading. If GitHub's answer is
+lost, **Check again** asks about the same write and does not send it twice.
 
 ### Monitor a pull request
 
@@ -495,7 +501,8 @@ with `--input`. The microphone cannot be shared with a voice room.
 The sidebar starts with **New session**, a row for each
 [assistant](#the-assistant), and **More**: **New in directory…**,
 **Archive**, and **Settings…**. Under **Sessions**, **Filter sessions**
-narrows the list by machine or project, and the search icon finds old work.
+narrows the list by machine, project, or label, and the search icon finds
+old work.
 Each session is one line: its title, then its state (**Approval**,
 **Question**, **Working**, **Failed**, **New result**, **Offline**) or its
 age, with the machine's name for work on another machine when there is

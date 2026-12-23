@@ -77,6 +77,11 @@ read, the page stays, and **Continue conversation** goes to the new chapter.
 A message that was not delivered, a photo, or a Plan or Goal draft stays on
 its chapter: **View newer messages** opens the new one, and back returns.
 
+## Projects and labels
+
+The app groups sessions by project. It does not show or change the labels
+that [Desk](desk.md) sets.
+
 ## Send and recover safely
 
 The app uses [HTTP API](http-api.md) version 9. Guarded sends also

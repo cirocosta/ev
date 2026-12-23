@@ -7,6 +7,7 @@ a session without losing its state. Build ev using the [README](../README.md).
 | --- | --- |
 | Use the desktop workspace, editor, or Git view | [Desk](desk.md) |
 | Keep one lasting conversation with a machine | [The assistant](#the-assistant) |
+| Have the assistant do something at an interval | [Schedules](#run-the-assistant-on-a-schedule) |
 | Pair a phone or work from iOS | [iOS](ios.md) |
 | Connect a server, configure providers, or run remote work | [Remote](remote.md) |
 | Understand tools, approvals, files, and shell execution | [Tools](tools.md) |
@@ -105,6 +106,11 @@ It differs from other sessions:
   chapter closes, stays readable, and can then be archived and deleted. The
   new one can read it.
 
+The assistant can also work on other sessions when you ask it to, as the
+sections below describe. It needs no control of its own session for these
+operations, but a change of control after it proposes one refuses it. One
+approval shows at most 4 KiB.
+
 ### Inspect sessions on demand
 
 Ask the assistant to list sessions by project ID, status, or age since
@@ -130,9 +136,7 @@ server refuses both fields for that target, but may apply other rows. Omitted
 fields stay unchanged. A saved summary includes the target journal sequence
 it covers and the assistant that saved it.
 
-The assistant needs no control of its own session for any of these
-operations, but a change of control after it proposes one refuses it. One
-approval shows at most 4 KiB; a delegated summary is at most 2 KiB.
+A delegated summary is at most 2 KiB.
 
 Delegated edits require a loaded target without a controller. They neither
 load a dormant target nor claim control or start a turn. A too-large batch
@@ -184,6 +188,27 @@ no parent, no subagents and nothing unfinished, including a working goal.
 title, then closes each session that has not changed and keeps its
 workspace. Idle does not mean finished: check the list. Setting
 `approvals.sessions.archive` or `read_outside_tree` to `deny` blocks it.
+
+### Run the assistant on a schedule
+
+A schedule sends the assistant one instruction at a fixed interval. The
+server runs it, so no client has to stay open. Manage schedules from the
+command line:
+
+```sh
+ev schedules target      # the assistant's session and incarnation
+ev schedules create --approve --id ID --session ID --incarnation ID \
+  --first-due TIME --every SECONDS --expires TIME --instruction TEXT
+ev schedules list
+ev schedules show ID     # its state, last runs, and interval.revision
+ev schedules pause ID --revision N    # also resume, cancel and revise
+ev schedules delete ID   # once it is cancelled or finished
+```
+
+You choose the ID of a new schedule: 32 lowercase hexadecimal characters.
+`--approve` allows unattended runs of that exact instruction until it
+expires. A run starts only while the assistant is idle, and missed runs
+become one. See the [limits and status](http-api-schedules.md#status-and-limits).
 
 ## Work in the terminal
 
