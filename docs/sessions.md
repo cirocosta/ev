@@ -367,8 +367,9 @@ change the session's directory or permissions. Without prompt arguments,
 redirected stdin supplies the prompt. With prompt arguments, use `--stdin`
 to include piped text. An unattended `ev ask --permissions ask` refuses
 effectful calls instead of prompting and leaves questions unanswered.
-A plain `ev PROMPT` without a terminal, or with `TERM=dumb`, also uses
-the one-shot path.
+Without a terminal, or with `TERM=dumb`, a quoted `ev "PROMPT"` or
+`ev -- PROMPT` also uses the one-shot path. Use `ev ask` for scripts;
+unmarked multi-word invocations fail before creating a session.
 
 The answer goes to stdout; the new session ID and diagnostics go to
 stderr. `--json` emits one result object on stdout once a session exists.

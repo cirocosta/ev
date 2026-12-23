@@ -490,6 +490,7 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         (&["projects", "list"], "unknown command"),
         (&["--model", "--", "projects", "list"], "unknown command"),
         (&["projects", "list", "--"], "unknown command"),
+        (&["ls", "--"], "did you mean ev sessions?"),
         (&["sessoins"], "did you mean ev sessions?"),
         (&["ls"], "did you mean ev sessions?"),
         (&["models"], "did you mean ev help flags?"),
