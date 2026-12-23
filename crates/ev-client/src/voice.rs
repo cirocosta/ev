@@ -13,17 +13,9 @@ use crate::{Client, Error};
 pub const VOICE_CONNECTING: &str = "connecting";
 pub const VOICE_LIVE: &str = "live";
 pub const VOICE_MUTED: &str = "muted";
-pub const VOICE_ERROR: &str = "error";
 
-// voice sources: what the voice hears.
-pub const VOICE_SOURCE_FILE: &str = "file";
-
-// request statuses.
-pub const REQUEST_SENT: &str = "sent";
-pub const REQUEST_ACCEPTED: &str = "accepted";
+// request status.
 pub const REQUEST_RUNNING: &str = "running";
-pub const REQUEST_DONE: &str = "done";
-pub const REQUEST_FAILED: &str = "failed";
 
 /// Where the voice stands: `off`, `connecting`, `live`, `muted`, or
 /// `error` with why, and the session it is attached to.

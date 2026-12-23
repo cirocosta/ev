@@ -1,5 +1,5 @@
 //! Local-daemon SSH onboarding. Mutations are single attempts, never retried.
-use crate::{Client, Error, HEAD_TIMEOUT, answer, answer_status, decode, encode, http};
+use crate::{Client, Error, HEAD_TIMEOUT, answer_status, decode, encode, http};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -66,21 +66,6 @@ impl Client {
     }
     pub fn ssh_operation(&self, id: &str) -> Result<SSHOperation, Error> {
         self.get_json(&operation_path(id)?)
-    }
-    pub fn ssh_cancel(&self, id: &str) -> Result<(), Error> {
-        let path = operation_path(id)?;
-        let response = http::request(
-            &self.endpoint,
-            "DELETE",
-            &path,
-            &self.id,
-            None,
-            (HEAD_TIMEOUT, HEAD_TIMEOUT),
-        )?;
-        if response.status == 204 {
-            return Ok(());
-        }
-        answer(response, &path).map(drop)
     }
 }
 #[cfg(test)]
