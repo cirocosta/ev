@@ -23,6 +23,16 @@ pub struct SessionAnswer {
     pub answers: Vec<AnswerReply>,
 }
 
+/// One to four replies, each short, choosing each option at most once.
+fn bounded(replies: &[AnswerReply]) -> bool {
+    (1..=4).contains(&replies.len())
+        && replies.iter().all(|reply| {
+            reply.text.chars().count() <= MAX_TEXT
+                && reply.options.iter().all(|&index| index < 5)
+                && reply.options.iter().collect::<BTreeSet<_>>().len() == reply.options.len()
+        })
+}
+
 pub fn parse_answer(value: &Value) -> Result<SessionAnswer> {
     let request: SessionAnswer = crate::decode(value)?;
     if ![
@@ -37,15 +47,7 @@ pub fn parse_answer(value: &Value) -> Result<SessionAnswer> {
     {
         return Err(ToolError("session, incarnation, operation_id, turn and question require 32 lowercase hex characters".into()));
     }
-    if !(1..=4).contains(&request.answers.len())
-        || request.answers.iter().any(|reply| {
-            reply.text.chars().count() > MAX_TEXT
-                || reply.options.len() > 5
-                || reply.options.iter().any(|&index| index >= 5)
-                || reply.options.iter().copied().collect::<BTreeSet<_>>().len()
-                    != reply.options.len()
-        })
-    {
+    if !bounded(&request.answers) {
         return Err(ToolError(
             "answers need one to four bounded structured replies with distinct option indexes"
                 .into(),
@@ -83,14 +85,7 @@ pub fn parse_async_card_answer(value: &Value) -> Result<AsyncCardAnswer> {
     .into_iter()
     .all(|id| valid_session(id))
         || !allow_start
-        || !(1..=4).contains(&answers.len())
-        || answers.iter().any(|reply| {
-            reply.text.chars().count() > MAX_TEXT
-                || reply.options.len() > 5
-                || reply.options.iter().any(|&index| index >= 5)
-                || reply.options.iter().copied().collect::<BTreeSet<_>>().len()
-                    != reply.options.len()
-        })
+        || !bounded(answers)
     {
         return Err(ToolError(
             "async card replies need an exact target, operation ID, structured answers and allow_start: true".into(),
