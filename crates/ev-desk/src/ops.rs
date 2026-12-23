@@ -325,10 +325,7 @@ impl Desk {
             .panes
             .pane(pane)
             .is_some_and(|p| p.selected() == Some(home));
-        // images wait beside the page, not in it
-        let blank = self.start.as_ref().is_some_and(crate::start::Start::blank)
-            && self.home_images.is_empty();
-        if !shown || !blank || self.panes.placement(resource).is_some() {
+        if !shown || !self.home_is_blank() || self.panes.placement(resource).is_some() {
             return false;
         }
         self.pages.close(crate::pages::Page::Home);
@@ -402,7 +399,7 @@ impl Desk {
             return;
         };
         self.select_resource(crate::panes::Resource::Session(serial));
-        self.drop_start();
+        self.drop_blank_start();
         self.tabs_changed();
         self.focus_selected();
     }

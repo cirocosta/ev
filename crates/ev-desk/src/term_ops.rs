@@ -98,7 +98,7 @@ impl Desk {
         let Some(_) = self.views.term(serial) else {
             return;
         };
-        self.drop_start();
+        self.drop_blank_start();
         self.select_resource(crate::panes::Resource::View(serial));
         self.views.show_term(serial);
         // the focus is saved with the tabs, also when the session was

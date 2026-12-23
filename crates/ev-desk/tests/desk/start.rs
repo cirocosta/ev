@@ -1764,6 +1764,55 @@ fn a_home_tab_outlives_its_neighbor_and_becomes_the_session_it_started() {
     });
 }
 
+/// A look at another tab while the session is made loses nothing: Home
+/// stays with its words, and the message goes out.
+#[test]
+fn a_first_message_goes_out_when_the_reader_shows_another_tab_meanwhile() {
+    let (mut rig, ledger) = rig();
+    ledger.live.store(true, Ordering::SeqCst);
+    let first = SessionKey::new("alpha", "first");
+    rig.desk().open_session(&first);
+    rig.desk().open_details_view();
+    rig.nudge();
+    let details = rig.desk().views().find_details(&first).expect("Details");
+    for view in [false, true] {
+        let before = sent(&ledger).len();
+        ledger.hold.store(true, Ordering::SeqCst);
+        rig.cmd('n', code::N);
+        rig.type_text("keep this first message");
+        rig.enter(false);
+        assert_eq!(page(&mut rig), Some("starting"));
+        if view {
+            rig.desk().show_view(details);
+        } else {
+            let at = rig.desk().tabs().find(&first).expect("the first tab");
+            rig.desk().activate_tab(at);
+        }
+        rig.nudge();
+        assert_eq!(page(&mut rig), Some("starting"), "view: {view}");
+        ledger.hold.store(false, Ordering::SeqCst);
+        rig.settle("the message is sent", |_| sent(&ledger).len() == before + 1);
+        assert_eq!(rig.desk().active_key(), Some(&first), "view: {view}");
+    }
+}
+
+/// Words on Home stay in their tab when another one is shown; a blank
+/// Home still makes way.
+#[test]
+fn only_a_blank_home_closes_when_another_tab_is_shown() {
+    let (mut rig, _ledger) = rig();
+    let first = SessionKey::new("alpha", "first");
+    rig.desk().open_session(&first);
+    for (words, left) in [("", None), ("half a thought", Some("home"))] {
+        rig.cmd('n', code::N);
+        rig.type_text(words);
+        let at = rig.desk().tabs().find(&first).expect("the first tab");
+        rig.desk().activate_tab(at);
+        rig.nudge();
+        assert_eq!(page(&mut rig), left, "{words:?}");
+    }
+}
+
 /// The events of turn `n` of a started session: `prompt` and `answer`.
 fn turn(n: u32, prompt: &str, answer: &str) -> Vec<ev_protocol::Event> {
     use serde_json::json;

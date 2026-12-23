@@ -132,7 +132,7 @@ impl Desk {
             | Body::Preview(_)
             | Body::Timeline(_) => {}
         }
-        self.drop_start();
+        self.drop_blank_start();
         self.select_resource(crate::panes::Resource::View(serial));
         self.tabs_changed();
         // the view has the keyboard, not the button that opened it

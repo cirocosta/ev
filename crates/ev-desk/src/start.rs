@@ -1083,6 +1083,19 @@ impl Desk {
         self.keep_start_text(start);
     }
 
+    /// Puts a blank Home away as another tab is shown. One with words,
+    /// images or a session on its way stays in its tab.
+    pub(crate) fn drop_blank_start(&mut self) {
+        if self.home_is_blank() {
+            self.drop_start();
+        }
+    }
+
+    pub(crate) fn home_is_blank(&self) -> bool {
+        // images wait beside the page, not in it
+        self.start.as_ref().is_some_and(Start::blank) && self.home_images.is_empty()
+    }
+
     pub(crate) fn keep_start_text(&mut self, mut start: Start) {
         // Home's words are kept even while a session is made of them:
         // its answer is dropped once the page is gone, so they were not

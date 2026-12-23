@@ -734,7 +734,7 @@ impl Desk {
         if self.views.file(serial).is_none() {
             return;
         }
-        self.drop_start();
+        self.drop_blank_start();
         self.select_resource(crate::panes::Resource::View(serial));
         self.tabs_changed();
         if let Some(tab) = self.views.file_mut(serial) {
