@@ -541,6 +541,12 @@ impl FeedTab {
         &self.view
     }
 
+    /// The exact snapshot that last supplied the painted input context.
+    #[cfg(feature = "probe")]
+    pub fn presented_snapshot(&self) -> Option<&Arc<SessionSnap>> {
+        self.presented.as_ref()
+    }
+
     /// Whether the slot holds something newer than what is shown.
     pub fn stale(&self) -> bool {
         if self.catching() {

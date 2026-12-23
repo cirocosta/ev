@@ -1028,7 +1028,7 @@ fn working_text_is_editable_before_git_head_returns() {
         let timer = std::thread::spawn(move || {
             at_head.recv_timeout(Duration::from_secs(5)).unwrap();
             std::thread::sleep(Duration::from_millis(250));
-            release.send(()).unwrap();
+            release.send(true).unwrap();
         });
         (None, Some(timer))
     } else {
@@ -1063,7 +1063,7 @@ fn working_text_is_editable_before_git_head_returns() {
     let cursor = editor.document().cursor();
     let before = rig.desk().documents_consumed();
     if let Some(release) = release {
-        release.send(()).unwrap();
+        release.send(true).unwrap();
         rig.settle("the baseline reply is applied", |desk| {
             desk.documents_consumed() > before
         });
@@ -1084,7 +1084,7 @@ fn working_text_is_editable_before_git_head_returns() {
         at_save.try_recv().is_ok()
     });
     assert_eq!(std::fs::read(&path).unwrap(), b"working text\n");
-    release.send(()).unwrap();
+    release.send(true).unwrap();
     rig.settle("the server confirmed the save", |desk| {
         desk.file_tabs().shown_tab().is_some_and(|tab| !tab.dirty())
     });
@@ -1104,7 +1104,7 @@ fn working_text_is_editable_before_git_head_returns() {
 struct RequestGate {
     request_prefix: String,
     entered: std::sync::mpsc::Sender<()>,
-    release: tokio::sync::oneshot::Receiver<()>,
+    release: tokio::sync::watch::Receiver<bool>,
 }
 
 /// A relay between the viewer and the server's socket that can cut one
@@ -1159,14 +1159,14 @@ impl Proxy {
         request_prefix: String,
     ) -> (
         std::sync::mpsc::Receiver<()>,
-        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::watch::Sender<bool>,
     ) {
         let (entered, arrived) = std::sync::mpsc::channel();
-        let (release, wait) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::watch::channel(false);
         let mut gate = self.request_gate.lock().unwrap();
         assert!(
-            gate.is_none(),
-            "the previous request has not reached the relay"
+            gate.as_ref().is_none_or(|gate| *gate.release.borrow()),
+            "the previous request is still held"
         );
         *gate = Some(RequestGate {
             request_prefix,
@@ -1205,19 +1205,15 @@ async fn relay(
     .any(|route| head.starts_with(route))
         && drop_volume_result.swap(false, Ordering::SeqCst);
     let gate = {
-        let mut waiting = request_gate.lock().unwrap();
-        if waiting
+        let waiting = request_gate.lock().unwrap();
+        waiting
             .as_ref()
-            .is_some_and(|gate| head.starts_with(gate.request_prefix.as_bytes()))
-        {
-            waiting.take()
-        } else {
-            None
-        }
+            .filter(|gate| head.starts_with(gate.request_prefix.as_bytes()))
+            .map(|gate| (gate.entered.clone(), gate.release.clone()))
     };
-    if let Some(gate) = gate {
-        let _ = gate.entered.send(());
-        if gate.release.await.is_err() {
+    if let Some((entered, mut release)) = gate {
+        let _ = entered.send(());
+        if release.wait_for(|released| *released).await.is_err() {
             return Ok(());
         }
     }
@@ -1861,14 +1857,18 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
     let inputs = || {
         std::fs::read_to_string(&journal)
             .unwrap()
-            .lines()
-            .filter(|line| {
-                serde_json::from_str::<serde_json::Value>(line)
-                    .is_ok_and(|event| event["type"] == "input" && event["input"]["text"] == prompt)
-            })
-            .count()
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["type"] == "input")
+            .collect::<Vec<_>>()
     };
-    assert_eq!(inputs(), 0, "no input while the create result is unknown");
+    assert_eq!(
+        inputs().len(),
+        0,
+        "no input while the create result is unknown"
+    );
+    assert_eq!(rig.desk().hub().input_request_count(), 0);
     let (at_replay, release) =
         proxy.hold_request(format!("GET /v1/sessions/{}/events?", original.id));
     rig.click_label("Retry");
@@ -1887,7 +1887,7 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
         },
     );
     assert_eq!(
-        inputs(),
+        inputs().len(),
         0,
         "the retry alone cannot confirm the original session"
     );
@@ -1896,9 +1896,14 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
         .expect("the recovered session attempts to follow its journal");
     rig.cmd('l', code::L);
     rig.enter(false);
-    assert_eq!(inputs(), 0, "Enter cannot send before the live journal");
+    assert_eq!(
+        inputs().len(),
+        0,
+        "Enter cannot send before the live journal"
+    );
     let feed = rig.desk().feed().unwrap();
     assert_ne!(feed.snapshot().status, Status::Live);
+    assert_ne!(feed.slot().load().status, Status::Live);
     assert_eq!(feed.composer.field.text(), prompt);
     assert!(!feed.composer.sending());
     assert!(
@@ -1907,20 +1912,25 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
             .is_some_and(|notice| notice.contains("your draft is kept")),
         "the early Enter explains why the draft remains"
     );
-    release.send(()).expect("release journal replay");
+    assert_eq!(rig.desk().hub().input_request_count(), 0);
+    release.send(true).expect("release journal replay");
     rig.settle("the prepared session is live", |desk| {
         desk.feed().is_some_and(|feed| {
             let snap = feed.snapshot();
             snap.status == Status::Live
+                && feed.presented_snapshot().is_some_and(|painted| Arc::ptr_eq(painted, snap))
+                && Arc::ptr_eq(&feed.slot().load(), snap)
                 && snap.lineage.as_deref().is_some_and(|id| !id.is_empty())
                 && snap.rows.iter().any(|row| {
                     matches!(&*row.body, RowBody::Setup(line) if line.state == SetupState::Ready)
                 })
         })
     });
-    assert_eq!(inputs(), 0, "replay cannot send the restored draft");
+    assert_eq!(inputs().len(), 0, "replay cannot send the restored draft");
+    assert_eq!(rig.desk().hub().input_request_count(), 0);
     rig.enter(false);
-    rig.settle("the reviewed draft is sent", |_| inputs() == 1);
+    assert_eq!(rig.desk().hub().input_request_count(), 1);
+    rig.settle("the reviewed draft is sent", |_| inputs().len() == 1);
     for _ in 0..5 {
         rig.pump();
     }
@@ -1932,7 +1942,10 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
             ev_live::RowBody::Setup(setup) if setup.state == ev_live::row::model::SetupState::Ready))
     });
     assert!(!rig.desk().pending_setup_shown("Workspace failed"));
-    assert_eq!(inputs(), 1);
+    let records = inputs();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["input"]["text"], prompt);
+    assert_eq!(rig.desk().hub().input_request_count(), 1);
     assert_eq!(client.list().unwrap().len(), prepared.len());
     let reopened = client.session(&original.id).unwrap();
     assert_eq!(&reopened.volume.unwrap().inputs[0], pinned);
