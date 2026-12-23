@@ -155,9 +155,16 @@ impl Desk {
             return;
         };
         let Some((incarnation, origin)) = snap.transcript_owner() else {
-            // a server names the journals it reads by their session's identity
-            if snap.status == ev_live::Status::Live && snap.live_incarnation().is_none() {
-                page.refuse("an earlier version of ev recorded this session");
+            match &snap.status {
+                ev_live::Status::Lost(why) | ev_live::Status::MissingReason(why) => {
+                    page.unavailable(snap.seq, why);
+                }
+                ev_live::Status::Missing => page.unavailable(snap.seq, "the session is missing"),
+                // a server names the journals it reads by their session's identity
+                ev_live::Status::Live if snap.live_incarnation().is_none() => {
+                    page.refuse(snap.seq, "an earlier version of ev recorded this session");
+                }
+                _ => {}
             }
             return;
         };

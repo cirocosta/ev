@@ -280,12 +280,19 @@ impl Page {
         self.settle();
     }
 
-    /// There is nothing to read, and why.
-    pub(crate) fn refuse(&mut self, why: &str) {
-        // asked in each frame: only the first writes the words
-        if !matches!(self.load, Load::Failed(_)) {
+    /// A read cannot start. Keep complete local lines and an in-flight
+    /// read intact; only the first failed frame writes the words.
+    pub(crate) fn refuse(&mut self, seq: u64, why: &str) {
+        if self.reader.is_some() && (matches!(self.load, Load::Reading) || self.behind(seq)) {
             self.fail(why);
         }
+    }
+
+    /// This snapshot observed a cut, even if the earlier sync in the same
+    /// frame still saw a live session. A reconnect must resume the reader.
+    pub(crate) fn unavailable(&mut self, seq: u64, why: &str) {
+        self.reachable(false);
+        self.refuse(seq, why);
     }
 
     fn fail(&mut self, why: &str) {
@@ -1436,6 +1443,33 @@ mod tests {
             }
         }
         out.into()
+    }
+
+    #[test]
+    fn an_ownerless_cut_after_sync_is_retried_on_reconnect() {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        page.reachable(true);
+        page.unavailable(2, "gone");
+        assert!(matches!(page.load, Load::Failed(_)));
+        assert!(page.take_reader(2).is_none());
+        // Sync did not see the cut, but the read path itself did.
+        page.reachable(true);
+        assert!(matches!(page.load, Load::Reading));
+        assert!(page.take_reader(2).is_some());
+    }
+
+    #[test]
+    fn an_ownerless_cut_does_not_replace_an_inflight_read_or_complete_lines() {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        let mut reader = page.take_reader(2).unwrap();
+        page.unavailable(2, "gone");
+        assert!(matches!(page.load, Load::Reading));
+        let read = reader.read(&lines(1..=2));
+        page.read(reader, Ok(read), 2);
+        assert!(matches!(page.load, Load::Ready));
+        page.unavailable(2, "still gone");
+        assert!(matches!(page.load, Load::Ready));
+        assert_eq!(page.journal.last_seq(), 2);
     }
 
     /// A page off screen reads nothing, so it can be behind when a turn's

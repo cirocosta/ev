@@ -762,6 +762,70 @@ fn a_request_bar_is_a_target_that_says_what_it_is_under_the_pointer() {
     assert!(shows(&rig, "Request 2 \u{b7} 100 input tokens"));
 }
 
+/// No journal owner has been learned. The terminal follow status is the
+/// only available explanation, rather than an outstanding journal read.
+fn unavailable_transcript(signal: ev_live::Signal, status: &ev_live::Status, why: &str) {
+    let mut h = common::missing_reason::Harness::new(false);
+    h.send(vec![signal], |snap| &snap.status == status);
+    assert!(h.slot().load().transcript_owner().is_none());
+    let key = h.rig.desk().active_key().cloned().expect("the session");
+    h.rig.desk().open_transcript(&key, None);
+    h.rig.nudge();
+    let expected = format!("Could not read the journal: {why}");
+    assert!(
+        matches!(&page(&mut h.rig).load,
+            ev_desk::chrome::transcript::Load::Failed(actual) if actual == &expected),
+        "the transcript never reported {expected}"
+    );
+    assert!(h.rig.center_of(&expected).is_some());
+    assert!(h.rig.center_of("Retry").is_some());
+}
+
+#[test]
+fn a_transcript_without_an_owner_reports_the_follow_loss() {
+    unavailable_transcript(
+        ev_live::Signal::Lost("gateway unavailable".into()),
+        &ev_live::Status::Lost("gateway unavailable".into()),
+        "gateway unavailable",
+    );
+}
+
+#[test]
+fn a_transcript_without_an_owner_reports_the_missing_reason() {
+    unavailable_transcript(
+        ev_live::Signal::MissingReason("session unavailable (404)".into()),
+        &ev_live::Status::MissingReason("session unavailable (404)".into()),
+        "session unavailable (404)",
+    );
+}
+
+#[test]
+fn a_transcript_without_an_owner_reports_a_missing_session() {
+    unavailable_transcript(
+        ev_live::Signal::Missing,
+        &ev_live::Status::Missing,
+        "the session is missing",
+    );
+}
+
+#[test]
+fn a_transcript_without_an_owner_can_wait_for_replay() {
+    let mut h = common::missing_reason::Harness::new(false);
+    h.send(vec![ev_live::Signal::Connected], |snap| {
+        snap.status == ev_live::Status::Replaying
+    });
+    assert!(h.slot().load().transcript_owner().is_none());
+    let key = h.rig.desk().active_key().cloned().expect("the session");
+    h.rig.desk().open_transcript(&key, None);
+    h.rig.nudge();
+    assert!(matches!(
+        page(&mut h.rig).load,
+        ev_desk::chrome::transcript::Load::Reading
+    ));
+    assert!(h.rig.center_of("Reading the journal…").is_some());
+    assert!(h.rig.center_of("Retry").is_none());
+}
+
 /// A page with its lines, whose next read fails.
 fn cut_page() -> (Rig, common::Bus, u64) {
     let (mut rig, bus) = Rig::with_bus(&journal());
