@@ -301,7 +301,7 @@ fn memory_value(host: &Host) -> Arc<str> {
 fn disk_value(host: &Host) -> Arc<str> {
     match host.disk.as_ref() {
         Some(disk) if disk_share(disk).is_some() => format!(
-            "{} of {} GiB \u{b7} {} GiB available",
+            "{} of {} GB \u{b7} {} GB available",
             gigabytes(disk.total - disk.available),
             gigabytes(disk.total),
             gigabytes(disk.available)

@@ -36,7 +36,7 @@ fn the_host_rows_show_their_values_charts_and_the_server_build() {
     }
     assert!(says(&rig, "2.0 of 8 CPUs"));
     assert!(says(&rig, "12.0 of 16.0 GB"));
-    assert!(says(&rig, "75.0 of 100.0 GiB \u{b7} 25.0 GiB available"));
+    assert!(says(&rig, "75.0 of 100.0 GB \u{b7} 25.0 GB available"));
     assert!(
         says(&rig, "1 idle, 1 shell"),
         "the directory's session and the shell"
