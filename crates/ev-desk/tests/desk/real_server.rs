@@ -1931,9 +1931,11 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
     rig.enter(false);
     assert_eq!(rig.desk().hub().input_request_count(), 1);
     rig.settle("the reviewed draft is sent", |_| inputs().len() == 1);
-    for _ in 0..5 {
-        rig.pump();
-    }
+    let input_seq = inputs()[0]["seq"].as_u64().expect("input sequence");
+    rig.settle("the input reaches the journal-backed follow", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.snapshot().seq >= input_seq && !feed.composer.sending())
+    });
     rig.settle("one journal-backed setup replaces pending progress", |desk| {
         let Some(feed) = desk.feed() else { return false; };
         let setup: Vec<_> = feed.snapshot().rows.iter()
