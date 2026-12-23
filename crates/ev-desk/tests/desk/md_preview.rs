@@ -216,6 +216,59 @@ fn review_explicit_line_survives_pending_reattach_and_plain_open_preserves_it() 
 }
 
 #[test]
+fn an_existing_companion_follows_the_editor_after_it_scrolls() {
+    let (mut rig, _) = with_file("notes.md", &sectioned_text());
+    let editor = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    let companion = rig.desk().views().shown.unwrap();
+    assert_ne!(editor, companion);
+    wait_for_draw(&mut rig, "companion paints");
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    rig.desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor_mut()
+        .scroll_to_line(200);
+    rig.nudge();
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(companion));
+    wait_for_draw(&mut rig, "companion paints again");
+    assert_eq!(
+        rig.desk().shown_preview().and_then(MdPreview::top_line),
+        Some(200),
+        "the companion should follow the scrolled editor"
+    );
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    assert_eq!(
+        rig.desk()
+            .shown_file_tab_mut()
+            .unwrap()
+            .host
+            .editor()
+            .visible_lines()
+            .start,
+        200
+    );
+}
+
+#[test]
+fn returning_to_the_editor_near_eof_does_not_move_the_companion() {
+    let (mut rig, _) = with_file("notes.md", &sectioned_text());
+    rig.preview_shortcut();
+    wait_for_draw(&mut rig, "companion paints");
+    rig.desk().shown_preview_mut().unwrap().scroll_by(100_000.0);
+    rig.nudge();
+    let top = rig.desk().shown_preview().unwrap().top_line().unwrap();
+    rig.preview_shortcut();
+    rig.preview_shortcut();
+    wait_for_draw(&mut rig, "companion paints again");
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(top));
+}
+
+#[test]
 fn open_preview_creates_a_companion_that_follows_unsaved_text() {
     let (mut rig, bus) = with_file("notes.md", "A paragraph.\n");
     rig.resize(1440.0, 900.0);

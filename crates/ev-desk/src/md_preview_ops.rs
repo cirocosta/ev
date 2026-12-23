@@ -42,6 +42,7 @@ pub struct Companion {
     reopen: Option<Reopen>,
     pub(crate) preview: Option<Box<MdPreview>>,
     line: u32,
+    editor_top: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -419,6 +420,17 @@ impl Desk {
             return;
         }
         if let Some(serial) = linked {
+            let top = tab.host.editor().visible_lines().start;
+            let ready = *tab.host.phase() == Phase::Ready;
+            let companion = self.views.companion_mut(serial).expect("linked companion");
+            // keep the preview's place unless the editor has moved since the handoff
+            let line = line.or_else(|| {
+                (ready && companion.editor_top.is_some_and(|previous| previous != top))
+                    .then(|| u32::try_from(top).unwrap_or(u32::MAX))
+            });
+            if ready {
+                companion.editor_top = Some(top);
+            }
             if let Some(line) = line {
                 if let Some(reopen) = self
                     .views
@@ -500,6 +512,7 @@ impl Desk {
             reopen: None,
             preview: None,
             line: request.line.unwrap_or(tab.preview_line),
+            editor_top: None,
         };
         let pane = self
             .panes
@@ -556,6 +569,7 @@ impl Desk {
             reopen: None,
             preview: None,
             line: tab.preview_line,
+            editor_top: None,
         };
         let owner = self.views.get(source).expect("source view").owner.clone();
         let pane = self
@@ -565,11 +579,14 @@ impl Desk {
         self.set_file_mode(source, FileMode::Edit);
         self.apply_file_mode(source);
         let tab = self.views.file(source).expect("source view");
-        if let Some(line) = line {
+        companion.editor_top =
+            (*tab.host.phase() == Phase::Ready).then(|| tab.host.editor().visible_lines().start);
+        if let Some(line) = line.or_else(|| {
+            companion
+                .editor_top
+                .map(|top| u32::try_from(top).unwrap_or(u32::MAX))
+        }) {
             companion.line = line;
-        } else if *tab.host.phase() == Phase::Ready {
-            companion.line =
-                u32::try_from(tab.host.editor().visible_lines().start).unwrap_or(u32::MAX);
         }
         self.push_view_in(pane, &owner, Body::Preview(Box::new(companion)))
     }
@@ -618,11 +635,13 @@ impl Desk {
         let Some(serial) = self.preview_companion(source) else {
             return;
         };
+        let editor_top = tab.host.editor().visible_lines().start;
         let companion = self.views.companion_mut(serial).expect("companion exists");
         let Some(reopen) = companion.reopen.take() else {
             return;
         };
         companion.source = Source::Editor(source);
+        companion.editor_top = Some(editor_top);
         if let Some(preview) = &mut companion.preview {
             preview.change_source();
         }
@@ -639,7 +658,7 @@ impl Desk {
         {
             let tab = self.views.file_mut(source).expect("ready editor");
             tab.preview_line = request.top;
-            tab.host.editor_mut().scroll_to_line(request.top as usize);
+            self.scroll_editor_from_companion(source, serial, request.top);
             self.show_file(source);
         }
     }
@@ -655,16 +674,37 @@ impl Desk {
     }
 
     pub(crate) fn handoff_preview_line(&mut self, source: u64) {
-        if let Some(top) = self
-            .preview_companion(source)
-            .and_then(|serial| self.views.preview(serial))
-            .and_then(MdPreview::top_line)
+        if let Some(serial) = self.preview_companion(source)
+            && let Some(top) = self.views.preview(serial).and_then(MdPreview::top_line)
             && let Some(tab) = self.views.file_mut(source)
         {
             tab.preview_line = top;
             if *tab.host.phase() == Phase::Ready {
-                tab.host.editor_mut().scroll_to_line(top as usize);
+                self.scroll_editor_from_companion(source, serial, top);
             }
+        }
+    }
+
+    fn scroll_editor_from_companion(&mut self, source: u64, serial: u64, top: u32) {
+        let editor = self
+            .views
+            .file_mut(source)
+            .expect("ready editor")
+            .host
+            .editor_mut();
+        editor.scroll_to_line(top as usize);
+        self.views
+            .companion_mut(serial)
+            .expect("companion exists")
+            .editor_top = None;
+    }
+
+    pub(crate) fn note_companion_editor_top(&mut self, source: u64, top: usize) {
+        if let Some(serial) = self.preview_companion(source)
+            && let Some(companion) = self.views.companion_mut(serial)
+        {
+            // the editor can clamp a handed-off line when it lays out near eof
+            companion.editor_top.get_or_insert(top);
         }
     }
 

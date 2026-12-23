@@ -1022,6 +1022,7 @@ impl Desk {
         }
         let mut closed = false;
         let mut retry = false;
+        let mut editor_top = None;
         #[cfg(feature = "probe")]
         let mut picked = None;
         let table_ticket = table_format.map(|_| tab.table_ticket());
@@ -1082,11 +1083,17 @@ impl Desk {
                     let section = Style::column().grow().clip();
                     ui.container(Id::new("file-body"), &body, |ui| {
                         if tab.mode.shows_editor() {
-                            ui.container(Id::new("file-editor"), &section, |ui| {
+                            let editor = Id::new("file-editor");
+                            let laid_out = ui.rect(editor).is_some();
+                            ui.container(editor, &section, |ui| {
                                 if focus {
                                     tab.host.editor_mut().request_focus();
                                 }
                                 closed = tab.host.show_dressed(ui, &styles, float) == Step::Close;
+                                let lines = tab.host.editor().visible_lines();
+                                if laid_out && ui.presentation_visible() && !lines.is_empty() {
+                                    editor_top = Some(lines.start);
+                                }
                             });
                         }
                         if tab.mode == FileMode::Split {
@@ -1154,6 +1161,9 @@ impl Desk {
             tab.host.start();
             tab.describe();
             self.again = true;
+        }
+        if let Some(top) = editor_top {
+            self.note_companion_editor_top(serial, top);
         }
         if closed {
             self.views.file_closing.push((serial, false));
