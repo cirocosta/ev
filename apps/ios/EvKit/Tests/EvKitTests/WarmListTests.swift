@@ -77,6 +77,22 @@ private func liveRun(tail: Bool) throws -> GitHub.ListModel {
 }
 
 struct WarmListTests {
+    @Test func openingAnOldWarmListChecksOnceWithoutClearingItsRows() throws {
+        var model = GitHub.ListModel()
+        model.apply(model.open(pulls()), .success(reply([a, b], "warm", hasMore: false)))
+        let checked = try #require(model.freshness?.fetchedAt)
+        #expect(model.refreshWarmOnOpen(now: checked.addingTimeInterval(60)) == nil)
+        let now = checked.addingTimeInterval(61)
+        let requested = model.refreshWarmOnOpen(now: now)
+        let check = try #require(requested)
+        #expect(check.cursor == 1 && check.refresh)
+        #expect(model.rows.map(\.id) == [a, b])
+        #expect(model.refreshWarmOnOpen(now: now) == nil, "a check is already in flight")
+        model.apply(check, .success(reply([c, b], "live", revision: "r2", at: "2026-11-25T10:01:01Z")))
+        #expect(model.rows.map(\.id) == [c, b])
+        #expect(model.refreshWarmOnOpen(now: now) == nil)
+    }
+
     @Test func aWarmPageShowsAtOnceAndPagesOnlyAfterRevalidation() throws {
         var model = GitHub.ListModel()
         let first = model.open(pulls())

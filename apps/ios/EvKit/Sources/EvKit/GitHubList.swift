@@ -164,6 +164,16 @@ public extension GitHub {
             return revalidate(keepingTail: keepingTail)
         }
 
+        /// Checks an older server snapshot without dropping the displayed rows.
+        @discardableResult
+        public mutating func refreshWarmOnOpen(now: Date) -> ListTicket? {
+            guard query?.warm == true, inFlight == nil, !wantsMore,
+                  let freshness, !freshness.checking, let checked = freshness.fetchedAt,
+                  now.timeIntervalSince(checked) > 60
+            else { return nil }
+            return revalidate()
+        }
+
         private mutating func restart(refresh: Bool) -> ListTicket {
             generation += 1
             refill = nil

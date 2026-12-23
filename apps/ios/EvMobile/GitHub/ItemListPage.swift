@@ -116,6 +116,10 @@ struct ItemListPage: View {
                     list.invalidate()
                     return
                 }
+                if read == nil, displayed.warm, list.query == displayed {
+                    list.refreshWarmOnOpen(now: .now)
+                    return
+                }
                 guard read == nil,
                       await client.shouldRefreshGitHubOpen(displayed),
                       !Task.isCancelled, list.query == displayed
@@ -247,8 +251,10 @@ struct ItemListPage: View {
         } else {
             await client.githubList(for: ticket)
         }
-        if let answer {
-            list.apply(ticket, answer, visible: visible.ids)
+        if let answer, list.apply(ticket, answer, visible: visible.ids),
+           read == nil, ticket.cursor == 1, !ticket.refresh
+        {
+            list.refreshWarmOnOpen(now: .now)
         }
     }
 
