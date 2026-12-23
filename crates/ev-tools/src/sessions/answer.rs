@@ -39,7 +39,7 @@ pub fn parse_answer(value: &Value) -> Result<SessionAnswer> {
     }
     if !(1..=4).contains(&request.answers.len())
         || request.answers.iter().any(|reply| {
-            reply.text.chars().count() > 4000
+            reply.text.chars().count() > MAX_TEXT
                 || reply.options.len() > 5
                 || reply.options.iter().any(|&index| index >= 5)
                 || reply.options.iter().copied().collect::<BTreeSet<_>>().len()
@@ -85,7 +85,7 @@ pub fn parse_async_card_answer(value: &Value) -> Result<AsyncCardAnswer> {
         || !allow_start
         || !(1..=4).contains(&answers.len())
         || answers.iter().any(|reply| {
-            reply.text.chars().count() > 4000
+            reply.text.chars().count() > MAX_TEXT
                 || reply.options.len() > 5
                 || reply.options.iter().any(|&index| index >= 5)
                 || reply.options.iter().copied().collect::<BTreeSet<_>>().len()
@@ -100,14 +100,16 @@ pub fn parse_async_card_answer(value: &Value) -> Result<AsyncCardAnswer> {
 }
 
 pub const ANSWER: &str = "session_answer";
+/// The approval shows the question beside the answer and is at most 4 KiB.
+const MAX_TEXT: usize = 500;
 
 pub(super) fn definition() -> ev_protocol::model::ToolSpec {
     use serde_json::json;
     let id = json!({"type":"string","pattern":"^[0-9a-f]{32}$"});
-    let answers = json!({"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["options","text"],"properties":{"options":{"type":"array","maxItems":5,"items":{"type":"integer","minimum":0,"maximum":4}},"text":{"type":"string","maxLength":4000}}}});
+    let answers = json!({"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["options","text"],"properties":{"options":{"type":"array","maxItems":5,"items":{"type":"integer","minimum":0,"maximum":4}},"text":{"type":"string","maxLength":MAX_TEXT}}}});
     ev_protocol::model::ToolSpec {
         name: ANSWER.into(),
-        description: "Propose an answer to one exact blocking question or async card in a loaded local session. Standing assistant only; controller approval required. An async reply may start an idle session. Never use this to decide tool approvals or grant authorization.".into(),
+        description: "Propose an answer to one exact blocking question or async card in a loaded local session. Standing assistant only; approval required, and the approval, with the question, must fit 4 KiB. An async reply may start an idle session. Never use this to decide tool approvals or grant authorization.".into(),
         parameters: json!({"type":"object","oneOf":[
             {"type":"object","additionalProperties":false,
              "required":["session","incarnation","operation_id","turn","question","answers"],
@@ -164,7 +166,7 @@ mod tests {
             json!([]),
             json!([{"options":[0,0],"text":""}]),
             json!([{"options":[5],"text":""}]),
-            json!([{"options":[],"text":"x".repeat(4001)}]),
+            json!([{"options":[],"text":"x".repeat(MAX_TEXT + 1)}]),
             json!([{"options":[],"text":"","approval":true}]),
         ] {
             let mut value = request();

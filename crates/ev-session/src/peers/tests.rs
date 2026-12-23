@@ -1231,6 +1231,50 @@ fn an_archive_approval_names_its_sessions_by_title() {
     assert!(target.is_closed());
 }
 
+/// The most one field of `spec` accepts, as its schema states it.
+fn max_length(tool: &str, at: &str) -> usize {
+    let spec = ev_tools::sessions::definitions()
+        .into_iter()
+        .find(|spec| spec.name == tool)
+        .unwrap();
+    usize::try_from(spec.parameters.pointer(at).unwrap().as_u64().unwrap()).unwrap()
+}
+
+#[test]
+fn what_the_schemas_accept_for_one_target_fits_one_approval() {
+    let fixture = Fixture::new();
+    let assistant = submit_assistant(&fixture);
+    let target = fixture.session("target", &new_id(), None);
+    let observed = target.info();
+    let summary = max_length(
+        "session_update",
+        "/properties/edits/items/properties/summary/properties/text/maxLength",
+    );
+    let edit = json!({"edits":[{"session":observed["id"],"incarnation":observed["incarnation"],
+        "operation_id":new_id(),"title":{"revision":0,"text":"t".repeat(200)},
+        "summary":{"revision":0,"through":observed["last_seq"],"text":"s".repeat(summary)}}]});
+    let edited = propose(&fixture, &assistant, "edit", "session_update", edit, 1);
+    assert_eq!(edited["results"][0]["status"], "applied", "{edited}");
+
+    let answer = max_length(
+        "session_answer",
+        "/oneOf/0/properties/answers/items/properties/text/maxLength",
+    );
+    fixture.script("target").reply(call(
+        "question-call",
+        "ask",
+        json!({"questions":[{"question":"q".repeat(500),"options":[{"title":"a"},{"title":"b"}]}]}),
+    ));
+    target.submit("client", input("ask a question")).unwrap();
+    wait(|| text(&target.info(), "status") == "question");
+    let observed = target.info();
+    let reply = json!({"session":observed["id"],"incarnation":observed["incarnation"],
+        "operation_id":new_id(),"turn":observed["turn"],"question":observed["question"]["id"],
+        "answers":[{"options":[],"text":"x".repeat(answer)}]});
+    let answered = propose(&fixture, &assistant, "answer", "session_answer", reply, 2);
+    assert_eq!(answered["status"], "accepted", "{answered}");
+}
+
 fn submit_assistant(fixture: &Fixture) -> Arc<Session> {
     let session = fixture
         .manager

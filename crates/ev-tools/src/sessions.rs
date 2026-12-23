@@ -371,6 +371,9 @@ pub struct Update {
 const MAX_EDITS: usize = 8;
 /// Reject rather than truncate an approval. This includes JSON escaping.
 pub const MAX_EDIT_REVIEW_BYTES: usize = 4 << 10;
+/// A summary saved on another session is approved, so one must fit the
+/// approval; a session's own, which is not, may be [`MAX_SUMMARY`].
+const MAX_EDIT_SUMMARY: usize = 2 << 10;
 
 #[derive(serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -450,7 +453,7 @@ pub fn parse_update(value: &Value) -> Result<Update> {
             }) || edit.summary.as_ref().is_some_and(|summary| {
                 summary.through == 0
                     || summary.text.trim().is_empty()
-                    || summary.text.len() > MAX_SUMMARY
+                    || summary.text.len() > MAX_EDIT_SUMMARY
             }) {
                 return Err(ToolError(
                     "title or summary is blank or too long, or summary through is zero".into(),
@@ -495,7 +498,7 @@ pub fn definitions() -> Vec<ToolSpec> {
             json!({"title":{"type":"string","minLength":1,"maxLength":MAX_TITLE},"summary":{"type":"string","minLength":1,"maxLength":MAX_SUMMARY,"description":"UTF-8 text, at most 16 KiB"},"edits":{"type":"array","minItems":1,"maxItems":MAX_EDITS,"items":{"type":"object","additionalProperties":false,"required":["session","incarnation","operation_id"],"properties":{
                 "session":session,"incarnation":session,"operation_id":session,
                 "title":{"type":"object","additionalProperties":false,"required":["revision","text"],"properties":{"revision":after,"text":{"type":"string","minLength":1,"maxLength":MAX_TITLE}}},
-                "summary":{"type":"object","additionalProperties":false,"required":["revision","through","text"],"properties":{"revision":after,"through":{"type":"integer","minimum":1},"text":{"type":"string","minLength":1,"maxLength":MAX_SUMMARY}}}
+                "summary":{"type":"object","additionalProperties":false,"required":["revision","through","text"],"properties":{"revision":after,"through":{"type":"integer","minimum":1},"text":{"type":"string","minLength":1,"maxLength":MAX_EDIT_SUMMARY,"description":"UTF-8 text, at most 2 KiB; the whole batch must fit one 4 KiB approval"}}}
             }}}}),
             &[],
         ),
