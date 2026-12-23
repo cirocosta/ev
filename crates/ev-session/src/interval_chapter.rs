@@ -2,8 +2,8 @@
 use crate::input::{bound_input, check_resubmitted_input, recorded};
 use crate::interval_runner::Tick;
 use crate::{
-    IntervalDispatchError as DispatchError, Manager, Result, Session, SessionError, check_loaded,
-    journal::Journal, lock,
+    Admission, IntervalDispatchError as DispatchError, Manager, Result, Session, SessionError,
+    check_loaded, journal::Journal, lock,
 };
 use ev_protocol::{Assistant, AuthoritativeState};
 use ev_store::interval::{AdmissionReceipt, Binding, Record, Store};
@@ -75,7 +75,7 @@ impl Manager {
                 "assistant incarnation changed",
             )));
         }
-        current.tick_interval("interval", store, &incarnation, revision, now)?;
+        current.tick_interval(store, &incarnation, revision, now)?;
         Ok(Tick::Ran)
     }
 
@@ -129,10 +129,8 @@ impl Manager {
                     Some(&binding.incarnation),
                     None,
                 )?
-                .map(|receipt| AdmissionReceipt {
-                    seq: receipt.seq,
-                    lineage: Some(receipt.lineage),
-                });
+                .as_ref()
+                .map(Admission::schedule_receipt);
             }
             return Ok(chapter);
         }
@@ -208,10 +206,8 @@ impl Manager {
                 None,
             )
             .map_err(DispatchError::Admission)?
-            .map(|receipt| AdmissionReceipt {
-                seq: receipt.seq,
-                lineage: Some(receipt.lineage),
-            })
+            .as_ref()
+            .map(Admission::schedule_receipt)
         } else {
             let chapter = self
                 .closed_chapter(&binding.session, Some(binding))

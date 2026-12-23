@@ -239,10 +239,7 @@ mod tests {
     fn a_run_cut_off_by_a_crash_runs_once_and_history_reads_the_journals() {
         let on = Scheduled::held();
         let store = on.schedule("schedule.json", 0, 180);
-        let tick = |now| {
-            on.session
-                .tick_interval("client", &store, &on.incarnation, 1, now)
-        };
+        let tick = |now| on.session.tick_interval(&store, &on.incarnation, 1, now);
         tick(0).unwrap();
         tick(60).unwrap_err();
         let binding = on.bind(&store, 60);

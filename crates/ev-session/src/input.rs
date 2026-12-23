@@ -8,24 +8,19 @@ use ev_protocol::command::{InputStatus, SubmitOptions};
 
 /// Failure at either durable schedule storage or session admission.
 #[derive(Debug)]
-pub enum IntervalDispatchError {
+pub(crate) enum IntervalDispatchError {
     Store(ev_store::Error),
     Admission(SessionError),
     /// The session has a turn or queued input, so nothing was bound.
     Busy,
     EmptyAdmission,
-    /// The input was admitted, but clearing its durable binding failed.
-    Cleanup {
-        admission: Admission,
-        error: ev_store::Error,
-    },
 }
 
 impl IntervalDispatchError {
     /// What a person is told about why a run was put off.
     pub(crate) fn reason(&self) -> String {
         match self {
-            Self::Store(error) | Self::Cleanup { error, .. } => error.to_string(),
+            Self::Store(error) => error.to_string(),
             Self::Admission(error) => error.message.clone(),
             Self::Busy => "the session is not idle".into(),
             Self::EmptyAdmission => "the session admitted nothing".into(),
@@ -36,9 +31,8 @@ impl IntervalDispatchError {
 impl Session {
     /// Attempt one occurrence for an explicitly authorized target. Failures leave
     /// an existing binding intact so a later tick can reconcile it.
-    pub fn tick_interval(
+    pub(crate) fn tick_interval(
         self: &Arc<Self>,
-        client: &str,
         store: &ev_store::interval::Store,
         incarnation: &str,
         revision: u64,
@@ -71,21 +65,16 @@ impl Session {
                     "cannot reconcile expired binding with pending storage",
                 )));
             }
-            if let Err(error) =
-                guard.complete(binding, receipt.as_ref().map(Admission::schedule_receipt))
-            {
-                return Err(match receipt {
-                    Some(admission) => IntervalDispatchError::Cleanup { admission, error },
-                    None => IntervalDispatchError::Store(error),
-                });
-            }
+            guard
+                .complete(binding, receipt.as_ref().map(Admission::schedule_receipt))
+                .map_err(IntervalDispatchError::Store)?;
             drop(owner);
             if let Some(receipt) = receipt {
                 return Ok(receipt);
             }
             record = read_schedule(store)?;
         }
-        let (record, binding, revision) = if let Some(binding) = &record.bound {
+        let binding = if let Some(binding) = &record.bound {
             if binding.session != self.id() || binding.incarnation != incarnation {
                 return Err(IntervalDispatchError::Admission(SessionError::conflict(
                     "the schedule targets another session",
@@ -98,7 +87,7 @@ impl Session {
                 self.release_unadmitted(store, binding, now)?;
                 return Err(IntervalDispatchError::Busy);
             }
-            (record.clone(), binding.clone(), revision)
+            binding.clone()
         } else {
             if record.interval.revision() != revision {
                 return Err(IntervalDispatchError::Store(ev_store::Error::Conflict(
@@ -109,7 +98,8 @@ impl Session {
             if self.busy() {
                 return Err(IntervalDispatchError::Busy);
             }
-            let (binding, bound_revision) = store
+            // refused if the record changed since it was read.
+            let (binding, _) = store
                 .bind_granted(
                     &record,
                     now,
@@ -118,15 +108,9 @@ impl Session {
                     incarnation.to_owned(),
                 )
                 .map_err(IntervalDispatchError::Store)?;
-            let record = read_schedule(store)?;
-            if bound_revision != revision {
-                return Err(IntervalDispatchError::Store(ev_store::Error::Conflict(
-                    "schedule revision changed".into(),
-                )));
-            }
-            (record, binding, revision)
+            binding
         };
-        self.dispatch_interval_binding(client, store, &record, &binding, revision, now)
+        self.dispatch_interval_binding(store, &binding, revision, now)
     }
 
     fn busy(&self) -> bool {
@@ -166,11 +150,9 @@ impl Session {
     }
 
     /// Dispatch one already-bound occurrence without rebinding it on failure.
-    pub fn dispatch_interval_binding(
+    fn dispatch_interval_binding(
         self: &Arc<Self>,
-        client: &str,
         store: &ev_store::interval::Store,
-        _record: &ev_store::interval::Record,
         binding: &ev_store::interval::Binding,
         revision: u64,
         now: i64,
@@ -179,17 +161,17 @@ impl Session {
             .dispatch_guard(binding, revision, now)
             .map_err(IntervalDispatchError::Store)?;
         let admission = self
-            .submit_interval_binding(client, binding)
+            .submit_interval_binding(binding)
             .map_err(IntervalDispatchError::Admission)?
             .ok_or(IntervalDispatchError::EmptyAdmission)?;
-        if let Err(error) = guard.complete(binding, Some(admission.schedule_receipt())) {
-            return Err(IntervalDispatchError::Cleanup { admission, error });
-        }
+        guard
+            .complete(binding, Some(admission.schedule_receipt()))
+            .map_err(IntervalDispatchError::Store)?;
         Ok(admission)
     }
 
     /// Complete a binding only when its exact input is already recorded.
-    pub fn recover_interval_binding(
+    fn recover_interval_binding(
         &self,
         store: &ev_store::interval::Store,
         record: &ev_store::interval::Record,
@@ -206,10 +188,7 @@ impl Session {
         if let Some(admission) = &receipt {
             store
                 .complete(record, binding, admission.schedule_receipt())
-                .map_err(|error| IntervalDispatchError::Cleanup {
-                    admission: admission.clone(),
-                    error,
-                })?;
+                .map_err(IntervalDispatchError::Store)?;
         }
         Ok(receipt)
     }
@@ -266,16 +245,17 @@ impl Session {
         self.submit_receipt_inner(client, input, options.into(), false)
     }
 
-    /// Submit the immutable payload of a durable interval binding.
-    pub(crate) fn submit_interval_binding(
+    /// Submit the immutable payload of a durable interval binding, only to an
+    /// idle session.
+    fn submit_interval_binding(
         self: &Arc<Self>,
-        client: &str,
         binding: &ev_store::interval::Binding,
     ) -> Result<Option<Admission>> {
-        self.submit_idle_receipt(
-            client,
+        self.submit_receipt_inner(
+            "interval",
             self.interval_binding_input(binding)?,
-            Some(binding.incarnation.as_str()),
+            Some(binding.incarnation.as_str()).into(),
+            true,
         )
     }
 
@@ -286,15 +266,6 @@ impl Session {
             ));
         }
         Ok(bound_input(binding))
-    }
-
-    pub(crate) fn submit_idle_receipt<'a>(
-        self: &Arc<Self>,
-        client: &str,
-        input: Input,
-        options: impl Into<SubmitOptions<'a>>,
-    ) -> Result<Option<Admission>> {
-        self.submit_receipt_inner(client, input, options.into(), true)
     }
 
     fn check_admission_input(
@@ -549,7 +520,7 @@ pub struct Admission {
 }
 
 impl Admission {
-    fn schedule_receipt(&self) -> ev_store::interval::AdmissionReceipt {
+    pub(crate) fn schedule_receipt(&self) -> ev_store::interval::AdmissionReceipt {
         ev_store::interval::AdmissionReceipt {
             seq: self.seq,
             lineage: Some(self.lineage.clone()),
@@ -709,11 +680,11 @@ mod idle_tests {
         let store = on.schedule("schedule.json", 0, 60);
         let granted = store.read().unwrap();
         on.session
-            .tick_interval("client", &store, &on.incarnation, 2, 0)
+            .tick_interval(&store, &on.incarnation, 2, 0)
             .unwrap_err();
         assert_eq!(store.read().unwrap(), granted);
         on.session
-            .tick_interval("client", &store, &on.incarnation, 1, 0)
+            .tick_interval(&store, &on.incarnation, 1, 0)
             .unwrap();
         assert_eq!(bound(&store), None);
     }
@@ -725,7 +696,7 @@ mod idle_tests {
         // a viewer took control and went away without releasing it.
         on.session.claim("desk").unwrap();
         on.session
-            .tick_interval("interval", &store, &on.incarnation, 1, 0)
+            .tick_interval(&store, &on.incarnation, 1, 0)
             .unwrap();
         assert_eq!(on.session.info()["controller"], "desk");
         assert_eq!(bound(&store), None);
@@ -744,13 +715,13 @@ mod idle_tests {
             .submit("desk", input("the person's own"))
             .unwrap();
         on.session
-            .tick_interval("interval", &store, &on.incarnation, 1, 0)
+            .tick_interval(&store, &on.incarnation, 1, 0)
             .unwrap_err();
         assert_eq!(bound(&store), None);
         // a binding left by a crash is given back too, with its occurrence.
         on.bind(&store, 0);
         on.session
-            .tick_interval("interval", &store, &on.incarnation, 1, 0)
+            .tick_interval(&store, &on.incarnation, 1, 0)
             .unwrap_err();
         let record = store.read().unwrap().unwrap();
         assert_eq!(record.bound, None);
@@ -774,7 +745,7 @@ mod idle_tests {
         let conflicts = |change: &dyn Fn(&mut ev_store::interval::Binding)| {
             let mut other = binding.clone();
             change(&mut other);
-            let refused = session.submit_interval_binding("client", &other);
+            let refused = session.submit_interval_binding(&other);
             assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
         };
         conflicts(&|other| other.session = new_id());
@@ -783,7 +754,7 @@ mod idle_tests {
         // neither a stale revision nor a missing receipt gives the binding up.
         let record = store.read().unwrap().unwrap();
         session
-            .dispatch_interval_binding("client", &store, &record, &binding, 2, 0)
+            .dispatch_interval_binding(&store, &binding, 2, 0)
             .unwrap_err();
         let recover = || {
             let record = store.read().unwrap().unwrap();
@@ -793,7 +764,7 @@ mod idle_tests {
         assert_eq!(bound(&store), Some(binding.clone()));
 
         // admitted, but not recorded with the schedule: a crash in between.
-        let receipt = session.submit_interval_binding("client", &binding).unwrap();
+        let receipt = session.submit_interval_binding(&binding).unwrap();
         assert!(store.dispatch_guard(&binding, 1, 60).is_err());
         store.revoke(&record).unwrap();
         assert_eq!(recover().unwrap(), receipt);
@@ -802,7 +773,7 @@ mod idle_tests {
 
         // while its turn runs, the same payload is a retry and no other is.
         wait(|| lock(&session.inner).state.turn.is_some());
-        let retry = session.submit_interval_binding("client", &binding);
+        let retry = session.submit_interval_binding(&binding);
         assert_eq!(retry.unwrap(), receipt);
         conflicts(&|other| other.instruction = "different".into());
         conflicts(&|other| other.input_id = new_id());
@@ -814,7 +785,7 @@ mod idle_tests {
         let session = &on.session;
         session.submit("desk", input("the person's own")).unwrap();
         let store = on.schedule("schedule.json", 0, 180);
-        let tick = |incarnation: &str| session.tick_interval("client", &store, incarnation, 1, 60);
+        let tick = |incarnation: &str| session.tick_interval(&store, incarnation, 1, 60);
         assert!(matches!(
             tick(&on.incarnation),
             Err(IntervalDispatchError::Busy)
