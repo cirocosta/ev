@@ -120,7 +120,7 @@ struct UserBubble: View {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: 6) {
                 if !item.input.from.isEmpty {
-                    Label(fromLabel, systemImage: item.input.from == "voice" ? "waveform" : "arrow.turn.down.right")
+                    Label(Self.fromLabel(item.input.from), systemImage: item.input.from == "voice" ? "waveform" : "arrow.turn.down.right")
                         .font(.caption2)
                         .foregroundStyle(Theme.inkDim)
                 }
@@ -161,14 +161,15 @@ struct UserBubble: View {
         return false
     }
 
-    private var fromLabel: String {
-        switch item.input.from {
+    nonisolated static func fromLabel(_ origin: String) -> String {
+        switch origin {
         case "parent": "From the parent session"
         case "goal": "Goal"
         case "plan": "Plan"
         case "voice": "Voice"
         case "notification": "Notification"
-        default: item.input.from.capitalized
+        case _ where origin.wholeMatch(of: #/delegated\/[0-9a-f]{32}\/[0-9a-f]{32}/#) != nil: "From the assistant"
+        default: origin.capitalized
         }
     }
 

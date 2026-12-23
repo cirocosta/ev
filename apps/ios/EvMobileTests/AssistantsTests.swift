@@ -15,6 +15,14 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     )
 }
 
+@Test func delegatedInputUsesTheAssistantLabelInsteadOfJournalIDs() {
+    let session = String(repeating: "a", count: 32)
+    let incarnation = String(repeating: "b", count: 32)
+    #expect(UserBubble.fromLabel("delegated/\(session)/\(incarnation)") == "From the assistant")
+    #expect(UserBubble.fromLabel("parent") == "From the parent session")
+    #expect(UserBubble.fromLabel("delegated/unknown") == "Delegated/Unknown")
+}
+
 @MainActor @Test func assistantWelcomeRequiresAnEmptyFirstOpenChapter() throws {
     let client = ChapterStatusStub.makeClient()
     let chapters = try rows("""
