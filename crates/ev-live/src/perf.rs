@@ -43,6 +43,13 @@ pub const CASES: &[Case] = &[
     Case::new("live.replay.long_turn", 2_000_000, stream::replay_long_turn),
     Case::new("live.directory.relist_50k", 20_000, directory_relist),
     Case::new("live.directory.apply", 50, directory_apply),
+    Case::new(
+        "live.directory.label_activity_30k",
+        50,
+        directory_label_activity,
+    )
+    .report_only(),
+    Case::new("live.directory.label_edit_30k", 5000, directory_label_edit).report_only(),
     // measured 62 to 67 us p50 before the fingerprint, 24 us and no
     // allocation after, on a loaded host: the budget is about eight times
     // the p95 seen
@@ -460,6 +467,62 @@ fn directory_apply(run: &mut Run) {
             directory.snapshot()
         });
     }
+    black_box(published);
+}
+
+fn directory_label_activity(run: &mut Run) {
+    directory_labels(run, false);
+}
+
+fn directory_label_edit(run: &mut Run) {
+    directory_labels(run, true);
+}
+
+/// One changed summary in a labeled catalogue: either activity only or an actual rename.
+fn directory_labels(run: &mut Run, edit: bool) {
+    use ev_protocol::session_labels::Label;
+
+    let mut listing = directory_listing(30_000);
+    for (i, summary) in listing.iter_mut().enumerate() {
+        let labels = [i % 32, i % 32 + 32].map(|id| Label {
+            id: format!("{id:032x}"),
+            name: format!("Label {id}"),
+        });
+        let extra = summary.extra.get_or_insert_with(Arc::default);
+        Arc::make_mut(extra).organization_labels = Some(Arc::from(labels));
+    }
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    let mut published = directory.snapshot();
+    assert_eq!(published.label_choices.len(), 64);
+    for round in 0..300 {
+        let mut updated = touch(&mut listing, round, 1).pop().expect("one change");
+        // The producer can reconstruct the equal set in a separately allocated summary.
+        let extra = Arc::make_mut(updated.extra.as_mut().expect("labeled summary"));
+        let mut labels = extra
+            .organization_labels
+            .as_deref()
+            .expect("labels")
+            .to_vec();
+        if edit {
+            // Each edit becomes the displayed name, even when the ID repeats.
+            // The earlier name starts with Label, and these decrease lexically.
+            labels[0].name = format!("A {:04}", 300 - round);
+        }
+        extra.organization_labels = Some(Arc::from(labels));
+        let changes = [SummaryChange::Upsert(updated)];
+        let next = run.sample(|| {
+            directory.apply(&changes);
+            directory.snapshot()
+        });
+        if edit {
+            assert_ne!(next.label_choices, published.label_choices);
+        } else {
+            assert!(Arc::ptr_eq(&next.label_choices, &published.label_choices));
+        }
+        published = next;
+    }
+    assert_eq!(published.label_choices.len(), 64);
     black_box(published);
 }
 

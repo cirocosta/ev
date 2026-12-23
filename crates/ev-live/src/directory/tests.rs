@@ -86,7 +86,84 @@ fn a_label_choice_takes_a_name_over_a_project_id() {
     };
     let mut directory = Directory::new();
     directory.relist(&m(), &[listed("a", &project), listed("b", "Research")]);
-    assert_eq!(&*directory.snapshot().label_choices[0].name, "Research");
+    let named = directory.snapshot();
+    assert_eq!(&*named.label_choices[0].name, "Research");
+    directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "b"))]);
+    assert_eq!(&*directory.snapshot().label_choices[0].name, &project);
+    directory.relist(
+        &m(),
+        &[
+            listed("a", &project),
+            listed("c", "Zebra"),
+            listed("d", "Alpha"),
+        ],
+    );
+    assert_eq!(&*directory.snapshot().label_choices[0].name, "Alpha");
+    assert_eq!(&*named.label_choices[0].name, "Research");
+}
+
+#[test]
+fn label_choices_share_across_activity_and_unlabeled_membership_changes() {
+    use ev_protocol::session_labels::Label;
+
+    let label = Label {
+        id: "a".repeat(32),
+        name: "Alpha".into(),
+    };
+    let mut labeled = summary("a", None, Idle, 1);
+    let extra = || {
+        Arc::new(Extra {
+            organization_labels: Some(Arc::from([label.clone()])),
+            ..Extra::default()
+        })
+    };
+    labeled.extra = Some(extra());
+    let mut plain = summary("b", None, Idle, 2);
+    let mut directory = Directory::new();
+    directory.relist(&m(), &[labeled.clone(), plain.clone()]);
+    let kept = directory.snapshot().label_choices.clone();
+    assert_eq!(&*kept, std::slice::from_ref(&label));
+
+    // The source may allocate an equal new set along with other facts.
+    labeled.extra = Some(extra());
+    labeled.status = Running;
+    labeled.title = "New title".into();
+    directory.apply(&[SummaryChange::Upsert(labeled.clone())]);
+    assert!(Arc::ptr_eq(&kept, &directory.snapshot().label_choices));
+
+    // A full relist can reorder everything without changing the menu.
+    plain.extra = Some(Arc::new(Extra {
+        organization_labels: Some(Arc::from([])),
+        ..Extra::default()
+    }));
+    plain.status = Approval;
+    labeled.status = Idle;
+    directory.relist(&m(), &[labeled.clone(), plain.clone()]);
+    assert!(Arc::ptr_eq(&kept, &directory.snapshot().label_choices));
+
+    let another = summary("c", None, Idle, 3);
+    directory.apply(&[
+        SummaryChange::Upsert(another.clone()),
+        SummaryChange::Remove(plain.key),
+    ]);
+    assert!(Arc::ptr_eq(&kept, &directory.snapshot().label_choices));
+    directory.apply(&[SummaryChange::Remove(another.key)]);
+    assert!(Arc::ptr_eq(&kept, &directory.snapshot().label_choices));
+
+    // An actual rename invalidates the choices; the previous snapshot is immutable.
+    let renamed = Label {
+        name: "Renamed".into(),
+        ..label.clone()
+    };
+    labeled.extra = Some(Arc::new(Extra {
+        organization_labels: Some(Arc::from([renamed.clone()])),
+        ..Extra::default()
+    }));
+    directory.apply(&[SummaryChange::Upsert(labeled.clone())]);
+    assert_eq!(&*directory.snapshot().label_choices, &[renamed]);
+    assert_eq!(&*kept, &[label]);
+    directory.relist(&m(), &[]);
+    assert!(directory.snapshot().label_choices.is_empty());
 }
 
 fn order(directory: &Directory) -> Vec<(String, u8)> {
@@ -165,12 +242,21 @@ fn apply_matches_a_fresh_build_under_random_changes() {
         } else {
             // a parent is any session, so cycles and orphans occur too.
             let parent = (next(3) == 0).then(|| format!("s{}", next(150)));
-            let s = summary(
+            let mut s = summary(
                 &id,
                 parent.as_deref(),
                 statuses[usize::try_from(next(5)).expect("small")],
                 i64::try_from(next(40)).expect("small"),
             );
+            if step % 3 != 0 {
+                s.extra = Some(Arc::new(Extra {
+                    organization_labels: Some(Arc::from([ev_protocol::session_labels::Label {
+                        id: format!("{:032x}", step % 11),
+                        name: format!("Label {}", step % 7),
+                    }])),
+                    ..Extra::default()
+                }));
+            }
             model.insert(id, s.clone());
             SummaryChange::Upsert(s)
         };
@@ -183,6 +269,11 @@ fn apply_matches_a_fresh_build_under_random_changes() {
             assert_eq!(directory.running, fresh.running);
             assert_eq!(directory.waiting, fresh.waiting);
             assert_eq!(directory.len(), model.len());
+            assert_eq!(
+                directory.snapshot().label_choices,
+                fresh.snapshot().label_choices,
+                "step {step}"
+            );
         }
     }
 }
