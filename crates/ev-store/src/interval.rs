@@ -1592,6 +1592,43 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_that_goes_backward_does_not_run_a_tick_twice() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("schedule");
+        fs::private_dir(&parent).unwrap();
+        let store = Store::open(parent.join("state.json"));
+        store
+            .create_granted(
+                10,
+                60,
+                1,
+                "ok".into(),
+                "b".repeat(32),
+                "c".repeat(32),
+                600,
+                0,
+                || Ok(()),
+            )
+            .unwrap();
+        let bind = |now| {
+            let record = store.read().unwrap().unwrap();
+            store.bind_granted(&record, now, "a".repeat(32), "b".repeat(32), "c".repeat(32))
+        };
+        let (binding, _) = bind(70).unwrap();
+        let record = store.read().unwrap().unwrap();
+        let receipt = AdmissionReceipt {
+            seq: 1,
+            lineage: None,
+        };
+        store.complete(&record, &binding, receipt).unwrap();
+        // neither the tick that ran nor an earlier one is offered again.
+        for now in [10, 69, 70, 129] {
+            assert!(bind(now).is_err(), "{now}");
+        }
+        assert_eq!(bind(130).unwrap().0.occurrence.due, 130);
+    }
+
+    #[test]
     fn creation_requires_existing_private_parent() {
         let root = tempfile::tempdir().unwrap();
         let parent = root.path().join("schedule");
