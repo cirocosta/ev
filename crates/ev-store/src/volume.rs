@@ -335,10 +335,10 @@ impl Volumes {
         })
     }
 
-    /// Hold a volume exclusively, or `None` while another holds it, so a new
-    /// writer cannot start during a copy or an export.
-    pub fn hold(&self, handle: &str) -> Result<Option<Lock>> {
-        self.try_lock(handle)
+    /// Hold a volume exclusively only if its lock is free now, so lifecycle
+    /// fences never wait behind a copy or export.
+    pub fn hold_now(&self, handle: &str) -> Result<Option<Lock>> {
+        self.try_lock_now(handle)
     }
 
     /// Write the volume's files as a tar stream that [`Volumes::import`]
@@ -358,6 +358,11 @@ impl Volumes {
     /// leaves an entry that recovery removes.
     pub fn retire(&self, handle: &str) -> Result<Retired> {
         self.retire_locked(handle, None, self.try_lock(handle)?)
+    }
+
+    /// Retire by handle only if its exclusive lock is free now.
+    pub fn retire_now(&self, handle: &str) -> Result<Retired> {
+        self.retire_locked(handle, None, self.try_lock_now(handle)?)
     }
 
     /// Retire the checked volume with the ordinary lock wait policy.

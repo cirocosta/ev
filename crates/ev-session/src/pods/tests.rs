@@ -890,7 +890,7 @@ fn waiting_for_checkpoint_volume_does_not_hold_the_session_owner() {
         let volume = manager
             .volume_store()
             .unwrap()
-            .hold(&handle)
+            .hold_now(&handle)
             .unwrap()
             .unwrap();
 

@@ -205,7 +205,7 @@ fn creation_inspection_shares_readers_but_does_not_wait_for_writers() {
     let reader = volumes.reader(&binding.handle).unwrap();
     assert!(confirms_creation(&volumes.root, &binding));
     drop(reader);
-    let writer = volumes.hold(&binding.handle).unwrap().unwrap();
+    let writer = volumes.hold_now(&binding.handle).unwrap().unwrap();
     assert!(!confirms_creation(&volumes.root, &binding));
     drop(writer);
     assert!(confirms_creation(&volumes.root, &binding));
