@@ -465,7 +465,6 @@ impl Desk {
                 .and_then(|resource| self.resource_owner(resource))
                 .is_some();
         let facts = tabs::Facts {
-            sidebar_open: self.sidebar_open || self.local.is_some(),
             leading: if self.sidebar_open || self.local.is_some() {
                 0.0
             } else {

@@ -61,9 +61,8 @@ pub struct MenuButton<'a> {
 /// What the strip shows besides the tabs.
 #[allow(clippy::struct_excessive_bools)] // independent strip presentation facts
 pub struct Facts<'a> {
-    /// The sidebar shows: the strip does not have to leave room for the
-    /// traffic lights and carry the sidebar's toggle.
-    pub sidebar_open: bool,
+    /// The room kept at the left for the traffic lights and the sidebar's
+    /// toggle, where the sidebar does not hold them.
     pub leading: f32,
     pub width: f32,
     pub drag_pointer: Option<Point>,
@@ -237,8 +236,8 @@ pub fn strip(
 ) -> Option<StripSpan> {
     let t = ui.theme();
     let (background, border) = (Paint::indexed(role::BG_SIDE), t.border);
-    let left_pad = if facts.sidebar_open { space::S8 } else { 0.0 };
-    let room = (facts.width - left_pad - facts.leading - space::S8 - height::CONTROL - DRAG)
+    let left_pad = facts.leading.max(space::S8);
+    let room = (facts.width - left_pad - space::S8 - height::CONTROL - DRAG)
         .clamp(0.0, strip_extent(pane.tabs().len()));
     let bar = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
@@ -259,9 +258,6 @@ pub fn strip(
         .align(Align::Start, Align::Center);
     let mut span = None;
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
-        if facts.leading > 0.0 && !facts.sidebar_open {
-            ui.spacer(Sizing::Fixed(facts.leading), Sizing::Fixed(1.0));
-        }
         let width = tab_width(room, count);
         let mut left = 0.0;
         let mut lies = None;
