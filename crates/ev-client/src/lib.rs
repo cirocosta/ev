@@ -25,7 +25,7 @@ mod prepared;
 mod schedules;
 pub use schedules::{
     ScheduleBudget, ScheduleControl, ScheduleCreate, ScheduleCursor, ScheduleOccurrence,
-    SchedulePage, ScheduleReceipt, ScheduleRevision, ScheduleStatus,
+    SchedulePage, SchedulePutOff, ScheduleReceipt, ScheduleRevision, ScheduleStatus,
 };
 mod volumes;
 pub use ev_protocol::CreateSession as Create;

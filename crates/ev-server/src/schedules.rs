@@ -19,7 +19,10 @@ pub fn store(state_dir: &Path, id: &str) -> ev_store::Result<ev_store::interval:
     ))
 }
 
-use ev_session::{Manager, interval_runner::IntervalRunner};
+use ev_session::{
+    Manager,
+    interval_runner::{IntervalRunner, PutOff},
+};
 use std::sync::Arc;
 
 pub(crate) struct Runners {
@@ -127,6 +130,10 @@ impl Runners {
         Ok(revision)
     }
 
+    fn put_off(&self, id: &str) -> Option<PutOff> {
+        self.state.lock().unwrap().as_ref()?.get(id)?.put_off()
+    }
+
     #[cfg(test)]
     pub(crate) fn count(&self) -> usize {
         self.state
@@ -159,8 +166,25 @@ fn current_time() -> Result<i64, crate::error::ServerError> {
         .ok_or_else(|| crate::error::ServerError::internal("system clock out of range"))
 }
 
-fn status_row(id: &str, record: &ev_store::interval::Record, now: i64) -> serde_json::Value {
-    serde_json::json!({"id":id,"interval":record.interval,"bound":record.bound.is_some(),"budget":record.budget,"next_run":record.next_run(now)})
+fn status_row(
+    id: &str,
+    record: &ev_store::interval::Record,
+    now: i64,
+    put_off: Option<PutOff>,
+) -> serde_json::Value {
+    let terms = record.terms();
+    serde_json::json!({
+        "id": id,
+        "state": record.state(now),
+        "instruction": terms.map(|terms| terms.0),
+        "session": terms.map(|terms| terms.1),
+        "expires": terms.map(|terms| terms.2),
+        "interval": record.interval,
+        "bound": record.bound.is_some(),
+        "budget": record.budget,
+        "next_run": record.next_run(now),
+        "put_off": put_off,
+    })
 }
 
 pub(crate) fn list(call: &crate::routes::Call) -> crate::routes::Reply {
@@ -191,10 +215,18 @@ pub(crate) fn list(call: &crate::routes::Call) -> crate::routes::Reply {
             next_after = ids.last().cloned();
         }
         for id in ids {
-            let record =
-                ev_store::interval::Store::open(directory.join(format!("{id}.json"))).read()?;
-            if let Some(record) = record {
-                rows.push(status_row(&id, &record, now));
+            match ev_store::interval::Store::open(directory.join(format!("{id}.json"))).read() {
+                Ok(Some(record)) => {
+                    let put_off = call.app.schedule_runners.put_off(&id);
+                    rows.push(status_row(&id, &record, now, put_off));
+                }
+                Ok(None) => {}
+                // one bad record must not hide the others.
+                Err(error) => rows.push(serde_json::json!({
+                    "id": id,
+                    "state": "unreadable",
+                    "error": format!("this schedule cannot be read: {error}"),
+                })),
             }
         }
     }
@@ -220,7 +252,8 @@ pub(crate) fn status(call: &crate::routes::Call) -> crate::routes::Reply {
         .zip(observations)
         .map(|(run, observation)| serde_json::json!({"run": run, "observation": observation}))
         .collect();
-    let mut status = status_row(id, &record, current_time()?);
+    let put_off = call.app.schedule_runners.put_off(id);
+    let mut status = status_row(id, &record, current_time()?, put_off);
     status["history"] = serde_json::json!(history);
     Ok(crate::routes::json_response(status))
 }
