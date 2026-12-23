@@ -132,6 +132,24 @@ impl Panel {
         self.acts.push(act);
     }
 
+    fn room_for(&mut self, words: f32, most: f32) -> f32 {
+        let words = words.ceil();
+        // Until the initial feed is laid out, its extent is an estimate.
+        // Only a placed panel keeps the high-water mark for later replies.
+        self.room = if self.placed {
+            self.room.max(words)
+        } else {
+            words
+        };
+        self.room.clamp(LEAST, most).floor()
+    }
+
+    fn measure(&mut self, to: f32, ready: bool) -> bool {
+        let moved = (self.height.at - to).abs() > f32::EPSILON;
+        self.placed |= ready && !moved;
+        moved
+    }
+
     /// The reader sees the conversation. Until it is asked for again it is
     /// the one of the last time.
     pub(crate) fn on_screen(&self) -> bool {
@@ -421,8 +439,7 @@ impl Desk {
         // far under 2^24 points once it is cut to the card
         #[allow(clippy::cast_possible_truncation)]
         let words = words.min(f64::from(most)) as f32;
-        panel.room = panel.room.max(words.ceil());
-        panel.room.clamp(LEAST, most).floor()
+        panel.room_for(words, most)
     }
 
     fn panel_tab(&self) -> Option<usize> {
@@ -443,19 +460,12 @@ impl Desk {
         let cut = index
             .and_then(|index| self.tabs.get(index))
             .is_some_and(|tab| tab.data.content_extent() > f64::from(to) + 1.0);
-        let ready = index.is_some_and(|index| {
-            let tab = self.tabs.get(index);
-            tab.is_some_and(|tab| tab.data.snapshot().status == ev_live::Status::Live)
-        });
         if let Some(panel) = &mut self.panel {
             // the first conversation is there at once; it does not grow in
             let still = !panel.placed || crate::voice_ops::reduce_motion();
-            // until the messages are measured they are no reason to move
-            let measured = (panel.height.at - to).abs() < 0.5;
             if panel.height.step(to, ui.frame_time().now, still) {
                 ui.request_frame();
             }
-            panel.placed |= ready && measured;
         }
         let window = Style::column()
             .grow()
@@ -631,11 +641,16 @@ impl Desk {
         let Some(index) = self.panel_tab() else {
             return;
         };
-        let Some(tab) = self.tabs.get(index) else {
+        let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         let serial = tab.serial;
-        let ready = tab.data.snapshot().status == ev_live::Status::Live;
+        let ready = tab.data.snapshot().status == ev_live::Status::Live
+            && tab
+                .data
+                .view()
+                .layout()
+                .is_some_and(|layout| !layout.needs_frame);
         let page = cx.rect(crate::pane_ops::pane_node(self.panes.command()));
         let reveal = cx.rect(Id::within(page_scope(serial), Id::new("reveal")));
         let (Some(page), Some(reveal)) = (page, reveal) else {
@@ -645,8 +660,12 @@ impl Desk {
             return;
         };
         panel.composer = page.h - reveal.h;
-        let at = panel.height.at;
-        if (ready && !panel.placed) || (self.panel_wants(index) - at).abs() > f32::EPSILON {
+        let to = self.panel_wants(index);
+        if self
+            .panel
+            .as_mut()
+            .is_some_and(|panel| panel.measure(to, ready))
+        {
             cx.request_frame();
         }
     }
@@ -678,7 +697,7 @@ pub(crate) fn declare_feed(
 
 #[cfg(test)]
 mod tests {
-    use super::Spring;
+    use super::{Panel, Spring};
     use ev_host::Time;
     use std::time::Duration;
 
@@ -691,6 +710,32 @@ mod tests {
             assert!(heights.len() < 120, "it rests within a second");
         }
         heights
+    }
+
+    #[test]
+    fn initial_estimates_do_not_become_the_room_for_later_replies() {
+        let mut panel = Panel::default();
+        let now = Time::from_nanos(1);
+        let estimate = panel.room_for(438.0, 540.0);
+        panel.height.step(estimate, now, true);
+        assert!(!panel.measure(estimate, false));
+        assert!(!panel.placed);
+
+        // The real rows are shorter than the initial estimate. A new frame
+        // places the card at that height, before any hold-open behavior.
+        let measured = panel.room_for(416.0, 540.0);
+        assert!((measured - 416.0).abs() < f32::EPSILON);
+        assert!(panel.measure(measured, true));
+        assert!(!panel.placed);
+        panel.height.step(measured, now, true);
+        assert!(!panel.measure(measured, true));
+        assert!(panel.placed);
+
+        // Later replies may grow the room; a fold or shorter exchange does
+        // not shrink the card before it is reopened.
+        assert!((panel.room_for(380.0, 540.0) - 416.0).abs() < f32::EPSILON);
+        assert!((panel.room_for(470.0, 540.0) - 470.0).abs() < f32::EPSILON);
+        assert!((panel.room_for(380.0, 540.0) - 470.0).abs() < f32::EPSILON);
     }
 
     #[test]
