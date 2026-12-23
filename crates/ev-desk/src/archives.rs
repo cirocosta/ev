@@ -397,8 +397,6 @@ pub struct Library {
     /// For the showcase: records to check, and whether to ask to delete
     /// them, once the snapshot lists some.
     pub pose: Option<(usize, bool)>,
-    /// The keyboard is on the list: Up and Down move the selection.
-    pub list_focus: bool,
     /// The page's record or list was scrolled in its last frame: the
     /// strip, declared before it, shows its scroll edge. Layout only.
     pub scrolled: bool,
@@ -442,7 +440,6 @@ impl Library {
             banner: None,
             texts: Texts::default(),
             pose: None,
-            list_focus: false,
             scrolled: false,
         }
     }

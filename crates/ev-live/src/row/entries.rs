@@ -297,7 +297,6 @@ pub fn turn_end(
         turn: super::RowId::of(super::Kind::TurnStart, key),
         state: end_state(&end.status),
         label,
-        worked_ms: worked,
         input_tokens: end.usage.input_tokens,
         output_tokens: end.usage.output_tokens,
         cost_usd: tools::cost(end.usage.cost_usd).map(|_| end.usage.cost_usd),

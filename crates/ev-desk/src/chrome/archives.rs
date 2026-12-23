@@ -244,7 +244,6 @@ fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     head(ui, styles, lib, out);
     let list = ui.scoped(Id::new("archive-list"));
     let response = lib.view.declare(ui);
-    lib.list_focus = response.response.focused();
     if response.response.clicked()
         && let Some(click) = &response.click
         // a snapshot that removed the row the reader saw: nothing to act on
