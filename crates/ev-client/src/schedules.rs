@@ -1,4 +1,4 @@
-use crate::{Client, Error};
+use crate::{Client, Error, shared::Transport};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
@@ -106,11 +106,21 @@ pub struct SchedulePage {
     pub next_after: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduleControl {
     Pause,
     Resume,
     Cancel,
+}
+
+impl ScheduleControl {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Cancel => "cancel",
+        }
+    }
 }
 
 fn check_id(id: &str) -> Result<(), Error> {
@@ -120,6 +130,39 @@ fn check_id(id: &str) -> Result<(), Error> {
         Err(Error::Invalid(
             "schedule IDs need 32 lowercase hexadecimal characters".into(),
         ))
+    }
+}
+
+impl Transport {
+    /// The first page of one session's schedules, with their recent runs. A
+    /// server that has only the assistant's schedules does not know the
+    /// filter; its rows are left out.
+    pub async fn session_schedules(&self, session: &str) -> Result<Vec<ScheduleStatus>, Error> {
+        check_id(session)?;
+        let page: SchedulePage = self
+            .get_json(&format!("{SCHEDULES}?session={session}"))
+            .await?;
+        let mut rows = page.schedules;
+        rows.retain(|row| !row.kind.is_empty());
+        Ok(rows)
+    }
+
+    pub async fn control_schedule(
+        &self,
+        id: &str,
+        revision: u64,
+        control: ScheduleControl,
+    ) -> Result<(), Error> {
+        check_id(id)?;
+        let path = format!("{SCHEDULES}/{id}/{}", control.verb());
+        let _: ScheduleReceipt = self
+            .send_json(
+                reqwest::Method::POST,
+                &path,
+                &serde_json::json!({"revision":revision}),
+            )
+            .await?;
+        Ok(())
     }
 }
 
@@ -187,11 +230,7 @@ impl Client {
         control: ScheduleControl,
     ) -> Result<ScheduleReceipt, Error> {
         check_id(id)?;
-        let action = match control {
-            ScheduleControl::Pause => "pause",
-            ScheduleControl::Resume => "resume",
-            ScheduleControl::Cancel => "cancel",
-        };
+        let action = control.verb();
         let receipt = self.send(
             &format!("{SCHEDULES}/{id}/{action}"),
             &serde_json::json!({"revision":revision}),

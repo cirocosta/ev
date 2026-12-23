@@ -1094,6 +1094,18 @@ pub fn scheduled_message(schedule: &str, instruction: &str) -> String {
     )
 }
 
+/// A ticker's interval as it reads after "every": `hour`, `3 minutes`.
+pub fn schedule_period(seconds: i64) -> String {
+    let (size, unit) = [(86_400, "day"), (3600, "hour"), (60, "minute")]
+        .into_iter()
+        .find(|(size, _)| seconds % size == 0)
+        .unwrap_or((1, "second"));
+    match seconds / size {
+        1 => unit.into(),
+        count => format!("{count} {unit}s"),
+    }
+}
+
 /// The instruction alone, of a text [`scheduled_message`] made.
 pub fn scheduled_instruction(text: &str) -> &str {
     text.strip_prefix("[ev schedule ")

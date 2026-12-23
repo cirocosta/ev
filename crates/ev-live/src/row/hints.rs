@@ -410,6 +410,8 @@ pub fn full_hint(call: &ToolCall, cwd: &str) -> String {
             ),
             _ => "task tree".into(),
         },
+        // an approval states the same instruction, so it is not said twice
+        "session_schedule" => argument(call, "instruction").trim().to_string(),
         "browser" => browser_hint(call),
         "computer" => computer_hint(call),
         "glob_files" => in_path(argument(call, "pattern"), &path()),

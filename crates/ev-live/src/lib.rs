@@ -63,6 +63,7 @@ pub use notifications::{Entry as NotificationEntry, Notifications};
 pub use plan::{PlanDraft, PlanState};
 pub use projects::{Project, Projects};
 pub use query::ShellTranscript;
+pub use request::ScheduleAct;
 pub use request::{
     Command, Fate, ForkImage, ForkInput, ForkRequest, Forked, GoalCommand, Image, OUTCOMES,
     Outcome, Refreshed, RequestError, RequestFailure, RequestId, Requests, SessionRequests,
@@ -80,6 +81,7 @@ pub use timeline::{TimelineSnap, TimelineWatch};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
 pub use ev_client::{Act, Create, Info, Models, Notification, NotifySignal, Provider};
+pub use ev_client::{ScheduleControl, ScheduleStatus};
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileContent, FileEntry};
 pub use ev_protocol::{FileChange, WorkProject};
 pub use providers::{ProviderError, ProviderRequest, Providers};

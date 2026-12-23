@@ -129,34 +129,16 @@ fn effect(terms: &ScheduleTerms) -> String {
     let first = describe_time(terms.first_due);
     let end = describe_time(terms.expires);
     let when = if terms.interval == 0 {
-        format!("once at {first}, or when the session is next idle, but not after {end}")
+        format!(
+            "Run this once at {first} without you. If the session is busy then, it runs when the session is next idle, but not after {end}."
+        )
     } else {
         format!(
-            "every {} from {first} until {end}, whenever the session is idle",
-            period(terms.interval)
+            "Run this every {} from {first} until {end} without you, whenever the session is idle.",
+            ev_protocol::schedule_period(terms.interval)
         )
     };
-    format!(
-        "run this in the session without you, {when}:\n\n{}",
-        terms.instruction
-    )
-}
-
-fn period(seconds: i64) -> String {
-    let (count, unit) = [
-        (86_400, "day"),
-        (3600, "hour"),
-        (60, "minute"),
-        (1, "second"),
-    ]
-    .into_iter()
-    .find(|(size, _)| seconds % size == 0)
-    .map_or((seconds, "second"), |(size, unit)| (seconds / size, unit));
-    if count == 1 {
-        unit.into()
-    } else {
-        format!("{count} {unit}s")
-    }
+    format!("{when}\n\n{}", terms.instruction)
 }
 
 /// Keeps the latest runs, and names the times: a model that talks to a
@@ -191,8 +173,5 @@ mod tests {
         assert!(once.ends_with("check the rollout\nand report"), "{once}");
         terms.interval = 180;
         assert!(effect(&terms).contains("every 3 minutes from"));
-        assert_eq!(period(3600), "hour");
-        assert_eq!(period(90), "90 seconds");
-        assert_eq!(period(172_800), "2 days");
     }
 }

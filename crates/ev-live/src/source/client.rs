@@ -49,7 +49,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Batch, BoxFuture, DocumentImageRequest, FolderRead, FolderRoute, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
-use crate::request::{Command, ForkRequest, Forked, Image, Refreshed, RequestError, UploadError};
+use crate::request::{
+    Command, ForkRequest, Forked, Image, Refreshed, RequestError, UploadError, client_error_text,
+};
 
 mod directory;
 mod follow;
@@ -501,6 +503,28 @@ impl Source for ClientSource {
             machine,
             query,
         ))
+    }
+
+    fn schedules(
+        &self,
+        session: SessionKey,
+        act: Option<crate::ScheduleAct>,
+    ) -> BoxFuture<'static, Result<Vec<ev_client::ScheduleStatus>, RequestError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let refused = |error| RequestError::new(&client_error_text(&error));
+            let transport = transport_of(&inner, &session.machine).await?;
+            if let Some(act) = act {
+                transport
+                    .control_schedule(&act.id, act.revision, act.control)
+                    .await
+                    .map_err(refused)?;
+            }
+            transport
+                .session_schedules(&session.id)
+                .await
+                .map_err(refused)
+        })
     }
 
     fn github_pulls(

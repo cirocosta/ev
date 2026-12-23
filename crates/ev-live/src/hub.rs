@@ -1763,6 +1763,16 @@ impl Hub {
         self.files(future, done);
     }
 
+    /// The timers and tickers of `session`, read after `act` if there is one.
+    pub fn schedules(
+        &self,
+        session: SessionKey,
+        act: Option<crate::ScheduleAct>,
+        done: impl FnOnce(Result<Arc<Vec<ev_client::ScheduleStatus>>, RequestError>) + Send + 'static,
+    ) {
+        self.files(self.inner.source.schedules(session, act), done);
+    }
+
     pub fn github_pulls(
         &self,
         machine: Arc<str>,

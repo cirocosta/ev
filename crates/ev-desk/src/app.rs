@@ -1383,6 +1383,7 @@ impl Desk {
             if details_shown {
                 let details = self.details.entry(tab.key.clone()).or_default();
                 details.poll_calls(hub, &tab.key, &self.cx.waker, true);
+                details.poll_schedules(hub, &tab.key, tab.data.snapshot(), &self.cx.waker);
                 if let Some(id) = details.take_jump() {
                     jump = Some((tab.key.clone(), id));
                 }

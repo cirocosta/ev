@@ -129,6 +129,7 @@ pub fn verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
             "Reading session context",
             "Read session context",
         ),
+        "session_schedule" => schedule_words(argument(call, "action")),
         "machines" => ("list machines", "Listing machines", "Listed machines"),
         "report_bug" if argument(call, "action") == "status" => (
             "check bug report",
@@ -177,6 +178,20 @@ pub fn verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {
         }
     };
     phrase(result, words)
+}
+
+fn schedule_words(action: &str) -> (&'static str, &'static str, &'static str) {
+    match action {
+        "create" => ("schedule", "Scheduling", "Scheduled"),
+        "list" => ("list schedules", "Listing schedules", "Listed schedules"),
+        "cancel" => (
+            "cancel schedule",
+            "Cancelling schedule",
+            "Cancelled schedule",
+        ),
+        "pause" => ("pause schedule", "Pausing schedule", "Paused schedule"),
+        _ => ("resume schedule", "Resuming schedule", "Resumed schedule"),
+    }
 }
 
 fn shell_verb(call: &ToolCall, result: Option<&ToolResult>) -> Cow<'static, str> {

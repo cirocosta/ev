@@ -1,5 +1,5 @@
 //! The collapsible sections of the Details tab, below the session's
-//! facts: Goal, Summary, Plan, Instructions, Linked sessions,
+//! facts: Goal, Summary, Plan, Schedules, Instructions, Linked sessions,
 //! Tools, Files and Skills, in the old inspector's order and
 //! with its defaults (Linked sessions, Tools, Files and Skills start
 //! folded). The fold state lives in memory, per session, as the old one.
@@ -19,7 +19,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::controls::{Button, Kind, button_styled};
 use super::details::{Editor, Field, GoalAct, GoalWitness, Look, Out, edit_box, tilde};
 use crate::icons::{self, Icon, Mark};
-use crate::theme::ink;
+use crate::theme::{Styles, ink};
 use crate::theme::{height, icon, radius, slots, space};
 
 /// The sections that start folded.
@@ -53,6 +53,7 @@ pub struct State {
     hints: FxHashMap<u64, Hint>,
     ask: Ask,
     rows: Rows,
+    pub(super) schedules: super::schedules::State,
 }
 
 impl State {
@@ -72,10 +73,11 @@ impl State {
             + u64::from(self.jump.is_some())
             + u64::from(self.rows.titles_stale)
             + u64::from(self.ask.dirty)
+            + self.schedules.moves()
     }
 
     pub(super) fn answers_waiting(&self) -> bool {
-        self.ask.shelf.ready.load(Ordering::Acquire)
+        self.ask.shelf.waiting() || self.schedules.answer_waiting()
     }
 
     /// Watches the session's call index while the tab is `up` and a tool
@@ -221,6 +223,7 @@ impl Default for State {
             hints: FxHashMap::default(),
             ask: Ask::default(),
             rows: Rows::default(),
+            schedules: super::schedules::State::default(),
         }
     }
 }
@@ -270,7 +273,7 @@ struct Ask {
     /// The calls of the ask that is out: the panel asks again only when
     /// it has come back.
     sent: Option<Vec<Wanted>>,
-    shelf: Arc<Shelf>,
+    shelf: Arc<Shelf<Answer>>,
 }
 
 /// The rows of the calls asked, or `None` when the data plane refused.
@@ -278,20 +281,32 @@ type Answer = Option<Vec<Option<ev_live::Row>>>;
 
 /// Where the answer of the one ask that is out is left, from a runtime
 /// thread.
-#[derive(Default)]
-struct Shelf {
+pub(super) struct Shelf<T> {
     ready: AtomicBool,
-    answer: Mutex<Option<Answer>>,
+    answer: Mutex<Option<T>>,
 }
 
-impl Shelf {
-    fn put(&self, answer: Answer, waker: &Waker) {
+impl<T> Default for Shelf<T> {
+    fn default() -> Self {
+        Self {
+            ready: AtomicBool::new(false),
+            answer: Mutex::new(None),
+        }
+    }
+}
+
+impl<T> Shelf<T> {
+    pub(super) fn put(&self, answer: T, waker: &Waker) {
         *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
         self.ready.store(true, Ordering::Release);
         waker.wake();
     }
 
-    fn take(&self) -> Option<Answer> {
+    pub(super) fn waiting(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    pub(super) fn take(&self) -> Option<T> {
         if !self.ready.swap(false, Ordering::Acquire) {
             return None;
         }
@@ -665,6 +680,7 @@ fn skill_groups(root: &str, skills: &[ev_protocol::Skill]) -> Vec<SkillGroup> {
 #[allow(clippy::too_many_lines)] // one frame's sections, in order
 pub(super) fn show(
     ui: &mut Ui,
+    styles: &Styles,
     look: &Look,
     marks: &mut Vec<Mark>,
     state: &mut State,
@@ -688,6 +704,7 @@ pub(super) fn show(
         rows,
         refreshing,
         goal: change,
+        schedules,
         ..
     } = state;
     let mut refresh = Refresh {
@@ -761,6 +778,12 @@ pub(super) fn show(
         );
     }
     out.refresh |= refresh.clicked;
+    if !schedules.is_empty() {
+        let count = schedules.count().to_owned();
+        section(ui, look, marks, closed, "Schedules", &count, |ui, _| {
+            super::schedules::show(ui, styles, look, schedules);
+        });
+    }
     section(
         ui,
         look,
@@ -1192,7 +1215,7 @@ fn empty_line(ui: &mut Ui, look: &Look, text: &str, label: &str, on: impl FnOnce
     }
 }
 
-fn action(
+pub(super) fn action(
     ui: &mut Ui,
     look: &Look,
     id: &'static str,

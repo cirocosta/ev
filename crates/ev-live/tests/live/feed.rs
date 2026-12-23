@@ -553,6 +553,18 @@ fn every_tools_verbs_follow_the_outcome() {
             "Reading session context",
             "Read session context",
         ),
+        (
+            "session_schedule",
+            json!({"action": "create"}),
+            "Scheduling",
+            "Scheduled",
+        ),
+        (
+            "session_schedule",
+            json!({"action": "list"}),
+            "Listing schedules",
+            "Listed schedules",
+        ),
         ("machines", json!({}), "Listing machines", "Listed machines"),
         ("report_bug", json!({}), "Reporting bug", "Reported bug"),
         (

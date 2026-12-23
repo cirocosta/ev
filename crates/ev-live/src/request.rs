@@ -127,6 +127,14 @@ impl SubmitBinding {
     }
 }
 
+/// A change to one schedule, at the revision the reader saw.
+#[derive(Clone, Debug)]
+pub struct ScheduleAct {
+    pub id: String,
+    pub revision: u64,
+    pub control: ev_client::ScheduleControl,
+}
+
 /// What the UI asks of a session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {

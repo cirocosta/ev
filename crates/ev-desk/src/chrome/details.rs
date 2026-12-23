@@ -376,9 +376,22 @@ impl Details {
         self.sections.poll_calls(hub, key, waker);
     }
 
+    /// Reads the session's schedules when the tab shows and whenever a turn
+    /// starts or ends, as a run or a new schedule does.
+    pub fn poll_schedules(
+        &mut self,
+        hub: &ev_live::Hub,
+        key: &SessionKey,
+        snap: &SessionSnap,
+        waker: &ev_host::Waker,
+    ) {
+        self.sections.schedules.poll(hub, key, snap, waker);
+    }
+
     /// Leaves the session's call index: the tab is not shown.
     pub fn leave_calls(&mut self) {
         self.sections.leave_calls();
+        self.sections.schedules.leave();
     }
 
     /// Whether the call index is watched.
@@ -925,6 +938,7 @@ pub(crate) fn show(
             let cwd = (details.texts.cwd.as_str(), address(&details.listed.1));
             super::sections::show(
                 ui,
+                styles,
                 &look,
                 marks,
                 &mut details.sections,

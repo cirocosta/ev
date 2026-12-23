@@ -359,7 +359,9 @@ complete.
 
 ## Inspect a session and its timeline
 
-**Cmd-R** opens Details: model and permissions, goal and checklist, and working directory. Use the title
+**Cmd-R** opens Details: model and permissions, goal and checklist, and working directory. A session with
+timers or tickers lists them under **Schedules**, each with its next run and latest results; pause,
+resume, or cancel them there. The [session guide](sessions.md) explains how to create them. Use the title
 editor to rename a session. Click the session ID there to copy it. Its context menu also has **Open
 Transcript**, which opens the journal file read-only in the editor (up to 2.5 MiB). From the sidebar
 filter, choose **Machine page** for host load, memory, disk, counts, and server information; **Refresh**

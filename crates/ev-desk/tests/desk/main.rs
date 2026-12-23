@@ -175,6 +175,7 @@ mod reopen_draft_editor;
 mod repository_review;
 mod reveal;
 mod row_lookup;
+mod schedules_panel;
 mod search;
 mod search_paint;
 mod search_place;

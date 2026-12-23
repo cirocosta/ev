@@ -660,6 +660,16 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source has no notifications")) })
     }
 
+    /// The timers and tickers of `session`, read after `act` if there is one.
+    fn schedules(
+        &self,
+        session: SessionKey,
+        act: Option<crate::ScheduleAct>,
+    ) -> BoxFuture<'static, Result<Vec<ev_client::ScheduleStatus>, RequestError>> {
+        let _ = (session, act);
+        Box::pin(async { Err(RequestError::new("this source has no schedules")) })
+    }
+
     /// Git history or a pinned tree comparison on `machine`.
     fn git_review(
         &self,

@@ -203,7 +203,7 @@ minutes for the next half hour, check this deployment and post what
 changed". ev's own model loop proposes it with `session_schedule`, and you
 approve the exact instruction and times, even with full access. A scheduled
 run cannot create more schedules, and subagents have no such tool. The
-Details tab in [Desk](desk.md#details) and **Schedules** on the
+Details tab in [Desk](desk.md#inspect-a-session-and-its-timeline) and **Schedules** on the
 [phone](ios.md) show a session's timers and tickers.
 
 From the command line, `--approve` is your consent:
