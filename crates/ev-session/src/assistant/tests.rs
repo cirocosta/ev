@@ -373,6 +373,53 @@ fn a_binding_in_an_unloaded_open_chapter_is_settled() {
 }
 
 #[test]
+fn a_bound_run_survives_a_restart_and_a_cancel_counts_it_once() {
+    for cancelled in [false, true] {
+        let fixture = fixture();
+        let schedule_dir = fixture.root.join("schedules");
+        ev_store::fs::private_dir(&schedule_dir).unwrap();
+        let chapter = get(&fixture.manager, CHAPTER_BYTES);
+        let incarnation = text(&chapter.info(), "incarnation").to_owned();
+        let store = ev_store::interval::Store::open(schedule_dir.join("kept.json"));
+        chapter
+            .create_granted_interval(&store, &incarnation, 10, 60, 1, "hello".into(), 120, 0)
+            .unwrap();
+        let granted = store.read().unwrap().unwrap();
+        let (binding, _) = store
+            .bind_granted(&granted, 10, crate::new_id(), chapter.id(), incarnation)
+            .unwrap();
+        // the input reached the journal and the server stopped before saying so.
+        record(
+            &chapter,
+            "input",
+            "input",
+            json!(crate::input::bound_input(&binding)),
+        );
+        record(
+            &chapter,
+            "discard",
+            "discard",
+            json!({"input":binding.input_id,"reason":"fixture"}),
+        );
+        if cancelled {
+            let bound = store.read().unwrap().unwrap();
+            store.revoke(&bound).unwrap();
+        }
+        fixture.manager.shutdown().unwrap();
+        let reopened = open(&fixture.root);
+        for _ in 0..2 {
+            reopened.tick_assistant_interval(&store, 10).unwrap();
+        }
+        let after = store.read().unwrap().unwrap();
+        assert!(after.bound.is_none(), "{cancelled}");
+        assert_eq!(after.budget.unwrap().admitted, 1);
+        assert_eq!(after.history.len(), 1);
+        assert_eq!(after.history[0].input_id, binding.input_id);
+        reopened.shutdown().unwrap();
+    }
+}
+
+#[test]
 fn everyone_who_asks_gets_one_conversation_and_each_server_has_its_own() {
     let fixture = fixture();
     let first = get(&fixture.manager, CHAPTER_BYTES);
