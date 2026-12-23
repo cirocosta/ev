@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use ev_live::journal::{JournalPage, JournalReader};
-use ev_live::{MachineStatus, RowBody, RowId, SessionKey};
+use ev_live::{MachineStatus, RowBody, RowId, SessionKey, Status};
 use ev_ui::{Id, Ui};
 
 use crate::app::Desk;
@@ -155,9 +155,14 @@ impl Desk {
             return;
         };
         let Some((incarnation, origin)) = snap.transcript_owner() else {
-            // a server names the journals it reads by their session's identity
-            if snap.status == ev_live::Status::Live && snap.live_incarnation().is_none() {
-                page.refuse("an earlier version of ev recorded this session");
+            match &snap.status {
+                Status::Lost(why) | Status::MissingReason(why) => page.refuse(why),
+                Status::Missing => page.refuse("the session is missing"),
+                // a server names the journals it reads by their session's identity
+                Status::Live if snap.live_incarnation().is_none() => {
+                    page.refuse("an earlier version of ev recorded this session");
+                }
+                _ => {}
             }
             return;
         };
