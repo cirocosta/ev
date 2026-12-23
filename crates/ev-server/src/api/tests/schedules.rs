@@ -419,6 +419,20 @@ async fn deleted_schedules_do_not_consume_visible_page_slots() {
 }
 
 #[tokio::test]
+async fn discovery_leaves_a_missing_schedules_directory_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (root, app) = fixture(true);
+    let state = root.path().join("not-private");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+    app.schedule_runners
+        .discover(&state, &app.sessions, unix_now())
+        .unwrap();
+    assert!(!state.join("schedules").exists());
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn asking_about_an_unknown_schedule_leaves_no_storage() {
     let (_root, app) = fixture(true);
     let path = format!("/v1/schedules/{}", "a".repeat(32));
