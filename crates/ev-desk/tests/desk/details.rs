@@ -1812,3 +1812,32 @@ fn a_migrated_label_shows_and_saves_the_project_name() {
     let migrated = format!("project:{project}");
     assert!(edit.labels.iter().any(|l| l.id == migrated));
 }
+
+#[test]
+fn a_long_word_in_the_state_line_wraps_inside_the_column() {
+    use serde_json::json;
+    let word = format!("ls {}", "unbreakable".repeat(40));
+    let lines = [
+        json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w"}}),
+        json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t"}}),
+        json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"assistant",
+            "tool_calls":[{"id":"c","name":"shell","arguments":{"command":word}}]}}),
+        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"approval","approval":{"id":"a","call_id":"c",
+            "tool":"shell","effect":"run a command"}}),
+    ];
+    let journal = lines.map(|line| line.to_string()).join("\n");
+    let rig = details(Rig::with_journal(&journal));
+    let geometry = rig.script.handler().geometry();
+    let state = node_from(&rig, "Waiting for your approval", 0.0).expect("the state");
+    let detail = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|n| n.label().contains("unbreakableunbreakable") && n.rect().x > state.x)
+        .expect("the state line names the command")
+        .rect();
+    let edge = node_from(&rig, "Set a goal", 0.0).expect("a button at the column's edge");
+    assert!(
+        detail.x + detail.w <= edge.x + edge.w + 8.0,
+        "{detail:?} leaves the column that ends at {edge:?}"
+    );
+    assert!(detail.h > 30.0, "{detail:?} does not wrap");
+}

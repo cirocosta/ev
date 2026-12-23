@@ -1380,7 +1380,8 @@ fn state(ui: &mut Ui, look: &Look, texts: &Texts) {
             let style = ink(&look.medium, word);
             ui.label(Id::new("word"), texts.word, &style, false);
             if !texts.detail.is_empty() {
-                let rest = Style::row().size(Sizing::GROW, Sizing::FIT);
+                // a column, where a path too long for a line is broken
+                let rest = Style::column().size(Sizing::GROW, Sizing::FIT);
                 ui.container(Id::new("rest"), &rest, |ui| {
                     ui.label(Id::new("detail"), &texts.detail, &look.muted, true);
                 });
