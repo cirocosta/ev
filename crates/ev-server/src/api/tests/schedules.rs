@@ -389,14 +389,26 @@ async fn deleted_schedules_do_not_consume_visible_page_slots() {
     assert!(template.delete(20).unwrap());
     let erased_record = std::fs::read(path(0)).unwrap();
 
-    // Long runs of tombstones before and between visible records.
+    // Long runs of tombstones before and between visible records. Copy
+    // fixtures with the store's actual private permissions regardless of umask.
+    let write = |n, bytes: &[u8]| {
+        use std::{io::Write as _, os::unix::fs::OpenOptionsExt as _};
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path(n))
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    };
     for n in (1..65).chain(200..265) {
-        std::fs::write(path(n), &erased_record).unwrap();
+        write(n, &erased_record);
     }
     for n in (100..164).chain(std::iter::once(301)) {
-        std::fs::write(path(n), &visible_record).unwrap();
+        write(n, &visible_record);
     }
-    std::fs::write(path(300), b"bad json").unwrap();
+    write(300, b"bad json");
 
     let page = value(request(app.clone(), "GET", "/v1/schedules", "").await).await;
     let rows = page["schedules"].as_array().unwrap();
