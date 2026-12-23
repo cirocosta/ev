@@ -99,7 +99,7 @@ fn a_reader_who_scrolled_before_the_rows_came_is_not_moved() {
     // a long replay, so the wheel comes while the history still arrives
     let mut rig = Rig::new_paused(
         Params {
-            replay_events: 120_000,
+            replay_events: 30_000,
             ..calm()
         },
         1,

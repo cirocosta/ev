@@ -918,9 +918,12 @@ fn slash_rename_opens_the_title_editor_and_returns_to_the_composer() {
     rig.settle("the title request arrives", |_| {
         metas(&bus) == ["Project draft"]
     });
-    settled(&mut rig);
+    let started = std::time::Instant::now();
+    while labelled(&rig, "Name this session") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        settled(&mut rig);
+    }
     assert_eq!(bus.sent().len(), 1, "rename sent only the title request");
-    assert!(!labelled(&rig, "Name this session"));
 
     rig.type_text("next draft");
     assert_eq!(

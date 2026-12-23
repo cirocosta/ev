@@ -2312,6 +2312,8 @@ fn an_uncertain_retry_keeps_the_original_input_mode() {
         1,
         "a changed mode cannot retry an uncertain input"
     );
+    // the pending-input snapshot moves the retry buttons below it
+    rig.until_shown("Unconfirmed");
     rig.click_label("Retry steer");
     settle_sent(&mut rig, &bus, 2);
     let sent = bus.sent();
