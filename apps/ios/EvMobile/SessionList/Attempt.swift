@@ -96,6 +96,10 @@ struct Attempt: Equatable {
     var place: Workplace
     /// The project as the person chose it, by name: the same on any machine.
     var project: String?
+    /// The labels chosen, and once sent the ones sent: nil for none, which
+    /// goes as no labels at all. A retry that said otherwise, even an
+    /// empty list, would be another request.
+    var labels: [SessionLabel]?
     /// A voice start sends no words.
     var live = false
     /// What it was first sent with; nil until then. The server's retry of
@@ -147,18 +151,27 @@ struct Attempt: Equatable {
     /// `target` is the machine a new attempt would go to, which for "any
     /// machine" changes as machines get busy.
     static func next(
-        after last: Attempt?, place: Workplace, project: String?, live: Bool = false, chosen: URL?, target: URL
+        after last: Attempt?, place: Workplace, project: String?, labels: [SessionLabel] = [],
+        live: Bool = false, chosen: URL?, target: URL
     ) -> Attempt {
-        if let last, last.matches(place: place, project: project, live: live, chosen: chosen) {
+        if let last, last.matches(place: place, project: project, labels: labels, live: live, chosen: chosen) {
             return last
         }
-        return Attempt(machine: target, id: EvID.make(), place: place, project: project, live: live)
+        return Attempt(
+            machine: target, id: EvID.make(), place: place, project: project,
+            labels: labels.isEmpty ? nil : labels, live: live
+        )
     }
 
     /// Whether a start asking for this is this attempt again: the same
-    /// place, project and kind, and no other machine picked by hand.
-    func matches(place: Workplace, project: String?, live: Bool, chosen: URL?) -> Bool {
+    /// place, project, labels and kind, and no other machine picked by
+    /// hand. Labels compare by name: the machine it was sent to may know
+    /// a chosen name under another id.
+    func matches(
+        place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?
+    ) -> Bool {
         self.place == place && self.project == project && self.live == live && (chosen == nil || chosen == machine)
+            && Set((self.labels ?? []).map(\.name)) == Set(labels.map(\.name))
     }
 
     static func next(
@@ -443,13 +456,13 @@ extension Attempt {
         guard let settings else { throw URLError(.badServerResponse) }
         if case .ownFolder = place, issues.isEmpty {
             return try await client.createSession(
-                id: id, place: .ownFolder, project: projectID, permissions: permissions,
+                id: id, place: .ownFolder, project: projectID, labels: labels, permissions: permissions,
                 provider: settings.provider, model: settings.model, effort: settings.effort
             )
         }
         let steps = client.createSession(
-            id: id, from: place.chosen, issues: issues, project: projectID, permissions: permissions,
-            provider: settings.provider, model: settings.model, effort: settings.effort
+            id: id, from: place.chosen, issues: issues, project: projectID, labels: labels,
+            permissions: permissions, provider: settings.provider, model: settings.model, effort: settings.effort
         )
         for try await step in steps {
             switch step {

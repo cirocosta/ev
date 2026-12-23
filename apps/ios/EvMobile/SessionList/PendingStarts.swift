@@ -31,6 +31,8 @@ struct PendingStart: Codable, Equatable {
     let issues: [EvClient.GitHubIssueInput]
     let project: String?
     let projectID: String?
+    /// Nil also for a start kept before there were labels.
+    let labels: [SessionLabel]?
     let settings: StartSettings
     let permissions: String?
     let at: Date
@@ -51,6 +53,7 @@ struct PendingStart: Codable, Equatable {
         repositories = attempt.place.chosen
         project = attempt.project
         projectID = attempt.projectID
+        labels = attempt.labels
         self.settings = settings
         permissions = attempt.permissions
         at = now
@@ -62,7 +65,7 @@ struct PendingStart: Codable, Equatable {
     func attempt(pairing endpoint: Endpoint, previews: [UIImage?] = [], inbox: ShareInbox? = nil) -> Attempt? {
         guard endpoint.pairing == pairing else { return nil }
         let place: Workplace = repositories.isEmpty ? .ownFolder : .repositories(repositories)
-        var attempt = Attempt(machine: server, id: session, place: place, project: project)
+        var attempt = Attempt(machine: server, id: session, place: place, project: project, labels: labels)
         attempt.firstInput = firstInput
         attempt.issues = issues
         attempt.settings = settings

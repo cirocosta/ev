@@ -52,8 +52,30 @@ struct LabelSheet: View {
     }
 }
 
+/// The new session page's labels: a quiet choice with the others, that
+/// says the first label once there is one.
+struct StartLabels: View {
+    let known: [SessionLabel]
+    @Binding var labels: [SessionLabel]
+    @State private var picking = false
+
+    var body: some View {
+        Button { picking = true } label: { Chip(title, symbol: "tag") }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Labels")
+            .accessibilityValue(labels.isEmpty ? "None" : labels.map(\.name).joined(separator: ", "))
+            .accessibilityIdentifier("labels-chip")
+            .sheet(isPresented: $picking) { StartLabelSheet(known: known, labels: $labels) }
+    }
+
+    private var title: String {
+        guard let first = labels.first else { return "Labels" }
+        return labels.count == 1 ? first.name : "\(first.name) + \(labels.count - 1)"
+    }
+}
+
 /// Chooses labels when there is no session yet to put them on.
-struct StartLabelSheet: View {
+private struct StartLabelSheet: View {
     let known: [SessionLabel]
     @Binding var labels: [SessionLabel]
     @Environment(\.dismiss) private var dismiss
@@ -133,6 +155,10 @@ struct LabelPicker: View {
             }
             .listRowBackground(Theme.raised)
         }
+        // the new session page centers its lines and tints its choices as
+        // text, and a sheet takes that on.
+        .multilineTextAlignment(.leading)
+        .tint(.accentColor)
         // the keyboard follows a drag down and goes, as in Messages.
         .scrollDismissesKeyboard(.interactively)
         .paper()

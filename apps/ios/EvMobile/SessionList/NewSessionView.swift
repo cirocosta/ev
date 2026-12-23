@@ -22,6 +22,7 @@ struct NewSessionView: View {
     /// The project of a start that an earlier version left unfinished, which
     /// goes again as it was. A new one has none: labels took their place.
     @State private var project: String?
+    @State private var labels: [SessionLabel]
     /// The model by its provider, and its effort: one choice. A name alone
     /// does not say whose model it is when two providers share it.
     @State private var selection = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
@@ -61,6 +62,7 @@ struct NewSessionView: View {
         let draft = DraftField(text: prefill ?? "")
         _field = State(initialValue: draft)
         _editorText = State(initialValue: draft.text)
+        _labels = State(initialValue: scope.label.map { [$0] } ?? []) // from a label's list, with that label.
     }
 
     var body: some View {
@@ -175,6 +177,10 @@ struct NewSessionView: View {
                 error = nil
                 catalogRetry += 1
             }
+        } labels: {
+            if let target, model.keepsLabels(target.id) || !labels.isEmpty {
+                StartLabels(known: model.startLabels(on: machine), labels: $labels)
+            }
         }
     }
 
@@ -189,12 +195,15 @@ struct NewSessionView: View {
 
     /// A session already made for this start still waits for its photos.
     private var uploadsAgain: Bool {
-        sessionStart.created?.attempt.matches(place: place, project: project, live: false, chosen: machine) == true
+        sessionStart.created.map { resumes($0.attempt, live: false) } == true
     }
 
     private func retries(live: Bool) -> Bool {
-        sessionStart.attempt?.settings != nil &&
-            sessionStart.attempt?.matches(place: place, project: project, live: live, chosen: machine) == true
+        sessionStart.attempt.map { $0.settings != nil && resumes($0, live: live) } == true
+    }
+
+    private func resumes(_ attempt: Attempt, live: Bool) -> Bool {
+        attempt.matches(place: place, project: project, labels: labels, live: live, chosen: machine)
     }
 
     /// The chosen machine, or the least busy one that answers: fewest
@@ -272,8 +281,8 @@ private extension NewSessionView {
     func create(on target: Machine, payload: SessionStart.Payload?) async throws -> SessionStart.Outcome {
         let live = payload == nil
         var attempt = Attempt.next(
-            after: sessionStart.attempt, place: place, project: project, live: live, chosen: machine,
-            target: target.id
+            after: sessionStart.attempt, place: place, project: project, labels: labels, live: live,
+            chosen: machine, target: target.id
         )
         let (now, projectID): (StartSettings, String?)
         if let sent = attempt.settings {
@@ -282,6 +291,7 @@ private extension NewSessionView {
         } else {
             now = try checked(on: target)
             projectID = nil
+            attempt.labels = try model.labels(labels, startingOn: target.id)
         }
         // a resume sends the photos of its first try, as its words.
         guard attempt.confirms(
@@ -565,6 +575,7 @@ private extension NewSessionView {
         sessionStart.attempt = restored
         place = restored.place
         project = restored.project
+        labels = restored.labels ?? []
         machine = start.server
         permissions = start.permissions ?? permissions
     }

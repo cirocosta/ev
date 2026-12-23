@@ -173,3 +173,33 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
     #expect(model.labels(on: url) == [backend, release])
     #expect(model.sessions.first?.labels == [backend, release])
 }
+
+/// A start names a label as its machine does: by the id it already has
+/// there, never by another machine's project, and not at all on a machine
+/// without labels.
+@MainActor @Test func aStartUsesTheLabelsOfItsMachine() async throws {
+    let hosts = ["a", "b"].map { URL(string: "http://\($0).test:7448")! }
+    let lists = Lists()
+    let model = SessionsModel(
+        clients: hosts.map { EvClient(endpoint: Endpoint(baseURL: $0, token: "")) }, fetch: lists.fetch
+    )
+    let project = SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "ev")
+    let refresh = Task { await model.refresh() }
+    await lists.settle(requests: 2)
+    for n in 0 ..< 2 {
+        let isA = lists.requests[n] == hosts[0]
+        try lists.answer(n, with: .init(
+            sessions: [session(isA ? [project] : [SessionLabel(named: "ev"), backend], revision: 0)],
+            info: labelsInfo(isA ? "a" : "b")
+        ))
+    }
+    await refresh.value
+    #expect(model.startLabels(on: hosts[0]) == [project])
+    #expect(model.startLabels(on: nil).map(\.name) == ["backend", "ev"], "a name once, whichever machine it goes to")
+    #expect(try model.labels([], startingOn: hosts[0]) == nil)
+    #expect(try model.labels([SessionLabel(named: "ev"), release], startingOn: hosts[0]) == [project, release])
+    #expect(try model.labels([project], startingOn: hosts[1]) == [SessionLabel(named: "ev")])
+    let older = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: hosts[0], token: ""))], fetch: lists.fetch)
+    #expect(try older.labels([], startingOn: hosts[0]) == nil)
+    #expect(throws: StartRefusal.self) { try older.labels([release], startingOn: hosts[0]) }
+}

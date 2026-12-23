@@ -24,6 +24,7 @@ import Testing
         settings: StartSettings(provider: "", model: "fixture", effort: "low"),
         prompt: Draft(text: "Plan this issue", revision: 0, mode: .plan)
     )
+    attempt.labels = [SessionLabel(named: "release")]
     try attempt.prepare(on: client)
     do {
         _ = try await attempt.send(on: client, issues: issues) { _ in }
@@ -45,6 +46,7 @@ import Testing
     ])
     let creates = LostFrameStub.creates(for: client)
     #expect(creates.count == 2 && creates[0] == creates[1], "the resume repeats the same id and inputs")
+    #expect((creates[0]["labels"] as? [[String: String]])?.map { $0["name"] } == ["release"])
 }
 
 /// A server whose first volume create commits without its terminal frame.

@@ -42,7 +42,8 @@ struct PendingStartTests {
 
     func sent(photos: Int, issues: [EvClient.GitHubIssueInput] = []) -> Attempt {
         var attempt = Attempt.next(
-            after: nil, place: .repositories([repository]), project: "p", chosen: nil, target: server
+            after: nil, place: .repositories([repository]), project: "p",
+            labels: [SessionLabel(named: "release")], chosen: nil, target: server
         )
         let photo = Composer.Photo(bytes: Data([1, 2, 3]), mime: "image/png")
         _ = attempt.confirms(
@@ -146,6 +147,7 @@ struct PendingStartTests {
         #expect(resumed.firstInput == original.firstInput)
         #expect(resumed.issues == original.issues && resumed.issues.map(\.number) == [12, 13])
         #expect(resumed.place == original.place && resumed.project == "p" && resumed.projectID == "pid")
+        #expect(resumed.labels == [SessionLabel(named: "release")])
         #expect(resumed.settings == original.settings && resumed.permissions == "full-access")
         #expect(resumed.prompt?.message == "look" && resumed.prompt?.mode == .plan)
         #expect(resumed.photos.map(\.staged) == [StagedPhoto(bytes: Data([1, 2, 3]), mime: "image/png")])
@@ -153,6 +155,19 @@ struct PendingStartTests {
 
         await PendingStarts(directory: directory).remove(server: server, session: original.id)
         #expect(await PendingStarts(directory: directory).all().isEmpty)
+    }
+
+    /// A start an earlier version kept says nothing of labels, and is
+    /// sent again without the field.
+    @Test func aStartKeptBeforeLabelsHasNone() throws {
+        let kept = try JSONEncoder().encode(#require(PendingStart(sent(photos: 1))))
+        var record = try #require(JSONSerialization.jsonObject(with: kept) as? [String: Any])
+        #expect(record.removeValue(forKey: "labels") != nil)
+        let older = try JSONDecoder().decode(
+            PendingStart.self, from: JSONSerialization.data(withJSONObject: record)
+        )
+        let resumed = try #require(older.attempt(pairing: pairing))
+        #expect(resumed.labels == nil && resumed.projectID == "pid")
     }
 
     /// The same address paired again under another token is another

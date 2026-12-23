@@ -313,6 +313,20 @@ func aRetryResumesTheRequestItFirstSent() {
         .id != first.id)
 }
 
+/// The labels are part of what was asked for, by name: a retry keeps the
+/// ones it first sent, whatever ids the first machine had for them, and
+/// other labels, or none, are another start (#2112).
+@Test func aRetryKeepsItsLabels() {
+    let chosen = [SessionLabel(named: "release")]
+    var first = Attempt.next(after: nil, place: .ownFolder, project: nil, labels: chosen, chosen: nil, target: a)
+    #expect(first.labels == chosen)
+    first.labels = [SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "release")]
+    let retry = Attempt.next(after: first, place: .ownFolder, project: nil, labels: chosen, chosen: nil, target: b)
+    #expect(retry == first)
+    let bare = Attempt.next(after: first, place: .ownFolder, project: nil, chosen: nil, target: a)
+    #expect(bare.id != first.id && bare.labels == nil, "none is no field, not an empty list")
+}
+
 /// A refusal ends an attempt only when no try of it had an unknown
 /// outcome: once a reply was lost, the server may hold the session, and a
 /// later refusal does not prove otherwise, so the same id is kept (#1499).

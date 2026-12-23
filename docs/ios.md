@@ -98,8 +98,13 @@ labels starts no turn. If another client changed them meanwhile, nothing is
 overwritten: the sheet shows the labels as they are now with your changes, and
 you save again. If the result is unknown, **Save** sends the same change again.
 
+**Labels** on the New Session page chooses them before the start. New Session
+from a label's list begins with that label. If a start fails, trying again
+sends the labels it was first sent with.
+
 A machine needs the `session-labels-v1` capability. On an older server,
-sessions show no labels and have no **Labels** row.
+sessions show no labels and have no **Labels** row, and a start with labels is
+refused before it is sent.
 
 ## Send and recover safely
 

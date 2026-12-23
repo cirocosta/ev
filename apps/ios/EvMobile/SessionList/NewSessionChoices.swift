@@ -3,12 +3,13 @@ import SwiftUI
 
 /// Keep the placement choices together at accessibility sizes, with
 /// Model directly available.
-struct NewSessionChoices<Repository: View, Model: View>: View {
+struct NewSessionChoices<Repository: View, Model: View, Labels: View>: View {
     let fleet: SessionsModel
     @Binding var machine: URL?
     let repositoryTitle: String
     @ViewBuilder let repository: () -> Repository
     @ViewBuilder let model: () -> Model
+    @ViewBuilder let labels: () -> Labels
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -33,6 +34,7 @@ struct NewSessionChoices<Repository: View, Model: View>: View {
             if !typeSize.isAccessibilitySize {
                 computerPicker
             }
+            labels()
         }
         .padding(.horizontal, Space.card)
         .tint(.primary)

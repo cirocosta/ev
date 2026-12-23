@@ -9,6 +9,10 @@ enum Scope: Hashable {
     case label(SessionLabel)
     case unlabeled
     case machine(URL)
+
+    var label: SessionLabel? {
+        if case let .label(label) = self { label } else { nil }
+    }
 }
 
 /// Where a navigation goes.
