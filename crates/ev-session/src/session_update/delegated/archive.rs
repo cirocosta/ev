@@ -1,7 +1,7 @@
 //! Workspace-preserving archive for idle, childless directory sessions only.
 use super::{
     AppendClass, Arc, AtomicBool, ErrorCode, Inner, Manager, Ordering, Recorded, Result, Session,
-    SessionError, Source, TargetGuard, ToolCall, Value, check_loaded, json, lock, records,
+    SessionError, Source, TargetGuard, ToolCall, Value, check_loaded, json, lock, records, review,
 };
 use ev_tools::sessions::{ArchiveApply, ArchiveFence};
 
@@ -45,16 +45,22 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<Value> {
         let policy = crate::peers::allow_delegated_archive;
+        let shown: Vec<_> = request
+            .previews
+            .iter()
+            .map(|fence| self.review(&fence.session, |title, _| archive_row(fence, title)))
+            .collect();
         let effect = format!(
             "Close only these exact idle directory sessions; keep their workspaces. Stale or ineligible sessions will be skipped. Review the entire batch before approving:\n{}",
-            serde_json::to_string_pretty(request)?,
+            shown.join("\n"),
         );
         let source = self.approve_delegated(call, &effect, cancel, policy)?;
         let results: Vec<_> = request
             .previews
             .iter()
-            .map(|fence| {
-                self.apply_archive_row(&source, cancel, fence).unwrap_or_else(|error| {
+            .zip(&shown)
+            .map(|(fence, shown)| {
+                self.apply_archive_row(&source, cancel, (fence, shown)).unwrap_or_else(|error| {
                 json!({"session":fence.session,"status":"refused","message":error.message})
             })
             })
@@ -66,7 +72,7 @@ impl Session {
         &self,
         source: &Source,
         cancel: &AtomicBool,
-        fence: &ArchiveFence,
+        (fence, shown): (&ArchiveFence, &str),
     ) -> Result<Value> {
         let applied = self.with_delegated_owner(
             source,
@@ -85,6 +91,7 @@ impl Session {
                 {
                     return Err(SessionError::conflict("archive preview is stale"));
                 }
+                Self::unchanged(&owner, shown, |title, _| archive_row(fence, title))?;
                 Self::eligible_for_delegated_archive(target, &owner)?;
                 // Both owners stay locked from revalidation into the normal close
                 // fence. Eligibility ensures settle_close will not wait for work
@@ -208,6 +215,14 @@ fn loaded(manager: &Manager, id: &str) -> Result<Arc<Session>> {
     manager.loaded(id).ok_or_else(|| {
         SessionError::unavailable("target owner is not loaded; no recovery was attempted")
     })
+}
+
+fn archive_row(fence: &ArchiveFence, title: &str) -> String {
+    format!(
+        "{}, as of record {}",
+        review::session(&fence.session, title),
+        fence.last_seq
+    )
 }
 
 enum Applied {
