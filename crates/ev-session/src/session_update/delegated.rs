@@ -14,6 +14,11 @@ mod review;
 mod submit;
 
 impl Session {
+    /// Refuses a caller that could not make a delegated write now.
+    pub(crate) fn check_delegating(&self, cancel: &AtomicBool) -> Result<()> {
+        Source::observe(&lock(&self.inner), cancel).map(drop)
+    }
+
     pub(crate) fn delegated_async_answer(
         &self,
         call: &ToolCall,

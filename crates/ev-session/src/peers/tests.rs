@@ -1296,6 +1296,64 @@ fn what_the_schemas_accept_for_one_target_fits_one_approval() {
     assert_eq!(answered["status"], "accepted", "{answered}");
 }
 
+#[test]
+fn a_child_of_the_assistant_cannot_manage_sessions() {
+    let domain = ev_protocol::OwnerDomain {
+        server_id: ev_protocol::OwnerId::new(new_id()).unwrap(),
+        account_id: ev_protocol::OwnerId::new(new_id()).unwrap(),
+    };
+    let fixture = Fixture::with(|config| config.owner_domain = Some(domain.clone()));
+    let assistant = submit_assistant(&fixture);
+    let id = new_id();
+    let child = fixture.session(
+        "child",
+        &id,
+        Some(Parent {
+            session: assistant.id(),
+            machine: String::new(),
+            call: "spawn".into(),
+        }),
+    );
+    let hex = new_id();
+    for (tool, arguments) in [
+        (
+            "session_submit",
+            json!({"session":hex,"incarnation":hex,"operation_id":hex,"mode":"queue","text":"x"}),
+        ),
+        (
+            "session_answer",
+            json!({"session":hex,"incarnation":hex,"operation_id":hex,"turn":hex,
+                "question":hex,"answers":[{"text":"x","options":[]}]}),
+        ),
+        (
+            "session_answer",
+            json!({"kind":"async_card","operation_id":hex,"allow_start":true,
+                "target":{"owner":domain,"session":hex,
+                    "lineage":hex,"question":hex},
+                "answers":[{"text":"x","options":[]}]}),
+        ),
+        ("session_archive_preview", json!({"sessions":[id]})),
+        (
+            "session_archive_apply",
+            json!({"previews":[{"session":hex,"incarnation":hex,"last_seq":1,"controller_revision":0}]}),
+        ),
+    ] {
+        let call = ToolCall {
+            id: new_id(),
+            name: tool.into(),
+            arguments,
+        };
+        let result = child.session_tool(&call, &[], &AtomicBool::new(false));
+        assert!(result.failed, "{tool}: {}", result.text);
+        assert!(
+            result.text.contains("only the standing assistant"),
+            "{tool}: {}",
+            result.text
+        );
+    }
+    assert!(child.info()["approval"].is_null());
+}
+
 fn submit_assistant(fixture: &Fixture) -> Arc<Session> {
     let session = fixture
         .manager
