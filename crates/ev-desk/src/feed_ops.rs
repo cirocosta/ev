@@ -616,7 +616,7 @@ impl Desk {
             {
                 composer.decline_question(hub, &key, id, turn, binding);
             } else {
-                composer.say("Wait for the displayed question to catch up; nothing was sent.");
+                composer.refuse_stale_decline();
             }
         } else if let Some(question) = question {
             let at = composer.form.step();

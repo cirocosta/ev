@@ -2455,6 +2455,10 @@ impl Composer {
             || self.slash_sent.is_some()
     }
 
+    pub(crate) fn refuse_stale_decline(&mut self) {
+        self.error = Some("Wait for the displayed question to catch up; nothing was sent.".into());
+    }
+
     pub(crate) fn decline_question(
         &mut self,
         hub: &Hub,
