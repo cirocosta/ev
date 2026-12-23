@@ -305,6 +305,10 @@ impl Journal {
     pub(crate) fn open_reader(path: &Path) -> Result<File> {
         open_bounded(path)
     }
+    /// The validated metadata of the file a journal reader would open.
+    pub(crate) fn reader_metadata(path: &Path) -> Result<std::fs::Metadata> {
+        open_bounded_with_metadata(path).map(|(_, metadata)| metadata)
+    }
     /// Pass each record of a journal, as its line's text checked to be one
     /// JSON value, and its line to `each` without retaining them.
     pub(crate) fn fold(path: &Path, each: impl FnMut(&str, Bytes) -> Result<()>) -> Result<()> {
@@ -666,12 +670,17 @@ pub(crate) fn sync(file: &File) -> std::io::Result<Duration> {
 }
 
 pub(super) fn open_bounded(path: &Path) -> Result<File> {
+    open_bounded_with_metadata(path).map(|(file, _)| file)
+}
+
+fn open_bounded_with_metadata(path: &Path) -> Result<(File, std::fs::Metadata)> {
     let mut options = OpenOptions::new();
     options.read(true);
     private_options(&mut options);
     let file = options.open(path)?;
-    check_bounded(&file.metadata()?)?;
-    Ok(file)
+    let metadata = file.metadata()?;
+    check_bounded(&metadata)?;
+    Ok((file, metadata))
 }
 
 /// Refuse a journal that is not a regular file within the size bound.
