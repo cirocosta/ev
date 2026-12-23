@@ -10,7 +10,7 @@ use ev_edit::doc::Mode;
 use ev_edit::editor::{EditorEvent, EditorStyle};
 use ev_edit::palette::slot;
 use ev_edit::testing::Rig;
-use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers};
+use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent};
 
 const CELL_WIDTH: f32 = 7.8;
 const FIRST_CELL_X: f32 = 12.0 + 3.0 * CELL_WIDTH + 12.0 + 10.0;
@@ -46,6 +46,24 @@ fn it_opens_draws_the_lines_in_view_and_a_steady_frame_builds_nothing() {
     // the lines are still in view (no focus ring is drawn around the
     // editor any more, so a steady frame emits no transient instance)
     assert!(!rig.editor().visible_lines().is_empty());
+}
+
+#[test]
+fn a_batched_ime_commit_does_not_slice_an_old_byte_window() {
+    let mut rig = Rig::new("a.txt", "a", 800.0, 400.0);
+    rig.press('i');
+    for event in [
+        TextEvent::Commit("é".into()),
+        TextEvent::CommitReplacing {
+            text: "b".into(),
+            range: (0, 1),
+        },
+    ] {
+        let time = rig.tick(10);
+        rig.script.send(rig.window, Event::Text(event, time));
+    }
+    rig.settle();
+    assert_eq!(rig.editor().text(), "éba");
 }
 
 #[test]

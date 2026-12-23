@@ -1151,6 +1151,8 @@ impl Editor {
 
     fn text_input(&mut self, t: &TextEvent, time: Time, cx: &Cx) {
         self.epoch = self.clock;
+        // An earlier edit in this frame can invalidate the byte window
+        // before sync clears it. Fall back to input without a range.
         let range = match (t, &self.published) {
             (
                 TextEvent::CommitReplacing { range, .. }
@@ -1159,7 +1161,7 @@ impl Editor {
                     ..
                 },
                 Some(p),
-            ) => Some(self.map_range(*range, p)),
+            ) if self.seen == self.doc.buf.revision() => Some(self.map_range(*range, p)),
             _ => None,
         };
         let cx = Cx { now: time, ..*cx };
