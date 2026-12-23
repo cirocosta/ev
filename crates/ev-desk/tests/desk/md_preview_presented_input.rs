@@ -2,6 +2,7 @@
 //! presented row. It must not operate on the replacement at that index.
 
 use crate::common::editor::replace_file_text as replace;
+use crate::common::preview_expand::hit;
 use std::fmt::Write as _;
 
 use crate::common::Rig;
@@ -9,24 +10,6 @@ use crate::md_preview::{shown, toggle, with_file};
 use ev_desk::feed::hit::Hit;
 use ev_draw::geom::Point;
 use ev_host::{Button, Event, Pointer, PointerKind};
-
-fn hit(desk: &ev_desk::app::Desk, hit: Hit) -> Option<Point> {
-    for row in desk.shown_preview()?.view.surface().shown_rows() {
-        let Some(chunk) = row.chunk else { continue };
-        let mut y = 1.0;
-        while y < chunk.size().h {
-            let mut x = 1.0;
-            while x < chunk.size().w {
-                if chunk.hit(Point::new(x, y)) == Some(hit.id()) {
-                    return Some(Point::new(row.rect.x + x, row.rect.y + y));
-                }
-                x += 4.0;
-            }
-            y += 4.0;
-        }
-    }
-    None
-}
 
 fn frame(rig: &mut Rig) {
     let before = rig.frames();

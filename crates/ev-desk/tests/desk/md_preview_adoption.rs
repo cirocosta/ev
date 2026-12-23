@@ -2,6 +2,7 @@
 //! bound the handoff from a filled worker surface to the visible preview.
 
 use crate::common::editor::replace_file_text;
+use crate::common::preview_expand::hit;
 use std::fmt::Write as _;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
@@ -406,25 +407,6 @@ fn missing_preview_answer_retires_its_full_built_index_on_the_worker() {
     assert!(build.upgrade().is_none());
 }
 
-fn hit(desk: &ev_desk::app::Desk, hit: ev_desk::feed::hit::Hit) -> Option<ev_draw::geom::Point> {
-    use ev_draw::geom::Point;
-    let preview = desk.shown_preview()?;
-    for row in preview.view.surface().shown_rows() {
-        let Some(chunk) = row.chunk else { continue };
-        let mut y = 1.0;
-        while y < chunk.size().h {
-            let mut x = 1.0;
-            while x < chunk.size().w {
-                if chunk.hit(Point::new(x, y)) == Some(hit.id()) {
-                    return Some(Point::new(row.rect.x + x, row.rect.y + y));
-                }
-                x += 4.0;
-            }
-            y += 4.0;
-        }
-    }
-    None
-}
 #[test]
 fn source_changes_during_a_fill_invalidate_its_reader_state() {
     use ev_desk::feed::hit::Hit;

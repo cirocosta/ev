@@ -486,6 +486,11 @@ fn the_picture_absorbs_a_press_and_only_a_primary_click_on_the_dim_dismisses() {
     let panel = ev_draw::geom::Point::new(x + w / 2.0, y + h / 2.0);
     pointer(&mut rig, PointerKind::Down, Button::Left, panel);
     pointer(&mut rig, PointerKind::Up, Button::Left, panel);
+    rig.pump();
+    assert!(
+        rig.rect_of("Expanded diagram").is_some(),
+        "the picture keeps it"
+    );
     pointer(
         &mut rig,
         PointerKind::Down,
@@ -1502,34 +1507,6 @@ fn unblocked_preview_paste_reads_the_text_clipboard() {
         "the same unblocked List really reads text"
     );
     assert_eq!(rig.script.host().clipboard_image_reads, images);
-}
-
-#[test]
-fn a_press_on_the_dim_around_the_picture_closes_and_one_on_it_does_not() {
-    let mut rig = fixture();
-    let point = body(&mut rig);
-    pointer(&mut rig, PointerKind::Down, Button::Left, point);
-    pointer(&mut rig, PointerKind::Up, Button::Left, point);
-    rig.pump();
-    let (x, y, w, h) = rig.rect_of("Expanded diagram").expect("modal");
-    // the picture is fitted at the middle: a press there keeps the view
-    let middle = ev_draw::geom::Point::new(x + w / 2.0, y + h / 2.0);
-    pointer(&mut rig, PointerKind::Down, Button::Left, middle);
-    pointer(&mut rig, PointerKind::Up, Button::Left, middle);
-    rig.pump();
-    assert!(
-        rig.rect_of("Expanded diagram").is_some(),
-        "the picture keeps it"
-    );
-    // a corner is the dim, outside the fitted picture's margin
-    let corner = ev_draw::geom::Point::new(x + 8.0, y + 8.0);
-    pointer(&mut rig, PointerKind::Down, Button::Left, corner);
-    pointer(&mut rig, PointerKind::Up, Button::Left, corner);
-    rig.pump();
-    assert!(
-        rig.rect_of("Expanded diagram").is_none(),
-        "the dim closes it"
-    );
 }
 
 #[test]
