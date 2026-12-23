@@ -502,7 +502,7 @@ async fn run(
             match a.release(room.as_ref()).await {
                 Ok(()) => break,
                 Err(e) => c.publish(|s| {
-                    s.message = format!("Microphone off. Release unconfirmed: {e}. Retry End.");
+                    s.message = format!("Microphone off. Release unconfirmed: {e}. Retry release.");
                 }),
             }
             tokio::select! {
