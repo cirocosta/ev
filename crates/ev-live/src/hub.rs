@@ -1973,20 +1973,6 @@ impl Hub {
         self.ask(session, move |folder| folder.row_of_line(seq), done);
     }
 
-    /// The path of the file that holds `session`'s journal on its
-    /// machine, for the details panel's "Started" line. `done` runs on a
-    /// runtime thread. A session that runs in a pod has its journal on
-    /// the server all the same; the old viewer shows a notice instead,
-    /// which the application decides from `SessionFacts::pod_workspace`.
-    pub fn journal_path(
-        &self,
-        session: &SessionKey,
-        done: impl FnOnce(Result<String, RequestError>) + Send + 'static,
-    ) {
-        let future = self.inner.source.journal_path(session.clone());
-        self.inner.handle.spawn(async move { done(future.await) });
-    }
-
     /// Where a fork from the message one of whose rows is `row` cuts
     /// `session` (see [`Folder::fork_point`]). It answers as
     /// [`Hub::row_of_line`] does: at once, `done` on a runtime thread.

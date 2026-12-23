@@ -113,8 +113,6 @@ struct State {
     name: String,
     machines: Vec<Value>,
     models: Value,
-    /// Where the server says it keeps its journals.
-    sessions_directory: String,
     /// The listing and the git status of a directory, by session and path.
     dirs: HashMap<(String, String), Value>,
     statuses: HashMap<(String, String), Value>,
@@ -217,7 +215,6 @@ impl FakeServer {
                 name: name.into(),
                 machines: Vec::new(),
                 models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),
-                sessions_directory: "/srv/ev/sessions".into(),
                 labels: HashMap::new(),
                 routes: HashMap::new(),
                 defaults: json!({}),
@@ -396,12 +393,6 @@ impl FakeServer {
     /// The machines `/v1/machines` lists.
     pub fn set_machines(&self, machines: Vec<Value>) {
         self.with(|s| s.machines = machines);
-    }
-
-    /// The body `/v1/models` answers.
-    /// What the server reports as its sessions directory (empty: none).
-    pub fn set_sessions_directory(&self, directory: &str) {
-        self.with(|s| s.sessions_directory = directory.into());
     }
 
     /// What listing the directory `path` of `id`'s workspace answers.
@@ -1039,7 +1030,7 @@ async fn route(shared: &Arc<Shared>, stream: &mut dyn Wire, request: &Request) -
             let body = {
                 let state = shared.state.lock();
                 json!({"api": state.api, "name": state.name, "build": "fake",
-                    "sessions_directory": state.sessions_directory,
+                    "sessions_directory": "/srv/ev/sessions",
                     "defaults": state.defaults, "capabilities": state.capabilities})
             };
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await

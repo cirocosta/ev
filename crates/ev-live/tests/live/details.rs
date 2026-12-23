@@ -405,23 +405,3 @@ fn a_refresh_the_server_refuses_fails_without_a_reset() {
     assert_eq!(server.commands("s1"), Vec::<Value>::new());
     hub.shutdown();
 }
-
-fn journal(hub: &Hub, key: &SessionKey) -> Result<String, RequestError> {
-    let (tx, rx) = mpsc::channel();
-    hub.journal_path(key, move |answer| {
-        let _ = tx.send(answer);
-    });
-    rx.recv_timeout(Duration::from_secs(10)).expect("an answer")
-}
-
-#[test]
-fn the_journal_is_in_the_servers_sessions_directory() {
-    let (server, hub, key) = rig();
-    assert_eq!(journal(&hub, &key).unwrap(), "/srv/ev/sessions/s1.jsonl");
-    server.set_sessions_directory("/srv/ev/sessions/");
-    assert_eq!(journal(&hub, &key).unwrap(), "/srv/ev/sessions/s1.jsonl");
-    server.set_sessions_directory("");
-    assert!(journal(&hub, &key).is_err(), "a server that does not say");
-    assert!(journal(&hub, &SessionKey::new("nowhere", "s1")).is_err());
-    hub.shutdown();
-}

@@ -64,7 +64,6 @@ mod session_clipboard {
 
     struct Journals {
         fixture: common::Fixture,
-        asked: mpsc::Sender<(SessionKey, Answer)>,
         captures: mpsc::Sender<Capture>,
         reads: mpsc::Sender<(SessionKey, String)>,
         saves: mpsc::Sender<(SessionKey, FileContent)>,
@@ -190,18 +189,6 @@ mod session_clipboard {
                     .unwrap_or_else(|_| Err(RequestError::new("test ended")))
             })
         }
-
-        fn journal_path(
-            &self,
-            session: SessionKey,
-        ) -> BoxFuture<'static, Result<String, RequestError>> {
-            let (send, recv) = oneshot::channel();
-            self.asked.send((session, send)).unwrap();
-            Box::pin(async {
-                recv.await
-                    .unwrap_or_else(|_| Err(RequestError::new("test ended")))
-            })
-        }
     }
 
     struct Files {
@@ -213,15 +200,9 @@ mod session_clipboard {
         retire: Box<dyn Fn()>,
     }
 
-    fn rig() -> (Rig, mpsc::Receiver<(SessionKey, Answer)>) {
-        let (rig, requests, _) = file_rig();
-        (rig, requests)
-    }
-
-    fn file_rig() -> (Rig, mpsc::Receiver<(SessionKey, Answer)>, Files) {
+    fn file_rig() -> (Rig, Files) {
         let fixture = common::Fixture::parse(&journal_titled("A session", &[("hi", "hello")]));
         let bus = fixture.bus();
-        let (asked, requests) = mpsc::channel();
         let (captures, capture_rx) = mpsc::channel();
         let (reads, read) = mpsc::channel();
         let (saves, save_rx) = mpsc::channel();
@@ -230,7 +211,6 @@ mod session_clipboard {
         let (registration, retire) = DirectoryRoute::staged();
         let mut setup = Setup::new(Arc::new(Journals {
             fixture,
-            asked,
             captures,
             reads,
             saves,
@@ -246,7 +226,6 @@ mod session_clipboard {
         });
         (
             details(rig),
-            requests,
             Files {
                 bus,
                 captures: capture_rx,
@@ -278,7 +257,7 @@ mod session_clipboard {
 
     #[test]
     fn the_session_menu_opens_the_transcript() {
-        let (mut rig, requests, files) = file_rig();
+        let (mut rig, files) = file_rig();
         let session = SessionKey::new("alpha", ID);
         // An ordinary editable tab of the identical path must not be reused.
         rig.desk().open_file(PATH, 0);
@@ -303,7 +282,6 @@ mod session_clipboard {
         let (key, expected, answer) = files.captures.try_recv().expect("guarded capture");
         assert_eq!(key, session);
         assert_eq!(expected, "fixture-life");
-        assert!(requests.try_recv().is_err());
         rig.script.host_mut().clipboard = Some("other app".into());
         answer.send(Ok(TEXT.into())).unwrap();
         rig.settle("transcript editor loaded", |desk| {
@@ -423,7 +401,7 @@ mod session_clipboard {
         use ev_desk::chrome::composer::Aim;
         use ev_desk::keys::{Action, PaneAction};
 
-        let (mut rig, _, files) = file_rig();
+        let (mut rig, files) = file_rig();
         rig.resize(1800.0, 700.0);
         rig.desk().run(Action::Pane(PaneAction::Merge));
         rig.nudge();
@@ -473,7 +451,7 @@ mod session_clipboard {
         use ev_desk::keys::{Action, PaneAction};
         use ev_desk::panes::Resource;
 
-        let (mut rig, requests, files) = file_rig();
+        let (mut rig, files) = file_rig();
         let session = SessionKey::new("alpha", ID);
         let neighbor = SessionKey::new("alpha", "neighbor");
         rig.resize(1800.0, 700.0);
@@ -491,7 +469,6 @@ mod session_clipboard {
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
         let (key, _, answer) = files.captures.try_recv().expect("held transcript read");
-        assert!(requests.try_recv().is_err());
         assert_eq!(key, session);
 
         rig.desk().run(Action::Pane(PaneAction::Next));
@@ -519,11 +496,10 @@ mod session_clipboard {
 
     #[test]
     fn transcript_reply_does_not_open_after_details_is_replaced() {
-        let (mut rig, requests, files) = file_rig();
+        let (mut rig, files) = file_rig();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
         let (_, _, answer) = files.captures.try_recv().unwrap();
-        assert!(requests.try_recv().is_err());
         let serial = rig
             .desk()
             .views()
@@ -539,11 +515,10 @@ mod session_clipboard {
 
     #[test]
     fn transcript_reply_does_not_open_after_its_route_retires() {
-        let (mut rig, requests, files) = file_rig();
+        let (mut rig, files) = file_rig();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
         let (_, _, answer) = files.captures.try_recv().unwrap();
-        assert!(requests.try_recv().is_err());
         (files.retire)();
         deliver_transcript(&mut rig, answer);
         assert!(rig.desk().views().shown_file().is_none());
@@ -552,14 +527,13 @@ mod session_clipboard {
 
     #[test]
     fn a_new_open_supersedes_an_older_transcript_reply() {
-        let (mut rig, requests, files) = file_rig();
+        let (mut rig, files) = file_rig();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
         let (_, _, older) = files.captures.try_recv().unwrap();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
         let (_, _, newer) = files.captures.try_recv().unwrap();
-        assert!(requests.try_recv().is_err());
         deliver_transcript(&mut rig, older);
         assert!(rig.desk().views().shown_file().is_none());
         assert!(files.reads.try_recv().is_err());
@@ -588,7 +562,7 @@ mod session_clipboard {
 
     #[test]
     fn transcript_click_does_not_rebind_before_repaint() {
-        let (mut rig, requests, files) = file_rig();
+        let (mut rig, files) = file_rig();
         right_click(&mut rig, SHORT);
         let at = rig.center_of(OPEN).unwrap();
         for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
@@ -604,13 +578,12 @@ mod session_clipboard {
             files.captures.try_recv().is_err(),
             "stale click issued a capture"
         );
-        assert!(requests.try_recv().is_err());
         assert!(rig.desk().views().shown_file().is_none());
     }
 
     #[test]
     fn successful_transcript_reply_does_not_open_for_a_replacement() {
-        let (mut rig, _, files) = file_rig();
+        let (mut rig, files) = file_rig();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
         let (_, expected, answer) = files.captures.try_recv().expect("held capture");
@@ -624,14 +597,10 @@ mod session_clipboard {
     }
 
     #[test]
-    fn open_transcript_never_uses_the_generic_path_lookup() {
-        let (mut rig, requests, files) = file_rig();
+    fn open_transcript_does_not_open_a_replacement_session() {
+        let (mut rig, files) = file_rig();
         right_click(&mut rig, SHORT);
         rig.click_label(OPEN);
-        assert!(
-            requests.try_recv().is_err(),
-            "Open Transcript used the unguarded journal lookup"
-        );
         let (key, expected, answer) = files.captures.try_recv().unwrap();
         assert_eq!(key, SessionKey::new("alpha", ID));
         assert_eq!(expected, "fixture-life");
@@ -655,30 +624,26 @@ mod session_clipboard {
         assert!(rig.desk().views().shown_file().is_none());
         assert!(files.captures.try_recv().is_err());
         assert!(files.reads.try_recv().is_err());
-        assert!(requests.try_recv().is_err());
     }
 
     #[test]
-    fn primary_click_copies_the_full_id_without_lookup() {
-        let (mut rig, requests) = rig();
+    fn primary_click_copies_the_full_id() {
+        let (mut rig, _) = file_rig();
         rig.click_label(SHORT);
         assert_eq!(rig.script.host().clipboard.as_deref(), Some(ID));
-        assert!(requests.try_recv().is_err());
     }
 
     #[test]
     fn right_click_offers_only_immediate_copy_and_guarded_open() {
-        let (mut rig, requests) = rig();
+        let (mut rig, _) = file_rig();
         right_click(&mut rig, SHORT);
         assert!(rig.center_of(COPY_ID).is_some());
         assert!(rig.center_of(OPEN).is_some());
         assert!(rig.center_of("Copy Transcript Path").is_none());
         assert_eq!(rig.script.host().clipboard_writes(), 0);
-        assert!(requests.try_recv().is_err());
         rig.click_label(COPY_ID);
         assert_eq!(rig.script.host().clipboard.as_deref(), Some(ID));
         assert!(rig.center_of(COPY_ID).is_none());
-        assert!(requests.try_recv().is_err());
     }
 
     #[test]
@@ -687,7 +652,7 @@ mod session_clipboard {
 
         const OTHER: &str = "abcdef9876543210abcdef9876543210";
         const OTHER_SHORT: &str = "abcdef987654";
-        let (mut rig, requests) = rig();
+        let (mut rig, _) = file_rig();
         rig.resize(1800.0, 700.0);
         rig.desk().run(Action::Pane(PaneAction::Merge));
         rig.nudge();
@@ -727,7 +692,6 @@ mod session_clipboard {
         rig.click_label(COPY_ID);
         assert_eq!(rig.script.host().clipboard.as_deref(), Some(OTHER));
         assert_eq!(rig.script.host().clipboard_writes(), 2);
-        assert!(requests.try_recv().is_err());
     }
 }
 

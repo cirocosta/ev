@@ -587,16 +587,6 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source writes no labels")) })
     }
 
-    /// The path of the file that holds `session`'s journal on its
-    /// machine: the server's sessions directory and `<id>.jsonl`.
-    fn journal_path(
-        &self,
-        session: SessionKey,
-    ) -> BoxFuture<'static, Result<String, RequestError>> {
-        let _ = session;
-        Box::pin(async { Err(RequestError::new("this source has no journals")) })
-    }
-
     /// Uploads for the same observed owner as the eventual input.
     /// `progress` receives the total number of bytes sent so far.
     fn upload(

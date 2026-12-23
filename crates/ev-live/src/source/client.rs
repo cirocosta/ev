@@ -719,13 +719,6 @@ impl Source for ClientSource {
         ))
     }
 
-    fn journal_path(
-        &self,
-        session: SessionKey,
-    ) -> BoxFuture<'static, Result<String, RequestError>> {
-        Box::pin(requests::journal_path(Arc::clone(&self.inner), session))
-    }
-
     fn watch(
         &self,
         cancel: CancellationToken,

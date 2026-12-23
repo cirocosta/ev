@@ -1161,28 +1161,6 @@ pub(super) async fn records(
     answer.map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
-/// Where the server of `session`'s machine keeps its journal.
-pub(super) async fn journal_path(
-    inner: Arc<Inner>,
-    session: SessionKey,
-) -> Result<String, RequestError> {
-    let transport = transport_of(&inner, &session.machine).await?;
-    let info = transport
-        .info()
-        .await
-        .map_err(|error| RequestError::new(&client_error_text(&error)))?;
-    if info.sessions_directory.is_empty() {
-        return Err(RequestError::new(
-            "the server did not say where it keeps journals",
-        ));
-    }
-    Ok(format!(
-        "{}/{}.jsonl",
-        info.sessions_directory.trim_end_matches('/'),
-        session.id
-    ))
-}
-
 fn directory_error(error: &Error) -> DirectoryError {
     let kind = match error {
         Error::Refused { code, .. } if code == ev_protocol::DIRECTORY_BUSY => {
