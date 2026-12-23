@@ -961,6 +961,28 @@ fn native_archive_rechecks_preview_and_closes_only_the_eligible_row() {
     assert!(fixture.root.is_dir());
 }
 
+#[test]
+fn archive_preview_refuses_a_working_goal_between_turns() {
+    let fixture = Fixture::with(|config| config.archive_terminal_idle = Some(Arc::new(|_| true)));
+    let assistant = submit_assistant(&fixture);
+    let target = fixture.session("target", &new_id(), None);
+    target
+        .append(
+            &mut lock(&target.inner),
+            "goal",
+            "goal",
+            json!({"id":new_id(),"action":"set","objective":"not finished yet"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    assert_eq!(target.info()["goal"]["status"], "working");
+    assert_eq!(text(&target.info(), "status"), "idle");
+    let preview = assistant
+        .delegated_archive_preview_row(&target.id())
+        .unwrap();
+    assert_eq!(preview["status"], "refused", "{preview}");
+}
+
 fn submit_assistant(fixture: &Fixture) -> Arc<Session> {
     let session = fixture
         .manager
