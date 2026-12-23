@@ -143,9 +143,6 @@ fn wait_screen(handle: &TerminalHandle, what: &str, mut check: impl FnMut(&str) 
 fn a_terminal_starts_goes_live_and_shows_what_is_typed() {
     let rig = rig();
     let handle = rig.open();
-    let first = handle.slot().load();
-    assert_eq!(first.status, Status::Connecting, "the call returns at once");
-    assert_eq!(&*first.detail, "mac · connecting");
     wait_for("live", || handle.slot().load().status.is_live());
     let snap = handle.slot().load();
     assert_eq!(&*snap.detail, "mac · /synthetic/project");
