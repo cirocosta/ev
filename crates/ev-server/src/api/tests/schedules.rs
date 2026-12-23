@@ -211,6 +211,10 @@ async fn schedules_have_bounded_terms_and_number() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
         assert!(error.contains(needle), "{error}");
     }
+    // it could never run, and would still use one of the places.
+    let (status, error) = create(&first, 60, now + 3600).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(error.contains("before expiry"), "{error}");
     let (status, error) = create(&first, 60, now + 366 * day).await;
     assert_eq!(status, StatusCode::OK, "{error}");
     let revise = |every: i64| {

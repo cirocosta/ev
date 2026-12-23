@@ -632,6 +632,9 @@ impl Store {
                 Err(changed())
             };
         }
+        if first_due >= expires {
+            return Err(invalid("first due must be before expiry"));
+        }
         let interval = Interval::new(first_due, interval, revision)
             .ok_or_else(|| invalid("invalid interval"))?;
         let grant = Grant::new(
