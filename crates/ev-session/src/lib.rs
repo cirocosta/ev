@@ -2502,24 +2502,6 @@ impl Session {
     }
 
     /// Answer only the blocking question observed on the named turn and incarnation.
-    #[cfg(test)]
-    pub(crate) fn answer_blocking_guarded(
-        &self,
-        client: &str,
-        expected_incarnation: &str,
-        turn: &str,
-        answer: ev_protocol::Answer,
-    ) -> Result<()> {
-        let mut owner = lock(&self.inner);
-        self.answer_blocking_locked(
-            &mut owner,
-            client,
-            expected_incarnation,
-            turn,
-            serde_json::to_value(answer)?,
-        )
-    }
-
     fn answer_blocking_locked(
         &self,
         owner: &mut Inner,

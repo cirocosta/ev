@@ -770,24 +770,34 @@ fn native_async_answer_uses_exact_card_and_replays_without_starting_again() {
         idle_after_turns(&assistant, turn);
         result_of(&assistant, id)
     };
+    let mut foreign = arguments.clone();
+    foreign["target"]["owner"]["server_id"] = json!(new_id());
+    fixture
+        .script("submitter")
+        .reply(call("foreign-card", "session_answer", foreign));
+    assistant
+        .submit("client", input("reply elsewhere"))
+        .unwrap();
+    idle_after_turns(&assistant, 1);
+    assert_eq!(result_of(&assistant, "foreign-card")["failed"], true);
     let mut stale = arguments.clone();
     stale["target"]["lineage"] = json!(new_id());
-    assert_eq!(propose("stale-card", stale, 1)["failed"], true);
+    assert_eq!(propose("stale-card", stale, 2)["failed"], true);
     assert_eq!(kinds(&target, "turn.start").len(), 1);
     let receipt = |result: Value| -> Value {
         assert_eq!(result["failed"], false, "{result}");
         serde_json::from_str(text(&result, "text")).unwrap()
     };
-    let accepted = receipt(propose("reply-card", arguments.clone(), 2));
+    let accepted = receipt(propose("reply-card", arguments.clone(), 3));
     assert_eq!(accepted["status"], "accepted");
     idle_after_turns(&target, 2);
     assert_eq!(
-        receipt(propose("retry-card", arguments.clone(), 3)),
+        receipt(propose("retry-card", arguments.clone(), 4)),
         accepted
     );
     let mut changed = arguments;
     changed["answers"][0]["text"] = json!("different action");
-    assert_eq!(propose("changed-card", changed, 4)["failed"], true);
+    assert_eq!(propose("changed-card", changed, 5)["failed"], true);
     assert_eq!(kinds(&target, "turn.start").len(), 2);
     assert!(kinds(&target, "answer").is_empty());
     assert!(text(&target.info(), "controller").is_empty());
@@ -1060,17 +1070,28 @@ fn retries_report_a_recorded_answer_after_a_takeover() {
     let answer = json!({"session":observed["id"],"incarnation":observed["incarnation"],
         "operation_id":new_id(),"turn":observed["turn"],"question":observed["question"]["id"],
         "answers":[{"text":"small","options":[]}]});
+    let mut stale = answer.clone();
+    stale["turn"] = json!(new_id());
+    let (_, refused) = approval_of(
+        &fixture,
+        &assistant,
+        ("stale", "session_answer"),
+        stale,
+        || {},
+    );
+    assert_eq!(refused["failed"], true, "{refused}");
+    assert_eq!(text(&target.info(), "status"), "question");
     let first = propose(
         &fixture,
         &assistant,
         "a",
         "session_answer",
         answer.clone(),
-        1,
+        2,
     );
     idle_after_turns(&target, 1);
     target.claim("another client").unwrap();
-    let retry = propose(&fixture, &assistant, "b", "session_answer", answer, 2);
+    let retry = propose(&fixture, &assistant, "b", "session_answer", answer, 3);
     assert_eq!(retry["seq"], first["seq"]);
     assert_eq!(retry["duplicate"], true);
 }

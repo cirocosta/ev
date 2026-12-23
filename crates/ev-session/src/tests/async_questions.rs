@@ -76,43 +76,25 @@ fn workerless_post(session: &Session, domain: &ev_protocol::OwnerDomain) -> Deta
 #[test]
 fn delegated_async_reply_binds_origin_and_target() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
-    let owner = domain();
-    let card = workerless_post(&session, &owner);
+    let card = workerless_post(&session, &domain());
     let request = answer(&card);
     let origin = format!("delegated/{}/{}", new_id(), new_id());
-    assert!(
+    let admit = |origin: &str, request: &ev_protocol::async_question::Request| {
         session
-            .delegated_question_operation(&domain(), &origin, &request)
-            .is_err()
-    );
+            .question_operation_locked(
+                &mut lock(&session.inner),
+                "assistant",
+                request,
+                Some(origin),
+            )
+            .map(|(receipt, _)| receipt)
+    };
     let mut altered = request.clone();
     altered.target.lineage = new_id();
-    assert!(
-        session
-            .delegated_question_operation(&owner, &origin, &altered)
-            .is_err()
-    );
-    altered = request.clone();
-    altered.take_control = true;
-    assert!(
-        session
-            .delegated_question_operation(&owner, &origin, &altered)
-            .is_err()
-    );
-    let receipt = session
-        .delegated_question_operation(&owner, &origin, &request)
-        .unwrap();
-    assert_eq!(
-        session
-            .delegated_question_operation(&owner, &origin, &request)
-            .unwrap(),
-        receipt
-    );
-    assert!(
-        session
-            .delegated_question_operation(&owner, "other", &request)
-            .is_err()
-    );
+    assert!(admit(&origin, &altered).is_err());
+    let receipt = admit(&origin, &request).unwrap();
+    assert_eq!(admit(&origin, &request).unwrap(), receipt);
+    assert!(admit("other", &request).is_err());
     assert!(session.question_operation("human", &request).is_err());
     let state = lock(&session.inner);
     assert_eq!(
@@ -185,8 +167,8 @@ fn replay_restores_reply_origin_after_interruption() {
         .iter()
         .map(|event| serde_json::from_value(event.clone()).unwrap())
         .collect();
-    let replay = ev_protocol::Transcript::from_events(&events);
-    let queued = replay
+    let resumed = ev_protocol::Transcript::from_events(&events);
+    let queued = resumed
         .state
         .queue()
         .iter()
