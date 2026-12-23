@@ -92,10 +92,7 @@ fn check(compact: bool) {
 
 #[test]
 fn a_missing_key_prompt_keeps_the_ordinary_footer() {
-    check(false);
-}
-
-#[test]
-fn a_missing_key_compaction_keeps_the_ordinary_footer() {
-    check(true);
+    for compact in [false, true] {
+        check(compact);
+    }
 }

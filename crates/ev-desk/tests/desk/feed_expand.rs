@@ -499,33 +499,6 @@ fn expanded_detail_completion_paints_without_input_then_rests() {
 }
 
 #[test]
-fn idle_expanded_modal_paints_home_reset() {
-    keyboard_fit(Key::Home);
-}
-
-fn keyboard_fit(key: Key) {
-    use ev_host::Magnify;
-    use std::time::Duration;
-
-    let mut rig = open_settled_modal();
-    let fitted = modal_images(&rig)[0].rect;
-    rig.send(Event::Magnify(Magnify::new(1.0, (300.0, 300.0))));
-    rig.pump();
-    assert!(rig.images.wait_idle(Duration::from_secs(20)));
-    rig.nudge();
-    assert_rests(&mut rig, "zoomed modal");
-    assert!(modal_images(&rig)[0].rect.w > fitted.w);
-    rig.send(Event::Key(KeyEvent::new(KeyState::Down, key)));
-    rig.pump();
-    assert_eq!(
-        modal_images(&rig)[0].rect,
-        fitted,
-        "{key:?} must repaint Fit"
-    );
-    assert_eq!(rig.pump(), 0);
-}
-
-#[test]
 fn feed_modal_pinch_pan_resize_and_fit_leave_the_reader_in_place() {
     use ev_host::{Magnify, Scroll, ScrollUnit};
     let mut rig = crate::common::timeline::TimelineRig::new(&journal(&[("draw it", ANSWER)]));
@@ -753,6 +726,7 @@ fn expanded_modal_arrows_pan_a_zoomed_picture_and_home_fits() {
     assert_rests(&mut rig, "keyboard modal pan");
     rig.key(Key::Home, Modifiers::NONE, 0);
     assert_eq!(first(&rig), fitted, "Home fits");
+    assert_rests(&mut rig, "after keyboard fit");
     assert!(
         rig.rect_of("Expanded diagram").is_some(),
         "arrows keep it open"
