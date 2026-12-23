@@ -280,6 +280,12 @@ fn restored_conflict_roster_rejects_legacy_server_and_recovers() {
     let journal = journal(&[("hello", "hi")]);
     {
         let (mut rig, bus) = Rig::with_records(&journal, records.path());
+        // The restored rig does not wait for session facts. Changes cannot
+        // discover a repository until the active session supplies its cwd.
+        rig.settle("the session checkout is known", |desk| {
+            desk.feed()
+                .is_some_and(|feed| feed.facts().facts.cwd.as_ref() == "/w")
+        });
         load_conflict_roster(&mut rig, &bus, false);
         rig.desk().shutdown();
     }
