@@ -86,13 +86,23 @@ impl FeedTab {
         focus.label.clear();
         if let Some(row) = self.list.rows().get(index) {
             focus.rev = row.rev;
-            if let ev_live::RowBody::Group(head) = &*row.body {
-                focus.label.push_str(head.title(open));
-            } else {
-                let words = super::super::copy::row_text(&row.body);
-                focus
-                    .label
-                    .push_str(words.lines().next().unwrap_or_default());
+            match &*row.body {
+                ev_live::RowBody::Group(head) => focus.label.push_str(head.title(open)),
+                ev_live::RowBody::Question(question) => {
+                    let words = question.queries.first().map_or("", |query| query.words());
+                    for line in words.lines() {
+                        if !focus.label.is_empty() {
+                            focus.label.push(' ');
+                        }
+                        focus.label.push_str(line);
+                    }
+                }
+                _ => {
+                    let words = super::super::copy::row_text(&row.body);
+                    focus
+                        .label
+                        .push_str(words.lines().next().unwrap_or_default());
+                }
             }
         }
         let state = if open { "expanded" } else { "collapsed" };

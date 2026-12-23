@@ -1265,6 +1265,53 @@ fn approvals_and_questions_show_the_request_and_then_the_outcome() {
     }
 }
 
+/// Estimate the words actually painted, not the hidden URL in a question.
+#[test]
+fn answered_question_estimates_the_displayed_words() {
+    let answered = |words: &str| {
+        let fixture = include_str!("../../../ev-protocol/tests/fixtures/question.jsonl");
+        let mut folder = Folder::new(Arc::from("s"));
+        folder.apply(fixture.lines().map(|line| {
+            let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+            if event["seq"] == 5 {
+                event["message"]["tool_calls"][0]["arguments"]["questions"][0]["question"] =
+                    serde_json::json!(words);
+            } else if event["seq"] == 6 {
+                event["question"]["questions"][0]["question"] = serde_json::json!(words);
+            }
+            Signal::Event(Box::new(serde_json::from_value(event).unwrap()))
+        }));
+        let list = FeedList::new(
+            folder.snapshot(Duration::ZERO).rows,
+            Arc::new(Folds::default()),
+        );
+        let at = (0..list.len())
+            .find(|&at| matches!(list.get(at).unwrap().body(), RowBody::Question(q) if q.state == ev_live::row::QuestionState::Answered))
+            .expect("answered question");
+        let row = list.get(at).unwrap();
+        opened(&list, &row).get(at).unwrap()
+    };
+    let plain = answered("See report?");
+    let linked = answered(&format!(
+        "See [report](https://example.com/{})?",
+        "a".repeat(300)
+    ));
+    assert!(ev_desk::feed::copy::row_text(linked.body()).contains("https://example.com/"));
+    let bench = Bench::new();
+    for width in [320.0, 780.0] {
+        let direct = bench.paint(&plain, width, 2.0);
+        let formatted = bench.paint(&linked, width, 2.0);
+        assert!(formatted.has_text("See report?"));
+        assert_eq!(formatted.texts(), direct.texts());
+        assert_eq!(formatted.height, direct.height);
+        assert_eq!(
+            bench.estimate(&linked, width),
+            bench.estimate(&plain, width),
+            "the URL is not painted at width {width}"
+        );
+    }
+}
+
 #[test]
 fn plans_tests_children_notes_and_the_setup_line_paint() {
     let bench = Bench::new();

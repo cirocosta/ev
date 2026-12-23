@@ -48,6 +48,38 @@ fn feed_node(rig: &mut Rig) -> Option<ev_ui::Id> {
 }
 
 #[test]
+fn answered_question_heading_announces_the_displayed_words() {
+    let fixture = include_str!("../../../ev-protocol/tests/fixtures/question.jsonl")
+        .lines()
+        .take(10)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (source, expected) in [
+        (
+            "See **the guide** [here](https://example.com)?",
+            "See the guide here?, expanded",
+        ),
+        (
+            "Which option:  \\n**React** or Vue?",
+            "Which option: React or Vue?, expanded",
+        ),
+    ] {
+        let journal = fixture.replace("Which framework?", source);
+        let mut rig = Rig::with_journal(&journal);
+        rig.desk().focus_feed();
+        rig.nudge();
+        let label = (0..6)
+            .find_map(|_| {
+                tab(&mut rig, false);
+                ring(&rig)
+                    .filter(|label| label.starts_with(expected.split_whitespace().next().unwrap()))
+            })
+            .expect("the question heading was reached");
+        assert_eq!(label, expected);
+    }
+}
+
+#[test]
 fn tab_reaches_a_group_and_enter_opens_it_with_focus_kept() {
     let mut rig = rig();
     let call = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)))[0].1;

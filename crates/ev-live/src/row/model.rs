@@ -669,12 +669,29 @@ pub struct QueryOption {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct QueryRow {
+    /// The original question, kept for copying and protocol operations.
     pub question: Arc<str>,
+    pub(super) inline: Option<(Arc<str>, Arc<[Span]>)>,
     pub hint: Arc<str>,
     pub multiple: bool,
     pub options: Vec<QueryOption>,
     /// The reader's reply in words: the chosen titles, then their text.
     pub answer: Arc<str>,
+}
+
+impl QueryRow {
+    /// Text and semantic spans when the question's inline Markdown was
+    /// transformed. Fonts and colors belong to the painter.
+    pub fn inline(&self) -> Option<(&str, &[Span])> {
+        self.inline
+            .as_ref()
+            .map(|(text, spans)| (text.as_ref(), spans.as_ref()))
+    }
+    /// The question as shown, including the literal fallback for non-paragraphs.
+    pub fn words(&self) -> &str {
+        self.inline()
+            .map_or_else(|| self.question.trim(), |(text, _)| text)
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
