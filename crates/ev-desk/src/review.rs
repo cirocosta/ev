@@ -79,6 +79,27 @@ impl History {
         self.next = next;
         self.loaded = true;
     }
+
+    /// Puts the commits made since the last read, which `page` starts
+    /// with, above the ones read before, and returns how many they are.
+    /// None when the rest of the history may differ too: the old tip is
+    /// gone, or a merge brought other commits in below it.
+    fn prepend_new(&mut self, page: &mut Vec<body::PreparedCommit>) -> Option<usize> {
+        let tip = &self.commits.first()?.meta.id;
+        let added = page.iter().position(|commit| commit.meta.id == *tip)?;
+        let known = &page[..=added];
+        let follows = known[..added]
+            .iter()
+            .flat_map(|commit| &commit.meta.parents)
+            .all(|parent| known.iter().any(|commit| commit.meta.id == *parent));
+        if !follows {
+            return None;
+        }
+        self.commits.splice(..0, page.drain(..added));
+        self.selected += added;
+        self.next = self.next.map(|next| next + added);
+        Some(added)
+    }
 }
 
 /// One side's files and their added and removed lines.
@@ -430,6 +451,8 @@ pub struct Review {
     search: TextFieldState,
     search_after: Option<ev_host::Time>,
     history_reset_scroll: bool,
+    /// Commits put above the list since it was last drawn.
+    history_added: usize,
     graph: graph::Graph,
     sha_copy: page::ShaCopy,
     patch: Patch,
@@ -530,6 +553,7 @@ impl Review {
             search: TextFieldState::new(),
             search_after: None,
             history_reset_scroll: false,
+            history_added: 0,
             graph: graph::Graph::default(),
             sha_copy: page::ShaCopy::default(),
             patch: Patch::default(),
@@ -1245,26 +1269,29 @@ impl Review {
 
     fn accept_history_page(
         &mut self,
-        commits: Vec<body::PreparedCommit>,
+        mut commits: Vec<body::PreparedCommit>,
         next: Option<usize>,
         search: &str,
     ) {
-        if std::mem::take(&mut self.history_reload) {
-            let selected = self
-                .history
-                .commits
-                .get(self.history.selected)
-                .map(|commit| &commit.meta.id);
-            let index =
-                selected.and_then(|id| commits.iter().position(|commit| &commit.meta.id == id));
-            let pick = self.history.pick;
-            self.history = History {
-                selected: index.unwrap_or_default(),
-                pick,
-                ..History::default()
-            };
+        let reload = std::mem::take(&mut self.history_reload);
+        if reload && let Some(added) = self.history.prepend_new(&mut commits) {
+            self.history_added += added;
+        } else {
+            if reload {
+                let selected = self.history.commits.get(self.history.selected);
+                let index = selected.and_then(|old| {
+                    commits
+                        .iter()
+                        .position(|commit| commit.meta.id == old.meta.id)
+                });
+                self.history = History {
+                    selected: index.unwrap_or_default(),
+                    pick: self.history.pick,
+                    ..History::default()
+                };
+            }
+            self.history.append(commits, next);
         }
-        self.history.append(commits, next);
         if search.is_empty() {
             self.graph.rebuild(&self.history.commits);
         }

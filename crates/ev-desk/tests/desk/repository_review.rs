@@ -158,6 +158,101 @@ fn visible_history_reloads_when_head_moves() {
     assert!(rig.rect_of("New tip").is_some());
 }
 
+#[test]
+fn a_new_commit_keeps_the_readers_place_in_the_history() {
+    use ev_protocol::git_review::HistoryTip;
+
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi")]));
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    wait_for(&mut rig, &bus, 1);
+    let commit = |id: usize| Commit {
+        id: format!("{id:040}"),
+        parents: id
+            .checked_sub(1)
+            .map(|id| format!("{id:040}"))
+            .into_iter()
+            .collect(),
+        author: "Alex".to_owned(),
+        date: "2026-11-19T09:00:00Z".to_owned(),
+        subject: format!("Commit {id}"),
+        message: String::new(),
+    };
+    let page = |ids: std::ops::RangeInclusive<usize>, next| {
+        Answer::History(History {
+            commits: ids.rev().map(commit).collect(),
+            next,
+            ..History::default()
+        })
+    };
+    let asked = |bus: &Bus, wanted: &dyn Fn(&Operation) -> bool| {
+        let calls = bus.git.lock().unwrap();
+        calls
+            .iter()
+            .position(|call| call.reply.is_some() && wanted(&call.query.operation))
+    };
+    let reply = |rig: &mut Rig, wanted: &dyn Fn(&Operation) -> bool, value: Answer| {
+        rig.settle("the request arrives", |_| asked(&bus, wanted).is_some());
+        let index = asked(&bus, wanted).unwrap();
+        draw_reply(rig, &bus, index, value);
+    };
+    let history = |operation: &Operation| matches!(operation, Operation::History { .. });
+    let repository = Repository {
+        root: "/w".to_owned(),
+        head: Some(commit(40).id),
+        ..Repository::default()
+    };
+    draw_reply(&mut rig, &bus, 0, Answer::Repository(repository));
+    let files = |operation: &Operation| matches!(operation, Operation::Files { .. });
+    reply(
+        &mut rig,
+        &|operation| *operation == Operation::WorktreeSummary,
+        unstaged_summary(0),
+    );
+    reply(&mut rig, &history, page(39..=40, Some(2)));
+    reply(&mut rig, &files, Answer::Files(Vec::new()));
+    rig.click_label("Load older commits");
+    reply(&mut rig, &history, page(0..=38, None));
+    rig.click_label("Commit 38");
+    reply(&mut rig, &files, Answer::Files(Vec::new()));
+    let list = rig.rect_of("Commit 36").unwrap();
+    let scroll = ev_host::Scroll::new((0.0, -60.0), ev_host::ScrollUnit::Pixels);
+    rig.send(ev_host::Event::Scroll(
+        scroll.with_position((list.0 + 5.0, list.1 + 5.0)),
+    ));
+    rig.pump();
+    let place = rig.rect_of("Commit 36").unwrap();
+    assert!(place.1 < list.1, "the list scrolled");
+
+    rig.script.advance(std::time::Duration::from_secs(3));
+    rig.nudge();
+    let tip = HistoryTip {
+        head: Some(commit(41).id),
+        branch: None,
+    };
+    reply(
+        &mut rig,
+        &|operation| *operation == Operation::HistoryTip,
+        Answer::HistoryTip(tip),
+    );
+    reply(&mut rig, &history, page(40..=41, Some(2)));
+
+    let calls = bus.git.lock().unwrap();
+    let shown = calls
+        .iter()
+        .rev()
+        .find_map(|call| match &call.query.operation {
+            Operation::Files { trees } => Some(trees.head.clone()),
+            _ => None,
+        });
+    drop(calls);
+    assert_eq!(shown, Some(commit(38).id), "the selected commit stays");
+    assert_eq!(
+        rig.rect_of("Commit 36").map(|row| row.1),
+        Some(place.1),
+        "the commits already read stay where they are"
+    );
+}
+
 fn unstaged_summary(unstaged: usize) -> Answer {
     Answer::WorktreeSummary(WorktreeSummary {
         unstaged,

@@ -22,12 +22,17 @@ pub(crate) fn near(ui: &mut Ui, scroll: Id, len: usize, pitch: f32) -> Range<usi
     first..(first + many).min(len)
 }
 
+/// How tall `rows` rows are, `pitch` apart.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn height(rows: usize, pitch: f32) -> f32 {
+    rows as f32 * pitch
+}
+
 /// The space of `rows` that are not declared, in a column with `gap`
 /// between its rows.
-#[allow(clippy::cast_precision_loss)]
 pub(crate) fn skipped(ui: &mut Ui, id: &str, rows: usize, pitch: f32, gap: f32) {
     if rows != 0 {
-        let tall = Sizing::Fixed(rows as f32 * pitch - gap);
+        let tall = Sizing::Fixed(height(rows, pitch) - gap);
         ui.container(Id::new(id), &Style::row().size(Sizing::GROW, tall), |_| {});
     }
 }

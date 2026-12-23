@@ -569,6 +569,12 @@ fn history(
                 ui.set_scroll_offset(id, 0.0);
                 rv.history_reset_scroll = false;
             }
+            // new commits come in above a reader who scrolled down
+            let added = std::mem::take(&mut rv.history_added);
+            let offset = ui.scroll_offset_of(id);
+            if added > 0 && offset > 0.0 {
+                ui.set_scroll_offset(id, offset + rows::height(added, HISTORY_ROW));
+            }
             // Worktree rows and commits share one scroll coordinate space.
             let prefix_rows = if searching {
                 0
