@@ -534,11 +534,12 @@ fn base_name(path: &str) -> &str {
 /// or with copied sources, not both.
 fn draft_labels(
     text: &str,
+    choices: &[ev_protocol::session_labels::Label],
 ) -> Result<Option<Vec<ev_protocol::session_labels::Label>>, &'static str> {
     if text.trim().is_empty() {
         return Ok(None);
     }
-    edit_labels(text, &[]).map(Some)
+    edit_labels(text, &[], choices).map(Some)
 }
 
 /// A label edit freezes its observed guards and original labels until submitted.
@@ -548,6 +549,8 @@ pub(crate) struct LabelEditDraft {
     incarnation: String,
     revision: u64,
     original: Vec<ev_protocol::session_labels::Label>,
+    /// The labels of other sessions, to reuse by name.
+    choices: std::sync::Arc<[ev_protocol::session_labels::Label]>,
 }
 
 impl LabelEditDraft {
@@ -556,6 +559,7 @@ impl LabelEditDraft {
         request_id: String,
         snap: &ev_live::SessionSnap,
         original: Vec<ev_protocol::session_labels::Label>,
+        choices: std::sync::Arc<[ev_protocol::session_labels::Label]>,
     ) -> Option<Self> {
         // facts still on their way would guard the edit with old ones.
         (snap.status == ev_live::Status::Live).then(|| {
@@ -563,6 +567,7 @@ impl LabelEditDraft {
             let incarnation = snap.transcript_owner().map_or("", |(id, _)| id);
             Self {
                 original,
+                choices,
                 ..Self::from_observation(request_id, incarnation.to_owned(), &snap.facts)
             }
         })
@@ -578,6 +583,7 @@ impl LabelEditDraft {
             incarnation,
             revision: facts.session_labels_revision,
             original: facts.session_labels.to_vec(),
+            choices: std::sync::Arc::default(),
         }
     }
 
@@ -589,14 +595,18 @@ impl LabelEditDraft {
             request_id: self.request_id.clone(),
             expected_incarnation: self.incarnation.clone(),
             expected_revision: self.revision,
-            labels: edit_labels(text, &self.original)?,
+            labels: edit_labels(text, &self.original, &self.choices)?,
         })
     }
 }
 
+/// The labels `text` names. A name keeps the label the session already has
+/// (`existing`), else takes the one label of another session (`choices`)
+/// that has it, else gets an id made from the name.
 pub(crate) fn edit_labels(
     text: &str,
     existing: &[ev_protocol::session_labels::Label],
+    choices: &[ev_protocol::session_labels::Label],
 ) -> Result<Vec<ev_protocol::session_labels::Label>, &'static str> {
     use ev_protocol::session_labels::{Label, canonicalize};
     use sha2::{Digest as _, Sha256};
@@ -619,6 +629,11 @@ pub(crate) fn edit_labels(
             if matching.next().is_some() {
                 return Err("Multiple labels share this name; a name-only edit is ambiguous.");
             }
+            labels.push(label.clone());
+            continue;
+        }
+        let mut known = choices.iter().filter(|label| label.name == name);
+        if let (Some(label), None) = (known.next(), known.next()) {
             labels.push(label.clone());
             continue;
         }
@@ -661,16 +676,30 @@ fn label_edit_draft_freezes_snapshot_guards() {
 }
 
 #[test]
+fn label_draft_reuses_a_choice_only_when_one_has_the_name() {
+    let label = |id: char| ev_protocol::session_labels::Label {
+        id: id.to_string().repeat(32),
+        name: "release".into(),
+    };
+    let one = edit_labels("release", &[], &[label('a')]).unwrap();
+    assert_eq!(one, [label('a')]);
+    let two = edit_labels("release", &[], &[label('a'), label('b')]).unwrap();
+    assert!(two != [label('a')] && two != [label('b')]);
+    let own = edit_labels("release", &[label('b')], &[label('a')]).unwrap();
+    assert_eq!(own, [label('b')]);
+}
+
+#[test]
 fn label_draft_preserves_existing_ids() {
     let existing = ev_protocol::session_labels::Label {
         id: "a".repeat(32),
         name: "release".into(),
     };
-    let labels = edit_labels("release, backend", std::slice::from_ref(&existing)).unwrap();
+    let labels = edit_labels("release, backend", std::slice::from_ref(&existing), &[]).unwrap();
     assert!(labels.contains(&existing));
     assert_eq!(labels.len(), 2);
     assert!(
-        edit_labels("", std::slice::from_ref(&existing))
+        edit_labels("", std::slice::from_ref(&existing), &[])
             .unwrap()
             .is_empty()
     );
@@ -1172,7 +1201,8 @@ impl Desk {
             return;
         }
         let context = self.context(start);
-        let labels = match draft_labels(start.labels.text()) {
+        let choices = &self.sidebar.snapshot().label_choices;
+        let labels = match draft_labels(start.labels.text(), choices) {
             Ok(labels) => labels,
             Err(error) => {
                 self.notify(error.into());

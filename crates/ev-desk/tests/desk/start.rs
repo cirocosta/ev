@@ -41,6 +41,8 @@ struct Ledger {
     live: AtomicBool,
     /// The events the server records from now on, by session id.
     streams: Arc<Mutex<std::collections::HashMap<String, Vec<ev_protocol::Event>>>>,
+    /// The sessions alpha lists.
+    listed: Mutex<Vec<ev_live::Summary>>,
 }
 
 struct Starter(Arc<Ledger>);
@@ -93,12 +95,13 @@ impl Source for Starter {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
+        let listed = self.0.listed.lock().expect("listed").clone();
         Box::pin(async move {
-            for machine in ["alpha", "beta"] {
+            for (machine, sessions) in [("alpha", listed), ("beta", Vec::new())] {
                 let _ = out
                     .send(DirectoryUpdate::Listing {
                         machine: machine.into(),
-                        sessions: Vec::new(),
+                        sessions,
                     })
                     .await;
             }
@@ -281,7 +284,10 @@ fn rig() -> (Rig, Arc<Ledger>) {
 }
 
 fn rig_with_records(records: Option<ev_desk::record::Records>) -> (Rig, Arc<Ledger>) {
-    let ledger = Arc::new(Ledger::default());
+    rig_over(Arc::new(Ledger::default()), records)
+}
+
+fn rig_over(ledger: Arc<Ledger>, records: Option<ev_desk::record::Records>) -> (Rig, Arc<Ledger>) {
     let mut setup = Setup::new(Arc::new(Starter(Arc::clone(&ledger))));
     if let Some(records) = records {
         let (persist, restored) = ev_desk::persist::Persist::open(records).unwrap();
@@ -386,6 +392,50 @@ fn home_composer_sends_labels_separately_from_the_first_message() {
     });
     assert!(matches!(&ledger.sent.lock().unwrap()[0].1,
         Command::PlanQueue { text, .. } if text == "fix the build"));
+}
+
+/// A session alpha lists under `label`.
+fn labelled_summary(label: ev_protocol::session_labels::Label) -> ev_live::Summary {
+    ev_live::Summary {
+        key: SessionKey::new("alpha", "older"),
+        title: "older".into(),
+        status: ev_live::SessionStatus::Idle,
+        updated_ms: 1,
+        parent: None,
+        depth: 0,
+        cwd: "/w".into(),
+        activity: "".into(),
+        last_turn: None,
+        project: None,
+        extra: Some(Arc::new(ev_live::Extra {
+            organization_labels: Some(Arc::from([label])),
+            ..ev_live::Extra::default()
+        })),
+    }
+}
+
+#[test]
+fn home_reuses_the_label_another_session_has_by_that_name() {
+    let migrated = ev_protocol::session_labels::Label {
+        id: format!("project:{}", "a".repeat(32)),
+        name: "release".into(),
+    };
+    let ledger = Arc::new(Ledger::default());
+    ledger
+        .listed
+        .lock()
+        .unwrap()
+        .push(labelled_summary(migrated.clone()));
+    let (mut rig, ledger) = rig_over(ledger, None);
+    rig.settle("the listed label", |desk| {
+        !desk.sidebar().snapshot().label_choices.is_empty()
+    });
+    rig.type_text("fix the build");
+    rig.click_label(LABELS);
+    rig.type_text("release");
+    rig.click_label("Start");
+    rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
+    assert_eq!(created(&ledger)[0].1.labels, Some(vec![migrated]));
 }
 
 #[test]

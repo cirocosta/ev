@@ -1010,6 +1010,7 @@ fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, o
                         uuid::Uuid::new_v4().to_string(),
                         snap,
                         details.known.named(&snap.facts.session_labels),
+                        Arc::clone(&details.known.choices),
                     )
                 {
                     details.edit.start(Field::Labels, text).label_base =
