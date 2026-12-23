@@ -1502,7 +1502,9 @@ impl Canvas {
             draft.issue = None;
         }
         if draft.field.take_limit_hit() {
+            // the note is above, already declared without it.
             draft.issue = Some("Label text exceeds 512 bytes");
+            ui.request_frame();
         }
         // placement waits for the input method. Enter, Cmd-Enter, a press
         // elsewhere on the image or another tool asks to place the label;
