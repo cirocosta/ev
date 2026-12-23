@@ -2997,15 +2997,21 @@ async fn directory_task(
                 // a listing and a machine's state are rare and matter, so
                 // they show at once.
                 let urgent = !matches!(update, DirectoryUpdate::Changes(_));
-                match update {
+                let changed = match update {
                     DirectoryUpdate::Listing { machine, sessions } => {
-                        directory.relist(&machine, &sessions);
+                        directory.relist(&machine, &sessions)
                     }
-                    DirectoryUpdate::Changes(changes) => directory.apply(&changes),
+                    DirectoryUpdate::Changes(changes) => {
+                        directory.apply(&changes);
+                        true
+                    }
                     DirectoryUpdate::Machine { machine, status } => {
-                        directory.machine(&machine, status);
+                        directory.machine(&machine, status)
                     }
                     DirectoryUpdate::Forget(machine) => directory.forget_machine(&machine),
+                };
+                if !changed {
+                    continue;
                 }
                 dirty = true;
                 let now = Instant::now();

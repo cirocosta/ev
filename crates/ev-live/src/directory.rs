@@ -804,30 +804,36 @@ impl Directory {
     }
 
     /// Drops `machine` from the machines listed, once its sessions are
-    /// gone.
-    pub fn forget_machine(&mut self, machine: &Arc<str>) {
-        if self.machines.remove(machine).is_some() {
+    /// gone; says whether it was listed.
+    pub fn forget_machine(&mut self, machine: &Arc<str>) -> bool {
+        let listed = self.machines.remove(machine).is_some();
+        if listed {
             self.machines_snap = None;
         }
+        listed
     }
 
-    /// Records whether `machine` answers.
-    pub fn machine(&mut self, machine: &Arc<str>, status: MachineStatus) {
+    /// Records whether `machine` answers; says whether that is news.
+    pub fn machine(&mut self, machine: &Arc<str>, status: MachineStatus) -> bool {
         let entry = self.machines.entry(Arc::clone(machine)).or_default();
-        if entry.status.as_ref() != Some(&status) {
+        let news = entry.status.as_ref() != Some(&status);
+        if news {
             entry.status = Some(status);
             self.machines_snap = None;
         }
+        news
     }
 
     /// Takes the full listing of one machine: its sessions that the
     /// listing lacks are removed, those it changed are upserted, and every
     /// other session keeps its `Arc<Summary>`. Other machines are not
-    /// touched. Nothing is allocated for an unchanged session.
-    pub fn relist(&mut self, machine: &Arc<str>, listing: &[Summary]) {
+    /// touched. Nothing is allocated for an unchanged session. Says whether
+    /// anything changed: a listing can differ in what a [`Summary`] leaves
+    /// out.
+    pub fn relist(&mut self, machine: &Arc<str>, listing: &[Summary]) -> bool {
         self.mark = self.mark.wrapping_add(1);
         let mark = self.mark;
-        self.machine(machine, MachineStatus::Connected);
+        let connected = self.machine(machine, MachineStatus::Connected);
         let mut changed: Vec<&Summary> = Vec::new();
         let mut seen = 0;
         for incoming in listing.iter().filter(|s| s.key.machine == *machine) {
@@ -855,7 +861,7 @@ impl Directory {
             Vec::new()
         };
         if changed.is_empty() && gone.is_empty() {
-            return;
+            return connected;
         }
         if self.rows.is_empty() || (changed.len() + gone.len()) * 4 > self.by_key.len() {
             self.view_all = true;
@@ -867,7 +873,7 @@ impl Directory {
                 self.forget(key);
             }
             self.reorder();
-            return;
+            return true;
         }
         for incoming in changed {
             self.upsert(incoming.clone());
@@ -876,6 +882,7 @@ impl Directory {
             self.remove(key);
         }
         self.settle();
+        true
     }
 
     /// Applies changes from a push stream, each placed in O(log n) (plus

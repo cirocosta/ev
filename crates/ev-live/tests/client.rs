@@ -1643,6 +1643,16 @@ fn the_directory_lists_machines_and_costs_nothing_while_nothing_changes() {
         .count();
     assert!(tagged >= 5, "{tagged} requests carried the entity tag");
 
+    // nor for a listing that differs in what the directory does not hold.
+    let mut watched = entries("a", 3, "idle");
+    watched[0]["watchers"] = 7.into();
+    alpha.set_sessions(&watched);
+    let before = alpha.seen_where("GET", "/v1/sessions").len();
+    wait_for("the new listing is read", WAIT, || {
+        alpha.seen_where("GET", "/v1/sessions").len() >= before + 5
+    });
+    assert_eq!(rig.hub.directory().generation(), generation);
+
     // a change on one machine changes only its rows.
     let beta_rows = |snap: &DirectorySnap| -> Vec<Arc<ev_live::Summary>> {
         snap.rows
