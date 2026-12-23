@@ -36,8 +36,9 @@ pub const DELAY: Duration = Duration::from_millis(750);
 /// The most distinct files that may be pending at once.
 pub const MAX_FILES: usize = 256;
 
-/// How long [`Recorder::flush`] waits for the writer.
-pub const FLUSH_WAIT: Duration = Duration::from_secs(10);
+/// How long [`Recorder::flush`] waits for the writer. A test run has many
+/// writers that wait for one disk.
+pub const FLUSH_WAIT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 10 });
 
 /// What a pending file will become.
 enum Op {

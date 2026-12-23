@@ -33,9 +33,13 @@ impl Source for Remote {
     fn watch(
         &self,
         cancel: CancellationToken,
-        _: Sender<ev_live::DirectoryUpdate>,
+        updates: Sender<ev_live::DirectoryUpdate>,
     ) -> BoxFuture<'static, ()> {
-        Box::pin(cancel.cancelled_owned())
+        Box::pin(async move {
+            cancel.cancelled().await;
+            // the hub's directory ends when its source lets go
+            drop(updates);
+        })
     }
 
     fn follow(
@@ -209,6 +213,14 @@ fn queued_enter_uses_the_directory_of_the_adopting_frame() {
     let size = (1000., 760.);
     script.send(window, Event::Focus(true));
     assert!(script.resize(window, size, 1.0));
+    // the hub answers the window's filter with a snapshot of its own: one
+    // that comes later would replace the staged ones
+    let directory = script.handler().app().wiring.directory().clone();
+    let deadline = Instant::now() + WAIT;
+    while directory.generation() == 0 {
+        assert!(Instant::now() < deadline, "the hub published no directory");
+        std::thread::yield_now();
+    }
 
     // Keep machines unchanged. Only the second snapshot has a session
     // that outranks the Quit action, in a batch too large to build inline.

@@ -385,8 +385,9 @@ fn a_long_state_path_falls_back_to_a_private_tmp_directory() {
 #[test]
 fn a_fallback_directory_of_another_user_is_refused() {
     let dir = scratch();
-    // a uid that is not ours names a directory we own: not acceptable.
-    let uid = 4_000_000_007;
+    // a uid that is not ours names a directory we own: not acceptable. one
+    // of its own for each process: another run may be removing its
+    let uid = 4_000_000_000 + std::process::id();
     let tmp = PathBuf::from(format!("/tmp/ev-desk-{uid}"));
     let result = socket_path(&dir.path().join("x".repeat(100)), "key", uid);
     let _ = fs::remove_dir(&tmp);
