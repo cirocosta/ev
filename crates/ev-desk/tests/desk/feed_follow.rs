@@ -247,6 +247,7 @@ fn keeps_its_end(journal: &str, narrower: (f32, f32)) {
     let feed = rig.desk().feed().expect("feed");
     assert!(!feed.end_below(), "the end went out of view");
     assert!(!feed.following(), "a resize is no wish to follow");
+    assert_ne!(feed.view().surface().anchor(), Anchor::Tail);
     // the reader can still leave the end
     surface(&mut rig, -300.0);
     assert!(rig.desk().feed().expect("feed").end_below());

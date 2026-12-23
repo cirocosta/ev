@@ -220,8 +220,9 @@ pub struct FeedTab {
     /// How high the window was at the last paint.
     window_height: f32,
     /// The window got another size with the end of the feed in it: the
-    /// surface stays on its `Tail` anchor until the rows are laid out.
-    holds_end: bool,
+    /// surface stays on its `Tail` anchor until the rows are laid out, or
+    /// until a snapshot after this one arrives.
+    holds_end: Option<u64>,
     /// The message under the pointer, which shows its controls.
     hovered: Option<Hovered>,
     /// The "Search this chat" field and what it found, while it shows.
@@ -394,7 +395,7 @@ impl FeedTab {
             code_headers: copy::CodeHeaders::default(),
             following: false,
             window_height: 0.0,
-            holds_end: false,
+            holds_end: None,
             hovered: None,
             search: None,
             catch: None,
@@ -865,8 +866,10 @@ impl FeedTab {
         let surface = self.view.surface_mut();
         // a reader who scrolled up left the tail: the follow ends there
         self.following &= surface.anchor() == Anchor::Tail;
-        self.holds_end &= surface.anchor() == Anchor::Tail && unsettled;
-        if !self.following && !self.holds_end && surface.anchor() == Anchor::Tail {
+        self.holds_end = self
+            .holds_end
+            .filter(|&seen| seen == self.seen && surface.anchor() == Anchor::Tail && unsettled);
+        if !self.following && self.holds_end.is_none() && surface.anchor() == Anchor::Tail {
             let bottom = ev_draw::geom::Point::new(view.x + 2.0, view.y + view.h - 2.0);
             let anchor = surface
                 .hit(bottom)

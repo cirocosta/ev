@@ -27,7 +27,7 @@ impl FeedTab {
         {
             return;
         }
-        self.holds_end = true;
+        self.holds_end = Some(self.seen);
         self.view.surface_mut().scroll_to(Anchor::Tail);
     }
 
