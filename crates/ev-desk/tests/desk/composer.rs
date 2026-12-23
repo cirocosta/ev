@@ -907,6 +907,21 @@ fn unsent_question_answers_survive_the_tab_limit() {
 }
 
 #[test]
+fn decline_uses_the_displayed_blocking_question_without_claiming() {
+    let journal = common::with_incarnation(&head("question", 6));
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    rig.click_label("React");
+    assert!(bus.sent().is_empty());
+    rig.click_label("Decline to answer");
+    settle_sent(&mut rig, &bus, 1);
+    let sent = bus.sent();
+    assert!(
+        matches!(sent.as_slice(), [Command::DeclineQuestion { question, turn }]
+        if question == "q1" && !turn.is_empty())
+    );
+}
+
+#[test]
 fn a_question_is_answered_through_its_second_query_and_submitted_with_the_last_button() {
     let (mut rig, bus) = Rig::with_bus(&head("question", 6));
     assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());

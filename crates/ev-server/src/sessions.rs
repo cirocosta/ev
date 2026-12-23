@@ -261,9 +261,16 @@ pub(crate) fn command(call: &Call) -> Reply {
             let take_control = decision.take_control;
             session.decide_with_control(client, decision.into(), take_control)?;
         }
-        Command::Answer(answer) => {
-            let take_control = answer.take_control;
-            session.answer_with_control(client, answer.into(), take_control)?;
+        Command::Answer(mut answer) => {
+            if let Some(guard) = answer.guard.take() {
+                if answer.take_control {
+                    return Err(ServerError::invalid("a guarded answer cannot take control"));
+                }
+                session.answer_guarded(client, answer.into(), &guard)?;
+            } else {
+                let take_control = answer.take_control;
+                session.answer_with_control(client, answer.into(), take_control)?;
+            }
         }
         Command::Configure(change) => configure(call, &session, change)?,
         Command::Meta(meta) => {

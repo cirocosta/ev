@@ -179,6 +179,8 @@ pub enum Command {
         question: String,
         answers: Vec<Reply>,
     },
+    /// Declines the observed blocking question without taking control.
+    DeclineQuestion { question: String, turn: String },
     /// Sends an operation on a nonblocking question card exactly as
     /// given: its target as the owner named it
     /// ([`Hub::question`](crate::Hub::question) reads it) and an
@@ -302,6 +304,7 @@ impl Command {
                     | Self::Shell { .. }
                     | Self::Goal(_)
                     | Self::Interrupt { .. }
+                    | Self::DeclineQuestion { .. }
                     | Self::QuestionOperation(_)
             )
     }
@@ -318,6 +321,7 @@ impl Command {
                     | Self::PlanQueue { .. }
                     | Self::ImplementPlan { .. }
                     | Self::Shell { .. }
+                    | Self::DeclineQuestion { .. }
                     | Self::QuestionOperation(_)
             )
     }

@@ -83,6 +83,97 @@ fn a_repeated_answer_succeeds_and_a_different_one_conflicts() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn guarded_decline_releases_the_ask_without_answering() {
+    let script = Script::new(vec![Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: "question-call".into(),
+            name: "ask".into(),
+            arguments: json!({"questions":[
+                {"question":"Which scope?","options":[{"title":"small"},{"title":"large"}]},
+                {"question":"When?","options":[{"title":"now"},{"title":"later"}]}
+            ]}),
+        }],
+        ..Default::default()
+    }]);
+    let (root, manager, session) = fixture(&script);
+    session.claim("client").unwrap();
+    session.submit("client", input("ask a question")).unwrap();
+    wait(|| session.info()["status"] == "question");
+    let info = session.info();
+    let guard = {
+        let owner = lock(&session.inner);
+        ev_protocol::command::AnswerGuard {
+            turn: owner.state.turn.clone().unwrap(),
+            expected_incarnation: text(&owner.state.session, "incarnation").to_owned(),
+        }
+    };
+    let decline = ev_protocol::Answer {
+        question: text(&info["question"], "id").into(),
+        reason: ev_protocol::command::DECLINE_REASON.into(),
+        ..Default::default()
+    };
+    let stale = ev_protocol::command::AnswerGuard {
+        turn: "stale".into(),
+        ..guard.clone()
+    };
+    assert!(
+        session
+            .answer_guarded("client", decline.clone(), &stale)
+            .is_err()
+    );
+    assert!(
+        session
+            .answer_guarded("other", decline.clone(), &guard)
+            .is_err()
+    );
+    session
+        .answer_guarded("client", decline.clone(), &guard)
+        .unwrap();
+    let competing = ev_protocol::Answer {
+        question: decline.question.clone(),
+        answers: vec![ev_protocol::Reply::default(); 2],
+        ..Default::default()
+    };
+    assert_eq!(
+        session.answer("client", competing).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    done(&session);
+    assert!(
+        session
+            .answer_guarded("client", decline.clone(), &guard)
+            .is_err()
+    );
+    let different = ev_protocol::Answer {
+        reason: "withdrawn for another reason".into(),
+        ..decline
+    };
+    assert_eq!(
+        session.answer("client", different).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let events = session.events();
+    assert_eq!(kinds(&events, "answer"), 1);
+    assert!(events.iter().any(|e| e["message"]["role"] == "tool"
+        && e["message"]["tool_call_id"] == "question-call"
+        && e["message"]["text"] == ev_protocol::command::DECLINE_REASON));
+    assert!(
+        script
+            .requests()
+            .iter()
+            .skip(1)
+            .any(|req| req.messages.iter().any(|message| {
+                message.role == "tool"
+                    && message.tool_call_id == "question-call"
+                    && message.text == ev_protocol::command::DECLINE_REASON
+            }))
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[allow(clippy::too_many_lines)] // one retry scenario, told in order
 #[test]
 fn decision_take_control_only_claims_for_a_fresh_durable_decision() {

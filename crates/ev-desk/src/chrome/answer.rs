@@ -261,6 +261,8 @@ pub struct Out {
     pub step: Option<isize>,
     /// "Message mode" was clicked.
     pub message_mode: bool,
+    /// The blocking question whose decline button was clicked.
+    pub decline: Option<String>,
 }
 
 /// What the panel needs besides the form.
@@ -355,6 +357,21 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
             ui.label(Id::new("title"), &form.head.2, &question_ink, false);
             let fill = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
             ui.container(Id::new("fill"), &fill, |_| {});
+            if !view.question.call_id.is_empty() && form.sent.is_none() {
+                let label = "Decline to answer";
+                if ui
+                    .clickable(
+                        Id::new("decline"),
+                        Role::Button,
+                        label,
+                        &Style::row().padding(Edges::xy(4.0, 2.0)).radius(4.0),
+                        |ui, _| ui.label(Id::new("l"), label, &muted, false),
+                    )
+                    .clicked()
+                {
+                    out.decline = Some(view.question.id.clone());
+                }
+            }
             if view.allow_message_mode {
                 out.message_mode = ui
                     .clickable(

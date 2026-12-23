@@ -138,6 +138,7 @@ pub(super) async fn run_submit(
             | Command::Planning { .. }
             | Command::Goal(_)
             | Command::Interrupt { .. }
+            | Command::DeclineQuestion { .. }
     ) {
         return Err(RequestError::new(
             "This command does not support a session binding.",
@@ -294,6 +295,21 @@ async fn send(
                 delegated: None,
             };
             transport.answer(session, &answer).await
+        }
+        Command::DeclineQuestion { question, turn } => {
+            let expected_incarnation = expected
+                .ok_or_else(|| RequestError::new("Declining requires a bound question."))?;
+            let answer = Wire::Answer(command::AnswerCommand {
+                question,
+                guard: Some(command::AnswerGuard {
+                    expected_incarnation: expected_incarnation.into(),
+                    turn,
+                }),
+                take_control: false,
+                answers: vec![],
+                reason: command::DECLINE_REASON.into(),
+            });
+            transport.command(session, &answer).await.map(drop)
         }
         Command::QuestionOperation(request) => {
             transport.question_operation(&request).await.map(drop)
