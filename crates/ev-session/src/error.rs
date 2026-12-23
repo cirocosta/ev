@@ -128,7 +128,7 @@ pub(crate) fn dirty_as_invalid(error: ev_store::Error) -> SessionError {
 }
 
 /// Keeps store codes, but dirty is a conflict, cancelled is unavailable and JSON errors are bare.
-pub(crate) fn dirty_as_conflict(error: ev_store::Error) -> SessionError {
+pub fn dirty_as_conflict(error: ev_store::Error) -> SessionError {
     match error {
         ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
         ev_store::Error::Conflict(message) | ev_store::Error::Dirty(message) => {

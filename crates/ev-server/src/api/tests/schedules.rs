@@ -437,8 +437,8 @@ async fn discovery_leaves_a_missing_schedules_directory_alone() {
     let state = root.path().join("not-private");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
-    app.schedule_runners
-        .discover(&state, &app.sessions, unix_now())
+    crate::schedules::Runners::new(&state)
+        .discover(&app.sessions, unix_now())
         .unwrap();
     assert!(!state.join("schedules").exists());
     app.sessions.shutdown().unwrap();
@@ -499,5 +499,99 @@ async fn every_schedule_route_asks_who_is_calling() {
             .unwrap();
         assert_eq!(denied.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
     }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn an_ordinary_session_lists_and_runs_its_own_timers_and_tickers() {
+    let (root, mut app) = fixture(true);
+    let mut config = ev_session::Config::new(app.config.state_dir.join("sessions"));
+    config.user_home = root.path().into();
+    config.config_directory = root.path().into();
+    config.runtime = Some(Arc::new(ReportModel));
+    app.shared_mut().sessions = Arc::new(ev_session::Manager::open(config).unwrap());
+    let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
+    let open = || {
+        app.sessions
+            .create(
+                &ev_session::new_id(),
+                root.path().to_str().unwrap(),
+                Vec::new(),
+                Settings {
+                    provider: "test".into(),
+                    model: "schedule-fixture".into(),
+                    permissions: "ask".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap()
+    };
+    let (session, other) = (open(), open());
+    let id = |session: &ev_session::Session| session.info()["id"].as_str().unwrap().to_owned();
+    let now = unix_now();
+    let create = async |id: &str, on: &Value, terms: Value| {
+        let mut body = json!({"id":id.repeat(32),"session":on["id"],"incarnation":on["incarnation"],
+            "revision":1,"instruction":INSTRUCTION});
+        body.as_object_mut()
+            .unwrap()
+            .extend(terms.as_object().unwrap().clone());
+        request(app.clone(), "POST", "/v1/schedules", &body.to_string())
+            .await
+            .status()
+    };
+    let info = session.info();
+    let timer = json!({"first_due":now,"expires":now + 600});
+    let ticker = json!({"first_due":now + 300,"interval":60,"expires":now + 600});
+    let often = json!({"first_due":now + 300,"interval":59,"expires":now + 600});
+    assert_eq!(create("a", &info, timer).await, StatusCode::OK);
+    assert_eq!(create("b", &info, ticker.clone()).await, StatusCode::OK);
+    assert_eq!(create("c", &assistant, ticker).await, StatusCode::OK);
+    assert_eq!(create("d", &info, often).await, StatusCode::BAD_REQUEST);
+    let list = async |of: &str| {
+        let path = format!("/v1/schedules?session={of}");
+        value(request(app.clone(), "GET", &path, "").await).await["schedules"].clone()
+    };
+    let rows = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let rows = list(&id(&session)).await;
+            if rows[0]["history"][0]["observation"]["outcome"]["status"] == "done" {
+                break rows;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the timer should run in its session");
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{rows}");
+    assert_eq!(
+        (&rows[0]["kind"], &rows[0]["state"], &rows[0]["next_run"]),
+        (&json!("timer"), &json!("done"), &Value::Null)
+    );
+    assert_eq!(
+        (&rows[1]["kind"], &rows[1]["state"], &rows[1]["next_run"]),
+        (&json!("ticker"), &json!("active"), &json!(now + 300))
+    );
+    assert_eq!(list(&id(&other)).await, json!([]));
+    let of_assistant = list(assistant["id"].as_str().unwrap()).await;
+    assert_eq!(of_assistant[0]["id"], "c".repeat(32));
+
+    // archived: the ticker ends and says why. it never runs elsewhere.
+    session.close("desk").unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let row = list(&id(&session)).await[1].clone();
+            if row["state"] == "cancelled" {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("archiving should end the ticker");
+    assert_eq!(ended["error"], "its session was archived");
+    assert!(ended["next_run"].is_null());
+    assert!(other.info()["ended"].is_null(), "{}", other.info());
+    app.schedule_runners.shutdown();
     app.sessions.shutdown().unwrap();
 }

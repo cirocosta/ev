@@ -42,6 +42,43 @@ impl IntervalDispatchError {
 }
 
 impl Session {
+    /// Create a schedule this session's runs are granted to. The caller has
+    /// authorized it. The session cannot close until it is stored.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_granted_interval(
+        &self,
+        store: &Store,
+        incarnation: &str,
+        first_due: i64,
+        interval: i64,
+        revision: u64,
+        instruction: String,
+        expires: i64,
+        now: i64,
+    ) -> ev_store::Result<()> {
+        store.create_granted(
+            first_due,
+            interval,
+            revision,
+            instruction,
+            self.id(),
+            incarnation.to_owned(),
+            expires,
+            now,
+            || {
+                let owner = lock(&self.inner);
+                let refuse = |why: &str| Err(ev_store::Error::Conflict(why.into()));
+                if check_loaded(&owner).is_err() || owner.ending() || owner.state.closed {
+                    return refuse("the session is closed or closing");
+                }
+                if owner.state.view.session.incarnation.as_deref() != Some(incarnation) {
+                    return refuse("the session changed; read its incarnation again");
+                }
+                Ok(owner)
+            },
+        )
+    }
+
     /// Attempt one occurrence for an explicitly authorized target. Failures leave
     /// an existing binding intact so a later tick can reconcile it.
     pub(crate) fn tick_interval(

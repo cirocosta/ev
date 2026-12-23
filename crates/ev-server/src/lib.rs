@@ -488,14 +488,15 @@ fn make_app(
         config.state_dir.join("github"),
     ));
     session_config.github = Some(github.clone());
+    let schedule_runners = Arc::new(schedules::Runners::new(&config.state_dir));
+    session_config.schedules = Some(schedule_runners.clone());
     // the background's first pass resumes pending bug reports, so
     // listeners need not wait for it.
     let sessions = Arc::new(ev_session::Manager::open(session_config)?);
-    let schedule_runners = Arc::new(schedules::Runners::default());
     if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         && let Ok(now) = i64::try_from(now.as_secs())
     {
-        schedule_runners.discover(&config.state_dir, &sessions, now)?;
+        schedule_runners.discover(&sessions, now)?;
     }
     let host = Arc::new(host::Cache::default());
     let host_owner = host.clone();

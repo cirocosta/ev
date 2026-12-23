@@ -235,7 +235,7 @@ fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
         }
         let reopened = open(&fixture.root);
         assert_eq!(reopened.loaded_infos().len(), 0);
-        let result = reopened.tick_assistant_interval(&store, 10);
+        let result = reopened.tick_schedule(&store, 10);
         let after = store.read().unwrap().unwrap();
         if matches!(case, "mismatched" | "torn") {
             assert!(result.is_err(), "{case}");
@@ -309,7 +309,7 @@ fn a_binding_in_an_unloaded_open_chapter_is_settled() {
         }
         fixture.manager.shutdown().unwrap();
         let reopened = open(&fixture.root);
-        let tick = reopened.tick_assistant_interval(&store, 10).unwrap();
+        let tick = reopened.tick_schedule(&store, 10).unwrap();
         let after = store.read().unwrap().unwrap();
         assert!(after.bound.is_none(), "{paused}");
         assert_eq!(after.history.len(), 0);
@@ -358,7 +358,7 @@ fn a_bound_run_survives_a_restart_and_a_cancel_counts_it_once() {
         fixture.manager.shutdown().unwrap();
         let reopened = open(&fixture.root);
         for _ in 0..2 {
-            reopened.tick_assistant_interval(&store, 10).unwrap();
+            reopened.tick_schedule(&store, 10).unwrap();
         }
         let after = store.read().unwrap().unwrap();
         assert!(after.bound.is_none(), "{cancelled}");

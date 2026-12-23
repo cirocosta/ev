@@ -3,7 +3,7 @@
 //! The schedule store owns the grant and the manager resolves each chapter.
 use crate::{IntervalDispatchError, Manager};
 use std::{
-    sync::{Arc, Condvar, Mutex, Weak},
+    sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -57,7 +57,7 @@ type Slot = Arc<Mutex<Option<PutOff>>>;
 /// Make one attempt at `now`.
 fn attempt(manager: &Manager, store: &ev_store::interval::Store, now: i64, slot: &Slot) -> Next {
     let tick = manager
-        .tick_assistant_interval(store, now)
+        .tick_schedule(store, now)
         .unwrap_or_else(|error| match error {
             IntervalDispatchError::Busy => Tick::PutOff(error.reason()),
             error => Tick::Failed(error.reason()),
@@ -90,12 +90,13 @@ pub struct IntervalRunner {
 }
 
 impl IntervalRunner {
-    /// One worker follows a schedule ID, never a fixed chapter.
-    pub fn start_assistant(manager: Weak<Manager>, store: ev_store::interval::Store) -> Self {
+    /// One worker follows a schedule, whichever session it runs in.
+    pub fn start(manager: &Manager, store: ev_store::interval::Store) -> Self {
+        let manager = Arc::downgrade(&manager.0);
         let put_off = Slot::default();
         let slot = Arc::clone(&put_off);
         let mut runner = Self::spawn(Duration::from_secs(1), move || {
-            let Some(manager) = manager.upgrade() else {
+            let Some(manager) = manager.upgrade().map(Manager) else {
                 return Next::Retire;
             };
             let now = std::time::SystemTime::now()
@@ -270,13 +271,15 @@ mod tests {
 
     #[test]
     fn a_run_that_is_put_off_says_why() {
-        let on = Scheduled::new();
+        let on = Scheduled::held();
+        let own = crate::tests::input("the person's own");
+        on.session.submit("desk", own).unwrap();
         let store = on.schedule("schedule.json", 10, 100);
         let slot = Slot::default();
         assert_eq!(attempt(&on.manager, &store, 10, &slot), Next::Again);
         let put_off = crate::lock(&slot).clone().unwrap();
         assert_eq!(put_off.at, 10);
-        assert_eq!(put_off.reason, "no open assistant chapter");
+        assert_eq!(put_off.reason, "the session is not idle");
     }
 
     #[test]
@@ -288,8 +291,9 @@ mod tests {
         assert_eq!(*crate::lock(&slot), None);
         // the clock is set right again, and the run is due.
         assert_eq!(attempt(&on.manager, &store, 10, &slot), Next::Again);
-        assert!(crate::lock(&slot).is_some(), "the run was not attempted");
-        store.revoke(&store.read().unwrap().unwrap()).unwrap();
+        let record = store.read().unwrap().unwrap();
+        assert_eq!(record.budget.admitted, 1);
+        store.revoke(&record).unwrap();
         assert_eq!(attempt(&on.manager, &store, 10_000, &slot), Next::Retire);
     }
 

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 mod answer;
 mod archive;
+mod schedule;
 mod submit;
 pub use answer::{
     ANSWER, AnswerReply, AsyncCardAnswer, SessionAnswer, parse_answer, parse_async_card_answer,
@@ -19,6 +20,7 @@ pub use archive::{
     ARCHIVE_APPLY, ARCHIVE_PREVIEW, ArchiveApply, ArchiveFence, ArchivePreview,
     parse_archive_apply, parse_archive_preview,
 };
+pub use schedule::{SCHEDULE, ScheduleRequest, ScheduleTerms, describe_time, parse_schedule};
 pub use submit::{SUBMIT, Submit, SubmitMode, parse_submit};
 
 pub const SELF: &str = "session_self";
@@ -45,6 +47,7 @@ pub fn is_session_tool(name: &str) -> bool {
             | ANSWER
             | ARCHIVE_PREVIEW
             | ARCHIVE_APPLY
+            | SCHEDULE
             | ATTENTION
             | CONTEXT
     )
@@ -492,6 +495,7 @@ pub fn definitions() -> Vec<ToolSpec> {
         answer::definition(),
         archive_preview,
         archive_apply,
+        schedule::definition(),
         spec(
             UPDATE,
             "Save explicit metadata for this session, or (standing assistant only) supply edits for a bounded batch of exact local targets. Omitted fields remain unchanged. A chat summary request is not authority to save metadata. Delegated edits require controller approval of the exact batch, including any human-set title replacement. Use the incarnation and supplied-field revisions from inspection, and the target journal cursor covered by the summary. Keep the same operation ID and identical arguments to reconcile an uncertain write; do not refresh guards or reissue it under a new ID. Report per-session outcomes.",
@@ -659,6 +663,7 @@ mod tests {
             INSPECT,
             LIST,
             READ,
+            SCHEDULE,
             SELF,
             SEND,
             SUBMIT,

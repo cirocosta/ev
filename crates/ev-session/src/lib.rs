@@ -20,9 +20,9 @@ pub mod github;
 mod goals;
 mod input;
 mod interval_admission;
-mod interval_chapter;
 mod interval_history;
 pub mod interval_runner;
+mod interval_target;
 pub mod jira;
 mod journal;
 mod labels;
@@ -42,6 +42,7 @@ mod questions;
 mod read_budget;
 mod runtime;
 mod save_attachment;
+pub mod schedules;
 mod session_update;
 pub(crate) use read_budget::ReadBudget;
 mod summaries;
@@ -117,6 +118,7 @@ pub struct Config {
     pub tool_extensions: Option<ToolExtensions>,
     pub github: Option<Arc<github::Service>>,
     pub remote_children: Option<Arc<dyn RemoteChildren>>,
+    pub schedules: Option<Arc<dyn schedules::Schedules>>,
     pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     /// The authoritative owner domain, when configured by the server.
     pub owner_domain: Option<ev_protocol::OwnerDomain>,
@@ -158,6 +160,7 @@ impl Config {
             tool_extensions: None,
             github: None,
             remote_children: None,
+            schedules: None,
             machine: None,
             owner_domain: None,
             archive_terminal_idle: None,

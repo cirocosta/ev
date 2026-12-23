@@ -2406,7 +2406,7 @@ async fn schedule_revise_is_revision_guarded_and_replayable() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // every refusal, then the grant
-async fn schedule_creation_requires_the_observed_assistant() {
+async fn schedule_creation_requires_the_observed_session() {
     let (_root, app) = fixture(true);
     // a schedule may last a year at most, so these follow the clock.
     let base = unix_now() + 3600;
@@ -2447,7 +2447,7 @@ async fn schedule_creation_requires_the_observed_assistant() {
         request(app.clone(), "POST", "/v1/schedules", &body.to_string())
             .await
             .status(),
-        StatusCode::CONFLICT
+        StatusCode::NOT_FOUND
     );
     body = correct.clone();
     body["incarnation"] = json!("b".repeat(32));

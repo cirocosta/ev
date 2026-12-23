@@ -1,10 +1,13 @@
-//! Resolve a schedule's standing assistant without creating or repairing chapters.
+//! Resolve the session a schedule's next run goes to, without creating or
+//! repairing one. A schedule stays with its session. The assistant is the
+//! exception, as its conversation goes on in the next chapter.
+use crate::assistant::is_assistant;
 use crate::input::{check_resubmitted_input, recorded};
 use crate::interval_admission::bound_input;
 use crate::interval_runner::Tick;
 use crate::{
-    Admission, IntervalDispatchError as DispatchError, Manager, Result, Session, SessionError,
-    check_loaded, journal::Journal, lock,
+    Admission, ErrorCode, IntervalDispatchError as DispatchError, Manager, Result, Session,
+    SessionError, check_loaded, journal::Journal, lock, text,
 };
 use ev_protocol::{Assistant, AuthoritativeState};
 use ev_store::interval::{AdmissionReceipt, Binding, Record, Store};
@@ -13,15 +16,17 @@ use std::sync::Arc;
 /// Upper bound on verified history a worker will traverse in one attempt.
 const MAX_EDGES: usize = 64;
 
-struct ClosedChapter {
-    assistant: Assistant,
+struct ClosedTarget {
+    /// The chapter it is, when it was the assistant.
+    assistant: Option<Assistant>,
     incarnation: String,
     receipt: Option<AdmissionReceipt>,
 }
 
 impl Manager {
-    /// Resolver and journal errors defer without allocating a new input ID.
-    pub(crate) fn tick_assistant_interval(
+    /// Try the schedule at `now`. Resolver and journal errors defer without
+    /// allocating a new input ID.
+    pub(crate) fn tick_schedule(
         &self,
         store: &Store,
         now: i64,
@@ -41,12 +46,32 @@ impl Manager {
             self.reconcile_inactive(store, &record, now)?;
             return Ok(Tick::Waiting);
         }
-        // Avoid listing chapters on every poll of a schedule not yet due.
+        // Most polls find nothing due: they must not read a session's file.
         if record.bound.is_none()
+            && self.loaded(old).is_none_or(|session| !session.is_closed())
             && record.interval.pending().is_none()
             && record.interval.next_due().is_none_or(|due| now < due)
         {
             return Ok(Tick::Waiting);
+        }
+        let row = match self.listed(old) {
+            Ok(row) => row,
+            Err(error) if error.code == ErrorCode::NotFound => {
+                store.end(&record, "its session was deleted")?;
+                return Ok(Tick::Retire);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !is_assistant(&row) {
+            if text(&row, "status") == "closed" {
+                return self.end_schedule(store, &record, now);
+            }
+            let session = self.get(old)?;
+            if session.is_closed() {
+                return self.end_schedule(store, &record, now);
+            }
+            session.tick_interval(store, old_incarnation, revision, now)?;
+            return Ok(Tick::Ran);
         }
         let Some(current) = self.current_assistant_chapter()? else {
             return Ok(Tick::PutOff("no open assistant chapter".into()));
@@ -74,6 +99,22 @@ impl Manager {
         Ok(Tick::Ran)
     }
 
+    /// End the schedule of an archived session, once a run its journal may
+    /// already hold is settled.
+    fn end_schedule(
+        &self,
+        store: &Store,
+        record: &Record,
+        now: i64,
+    ) -> std::result::Result<Tick, DispatchError> {
+        if record.bound.is_some() {
+            self.reconcile_inactive(store, record, now)?;
+            return Ok(Tick::Waiting);
+        }
+        store.end(record, "its session was archived")?;
+        Ok(Tick::Retire)
+    }
+
     fn verify_successor(
         &self,
         mut next: Assistant,
@@ -85,8 +126,11 @@ impl Manager {
             let previous = next.previous.as_deref().ok_or_else(|| {
                 SessionError::conflict("assistant chain does not reach schedule target")
             })?;
-            let chapter = self.closed_chapter(previous, binding.filter(|_| previous == old))?;
-            if chapter.assistant.chapter.checked_add(1) != Some(next.chapter) {
+            let chapter = self.closed_target(previous, binding.filter(|_| previous == old))?;
+            let assistant = chapter.assistant.ok_or_else(|| {
+                SessionError::conflict("historical target is not an assistant chapter")
+            })?;
+            if assistant.chapter.checked_add(1) != Some(next.chapter) {
                 return Err(SessionError::conflict(
                     "assistant chapter chain is discontinuous",
                 ));
@@ -99,14 +143,14 @@ impl Manager {
                 }
                 return Ok(chapter.receipt);
             }
-            next = chapter.assistant;
+            next = assistant;
         }
         Err(SessionError::conflict(
             "assistant chapter chain exceeds the verification bound",
         ))
     }
 
-    fn closed_chapter(&self, id: &str, binding: Option<&Binding>) -> Result<ClosedChapter> {
+    fn closed_target(&self, id: &str, binding: Option<&Binding>) -> Result<ClosedTarget> {
         crate::validate_id(id)?;
         if let Some(session) = self.loaded(id) {
             let owner = lock(&session.inner);
@@ -114,7 +158,7 @@ impl Manager {
             let mut chapter = closed_identity(&owner.state, id)?;
             if owner.journal.pending() {
                 return Err(SessionError::unavailable(
-                    "historical assistant has pending storage",
+                    "the closed session has pending storage",
                 ));
             }
             if let Some(binding) = binding {
@@ -184,11 +228,12 @@ impl Manager {
         };
         let session = match self.loaded(&binding.session) {
             Some(session) => Some(session),
-            // an open chapter is not proof of anything until it is loaded,
+            // an open session is not proof of anything until it is loaded,
             // as after a restart; a closed one is read from disk below.
-            None => self
-                .current_assistant_chapter()?
-                .filter(|chapter| chapter.id() == binding.session),
+            None if text(&*self.listed(&binding.session)?, "status") != "closed" => {
+                Some(self.get(&binding.session)?)
+            }
+            None => None,
         };
         let receipt = if let Some(session) = &session {
             let owner = lock(&session.inner);
@@ -202,13 +247,13 @@ impl Manager {
             .as_ref()
             .map(Admission::schedule_receipt)
         } else {
-            let chapter = self.closed_chapter(&binding.session, Some(binding))?;
-            if chapter.incarnation != binding.incarnation {
+            let closed = self.closed_target(&binding.session, Some(binding))?;
+            if closed.incarnation != binding.incarnation {
                 return Err(DispatchError::Admission(SessionError::conflict(
-                    "historical assistant incarnation changed",
+                    "the closed session's incarnation changed",
                 )));
             }
-            chapter.receipt
+            closed.receipt
         };
         if let Some(receipt) = receipt {
             store.complete(record, binding, receipt)?;
@@ -245,24 +290,123 @@ fn observe_chapter(session: &Arc<Session>) -> Result<(String, String, Assistant)
     Ok((view.id.clone(), incarnation, assistant))
 }
 
-fn closed_identity(state: &AuthoritativeState, id: &str) -> Result<ClosedChapter> {
+fn closed_identity(state: &AuthoritativeState, id: &str) -> Result<ClosedTarget> {
     let session = &state.view.session;
     if !state.closed || state.delete.is_some() || session.id != id {
-        return Err(SessionError::conflict(
-            "historical assistant is not durably closed",
-        ));
+        return Err(SessionError::conflict("the session is not durably closed"));
     }
-    let assistant = session
-        .assistant
-        .clone()
-        .ok_or_else(|| SessionError::conflict("historical target is not an assistant chapter"))?;
     let incarnation = session
         .incarnation
         .clone()
-        .ok_or_else(|| SessionError::conflict("historical assistant incarnation is unavailable"))?;
-    Ok(ClosedChapter {
-        assistant,
+        .ok_or_else(|| SessionError::conflict("the session's incarnation is unavailable"))?;
+    Ok(ClosedTarget {
+        assistant: session.assistant.clone(),
         incarnation,
         receipt: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::schedules::Scheduled;
+    use crate::tests::wait;
+
+    /// A timer in an ordinary session, due at 10 and valid until 1000.
+    fn timer(on: &Scheduled) -> Store {
+        let store = Store::open(on.root.join("timer.json"));
+        on.session
+            .create_granted_interval(&store, &on.incarnation, 10, 0, 1, "check".into(), 1000, 0)
+            .unwrap();
+        store
+    }
+
+    fn admitted(store: &Store) -> u32 {
+        store.read().unwrap().unwrap().budget.admitted
+    }
+
+    #[test]
+    fn a_timer_in_an_ordinary_session_waits_for_it_and_runs_there_once() {
+        let on = Scheduled::held();
+        let store = timer(&on);
+        assert_eq!(on.manager.tick_schedule(&store, 9).unwrap(), Tick::Waiting);
+        on.session
+            .submit("desk", crate::tests::input("the person's own"))
+            .unwrap();
+        let busy = on.manager.tick_schedule(&store, 10);
+        assert!(matches!(busy, Err(DispatchError::Busy)));
+        on.release();
+        wait(|| lock(&on.session.inner).state.turn.is_none());
+        assert_eq!(on.manager.tick_schedule(&store, 500).unwrap(), Tick::Ran);
+        let record = store.read().unwrap().unwrap();
+        assert_eq!(record.history[0].session, on.session.id());
+        assert_eq!(record.state(500), "done");
+        assert_eq!(on.manager.tick_schedule(&store, 501).unwrap(), Tick::Retire);
+        assert_eq!(admitted(&store), 1);
+    }
+
+    #[test]
+    fn a_timer_due_while_the_server_was_down_runs_after_the_restart() {
+        let on = Scheduled::new();
+        let store = timer(&on);
+        let id = on.session.id();
+        let mut config = crate::Config::clone(&on.manager.config);
+        // a new manager starts services of its own.
+        config.bugs = None;
+        on.manager.shutdown().unwrap();
+        let reopened = Manager::open(config).unwrap();
+        assert!(reopened.loaded(&id).is_none());
+        assert_eq!(reopened.tick_schedule(&store, 700).unwrap(), Tick::Ran);
+        assert_eq!(admitted(&store), 1);
+        reopened.shutdown().unwrap();
+    }
+
+    #[test]
+    fn an_archived_session_ends_its_schedule_before_it_is_due() {
+        let on = Scheduled::new();
+        let store = timer(&on);
+        on.session.close("desk").unwrap();
+        assert_eq!(on.manager.tick_schedule(&store, 1).unwrap(), Tick::Retire);
+        let record = store.read().unwrap().unwrap();
+        assert_eq!(record.ended(), Some("its session was archived"));
+        assert_eq!(record.budget.admitted, 0);
+        // a new one is refused with the reason.
+        let other = Store::open(on.root.join("other.json"));
+        let refused = on.session.create_granted_interval(
+            &other,
+            &on.incarnation,
+            10,
+            0,
+            1,
+            "check".into(),
+            1000,
+            0,
+        );
+        assert!(refused.unwrap_err().to_string().contains("closed"));
+    }
+
+    #[test]
+    fn an_archive_after_binding_settles_the_run_before_it_ends_the_schedule() {
+        let on = Scheduled::new();
+        let store = timer(&on);
+        on.bind(&store, 10);
+        on.session.close("desk").unwrap();
+        assert_eq!(on.manager.tick_schedule(&store, 10).unwrap(), Tick::Waiting);
+        assert_eq!(store.read().unwrap().unwrap().bound, None);
+        assert_eq!(on.manager.tick_schedule(&store, 11).unwrap(), Tick::Retire);
+        assert!(store.read().unwrap().unwrap().ended().is_some());
+    }
+
+    #[test]
+    fn a_deleted_session_ends_its_schedule() {
+        let on = Scheduled::new();
+        let store = timer(&on);
+        on.session.close("desk").unwrap();
+        on.manager.delete(&on.session.id()).unwrap();
+        assert_eq!(on.manager.tick_schedule(&store, 10).unwrap(), Tick::Retire);
+        assert_eq!(
+            store.read().unwrap().unwrap().ended(),
+            Some("its session was deleted")
+        );
+    }
 }

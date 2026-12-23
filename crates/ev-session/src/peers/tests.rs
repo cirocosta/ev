@@ -3969,3 +3969,82 @@ fn closed_legacy_parent_recovery_does_not_submit_an_unaccepted_child_task() {
     thread::sleep(Duration::from_millis(100));
     assert_eq!(kinds(&child, "input"), [] as [Value; 0]);
 }
+
+/// Records what a session's own tool asked the server to do.
+#[derive(Default)]
+struct Asked(Mutex<Vec<(String, String, crate::schedules::ScheduleTerms)>>);
+impl crate::schedules::Schedules for Asked {
+    fn check(&self, _: &crate::schedules::ScheduleTerms, _: i64) -> Result<()> {
+        Ok(())
+    }
+    fn create(
+        &self,
+        _: &Manager,
+        session: &str,
+        id: &str,
+        terms: crate::schedules::ScheduleTerms,
+    ) -> Result<()> {
+        lock(&self.0).push((session.into(), id.into(), terms));
+        Ok(())
+    }
+    fn list(&self, _: &Manager, _: &str) -> Result<Vec<Value>> {
+        Ok(Vec::new())
+    }
+    fn control(
+        &self,
+        _: &Manager,
+        _: &str,
+        _: &str,
+        _: crate::schedules::ScheduleControl,
+    ) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_session_schedules_itself_only_when_a_person_approves() {
+    let asked = Arc::new(Asked::default());
+    let schedules = asked.clone();
+    let fixture = Fixture::with(|config| config.schedules = Some(schedules));
+    let session = fixture.session("planner", &new_id(), None);
+    let propose = |call_id: &str, message: Input| {
+        let timer = json!({"action":"create","instruction":"check the rollout","in_seconds":600});
+        fixture
+            .script("planner")
+            .reply(call(call_id, "session_schedule", timer));
+        session.submit("client", message).unwrap();
+    };
+    propose("denied", input("check it in ten minutes"));
+    let approval = decide(&session, false);
+    assert_eq!(approval["required"], true, "{approval}");
+    assert!(approval.to_string().contains("check the rollout"));
+    idle_after_turns(&session, 1);
+    assert!(lock(&asked.0).is_empty());
+
+    propose("approved", input("yes, do"));
+    decide(&session, true);
+    idle_after_turns(&session, 2);
+    let created = lock(&asked.0).clone();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].0, session.id());
+    assert!(text(&result_of(&session, "approved"), "text").contains(&created[0].1));
+
+    // a scheduled run cannot arrange more of them, and nobody is asked.
+    let nested = json!({"action":"create","instruction":"again","in_seconds":600});
+    fixture
+        .script("planner")
+        .reply(call("nested", "session_schedule", nested));
+    let directory = fixture.root.join("schedules");
+    ev_store::fs::private_dir(&directory).unwrap();
+    let store = ev_store::interval::Store::open(directory.join("timer.json"));
+    let incarnation = text(&session.info(), "incarnation").to_owned();
+    session
+        .create_granted_interval(&store, &incarnation, 10, 0, 1, "check".into(), 100, 0)
+        .unwrap();
+    session.tick_interval(&store, &incarnation, 1, 10).unwrap();
+    idle_after_turns(&session, 3);
+    let refused = result_of(&session, "nested");
+    assert_eq!(refused["failed"], true, "{refused}");
+    assert!(text(&refused, "text").contains("scheduled run"));
+    assert_eq!(lock(&asked.0).len(), 1);
+}

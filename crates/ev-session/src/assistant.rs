@@ -158,47 +158,6 @@ impl Manager {
 }
 
 impl Session {
-    /// Create a granted schedule for this exact open assistant chapter.
-    /// The caller must separately authorize the grant and resolve the current
-    /// chapter. Rollover cannot close this chapter until publication finishes.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_granted_interval(
-        &self,
-        store: &ev_store::interval::Store,
-        incarnation: &str,
-        first_due: i64,
-        interval: i64,
-        revision: u64,
-        instruction: String,
-        expires: i64,
-        now: i64,
-    ) -> ev_store::Result<()> {
-        store.create_granted(
-            first_due,
-            interval,
-            revision,
-            instruction,
-            self.id(),
-            incarnation.to_owned(),
-            expires,
-            now,
-            || {
-                let owner = lock(&self.inner);
-                if crate::check_loaded(&owner).is_err()
-                    || owner.ending()
-                    || owner.state.closed
-                    || owner.state.view.session.assistant.is_none()
-                    || owner.state.view.session.incarnation.as_deref() != Some(incarnation)
-                {
-                    return Err(ev_store::Error::Conflict(
-                        "assistant chapter is not the expected open incarnation".into(),
-                    ));
-                }
-                Ok(owner)
-            },
-        )
-    }
-
     /// Closes this chapter when it is over `limit` and nothing in it is
     /// running or waiting, but for a question that waited too long. Answers
     /// whether it is closed.

@@ -605,14 +605,20 @@ impl Session {
         specs.extend(
             ev_tools::sessions::definitions()
                 .into_iter()
-                .filter(|tool| {
-                    !matches!(
-                        tool.name.as_str(),
-                        ev_tools::sessions::SUBMIT
-                            | ev_tools::sessions::ANSWER
-                            | ev_tools::sessions::ARCHIVE_PREVIEW
-                            | ev_tools::sessions::ARCHIVE_APPLY
-                    ) || (!read_only && session["assistant"].is_object())
+                .filter(|tool| match tool.name.as_str() {
+                    ev_tools::sessions::SUBMIT
+                    | ev_tools::sessions::ANSWER
+                    | ev_tools::sessions::ARCHIVE_PREVIEW
+                    | ev_tools::sessions::ARCHIVE_APPLY => {
+                        !read_only && session["assistant"].is_object()
+                    }
+                    // a subagent works for its parent, not for a person.
+                    ev_tools::sessions::SCHEDULE => {
+                        !read_only
+                            && !session["parent"].is_object()
+                            && self.config.schedules.is_some()
+                    }
+                    _ => true,
                 }),
         );
         if !pod && self.config.bugs.is_some() {

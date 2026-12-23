@@ -70,6 +70,7 @@ impl Session {
                     Err(error) => ToolResult::failure(error),
                 };
             }
+            args::SCHEDULE => self.schedule_tool(call, cancel),
             args::ATTENTION => args::parse_empty(value)
                 .map_err(tool_error)
                 .map(|()| self.attention()),

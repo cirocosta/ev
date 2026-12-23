@@ -159,6 +159,7 @@ pub const CODEMODE_FORBIDDEN: &[&str] = &[
     "session_answer",
     "session_archive_preview",
     "session_archive_apply",
+    "session_schedule",
     "session_attention",
     "session_context",
     "session_update",

@@ -1,13 +1,16 @@
-//! Interval schedules: where they are stored, their workers and their routes.
+//! Timers and tickers: where they are stored, their workers and their routes.
 
 use crate::error::ServerError;
+use crate::routes::{Call, Reply, json_response};
 use ev_session::{
-    Manager,
+    Manager, SessionError,
     interval_runner::{IntervalRunner, PutOff},
+    schedules::{ScheduleControl, ScheduleTerms, Schedules, store_error},
 };
 use ev_store::interval::{Record, Store};
-use std::path::Path;
-use std::sync::Arc;
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 /// Allocate the stable store location beneath an existing private state directory.
 /// The state directory and its ancestors must already be durable.
@@ -31,9 +34,9 @@ const MAX_ACTIVE: usize = 32;
 const MAX_LIFETIME_DAYS: i64 = 366;
 
 fn check_terms(interval: i64, expires: i64, now: i64) -> ev_store::Result<()> {
-    if interval < MIN_INTERVAL {
+    if interval != 0 && interval < MIN_INTERVAL {
         return Err(ev_store::Error::Invalid(format!(
-            "a schedule runs at most once every {MIN_INTERVAL} seconds; raise the interval to at least {MIN_INTERVAL} seconds"
+            "a ticker runs at most once every {MIN_INTERVAL} seconds; raise the interval to at least {MIN_INTERVAL} seconds"
         )));
     }
     if expires.saturating_sub(now) > MAX_LIFETIME_DAYS * 86_400 {
@@ -44,84 +47,132 @@ fn check_terms(interval: i64, expires: i64, now: i64) -> ev_store::Result<()> {
     Ok(())
 }
 
-/// Records that can still run. An unreadable one cannot.
-fn active(state_dir: &Path, now: i64) -> ev_store::Result<usize> {
-    let Some(directory) = passive_directory(state_dir)? else {
-        return Ok(0);
-    };
-    let mut count = 0;
-    for entry in std::fs::read_dir(directory)? {
-        let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "json")
-            && let Ok(Some(record)) = Store::open(path).read()
-            && record.active_target(now).is_some()
-        {
-            count += 1;
-        }
-    }
-    Ok(count)
-}
-
+/// The schedules of this server and a worker for each that can still run.
 pub(crate) struct Runners {
-    state: std::sync::Mutex<Option<std::collections::HashMap<String, IntervalRunner>>>,
+    state_dir: PathBuf,
+    state: std::sync::Mutex<Option<HashMap<String, IntervalRunner>>>,
     /// Held from counting the active schedules until a new one is stored.
     creating: std::sync::Mutex<()>,
 }
 
-impl Default for Runners {
-    fn default() -> Self {
+impl Runners {
+    pub(crate) fn new(state_dir: &Path) -> Self {
         Self {
-            state: std::sync::Mutex::new(Some(std::collections::HashMap::new())),
+            state_dir: state_dir.into(),
+            state: std::sync::Mutex::new(Some(HashMap::new())),
             creating: std::sync::Mutex::new(()),
         }
     }
-}
 
-impl Runners {
-    pub(crate) fn discover(
-        &self,
-        state_dir: &Path,
-        manager: &Arc<Manager>,
-        now: i64,
-    ) -> ev_store::Result<()> {
-        let directory = state_dir.join("schedules");
-        if !directory.exists() {
-            return Ok(());
-        }
-        ev_store::fs::check_private_dir(&directory)?;
-        // The allocating helper previously checked this for every ID. Keep
-        // the same refusal to recover grants from an invalid state directory.
-        if let Err(error) = ev_store::fs::check_private_dir(state_dir) {
-            eprintln!("ev: could not resume schedules: {error}");
-            return Ok(());
-        }
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
-                continue;
-            };
-            if !ev_protocol::peer::valid_session(id) {
-                continue;
+    /// Start the workers of the schedules stored before a restart.
+    pub(crate) fn discover(&self, manager: &Manager, now: i64) -> ev_store::Result<()> {
+        // creating a schedule checks the state directory for every ID. Refuse
+        // the same way to recover grants from one that is not private.
+        let directory = match passive_directory(&self.state_dir) {
+            Ok(None) => return Ok(()),
+            Ok(Some(directory)) => directory,
+            Err(error) => {
+                if self.state_dir.join("schedules").exists() {
+                    eprintln!("ev: could not resume schedules: {error}");
+                }
+                return Ok(());
             }
-            // The directory already exists. Discovery must not allocate or
-            // sync it again for every retained record.
-            if let Err(error) = self.start(id, manager, Store::open(entry.path()), now) {
+        };
+        for id in schedule_ids(&directory)? {
+            if let Err(error) = self.start(&id, manager, open(&directory, &id), now) {
                 eprintln!("ev: could not resume schedule {id}: {error}");
             }
         }
         Ok(())
     }
 
-    fn start(
-        &self,
-        id: &str,
-        manager: &Arc<Manager>,
-        store: Store,
-        now: i64,
-    ) -> ev_store::Result<bool> {
+    /// Store one schedule for `session`, as a person approved it.
+    fn create(&self, manager: &Manager, request: Create, now: i64) -> Result<(), SessionError> {
+        let store = store(&self.state_dir, &request.id).map_err(store_error)?;
+        let replayed = store
+            .creation_replay(
+                request.first_due,
+                request.interval,
+                request.revision,
+                &request.instruction,
+                &request.session,
+                &request.incarnation,
+                request.expires,
+            )
+            .map_err(store_error)?;
+        if !replayed {
+            let session = manager.get(&request.session)?;
+            check_terms(request.interval, request.expires, now).map_err(store_error)?;
+            let _creating = self.creating.lock().unwrap();
+            self.check_room(now).map_err(store_error)?;
+            session
+                .create_granted_interval(
+                    &store,
+                    &request.incarnation,
+                    request.first_due,
+                    request.interval,
+                    request.revision,
+                    request.instruction,
+                    request.expires,
+                    now,
+                )
+                .map_err(store_error)?;
+        }
+        self.start(&request.id, manager, store, now)
+            .map_err(store_error)?;
+        Ok(())
+    }
+
+    /// Refuse one more schedule than the server runs. An unreadable record
+    /// cannot run.
+    fn check_room(&self, now: i64) -> ev_store::Result<()> {
+        let Some(directory) = passive_directory(&self.state_dir)? else {
+            return Ok(());
+        };
+        let active = schedule_ids(&directory)?
+            .iter()
+            .filter(|id| {
+                matches!(open(&directory, id).read(),
+                    Ok(Some(record)) if matches!(record.state(now), "active" | "paused"))
+            })
+            .count();
+        if active >= MAX_ACTIVE {
+            return Err(ev_store::Error::Conflict(format!(
+                "there are already {MAX_ACTIVE} active schedules; cancel one first"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Open a stored schedule without creating storage for an unknown one.
+    fn existing(&self, id: &str) -> ev_store::Result<(Store, Record)> {
+        if !ev_protocol::peer::valid_session(id) {
+            return Err(ev_store::Error::Invalid("invalid schedule id".into()));
+        }
+        let missing = || ev_store::Error::NotFound("schedule not found".into());
+        let directory = passive_directory(&self.state_dir)?.ok_or_else(missing)?;
+        let store = open(&directory, id);
+        let record = store.read()?.ok_or_else(missing)?;
+        Ok((store, record))
+    }
+
+    fn resume(&self, manager: &Manager, id: &str, revision: u64, now: i64) -> ev_store::Result<()> {
+        let (store, record) = self.existing(id)?;
+        if record
+            .active_target(now)
+            .is_none_or(|(_, _, current)| current != revision)
+        {
+            return Err(ev_store::Error::Conflict(
+                "schedule target or grant changed".into(),
+            ));
+        }
+        if !self.start(id, manager, store.clone(), now)? {
+            return Err(unavailable());
+        }
+        store.set_paused(&record, revision, false, now)
+    }
+
+    fn start(&self, id: &str, manager: &Manager, store: Store, now: i64) -> ev_store::Result<bool> {
         let mut state = self.state.lock().unwrap();
         let Some(runners) = state.as_mut() else {
             return Ok(false);
@@ -139,15 +190,15 @@ impl Runners {
     }
 
     fn ensure_worker(
-        runners: &mut std::collections::HashMap<String, IntervalRunner>,
+        runners: &mut HashMap<String, IntervalRunner>,
         id: &str,
-        manager: &Arc<Manager>,
+        manager: &Manager,
         store: Store,
     ) -> Option<IntervalRunner> {
         if runners.get(id).is_some_and(IntervalRunner::wake) {
             return None;
         }
-        let runner = IntervalRunner::start_assistant(Arc::downgrade(manager), store);
+        let runner = IntervalRunner::start(manager, store);
         // Drop the retired worker outside the registry lock, since Drop joins.
         runners.insert(id.to_owned(), runner)
     }
@@ -155,15 +206,13 @@ impl Runners {
     fn revise(
         &self,
         id: &str,
-        manager: &Arc<Manager>,
+        manager: &Manager,
         store: Store,
         edit: ev_store::interval::Revision,
         now: i64,
-    ) -> Result<u64, ServerError> {
+    ) -> ev_store::Result<u64> {
         let mut state = self.state.lock().unwrap();
-        let runners = state
-            .as_mut()
-            .ok_or_else(|| ServerError::conflict("schedule runner is unavailable"))?;
+        let runners = state.as_mut().ok_or_else(unavailable)?;
         // Shutdown takes this registry before stopping its workers. A new
         // edit cannot commit after shutdown wins the fence.
         let revision = store.revise(edit, now)?;
@@ -184,11 +233,7 @@ impl Runners {
 
     #[cfg(test)]
     pub(crate) fn count(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map_or(0, std::collections::HashMap::len)
+        self.state.lock().unwrap().as_ref().map_or(0, HashMap::len)
     }
 
     pub(crate) fn shutdown(&self) {
@@ -197,7 +242,75 @@ impl Runners {
     }
 }
 
-fn passive_directory(state: &Path) -> ev_store::Result<Option<std::path::PathBuf>> {
+/// What a session's own tool does with its schedules.
+impl Schedules for Runners {
+    fn check(&self, terms: &ScheduleTerms, now: i64) -> Result<(), SessionError> {
+        check_terms(terms.interval, terms.expires, now)
+            .and_then(|()| self.check_room(now))
+            .map_err(store_error)
+    }
+
+    fn create(
+        &self,
+        manager: &Manager,
+        session: &str,
+        id: &str,
+        terms: ScheduleTerms,
+    ) -> Result<(), SessionError> {
+        let incarnation = manager.get(session)?.info()["incarnation"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let request = Create {
+            id: id.into(),
+            session: session.into(),
+            incarnation,
+            first_due: terms.first_due,
+            interval: terms.interval,
+            revision: 1,
+            instruction: terms.instruction,
+            expires: terms.expires,
+        };
+        Runners::create(self, manager, request, epoch()?)
+    }
+
+    fn list(&self, manager: &Manager, session: &str) -> Result<Vec<Value>, SessionError> {
+        Ok(self.page(manager, "", Some(session), epoch()?)?.0)
+    }
+
+    fn control(
+        &self,
+        manager: &Manager,
+        session: &str,
+        id: &str,
+        control: ScheduleControl,
+    ) -> Result<(), SessionError> {
+        let (store, record) = self.existing(id).map_err(store_error)?;
+        // another session's schedule looks like none at all.
+        if !record
+            .terms()
+            .is_some_and(|(_, owner, _)| manager.shares_schedules(owner, session))
+        {
+            return Err(SessionError::new(
+                ev_session::ErrorCode::NotFound,
+                "this session has no such schedule",
+            ));
+        }
+        let revision = record.interval.revision();
+        match control {
+            ScheduleControl::Cancel => store.revoke(&record),
+            ScheduleControl::Pause => store.set_paused(&record, revision, true, 0),
+            ScheduleControl::Resume => self.resume(manager, id, revision, epoch()?),
+        }
+        .map_err(store_error)
+    }
+}
+
+fn unavailable() -> ev_store::Error {
+    ev_store::Error::Conflict("schedule runner is unavailable".into())
+}
+
+fn passive_directory(state: &Path) -> ev_store::Result<Option<PathBuf>> {
     ev_store::fs::check_private_dir(state)?;
     let directory = state.join("schedules");
     match ev_store::fs::check_private_dir(&directory) {
@@ -206,34 +319,41 @@ fn passive_directory(state: &Path) -> ev_store::Result<Option<std::path::PathBuf
     }
 }
 
-fn not_found() -> ServerError {
-    ServerError::not_found("schedule not found")
-}
-
-/// Open a stored schedule without creating storage for an unknown one.
-fn existing(state_dir: &Path, id: &str) -> Result<(Store, Record), ServerError> {
-    if !ev_protocol::peer::valid_session(id) {
-        return Err(ev_store::Error::Invalid("invalid schedule id".into()).into());
+/// The stored schedules, in the order pages list them.
+fn schedule_ids(directory: &Path) -> ev_store::Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    for entry in std::fs::read_dir(directory)? {
+        if let Some(id) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_suffix(".json"))
+            && ev_protocol::peer::valid_session(id)
+        {
+            ids.insert(id.to_owned());
+        }
     }
-    let directory = passive_directory(state_dir)?.ok_or_else(not_found)?;
-    let store = Store::open(directory.join(format!("{id}.json")));
-    let record = store.read()?.ok_or_else(not_found)?;
-    Ok((store, record))
+    Ok(ids)
 }
 
-fn current_time() -> Result<i64, ServerError> {
+fn open(directory: &Path, id: &str) -> Store {
+    Store::open(directory.join(format!("{id}.json")))
+}
+
+fn epoch() -> Result<i64, SessionError> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .ok_or_else(|| ServerError::internal("system clock out of range"))
+        .ok_or_else(|| SessionError::unavailable("system clock out of range"))
 }
 
-fn status_row(id: &str, record: &Record, now: i64, put_off: Option<&PutOff>) -> serde_json::Value {
+fn status_row(id: &str, record: &Record, now: i64, put_off: Option<&PutOff>) -> Value {
     let terms = record.terms();
     let state = record.state(now);
-    serde_json::json!({
+    let timer = record.interval.is_timer();
+    let mut row = json!({
         "id": id,
+        "kind": if timer { "timer" } else { "ticker" },
         "state": state,
         "instruction": terms.map(|terms| terms.0),
         "session": terms.map(|terms| terms.1),
@@ -244,84 +364,114 @@ fn status_row(id: &str, record: &Record, now: i64, put_off: Option<&PutOff>) -> 
         "next_run": record.next_run(now),
         // a schedule that is paused or over is not waiting for the session.
         "put_off": put_off.filter(|_| state == "active"),
-    })
+    });
+    if let Some(reason) = record.ended() {
+        row["error"] = json!(reason);
+    }
+    row
 }
 
-pub(crate) fn list(call: &crate::routes::Call) -> crate::routes::Reply {
-    const PAGE: usize = 64;
-    let after = call.query("after");
-    if !after.is_empty() && !ev_protocol::peer::valid_session(after) {
-        return Err(ev_store::Error::Invalid("invalid schedule cursor".into()).into());
-    }
-    let now = current_time()?;
-    let mut rows = Vec::new();
-    let mut next_after = None;
-    if let Some(directory) = passive_directory(&call.app.config.state_dir)? {
-        let mut ids = std::collections::BTreeSet::new();
-        for entry in std::fs::read_dir(&directory).map_err(ev_store::Error::from)? {
-            let entry = entry.map_err(ev_store::Error::from)?;
-            let name = entry.file_name();
-            if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
-                && id > after
-                && ev_protocol::peer::valid_session(id)
-                // Do not stat or inspect records which cannot enter this page.
-                && (ids.len() <= PAGE || ids.last().is_some_and(|last: &String| id < last.as_str()))
-                && !Store::open(entry.path()).has_deleted_marker()
-            {
-                ids.insert(id.to_owned());
-                if ids.len() > PAGE + 1 {
-                    ids.pop_last();
-                }
+/// The recent runs with what the journals say came of them.
+fn history(manager: &Manager, record: &Record) -> Value {
+    record
+        .history
+        .iter()
+        .zip(manager.interval_history(&record.history))
+        .map(|(run, observation)| json!({"run": run, "observation": observation}))
+        .collect()
+}
+
+impl Runners {
+    /// One page of rows after `after` and the ID to go on from. Rows of one
+    /// named session have their history.
+    fn page(
+        &self,
+        manager: &Manager,
+        after: &str,
+        session: Option<&str>,
+        now: i64,
+    ) -> Result<(Vec<Value>, Option<String>), SessionError> {
+        const PAGE: usize = 64;
+        let mut rows: Vec<Value> = Vec::new();
+        let Some(directory) = passive_directory(&self.state_dir).map_err(store_error)? else {
+            return Ok((rows, None));
+        };
+        for id in schedule_ids(&directory).map_err(store_error)? {
+            if id.as_str() <= after {
+                continue;
             }
-        }
-        if ids.len() > PAGE {
-            ids.pop_last();
-            next_after = ids.last().cloned();
-        }
-        for id in ids {
-            match Store::open(directory.join(format!("{id}.json"))).read() {
+            let row = match open(&directory, &id).read() {
                 Ok(Some(record)) => {
-                    let put_off = call.app.schedule_runners.put_off(&id);
-                    rows.push(status_row(&id, &record, now, put_off.as_ref()));
+                    if let Some(session) = session
+                        && !record
+                            .terms()
+                            .is_some_and(|(_, owner, _)| manager.shares_schedules(owner, session))
+                    {
+                        continue;
+                    }
+                    let mut row = status_row(&id, &record, now, self.put_off(&id).as_ref());
+                    // reading them takes a journal for each session named.
+                    if session.is_some() {
+                        row["history"] = history(manager, &record);
+                    }
+                    row
                 }
-                Ok(None) => {}
+                Ok(None) => continue,
+                // whose it was cannot be told.
+                Err(_) if session.is_some() => continue,
                 // one bad record must not hide the others.
-                Err(error) => rows.push(serde_json::json!({
+                Err(error) => json!({
                     "id": id,
                     "state": "unreadable",
                     "error": format!("this schedule cannot be read: {error}"),
-                })),
+                }),
+            };
+            if rows.len() == PAGE {
+                let last = rows[PAGE - 1]["id"].as_str().map(str::to_owned);
+                return Ok((rows, last));
             }
+            rows.push(row);
         }
+        Ok((rows, None))
     }
-    Ok(crate::routes::json_response(
-        serde_json::json!({"schedules":rows,"next_after":next_after}),
+}
+
+pub(crate) fn list(call: &Call) -> Reply {
+    let named = |key, what: &str| {
+        let id = call.query(key);
+        if id.is_empty() || ev_protocol::peer::valid_session(id) {
+            Ok(id)
+        } else {
+            Err(ServerError::invalid(format!("invalid schedule {what}")))
+        }
+    };
+    let after = named("after", "cursor")?;
+    let session = Some(named("session", "session")?).filter(|id| !id.is_empty());
+    let (rows, next_after) =
+        call.app
+            .schedule_runners
+            .page(&call.app.sessions, after, session, epoch()?)?;
+    Ok(json_response(
+        json!({"schedules":rows,"next_after":next_after}),
     ))
 }
 
-pub(crate) fn status(call: &crate::routes::Call) -> crate::routes::Reply {
+pub(crate) fn status(call: &Call) -> Reply {
     let id = call.param(0);
-    let (_, record) = existing(&call.app.config.state_dir, id)?;
-    let observations = call.app.sessions.interval_history(&record.history);
-    let history: Vec<_> = record
-        .history
-        .iter()
-        .zip(observations)
-        .map(|(run, observation)| serde_json::json!({"run": run, "observation": observation}))
-        .collect();
+    let (_, record) = call.app.schedule_runners.existing(id)?;
     let put_off = call.app.schedule_runners.put_off(id);
-    let mut status = status_row(id, &record, current_time()?, put_off.as_ref());
-    status["history"] = serde_json::json!(history);
-    Ok(crate::routes::json_response(status))
+    let mut status = status_row(id, &record, epoch()?, put_off.as_ref());
+    status["history"] = history(&call.app.sessions, &record);
+    Ok(json_response(status))
 }
 
-pub(crate) fn delete(call: &crate::routes::Call) -> crate::routes::Reply {
+pub(crate) fn delete(call: &Call) -> Reply {
     let id = call.param(0);
-    let (store, _) = existing(&call.app.config.state_dir, id)?;
-    if !store.delete(current_time()?)? {
-        return Err(not_found());
+    let (store, _) = call.app.schedule_runners.existing(id)?;
+    if !store.delete(epoch()?)? {
+        return Err(ServerError::not_found("schedule not found"));
     }
-    Ok(crate::routes::json_response(serde_json::json!({"id": id})))
+    Ok(json_response(json!({"id": id})))
 }
 
 /// The revision a caller last read, so a change it has not seen is not undone.
@@ -331,61 +481,46 @@ struct ObservedRevision {
     revision: u64,
 }
 
-pub(crate) fn cancel(call: &crate::routes::Call) -> crate::routes::Reply {
+pub(crate) fn cancel(call: &Call) -> Reply {
     let request: ObservedRevision = call.json()?;
     let id = call.param(0);
-    let (store, record) = existing(&call.app.config.state_dir, id)?;
+    let (store, record) = call.app.schedule_runners.existing(id)?;
     if record.interval.revision() != request.revision {
         return Err(ServerError::conflict("schedule revision changed"));
     }
     store.revoke(&record)?;
-    Ok(crate::routes::json_response(serde_json::json!({"id": id})))
+    Ok(json_response(json!({"id": id})))
 }
 
-pub(crate) fn pause(call: &crate::routes::Call) -> crate::routes::Reply {
+pub(crate) fn pause(call: &Call) -> Reply {
     let request: ObservedRevision = call.json()?;
     let id = call.param(0);
-    let (store, record) = existing(&call.app.config.state_dir, id)?;
+    let (store, record) = call.app.schedule_runners.existing(id)?;
     // The clock is only used when resuming; pausing does not advance the cursor.
     store.set_paused(&record, request.revision, true, 0)?;
-    Ok(crate::routes::json_response(serde_json::json!({"id": id})))
+    Ok(json_response(json!({"id": id})))
 }
 
-pub(crate) fn resume(call: &crate::routes::Call) -> crate::routes::Reply {
+pub(crate) fn resume(call: &Call) -> Reply {
     let request: ObservedRevision = call.json()?;
     let id = call.param(0);
-    let (store, record) = existing(&call.app.config.state_dir, id)?;
-    let now = current_time()?;
-    if record
-        .active_target(now)
-        .is_none_or(|(_, _, revision)| revision != request.revision)
-    {
-        return Err(ServerError::conflict("schedule target or grant changed"));
-    }
-    if !call
-        .app
+    call.app
         .schedule_runners
-        .start(id, &call.app.sessions, store.clone(), now)?
-    {
-        return Err(ServerError::conflict("schedule runner is unavailable"));
-    }
-    store.set_paused(&record, request.revision, false, now)?;
-    Ok(crate::routes::json_response(serde_json::json!({"id": id})))
+        .resume(&call.app.sessions, id, request.revision, epoch()?)?;
+    Ok(json_response(json!({"id": id})))
 }
 
-pub(crate) fn revise(call: &crate::routes::Call) -> crate::routes::Reply {
+pub(crate) fn revise(call: &Call) -> Reply {
     let request: ev_store::interval::Revision = call.json()?;
     let id = call.param(0);
-    let (store, _) = existing(&call.app.config.state_dir, id)?;
-    let now = current_time()?;
+    let (store, _) = call.app.schedule_runners.existing(id)?;
+    let now = epoch()?;
     check_terms(request.interval, request.expires, now)?;
     let revision = call
         .app
         .schedule_runners
         .revise(id, &call.app.sessions, store, request, now)?;
-    Ok(crate::routes::json_response(
-        serde_json::json!({"id":id,"revision":revision}),
-    ))
+    Ok(json_response(json!({"id":id,"revision":revision})))
 }
 
 #[derive(serde::Deserialize)]
@@ -395,64 +530,21 @@ struct Create {
     session: String,
     incarnation: String,
     first_due: i64,
+    /// Seconds between runs. A timer has none.
+    #[serde(default)]
     interval: i64,
     revision: u64,
     instruction: String,
     expires: i64,
 }
 
-pub(crate) fn create(call: &crate::routes::Call) -> crate::routes::Reply {
+pub(crate) fn create(call: &Call) -> Reply {
     let request: Create = call.json()?;
-    let store = store(&call.app.config.state_dir, &request.id)?;
-    if store.creation_replay(
-        request.first_due,
-        request.interval,
-        request.revision,
-        &request.instruction,
-        &request.session,
-        &request.incarnation,
-        request.expires,
-    )? {
-        call.app
-            .schedule_runners
-            .start(&request.id, &call.app.sessions, store, current_time()?)?;
-        return Ok(crate::routes::json_response(
-            serde_json::json!({"id": request.id}),
-        ));
-    }
-    let chapter = call
-        .app
-        .sessions
-        .current_assistant_chapter()?
-        .ok_or_else(|| ServerError::conflict("no open assistant chapter"))?;
-    if chapter.info()["id"].as_str() != Some(request.session.as_str()) {
-        return Err(ServerError::conflict("assistant chapter changed"));
-    }
-    let now = current_time()?;
-    check_terms(request.interval, request.expires, now)?;
-    let creating = call.app.schedule_runners.creating.lock().unwrap();
-    if active(&call.app.config.state_dir, now)? >= MAX_ACTIVE {
-        return Err(ServerError::conflict(format!(
-            "there are already {MAX_ACTIVE} active schedules; cancel one first"
-        )));
-    }
-    chapter.create_granted_interval(
-        &store,
-        &request.incarnation,
-        request.first_due,
-        request.interval,
-        request.revision,
-        request.instruction,
-        request.expires,
-        now,
-    )?;
-    drop(creating);
+    let id = request.id.clone();
     call.app
         .schedule_runners
-        .start(&request.id, &call.app.sessions, store, now)?;
-    Ok(crate::routes::json_response(
-        serde_json::json!({"id": request.id}),
-    ))
+        .create(&call.app.sessions, request, epoch()?)?;
+    Ok(json_response(json!({"id": id})))
 }
 
 #[cfg(test)]
