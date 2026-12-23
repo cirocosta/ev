@@ -98,7 +98,6 @@ fn session(
         cwd: "/work".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }

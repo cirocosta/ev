@@ -3,9 +3,8 @@
 //!
 //! A published slot wakes the UI only while it is watched, and then with
 //! one coalesced wake into the host's `Waker`. The window watches exactly
-//! the slots on screen: the directory, the active tab's session, the
-//! commands' outcomes, and the project catalog (the menus, the search and
-//! Home's picker show it; it is published once per machine that answers). `Wiring::take_wake` clears the pending flag first
+//! the slots on screen: the directory, the active tab's session and the
+//! commands' outcomes. `Wiring::take_wake` clears the pending flag first
 //! in `App::wake` (without it a second wake would never be signalled).
 //!
 //! Second launches arrive on a thread of the instance listener; they are
@@ -40,12 +39,9 @@ impl Wiring {
         let hub = Hub::new(source, signal.clone(), config);
         let directory = hub.directory();
         let requests = hub.requests();
-        // the directory and the outcomes are on screen from the start; a
-        // catalog that arrives on a quiet window must wake it, or the
-        // menus and the picker show it only at the next unrelated frame
+        // the directory and the outcomes are on screen from the start
         directory.watch(true);
         requests.watch(true);
-        hub.projects().watch(true);
         // asked for by Home only, and rare: one answer per machine asked
         hub.server_defaults().watch(true);
         Self {

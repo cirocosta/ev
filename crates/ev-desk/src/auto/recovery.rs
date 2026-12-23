@@ -15,8 +15,6 @@ const NOTICE: &str = "Cannot open connection settings: the originating machine i
 pub(super) fn world_ready(desk: &mut Desk) -> bool {
     desk.sidebar_open()
         && desk.sidebar().snapshot().total == 3
-        && desk.hub().projects().generation() == 3
-        && !desk.hub().projects_asking()
         && desk
             .sidebar()
             .view()

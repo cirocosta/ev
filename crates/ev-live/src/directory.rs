@@ -46,7 +46,7 @@ mod sidebar;
 mod tests;
 
 pub use find::{Found, Hiding};
-pub use sidebar::{Attention, Descendants, Filter, LabelFilter, ProjectFilter, SidebarRow};
+pub use sidebar::{Attention, Descendants, Filter, LabelFilter, SidebarRow};
 
 /// A session on a machine. The strings are interned so the many keys of
 /// one machine share storage and compare by pointer first.
@@ -253,8 +253,7 @@ pub struct PlanLine {
 /// Besides what orders and names a session it holds the facts the sidebar
 /// marks need, so a row shows without a follow of its session: when the
 /// running turn started, how the last turn ended, the approval and the
-/// question that wait, the label and the plan line, and the project the
-/// listing files it under.
+/// question that wait, the label and the plan line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     pub key: SessionKey,
@@ -267,10 +266,6 @@ pub struct Summary {
     pub activity: Arc<str>,
     /// The last turn that finished.
     pub last_turn: Option<LastTurn>,
-    /// The project the session is associated with, when it is; a
-    /// subagent files under its outermost listed parent's project, which
-    /// [`Filter`] resolves.
-    pub project: Option<Arc<str>>,
     /// What only some sessions have, shared by the clones of a summary.
     pub extra: Option<Arc<Extra>>,
 }
@@ -405,11 +400,6 @@ impl Summary {
                 },
                 error: (!ended.error.is_empty()).then(|| ended.error.as_str().into()),
             }),
-            project: info
-                .project_id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-                .map(|id| strings.intern(id)),
             extra: Extra::of(info, strings),
         }
     }
@@ -435,7 +425,6 @@ impl Summary {
             && self.cwd == other.cwd
             && self.activity == other.activity
             && self.last_turn == other.last_turn
-            && self.project == other.project
             && self.extra == other.extra
     }
 }

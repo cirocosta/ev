@@ -256,36 +256,28 @@ impl ShownTitle {
 }
 
 /// What can name a migrated label. A journal knows one by its project's id
-/// alone, so the name comes from the listing or the project catalog.
+/// alone, so the name comes from the listing.
 #[derive(Default)]
 struct Known {
     /// The labels the session's own server lists for it.
     listed: Option<Arc<[Label]>>,
     /// The labels of every listed session.
     choices: Arc<[Label]>,
-    /// The projects as `(id, name)`, sorted by id.
-    projects: Arc<[(Arc<str>, Arc<str>)]>,
     /// Counts the changes to the above.
     rev: u64,
 }
 
 impl Known {
     fn name<'a>(&'a self, label: &'a Label) -> &'a str {
-        let Some(project) = label.unnamed_project() else {
+        if label.unnamed_project().is_none() {
             return &label.name;
-        };
+        }
         self.listed
             .iter()
             .flat_map(|labels| labels.iter())
             .chain(self.choices.iter())
             .find(|other| other.id == label.id && other.unnamed_project().is_none())
-            .map(|other| other.name.as_str())
-            .or_else(|| {
-                let projects = &self.projects;
-                let at = projects.binary_search_by(|(id, _)| (**id).cmp(project));
-                at.ok().map(|at| &*projects[at].1)
-            })
-            .unwrap_or(&label.name)
+            .map_or(&label.name, |other| &other.name)
     }
 
     fn line(&self, labels: &[Label]) -> String {
@@ -433,16 +425,7 @@ impl Details {
 
     /// Reads the session's directory from the listing `dir` when that is
     /// a newer one than the last read.
-    pub fn list(
-        &mut self,
-        dir: &ev_live::DirectorySnap,
-        key: &SessionKey,
-        projects: &Arc<[(Arc<str>, Arc<str>)]>,
-    ) {
-        if !Arc::ptr_eq(&self.known.projects, projects) {
-            self.known.projects = Arc::clone(projects);
-            self.known.rev += 1;
-        }
+    pub fn list(&mut self, dir: &ev_live::DirectorySnap, key: &SessionKey) {
         if self.listed.0 == dir.generation && dir.generation != 0 && !self.sections.titles_stale() {
             return;
         }

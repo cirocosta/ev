@@ -29,8 +29,6 @@ pub(super) fn world_ready(desk: &mut Desk) -> bool {
             .view()
             .layout()
             .is_some_and(|l| !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty())
-        || desk.hub().projects().generation() == 0
-        || desk.hub().projects_asking()
         || desk.pictures_pending() != 0
     {
         return false;

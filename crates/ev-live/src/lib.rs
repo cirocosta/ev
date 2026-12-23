@@ -19,7 +19,6 @@ mod pace;
 #[cfg(feature = "perf")]
 pub mod perf;
 pub mod plan;
-pub mod projects;
 pub mod providers;
 mod query;
 pub mod request;
@@ -46,8 +45,7 @@ pub use defaults::ServerDefaults;
 pub use directory::{
     ApprovalLine, ArchiveLine, Attention, Descendants, Directory, DirectorySnap, DirectoryUpdate,
     Extra, Filter, Interner, LabelFilter, LabelLine, LastTurn, MachineSnap, MachineStatus,
-    PlanLine, ProjectFilter, SessionKey, SessionStatus, SidebarRow, Summary, SummaryChange,
-    TurnEnd,
+    PlanLine, SessionKey, SessionStatus, SidebarRow, Summary, SummaryChange, TurnEnd,
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use file::{
@@ -61,7 +59,6 @@ pub use hub::{
 pub use machine::{Chart, MachineHealth, MachineWatch};
 pub use notifications::{Entry as NotificationEntry, Notifications};
 pub use plan::{PlanDraft, PlanState};
-pub use projects::{Project, Projects};
 pub use query::ShellTranscript;
 pub use request::ScheduleAct;
 pub use request::{
@@ -82,8 +79,8 @@ pub use tree::{Change, MAX_REGIONS, Tree};
 
 pub use ev_client::{Act, Create, Info, Models, Notification, NotifySignal, Provider};
 pub use ev_client::{ScheduleControl, ScheduleStatus};
+pub use ev_protocol::FileChange;
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileContent, FileEntry};
-pub use ev_protocol::{FileChange, WorkProject};
 pub use providers::{ProviderError, ProviderRequest, Providers};
 pub use source::{ClientConfig, ClientSource};
 

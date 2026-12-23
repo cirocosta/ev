@@ -28,7 +28,6 @@ fn summary(machine: &str, id: &str) -> Summary {
         cwd: "".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }

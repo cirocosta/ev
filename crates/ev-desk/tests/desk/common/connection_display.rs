@@ -103,13 +103,6 @@ impl Source for Paused {
             cancel.cancelled().await;
         })
     }
-
-    fn work_projects(
-        &self,
-        _: Arc<str>,
-    ) -> BoxFuture<'static, Result<Vec<ev_live::WorkProject>, ev_live::RequestError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
 }
 
 pub struct Harness {
@@ -163,8 +156,6 @@ impl Harness {
             "connection fixture and catalogs",
             |desk| {
                 !desk.sidebar().is_empty()
-                    && desk.hub().projects().generation() == 1
-                    && !desk.hub().projects_asking()
                     && desk.feed().is_some_and(|f| {
                         ready(f.snapshot())
                             && !f.stale()

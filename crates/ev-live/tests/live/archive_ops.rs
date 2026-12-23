@@ -112,7 +112,6 @@ fn session(id: &str, status: SessionStatus, parent: Option<&str>) -> Summary {
         cwd: "".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }

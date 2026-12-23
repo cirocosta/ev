@@ -35,10 +35,8 @@ use crate::app::Desk;
 use crate::showcase;
 
 mod preview_expand;
-mod sidebar_catalog;
 #[cfg(test)]
 mod tests;
-use sidebar_catalog::snapshot::{self, Query as CatalogQuery, Stage as CatalogStage};
 
 /// The window's cases, with p95 budgets in microseconds.
 pub const CASES: &[Case] = &[
@@ -46,54 +44,6 @@ pub const CASES: &[Case] = &[
     Case::new("desk.scroll", 150, scroll).zero_alloc(),
     Case::new("desk.stream", 600, stream),
     Case::new("desk.directory_50k", 20_000, directory_50k),
-    Case::new(
-        "desk.sidebar_catalog_one_10k",
-        0,
-        sidebar_catalog::run::<10_000, false>,
-    )
-    .report_only(),
-    Case::new(
-        "desk.sidebar_catalog_dense_10k",
-        0,
-        sidebar_catalog::run::<10_000, true>,
-    )
-    .report_only(),
-    Case::new(
-        "desk.sidebar_catalog_one_50k",
-        0,
-        sidebar_catalog::run::<50_000, false>,
-    )
-    .report_only(),
-    Case::new(
-        "desk.sidebar_catalog_dense_50k",
-        0,
-        sidebar_catalog::run::<50_000, true>,
-    )
-    .report_only(),
-    Case::new("desk.sidebar_snapshot_directory_empty", 0, |run| {
-        snapshot::run(run, CatalogQuery::Empty, CatalogStage::Directory);
-    })
-    .report_only(),
-    Case::new("desk.sidebar_snapshot_adoption_empty", 0, |run| {
-        snapshot::run(run, CatalogQuery::Empty, CatalogStage::Sidebar);
-    })
-    .report_only(),
-    Case::new("desk.sidebar_snapshot_directory_stable", 0, |run| {
-        snapshot::run(run, CatalogQuery::Stable, CatalogStage::Directory);
-    })
-    .report_only(),
-    Case::new("desk.sidebar_snapshot_adoption_stable", 0, |run| {
-        snapshot::run(run, CatalogQuery::Stable, CatalogStage::Sidebar);
-    })
-    .report_only(),
-    Case::new("desk.sidebar_snapshot_directory_drops_match", 0, |run| {
-        snapshot::run(run, CatalogQuery::DropsMatch, CatalogStage::Directory);
-    })
-    .report_only(),
-    Case::new("desk.sidebar_snapshot_adoption_drops_match", 0, |run| {
-        snapshot::run(run, CatalogQuery::DropsMatch, CatalogStage::Sidebar);
-    })
-    .report_only(),
     Case::new("desk.open_300k", 8000, open_300k),
     Case::new("desk.tab_switch", 400, tab_switch),
     Case::new("desk.tab_catch_up", 4000, tab_catch_up),
@@ -1781,7 +1731,6 @@ impl ev_live::Source for Archived {
                         cwd: "".into(),
                         activity: "".into(),
                         last_turn: None,
-                        project: None,
                         extra: reviewed.then(|| {
                             Arc::new(ev_live::Extra {
                                 archive: Some(Arc::new(ev_live::ArchiveLine {

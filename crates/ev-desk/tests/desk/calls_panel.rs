@@ -159,7 +159,6 @@ fn child_summary(title: &str) -> Summary {
         cwd: "".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }

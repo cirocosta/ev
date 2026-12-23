@@ -104,7 +104,6 @@ impl Source for Hosted {
                 cwd: "".into(),
                 activity: "".into(),
                 last_turn: None,
-                project: None,
                 extra: None,
             };
             let _ = out

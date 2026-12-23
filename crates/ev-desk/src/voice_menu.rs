@@ -367,7 +367,6 @@ mod tests {
             cwd: "".into(),
             activity: "".into(),
             last_turn: None,
-            project: None,
             extra: None,
         };
         let (local, xps): (Arc<str>, Arc<str>) = ("local".into(), "xps".into());

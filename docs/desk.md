@@ -54,7 +54,7 @@ that directory directly. See [Sessions](sessions.md) for what archiving does to 
 
 On Home, enter comma-separated **Labels** such as `release, backend`. Labels organize sessions without
 changing the prompt or workspace. Desk trims spaces, preserves case, and reuses matching label identities,
-including work projects. Edit labels in **Details**. If the server lacks label support, Desk refuses the
+including labels migrated from work projects. Edit labels in **Details**. If the server lacks label support, Desk refuses the
 start or edit and retains your draft. **Retry** after an uncertain start preserves the original labels and
 creation request.
 
@@ -404,7 +404,7 @@ The microphone cannot be shared with a voice room.
 
 The sidebar starts with **New session**, a row for each [assistant](#the-assistant), and **More**: **New
 in directory…**, **Archive**, and **Settings…**. Under **Sessions**, **Filter sessions** narrows the
-list by machine, project, or label, and the search icon finds old work. Each session is one line: its
+list by machine or label, and the search icon finds old work by title or machine name. Each session is one line: its
 title, then its state (**Approval**, **Question**, **Working**, **Failed**, **New result**, **Offline**)
 or its age, with the machine's name for work on another machine when there is room. Sessions that
 another session started aren't listed: open them from that conversation. Their approvals and questions

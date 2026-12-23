@@ -340,7 +340,7 @@ impl Desk {
     }
 
     /// Makes the sidebar list the session being opened: it clears only the
-    /// filters that exclude it (the machine, the project, the search, each
+    /// filters that exclude it (the machine, the label, the search, each
     /// judged alone, as the old viewer's `reveal` does). A session another
     /// one started is listed by the row of that one. A closed session is
     /// archived, not listed, whatever the filters say.
@@ -357,9 +357,6 @@ impl Desk {
         if why.machine {
             self.filters.machine = None;
         }
-        if why.project {
-            self.filters.project = None;
-        }
         if why.query {
             self.filters.field.clear();
         }
@@ -368,48 +365,6 @@ impl Desk {
         }
         self.filter_dirty = true;
         self.again = true;
-    }
-
-    /// The projects the window knows, as `(id, name)`. The menu lists
-    /// them after "Unassigned", the sidebar labels sessions with them,
-    /// and search matches them. Catalog changes keep the held row order.
-    pub fn set_projects(&mut self, projects: Vec<(String, String)>) {
-        let mut names: Vec<(Arc<str>, Arc<str>)> = projects
-            .iter()
-            .filter(|(id, _)| !id.is_empty())
-            .map(|(id, name)| (Arc::from(id.as_str()), Arc::from(name.as_str())))
-            .collect();
-        names.sort();
-        self.filters.names = names.into();
-        self.sidebar
-            .set_project_names(Arc::clone(&self.filters.names));
-        self.side_projects = std::iter::once((String::new(), crate::sidebar::PROJECT.to_owned()))
-            .chain(projects)
-            .collect();
-        self.again = true;
-    }
-
-    /// The project menu's choices: `(id, name)`, "Unassigned" first.
-    pub fn project_choices(&self) -> &[(String, String)] {
-        &self.side_projects
-    }
-
-    /// Gives the menus and the search the project catalog when the data
-    /// plane published a new one.
-    pub(crate) fn sync_projects(&mut self) {
-        let slot = self.wiring.hub().projects();
-        let generation = slot.generation();
-        if generation == self.projects_taken {
-            return;
-        }
-        self.projects_taken = generation;
-        let projects = slot.load();
-        let list = projects
-            .list()
-            .iter()
-            .map(|p| (p.id.to_string(), p.name.to_string()))
-            .collect();
-        self.set_projects(list);
     }
 
     /// Next/previous tab traverses the arrangement, including views.

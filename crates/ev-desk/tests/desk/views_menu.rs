@@ -128,7 +128,7 @@ fn a_right_click_on_a_tab_names_it_in_full_and_offers_close() {
     right_click(&mut rig, 300.0, 18.0);
     rig.pump();
     // the full title as the menu's first line, then where the session is
-    assert!(shown(&rig, "Unassigned - alpha"), "project and machine");
+    assert!(shown(&rig, "alpha"), "machine");
     assert!(!shown(&rig, COPY_PATH), "not a file tab");
     // the menu's row, not the selected tab's own close button
     let row = common::views::tree_node(&rig, "Close Tab").expect("the menu's Close Tab");

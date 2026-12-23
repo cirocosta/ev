@@ -37,7 +37,6 @@ fn changed(id: &str, parent: Option<&str>, status: SessionStatus, later: i64) ->
         cwd: "".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }
@@ -49,14 +48,6 @@ struct Roster {
 }
 
 impl Source for Roster {
-    fn work_projects(
-        &self,
-        _machine: Arc<str>,
-    ) -> ev_live::BoxFuture<'static, Result<Vec<ev_protocol::WorkProject>, ev_live::RequestError>>
-    {
-        Box::pin(async { Ok(crate::reveal::projects()) })
-    }
-
     fn follow(
         &self,
         _session: SessionKey,

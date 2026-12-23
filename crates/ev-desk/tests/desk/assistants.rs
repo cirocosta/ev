@@ -71,7 +71,6 @@ impl Server {
                 cwd: "".into(),
                 activity: "".into(),
                 last_turn: None,
-                project: None,
                 extra: Some(Arc::new(ev_live::Extra {
                     assistant: !self.plain.load(Ordering::SeqCst),
                     earlier: (at > 1).then(|| chapter(at - 1).into()),

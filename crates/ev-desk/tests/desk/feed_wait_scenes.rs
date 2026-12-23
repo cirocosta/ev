@@ -211,14 +211,12 @@ fn capture_rig(world: FeedWorld) -> (crate::common::Rig, crate::common::wakes::N
     let notifications = Notifications::new();
     let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
     notifications.until(&mut rig, "capture world and catalogs", |desk| {
-        desk.hub().projects().generation() == 1
-            && !desk.hub().projects_asking()
-            && desk.feed().is_some_and(|f| {
-                matches!(f.snapshot().status, Status::Live)
-                    && f.view().layout().is_some_and(|l| {
-                        !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty()
-                    })
-            })
+        desk.feed().is_some_and(|f| {
+            matches!(f.snapshot().status, Status::Live)
+                && f.view().layout().is_some_and(|l| {
+                    !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty()
+                })
+        })
     });
     (rig, notifications)
 }

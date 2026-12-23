@@ -109,13 +109,6 @@ impl Source for CardSource {
         })
     }
 
-    fn work_projects(
-        &self,
-        _: Arc<str>,
-    ) -> BoxFuture<'static, Result<Vec<ev_live::WorkProject>, RequestError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
     fn request(
         &self,
         _: SessionKey,

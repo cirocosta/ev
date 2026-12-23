@@ -284,11 +284,7 @@ fn window_when(
 ) -> (Rig, Notifications) {
     let (mut rig, notifications) = unready_window(address);
     notifications.until(&mut rig, "old journal and catalogs prepared", |desk| {
-        desk.hub().projects().generation() == 1
-            && !desk.hub().projects_asking()
-            && desk.feed().is_some_and(|f| f.snapshot().seq == n)
-            && ready(desk)
-            && prepared(desk)
+        desk.feed().is_some_and(|f| f.snapshot().seq == n) && ready(desk) && prepared(desk)
     });
     rig.nudge();
     (rig, notifications)
@@ -939,8 +935,6 @@ fn loss_before_a_closed_replays_live_frame_is_painted_and_recovery_keeps_it_clos
 
 fn empty_ready(desk: &mut ev_desk::app::Desk) -> bool {
     !desk.sidebar().is_empty()
-        && desk.hub().projects().generation() == 1
-        && !desk.hub().projects_asking()
         && desk.feed().is_some_and(|f| {
             f.snapshot().seq == 0
                 && f.snapshot().rows.is_empty()

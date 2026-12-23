@@ -121,7 +121,6 @@ impl Source for Fixture {
             cwd: "".into(),
             activity: "".into(),
             last_turn: None,
-            project: None,
             extra: Some(Arc::new(ev_live::Extra {
                 assistant: true,
                 earlier: earlier.map(Into::into),

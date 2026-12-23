@@ -57,13 +57,6 @@ impl Source for Quiet {
             cancel.cancelled().await;
         })
     }
-
-    fn work_projects(
-        &self,
-        _: Arc<str>,
-    ) -> BoxFuture<'static, Result<Vec<ev_live::WorkProject>, ev_live::RequestError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
 }
 
 pub struct Harness {
@@ -95,8 +88,6 @@ impl Harness {
             .expect("quiescent follow entered");
         notifications.until(&mut rig, "directory and final project catalog", |desk| {
             !desk.sidebar().is_empty()
-                && desk.hub().projects().generation() == 1
-                && !desk.hub().projects_asking()
         });
         let slot = rig.desk().feed().expect("feed").slot().clone();
         assert_eq!(slot.generation(), 0, "the quiet source published nothing");

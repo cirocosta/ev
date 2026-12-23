@@ -70,7 +70,6 @@ fn session(id: &str, title: &str, status: SessionStatus, updated: i64) -> Summar
         cwd: "".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }

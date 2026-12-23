@@ -696,7 +696,6 @@ mod tests {
                 cwd: "".into(),
                 activity: "".into(),
                 last_turn: None,
-                project: None,
                 extra: None,
             }),
             offline: false,

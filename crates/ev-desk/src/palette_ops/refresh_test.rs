@@ -230,7 +230,6 @@ fn queued_enter_uses_the_directory_of_the_adopting_frame() {
                     cwd: "/work".into(),
                     activity: "".into(),
                     last_turn: None,
-                    project: None,
                     extra: None,
                 })
             })

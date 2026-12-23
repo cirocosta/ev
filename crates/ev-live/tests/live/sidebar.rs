@@ -72,7 +72,6 @@ fn a_row_holds_the_facts_the_sidebars_marks_need() {
     failed["label"] = json!({"title": "t", "state": "blocked", "next": "fix it"});
     failed["plan"] = json!({"title": "Ship", "steps": [
         {"text": "a", "status": "done"}, {"text": "b", "status": "pending"}]});
-    failed["project_id"] = json!("p1");
     let mut running = fake_server::session("r", "busy", "running", "2026-10-18T10:00:06Z");
     running["started"] = json!("2026-10-18T10:00:01Z");
     let (_server, hub, directory) = rig(&[waiting, asking, failed, running]);
@@ -105,7 +104,6 @@ fn a_row_holds_the_facts_the_sidebars_marks_need() {
     assert_eq!(&*extra.label.as_ref().unwrap().next, "fix it");
     let plan = extra.plan.as_ref().unwrap();
     assert_eq!((&*plan.title, plan.done, plan.total), ("Ship", 1, 2));
-    assert_eq!(f.project.as_deref(), Some("p1"));
     let r = by_id("r");
     assert_eq!(
         r.extra.as_ref().unwrap().started_ms,

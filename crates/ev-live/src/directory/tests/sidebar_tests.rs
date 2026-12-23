@@ -1,6 +1,7 @@
 //! The sidebar's rows: one for each top session, following random
 //! changes like a fresh build, sharing, and filters.
 
+use super::sidebar::query_excludes;
 use super::*;
 use crate::directory::Extra;
 use crate::tree::Change;
@@ -50,16 +51,11 @@ fn expected(snap: &DirectorySnap, filter: &Filter) -> Vec<String> {
         if s.depth > 0 {
             total.0.add(s);
         }
-        total.1 |= !filter.query_excludes(s, top.project.as_deref(), &words);
+        total.1 |= !query_excludes(s, &words);
     }
     snap.rows
         .iter()
-        .filter(|top| {
-            top.depth == 0
-                && !top.is_assistant()
-                && !filter.machine_excludes(top)
-                && !filter.project_excludes(top.project.as_deref())
-        })
+        .filter(|top| top.depth == 0 && !top.is_assistant() && !filter.machine_excludes(top))
         .filter_map(|top| {
             let (d, matched) = totals.get(&top.key)?;
             matched.then(|| {
@@ -389,12 +385,11 @@ fn few_changed_sessions_change_few_sidebar_rows() {
     assert_eq!(directory.reorders(), 1, "never sorted everything again");
 }
 
-fn titled(id: &str, parent: Option<&str>, title: &str, machine: &str, project: &str) -> Summary {
+fn titled(id: &str, parent: Option<&str>, title: &str, machine: &str) -> Summary {
     Summary {
         key: SessionKey::new(machine, id),
         title: title.into(),
         parent: parent.map(|p| SessionKey::new(machine, p)),
-        project: (!project.is_empty()).then(|| project.into()),
         ..summary(id, parent, Idle, 1)
     }
 }
@@ -403,7 +398,7 @@ fn titled(id: &str, parent: Option<&str>, title: &str, machine: &str, project: &
 fn label_filter_combines_with_machine_and_uses_top_session() {
     let mut directory = Directory::new();
     let alpha: Arc<str> = "alpha".into();
-    let mut labeled = titled("a1", None, "first", "alpha", "");
+    let mut labeled = titled("a1", None, "first", "alpha");
     labeled.extra = Some(Arc::new(Extra {
         organization_labels: Some(
             vec![ev_protocol::session_labels::Label {
@@ -414,7 +409,7 @@ fn label_filter_combines_with_machine_and_uses_top_session() {
         ),
         ..Extra::default()
     }));
-    let mut unlabeled = titled("a2", None, "second", "alpha", "");
+    let mut unlabeled = titled("a2", None, "second", "alpha");
     unlabeled.extra = Some(Arc::new(Extra {
         organization_labels: Some(Arc::default()),
         ..Extra::default()
@@ -423,9 +418,9 @@ fn label_filter_combines_with_machine_and_uses_top_session() {
         &alpha,
         &[
             labeled,
-            titled("child", Some("a1"), "child", "alpha", ""),
+            titled("child", Some("a1"), "child", "alpha"),
             unlabeled,
-            titled("old", None, "unknown labels", "alpha", ""),
+            titled("old", None, "unknown labels", "alpha"),
         ],
     );
     directory.set_filter(Filter {
@@ -488,20 +483,15 @@ fn a_search_finds_a_parent_by_what_it_started() {
     directory.relist(
         &alpha,
         &[
-            titled("a1", None, "Fix the Parser", "alpha", "p1"),
-            titled("a2", Some("a1"), "write docs", "alpha", ""),
-            titled("a3", Some("a2"), "lexer tests", "alpha", ""),
-            titled("a4", None, "other", "alpha", "p2"),
+            titled("a1", None, "Fix the Parser", "alpha"),
+            titled("a2", Some("a1"), "write docs", "alpha"),
+            titled("a3", Some("a2"), "lexer tests", "alpha"),
+            titled("a4", None, "other", "alpha"),
         ],
     );
-    directory.relist(&beta, &[titled("b1", None, "parser on beta", "beta", "")]);
-    let names: Arc<[(Arc<str>, Arc<str>)]> = Arc::from([
-        ("p1".into(), "Compiler".into()),
-        ("p2".into(), "Website".into()),
-    ]);
+    directory.relist(&beta, &[titled("b1", None, "parser on beta", "beta")]);
     let with = |query: &str| Filter {
         query: query.into(),
-        project_names: Arc::clone(&names),
         ..Filter::default()
     };
     let mut rows = |filter: Filter| {
@@ -519,23 +509,15 @@ fn a_search_finds_a_parent_by_what_it_started() {
         [""; 0],
         "no one session has both"
     );
-    // the machine's name, or the project's: the top session's
+    // the machine's name
     assert_eq!(rows(with("beta")), ["b1 0"]);
-    assert_eq!(rows(with("compiler")), ["a1 2"]);
-    assert_eq!(rows(with("compiler docs")), ["a1 2"]);
 
-    // machine and project filters look at the top session
+    // the machine filter looks at the top session
     let on = Filter {
         machine: Some("alpha".into()),
         ..Filter::default()
     };
     assert_eq!(rows(on), ["a1 2", "a4 0"]);
-    let of = |project| Filter {
-        project,
-        ..Filter::default()
-    };
-    assert_eq!(rows(of(ProjectFilter::Id("p2".into()))), ["a4 0"]);
-    assert_eq!(rows(of(ProjectFilter::Unassigned)), ["b1 0"]);
     assert_eq!(rows(Filter::default()), ["a1 2", "a4 0", "b1 0"]);
 
     // a search is judged alone, whatever else leaves the row out
@@ -546,7 +528,7 @@ fn a_search_finds_a_parent_by_what_it_started() {
     });
     let found = directory.snapshot();
     let a3 = found.find(&SessionKey::new("alpha", "a3")).expect("a3");
-    assert!(a3.hiding.machine && a3.hiding.query && !a3.hiding.project);
+    assert!(a3.hiding.machine && a3.hiding.query && !a3.hiding.label);
 }
 
 #[test]

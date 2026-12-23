@@ -31,7 +31,6 @@ fn summary(machine: &str, id: &str, status: SessionStatus, updated_ms: i64) -> S
         cwd: "".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }
@@ -40,35 +39,9 @@ fn summary(machine: &str, id: &str, status: SessionStatus, updated_ms: i64) -> S
 struct Roster {
     first: Vec<DirectoryUpdate>,
     later: Arc<Mutex<Vec<DirectoryUpdate>>>,
-    /// The catalog of projects, when the source has one.
-    catalog: Option<Arc<Catalog>>,
-}
-
-/// A catalog of projects that is not answered while it is held.
-#[derive(Default)]
-struct Catalog {
-    held: std::sync::atomic::AtomicBool,
-    projects: Mutex<Vec<ev_protocol::WorkProject>>,
 }
 
 impl Source for Roster {
-    fn work_projects(
-        &self,
-        _machine: Arc<str>,
-    ) -> ev_live::BoxFuture<'static, Result<Vec<ev_protocol::WorkProject>, ev_live::RequestError>>
-    {
-        let catalog = self.catalog.clone();
-        Box::pin(async move {
-            let Some(catalog) = catalog else {
-                return Err(ev_live::RequestError::new("this source has no projects"));
-            };
-            while catalog.held.load(std::sync::atomic::Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
-            Ok(catalog.projects.lock().expect("projects").clone())
-        })
-    }
-
     fn follow(
         &self,
         _session: SessionKey,
@@ -114,19 +87,10 @@ fn listing(machine: &str, sessions: Vec<Summary>) -> DirectoryUpdate {
 /// A window over `first`, the reader having seen nothing since the start
 /// of 2026.
 fn rig(first: Vec<DirectoryUpdate>) -> (Rig, Arc<Mutex<Vec<DirectoryUpdate>>>) {
-    rig_with(first, None)
-}
-
-/// [`rig`] over a source with `catalog`.
-fn rig_with(
-    first: Vec<DirectoryUpdate>,
-    catalog: Option<Arc<Catalog>>,
-) -> (Rig, Arc<Mutex<Vec<DirectoryUpdate>>>) {
     let later = Arc::new(Mutex::new(Vec::new()));
     let source = Roster {
         first,
         later: Arc::clone(&later),
-        catalog,
     };
     let mut setup = Setup::new(Arc::new(source));
     setup.restored.sidebar_open = true;
@@ -533,7 +497,7 @@ fn a_narrow_sidebar_drops_the_machines_name_and_keeps_the_state_word() {
         "{row:?}"
     );
     assert!(
-        cursor_label(&mut rig).contains(", Approval, beta, Unassigned, "),
+        cursor_label(&mut rig).contains(", Approval, beta, "),
         "the facts stay said"
     );
 }
@@ -551,7 +515,7 @@ fn a_failure_below_is_said_and_never_painted() {
         "{painted:?}"
     );
     assert_eq!(mark_of(&mut rig, "p"), Mark::Quiet);
-    assert!(cursor_label(&mut rig).starts_with("title of p, 1 child failed, alpha, Unassigned, "));
+    assert!(cursor_label(&mut rig).starts_with("title of p, 1 child failed, alpha, "));
 }
 
 #[test]
@@ -710,7 +674,6 @@ fn quiet() -> (Rig, Arc<Mutex<Vec<DirectoryUpdate>>>) {
     let source = Roster {
         first: Vec::new(),
         later: Arc::clone(&later),
-        catalog: None,
     };
     let mut setup = Setup::new(Arc::new(source));
     setup.restored.sidebar_open = true;
@@ -1046,67 +1009,6 @@ fn the_hold_ends_when_the_window_loses_focus() {
     let (mut rig, later) = held_rig();
     reorder_while_held(&mut rig, &later);
     rig.send(Event::Focus(false));
-    rig.settle("the order follows", |desk| {
-        desk.sidebar()
-            .row(0)
-            .is_some_and(|r| &*r.summary.key.id == "c")
-    });
-}
-
-#[test]
-fn a_catalog_that_arrives_while_held_does_not_move_the_rows() {
-    let catalog = Arc::new(Catalog::default());
-    catalog
-        .held
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    catalog
-        .projects
-        .lock()
-        .expect("projects")
-        .push(ev_protocol::WorkProject {
-            archived: false,
-            id: "p1".into(),
-            name: "Atlas".into(),
-            description: None,
-        });
-    let (mut rig, later) = rig_with(
-        vec![listing(
-            "alpha",
-            vec![
-                summary("alpha", "a", SessionStatus::Idle, SEPTEMBER),
-                summary("alpha", "b", SessionStatus::Idle, JUNE),
-                summary("alpha", "c", SessionStatus::Idle, JUNE - 1000),
-            ],
-        )],
-        Some(Arc::clone(&catalog)),
-    );
-    pointer(&mut rig, 120.0, 300.0);
-    // "c" starts running, which sorts it first, and the catalog comes in:
-    // both reach the hub before the window looks again
-    let directory = rig.desk().hub().directory().generation();
-    upsert(
-        &later,
-        summary("alpha", "c", SessionStatus::Running, SEPTEMBER + 1),
-    );
-    while rig.desk().hub().directory().generation() == directory {
-        std::thread::yield_now();
-    }
-    catalog
-        .held
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    while rig.desk().hub().projects().generation() == 0 {
-        std::thread::yield_now();
-    }
-    rig.settle("the catalog reached the menu, c shows Working", |desk| {
-        let side = desk.sidebar();
-        let working = (0..side.len())
-            .filter_map(|at| side.row(at))
-            .any(|r| &*r.summary.key.id == "c" && r.mark() == Mark::Working);
-        working && desk.project_choices().len() == 2
-    });
-    assert_eq!(order(&mut rig), ["a", "b", "c"], "the order held");
-    // the pointer leaves: the order is the directory's
-    pointer(&mut rig, 900.0, 300.0);
     rig.settle("the order follows", |desk| {
         desk.sidebar()
             .row(0)

@@ -406,7 +406,6 @@ fn labelled_summary(label: ev_protocol::session_labels::Label) -> ev_live::Summa
         cwd: "/w".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: Some(Arc::new(ev_live::Extra {
             organization_labels: Some(Arc::from([label])),
             ..ev_live::Extra::default()

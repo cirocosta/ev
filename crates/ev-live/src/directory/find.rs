@@ -17,6 +17,7 @@ use std::sync::Arc;
 use crate::tree::Tree;
 
 use super::sidebar::Hider;
+use super::sidebar::query_excludes;
 use super::{Directory, DirectorySnap, SessionKey, SessionStatus, Summary};
 
 /// Where a session is, as a snapshot has it.
@@ -39,8 +40,6 @@ pub struct Found {
 pub struct Hiding {
     /// The machine menu names another machine.
     pub machine: bool,
-    /// The project menu names another project.
-    pub project: bool,
     /// The organization label filter excludes the top session.
     pub label: bool,
     /// A word of the search is in no session of its tree.
@@ -56,7 +55,7 @@ pub struct Hiding {
 impl Hiding {
     /// Whether a filter the reader sets hides the session.
     pub fn filtered(&self) -> bool {
-        self.machine || self.project || self.label || self.query
+        self.machine || self.label || self.query
     }
 }
 
@@ -113,7 +112,6 @@ impl DirectorySnap {
             }
         }
         let shown = self.row_of(top);
-        let project = top.project.as_deref();
         let mut hiding = Hiding {
             closed,
             assistant: top.is_assistant(),
@@ -121,7 +119,6 @@ impl DirectorySnap {
         };
         if shown.is_none() && !top.is_assistant() {
             hiding.machine = filter.machine_excludes(top);
-            hiding.project = filter.project_excludes(project);
             hiding.label = filter.label_excludes(top);
             let words = filter.words();
             // nothing to clear for a top session that is closed and hidden
@@ -138,7 +135,6 @@ impl DirectorySnap {
     /// Whether the search keeps the tree of `top` for one of its sessions.
     /// What is closed and hidden cannot be what matches.
     fn tree_matches(&self, top: &Arc<Summary>, words: &[String]) -> bool {
-        let project = top.project.as_deref();
         let mut hider = Hider::default();
         self.rows
             .iter()
@@ -146,7 +142,7 @@ impl DirectorySnap {
             .enumerate()
             .take_while(|(at, s)| *at == 0 || s.depth > 0)
             .filter(|(_, s)| !(self.filter.hide_closed && hider.hides(s)))
-            .any(|(_, s)| !self.filter.query_excludes(s, project, words))
+            .any(|(_, s)| !query_excludes(s, words))
     }
 }
 

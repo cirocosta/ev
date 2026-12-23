@@ -43,9 +43,6 @@ pub const CARD: f32 = ROW - space::S2;
 const TOP: f32 = (ROW - Type::UI.line) / 2.0;
 /// The room a title keeps before the machine's name may take any.
 const TITLE_MIN: f32 = 120.0;
-/// What the row says when the session has no project.
-pub const PROJECT: &str = "Unassigned";
-
 /// The state word and its palette slot: approvals and new results in
 /// amber, questions in blue, failures in the danger ink, work in the
 /// second ink, an unreachable machine faint, and nothing at rest.

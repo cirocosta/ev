@@ -15,7 +15,7 @@ use ev_live::{Attention, Descendants, SessionKey, SessionStatus, Summary, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHasher;
 
-use super::paint::{PROJECT, mark_word};
+use super::paint::mark_word;
 use super::seen::SeenIndex;
 
 /// How long a relative time stays the same label: rows are painted again
@@ -100,7 +100,6 @@ fn below_mark(below: &Descendants) -> Mark {
 #[allow(clippy::struct_excessive_bools)]
 pub struct SidebarRow {
     pub summary: Arc<Summary>,
-    pub(super) project_name: Option<Arc<str>>,
     /// The session's machine cannot be listed: its row is dimmed.
     pub offline: bool,
     /// A turn finished since the reader looked.
@@ -148,15 +147,6 @@ impl SidebarRow {
         }
     }
 
-    /// The project as the row's facts name it.
-    fn project(&self) -> &str {
-        match &self.project_name {
-            Some(name) => name,
-            None if self.summary.project.is_some() => "Project unavailable",
-            None => PROJECT,
-        }
-    }
-
     /// Writes all the row knows into `out`: what a screen reader says,
     /// which the one line on screen has no room for.
     pub(crate) fn label(&self, out: &mut String) {
@@ -179,7 +169,7 @@ impl SidebarRow {
             1 => write!(out, ", 1 child failed"),
             n => write!(out, ", {n} children failed"),
         };
-        let _ = write!(out, ", {}, {}, ", self.summary.key.machine, self.project());
+        let _ = write!(out, ", {}, ", self.summary.key.machine);
         let mut when = String::new();
         age(self.now_ms, self.summary.updated_ms, &mut when);
         out.push_str(&when);
@@ -189,7 +179,6 @@ impl SidebarRow {
         (summary, descendants): (Arc<Summary>, Descendants),
         now_ms: i64,
         (offline, unread, elsewhere, lit): (bool, bool, bool, &[Option<u64>; 2]),
-        project_name: Option<Arc<str>>,
     ) -> Self {
         let id = row_id(&summary.key);
         let lit = lit.contains(&Some(id));
@@ -200,7 +189,6 @@ impl SidebarRow {
         summary.updated_ms.hash(&mut hasher);
         summary.title.hash(&mut hasher);
         summary.activity.hash(&mut hasher);
-        (summary.project.is_some(), &project_name).hash(&mut hasher);
         (now_ms / MINUTE_MS).hash(&mut hasher);
         (descendants.count, descendants.failed, descendants.strongest).hash(&mut hasher);
         // the revision only has to differ when the content does: any
@@ -208,7 +196,6 @@ impl SidebarRow {
         let rev = u32::try_from(hasher.finish() & u64::from(u32::MAX)).unwrap_or(0);
         Self {
             summary,
-            project_name,
             offline,
             unread,
             now_ms,
@@ -239,7 +226,6 @@ impl Row for SidebarRow {
 #[derive(Clone)]
 pub struct SidebarList {
     rows: Tree<Shown>,
-    pub(super) project_names: super::ProjectNames,
     now_ms: i64,
     /// The reader's own machine, when there are others to name.
     home: Option<Arc<str>>,
@@ -258,7 +244,6 @@ impl SidebarList {
     pub fn new(rows: Tree<Shown>, now_ms: i64, home: Option<Arc<str>>) -> Self {
         Self {
             rows,
-            project_names: Arc::default(),
             now_ms,
             home,
             offline: Arc::from([]),
@@ -359,18 +344,10 @@ impl RowList for SidebarList {
         let unread = summary.status == SessionStatus::Idle
             && summary.parent.is_none()
             && self.seen.unread(&summary.key, summary.updated_ms);
-        let project_name = summary.project.as_ref().and_then(|id| {
-            let at = self
-                .project_names
-                .binary_search_by(|(key, _)| key.cmp(id))
-                .ok()?;
-            Some(Arc::clone(&self.project_names[at].1))
-        });
         Some(SidebarRow::new(
             (summary, shown.descendants),
             self.now_ms,
             (offline, unread, elsewhere, &self.lit),
-            project_name,
         ))
     }
 }
@@ -433,7 +410,6 @@ mod tests {
             cwd: "".into(),
             activity: "".into(),
             last_turn: None,
-            project: None,
             extra: None,
         }
     }

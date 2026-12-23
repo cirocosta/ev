@@ -108,12 +108,6 @@ impl Source for Paused {
             cancel.cancelled().await;
         })
     }
-    fn work_projects(
-        &self,
-        _: Arc<str>,
-    ) -> BoxFuture<'static, Result<Vec<ev_live::WorkProject>, ev_live::RequestError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
     fn providers(
         &self,
         machine: Arc<str>,
@@ -267,8 +261,6 @@ impl Harness {
         let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
         notifications.until(&mut rig, "credential source/catalog prepared", |d| {
             d.sidebar().snapshot().total == if listed_all { 3 } else { 1 }
-                && !d.hub().projects_asking()
-                && d.hub().projects().generation() == if listed_all { 3 } else { 1 }
                 && d.feed().is_some_and(|f| {
                     matches!(f.snapshot().status, Status::Live)
                         && f.view().layout().is_some_and(|l| {

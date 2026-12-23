@@ -320,7 +320,7 @@ impl Desk {
         let dir = self.wiring.directory().load();
         let now = crate::zone::now((self.clock)());
         let details = self.details.entry(key.clone()).or_default();
-        details.list(&dir, &key, &self.filters.names);
+        details.list(&dir, &key);
         let pending = snap.facts.goal.as_ref().and_then(|goal| {
             snap.live_incarnation()?;
             let binding = details
@@ -703,7 +703,7 @@ impl Desk {
                 };
                 let key = tab.key.clone();
                 let title = tab.data.label().to_owned();
-                let place = format!("{} - {}", self.project_name(&key), key.machine);
+                let place = key.machine.to_string();
                 (title, place, CopyPath::NotFile)
             }
             Resource::View(serial) => {
@@ -732,28 +732,6 @@ impl Desk {
             at,
         });
         self.again = true;
-    }
-
-    /// The name of the project of `key`: its own, or the nearest
-    /// ancestor's, "Unassigned" for none.
-    fn project_name(&self, key: &SessionKey) -> String {
-        let snap = self.sidebar.snapshot();
-        let mut at = snap.session(key);
-        for _ in 0..=u32::from(at.map_or(0, |s| s.depth)) {
-            let Some(summary) = at else { break };
-            if let Some(id) = &summary.project {
-                return self
-                    .filters
-                    .names
-                    .binary_search_by(|(k, _)| (**k).cmp(&**id))
-                    .map_or_else(
-                        |_| "Project unavailable".to_owned(),
-                        |n| self.filters.names[n].1.to_string(),
-                    );
-            }
-            at = summary.parent.as_ref().and_then(|p| snap.session(p));
-        }
-        crate::sidebar::PROJECT.to_owned()
     }
 
     /// Takes a right click on a tab, and declares the open menu.

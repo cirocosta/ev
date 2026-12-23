@@ -1,18 +1,15 @@
 //! a fixed missing-key conversation, with no live events or sleeping waits.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use ev_desk::{
     app::{Desk, Setup},
     staged::Staged,
     staged_feed::ID,
 };
-use ev_live::{BoxFuture, DirectoryUpdate, Firehose, Params, Source, Status};
+use ev_live::{DirectoryUpdate, Firehose, Params, Status};
 use serde_json::json;
-use tokio::sync::{mpsc, oneshot};
-use tokio_util::sync::CancellationToken;
 
 use super::{Rig, calm, events::Journal, listed, wakes::Notifications};
 
@@ -76,15 +73,11 @@ pub fn rig(compact: bool, tokens: bool) -> Rig {
 pub fn finish(rig: &mut Rig, notifications: &Notifications) {
     notifications.until(rig, "the missing-key fixture is ready", ready);
     rig.desk().focus_feed();
-    // consume the last catalog publish before any frame is measured.
+    // consume the last publish before any frame is measured.
     rig.nudge();
 }
 
 pub fn ready(desk: &mut Desk) -> bool {
-    rows_ready(desk) && desk.hub().projects().generation() == 1 && !desk.hub().projects_asking()
-}
-
-fn rows_ready(desk: &mut Desk) -> bool {
     !desk.sidebar().is_empty()
         && desk.feed().is_some_and(|f| {
             matches!(f.snapshot().status, Status::Live)
@@ -92,96 +85,4 @@ fn rows_ready(desk: &mut Desk) -> bool {
                     !l.rows_in_view.is_empty() && !l.needs_frame && l.placeholders == 0
                 })
         })
-}
-
-struct HeldCatalog {
-    source: Arc<dyn Source>,
-    held: Mutex<Option<oneshot::Receiver<()>>>,
-    entered: std::sync::mpsc::Sender<Arc<str>>,
-}
-
-impl Source for HeldCatalog {
-    fn follow(
-        &self,
-        session: ev_live::SessionKey,
-        after: u64,
-        cancel: CancellationToken,
-        out: mpsc::Sender<ev_live::Batch>,
-    ) -> BoxFuture<'static, ()> {
-        self.source.follow(session, after, cancel, out)
-    }
-
-    fn watch(
-        &self,
-        cancel: CancellationToken,
-        out: mpsc::Sender<DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        self.source.watch(cancel, out)
-    }
-
-    fn work_projects(
-        &self,
-        machine: Arc<str>,
-    ) -> BoxFuture<'static, Result<Vec<ev_live::WorkProject>, ev_live::RequestError>> {
-        let answer = self.source.work_projects(Arc::clone(&machine));
-        let held = self
-            .held
-            .lock()
-            .expect("catalog gate")
-            .take()
-            .expect("one alpha catalog ask");
-        self.entered.send(machine).expect("catalog observer");
-        Box::pin(async move {
-            let _ = held.await;
-            answer.await
-        })
-    }
-}
-
-/// the identical fixture with alpha's default catalog refusal held back.
-pub fn held_catalog() -> (Rig, oneshot::Sender<()>, Notifications) {
-    let (mut setup, firehose) = setup(false, false);
-    let (release, held) = oneshot::channel();
-    let (sent, entered) = std::sync::mpsc::channel();
-    setup.source = Arc::new(HeldCatalog {
-        source: setup.source,
-        held: Mutex::new(Some(held)),
-        entered: sent,
-    });
-    let notifications = Notifications::new();
-    let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
-    notifications.until(&mut rig, "live rows while the catalog is held", rows_ready);
-    assert_eq!(
-        &*entered
-            .recv_timeout(Duration::from_secs(20))
-            .expect("catalog entered"),
-        "alpha"
-    );
-    assert_eq!(rig.desk().hub().projects().generation(), 0);
-    assert!(rig.desk().hub().projects_asking());
-    (rig, release, notifications)
-}
-
-/// publish the refusal without pumping: finish must consume that publish.
-pub fn publish_catalog(rig: &mut Rig, release: oneshot::Sender<()>) {
-    let projects = rig.desk().hub().projects();
-    assert_eq!(projects.generation(), 0);
-    release.send(()).expect("alpha is waiting");
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("publication waiter")
-        .block_on(async {
-            tokio::time::timeout(Duration::from_secs(20), projects.changed(0))
-                .await
-                .expect("alpha published");
-        });
-    assert_eq!(projects.generation(), 1);
-    assert!(
-        projects
-            .load()
-            .failed()
-            .iter()
-            .any(|(m, _)| &**m == "alpha")
-    );
 }

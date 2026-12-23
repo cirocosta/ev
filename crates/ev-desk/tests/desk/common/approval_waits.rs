@@ -146,13 +146,6 @@ impl Source for JournalSource {
         })
     }
 
-    fn work_projects(
-        &self,
-        _: Arc<str>,
-    ) -> BoxFuture<'static, Result<Vec<ev_live::WorkProject>, RequestError>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
     crate::common::record_bound_commands!();
 
     fn request(
@@ -260,9 +253,7 @@ impl Harness {
         let notifications = Notifications::new();
         let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
         notifications.until(&mut rig, "live approval and completed catalogs", |desk| {
-            desk.hub().projects().generation() == 1
-                && !desk.hub().projects_asking()
-                && !desk.sidebar().is_empty()
+            !desk.sidebar().is_empty()
                 && desk.feed().is_some_and(|f| {
                     matches!(f.snapshot().status, ev_live::Status::Live)
                         && f.snapshot().approval_row.is_some()

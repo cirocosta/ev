@@ -1,7 +1,7 @@
 //! Home's context and its `@` mentions (`docs/desk.md`,
 //! "Mentions in a new session"; `docs/desk.md`, "Open and
 //! create sessions"), through the window over a source with two machines
-//! and a project catalog, which records the sessions it is asked for.
+//! which records the sessions it is asked for.
 
 use crate::common;
 
@@ -16,7 +16,6 @@ use ev_host::{Key, Modifiers, code};
 use ev_live::{
     Command, Create, DirectoryUpdate, Firehose, Params, RequestError, SessionKey, Source,
 };
-use ev_protocol::WorkProject;
 
 /// What the source was asked, and how it answers.
 #[derive(Default)]
@@ -33,20 +32,9 @@ struct Ledger {
     own_folders: Mutex<HashMap<String, Vec<&'static str>>>,
     /// The route folder listings of alpha run on.
     route: Mutex<Option<ev_live::DirectoryRoute>>,
-    /// The machines whose catalog fails while they are listed.
-    failing: Mutex<Vec<&'static str>>,
 }
 
 struct Server(Arc<Ledger>);
-
-fn project(id: &str, name: &str) -> WorkProject {
-    WorkProject {
-        archived: false,
-        id: id.into(),
-        name: name.into(),
-        description: None,
-    }
-}
 
 impl Source for Server {
     fn follow(
@@ -91,19 +79,6 @@ impl Source for Server {
     ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
         self.0.sent.lock().expect("sent").push((session, command));
         Box::pin(async { Ok(()) })
-    }
-
-    fn work_projects(
-        &self,
-        machine: Arc<str>,
-    ) -> ev_live::BoxFuture<'static, Result<Vec<WorkProject>, RequestError>> {
-        let ledger = Arc::clone(&self.0);
-        Box::pin(async move {
-            if ledger.failing.lock().expect("failing").contains(&&*machine) {
-                return Err(RequestError::new("the server is down"));
-            }
-            Ok(vec![project("p1", "Research"), project("p2", "Website")])
-        })
     }
 
     fn directory_route(&self, machine: &str) -> Option<ev_live::DirectoryRoute> {
@@ -201,22 +176,10 @@ fn rig_with(ledger: &Arc<Ledger>) -> Rig {
     rig
 }
 
-/// Waits until `machines` machines answered for their catalogs, each
-/// answer one publish, and the window took the last. Both machines list
-/// the same projects, so the menu is whole after the first answer.
-fn catalogs_answered(rig: &mut Rig, machines: u64) {
-    rig.settle("the machines answered for their catalogs", |desk| {
-        desk.hub().projects().generation() == machines && desk.project_choices().len() == 3
-    });
-    // the frame that takes the last publish
-    rig.pump();
-}
-
-/// A window on Home with the catalog in.
+/// A window on Home.
 fn rig() -> (Rig, Arc<Ledger>) {
     let ledger = Arc::new(Ledger::default());
     let mut rig = rig_with(&ledger);
-    catalogs_answered(&mut rig, 2);
     assert_eq!(rig.desk().start_page(), Some("home"));
     (rig, ledger)
 }
@@ -274,20 +237,16 @@ fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
         ["Runs on alpha", "+ directory"],
         "no filter: the first machine, a General session"
     );
-    // the sidebar filters to beta and to a project: the line follows the
-    // machine, and the project no longer goes into the session
+    // the sidebar filters to beta: the line follows the machine
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.click_label("Filter sessions");
     rig.click_label("beta");
-    rig.click_label("Filter sessions");
-    rig.click_label("Website");
     rig.click_label("New session");
     assert_eq!(rig.desk().start_page(), Some("home"));
     assert_eq!(line(&mut rig), ["Runs on beta", "+ directory"]);
     rig.type_text("ship it");
     let (machine, create) = send(&mut rig, &ledger);
     assert_eq!(machine, "beta");
-    assert_eq!(create.project_id, None);
     assert!(create.general && create.cwd.is_empty());
 }
 
@@ -1134,12 +1093,11 @@ fn a_change_elsewhere_keeps_the_highlight_and_asks_nothing() {
     let at = |rig: &mut Rig| rig.desk().start_picker().map(|(_, at)| at);
     assert_eq!(at(&mut rig), Some(2));
     let asked = ledger.folders.lock().unwrap().len();
-    // a catalog that fails is published: the generation moves
-    ledger.failing.lock().unwrap().push("beta");
-    let before = rig.desk().hub().projects().generation();
-    rig.desk().hub().refresh_projects("beta");
-    rig.settle("the catalog was published", |desk| {
-        desk.hub().projects().generation() > before
+    // a refused ask for beta's defaults is published: the generation moves
+    let before = rig.desk().hub().server_defaults().generation();
+    rig.desk().hub().ask_server_defaults("beta");
+    rig.settle("the refusal was published", |desk| {
+        desk.hub().server_defaults().generation() > before
     });
     rig.pump();
     assert_eq!(at(&mut rig), Some(2));

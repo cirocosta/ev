@@ -35,7 +35,7 @@ use crate::theme::{Styles, height, icon, radius, role, side, slots, space};
 /// The menus the header opens.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Menu {
-    /// The machine and the project the list keeps.
+    /// The machine and the label the list keeps.
     Filter,
     /// The "More" menu.
     More,
@@ -70,13 +70,8 @@ pub struct Filters {
     pub field: TextFieldState,
     /// The machine chosen, by name.
     pub machine: Option<String>,
-    /// The project chosen, by key (the empty key is "Unassigned").
-    pub project: Option<String>,
     /// The selected session label.
     pub label: ev_live::LabelFilter,
-    /// The names of the projects the window knows, by id and sorted by it,
-    /// for the search to match a project's name (`Desk::set_projects`).
-    pub names: std::sync::Arc<[(std::sync::Arc<str>, std::sync::Arc<str>)]>,
     /// The menu open.
     pub menu: Option<Menu>,
     /// Open the search and focus its field in the next frame.
@@ -87,59 +82,31 @@ pub struct Filters {
 
 impl Filters {
     /// What the hub's rows follow: the search, the machine, the
-    /// project, and the old sidebar's rule that a closed session, and
+    /// label, and the old sidebar's rule that a closed session, and
     /// what it started, is archived and not listed.
     pub fn filter(&self) -> ev_live::Filter {
         ev_live::Filter {
             query: self.field.text().to_owned(),
             machine: self.machine.as_deref().map(Into::into),
-            // the empty key is the sessions with no project
-            project: match self.project.as_deref() {
-                None => ev_live::ProjectFilter::Any,
-                Some("") => ev_live::ProjectFilter::Unassigned,
-                Some(id) => ev_live::ProjectFilter::Id(id.into()),
-            },
             label: self.label.clone(),
             hide_closed: true,
-            project_names: std::sync::Arc::clone(&self.names),
         }
     }
 
     /// Whether `sent` is the filter these choices make, compared in place:
     /// a frame whose filter did not change builds none.
     pub fn sends(&self, sent: &ev_live::Filter) -> bool {
-        let project = match (self.project.as_deref(), &sent.project) {
-            (None, ev_live::ProjectFilter::Any)
-            | (Some(""), ev_live::ProjectFilter::Unassigned) => true,
-            (Some(id), ev_live::ProjectFilter::Id(sent)) => !id.is_empty() && **sent == *id,
-            _ => false,
-        };
         sent.query == self.field.text()
             && sent.machine.as_deref() == self.machine.as_deref()
-            && project
             && sent.label == self.label
             && sent.hide_closed
-            && sent.project_names == self.names
     }
-}
-
-/// Whether two filters select the same sessions as the reader chose
-/// them: the search, the machine, the project and the rule on closed
-/// sessions. The project names they carry are the catalog's labels, not
-/// a choice, so a rename or a new name for the same selection is the same
-/// selection.
-pub fn same_selection(a: &ev_live::Filter, b: &ev_live::Filter) -> bool {
-    a.query == b.query
-        && a.machine == b.machine
-        && a.project == b.project
-        && a.label == b.label
-        && a.hide_closed == b.hide_closed
 }
 
 /// What the reader did in the header in a frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Out {
-    /// The query, the machine or the project changed.
+    /// The query, the machine or the label changed.
     pub changed: bool,
     /// "New session".
     pub new: bool,
@@ -157,12 +124,10 @@ pub struct Out {
 /// A choice of a filter menu: the key it sets and what it says.
 pub type Choice = (String, String);
 
-/// The machines and projects the menus list.
+/// The machines and labels the menus list.
 pub struct Choices<'a> {
     /// `(name, label)` of each machine.
     pub machines: &'a [Choice],
-    /// `(key, label)` of each project.
-    pub projects: &'a [Choice],
     /// Labels from the unfiltered directory.
     pub labels: &'a [ev_protocol::session_labels::Label],
 }
@@ -380,9 +345,7 @@ fn list_line(
         })
         .align(Align::Start, Align::Center);
     ui.container(Id::new("list-line"), &line, |ui| {
-        let kept = filters.project.is_some()
-            || filters.machine.is_some()
-            || filters.label != ev_live::LabelFilter::Any;
+        let kept = filters.machine.is_some() || filters.label != ev_live::LabelFilter::Any;
         let name = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S8)
@@ -392,10 +355,6 @@ fn list_line(
                 ui.label_truncated(Id::new("l"), "Sessions", &styles.label);
             }
             // a filter in force stands where the name was
-            if filters.project.is_some() {
-                let project = label_of(choices.projects, filters.project.as_ref(), "");
-                ui.label_truncated(Id::new("project"), project, &styles.label);
-            }
             if filters.machine.is_some() {
                 let machine = label_of(choices.machines, filters.machine.as_ref(), "");
                 ui.label_truncated(Id::new("machine"), machine, &styles.label);
@@ -634,19 +593,8 @@ fn menu(
                         }
                     }
                     Popup::MENU.rule(ui, Id::new("rule"));
-                    Popup::MENU.section(ui, styles, Id::new("projects"), "Project");
                     // after every machine's place
-                    let first = choices.machines.len() as u64 + 1;
-                    if item(ui, styles, first, "All projects", filters.project.is_none()) {
-                        chosen = Some(Pick::Project(None));
-                    }
-                    for (at, (key, label)) in choices.projects.iter().enumerate() {
-                        let on = filters.project.as_ref() == Some(key);
-                        if item(ui, styles, first + at as u64 + 1, label, on) {
-                            chosen = Some(Pick::Project(Some(key.clone())));
-                        }
-                    }
-                    let labels_first = first + choices.projects.len() as u64 + 1;
+                    let labels_first = choices.machines.len() as u64 + 1;
                     let on = &filters.label;
                     if let Some(label) = label_items(ui, styles, on, choices.labels, labels_first) {
                         chosen = Some(Pick::Label(label));
@@ -676,10 +624,6 @@ fn menu(
             filters.machine = machine;
             out.changed = true;
         }
-        Some(Pick::Project(project)) => {
-            filters.project = project;
-            out.changed = true;
-        }
         Some(Pick::Label(label)) => {
             filters.label = label;
             out.changed = true;
@@ -693,7 +637,6 @@ fn menu(
 
 enum Pick {
     Machine(Option<String>),
-    Project(Option<String>),
     Label(ev_live::LabelFilter),
     More(More),
     Page(String),
@@ -717,7 +660,6 @@ mod tests {
         let mut filters = Filters::default();
         filters.field.set_text("query");
         filters.machine = Some("machine".into());
-        filters.project = Some("project".into());
         for label in [
             ev_live::LabelFilter::Any,
             ev_live::LabelFilter::Unlabeled,
@@ -728,28 +670,24 @@ mod tests {
             assert_eq!(sent.label, label);
             assert_eq!(sent.query, "query");
             assert_eq!(sent.machine.as_deref(), Some("machine"));
-            assert_eq!(sent.project, ev_live::ProjectFilter::Id("project".into()));
             assert!(filters.sends(&sent));
         }
     }
 
     #[test]
     fn the_sent_filter_is_compared_as_the_built_one_is() {
-        let choices = |query: &str, machine: Option<&str>, project: Option<&str>| {
+        let choices = |query: &str, machine: Option<&str>| {
             let mut filters = Filters::default();
             filters.field.set_text(query);
             filters.machine = machine.map(str::to_owned);
-            filters.project = project.map(str::to_owned);
             filters
         };
         let all: Vec<Filters> = ["", "fix"]
             .into_iter()
             .flat_map(|query| {
-                [None, Some("alpha")].into_iter().flat_map(move |machine| {
-                    [None, Some(""), Some("ev")]
-                        .into_iter()
-                        .map(move |project| choices(query, machine, project))
-                })
+                [None, Some("alpha")]
+                    .into_iter()
+                    .map(move |machine| choices(query, machine))
             })
             .collect();
         for (a, filters) in all.iter().enumerate() {

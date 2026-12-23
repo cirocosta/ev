@@ -235,7 +235,6 @@ impl Desk {
                 );
                 let choices = side::Choices {
                     machines: &self.side_machines,
-                    projects: &self.side_projects,
                     labels: &self.sidebar.snapshot().label_choices,
                 };
                 side_out = side::header(

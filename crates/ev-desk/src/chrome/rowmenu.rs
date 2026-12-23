@@ -200,7 +200,6 @@ mod tests {
             cwd: "".into(),
             activity: "".into(),
             last_turn: None,
-            project: None,
             extra: pending.then(|| {
                 Arc::new(ev_live::Extra {
                     archive: Some(Arc::new(ArchiveLine {

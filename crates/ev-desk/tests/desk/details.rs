@@ -1742,15 +1742,36 @@ fn a_closed_session_can_be_labelled() {
 
 #[test]
 fn a_migrated_label_shows_and_saves_the_project_name() {
+    use std::sync::Arc;
+
     let project = "a".repeat(32);
     let journal = session_with_title().replace(
         r#""incarnation":"fixture-life","#,
         &format!(r#""incarnation":"fixture-life","project_id":"{project}","#),
     );
-    let (mut rig, bus) = details_bus(Rig::with_bus(&journal));
-    assert!(labelled(&rig, &project), "nothing names the project yet");
-    rig.desk()
-        .set_projects(vec![(project.clone(), "Research".into())]);
+    // the journal knows the id alone: the server's listing has the name
+    let mut listed = common::listed::summary("fixture", None, 0);
+    listed.extra = Some(Arc::new(ev_live::Extra {
+        organization_labels: Some(Arc::from([ev_protocol::session_labels::Label {
+            id: format!("project:{project}"),
+            name: "Research".into(),
+        }])),
+        ..ev_live::Extra::default()
+    }));
+    let key = listed.key.clone();
+    let source = common::listed::Listed::new(vec![listed], &journal);
+    let bus = source.bus();
+    let mut setup = ev_desk::app::Setup::new(Arc::new(source));
+    setup.open = vec![key];
+    let firehose = Arc::new(ev_live::Firehose::new(common::calm()));
+    firehose.pause_live();
+    let (mut rig, bus) = details_bus((Rig::with_setup(setup, firehose), bus));
+    rig.settle("the listed name and the journal", |desk| {
+        !desk.sidebar().snapshot().label_choices.is_empty()
+            && desk
+                .feed()
+                .is_some_and(|f| matches!(f.snapshot().status, ev_live::Status::Live))
+    });
     rig.nudge();
     assert!(labelled(&rig, "Research"));
     assert!(!labelled(&rig, &project), "the id is not shown");

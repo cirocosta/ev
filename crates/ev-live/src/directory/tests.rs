@@ -13,7 +13,6 @@ fn summary(id: &str, parent: Option<&str>, status: SessionStatus, updated_ms: i6
         cwd: "/w".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }

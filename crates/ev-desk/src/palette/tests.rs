@@ -373,7 +373,6 @@ fn summary(i: usize, title: &str) -> Arc<Summary> {
         cwd: "/work".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     })
 }
@@ -381,17 +380,16 @@ fn summary(i: usize, title: &str) -> Arc<Summary> {
 #[test]
 fn session_context_keeps_the_original_fields_and_separators() {
     let mut row = (*summary(0, "Title")).clone();
-    row.project = Some("Éditeur".into());
     row.key = SessionKey::new("東京", "Item-42");
     row.cwd = "/work/Δ".into();
     row.status = SessionStatus::Running;
     for (parent, suffix) in [(None, ""), (Some(key(1)), " · worker")] {
         row.parent = parent;
         let item = Item::of_summary(&row, &FxHashMap::default());
-        assert_eq!(item.detail, "Éditeur · 東京");
+        assert_eq!(item.detail, "東京");
         assert_eq!(
             item.context,
-            format!("Éditeur · 東京 · running{suffix}\n/work/Δ\nItem-42")
+            format!("東京 · running{suffix}\n/work/Δ\nItem-42")
         );
     }
 }

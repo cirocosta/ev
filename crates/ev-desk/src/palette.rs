@@ -112,7 +112,7 @@ pub struct Item {
     pub kind: &'static str,
     /// The name the query matches first.
     pub label: String,
-    /// The second column: the project and machine, a key, a directory.
+    /// The second column: the machine, a key, a directory.
     pub detail: String,
     /// What the details panel and the second match field show.
     pub context: String,
@@ -169,8 +169,8 @@ impl Item {
         }
     }
 
-    /// A session: matched by its title and by its project, machine,
-    /// status, directory and ID.
+    /// A session: matched by its title and by its machine, status,
+    /// directory and ID.
     pub fn session(label: String, detail: String, context: String, key: SessionKey) -> Self {
         #[cfg(feature = "probe")]
         built();
@@ -194,13 +194,9 @@ impl Item {
         } else {
             summary.title.to_string()
         };
-        let project = summary
-            .project
-            .as_deref()
-            .unwrap_or(crate::sidebar::PROJECT);
-        // size both strings once, including long worktree paths and IDs
-        let detail = [project, " \u{b7} ", &summary.key.machine].concat();
+        let detail = summary.key.machine.to_string();
         let worker = summary.parent.is_some();
+        // size the string once, including long worktree paths and IDs
         let context = [
             detail.as_str(),
             " \u{b7} ",

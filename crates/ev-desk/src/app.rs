@@ -251,7 +251,7 @@ pub struct Desk {
     pub(crate) strip_spans: Vec<StripSpan>,
     /// The same for the sidebar's edge.
     pub(crate) sidebar_drag: Option<(f32, f32)>,
-    /// The search, machine and project filters of the sidebar.
+    /// The search, machine and label filters of the sidebar.
     pub(crate) filters: Filters,
     /// The filters changed: the next frame asks for the rows again.
     pub(crate) filter_dirty: bool,
@@ -262,10 +262,6 @@ pub struct Desk {
     /// The machines the filter menu lists, rebuilt with the directory.
     pub(crate) side_machines: Vec<Choice>,
     pub(crate) assistants: crate::assistant_ops::Assistants,
-    /// The projects the filter menu lists.
-    pub(crate) side_projects: Vec<Choice>,
-    /// The generation of the project catalog last given to the menus.
-    pub(crate) projects_taken: u64,
     /// The generation of the servers' defaults Home last drew.
     pub(crate) defaults_taken: u64,
     /// What was typed on Home and on the directory page when the page was
@@ -798,8 +794,6 @@ impl Desk {
             dir_taken: 0,
             side_machines: Vec::new(),
             assistants: crate::assistant_ops::Assistants::default(),
-            side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
-            projects_taken: 0,
             defaults_taken: 0,
             start_kept: (String::new(), String::new()),
             home_labels_kept: String::new(),
@@ -1284,7 +1278,6 @@ impl Desk {
         // the new directory counts its generations from the start: one
         // that equals the old world's would never be taken
         self.dir_taken = 0;
-        self.projects_taken = 0;
         self.defaults_taken = 0;
         self.hub_rows.sent = None;
         self.set_settings_open(false);
@@ -1340,7 +1333,6 @@ impl Desk {
         self.sync_assistants();
         self.sync_transcripts();
         self.run_panel_job();
-        self.sync_projects();
         self.sync_archives();
         self.sync_machine_page();
         self.notices.take();
@@ -1825,21 +1817,11 @@ impl Desk {
             .is_some_and(|sent| self.filters.sends(sent))
         {
             let filter = self.filters.filter();
-            // only another selection is the reader's ask: new project
-            // names for the same one change labels, and the held order
-            // stays
-            let chosen = self
-                .hub_rows
-                .sent
-                .as_ref()
-                .is_none_or(|sent| !crate::chrome::side::same_selection(sent, &filter));
             self.wiring.hub().set_directory_filter(filter.clone());
             self.hub_rows.sent = Some(filter);
-            if chosen {
-                self.hub_rows.waits = true;
-                // the snapshot with the new rows is another generation
-                self.dir_taken = u64::MAX;
-            }
+            self.hub_rows.waits = true;
+            // the snapshot with the new rows is another generation
+            self.dir_taken = u64::MAX;
         }
         // the rows for the filter the reader asked for arrive later, on
         // the hub's runtime: they are taken even while the order holds
@@ -1852,14 +1834,11 @@ impl Desk {
                 .hub_rows
                 .sent
                 .as_ref()
-                .is_some_and(|sent| crate::chrome::side::same_selection(sent, &next.filter));
+                .is_some_and(|sent| *sent == *next.filter);
             self.texts.update(&next);
             if !Arc::ptr_eq(&next.machines, &self.sidebar.snapshot().machines) {
                 self.side_machines = machine_choices(&next);
-                // a machine seen for the first time is asked for its projects
-                for machine in self.notices.follow(self.wiring.hub(), &next.machines) {
-                    self.wiring.hub().refresh_projects(&machine);
-                }
+                self.notices.follow(self.wiring.hub(), &next.machines);
             }
             self.sidebar.apply(next, generation, self.wiring.hub());
         }
@@ -2298,10 +2277,6 @@ impl App for Desk {
         note(canvas_image, "canvas-image");
         note(self.directory_wants_frame(), "directory");
         note(self.notices.stale(), "notices");
-        note(
-            self.wiring.hub().projects().generation() != self.projects_taken,
-            "projects",
-        );
         // only Home shows the servers' defaults
         note(
             self.start.is_some()

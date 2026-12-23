@@ -22,7 +22,6 @@ pub fn summary(id: &str, parent: Option<&str>, updated_ms: i64) -> Summary {
         cwd: "/w".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }
@@ -62,6 +61,18 @@ impl Source for Listed {
     }
 
     crate::common::forward_fixture_commands!();
+
+    fn request_labels(
+        &self,
+        session: SessionKey,
+        edit: ev_protocol::session_labels::SetLabels,
+        route: ev_live::DirectoryRoute,
+    ) -> ev_live::BoxFuture<
+        'static,
+        Result<ev_protocol::session_labels::Receipt, ev_live::RequestError>,
+    > {
+        self.fixture.request_labels(session, edit, route)
+    }
 
     fn models(
         &self,

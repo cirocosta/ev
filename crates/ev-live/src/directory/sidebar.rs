@@ -19,7 +19,7 @@
 //! a session rebuilds only its tree's row, filtered or not. Only a new
 //! filter builds every row again.
 //!
-//! A machine or project filter looks at the top session. A text filter
+//! A machine or label filter looks at the top session. A text filter
 //! keeps a top session when it, or any session below it, matches.
 
 use std::sync::Arc;
@@ -124,18 +124,6 @@ impl SidebarRow {
     }
 }
 
-/// Which project a filter keeps.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum ProjectFilter {
-    /// Every project.
-    #[default]
-    Any,
-    /// Sessions with no project.
-    Unassigned,
-    /// The sessions of this project id.
-    Id(Arc<str>),
-}
-
 /// Which organization labels the sidebar keeps.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LabelFilter {
@@ -145,42 +133,27 @@ pub enum LabelFilter {
     Id(Arc<str>),
 }
 
-/// What the sidebar's search box, machine menu and project menu ask for.
+/// What the sidebar's search box, machine menu and label menu ask for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     /// Words typed in the search box: a session matches when every word
-    /// appears, in any case, in its title, its machine's name, or its
-    /// project's name. A row stays when its session, or one below it,
-    /// matches.
+    /// appears, in any case, in its title or its machine's name. A row
+    /// stays when its session, or one below it, matches.
     pub query: String,
     /// Keep the sessions of this machine.
     pub machine: Option<Arc<str>>,
-    pub project: ProjectFilter,
     pub label: LabelFilter,
     /// Leave out the sessions that are closed (archived) and, with them,
     /// what they started: neither counts below a row. A closed session
     /// leaves the rows whatever else the filter says.
     pub hide_closed: bool,
-    /// The names of projects by id, which the application owns: the text
-    /// query reads a session's project by name. Sorted by id so equal
-    /// filters compare equal.
-    pub project_names: Arc<[(Arc<str>, Arc<str>)]>,
 }
 
 impl Filter {
     /// Whether the reader narrowed the list: hiding closed sessions,
     /// which the application always asks for, is not that.
     pub fn narrows(&self) -> bool {
-        self.machine.is_some()
-            || self.project != ProjectFilter::Any
-            || self.label != LabelFilter::Any
-            || !self.query.trim().is_empty()
-    }
-
-    fn project_name(&self, id: &str) -> &str {
-        self.project_names
-            .binary_search_by(|(key, _)| (**key).cmp(id))
-            .map_or("", |at| &self.project_names[at].1)
+        self.machine.is_some() || self.label != LabelFilter::Any || !self.query.trim().is_empty()
     }
 
     /// The words of the query, lowercase.
@@ -208,32 +181,14 @@ impl Filter {
             }
         }
     }
+}
 
-    /// Whether the project menu names another project than `project`, the
-    /// one its tree files under (the top session's).
-    pub(super) fn project_excludes(&self, project: Option<&str>) -> bool {
-        match &self.project {
-            ProjectFilter::Any => false,
-            ProjectFilter::Unassigned => project.is_some(),
-            ProjectFilter::Id(id) => project != Some(&**id),
-        }
-    }
-
-    /// Whether some word of the query is in none of the title, the
-    /// machine's name and the project's name.
-    pub(super) fn query_excludes(
-        &self,
-        summary: &Summary,
-        project: Option<&str>,
-        words: &[String],
-    ) -> bool {
-        let name = project.map_or("", |id| self.project_name(id));
-        !words.iter().all(|word| {
-            contains(&summary.title, word)
-                || contains(&summary.key.machine, word)
-                || contains(name, word)
-        })
-    }
+/// Whether some word of a query is in neither the title nor the
+/// machine's name.
+pub(super) fn query_excludes(summary: &Summary, words: &[String]) -> bool {
+    !words
+        .iter()
+        .all(|word| contains(&summary.title, word) || contains(&summary.key.machine, word))
 }
 
 /// Whether `hay` holds `word` (already lowercase) in any case. Ascii text
@@ -282,11 +237,9 @@ impl<'a> Branch<'a> {
     /// Starts the row of the top session `top`; `None` when no session
     /// below it could put it in the rows.
     fn new(filter: &'a Filter, words: &'a [String], top: &Arc<Summary>) -> Option<Self> {
-        let project = top.project.as_deref();
         if top.is_assistant()
             || (filter.hide_closed && top.status == SessionStatus::Closed)
             || filter.machine_excludes(top)
-            || filter.project_excludes(project)
             || filter.label_excludes(top)
         {
             return None;
@@ -294,7 +247,7 @@ impl<'a> Branch<'a> {
         Some(Self {
             filter,
             words,
-            matched: !filter.query_excludes(top, project, words),
+            matched: !query_excludes(top, words),
             row: SidebarRow {
                 summary: Arc::clone(top),
                 descendants: Descendants::NONE,
@@ -310,8 +263,7 @@ impl<'a> Branch<'a> {
         }
         self.row.descendants.add(summary);
         if !self.matched {
-            let project = self.row.summary.project.as_deref();
-            self.matched = !self.filter.query_excludes(summary, project, self.words);
+            self.matched = !query_excludes(summary, self.words);
         }
     }
 

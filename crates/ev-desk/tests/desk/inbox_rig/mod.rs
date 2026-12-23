@@ -26,12 +26,6 @@ pub struct Wire {
     pub acts: Vec<Act>,
     /// Answers for the next requests, front first; empty: accept.
     pub answers: VecDeque<Result<(), RequestError>>,
-    /// The catalog of projects the server answers with.
-    pub projects: Vec<ev_live::WorkProject>,
-    /// The project of the one session the directory lists, when it lists
-    /// one.
-    pub listed: bool,
-    pub listed_project: Option<String>,
 }
 
 #[derive(Clone)]
@@ -117,44 +111,15 @@ impl Source for Scripted {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        let (listed, listed_project) = {
-            let wire = self.server.wire.lock().expect("wire");
-            (wire.listed, wire.listed_project.clone())
-        };
         Box::pin(async move {
-            let sessions = if listed {
-                vec![ev_live::Summary {
-                    key: SessionKey::new("alpha", "fixture"),
-                    title: "A session of Atlas".into(),
-                    status: ev_live::SessionStatus::Idle,
-                    updated_ms: 1_000,
-                    parent: None,
-                    depth: 0,
-                    cwd: "".into(),
-                    activity: "".into(),
-                    last_turn: None,
-                    project: listed_project.map(|p| p.as_str().into()),
-                    extra: None,
-                }]
-            } else {
-                Vec::new()
-            };
             let _ = out
                 .send(DirectoryUpdate::Listing {
                     machine: "alpha".into(),
-                    sessions,
+                    sessions: Vec::new(),
                 })
                 .await;
             cancel.cancelled().await;
         })
-    }
-
-    fn work_projects(
-        &self,
-        _machine: Arc<str>,
-    ) -> ev_live::BoxFuture<'static, Result<Vec<ev_live::WorkProject>, RequestError>> {
-        let projects = self.server.wire.lock().expect("wire").projects.clone();
-        Box::pin(async move { Ok(projects) })
     }
 
     fn watch_notifications(
@@ -227,35 +192,6 @@ pub fn note(id: &str, title: &str, level: &str, at: &str, read: bool) -> Notific
 /// A window at `now_ms` over the scripted server; the stream has `first`.
 pub fn rig(now_ms: i64, first: Vec<Notification>) -> (Rig, Server) {
     rig_with(now_ms, first, Wire::default())
-}
-
-/// The session the directory of a window lists.
-#[derive(Clone, Copy)]
-pub enum Listed<'a> {
-    Unassigned,
-    In(&'a str),
-}
-
-/// A window whose server keeps `projects` and lists one session.
-pub fn projects_rig(projects: &[(&str, &str)], session: Listed<'_>) -> (Rig, Server) {
-    let wire = Wire {
-        projects: projects
-            .iter()
-            .map(|(id, name)| ev_live::WorkProject {
-                archived: false,
-                id: (*id).into(),
-                name: (*name).into(),
-                description: None,
-            })
-            .collect(),
-        listed: true,
-        listed_project: match session {
-            Listed::Unassigned => None,
-            Listed::In(id) => Some(id.to_owned()),
-        },
-        ..Wire::default()
-    };
-    rig_with(0, Vec::new(), wire)
 }
 
 fn rig_with(now_ms: i64, first: Vec<Notification>, wire: Wire) -> (Rig, Server) {

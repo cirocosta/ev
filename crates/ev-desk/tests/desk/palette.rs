@@ -893,7 +893,6 @@ fn named(id: &str, title: &str) -> ev_live::Summary {
         cwd: "".into(),
         activity: "".into(),
         last_turn: None,
-        project: None,
         extra: None,
     }
 }

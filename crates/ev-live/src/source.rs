@@ -624,17 +624,6 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source has no notifications")) })
     }
 
-    /// The catalog of work projects `machine`'s server keeps, archived
-    /// ones included. A source that has no projects keeps this default,
-    /// which refuses.
-    fn work_projects(
-        &self,
-        machine: Arc<str>,
-    ) -> BoxFuture<'static, Result<Vec<ev_protocol::WorkProject>, RequestError>> {
-        let _ = machine;
-        Box::pin(async { Err(RequestError::new("this source has no projects")) })
-    }
-
     /// Marks the notifications of `ids` read on `machine`'s server. A
     /// source that has no notifications keeps this default, which
     /// refuses.
