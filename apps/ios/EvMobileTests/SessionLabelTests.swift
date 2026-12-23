@@ -203,3 +203,80 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
     #expect(try older.labels([], startingOn: hosts[0]) == nil)
     #expect(throws: StartRefusal.self) { try older.labels([release], startingOn: hosts[0]) }
 }
+
+/// The list's ordinary create mapping can invent a fallback ID. That is
+/// not evidence of changed intent after an uncertain create.
+@MainActor @Test func aChangedRepresentativeNeedsEvidenceFromTheOriginalPairing() async throws {
+    let owner = try #require(URL(string: "http://owner.test:7448"))
+    let target = try #require(URL(string: "http://other.test:7448"))
+    let pairing = Endpoint(baseURL: owner, token: "", pairing: "original")
+    let lists = Lists()
+    let model = SessionsModel(clients: [EvClient(endpoint: pairing)], fetch: lists.fetch)
+    let chosen = SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "release")
+    let sent = SessionLabel(id: "project:" + String(repeating: "b", count: 32), name: "release")
+    let foreign = SessionLabel(id: "project:" + String(repeating: "c", count: 32), name: "release")
+    let distinct = SessionLabel(id: "project:" + String(repeating: "d", count: 32), name: "release")
+    var attempt = Attempt.next(
+        after: nil, place: .ownFolder, project: nil, labels: [chosen], chosen: nil, target: owner
+    )
+    attempt.labels = [sent]
+    attempt.pairing = pairing
+    attempt.uncertain = true
+
+    func poll(_ labels: [SessionLabel]?) async throws {
+        let n = lists.requests.count
+        let refresh = Task { await model.refresh(only: owner) }
+        await lists.settle(requests: n + 1)
+        if let labels {
+            try lists.answer(n, with: .init(sessions: [session(labels, revision: n)], info: labelsInfo()))
+        } else {
+            lists.fail(n)
+        }
+        await refresh.value
+    }
+    func match(_ label: SessionLabel) -> Attempt.Match {
+        attempt.match(place: .ownFolder, project: nil, labels: [label], live: false, chosen: nil) {
+            model.labelsForRetry([label], after: $0)
+        }
+    }
+    func next(_ label: SessionLabel) -> Attempt {
+        Attempt.next(
+            after: attempt, place: .ownFolder, project: nil, labels: [label], chosen: nil, target: target
+        ) { model.labelsForRetry([label], after: $0) }
+    }
+
+    // The original create may have landed after the last list. A fallback
+    // would be a new ID, even though the user has not selected a new label.
+    try await poll([])
+    #expect(match(foreign) == .unresolved)
+    #expect(next(foreign) == attempt)
+
+    // A unique different name match, without the sent ID, is still not
+    // proof: the owner may not yet have listed the session just created.
+    try await poll([distinct])
+    #expect(match(foreign) == .unresolved)
+    #expect(next(foreign) == attempt)
+
+    // Now the owner has provided positive evidence of the sent ID.
+    try await poll([sent])
+    #expect(match(foreign) == .same)
+    #expect(next(foreign) == attempt)
+
+    try await poll([sent, distinct])
+    #expect(match(distinct) == .different)
+    #expect(next(distinct).id != attempt.id)
+    #expect(match(foreign) == .unresolved, "two same-name IDs do not identify a foreign one")
+
+    // A failed poll retains labels, but cannot prove changed intent.
+    try await poll(nil)
+    #expect(model.labels(on: owner).count == 2)
+    #expect(match(distinct) == .unresolved)
+    #expect(next(distinct) == attempt)
+
+    // The same address under another pairing must not interpret this start.
+    model.reconcile([EvClient(endpoint: Endpoint(baseURL: owner, token: "", pairing: "replacement"))])
+    try await poll([sent, distinct])
+    #expect(model.machines.first?.error == nil)
+    #expect(match(distinct) == .unresolved)
+    #expect(next(distinct) == attempt)
+}

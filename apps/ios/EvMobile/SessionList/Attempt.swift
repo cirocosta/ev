@@ -154,7 +154,7 @@ struct Attempt: Equatable {
     /// machine" changes as machines get busy.
     static func next(
         after last: Attempt?, place: Workplace, project: String?, labels: [SessionLabel] = [],
-        live: Bool = false, chosen: URL?, target: URL, resolveLabels: (URL) -> [SessionLabel]? = { _ in [] }
+        live: Bool = false, chosen: URL?, target: URL, resolveLabels: (Attempt) -> [SessionLabel]? = { _ in nil }
     ) -> Attempt {
         if let last, last.match(
             place: place, project: project, labels: labels, live: live, chosen: chosen, resolveLabels: resolveLabels
@@ -176,7 +176,7 @@ struct Attempt: Equatable {
     /// selection may resolve to the same IDs on the original owner.
     func match(
         place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?,
-        resolveLabels: (URL) -> [SessionLabel]? = { _ in [] }
+        resolveLabels: (Attempt) -> [SessionLabel]? = { _ in nil }
     ) -> Match {
         guard self.place == place, self.project == project, self.live == live, chosen == nil || chosen == machine
         else { return .different }
@@ -188,13 +188,15 @@ struct Attempt: Equatable {
         guard Set(sent.map(\.name)) == Set(labels.map(\.name)) else { return .different }
         // Losing the owner is not evidence that the changed representative
         // identifies another label, or that the first create did not land.
-        guard let resolved = resolveLabels(machine) else { return .unresolved }
+        guard let resolved = resolveLabels(self) else {
+            return pairing == nil && !uncertain ? .different : .unresolved
+        }
         return sentIDs == Set(resolved.map(\.id)) ? .same : .different
     }
 
     func matches(
         place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?,
-        resolveLabels: (URL) -> [SessionLabel]? = { _ in [] }
+        resolveLabels: (Attempt) -> [SessionLabel]? = { _ in nil }
     ) -> Bool {
         match(
             place: place, project: project, labels: labels, live: live, chosen: chosen, resolveLabels: resolveLabels
