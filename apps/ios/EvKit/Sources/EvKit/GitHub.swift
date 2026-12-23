@@ -75,6 +75,9 @@ public enum GitHub {
         public var actions: Actions?
         public var head: Branch?
         public var base: Branch?
+        /// GitHub's word on merging: `clean`, `unstable`, `blocked`,
+        /// `behind`, `dirty`, `draft`, or `unknown` while it computes it.
+        public var mergeableState: String?
 
         public init(id: Int, number: Int, kind: Kind, title: String, state: String) {
             self.id = id
@@ -91,6 +94,8 @@ public enum GitHub {
         public var edit: Bool
         public var close: Bool
         public var reopen: Bool
+        /// Absent from an older server.
+        public var merge: Bool?
     }
 
     public struct Branch: Hashable, Codable, Sendable {
@@ -207,6 +212,8 @@ public enum GitHub {
         public var comments: [Comment]
         public var reviews: [Review]?
         public var threads: [Thread]?
+        /// How the repository merges, by the names `MergeMethod` has.
+        public var mergeMethods: [String]?
         public var complete: Bool
         /// The head and base the server read before and after the
         /// discussion, unchanged; nil from a server that did not check.
@@ -345,7 +352,8 @@ public enum GitHub {
         public var id: String
         /// `issue.create`, `issue.update`, `pull.create`, `pull.update`,
         /// `comment.create`, `comment.update`, `review_comment.reply` or
-        /// `review_comment.create`, `issue.labels.update` or `pull.labels.add`.
+        /// `review_comment.create`, `issue.labels.update`, `pull.labels.add`
+        /// or `pull.merge`.
         public var kind: String
         public var number: Int?
         public var commentId: Int?
@@ -373,6 +381,7 @@ public enum GitHub {
 
         public var pullNodeId: String?
         public var viewerNodeId: String?
+        public var mergeMethod: String?
 
         public static func markReady(number: Int, eligibility: ReadyEligibility) -> Self {
             var operation = Self(kind: "pull.mark_ready")

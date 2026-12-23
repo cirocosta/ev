@@ -35,7 +35,7 @@ public extension GitHub {
         public var server: String
         public var repository: String
         /// `comment`, `reply`, `line-comment`, `edit-item`, `edit-comment`,
-        /// `new-issue`, `new-pull`, `review`.
+        /// `new-issue`, `new-pull`, `review`, `merge`.
         public var purpose: String
         public var kind: Kind?
         public var number: Int?

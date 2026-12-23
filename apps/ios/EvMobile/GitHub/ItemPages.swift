@@ -27,6 +27,9 @@ struct ItemPage: View {
     @State var readyNotice: GitHub.ReadyNotice?
     @State var readyGate = GitHub.ReadyGate()
     @State private var merges = GitHub.MergeEvidence()
+    /// The merge asked about, as it was read when the sheet opened: a read
+    /// that comes in under the sheet does not change what it sends.
+    @State private var merging: GitHub.MergeOffer?
     @State private var description = GitHubDescription()
     @State private var conversation = GitHubDiscussion()
 
@@ -212,9 +215,16 @@ struct ItemPage: View {
         } message: {
             Text(labelNotice?.summary ?? "")
         }
-        .sheet(item: $writing) { target in
+        .sheet(item: $writing, onDismiss: {
+            // a merge that was refused: the page shows what is there now.
+            if merging != nil {
+                merging = nil
+                Task { await load() }
+            }
+        }) { target in
             WriteSheet(
-                client: client, repository: repository, target: target, base: base(for: target)
+                client: client, repository: repository, target: target, base: base(for: target),
+                merge: target.purpose == "merge" ? merging : nil
             ) { _ in
                 Task {
                     await client.forgetGitHubOpen(
@@ -318,6 +328,26 @@ struct ItemPage: View {
             }
             .accessibilityIdentifier("checks-row")
             .workItemInsets(top: 0, bottom: 0)
+            if displayed.isCurrent, let offer = detail.mergeOffer {
+                Button {
+                    merging = offer
+                    writing = target("merge")
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Merge")
+                            if let text = offer.standing.text {
+                                Text(text).font(.caption).foregroundStyle(offer.standing.color)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: "arrow.triangle.merge")
+                    }
+                    .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("merge-row")
+                .workItemInsets(top: 0, bottom: 0)
+            }
             Button {
                 let url = detail.item.htmlUrl ?? "https://github.com/\(repository.fullName)/pull/\(number)"
                 start(server, EvClient.Repository(pullRequest: url), nil, [])

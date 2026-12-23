@@ -3,7 +3,7 @@ import PhotosUI
 import SwiftUI
 
 /// Writes one thing to GitHub: a comment, a reply, an edit, a state
-/// change or a new issue. The draft and the id of what was sent survive
+/// change, a merge or a new issue. The draft and the id of what was sent survive
 /// closing the sheet; closing it does not take a sent write back.
 struct WriteSheet: View {
     let client: EvClient
@@ -13,6 +13,8 @@ struct WriteSheet: View {
     var base: GitHub.Expect?
     var defaultBranch: String?
     var mayEditLabels = false
+    /// For a merge: what the reader saw when asking for it.
+    var merge: GitHub.MergeOffer?
     var completed: ((GitHub.OperationStatus) -> Void)?
     let done: (GitHub.OperationStatus) -> Void
     var drafts = Drafts.shared
@@ -29,6 +31,7 @@ struct WriteSheet: View {
     @State var repairLabels: Set<String>?
     @State var completedInPicker = false
     @FocusState var typing: Field?
+    @AppStorage("github.merge-method") private var chosenMethod = GitHub.MergeMethod.squash
     @Environment(\.dismiss) var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
@@ -81,7 +84,7 @@ struct WriteSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(isStateChange ? "Cancel" : "Close") { dismiss() }
+                    Button(isStateChange || isMerge ? "Cancel" : "Close") { dismiss() }
                 }
                 if draft?.createdPull == nil {
                     ToolbarItem(placement: .confirmationAction) {
@@ -106,6 +109,10 @@ struct WriteSheet: View {
         .task {
             if draft == nil, !drafts.cleanupPending(target) {
                 drafts.put(drafts.draft(target, base: base))
+            }
+            // asked again after a refusal: that one is over.
+            if isMerge, merge != nil, case .rejected = draft?.submission?.outcome {
+                change { $0.abandon() }
             }
             // a write in flight when the app last stopped: observe it.
             if draft?.submission != nil {
@@ -142,6 +149,11 @@ struct WriteSheet: View {
                     ? "Close #\(String(target.number ?? 0))?" : "Reopen #\(String(target.number ?? 0))?")
             }
             .listRowBackground(Theme.raised)
+        } else if isMerge {
+            // without the offer only a merge already sent is followed here.
+            if let merge {
+                MergeFields(offer: merge, method: Binding { method(for: merge) } set: { chosenMethod = $0 })
+            }
         } else {
             if isNewPull {
                 pullFields
@@ -188,6 +200,15 @@ struct WriteSheet: View {
         target.purpose.hasPrefix("state-")
     }
 
+    private var isMerge: Bool {
+        target.purpose == "merge"
+    }
+
+    /// The way last chosen, where the repository allows it.
+    private func method(for offer: GitHub.MergeOffer) -> GitHub.MergeMethod {
+        offer.methods.contains(chosenMethod) ? chosenMethod : offer.methods.first ?? .merge
+    }
+
     private var takesTitle: Bool {
         target.purpose == "edit-item" || target.purpose == "new-issue" || isNewPull
     }
@@ -199,6 +220,9 @@ struct WriteSheet: View {
         }
         if isStateChange {
             return true
+        }
+        if isMerge {
+            return merge?.possible == true
         }
         if isNewPull {
             let (head, base) = pullBranches(draft)
@@ -449,6 +473,7 @@ extension WriteSheet {
         case "new-issue": "New Issue"
         case "new-pull": "New Pull Request"
         case "state-closed": "Close"
+        case "merge": "Merge"
         default: "Reopen"
         }
     }
@@ -460,11 +485,17 @@ extension WriteSheet {
         if isStateChange {
             return "\(title) \(target.kind == .pull ? "Pull Request" : "Issue")"
         }
+        if isMerge {
+            return "Merge"
+        }
         return target.purpose.hasPrefix("edit") ? "Save" : "Send"
     }
 
     /// The write a draft asks for, under `id`.
     private func operation(_ id: String, _ draft: GitHub.Draft) -> GitHub.Operation {
+        if isMerge, let merge {
+            return merge.operation(id: id, method: method(for: merge))
+        }
         let item = target.kind == .pull ? "pull" : "issue"
         var o: GitHub.Operation
         switch target.purpose {

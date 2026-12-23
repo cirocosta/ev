@@ -120,9 +120,10 @@ start a new session to send. See [Recover input](http-api-routes.md#recover-inpu
   configured, browse issues and PRs, write comments or review replies,
   and follow a failed check to its job attempt and log. Logs open near
   the first error, or near the end if no error marker exists. On a PR,
-  **Start Session** uses the PR as input. On an issue, **Actions >
-  Plan a fix** opens an editable draft; a first line of `/plan` starts
-  in Plan mode. A write in flight retains its operation ID across
+  **Start Session** uses the PR as input, and **Merge** merges the commit
+  you read, by the method you choose; a newer push stops it. On an issue,
+  **Actions > Plan a fix** opens an editable draft; a first line of
+  `/plan` starts in Plan mode. A write in flight retains its operation ID across
   relaunch, so recovery observes it rather than posting a second time.
 
 Documents, file browsing, terminal access, and child sessions' own feeds
