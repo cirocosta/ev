@@ -634,6 +634,14 @@ impl Gate {
 /// Every preview's generation is its own.
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
+/// A requested source position in a pending preview.
+#[derive(Clone, Copy)]
+struct WantLine {
+    line: u32,
+    /// The editor revision of a sampled handoff. Explicit links are unbound.
+    revision: Option<FileRevision>,
+}
+
 /// One file tab's preview.
 pub struct MdPreview {
     pub view: SurfaceView<PreviewList, PreviewPrepare>,
@@ -672,7 +680,7 @@ pub struct MdPreview {
     /// Loaded on the worker once per preview, retained across edits.
     limits: Option<Result<document::Limits, String>>,
     /// The line of the file to show at the top once rows arrive.
-    want_line: Option<u32>,
+    want_line: Option<WantLine>,
     /// The key its rows' pictures are noted under.
     pub(crate) key: SessionKey,
     /// Cmd-F's search over its rows, while the find bar shows.
@@ -750,7 +758,10 @@ impl MdPreview {
             theme_epoch: 0,
             failed: None,
             limits: None,
-            want_line: Some(line),
+            want_line: Some(WantLine {
+                line,
+                revision: None,
+            }),
             key,
             search: None,
             #[cfg(feature = "probe")]
@@ -816,12 +827,46 @@ impl MdPreview {
     }
 
     pub(crate) fn navigate_line(&mut self, line: u32, revision: Option<FileRevision>) {
+        self.navigate(
+            WantLine {
+                line,
+                revision: None,
+            },
+            revision,
+        );
+    }
+
+    pub(crate) fn navigate_editor_line(&mut self, line: u32, revision: FileRevision) {
+        self.navigate(
+            WantLine {
+                line,
+                revision: Some(revision),
+            },
+            Some(revision),
+        );
+    }
+
+    fn navigate(&mut self, wanted: WantLine, revision: Option<FileRevision>) {
         if self.shows_revision(revision) && self.words().is_none() {
             self.want_line = None;
-            self.show_line(line);
+            self.show_line(wanted.line);
         } else {
-            self.want_line = Some(line);
+            self.want_line = Some(wanted);
         }
+    }
+
+    /// A switch back before a requested handoff is built must not copy
+    /// the position of the older document into the editor.
+    pub(crate) fn handoff_line(&self, editor: Option<FileRevision>) -> Option<u32> {
+        self.want_line
+            .filter(|wanted| {
+                wanted
+                    .revision
+                    .zip(editor)
+                    .is_some_and(|(wanted, editor)| wanted.same_load(editor))
+            })
+            .map(|wanted| wanted.line)
+            .or_else(|| self.top_line())
     }
 
     /// Puts the piece that holds `line` of the file at the top.

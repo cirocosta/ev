@@ -252,6 +252,77 @@ fn an_editor_load_and_save_fence_older_disk_observations() {
 }
 
 #[test]
+fn a_disk_preview_does_not_adopt_the_editors_draft_line() {
+    use std::fmt::Write as _;
+
+    let server = FakeServer::start("local");
+    let original = (0..240).fold(String::new(), |mut text, n| {
+        writeln!(text, "Paragraph {n}.\n").unwrap();
+        text
+    });
+    seed(&server, &original, "a");
+    let (mut rig, editor, preview) = open(&server, "local");
+    rig.settle("original preview", |desk| {
+        shows(desk, preview, "Paragraph 0.")
+    });
+    rig.desk().show_file(editor);
+    type_in_editor(&mut rig, "# Abandoned draft\n\n");
+    let draft_revision = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .document()
+        .buffer()
+        .revision();
+    rig.desk().show_view(preview);
+    rig.settle("dirty editor preview installed", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| p.drawn() && !p.asking() && p.shown() == Some(draft_revision))
+    });
+    let draft = Arc::clone(rig.desk().shown_preview().unwrap().document());
+    let disk = format!("# Disk version\n\n{original}");
+    server.set_file(ID, PATH, &disk, "b1");
+    rig.settle("different disk content is displayed", |desk| {
+        desk.preview_file_checked_version(preview).as_deref() == Some("b1")
+            && desk
+                .shown_preview()
+                .is_some_and(|p| p.drawn() && !p.asking() && !Arc::ptr_eq(p.document(), &draft))
+    });
+    rig.desk().shown_preview_mut().unwrap().show_line(200);
+    rig.nudge();
+    let top = rig.desk().shown_preview().unwrap().top_line();
+    assert_eq!(top, Some(200));
+
+    rig.desk().show_file(editor);
+    rig.nudge();
+    rig.desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor_mut()
+        .scroll_to_line(360);
+    rig.nudge();
+    assert_eq!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .editor()
+            .visible_lines()
+            .start,
+        360
+    );
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(preview));
+    rig.nudge();
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), top);
+}
+
+#[test]
 fn identical_saved_bytes_keep_a_dirty_preview_until_content_changes() {
     let server = FakeServer::start("local");
     seed(&server, "# Original\n", "a");

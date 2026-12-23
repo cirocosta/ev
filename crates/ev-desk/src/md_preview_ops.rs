@@ -359,15 +359,22 @@ impl Desk {
         let tab = self.views.companion_mut(serial).expect("companion exists");
         tab.source = Source::Saved(saved);
         tab.disk.detach(self.wiring.hub(), load, version, eol);
+        let revision = self.preview_revision(serial);
         if self.preview_disk(serial).is_some()
             && self
                 .views
                 .preview(serial)
                 .is_some_and(|preview| preview.shown_disk_revision(serial).is_some())
         {
+            if let Some(preview) = self
+                .views
+                .companion_mut(serial)
+                .and_then(|tab| tab.preview.as_mut())
+            {
+                preview.discard_unavailable_line(revision);
+            }
             return;
         }
-        let revision = self.preview_revision(serial);
         if self
             .views
             .preview(serial)
@@ -386,8 +393,40 @@ impl Desk {
             && !self.toggle_table_preview(source)
             && !self.open_html_preview(source)
         {
-            self.open_preview_tab_at(source, None);
+            if let Some((serial, line, revision)) = self.linked_editor_line(source) {
+                self.views
+                    .companion_mut(serial)
+                    .and_then(|tab| tab.preview.as_mut())
+                    .expect("linked preview")
+                    .navigate_editor_line(line, revision);
+                self.show_view(serial);
+            } else {
+                self.open_preview_tab_at(source, None);
+            }
         }
+    }
+
+    /// A toggle of a ready, already linked editor takes its current place.
+    /// A saved companion or pending reopen keeps its own place instead.
+    fn linked_editor_line(&self, source: u64) -> Option<(u64, u32, FileRevision)> {
+        let serial = self.preview_companion(source)?;
+        let tab = self.views.file(source)?;
+        let preview = self.views.preview(serial)?;
+        if self.preview_source(serial) != Some(source)
+            || *tab.host.phase() != Phase::Ready
+            || tab.pending_route.is_some()
+            // The disk preview can show other bytes than the editor. Its
+            // reading position is independent of the draft's source line.
+            || self.preview_disk(serial).is_some()
+        {
+            return None;
+        }
+        let editor = tab.host.editor();
+        let revision = FileRevision::of(source, editor);
+        let line = u32::try_from(editor.visible_lines().start).unwrap_or(u32::MAX);
+        // Do not reset a fractional scroll offset for the same line and revision.
+        let at_line = preview.top_line() == Some(line) && preview.shows_revision(Some(revision));
+        (!at_line).then_some((serial, line, revision))
     }
 
     pub(crate) fn open_preview_tab_at(&mut self, source: u64, line: Option<u32>) {
@@ -655,10 +694,14 @@ impl Desk {
     }
 
     pub(crate) fn handoff_preview_line(&mut self, source: u64) {
+        let revision = self
+            .views
+            .file(source)
+            .map(|tab| FileRevision::of(source, tab.host.editor()));
         if let Some(top) = self
             .preview_companion(source)
             .and_then(|serial| self.views.preview(serial))
-            .and_then(MdPreview::top_line)
+            .and_then(|preview| preview.handoff_line(revision))
             && let Some(tab) = self.views.file_mut(source)
         {
             tab.preview_line = top;

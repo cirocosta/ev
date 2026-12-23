@@ -130,6 +130,21 @@ impl Fixture {
 }
 
 #[test]
+fn an_empty_document_from_a_different_load_discards_a_pending_editor_handoff() {
+    let mut f = Fixture::new();
+    let editor = FileRevision {
+        editor: 99,
+        ..Fixture::revision(3)
+    };
+    f.preview.navigate_editor_line(360, editor);
+    assert_eq!(f.preview.handoff_line(Some(editor)), Some(360));
+    let answer = f.answer("", 1);
+    f.install(answer, 1);
+    assert!(f.preview.document().is_empty());
+    assert_eq!(f.preview.handoff_line(Some(editor)), None);
+}
+
+#[test]
 fn a_finished_find_is_not_frame_ready_while_rows_are_suppressed() {
     let mut f = Fixture::new();
     let answer = f.answer("Saved text\n", 1);

@@ -49,7 +49,7 @@ impl FileRevision {
         }
     }
 
-    fn same_load(self, other: Self) -> bool {
+    pub(super) fn same_load(self, other: Self) -> bool {
         self.editor == other.editor && self.generation == other.generation
     }
 }
@@ -359,7 +359,22 @@ impl MdPreview {
         self.shown.filter(|revision| revision.editor == serial)
     }
 
+    pub(crate) fn discard_unavailable_line(&mut self, saved: Option<FileRevision>) {
+        // A source position sampled from a discarded draft cannot be
+        // applied to the saved document or a newly opened editor.
+        if self.want_line.is_some_and(|wanted| {
+            wanted.revision.is_some_and(|requested| {
+                saved.is_none_or(|saved| {
+                    !requested.same_load(saved) || requested.number > saved.number
+                })
+            })
+        }) {
+            self.want_line = None;
+        }
+    }
+
     pub(crate) fn detach_source(&mut self, saved: Option<FileRevision>) {
+        self.discard_unavailable_line(saved);
         if self
             .asked
             .is_some_and(|asked| Some(asked.revision) != saved)
@@ -558,10 +573,23 @@ impl MdPreview {
             Err(_) => Arc::from([]),
         };
         hub.retire((previous, base));
-        if !self.document().is_empty()
-            && let Some(line) = self.want_line.take()
-        {
-            self.show_line(line);
+        // An intermediate build may be useful to display, but it must
+        // not resolve a line sampled from a newer editor revision.
+        if let Some(wanted) = self.want_line {
+            if wanted
+                .revision
+                .is_some_and(|requested| !requested.same_load(built_revision))
+            {
+                // A different load (including disk) cannot interpret an editor handoff.
+                self.want_line = None;
+            } else if !self.document().is_empty()
+                && wanted
+                    .revision
+                    .is_none_or(|requested| built_revision.number >= requested.number)
+            {
+                self.want_line = None;
+                self.show_line(wanted.line);
+            }
         }
     }
 

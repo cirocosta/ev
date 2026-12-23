@@ -1527,6 +1527,299 @@ fn front_matter_is_a_block_of_fields_before_the_text() {
 }
 
 #[test]
+fn companion_shortcut_hands_off_the_editors_new_position_each_time() {
+    let (mut rig, _) = with_file("long.md", &sectioned_text());
+    let editor = rig.desk().views().shown.unwrap();
+    let scroll = |rig: &mut Rig, line| {
+        rig.desk()
+            .shown_file_tab_mut()
+            .expect("editor")
+            .host
+            .editor_mut()
+            .scroll_to_line(line);
+        rig.nudge();
+        assert_eq!(
+            rig.desk()
+                .file_tabs()
+                .shown_tab()
+                .unwrap()
+                .host
+                .editor()
+                .visible_lines()
+                .start,
+            line
+        );
+    };
+    scroll(&mut rig, 200);
+    rig.preview_shortcut();
+    let preview = rig.desk().views().shown.unwrap();
+    assert_eq!(rig.desk().preview_source(preview), Some(editor));
+    wait_for_draw(&mut rig, "the first preview draws");
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(200));
+
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    scroll(&mut rig, 360);
+
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(preview));
+    rig.nudge();
+    assert_eq!(
+        rig.desk().shown_preview().unwrap().top_line(),
+        Some(360),
+        "the existing companion must take the editor's new position"
+    );
+    assert!(
+        painted(&mut rig)
+            .first()
+            .is_some_and(|text| text == "Section 90")
+    );
+    rig.preview_shortcut();
+    rig.nudge();
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    assert_eq!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .editor()
+            .visible_lines()
+            .start,
+        360
+    );
+}
+
+#[test]
+fn companion_shortcut_preserves_the_preview_offset_when_the_editor_has_not_moved() {
+    use ev_ui::surface::Anchor;
+
+    let (mut rig, _) = with_file("long.md", &sectioned_text());
+    rig.preview_shortcut();
+    let preview = rig.desk().views().shown.unwrap();
+    wait_for_draw(&mut rig, "the preview draws");
+    rig.desk().shown_preview_mut().unwrap().show_line(200);
+    rig.nudge();
+    rig.desk().shown_preview_mut().unwrap().scroll_by(3.0);
+    rig.nudge();
+    let shown = rig.desk().shown_preview().unwrap();
+    assert_eq!(shown.top_line(), Some(200));
+    let anchor = shown.view.surface().anchor();
+    assert!(matches!(anchor, Anchor::Row { offset, .. } if offset != 0.0));
+
+    rig.preview_shortcut();
+    rig.nudge();
+    assert_eq!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .editor()
+            .visible_lines()
+            .start,
+        200
+    );
+    rig.preview_shortcut();
+    rig.nudge();
+    assert_eq!(rig.desk().views().shown, Some(preview));
+    assert_eq!(
+        rig.desk().shown_preview().unwrap().view.surface().anchor(),
+        anchor
+    );
+}
+
+#[test]
+fn companion_shortcut_waits_for_the_requested_revision_and_returns_before_it_arrives() {
+    use common::editor::replace_file_text;
+
+    let original = sectioned_text();
+    let (mut rig, _) = with_file("notes.md", &original);
+    rig.resize(1440.0, 900.0);
+    let editor = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    let preview = rig.desk().views().shown.unwrap();
+    wait_for_draw(&mut rig, "preview draws");
+    move_preview_beside(&mut rig);
+    rig.desk().show_view(editor);
+    rig.nudge();
+
+    let gate = rig.desk().md_gate().clone();
+    gate.hold(true);
+    let older = format!("{original}\nA new ending.\n");
+    replace_file_text(&mut rig, older.clone()).goto_line(0);
+    rig.nudge();
+    let older_revision = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .document()
+        .buffer()
+        .revision();
+    rig.settle("older preview job is held", |desk| {
+        desk.views()
+            .preview(preview)
+            .unwrap()
+            .preparation()
+            .is_some_and(|job| job.revision == older_revision)
+    });
+    let latest = format!("# Inserted\n\nNew paragraph.\n\n{older}");
+    replace_file_text(&mut rig, latest).goto_line(0);
+    rig.nudge();
+    rig.desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor_mut()
+        .scroll_to_line(360);
+    rig.nudge();
+    assert_eq!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .editor()
+            .visible_lines()
+            .start,
+        360,
+        "the editor actually reached the requested line"
+    );
+    let latest_revision = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .document()
+        .buffer()
+        .revision();
+
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(preview));
+    rig.preview_shortcut();
+    rig.nudge();
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    let retained = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .visible_lines()
+        .start;
+    // Re-enter before either pending document has been adopted.
+    rig.preview_shortcut();
+    let posted = gate.posted();
+    gate.pass(1);
+    gate.wait_posted(posted);
+    rig.settle("older preview adopted", |desk| {
+        desk.views().preview(preview).unwrap().shown() == Some(older_revision)
+    });
+    gate.hold(false);
+    rig.settle("requested revision adopted", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| p.drawn() && p.shown() == Some(latest_revision))
+    });
+    assert_eq!(retained, 360, "switching back while work is pending");
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(360));
+    assert!(
+        painted(&mut rig)
+            .first()
+            .is_some_and(|text| text == "Section 89")
+    );
+}
+
+#[test]
+fn companion_does_not_replay_a_pending_handoff_from_a_discarded_draft() {
+    use common::editor::replace_file_text;
+
+    let original = sectioned_text();
+    let (mut rig, bus) = with_file("notes.md", &original);
+    rig.resize(1440.0, 900.0);
+    let editor = rig.desk().views().shown.unwrap();
+    rig.desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor_mut()
+        .scroll_to_line(200);
+    rig.nudge();
+    rig.preview_shortcut();
+    let preview = rig.desk().views().shown.unwrap();
+    wait_for_draw(&mut rig, "saved preview draws");
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(200));
+
+    move_preview_beside(&mut rig);
+    rig.desk().show_view(editor);
+    rig.nudge();
+    let gate = rig.desk().md_gate().clone();
+    gate.hold(true);
+    replace_file_text(&mut rig, format!("# Draft\n\n{original}")).goto_line(0);
+    rig.nudge();
+    rig.desk()
+        .shown_file_tab_mut()
+        .unwrap()
+        .host
+        .editor_mut()
+        .scroll_to_line(360);
+    rig.nudge();
+    assert_eq!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .unwrap()
+            .host
+            .editor()
+            .visible_lines()
+            .start,
+        360
+    );
+    rig.preview_shortcut();
+    rig.settle("the draft preview build is held", |desk| {
+        desk.views().preview(preview).unwrap().asking()
+    });
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(200));
+    rig.desk().close_view(editor);
+    rig.nudge();
+    rig.click_label("Discard draft");
+    assert!(rig.desk().views().get(editor).is_none());
+    rig.desk().show_view(preview);
+    rig.nudge();
+    gate.hold(false);
+    rig.settle(
+        "saved preview is idle after discarding the held job",
+        |desk| {
+            desk.shown_preview()
+                .is_some_and(|p| p.drawn() && !p.asking() && p.words().is_none())
+        },
+    );
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(200));
+
+    // Reopen from the saved companion, then select its tab directly.
+    // Another editor shortcut would replace the pending navigation and
+    // conceal a line left over from the draft.
+    rig.preview_shortcut();
+    rig.settle("the editor reopens", |_| bus.file_calls().len() == 2);
+    load(&mut rig, &bus, 1, &original);
+    let reopened = rig.desk().views().shown.unwrap();
+    assert_eq!(rig.desk().preview_source(preview), Some(reopened));
+    assert_ne!(reopened, editor);
+    rig.desk().show_view(preview);
+    rig.nudge();
+    rig.settle("the reopened editor preview is current", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| p.drawn() && !p.asking() && p.words().is_none())
+    });
+    assert_eq!(rig.desk().shown_preview().unwrap().top_line(), Some(200));
+}
+
+#[test]
 fn switching_keeps_the_reader_near_the_same_line() {
     let text = sectioned_text();
     let (mut rig, _bus) = with_file("long.md", &text);
