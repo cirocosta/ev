@@ -288,7 +288,11 @@ fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
             assert!(result.is_err(), "{case}");
             assert_eq!(after, before, "{case}");
         } else {
-            assert_ne!(result.unwrap(), crate::interval_runner::Tick::Retire, "{case}");
+            assert_ne!(
+                result.unwrap(),
+                crate::interval_runner::Tick::Retire,
+                "{case}"
+            );
             assert_eq!(
                 after.active_target(10),
                 Some((target_id.as_str(), target_incarnation.as_str(), 1))

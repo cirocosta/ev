@@ -151,8 +151,7 @@ impl Session {
     fn busy(&self) -> bool {
         let owner = lock(&self.inner);
         // an unwritten record may be this very input; submitting repairs it.
-        !owner.journal.pending()
-            && (owner.state.turn.is_some() || !owner.state.queue().is_empty())
+        !owner.journal.pending() && (owner.state.turn.is_some() || !owner.state.queue().is_empty())
     }
 
     /// Release a binding if this loaded owner proves it was not admitted.

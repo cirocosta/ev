@@ -345,13 +345,7 @@ mod tests {
         let granted = store.read().unwrap().unwrap();
         assert!(granted.bound.is_none());
         let (bound, _) = store
-            .bind_granted(
-                &granted,
-                60,
-                new_id(),
-                session.id(),
-                incarnation.clone(),
-            )
+            .bind_granted(&granted, 60, new_id(), session.id(), incarnation.clone())
             .unwrap();
         script.release.store(true, Ordering::Release);
         crate::tests::wait(|| lock(&session.inner).state.turn.is_none());
