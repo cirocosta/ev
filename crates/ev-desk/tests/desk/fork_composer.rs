@@ -382,6 +382,10 @@ fn invalid_saved_first_input_never_dispatches_and_preserves_a_confirmed_target()
             "Retry saved fork"
         };
         after.until_shown(label);
+        assert!(
+            after.rect_of(label).unwrap().0 > after.composer_rect().x,
+            "the row stands on the composer's column"
+        );
         after.click_label(label);
         after.settle("validation or dispatch", |desk| {
             !bus.forks.lock().unwrap().is_empty()

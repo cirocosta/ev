@@ -5,12 +5,14 @@ use std::sync::Arc;
 
 use ev_live::{ForkImage, ForkInput, ForkRequest, Forked, RequestError, SessionKey};
 use ev_protocol::Attachment;
-use ev_ui::{Id, Role, Sizing, Style, Ui};
+use ev_ui::{Edges, Id, Role, Sizing, Style, Ui};
 
 use crate::app::{Desk, NoticeHost};
+use crate::chrome::composer::{conversation_column, conversation_frame};
 use crate::panes::Resource;
 use crate::record::workbench::SavedChip;
 use crate::record::{Drafts, ForkIntent, atomic};
+use crate::theme::bleed;
 use crate::wiring::Mail;
 
 #[derive(Default)]
@@ -42,6 +44,14 @@ struct Attempt {
     target: String,
     discard: bool,
     source_binding: Option<ev_live::SubmitBinding>,
+}
+
+/// What a press on a saved fork's row asks for.
+#[derive(Clone, Copy)]
+enum Saved {
+    Restore,
+    Review,
+    Retry,
 }
 
 /// Replies travel even if the source tab or pane has closed.
@@ -369,81 +379,77 @@ impl Desk {
         }
     }
 
-    pub(crate) fn fork_controls(&mut self, ui: &mut Ui, index: usize) {
+    /// The fork of this tab at work, or the saved ones it can take up
+    /// again, on the column of the composer below.
+    pub(crate) fn fork_controls(&mut self, ui: &mut Ui, index: usize, inset: f32) {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if self
-            .forks
-            .active
-            .as_ref()
-            .is_some_and(|active| active.source == tab.key)
-        {
-            ui.label(
-                Id::new("fork-working"),
-                "Creating or finishing fork…",
-                &self.styles.label,
-                false,
-            );
-        }
+        let forks = &self.forks;
+        let working = (forks.active.as_ref()).is_some_and(|active| active.source == tab.key);
         // a saved Retry takes the one fork slot too: not while a row's
         // fork asks where to cut, nor while the outbox loads
-        if self.fork_busy() {
+        let dir = (forks.directory.as_deref()).filter(|_| !self.fork_busy());
+        let ours = |intent: &ForkIntent| {
+            dir.is_some() && intent.machine == *tab.key.machine && intent.source == *tab.key.id
+        };
+        if !working && !forks.saved.iter().any(ours) {
             return;
         }
-        let Some(dir) = self.forks.directory.as_deref() else {
+        let style = &self.styles.label;
+        let mut pressed = None;
+        let mut frame = conversation_frame(inset);
+        frame.padding.bottom = 0.0;
+        ui.container(Id::new("fork-controls"), &frame, |ui| {
+            let column = conversation_column().padding(Edges::xy(bleed::READING, 0.0));
+            ui.container(Id::new("column"), &column, |ui| {
+                if working {
+                    let text = "Creating or finishing fork…";
+                    ui.label(Id::new("fork-working"), text, style, false);
+                }
+                for (index, intent) in forks.saved.iter().enumerate() {
+                    if !ours(intent) {
+                        continue;
+                    }
+                    let unresolved = intent.unresolved();
+                    let reviewing =
+                        unresolved && forks.discard_confirm.as_deref() == Some(&intent.target);
+                    let mut button = |name: &'static str, label: &'static str, act: Saved| {
+                        let row = Style::row().size(Sizing::GROW, Sizing::FIT);
+                        let id = Id::new(name).with(index as u64);
+                        let clicked = ui
+                            .clickable(id, Role::Button, label, &row, |ui, _| {
+                                ui.label(Id::new("label"), label, style, false);
+                            })
+                            .clicked();
+                        if clicked {
+                            pressed = Some((index, act));
+                        }
+                    };
+                    if reviewing && intent.input.is_some() {
+                        button("restore-fork", "Restore saved draft", Saved::Restore);
+                    }
+                    let (label, act) = if reviewing {
+                        ("Discard saved fork", Saved::Review)
+                    } else if unresolved {
+                        ("Review unresolved fork", Saved::Review)
+                    } else if intent.created {
+                        ("Retry saved fork input", Saved::Retry)
+                    } else {
+                        ("Retry saved fork", Saved::Retry)
+                    };
+                    button("retry-fork", label, act);
+                }
+            });
+        });
+        // clone the path only for a chosen action
+        let Some(((index, act), dir)) = pressed.zip(dir.map(Path::to_path_buf)) else {
             return;
         };
-        // drawn every frame. clone the path only for a chosen action.
-        for (index, intent) in self.forks.saved.iter().enumerate() {
-            if intent.machine != *tab.key.machine || intent.source != *tab.key.id {
-                continue;
-            }
-            let unresolved = (!intent.created && intent.creation_attempted)
-                || (intent.created
-                    && intent.input.is_some()
-                    && intent
-                        .incarnation
-                        .as_deref()
-                        .is_none_or(|s| s.trim().is_empty()));
-            let reviewing =
-                unresolved && self.forks.discard_confirm.as_deref() == Some(&intent.target);
-            let mut button = |name: &'static str, label: &'static str| {
-                let style = Style::row().size(Sizing::GROW, Sizing::FIT);
-                ui.clickable(
-                    Id::new(name).with(index as u64),
-                    Role::Button,
-                    label,
-                    &style,
-                    |ui, _| {
-                        ui.label(Id::new("label"), label, &self.styles.label, false);
-                    },
-                )
-                .clicked()
-            };
-            if reviewing && intent.input.is_some() && button("restore-fork", "Restore saved draft")
-            {
-                let dir = dir.to_path_buf();
-                self.restore_fork(index, &dir);
-                return;
-            }
-            let label = if reviewing {
-                "Discard saved fork"
-            } else if unresolved {
-                "Review unresolved fork"
-            } else if intent.created {
-                "Retry saved fork input"
-            } else {
-                "Retry saved fork"
-            };
-            if button("retry-fork", label) {
-                if unresolved {
-                    self.review_fork(index, dir.to_owned());
-                } else {
-                    self.retry_fork(index, dir.to_owned());
-                }
-                return;
-            }
+        match act {
+            Saved::Restore => self.restore_fork(index, &dir),
+            Saved::Review => self.review_fork(index, dir),
+            Saved::Retry => self.retry_fork(index, dir),
         }
     }
 
@@ -587,14 +593,7 @@ impl Desk {
             return;
         };
         let source = source_of(intent);
-        if (!intent.created && intent.creation_attempted)
-            || (intent.created
-                && intent.input.is_some()
-                && intent
-                    .incarnation
-                    .as_deref()
-                    .is_none_or(|s| s.trim().is_empty()))
-        {
+        if intent.unresolved() {
             self.fork_notice(
                 &source,
                 "The fork identity is unconfirmed. Review unresolved fork before continuing."

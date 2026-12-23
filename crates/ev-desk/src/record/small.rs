@@ -206,6 +206,17 @@ fn fork_attempted_default() -> bool {
 }
 
 impl ForkIntent {
+    /// Whether the server may hold this fork under a life not known here:
+    /// a creation without an answer, or a first message without a target.
+    pub fn unresolved(&self) -> bool {
+        if self.created {
+            let known = |life: &str| !life.trim().is_empty();
+            self.input.is_some() && !self.incarnation.as_deref().is_some_and(known)
+        } else {
+            self.creation_attempted
+        }
+    }
+
     /// An intent of version 1.
     pub fn new(
         machine: &str,

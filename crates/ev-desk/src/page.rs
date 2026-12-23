@@ -907,8 +907,9 @@ impl Desk {
         };
         self.plan_sync(index);
         self.settle_plans();
+        let inset = (self.panel.as_ref()).map_or(crate::theme::size::INSET, |_| crate::panel::EDGE);
         ui.scope(Id::new("tab").with(serial), |ui| {
-            self.fork_controls(ui, index);
+            self.fork_controls(ui, index, inset);
         });
         let goes_on = (self.tabs.get(index))
             .is_some_and(|tab| tab.data.snapshot().closed && self.is_assistant(&tab.key));
@@ -965,10 +966,7 @@ impl Desk {
             shell_running: snap.human_shell_running,
             closed: snap.closed,
             goes_on,
-            inset: self
-                .panel
-                .as_ref()
-                .map_or(crate::theme::size::INSET, |_| crate::panel::EDGE),
+            inset,
             pending: requests.pending(&tab.key),
             waiting: &snap.pending,
             keys: &self.keys,
