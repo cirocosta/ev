@@ -5,6 +5,7 @@ use std::hint::black_box;
 
 use ev_client::{Notification, NotifySignal};
 use ev_gauge::Run;
+use tokio_util::sync::CancellationToken;
 
 use crate::notifications::{Msg, State};
 
@@ -30,7 +31,9 @@ pub(super) fn upsert_remove_100k(run: &mut Run) {
     let all: Vec<Notification> = (0..HELD)
         .map(|n| notification(n, false, n.wrapping_mul(7919) % 40_000))
         .collect();
-    state.apply(Msg::Signal("m".into(), NotifySignal::Snapshot(all)));
+    let watch = CancellationToken::new();
+    let on = |signal| Msg::Signal("m".into(), signal, watch.clone());
+    state.apply(on(NotifySignal::Snapshot(all)));
     let mut published = state.snapshot();
     let mut clock = 40_000;
     for round in 0..300u32 {
@@ -44,15 +47,9 @@ pub(super) fn upsert_remove_100k(run: &mut Run) {
         let removed = format!("session/{gone:08x}");
         published = run.sample(|| {
             for change in changes.iter().cloned() {
-                state.apply(Msg::Signal(
-                    "m".into(),
-                    NotifySignal::Upsert(Box::new(change)),
-                ));
+                state.apply(on(NotifySignal::Upsert(Box::new(change))));
             }
-            state.apply(Msg::Signal(
-                "m".into(),
-                NotifySignal::Remove(removed.clone()),
-            ));
+            state.apply(on(NotifySignal::Remove(removed.clone())));
             state.snapshot()
         });
     }

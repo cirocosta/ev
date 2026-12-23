@@ -91,8 +91,9 @@ impl Notifications {
 
 /// What the task of the notifications is told.
 pub(crate) enum Msg {
-    /// What a machine's server streamed.
-    Signal(Arc<str>, NotifySignal),
+    /// What a machine's server streamed, and the token of the watch that
+    /// follows it.
+    Signal(Arc<str>, NotifySignal, CancellationToken),
     /// The machine is not followed any more: its entries go.
     Gone(Arc<str>),
 }
@@ -144,14 +145,16 @@ impl State {
 
     pub(crate) fn apply(&mut self, message: Msg) {
         match message {
-            Msg::Signal(machine, NotifySignal::Snapshot(list)) => self.replace(&machine, list),
-            Msg::Signal(machine, NotifySignal::Upsert(notification)) => {
-                self.upsert(&machine, *notification);
-            }
-            Msg::Signal(machine, NotifySignal::Remove(id)) => self.remove(&machine, &id),
-            // the follow reconnects by itself; what the machine had stays
-            // until its next snapshot
-            Msg::Signal(_, NotifySignal::Lost(_)) => {}
+            // sent as its watch stopped: `Gone` may be folded already
+            Msg::Signal(_, _, watch) if watch.is_cancelled() => {}
+            Msg::Signal(machine, signal, _) => match signal {
+                NotifySignal::Snapshot(list) => self.replace(&machine, list),
+                NotifySignal::Upsert(notification) => self.upsert(&machine, *notification),
+                NotifySignal::Remove(id) => self.remove(&machine, &id),
+                // the follow reconnects by itself; what the machine had
+                // stays until its next snapshot
+                NotifySignal::Lost(_) => {}
+            },
             Msg::Gone(machine) => self.replace(&machine, Vec::new()),
         }
     }
@@ -277,7 +280,7 @@ pub(crate) async fn follow(
         let mut delivered = false;
         let mut deliver = |signal: NotifySignal| {
             delivered = true;
-            let _ = messages.send(Msg::Signal(Arc::clone(&machine), signal));
+            let _ = messages.send(Msg::Signal(Arc::clone(&machine), signal, cancel.clone()));
         };
         loop {
             tokio::select! {

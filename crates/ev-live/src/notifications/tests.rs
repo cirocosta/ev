@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use ev_client::{Notification, NotifySignal};
+use tokio_util::sync::CancellationToken;
 
 use super::{Msg, Notifications, State};
 
@@ -15,7 +16,7 @@ fn note(id: &str, minute: u32, read: bool, level: &str) -> Notification {
 }
 
 fn on(machine: &str, signal: NotifySignal) -> Msg {
-    Msg::Signal(machine.into(), signal)
+    Msg::Signal(machine.into(), signal, CancellationToken::new())
 }
 
 fn upsert(machine: &str, n: Notification) -> Msg {
@@ -158,4 +159,20 @@ fn since_counts_the_entries_updated_at_or_after_a_time() {
     assert_eq!(snap.since(at(5)), 3);
     assert_eq!(snap.since(at(20)), 2);
     assert_eq!(snap.since(at(31)), 0);
+}
+
+#[test]
+fn what_a_stopped_watch_sends_late_is_dropped() {
+    let mut state = State::default();
+    let list = || NotifySignal::Snapshot(vec![note("a", 1, false, "normal")]);
+    let watch = CancellationToken::new();
+    state.apply(Msg::Signal("one".into(), list(), watch.clone()));
+    assert_eq!(state.snapshot().len(), 1);
+    watch.cancel();
+    state.apply(Msg::Gone("one".into()));
+    state.apply(Msg::Signal("one".into(), list(), watch));
+    assert!(state.snapshot().is_empty());
+    // the machine is followed again
+    state.apply(on("one", list()));
+    assert_eq!(state.snapshot().len(), 1);
 }
