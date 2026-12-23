@@ -364,7 +364,13 @@ fn context_receipt(
     message: &ev_protocol::Message,
     catalog: &[ev_protocol::Skill],
 ) -> Option<String> {
-    if let Some(label) = generated_work_input(message.from, &message.text) {
+    // The live event still has the server's wrapper; replayed Item::User
+    // text has already been normalized by the transcript.
+    let text = match message.from {
+        ev_protocol::WorkInput::Schedule => ev_protocol::scheduled_instruction(&message.text),
+        _ => &message.text,
+    };
+    if let Some(label) = generated_work_input(message.from, text) {
         return Some(label);
     }
     if message.planning {
@@ -383,13 +389,12 @@ fn context_receipt(
 }
 
 /// The line for an input nobody typed just then. A schedule's text is the
-/// person's own, so it follows; ev's own always reads alike.
+/// person's own, so it follows; ev's own always reads alike. Pass the
+/// instruction itself, not the wire message with its schedule wrapper.
 fn generated_work_input(from: ev_protocol::WorkInput, text: &str) -> Option<String> {
     let label = from.label()?.to_lowercase();
     Some(match from {
-        ev_protocol::WorkInput::Schedule => {
-            format!("{label}: {}", ev_protocol::scheduled_instruction(text))
-        }
+        ev_protocol::WorkInput::Schedule => format!("{label}: {text}"),
         _ => label,
     })
 }
