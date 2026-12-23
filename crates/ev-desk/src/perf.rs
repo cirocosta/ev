@@ -1697,16 +1697,6 @@ const ARCHIVES_BUDGET: u64 = 400;
 struct Archived(usize);
 
 impl ev_live::Source for Archived {
-    fn follow(
-        &self,
-        _: ev_live::SessionKey,
-        _: u64,
-        cancel: tokio_util::sync::CancellationToken,
-        _: tokio::sync::mpsc::Sender<ev_live::Batch>,
-    ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn watch(
         &self,
         cancel: tokio_util::sync::CancellationToken,
@@ -2067,14 +2057,6 @@ impl ev_live::Source for Timed {
             let _ = out.send(ev_live::Batch::now(signals)).await;
             cancel.cancelled().await;
         })
-    }
-
-    fn watch(
-        &self,
-        cancel: tokio_util::sync::CancellationToken,
-        _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
-    ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
     }
 }
 

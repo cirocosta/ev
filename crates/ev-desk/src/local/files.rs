@@ -11,8 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ev_live::{
-    Batch, BoxFuture, DirectoryUpdate, DocumentImageRequest, FileReadError, MAX_FILE_BYTES,
-    RequestError, SaveError, SessionKey, Source, Unsupported,
+    BoxFuture, DocumentImageRequest, FileReadError, MAX_FILE_BYTES, RequestError, SaveError,
+    SessionKey, Source, Unsupported,
 };
 use ev_protocol::{DirectoryListing, FileContent, FileEntry};
 use rustix::fs::{
@@ -20,8 +20,6 @@ use rustix::fs::{
 };
 use rustix::process::{Gid, Uid};
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc::Sender;
-use tokio_util::sync::CancellationToken;
 
 const IMAGE_BYTES: usize = 8 << 20;
 const DIR_ENTRIES: usize = 4096;
@@ -38,24 +36,6 @@ fn root_for(key: &SessionKey) -> PathBuf {
 }
 
 impl Source for Files {
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: Sender<Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
-    fn watch(
-        &self,
-        cancel: CancellationToken,
-        _: Sender<DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn list_dir(
         &self,
         key: SessionKey,

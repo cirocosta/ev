@@ -19,8 +19,8 @@ use ev_host::{
 };
 use ev_live::terminal::{KeyName, Mods, Size, TerminalHandle, TerminalOptions};
 use ev_live::{
-    Batch, BoxFuture, Config, DirectoryUpdate, Hub, SessionKey, Source, SyntheticTerminals,
-    TerminalSnap, Wakes,
+    BoxFuture, Config, DirectoryUpdate, Hub, SessionKey, Source, SyntheticTerminals, TerminalSnap,
+    Wakes,
 };
 use ev_ui::grid::{GridEvent, GridStyle, GridView};
 use ev_ui::{App, Driver, Id, NullPresenter, PaintCx, Theme, Ui};
@@ -35,16 +35,6 @@ const LINE: f32 = 14.0;
 struct NoSessions;
 
 impl Source for NoSessions {
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: Sender<Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn watch(
         &self,
         cancel: CancellationToken,

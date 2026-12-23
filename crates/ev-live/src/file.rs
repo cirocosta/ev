@@ -417,22 +417,6 @@ mod tests {
             second: mpsc::Sender<()>,
         }
         impl crate::Source for Checks {
-            fn watch(
-                &self,
-                cancel: tokio_util::sync::CancellationToken,
-                _: tokio::sync::mpsc::Sender<crate::DirectoryUpdate>,
-            ) -> crate::BoxFuture<'static, ()> {
-                Box::pin(async move { cancel.cancelled().await })
-            }
-            fn follow(
-                &self,
-                _: crate::SessionKey,
-                _: u64,
-                cancel: tokio_util::sync::CancellationToken,
-                _: tokio::sync::mpsc::Sender<crate::Batch>,
-            ) -> crate::BoxFuture<'static, ()> {
-                Box::pin(async move { cancel.cancelled().await })
-            }
             fn check_file(
                 &self,
                 _: crate::SessionKey,

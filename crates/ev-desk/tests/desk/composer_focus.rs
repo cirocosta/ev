@@ -112,16 +112,6 @@ fn keys_queued_in_one_frame_hand_off_at_the_first_printable_key() {
 struct Starter;
 
 impl Source for Starter {
-    fn follow(
-        &self,
-        _session: SessionKey,
-        _after: u64,
-        cancel: tokio_util::sync::CancellationToken,
-        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
-    ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn watch(
         &self,
         cancel: tokio_util::sync::CancellationToken,

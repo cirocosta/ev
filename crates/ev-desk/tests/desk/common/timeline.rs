@@ -79,14 +79,6 @@ impl Source for Journals {
         })
     }
 
-    fn watch(
-        &self,
-        cancel: CancellationToken,
-        _out: mpsc::Sender<ev_live::DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn models(
         &self,
         _machine: Arc<str>,

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ev_live::{
-    Batch, BoxFuture, ClientConfig, ClientSource, Config, DirectoryListing, DirectoryStatus,
+    BoxFuture, ClientConfig, ClientSource, Config, DirectoryListing, DirectoryStatus,
     DirectoryUpdate, FILE_REQUESTS, FILE_WAITING, FileContent, FileReadError, Hub, RequestError,
     SaveError, SessionKey, Source, Wakes,
 };
@@ -160,16 +160,6 @@ impl Gated {
 }
 
 impl Source for Gated {
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _out: Sender<Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn watch(
         &self,
         cancel: CancellationToken,

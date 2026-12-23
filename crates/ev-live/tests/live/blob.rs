@@ -10,8 +10,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ev_live::{
-    Batch, BoxFuture, ClientConfig, ClientSource, Config, DirectoryUpdate, Firehose, Hub, Params,
-    RequestError, SessionKey, Source, Wakes,
+    ClientConfig, ClientSource, Config, Firehose, Hub, Params, RequestError, SessionKey, Source,
+    Wakes,
 };
 use fake_server::FakeServer;
 use tokio_util::sync::CancellationToken;
@@ -135,25 +135,7 @@ fn the_firehose_gives_a_generated_picture_for_every_reference() {
 /// A source that implements nothing optional.
 struct Bare;
 
-impl Source for Bare {
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: tokio::sync::mpsc::Sender<Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
-    fn watch(
-        &self,
-        cancel: CancellationToken,
-        _: tokio::sync::mpsc::Sender<DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-}
+impl Source for Bare {}
 
 #[test]
 fn a_source_with_no_blobs_refuses() {

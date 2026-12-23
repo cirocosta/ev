@@ -32,16 +32,6 @@ struct Wire {
 struct Peered(Arc<Mutex<Wire>>);
 
 impl Source for Peered {
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: Sender<ev_live::Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn watch(
         &self,
         cancel: CancellationToken,

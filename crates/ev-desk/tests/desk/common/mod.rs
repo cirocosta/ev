@@ -1245,14 +1245,6 @@ impl ev_live::Source for Fixture {
         })
     }
 
-    fn watch(
-        &self,
-        cancel: tokio_util::sync::CancellationToken,
-        _out: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
-    ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn models(
         &self,
         _machine: Arc<str>,

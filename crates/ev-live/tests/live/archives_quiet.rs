@@ -32,16 +32,6 @@ fn session(id: &str, title: &str, status: SessionStatus, updated: i64) -> Summar
 struct Ticking(Arc<tokio::sync::Notify>, Arc<std::sync::atomic::AtomicU32>);
 
 impl Source for Ticking {
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: Sender<ev_live::Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn watch(
         &self,
         cancel: CancellationToken,

@@ -5,31 +5,13 @@ use std::time::Duration;
 
 use ev_draw::arena::HeapBlocks;
 use ev_draw::text::{FixedShaper, ShapeCache};
-use ev_live::{Batch, BoxFuture, DirectoryUpdate, SessionKey, Source, Wakes};
+use ev_live::{Source, Wakes};
 
 use super::*;
 
 struct Empty;
 
-impl Source for Empty {
-    fn follow(
-        &self,
-        _key: SessionKey,
-        _after: u64,
-        cancel: CancellationToken,
-        _out: tokio::sync::mpsc::Sender<Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
-    fn watch(
-        &self,
-        cancel: CancellationToken,
-        _out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-}
+impl Source for Empty {}
 
 fn context() -> ev_ui::Context {
     let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);

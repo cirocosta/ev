@@ -37,24 +37,6 @@ type PairResult = Result<Option<ev_client::pairing::Target>, ev_live::RequestErr
 struct PairSource(mpsc::Sender<tokio::sync::oneshot::Sender<PairResult>>);
 
 impl ev_live::Source for PairSource {
-    fn follow(
-        &self,
-        _: ev_live::SessionKey,
-        _: u64,
-        cancel: tokio_util::sync::CancellationToken,
-        _: tokio::sync::mpsc::Sender<ev_live::Batch>,
-    ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
-    fn watch(
-        &self,
-        cancel: tokio_util::sync::CancellationToken,
-        _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
-    ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn phone_pairing(&self, machine: Arc<str>) -> ev_live::BoxFuture<'static, PairResult> {
         assert_eq!(&*machine, "alpha");
         let (answer, wait) = tokio::sync::oneshot::channel();

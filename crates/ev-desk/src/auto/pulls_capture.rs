@@ -4,7 +4,7 @@ use super::offscreen::Window;
 use crate::app::Setup;
 use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
 use ev_live::{
-    Batch, BoxFuture, DirectoryUpdate, RequestError, SessionKey, Source,
+    BoxFuture, DirectoryUpdate, RequestError, Source,
     github_pulls::{ConversationFailure, ConversationFailureKind, Reply, Request, Scope},
 };
 use ev_protocol::{
@@ -170,16 +170,6 @@ impl Source for Fixture {
                 .await;
             cancel.cancelled().await;
         })
-    }
-
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: Sender<Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
     }
 
     fn git_review(

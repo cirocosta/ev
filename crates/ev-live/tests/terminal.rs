@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use ev_live::terminal::{KeyName, Mods, NOT_READY, Size, Status, TerminalHandle, TerminalOptions};
 use ev_live::{
-    Batch, BoxFuture, Config, DirectoryUpdate, Hub, SessionKey, Source, SyntheticTerminals,
-    TerminalError, TerminalSnap, Wakes,
+    BoxFuture, Config, DirectoryUpdate, Hub, SessionKey, Source, SyntheticTerminals, TerminalError,
+    TerminalSnap, Wakes,
 };
 use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
@@ -26,16 +26,6 @@ const INTERVAL: Duration = Duration::from_millis(8);
 struct NoSessions;
 
 impl Source for NoSessions {
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: Sender<Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn watch(
         &self,
         cancel: CancellationToken,

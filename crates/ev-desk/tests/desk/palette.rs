@@ -835,16 +835,6 @@ struct Roster {
 }
 
 impl ev_live::Source for Roster {
-    fn follow(
-        &self,
-        _session: ev_live::SessionKey,
-        _after: u64,
-        cancel: tokio_util::sync::CancellationToken,
-        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
-    ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn watch(
         &self,
         cancel: tokio_util::sync::CancellationToken,

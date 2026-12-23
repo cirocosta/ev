@@ -62,8 +62,8 @@ mod mac {
     use ev_host::{Event, Time, WindowOptions};
     use ev_live::terminal::{KeyName, Mods, Size, Status, TerminalHandle, TerminalOptions};
     use ev_live::{
-        Batch, BoxFuture, ClientConfig, ClientSource, ClientTerminals, Config, DirectoryUpdate,
-        Hub, SessionKey, Source, SyntheticTerminals, TerminalSnap, Wakes,
+        BoxFuture, ClientConfig, ClientSource, ClientTerminals, Config, DirectoryUpdate, Hub,
+        SessionKey, Source, SyntheticTerminals, TerminalSnap, Wakes,
     };
     use ev_ui::grid::{GridEvent, GridLines, GridStyle, GridView, LineBuf};
     use ev_ui::{App, Capture, Context, EventCx, Id, PaintCx, Sizing, Style, Theme, Ui};
@@ -79,16 +79,6 @@ mod mac {
     struct NoSessions;
 
     impl Source for NoSessions {
-        fn follow(
-            &self,
-            _: SessionKey,
-            _: u64,
-            cancel: CancellationToken,
-            _: Sender<Batch>,
-        ) -> BoxFuture<'static, ()> {
-            Box::pin(async move { cancel.cancelled().await })
-        }
-
         fn watch(
             &self,
             cancel: CancellationToken,

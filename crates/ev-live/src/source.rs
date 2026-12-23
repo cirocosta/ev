@@ -299,13 +299,18 @@ pub trait Source: Send + Sync + 'static {
     /// the future may then return. The hub starts it again after a
     /// backoff (a subagent call can show before its child session exists)
     /// and publishes that signal only after about 20 s of that.
+    ///
+    /// a source that does not implement this reports nothing and waits
+    /// until cancelled.
     fn follow(
         &self,
-        session: SessionKey,
-        after: u64,
+        _session: SessionKey,
+        _after: u64,
         cancel: CancellationToken,
-        out: Sender<Batch>,
-    ) -> BoxFuture<'static, ()>;
+        _out: Sender<Batch>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
 
     /// Sends `command` to `session` and says whether the server took it.
     /// A command changes no transcript here: its effect arrives as the
@@ -881,11 +886,16 @@ pub trait Source: Send + Sync + 'static {
 
     /// Streams directory changes: full listings and/or deltas, until
     /// cancelled.
+    ///
+    /// a source that does not implement this reports nothing and waits
+    /// until cancelled.
     fn watch(
         &self,
         cancel: CancellationToken,
-        out: Sender<DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()>;
+        _out: Sender<DirectoryUpdate>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
 }
 
 mod client;

@@ -12,8 +12,8 @@ use ev_client::{Client, Endpoint};
 use ev_live::terminal::synthetic::default_colors;
 use ev_live::terminal::{KeyName, Mods, Size, Status, TerminalHandle, TerminalOptions};
 use ev_live::{
-    Batch, BoxFuture, ClientTerminals, Config, DirectoryUpdate, Hub, SessionKey, Source,
-    TerminalSnap, Wakes,
+    BoxFuture, ClientTerminals, Config, DirectoryUpdate, Hub, SessionKey, Source, TerminalSnap,
+    Wakes,
 };
 use ev_protocol::terminal::{self as wire, Command, Frame, Input};
 use fake_terminal::{FakeTerminals, Fault};
@@ -27,16 +27,6 @@ const ID: &str = "00112233445566778899aabbccddeeff";
 struct NoSessions;
 
 impl Source for NoSessions {
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: Sender<Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn watch(
         &self,
         cancel: CancellationToken,

@@ -2,7 +2,7 @@
 //! clean, a worktree tab and a commit tab, wide and narrow, light and dark.
 use super::offscreen::Window;
 use crate::app::Setup;
-use ev_live::{Batch, BoxFuture, DirectoryUpdate, RequestError, SessionKey, Source};
+use ev_live::{BoxFuture, DirectoryUpdate, RequestError, Source};
 use ev_protocol::git_review::{
     Answer, ChangeGroup, Commit, File, FileStatus, History, Operation, Patch, Query, Repository,
     WorktreeFile, WorktreeSummary,
@@ -181,16 +181,6 @@ impl Source for Fixture {
                 .await;
             cancel.cancelled().await;
         })
-    }
-
-    fn follow(
-        &self,
-        _: SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: Sender<Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
     }
 
     fn git_review(

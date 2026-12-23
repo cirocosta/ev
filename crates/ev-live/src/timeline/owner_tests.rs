@@ -19,13 +19,6 @@ impl Source for Served {
         self.0.send((key, out)).expect("stream receiver");
         Box::pin(async move { cancel.cancelled().await })
     }
-    fn watch(
-        &self,
-        cancel: CancellationToken,
-        _out: Sender<DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
 }
 
 pub(super) fn world() -> (Hub, UnboundedReceiver<Stream>) {

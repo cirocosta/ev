@@ -7,9 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ev_live::timeline::{Kind, Span};
-use ev_live::{
-    Batch, BoxFuture, Config, DirectoryUpdate, Folder, Hub, SessionKey, Signal, Source, Wakes,
-};
+use ev_live::{Batch, BoxFuture, Config, Folder, Hub, SessionKey, Signal, Source, Wakes};
 use ev_protocol::{Event, child_id};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::Sender;
@@ -196,14 +194,6 @@ impl Source for Served {
             let _ = out.send(Batch::now(all)).await;
             cancel.cancelled().await;
         })
-    }
-
-    fn watch(
-        &self,
-        cancel: CancellationToken,
-        _out: Sender<DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
     }
 }
 

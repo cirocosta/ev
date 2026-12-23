@@ -6,7 +6,6 @@ use std::time::Duration;
 use ev_desk::app::Setup;
 use ev_live::{BoxFuture, RequestError, Source};
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
 
 use super::Rig;
 
@@ -20,24 +19,6 @@ struct Gated {
 }
 
 impl Source for Gated {
-    fn follow(
-        &self,
-        _: ev_live::SessionKey,
-        _: u64,
-        cancel: CancellationToken,
-        _: tokio::sync::mpsc::Sender<ev_live::Batch>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
-    fn watch(
-        &self,
-        cancel: CancellationToken,
-        _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
-    }
-
     fn info(&self, _: Arc<str>) -> BoxFuture<'static, Result<ev_client::Info, RequestError>> {
         let (answer, wait) = oneshot::channel();
         assert!(self.calls.send(Call::Info(answer)).is_ok());

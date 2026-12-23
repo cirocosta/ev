@@ -3,9 +3,7 @@ use super::{CLIENT, MIC, Request, Rig, Scratch, SessionKey, calm};
 use ev_client::{Client, Endpoint};
 use ev_desk::{VoicePhase, showcase};
 use ev_live::row::{Role, RowBody};
-use ev_live::{
-    Batch, BoxFuture, DirectoryRoute, DirectoryUpdate, SessionSnap, Signal, Source, Status,
-};
+use ev_live::{Batch, BoxFuture, DirectoryRoute, SessionSnap, Signal, Source, Status};
 use ev_protocol::voice_room::{PCM_BYTES, Packet};
 use futures_util::{SinkExt as _, StreamExt as _, stream::SplitSink};
 use serde_json::{Value, json};
@@ -59,13 +57,6 @@ impl Source for World {
                 owner.route.clone(),
             )
         })
-    }
-    fn watch(
-        &self,
-        cancel: CancellationToken,
-        _: mpsc::Sender<DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
     }
 }
 

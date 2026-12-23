@@ -9,8 +9,8 @@ use common::details_view::{node, wait_for};
 use common::{Fixture, Rig};
 use ev_desk::app::Setup;
 use ev_live::{
-    BoxFuture, DirectoryUpdate, Firehose, Params, RequestError, ScheduleAct, ScheduleControl,
-    ScheduleStatus, SessionKey, Source,
+    BoxFuture, Firehose, Params, RequestError, ScheduleAct, ScheduleControl, ScheduleStatus,
+    SessionKey, Source,
 };
 use serde_json::json;
 
@@ -29,14 +29,6 @@ impl Source for Scheduled {
         out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> BoxFuture<'static, ()> {
         self.inner.follow(session, after, cancel, out)
-    }
-
-    fn watch(
-        &self,
-        cancel: tokio_util::sync::CancellationToken,
-        _out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
-    ) -> BoxFuture<'static, ()> {
-        Box::pin(async move { cancel.cancelled().await })
     }
 
     fn schedules(

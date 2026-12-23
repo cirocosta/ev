@@ -77,24 +77,6 @@ fn a_file_watch_keeps_unchanged_checks_quiet_and_stops_on_drop() {
 
     struct Checks(mpsc::Sender<tokio::sync::oneshot::Sender<()>>);
     impl Source for Checks {
-        fn watch(
-            &self,
-            cancel: tokio_util::sync::CancellationToken,
-            _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
-        ) -> ev_live::BoxFuture<'static, ()> {
-            Box::pin(async move { cancel.cancelled().await })
-        }
-
-        fn follow(
-            &self,
-            _: SessionKey,
-            _: u64,
-            cancel: tokio_util::sync::CancellationToken,
-            _: tokio::sync::mpsc::Sender<ev_live::Batch>,
-        ) -> ev_live::BoxFuture<'static, ()> {
-            Box::pin(async move { cancel.cancelled().await })
-        }
-
         fn check_file(
             &self,
             _session: SessionKey,
@@ -154,22 +136,6 @@ fn a_file_watch_keeps_unchanged_checks_quiet_and_stops_on_drop() {
 fn an_unchanged_large_file_slows_its_checks_and_drop_stops_them() {
     struct Checks(mpsc::Sender<String>);
     impl Source for Checks {
-        fn watch(
-            &self,
-            cancel: tokio_util::sync::CancellationToken,
-            _: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
-        ) -> ev_live::BoxFuture<'static, ()> {
-            Box::pin(async move { cancel.cancelled().await })
-        }
-        fn follow(
-            &self,
-            _: SessionKey,
-            _: u64,
-            cancel: tokio_util::sync::CancellationToken,
-            _: tokio::sync::mpsc::Sender<ev_live::Batch>,
-        ) -> ev_live::BoxFuture<'static, ()> {
-            Box::pin(async move { cancel.cancelled().await })
-        }
         fn check_file(
             &self,
             _: SessionKey,
