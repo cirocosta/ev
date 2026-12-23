@@ -296,18 +296,17 @@ impl Pulls {
             );
             return None;
         };
-        let more = match page.has_more {
-            Some(true) => Some(PageRequest::First { revalidate: true }),
-            Some(false) => None,
+        // whether there is more, and the page to ask for unless it is the
+        // first one again. The request itself is built on the click.
+        let (more, next) = match page.has_more {
+            Some(more) => (more, None),
             None if page.source.as_deref() == Some("warm") && !page.items.is_empty() => {
-                Some(PageRequest::First { revalidate: true })
+                (true, None)
             }
-            None => page.next.map(|page_number| PageRequest::More {
-                page: page_number,
-                paging: page.paging.clone(),
-            }),
+            None => (page.next.is_some(), page.next),
         };
-        if self.pages.len() == 1 && page.items.is_empty() && more.is_none() {
+        let paging = &page.paging;
+        if self.pages.len() == 1 && page.items.is_empty() && !more {
             state(ui, styles, "No open pull requests.");
             return None;
         }
@@ -377,7 +376,7 @@ impl Pulls {
                             self.loading_page = Some(PageRequest::First { revalidate: true });
                         }
                     }
-                } else if let Some(next) = more
+                } else if more
                     && button(
                         ui,
                         styles,
@@ -387,7 +386,13 @@ impl Pulls {
                             .enabled(self.pending_page.is_none() && self.loading_page.is_none()),
                     )
                 {
-                    self.loading_page = Some(next);
+                    self.loading_page = Some(next.map_or(
+                        PageRequest::First { revalidate: true },
+                        |page| PageRequest::More {
+                            page,
+                            paging: paging.clone(),
+                        },
+                    ));
                 }
             });
         });
