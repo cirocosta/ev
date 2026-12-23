@@ -42,6 +42,7 @@ fn it_opens_in_normal_mode_and_i_types_and_escape_returns() {
 
 #[test]
 fn insert_commands_enter_at_the_usual_places() {
+    assert_eq!(run("\u{feff}abc", "Ix<esc>"), "\u{feff}xabc");
     assert_eq!(run("  abc\ndef", "Ix<esc>"), "  xabc\ndef");
     assert_eq!(run("abc\ndef", "Ax<esc>"), "abcx\ndef");
     assert_eq!(run("abc", "ax<esc>"), "axbc");
@@ -397,6 +398,49 @@ fn visual_modes_select_and_operate() {
     let mut d = doc("hello world");
     d.vim_keys("vey");
     assert_eq!(d.take_copy().as_deref(), Some("hello"));
+}
+
+#[test]
+fn p_replaces_a_visual_selection_in_one_step() {
+    assert_eq!(run("one two", "yewvep"), "one one");
+    assert_eq!(run("one two", "yewvepu"), "one two");
+    // whole lines over lines, and over a part of a line
+    assert_eq!(run("a\nb\nc", "yyjVp"), "a\na\nc");
+    assert_eq!(run("a\nb\nc", "yyGVp"), "a\nb\na");
+    assert_eq!(run("a\nxyz", "yyjlvp"), "a\nx\na\nz");
+    // p takes what it replaced; P keeps what it pasted
+    assert_eq!(run("one two", "yewvep0P"), "twoone one");
+    assert_eq!(run("one two", "yewveP0P"), "oneone one");
+}
+
+#[test]
+fn an_edit_in_visual_mode_ends_the_selection() {
+    // the selection's offsets would fall inside a character after the edit
+    for keys in ["jlvkhp", "jlvkhP", "jlvkDj", "Axx<esc>u0jlv<c-r>"] {
+        let mut d = doc("ab\néé");
+        d.set_clipboard(Some("x"));
+        d.vim_keys(keys);
+        assert_eq!(d.mode(), Mode::Normal, "{keys}");
+        assert_eq!(d.selected_text(), None, "{keys}");
+    }
+}
+
+#[test]
+fn a_linewise_paste_keeps_blank_lines_at_its_end() {
+    assert_eq!(run("a\n\nb\n", "2ddp"), "b\na\n\n");
+    assert_eq!(run("a\n\nb", "2yyGp"), "a\n\nb\na\n");
+}
+
+#[test]
+fn a_paste_into_a_read_only_document_leaves_the_cursor() {
+    let mut d = doc("éé");
+    d.set_read_only(true);
+    let cx = Cx {
+        clipboard: Some("x"),
+        now: Time::default(),
+    };
+    d.key(&key(Key::char('v'), Modifiers::META), &cx);
+    assert_eq!((d.text().as_str(), d.cursor()), ("éé", 0));
 }
 
 #[test]

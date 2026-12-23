@@ -984,6 +984,9 @@ impl Document {
     }
 
     fn paste_native(&mut self, text: &str) {
+        if self.read_only {
+            return;
+        }
         self.finish_composition();
         if self.visual.is_some() {
             self.vim("c");

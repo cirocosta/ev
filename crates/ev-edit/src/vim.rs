@@ -260,6 +260,9 @@ impl Document {
             self.pending = input;
         } else if self.visual_command(rest) {
             // a visual operation has its own undo step
+        } else if self.visual.is_some() && matches!(rest, "p" | "P") {
+            let keep = rest == "P";
+            self.paste_over(keep, count.unwrap_or(1));
         } else if let Some(op) = rest.chars().next().filter(|c| "dcy".contains(*c))
             && !rest.starts_with("ctrl-")
         {
@@ -267,6 +270,10 @@ impl Document {
             self.operator_input(op, &op_rest, count, &input);
         } else {
             let rest = rest.to_owned();
+            // the edit moves the text under the selection's offsets
+            if self.visual.is_some() && Self::edits_text(&rest) {
+                self.clear_visual();
+            }
             self.normal(&rest, count);
         }
     }
@@ -437,7 +444,10 @@ impl Document {
         let mut at = start;
         while at < end {
             match self.buf.char_at(at) {
-                Some(c) if c.is_whitespace() => at = self.buf.next_boundary(at),
+                // a byte order mark stays the first thing in the file
+                Some(c) if c.is_whitespace() || c == '\u{feff}' => {
+                    at = self.buf.next_boundary(at);
+                }
                 _ => break,
             }
         }
@@ -988,14 +998,16 @@ impl Document {
 
     // --- paste, join, replace ---
 
-    fn paste(&mut self, after: bool, n: usize) {
-        let own = self.yank.clone();
-        let text = match (&self.clip, &own) {
-            (Some(c), _) if !c.is_empty() => c.clone(),
-            (_, Some(y)) => y.text.clone(),
-            _ => return,
+    /// What a paste inserts, in the document's line ends, and whether it
+    /// is whole lines.
+    fn paste_text(&self) -> Option<(String, bool)> {
+        let own = self.yank.as_ref();
+        let text = match (&self.clip, own) {
+            (Some(c), _) if !c.is_empty() => c,
+            (_, Some(y)) => &y.text,
+            _ => return None,
         };
-        let linewise = own.is_some_and(|y| y.linewise && y.text == text);
+        let linewise = own.is_some_and(|y| y.linewise && y.text == *text);
         let text = text.replace("\r\n", "\n");
         let nl = self.newline();
         let text = if nl == "\n" {
@@ -1003,9 +1015,60 @@ impl Document {
         } else {
             text.replace('\n', nl)
         };
+        Some((text, linewise))
+    }
+
+    /// Replaces the VISUAL selection with `n` copies of the paste, in one
+    /// undo step. What it replaced is the next paste unless `keep`.
+    fn paste_over(&mut self, keep: bool, n: usize) {
+        let (Some((text, linewise)), Some(kind)) =
+            (self.paste_text(), self.visual.as_ref().map(|v| v.kind))
+        else {
+            return self.clear_visual();
+        };
+        let replaced = self.selected_text();
+        let ranges = self.visual_ranges();
+        self.clear_visual();
+        let nl = self.newline();
+        let lines = kind == VisualKind::Line;
+        let at = ranges[0].start;
+        let ends_line = self.buf.slice(ranges[0].clone()).ends_with('\n');
+        let block = if lines || linewise {
+            let body = text.strip_suffix(nl).unwrap_or(&text);
+            let block = vec![body; n.max(1)].join(nl);
+            match (lines, ends_line) {
+                (true, true) => format!("{block}{nl}"),
+                (true, false) => block,
+                (false, _) => format!("{nl}{block}{nl}"),
+            }
+        } else {
+            text.repeat(n.max(1))
+        };
+        self.change(|d| {
+            for range in ranges.iter().rev() {
+                d.splice(range.clone(), "");
+            }
+            d.splice(at..at, &block);
+            d.cursor = if lines || linewise {
+                let first = if lines { at } else { at + nl.len() };
+                d.first_nonblank(d.buf.line_of(first))
+            } else {
+                d.buf.prev_boundary(at + block.len()).max(at)
+            };
+        });
+        if let Some(replaced) = replaced.filter(|_| !keep) {
+            self.set_yank(replaced, lines);
+        }
+    }
+
+    fn paste(&mut self, after: bool, n: usize) {
+        let Some((text, linewise)) = self.paste_text() else {
+            return;
+        };
+        let nl = self.newline();
         let n = n.max(1);
         if linewise {
-            let body = text.trim_end_matches(['\n', '\r']);
+            let body = text.strip_suffix(nl).unwrap_or(&text);
             let block = vec![body; n].join(nl);
             let line = self.line();
             let (at, insert) = if after {
