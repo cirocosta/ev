@@ -419,7 +419,7 @@ pub fn workspace_path(path: &str, cwd: &str) -> String {
 }
 
 /// The label of a goal's standing and its ink.
-pub fn stand(status: &str, _running: bool) -> (&'static str, u8, bool, bool) {
+pub fn stand(status: &str) -> (&'static str, u8, bool, bool) {
     // (word, ink, active, paused)
     match status {
         ev_protocol::GOAL_WORKING => ("Working", slot::TEXT_DIM, true, false),
@@ -1125,7 +1125,7 @@ fn goal(
                 && resumable(&old.goal) == resumable(goal)
         })
         .ok_or("The goal changed. Review it before acting.");
-    let (word, paint, active, mut paused) = stand(&goal.status, snap.running);
+    let (word, paint, active, mut paused) = stand(&goal.status);
     // a spent budget whose cap was raised or removed resumes like a pause;
     // while it is still spent, the goal says how to go on
     let spent = goal.status == ev_protocol::GOAL_BUDGET_LIMITED;
@@ -1502,9 +1502,9 @@ mod tests {
 
     #[test]
     fn a_goal_that_is_working_is_not_colored_and_a_verified_one_is_green() {
-        let working = stand(ev_protocol::GOAL_WORKING, true);
+        let working = stand(ev_protocol::GOAL_WORKING);
         assert_eq!(working.1, slot::TEXT_DIM);
-        assert_eq!(stand(ev_protocol::GOAL_VERIFIED, false).1, slots::RUNNING);
+        assert_eq!(stand(ev_protocol::GOAL_VERIFIED).1, slots::RUNNING);
     }
 
     fn wanted(row: u64) -> Wanted {
@@ -1684,20 +1684,20 @@ mod tests {
     }
 
     #[test]
-    fn a_goal_stands_by_its_status_and_the_turn() {
-        assert_eq!(stand("working", true).0, "Working");
+    fn a_goal_stands_by_its_status() {
+        assert_eq!(stand("working").0, "Working");
         assert_eq!(
-            stand(ev_protocol::GOAL_WORKING, false),
+            stand(ev_protocol::GOAL_WORKING),
             ("Working", slot::TEXT_DIM, true, false)
         );
         assert_eq!(
-            stand(ev_protocol::GOAL_CLEARED, false),
+            stand(ev_protocol::GOAL_CLEARED),
             ("Cleared", slot::TEXT_DIM, false, false)
         );
-        assert_eq!(stand("paused", false).0, "Paused");
-        assert!(stand("working", true).2 && !stand("verified", false).2);
+        assert_eq!(stand("paused").0, "Paused");
+        assert!(stand("working").2 && !stand("verified").2);
         // blocked resumes; a spent budget resumes once its cap allows
-        assert!(stand(ev_protocol::GOAL_BLOCKED, false).3);
+        assert!(stand(ev_protocol::GOAL_BLOCKED).3);
         let mut goal = ev_protocol::Goal {
             id: "g".into(),
             status: ev_protocol::GOAL_BUDGET_LIMITED.into(),

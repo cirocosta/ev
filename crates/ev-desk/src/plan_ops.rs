@@ -131,7 +131,7 @@ pub(crate) fn line<'a>(snap: &'a SessionSnap, check: Option<&'a PlanCheck>) -> O
             .facts
             .goal
             .as_ref()
-            .is_some_and(|goal| Stand::of(goal, snap.running) != Stand::Cleared)
+            .is_some_and(|goal| Stand::of(goal) != Stand::Cleared)
     {
         return None;
     }

@@ -172,8 +172,8 @@ pub enum Stand {
 }
 
 impl Stand {
-    /// The stand of `goal` while a turn does or does not run.
-    pub fn of(goal: &Goal, _running: bool) -> Self {
+    /// The stand of `goal`.
+    pub fn of(goal: &Goal) -> Self {
         match goal.status.as_str() {
             GOAL_WORKING => Stand::Working,
             GOAL_VERIFIED | ev_protocol::GOAL_COMPLETED => Stand::Complete,
