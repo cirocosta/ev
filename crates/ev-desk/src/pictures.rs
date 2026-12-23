@@ -152,11 +152,13 @@ impl Drop for DocumentBytes {
     }
 }
 
-/// The diagrams laid out so far, by the key of their source.
+/// How many layouts stay that nothing draws.
 const LAYOUT_LIMIT: usize = 32;
 
 type LayoutResult = Result<Arc<Diagram>, String>;
 
+/// The diagrams laid out so far, by the key of their source, with when each
+/// was last asked for.
 #[derive(Default)]
 struct Layouts {
     entries: FxHashMap<ImageKey, (u64, LayoutResult)>,
@@ -529,10 +531,10 @@ impl Pictures {
         dark: bool,
         tile: Option<ImageKey>,
     ) -> Result<Arc<Themed>, String> {
-        // keep the layout locked until its theme is installed so eviction removes both
-        let mut layouts = self.layouts.lock();
-        let diagram = match layouts.touch(key) {
-            Some(Ok(diagram)) => diagram,
+        // a diagram held here counts as in use: it is not evicted before its
+        // theme is in place
+        let diagram = match self.layouts.lock().touch(key) {
+            Some(Ok(diagram)) => Arc::clone(diagram),
             Some(Err(reason)) => return Err(reason.clone()),
             None => {
                 // discard an orphaned tile's answer so a later registration can load it
@@ -716,15 +718,16 @@ impl Pictures {
     }
 
     fn trim_layouts(&self) {
-        // rendering from a prepared chunk must not wait for the cache
-        let Some(mut layouts) = self.layouts.try_lock() else {
+        // a frame does not wait for the cache: the next one trims
+        let (Some(mut layouts), Some(mut themed)) =
+            (self.layouts.try_lock(), self.themed.try_lock())
+        else {
             return;
         };
         let excess = layouts.entries.len().saturating_sub(LAYOUT_LIMIT);
         if excess == 0 {
             return;
         }
-        let mut themed = self.themed.lock();
         let waiting = self.rows.lock();
         let mut unused = Vec::new();
         for (&key, (used, result)) in &layouts.entries {
