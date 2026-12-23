@@ -19,14 +19,16 @@ final class AssistantSchedules {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        notice = nil
         await read()
     }
 
     private func read() async {
         do {
-            rows = try await client.schedules()
-            canOpen = rows != nil
+            let loaded = try await client.schedules()
+            guard !Task.isCancelled else { return }
+            rows = loaded
+            canOpen = loaded != nil
+            notice = nil
         } catch {
             guard !Task.isCancelled, let error = ErrorText(error) else { return }
             notice = error.of("Could not load schedules")
@@ -92,10 +94,6 @@ struct SchedulesSheet: View {
             List {
                 if let notice = model.notice {
                     Text(notice.summary).foregroundStyle(Theme.inkDim).errorDetail(notice)
-                    if model.rows == nil {
-                        Button("Retry") { Task { await model.refresh() } }
-                            .disabled(model.busy)
-                    }
                 }
                 if let rows = model.rows {
                     if rows.isEmpty {
@@ -111,6 +109,11 @@ struct SchedulesSheet: View {
                     }
                 } else if model.busy {
                     ProgressView()
+                } else if model.canOpen {
+                    if model.notice == nil {
+                        Text("Schedules haven’t loaded yet.")
+                    }
+                    Button("Retry") { Task { await model.refresh() } }
                 } else if model.notice == nil {
                     Text("Schedules aren’t available on this machine.")
                 }

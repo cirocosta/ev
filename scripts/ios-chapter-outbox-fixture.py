@@ -39,6 +39,7 @@ HELD_REPLAY = False
 SCHEDULES = False
 SCHEDULE_RETRY = False
 SCHEDULE_READS = 0
+SCHEDULE_WRITES = []
 DIRECT_OPEN = False
 SCHEDULE_CHANGED = threading.Event()
 SUCCESSOR_CLOSED = threading.Event()
@@ -133,6 +134,10 @@ class Fixture(BaseHTTPRequestHandler):
             }], "next_after": None})
         elif path.path == "/fixture/mode":
             self.reply("schedule-retry" if SCHEDULE_RETRY else "direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+        elif path.path == "/fixture/schedule-writes":
+            with LOCK:
+                writes = SCHEDULE_WRITES[:]
+            self.reply(writes)
         elif path.path == "/fixture/schedule-reads":
             with LOCK:
                 reads = SCHEDULE_READS
@@ -225,7 +230,17 @@ class Fixture(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             return
 
+    def record_schedule_write(self):
+        if self.path == "/v1/schedules" or self.path.startswith("/v1/schedules/"):
+            with LOCK:
+                SCHEDULE_WRITES.append([self.command, self.path])
+
+    def do_DELETE(self):
+        self.record_schedule_write()
+        self.missing()
+
     def do_PUT(self):
+        self.record_schedule_write()
         global SUCCESSOR_LOOKUPS
         self.read_json()
         if self.path == "/v1/assistant":
@@ -242,6 +257,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.missing()
 
     def do_POST(self):
+        self.record_schedule_write()
         body = self.read_json()
         if SCHEDULES and self.path == f"/v1/schedules/{OLD}/pause" and body == {"revision": 1}:
             SCHEDULE_CHANGED.set()

@@ -72,9 +72,17 @@ final class ChapterOutboxTests: XCTestCase {
         }
         XCTAssertEqual(reads, 1, "the first read is the transient 503")
         XCTAssertFalse(app.buttons["Check the build every 30 minutes for the next two hours."].exists)
-        app.buttons["session-menu"].tap()
         let schedules = app.buttons["Schedules"].firstMatch
-        guard schedules.waitForExistence(timeout: 5) else {
+        // The fixture records receipt of the request before the app folds its
+        // response. Reopen the menu if its first snapshot predates discovery.
+        for attempt in 0 ..< 3 {
+            app.buttons["session-menu"].tap()
+            if schedules.waitForExistence(timeout: 3) || attempt == 2 {
+                break
+            }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
+        }
+        guard schedules.exists else {
             XCTFail("A transient first schedule read must not hide its retry entry point")
             return
         }
@@ -90,6 +98,12 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try JSONDecoder().decode(Int.self, from: data), 3)
         let sent = try await posts(address)
         XCTAssertTrue(sent.isEmpty, "opening schedules sends no input")
+        let writesURL = try XCTUnwrap(URL(string: address + "/fixture/schedule-writes"))
+        let (writes, _) = try await URLSession.shared.data(from: writesURL)
+        XCTAssertTrue(
+            try JSONDecoder().decode([[String]].self, from: writes).isEmpty,
+            "retrying discovery attempts no schedule mutation"
+        )
         keep("schedules-retry-recovered", of: app)
     }
 

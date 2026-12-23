@@ -320,6 +320,74 @@ func scheduleMenuSeparatesUnsupportedFromRetryableDiscovery(status: Int) async {
     #expect((model.notice != nil) == (status == 503))
 }
 
+@MainActor @Test func scheduleRetryCancellationPreservesDiscoveryFailure() async {
+    let (client, entered) = HeldScheduleDiscoveryStub.makeClient()
+    let model = AssistantSchedules(client: client)
+    await model.refresh()
+    let notice = model.notice
+    #expect(notice != nil)
+    let retry = Task { await model.refresh() }
+    var iterator = entered.makeAsyncIterator()
+    await iterator.next()
+    #expect(model.busy)
+    retry.cancel()
+    // Reopening while the canceled read still owns the refresh slot.
+    await model.refresh()
+    await retry.value
+    #expect(!model.busy)
+    #expect(model.canOpen)
+    #expect(model.rows == nil)
+    #expect(model.notice == notice)
+}
+
+private final class HeldScheduleDiscoveryStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var calls = 0
+    private nonisolated(unsafe) static var signal: AsyncStream<Void>.Continuation?
+
+    static func makeClient() -> (EvClient, AsyncStream<Void>) {
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        lock.withLock {
+            calls = 0
+            self.signal = signal
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Self.self]
+        let client = EvClient(
+            fixtureEndpoint: Endpoint(baseURL: URL(string: "http://held-schedule.invalid")!, token: ""),
+            configuration: config
+        )
+        return (client, entered)
+    }
+
+    override class func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        let call = Self.lock.withLock {
+            Self.calls += 1
+            return Self.calls
+        }
+        if call > 1 {
+            let signal = Self.lock.withLock { Self.signal }
+            signal?.yield()
+            signal?.finish()
+            return
+        }
+        let reply = HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"error":"fixture unavailable"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 private final class ScheduleDiscoveryStub: URLProtocol, @unchecked Sendable {
     static func makeClient(status: Int) -> EvClient {
         let config = URLSessionConfiguration.ephemeral
