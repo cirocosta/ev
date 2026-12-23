@@ -357,6 +357,9 @@ pub struct Store {
 }
 
 /// Deletion ends an identity without retaining its grant or history.
+/// A live read already returns the whole record inline; boxing would add
+/// a heap allocation to every normal schedule read.
+#[expect(clippy::large_enum_variant, reason = "keep live records inline")]
 enum StoredRecord {
     Missing,
     Deleted,
