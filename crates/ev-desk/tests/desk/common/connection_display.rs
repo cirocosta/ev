@@ -125,9 +125,17 @@ pub struct Harness {
 
 impl Harness {
     pub fn new(closed: bool) -> Self {
+        Self::with_initial(
+            replay("old visible request", "old visible answer", closed),
+            |s| s.status == Status::Live,
+        )
+    }
+
+    /// A follow whose initial publication may be only a prefix of its replay.
+    pub fn with_initial(initial: Vec<Signal>, ready: impl Fn(&SessionSnap) -> bool) -> Self {
         let (updates, received) = mpsc::unbounded_channel();
         let source = Paused {
-            initial: replay("old visible request", "old visible answer", closed),
+            initial,
             updates: Mutex::new(Some(received)),
             _keepalive: updates.clone(),
         };
@@ -147,7 +155,9 @@ impl Harness {
                 && desk.hub().projects().generation() == 1
                 && !desk.hub().projects_asking()
                 && desk.feed().is_some_and(|f| {
-                    matches!(f.snapshot().status, Status::Live)
+                    ready(f.snapshot())
+                        && !f.stale()
+                        && !f.catching()
                         && f.view().layout().is_some_and(|l| {
                             !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty()
                         })
