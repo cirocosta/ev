@@ -1424,7 +1424,12 @@ pub(super) async fn github_pulls(
                 .map(Reply::Written)
                 .map_err(client_error);
         }
-        Request::Write(scope, write) if scope.machine == machine && scope.route == current => {
+        Request::Write(scope, mut write) if scope.machine == machine && scope.route == current => {
+            // nothing was sent yet, so a failure to ask is a plain refusal
+            let known = route.capabilities().await.map_err(client_error)?;
+            if !known.pull_write_viewer {
+                write.expected_login = None;
+            }
             // the write went out through this route: what became of it is
             // worth hearing even if the route has been replaced since.
             return route

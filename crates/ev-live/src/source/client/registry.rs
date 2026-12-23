@@ -102,6 +102,7 @@ pub(super) struct Capabilities {
     pub(super) session_inputs: Result<(), ev_client::Error>,
     pub(super) file_read: bool,
     pub(super) assistant: bool,
+    pub(super) pull_write_viewer: bool,
 }
 
 impl Routed {
@@ -116,6 +117,7 @@ impl Routed {
                     session_inputs: info.require_session_inputs(),
                     file_read: has(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
                     assistant: has(ev_protocol::ASSISTANT_CAPABILITY),
+                    pull_write_viewer: has(ev_protocol::PULL_WRITE_VIEWER_CAPABILITY),
                 })
             })
             .await
@@ -771,6 +773,7 @@ mod tests {
                 session_inputs: Ok(()),
                 file_read: true,
                 assistant: false,
+                pull_write_viewer: false,
             })
             .unwrap();
         assert!(initial.capabilities().await.unwrap().file_read);
@@ -791,6 +794,7 @@ mod tests {
                 session_inputs: Ok(()),
                 file_read: true,
                 assistant: false,
+                pull_write_viewer: false,
             })
             .unwrap();
         assert!(retried.capabilities().await.unwrap().file_read);

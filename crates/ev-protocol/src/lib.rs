@@ -20,6 +20,10 @@ pub const MAX_SESSION_PAGE_SIZE: usize = 100;
 /// The server supports conditional reads for saved-file watches.
 pub const CONDITIONAL_FILE_READ_CAPABILITY: &str = "conditional-file-read-v1";
 
+/// A pull request write can name the account it was asked for, and one can
+/// be looked up without driving it.
+pub const PULL_WRITE_VIEWER_CAPABILITY: &str = "pull-write-viewer-v1";
+
 /// `PUT /v1/assistant` answers the server's one lasting conversation.
 pub const ASSISTANT_CAPABILITY: &str = "assistant-v1";
 /// What the assistant is called until a person renames it.

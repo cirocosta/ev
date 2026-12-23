@@ -2171,6 +2171,10 @@ async fn the_assistant_is_one_session_that_no_client_can_end() {
     let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
     let capabilities = info["capabilities"].as_array().unwrap();
     assert!(capabilities.contains(&json!("assistant-v1")), "{info}");
+    assert!(
+        capabilities.contains(&json!("pull-write-viewer-v1")),
+        "{info}"
+    );
 
     let first = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
     assert_eq!(first["title"], "Assistant", "{first}");

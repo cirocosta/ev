@@ -97,6 +97,63 @@ fn file_watch_refuses_an_old_server_on_the_same_endpoint() {
     hub.shutdown();
 }
 
+/// A server that does not know the field refuses the whole write.
+#[test]
+fn a_pull_write_names_its_viewer_only_to_a_server_that_takes_it() {
+    use ev_live::github_pulls::{Reply, Request};
+    use ev_protocol::github_pulls::{PullChange, PullWrite};
+
+    for (capabilities, expected) in [
+        (vec![], serde_json::Value::Null),
+        (
+            vec![ev_protocol::PULL_WRITE_VIEWER_CAPABILITY],
+            serde_json::json!("maya"),
+        ),
+    ] {
+        let server = FakeServer::start("alpha");
+        server.set_capabilities(&capabilities);
+        server.set_git_hub_repository(serde_json::json!({
+            "kind": "git_hub_repository",
+            "value": {"web_url": "https://github.com", "owner": "example", "name": "ev"}
+        }));
+        let id = "a".repeat(32);
+        server.set_route(
+            "POST",
+            "/v1/github/repos/example/ev/operations",
+            200,
+            serde_json::json!({"id": id, "phase": "applied"}),
+        );
+        let hub = Hub::new(
+            Arc::new(ClientSource::new(config(&server))),
+            Wakes::new(|| {}),
+            Config::default(),
+        );
+        let ask = |request| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            hub.github_pulls("alpha".into(), request, move |reply| {
+                let _ = tx.send(reply);
+            });
+            rx.recv_timeout(WAIT).unwrap().unwrap()
+        };
+        let resolved = ask(Request::Resolve("/srv/ev".into()));
+        let Reply::Resolved(scope) = &*resolved else {
+            panic!("the repository resolves");
+        };
+        let write = PullWrite {
+            id: id.clone(),
+            number: 42,
+            expected_login: Some("maya".into()),
+            change: PullChange::Comment { body: "hi".into() },
+        };
+        ask(Request::Write(scope.clone(), write));
+        let sent = server.seen_where("POST", "/v1/github/repos/example/ev/operations");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].body["expected_login"], expected);
+        assert_eq!(sent[0].body["body"], "hi");
+        hub.shutdown();
+    }
+}
+
 #[test]
 fn file_watch_refuses_an_unmarked_first_read_without_a_route_token() {
     let server = FakeServer::start("alpha");
