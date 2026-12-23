@@ -757,7 +757,7 @@ fn find_takes_the_keys_and_text_queued_after_cmd_f() {
 }
 
 #[test]
-fn find_accepts_the_first_key_before_publishing_native_input() {
+fn find_owns_native_input_from_its_first_frame() {
     use ev_host::{Event, KeyEvent, KeyState};
 
     let mut rig = Rig::new("a.txt", "beta\nbeta\n", 800.0, 400.0);
@@ -774,9 +774,9 @@ fn find_accepts_the_first_key_before_publishing_native_input() {
     assert!(
         rig.script
             .window(rig.window)
-            .unwrap()
-            .text_input()
-            .is_none()
+            .and_then(|window| window.text_input())
+            .is_some_and(|input| input.text.is_empty()),
+        "the native input method belongs to the empty Find field"
     );
     rig.send(Event::Key(
         KeyEvent::new(KeyState::Down, Key::char('b'))

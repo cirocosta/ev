@@ -2343,6 +2343,9 @@ impl App for Desk {
         if self.panel.is_some() {
             return;
         }
+        // Quit is a command of the keymap: it can move to another key, and
+        // Cmd-Q can run something else.
+        cx.host().set_quit_key(false);
         cx.host().set_menus(&self.menu_items());
         #[cfg(target_os = "macos")]
         self.install_voice_menu();

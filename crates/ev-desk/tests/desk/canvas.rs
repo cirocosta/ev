@@ -1247,11 +1247,14 @@ fn a_multiline_label_can_move_and_edit_as_separate_undo_steps() {
             .with_code(code::V)
             .with_modifiers(Modifiers::META),
     ));
+    // a range counts in the text the input method was last shown, and it
+    // holds whole characters: the accented letter is two units.
+    rig.pump();
     let ended_before = rig.script.window(rig.window).unwrap().composition_ends();
     rig.send(Event::Text(
         TextEvent::CommitReplacing {
             text: "界".repeat(200),
-            range: (0, 1),
+            range: (0, 2),
         },
         Time::default(),
     ));
