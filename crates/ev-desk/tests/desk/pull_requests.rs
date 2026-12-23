@@ -1685,12 +1685,7 @@ fn a_restored_pull_tab_keeps_the_repository_it_was_saved_with() {
     rig.nudge();
     let refusal = "This checkout now resolves to a different GitHub repository. \
                    Open the pull request again in Changes.";
-    if rig.center_of(refusal).is_none() {
-        // the first read can beat the machine's route; the retry is the
-        // same tab asking again once the checkout can answer
-        rig.click_label("Retry");
-    }
-    wait_label(&mut rig, refusal);
+    rig.until_shown(refusal);
     assert!(
         server
             .seen_where("GET", "/v1/github/repos/example/elsewhere/pulls/42")
