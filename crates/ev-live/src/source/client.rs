@@ -664,13 +664,6 @@ impl Source for ClientSource {
         Box::pin(requests::save_file(Arc::clone(&self.inner), session, file))
     }
 
-    fn changes(
-        &self,
-        session: SessionKey,
-    ) -> BoxFuture<'static, Result<Vec<ev_protocol::FileChange>, RequestError>> {
-        Box::pin(requests::changes(Arc::clone(&self.inner), session))
-    }
-
     fn archive(
         &self,
         session: SessionKey,

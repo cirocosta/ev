@@ -1315,19 +1315,6 @@ pub(super) async fn file_status(
         .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
-/// Each file the session changed, with the net diffs its server
-/// computes now. A read changes nothing, so no failure is uncertain.
-pub(super) async fn changes(
-    inner: Arc<Inner>,
-    session: SessionKey,
-) -> Result<Vec<ev_protocol::FileChange>, RequestError> {
-    transport_of(&inner, &session.machine)
-        .await?
-        .changes(&session.id)
-        .await
-        .map_err(|error| RequestError::new(&client_error_text(&error)))
-}
-
 pub(super) async fn git_review(
     inner: Arc<Inner>,
     machine: Arc<str>,

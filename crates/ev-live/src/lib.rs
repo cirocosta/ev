@@ -4,7 +4,6 @@
 
 mod archive_ops;
 pub mod archives;
-pub mod changes;
 pub mod defaults;
 pub mod directory;
 mod facts;
@@ -40,7 +39,6 @@ pub use archive_ops::{
     PlanRefusal, Selection,
 };
 pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
-pub use changes::{ChangesSnap, ChangesWatch, NetAnswer, NetFile, StepsAnswer, StepsFile};
 pub use defaults::ServerDefaults;
 pub use directory::{
     ApprovalLine, ArchiveLine, Attention, Descendants, Directory, DirectorySnap, DirectoryUpdate,
@@ -79,7 +77,6 @@ pub use tree::{Change, MAX_REGIONS, Tree};
 
 pub use ev_client::{Act, Create, Info, Models, Notification, NotifySignal, Provider};
 pub use ev_client::{ScheduleControl, ScheduleStatus};
-pub use ev_protocol::FileChange;
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileContent, FileEntry};
 pub use providers::{ProviderError, ProviderRequest, Providers};
 pub use source::{ClientConfig, ClientSource};

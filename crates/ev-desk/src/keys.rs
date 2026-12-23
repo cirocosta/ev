@@ -36,7 +36,7 @@ pub enum Action {
     Settings,
     /// Show the session's Details view, or the conversation when it shows.
     ToggleDetails,
-    /// Open the session's Changes view, or show it; it never closes.
+    /// open or focus the repository review.
     ToggleChanges,
     /// Show the session's Timeline view, or the conversation when it shows.
     ToggleTimeline,

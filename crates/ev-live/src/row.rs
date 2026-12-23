@@ -128,31 +128,6 @@ pub mod internals {
     }
 }
 
-/// The rows of a diff on its own, outside any feed: chunks of at most 40
-/// lines at depth 0, the first one folded over the rest when the diff is
-/// longer than its preview, as under a call. `base` keeps the ids of two
-/// diffs apart; `rev` is every row's revision, so a diff made again for
-/// a newer answer replaces what a surface prepared.
-pub(crate) fn diff_rows(
-    path: &str,
-    facts: &ev_protocol::DiffFacts,
-    base: u64,
-    rev: u32,
-) -> Vec<Row> {
-    let mut pieces = Vec::new();
-    detail::diff(path, facts, 0, &mut pieces);
-    pieces
-        .into_iter()
-        .map(|piece| Row {
-            id: RowId::of(Kind::Part, mix(base, piece.key)),
-            rev,
-            depth: piece.depth,
-            fold: piece.fold,
-            body: std::sync::Arc::new(piece.body),
-        })
-        .collect()
-}
-
 /// A row's identity, stable while the row lives.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RowId(pub u64);

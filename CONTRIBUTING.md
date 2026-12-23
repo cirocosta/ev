@@ -82,7 +82,7 @@ and separately measure input to the first **presented** frame that
 contains the change and the p95/p99 frame intervals or missed refreshes.
 Offscreen tests, screenshots, and CPU build times do not measure
 display pacing. Use a real remote-only repo when testing server-owned
-files or Changes; record which server and checkout were used.
+files or Git review; record which server and checkout were used.
 
 For a layout or latency investigation, use a reproducible showcase
 pose. `ev-view showcase --auto` runs scripted poses; set

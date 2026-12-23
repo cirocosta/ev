@@ -300,8 +300,7 @@ pub struct FeedPrepare {
     /// The session whose rows these are: its blobs are fetched by it.
     pub session: SessionKey,
     /// Where the text goes when not in the reading column: this far in
-    /// from both edges of the surface, as wide as the rest (a diff in the
-    /// Changes view uses the window's width).
+    /// from both edges of the surface.
     pub edge: Option<f32>,
     pub(crate) rasters: Option<Arc<super::rasters::Rasters>>,
 }

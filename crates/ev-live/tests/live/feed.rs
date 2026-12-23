@@ -820,6 +820,30 @@ fn a_tool_line_has_its_hint_state_reason_and_counts() {
 }
 
 #[test]
+fn late_edit_results_update_their_call_and_failed_edits_have_no_counts() {
+    let mut feed = Feed::new();
+    feed.call("late", "edit_file", json!({"path": "/work/late.rs"}));
+    feed.call("failed", "edit_file", json!({"path": "/work/failed.rs"}));
+    for (id, failed, added) in [("failed", true, 4), ("late", false, 7)] {
+        feed.push(
+            "message",
+            json!({"role": "tool", "tool_call_id": id, "text": "done", "failed": failed,
+                "facts": {"edit": {"path": format!("/work/{id}.rs"), "added": added, "removed": 1}}}),
+        );
+    }
+    let snap = feed.snap();
+    let edits: Vec<_> = snap
+        .rows
+        .iter()
+        .filter_map(|row| match &*row.body {
+            RowBody::Tool(tool) => Some((tool.hint.as_ref(), tool.added, tool.removed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edits, [("./late.rs", 7, 1), ("./failed.rs", 0, 0)]);
+}
+
+#[test]
 fn diff_lines_carry_old_and_new_numbers() {
     let mut feed = Feed::new();
     feed.call("c", "edit_file", json!({"path": "/work/a.rs"}));
@@ -834,7 +858,7 @@ fn diff_lines_carry_old_and_new_numbers() {
                  "lines": ["+late"]}]}}}),
     );
     let snap = feed.snap();
-    assert_eq!(shape(&snap), "T0 U1 X1 d2");
+    assert_eq!(shape(&snap), "T0 U1 X1 d2", "the edit precedes its diff");
     let chunk = rows(&snap)
         .into_iter()
         .find_map(|r| match &*r.body {
