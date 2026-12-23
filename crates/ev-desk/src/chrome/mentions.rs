@@ -1,7 +1,6 @@
 //! Home’s context line above the message box and
 //! the picker that floats above the box while it holds an `@` query.
 //!
-use std::sync::Arc;
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
@@ -12,7 +11,7 @@ use super::controls::{self, Button};
 use crate::chrome::popup::Popup;
 use crate::directory_picker;
 use crate::icons::{self, Icon, Mark};
-use crate::mention::{Entry, Kind, LOADING, NO_MATCH};
+use crate::mention::{Entry, Kind, NO_MATCH};
 use crate::theme::{Styles, height, icon, radius, role, space};
 
 /// The picker's width: room for a project's name and what the row is.
@@ -205,13 +204,6 @@ pub struct PickerView<'a> {
     pub(crate) route: u64,
     /// The row the keyboard is on.
     pub at: usize,
-    /// A machine's projects are being asked for.
-    pub loading: bool,
-    /// The machines whose catalog could not be listed, each with the
-    /// line that says so.
-    pub failed: &'a [(Arc<str>, String)],
-    /// Some machine's projects are listed.
-    pub listed: bool,
 }
 
 /// What the keys asked of the picker and the chips in a frame.
@@ -277,8 +269,8 @@ pub struct PickerOut {
     pub clicked: Option<usize>,
     /// A press outside it.
     pub dismissed: bool,
-    /// The Retry of the failed catalog at this index.
-    pub retry: Option<usize>,
+    /// Retry, after a folder listing failed.
+    pub retry: bool,
 }
 
 /// The picker, floating above the message box `under` (declared in this scope),
@@ -389,7 +381,7 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                                 ..Button::new(controls::Kind::Link, "Retry")
                             };
                             if controls::button(ui, styles, None, Id::new("retry"), link) {
-                                out.retry = Some(0);
+                                out.retry = true;
                             }
                         },
                     );
@@ -418,29 +410,14 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
             }
             return;
         }
-        // a failed catalog says so in the last rows, under any matches:
-        // its projects may be missing from them. with nothing listed at
-        // all, that is all there is to say. the keyboard's cursor stays
-        // on the matches; Retry is a button of its own
-        let failed = !view.loading;
-        let note = if view.loading {
-            Some(LOADING)
-        } else if view.entries.is_empty() && (view.listed || view.failed.is_empty()) {
-            Some(NO_MATCH)
-        } else {
-            None
-        };
-        if let Some(note) = note {
+        if view.entries.is_empty() {
             let style = Style::row()
                 .size(Sizing::GROW, Sizing::Fixed(popup.row))
                 .padding(Edges::xy(popup.inset, 0.0))
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("note"), &style, |ui| {
-                ui.label_truncated(Id::new("l"), note, &kind);
+                ui.label_truncated(Id::new("l"), NO_MATCH, &kind);
             });
-        }
-        if failed {
-            out.retry = failed_lines(ui, styles, view.failed);
         }
     });
     if !placed {
@@ -456,36 +433,4 @@ fn caption(ui: &mut Ui, id: Id, text: &str, ink: &TextStyle) {
         .padding(Edges::xy(popup.inset, 0.0))
         .align(Align::Start, Align::Center);
     ui.container(id, &style, |ui| ui.label_truncated(Id::new("l"), text, ink));
-}
-
-/// One `text_3` line per machine whose catalog could not be listed, each
-/// with a Retry link; the index of the Retry clicked.
-fn failed_lines(ui: &mut Ui, styles: &Styles, failed: &[(Arc<str>, String)]) -> Option<usize> {
-    let quiet = styles.small.with_paint(Paint::indexed(role::TEXT_3));
-    let mut retry = None;
-    for (n, (_, line)) in failed.iter().enumerate() {
-        // a line of the popup, not a row the keyboard moves to
-        let popup = Popup::MENU;
-        let style = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(popup.row))
-            .padding(Edges::xy(popup.inset, 0.0))
-            .gap(space::S8)
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("failed").with(n as u64), &style, |ui| {
-            let words = Style::row()
-                .size(Sizing::GROW, Sizing::FIT)
-                .align(Align::Start, Align::Center);
-            ui.container(Id::new("words"), &words, |ui| {
-                ui.label_truncated(Id::new("l"), line, &quiet);
-            });
-            let link = Button {
-                flush: true,
-                ..Button::new(controls::Kind::Link, "Retry")
-            };
-            if controls::button(ui, styles, None, Id::new("retry"), link) {
-                retry = Some(n);
-            }
-        });
-    }
-    retry
 }

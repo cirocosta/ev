@@ -864,8 +864,6 @@ enum HomeScene {
     Empty,
     /// A query typed: the picker under the box.
     Picker,
-    /// The same, one machine's catalog failed: its line under the rows.
-    PickerFailed,
     /// Two mentions taken, words after them, the line naming them.
     Chips,
     /// Sources typed into the box: pills in the sentence.
@@ -1809,20 +1807,6 @@ static SHOTS: &[Shot] = &[
         Pose::MdPreview(PreviewPose::SourceFallback),
         NARROW,
     ),
-    sized(
-        "305-home-picker-failed-light",
-        CALM,
-        false,
-        Pose::Home(HomeScene::PickerFailed),
-        WIDE,
-    ),
-    sized(
-        "306-home-picker-failed-dark",
-        CALM,
-        true,
-        Pose::Home(HomeScene::PickerFailed),
-        WIDE,
-    ),
     shot("361-machine-refresh-light", HOSTED, false, Pose::Machine),
     shot("362-machine-refresh-dark", HOSTED, true, Pose::Machine),
     shot(
@@ -2642,9 +2626,7 @@ impl Auto {
                 desk.clear_views();
                 let (taken, text) = match scene {
                     HomeScene::Empty => (Vec::new(), ""),
-                    HomeScene::Picker | HomeScene::PickerFailed => {
-                        (Vec::new(), "Fix the flaky upload test @re")
-                    }
+                    HomeScene::Picker => (Vec::new(), "Fix the flaky upload test @re"),
                     HomeScene::Chips => (
                         vec![Mention::Machine("beta".into())],
                         "Fix the flaky upload test and show me the diff",
@@ -2668,9 +2650,6 @@ impl Auto {
                     HomeScene::Preparing => desk.stage_home_prep(None),
                     HomeScene::Failed => {
                         desk.stage_home_prep(Some("Could not start the session: the disk is full"));
-                    }
-                    HomeScene::PickerFailed => {
-                        desk.stage_catalog_failed("beta", "connection refused");
                     }
                     HomeScene::Empty
                     | HomeScene::Picker

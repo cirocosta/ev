@@ -33,20 +33,15 @@ struct Ledger {
     own_folders: Mutex<HashMap<String, Vec<&'static str>>>,
     /// The route folder listings of alpha run on.
     route: Mutex<Option<ev_live::DirectoryRoute>>,
-    /// The catalog is not answered while this holds.
-    hold_projects: AtomicBool,
     /// The machines whose catalog is not answered while they are listed.
     held: Mutex<Vec<&'static str>>,
     /// The machines whose catalog fails while they are listed.
     failing: Mutex<Vec<&'static str>>,
-    /// The machines asked for their catalogs, in order.
-    asked: Mutex<Vec<String>>,
 }
 
 impl Ledger {
     fn holds(&self, machine: &str) -> bool {
-        self.hold_projects.load(Ordering::SeqCst)
-            || self.held.lock().expect("held").contains(&machine)
+        self.held.lock().expect("held").contains(&machine)
     }
 }
 
@@ -111,11 +106,6 @@ impl Source for Server {
         machine: Arc<str>,
     ) -> ev_live::BoxFuture<'static, Result<Vec<WorkProject>, RequestError>> {
         let ledger = Arc::clone(&self.0);
-        ledger
-            .asked
-            .lock()
-            .expect("asked")
-            .push(machine.to_string());
         Box::pin(async move {
             while ledger.holds(&machine) {
                 tokio::time::sleep(std::time::Duration::from_millis(2)).await;
@@ -224,9 +214,7 @@ fn rig_with(ledger: &Arc<Ledger>) -> Rig {
 
 /// Waits until `machines` machines answered for their catalogs, each
 /// answer one publish, and the window took the last. Both machines list
-/// the same projects, so the menu is whole after the first answer; while
-/// the other is still being asked the picker says `LOADING`, not
-/// `NO_MATCH`, as more could match.
+/// the same projects, so the menu is whole after the first answer.
 fn catalogs_answered(rig: &mut Rig, machines: u64) {
     rig.settle("the machines answered for their catalogs", |desk| {
         desk.hub().projects().generation() == machines && desk.project_choices().len() == 3
@@ -242,16 +230,6 @@ fn catalog_published(rig: &mut Rig, publishes: u64) {
         desk.hub().projects().generation() == publishes && !desk.hub().projects_asking()
     });
     rig.pump();
-}
-
-fn asked_of(ledger: &Ledger, machine: &str) -> usize {
-    ledger
-        .asked
-        .lock()
-        .expect("asked")
-        .iter()
-        .filter(|m| *m == machine)
-        .count()
 }
 
 /// A window on Home with the catalog in.
@@ -568,165 +546,23 @@ fn mentions_survive_leaving_and_reopening_the_page() {
 }
 
 #[test]
-fn a_catalog_that_is_still_being_asked_for_says_so() {
-    let ledger = Arc::new(Ledger::default());
-    ledger.hold_projects.store(true, Ordering::SeqCst);
-    let mut rig = rig_with(&ledger);
-    rig.type_text("@");
-    rig.pump();
-    assert!(rig.center_of(ev_desk::mention::LOADING).is_some());
-    ledger.hold_projects.store(false, Ordering::SeqCst);
-    catalogs_answered(&mut rig, 2);
-    assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
-}
-
-#[test]
-fn nothing_matches_reads_loading_while_another_machine_is_still_asked() {
-    // the old viewer's picker said it was loading over its no-match line
-    // too: a catalog still on its way may hold a match
+fn no_match_is_said_whatever_the_machines_projects_do() {
+    // the picker offers no projects, so a slow or failed list of them is
+    // nothing to say here.
     let ledger = Arc::new(Ledger::default());
     ledger.held.lock().expect("held").push("beta");
+    ledger.failing.lock().expect("failing").push("beta");
     let mut rig = rig_with(&ledger);
     catalogs_answered(&mut rig, 1);
     assert!(rig.desk().hub().projects_asking(), "beta is still asked");
     rig.type_text("@zzz");
-    assert!(rows(&mut rig).is_empty(), "no row answers @zzz");
     rig.pump();
-    assert!(rig.center_of(ev_desk::mention::LOADING).is_some());
-    assert!(rig.center_of(NO_MATCH).is_none());
-    ledger.held.lock().expect("held").clear();
-    catalogs_answered(&mut rig, 2);
+    assert_eq!(rows(&mut rig), [] as [&str; 0]);
     assert!(rig.center_of(NO_MATCH).is_some());
-    assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
-}
-
-const BETA_FAILED: &str = "Could not list projects on beta: the server is down";
-
-#[test]
-fn a_failed_catalog_says_so_instead_of_loading_and_retry_asks_again() {
-    let ledger = Arc::new(Ledger::default());
-    ledger.held.lock().expect("held").push("beta");
-    ledger.failing.lock().expect("failing").push("beta");
-    let mut rig = rig_with(&ledger);
-    catalogs_answered(&mut rig, 1);
-    // the picker is open while beta is still asked
-    rig.type_text("@zzz");
-    rig.pump();
-    assert!(rig.center_of(ev_desk::mention::LOADING).is_some());
     ledger.held.lock().expect("held").clear();
     catalog_published(&mut rig, 2);
-    assert!(
-        rig.center_of(ev_desk::mention::LOADING).is_none(),
-        "the asking ended"
-    );
-    assert!(
-        rig.center_of(NO_MATCH).is_some(),
-        "alpha's projects are listed"
-    );
-    assert!(
-        rig.center_of(BETA_FAILED).is_some(),
-        "beta's failure is said"
-    );
-    // a failure leaves the window at rest
-    let frames = rig.frames();
-    rig.pump();
-    assert_eq!(rig.frames(), frames, "nothing asked for a frame");
-    // Retry asks again, and an answer clears the failure
-    ledger.failing.lock().expect("failing").clear();
-    rig.click_label("Retry");
-    catalog_published(&mut rig, 3);
-    assert_eq!(asked_of(&ledger, "beta"), 2, "beta was asked again");
-    assert!(rig.center_of(BETA_FAILED).is_none());
     assert!(rig.center_of(NO_MATCH).is_some());
-}
-
-#[test]
-fn with_no_catalog_at_all_the_failures_are_all_the_picker_says() {
-    let ledger = Arc::new(Ledger::default());
-    ledger
-        .failing
-        .lock()
-        .expect("failing")
-        .extend(["alpha", "beta"]);
-    let mut rig = rig_with(&ledger);
-    catalog_published(&mut rig, 2);
-    rig.type_text("@zzz");
-    rig.pump();
-    assert!(rig.center_of(BETA_FAILED).is_some());
-    assert!(
-        rig.center_of("Could not list projects on alpha: the server is down")
-            .is_some()
-    );
-    assert!(rig.center_of(NO_MATCH).is_none(), "nothing was listed");
-    assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
-}
-
-/// A window whose beta failed to list its catalog, alpha's projects in.
-fn beta_failed() -> (Rig, Arc<Ledger>) {
-    let ledger = Arc::new(Ledger::default());
-    ledger.failing.lock().expect("failing").push("beta");
-    let mut rig = rig_with(&ledger);
-    catalog_published(&mut rig, 2);
-    (rig, ledger)
-}
-
-#[test]
-fn a_failed_catalog_is_the_last_row_under_matches_and_the_keys_skip_it() {
-    let (mut rig, ledger) = beta_failed();
-    rig.type_text("@");
-    let shown = rows(&mut rig);
-    assert!(shown.len() >= 2, "rows match: {shown:?}");
-    rig.pump();
-    let failed = rig
-        .center_of(BETA_FAILED)
-        .expect("the failure shows under matches");
-    let last = rig
-        .center_of(&shown[shown.len() - 1])
-        .expect("the last match");
-    assert!(failed.y > last.y, "after the matches");
-    // Up and Down move among the matches only
-    for _ in 0..shown.len() {
-        key(&mut rig, Key::Down, code::ARROW_DOWN);
-        let at = rig.desk().start_picker().expect("the picker").1;
-        assert!(at < shown.len(), "the cursor stays on a match");
-    }
-    key(&mut rig, Key::Up, code::ARROW_UP);
-    assert!(rig.desk().start_picker().expect("the picker").1 < shown.len());
-    // the link asks again
-    ledger.failing.lock().expect("failing").clear();
-    rig.click_label("Retry");
-    catalog_published(&mut rig, 3);
-    assert_eq!(asked_of(&ledger, "beta"), 2, "beta was asked again");
-    assert!(rig.center_of(BETA_FAILED).is_none());
-}
-
-#[test]
-fn with_nothing_to_take_tab_reaches_retry() {
-    let (mut rig, ledger) = beta_failed();
-    rig.type_text("@zzz");
-    rig.pump();
-    assert!(rig.center_of(BETA_FAILED).is_some());
-    // no row to take: Tab moves on, past the card's controls, to the link,
-    // and Return presses it
-    for _ in 0..12 {
-        let focused = {
-            let driver = rig.script.handler();
-            driver.focused_node_id().and_then(|id| {
-                driver
-                    .geometry()
-                    .iter()
-                    .find(|n| n.id() == id)
-                    .map(|n| n.label().to_owned())
-            })
-        };
-        if focused.as_deref() == Some("Retry") {
-            break;
-        }
-        key(&mut rig, Key::Tab, code::TAB);
-    }
-    key(&mut rig, Key::Enter, code::RETURN);
-    rig.settle("Retry asked beta again", |_| asked_of(&ledger, "beta") == 2);
-    assert!(created(&ledger).is_empty(), "nothing was sent");
+    assert!(rig.center_of("Retry").is_none());
 }
 
 #[test]

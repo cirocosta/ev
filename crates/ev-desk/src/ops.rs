@@ -404,7 +404,6 @@ impl Desk {
         }
         self.projects_taken = generation;
         let projects = slot.load();
-        projects.failed().clone_into(&mut self.catalog_failed);
         let list = projects
             .list()
             .iter()

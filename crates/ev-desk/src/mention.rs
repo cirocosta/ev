@@ -24,8 +24,6 @@ pub const ONE_MACHINE: &str =
     "Only one machine can run a session. Remove the existing machine mention first.";
 /// The picker's line when nothing matches.
 pub const NO_MATCH: &str = "No matches. Try OWNER/REPO, a ticket or a path.";
-/// The picker's line while a machine's projects are being asked for.
-pub const LOADING: &str = "Loading projects\u{2026}";
 
 pub(crate) const REPO_OR_DIRECTORY: &str =
     "Use a repository copy or an existing directory, not both.";

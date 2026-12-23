@@ -137,8 +137,8 @@ pub(crate) struct HomeOut {
     pub clicked: Option<usize>,
     /// A press outside the picker and the box.
     pub dismissed: bool,
-    /// The Retry of the picker's failed catalog at this index.
-    pub retry: Option<usize>,
+    /// The Retry of a failed folder listing in the picker.
+    pub retry: bool,
     /// The remove control of a chip.
     pub remove: Option<usize>,
     /// A word of the line above the box: change that part.
@@ -315,9 +315,6 @@ pub(crate) fn home(
                     route: browser.route_revision(),
                     entries: &[],
                     at: out.cursor.map_or(0, |(at, _)| at),
-                    loading: false,
-                    failed: &[],
-                    listed: false,
                 })
             } else {
                 facts.picker.filter(|view| {
@@ -856,7 +853,7 @@ fn message_box(
         // the toolkit's own
         inner.focus_border = Some((0.0, Paint::indexed(slots::FAINT)));
         // while the picker shows a row, Tab takes it instead of moving
-        // focus; with none, Tab moves on (to a failed catalog's Retry)
+        // focus; with none, Tab moves on (to a failed listing's Retry)
         inner.wants_tabs = facts.picker.as_ref().is_some_and(|p| {
             p.directory.is_some_and(|dir| dir.completion().is_some()) || !p.entries.is_empty()
         });
