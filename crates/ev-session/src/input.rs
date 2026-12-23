@@ -19,6 +19,17 @@ pub enum IntervalDispatchError {
     },
 }
 
+impl IntervalDispatchError {
+    /// What a person is told about why a run was put off.
+    pub(crate) fn reason(&self) -> String {
+        match self {
+            Self::Store(error) | Self::Cleanup { error, .. } => error.to_string(),
+            Self::Admission(error) => error.message.clone(),
+            Self::EmptyAdmission => "the session admitted nothing".into(),
+        }
+    }
+}
+
 impl Session {
     /// Attempt one occurrence for an explicitly authorized target. Failures leave
     /// an existing binding intact so a later tick can reconcile it.
@@ -346,7 +357,14 @@ impl Session {
         if input.compact {
             check_compact_request(&owner)?;
         }
-        let transfer = self.admit_with_control(&owner, client, options.take_control)?;
+        let transfer = if scheduled(&input) {
+            // the person approved this run and it starts only when idle, so
+            // whoever holds the controls, or left holding them, does not gate it.
+            Self::admit_action(&owner, client)?;
+            false
+        } else {
+            self.admit_with_control(&owner, client, options.take_control)?
+        };
         if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
             if let Some(receipt) = recorded(&owner, &input, incarnation, lineage)? {
@@ -421,7 +439,11 @@ impl Session {
             && text(&pending["input"], "id") == input.id
         {
             check_resubmitted_input(&pending["input"], input, lineage.is_some())?;
-            self.action(owner, client)?;
+            if scheduled(input) {
+                Self::admit_action(owner, client)?;
+            } else {
+                self.action(owner, client)?;
+            }
             self.repair_storage(owner)?;
             return recorded(owner, input, expected_incarnation, lineage);
         }
@@ -559,6 +581,11 @@ pub(crate) fn recorded(
         seq,
         lineage: owner.journal.lineage.clone(),
     }))
+}
+
+/// Only the server writes this origin; the input command has no `from`.
+fn scheduled(input: &Input) -> bool {
+    input.from == ev_protocol::INPUT_FROM_SCHEDULE
 }
 
 pub(crate) fn bound_input(binding: &ev_store::interval::Binding) -> Input {
@@ -703,6 +730,72 @@ mod idle_tests {
         );
         assert!(regression.read().unwrap().unwrap().bound.is_none());
         script.release.store(true, Ordering::Release);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_held_session_does_not_hold_back_a_scheduled_run() {
+        let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
+        std::fs::create_dir(&root).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut config = private_config(root.join("sessions"));
+        config.runtime = Some(Arc::new(Script::default()));
+        let manager = Manager::open(config).unwrap();
+        let session = manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                vec!["PATH=/usr/bin:/bin".into()],
+                Settings {
+                    provider: "test".into(),
+                    model: "test-model".into(),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        let incarnation = lock(&session.inner)
+            .state
+            .view
+            .session
+            .incarnation
+            .clone()
+            .unwrap();
+        let store = ev_store::interval::Store::open(root.join("schedule.json"));
+        store.create(0, 60, 1).unwrap();
+        store
+            .grant(
+                &store.read().unwrap().unwrap(),
+                "scheduled".into(),
+                session.id(),
+                incarnation.clone(),
+                120,
+                0,
+            )
+            .unwrap();
+        // a viewer took control and went away without releasing it.
+        session.claim("desk").unwrap();
+        session
+            .tick_interval("interval", &store, &incarnation, 1, 0)
+            .unwrap();
+        assert_eq!(session.info()["controller"], "desk");
+        assert!(store.read().unwrap().unwrap().bound.is_none());
+        // the exemption is the server's scheduled input, not the name it uses.
+        let mut other = input("other");
+        other.mode = "queue".into();
+        assert_eq!(
+            session
+                .submit_receipt("interval", other, None)
+                .unwrap_err()
+                .code,
+            ErrorCode::NotController
+        );
         manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }

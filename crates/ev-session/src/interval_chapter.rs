@@ -1,5 +1,6 @@
 //! Resolve a schedule's standing assistant without creating or repairing chapters.
 use crate::input::{bound_input, check_resubmitted_input, recorded};
+use crate::interval_runner::Tick;
 use crate::{
     IntervalDispatchError as DispatchError, Manager, Result, Session, SessionError, check_loaded,
     journal::Journal, lock,
@@ -18,35 +19,34 @@ struct ClosedChapter {
 }
 
 impl Manager {
-    /// False means the schedule has no current authority or unresolved binding.
     /// Resolver and journal errors defer without allocating a new input ID.
     pub(crate) fn tick_assistant_interval(
         &self,
         store: &Store,
         now: i64,
-    ) -> std::result::Result<bool, DispatchError> {
+    ) -> std::result::Result<Tick, DispatchError> {
         let Some(record) = store.read().map_err(DispatchError::Store)? else {
-            return Ok(false);
+            return Ok(Tick::Retire);
         };
         let Some((old, old_incarnation, revision)) = record.active_target(now) else {
             return self.reconcile_inactive(store, &record);
         };
         if record.interval.is_paused() {
             self.reconcile_inactive(store, &record)?;
-            return Ok(true);
+            return Ok(Tick::Waiting);
         }
         // Avoid listing chapters on every poll of a schedule not yet due.
         if record.bound.is_none()
             && record.interval.pending().is_none()
             && record.interval.next_due().is_none_or(|due| now < due)
         {
-            return Ok(true);
+            return Ok(Tick::Waiting);
         }
         let Some(current) = self
             .current_assistant_chapter()
             .map_err(DispatchError::Admission)?
         else {
-            return Ok(true);
+            return Ok(Tick::PutOff("no open assistant chapter".into()));
         };
         let (id, incarnation, assistant) =
             observe_chapter(&current).map_err(DispatchError::Admission)?;
@@ -63,7 +63,7 @@ impl Manager {
                 )
                 .map_err(DispatchError::Store)?;
             // Reload next tick, including the budget after receipt reconciliation.
-            return Ok(true);
+            return Ok(Tick::Waiting);
         }
         if old_incarnation != incarnation {
             return Err(DispatchError::Admission(SessionError::conflict(
@@ -71,7 +71,7 @@ impl Manager {
             )));
         }
         current.tick_interval("interval", store, &incarnation, revision, now)?;
-        Ok(true)
+        Ok(Tick::Ran)
     }
 
     fn verify_successor(
@@ -172,9 +172,9 @@ impl Manager {
         &self,
         store: &Store,
         record: &Record,
-    ) -> std::result::Result<bool, DispatchError> {
+    ) -> std::result::Result<Tick, DispatchError> {
         let Some(binding) = &record.bound else {
-            return Ok(false);
+            return Ok(Tick::Retire);
         };
         let receipt = if let Some(session) = self.loaded(&binding.session) {
             let owner = lock(&session.inner);
@@ -205,11 +205,11 @@ impl Manager {
             store
                 .complete(record, binding, receipt)
                 .map_err(DispatchError::Store)?;
-            return Ok(false);
+            return Ok(Tick::Retire);
         }
         // Absence here is not permission to issue a replacement: the grant
         // may resume, or the old owner may still have an unresolved write.
-        Ok(true)
+        Ok(Tick::Waiting)
     }
 }
 

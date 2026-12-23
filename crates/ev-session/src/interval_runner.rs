@@ -10,6 +10,41 @@ use std::{
     time::Duration,
 };
 
+/// Why the last attempt did not run. It lives only with the worker: the
+/// first attempt after a restart finds the reason again.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PutOff {
+    pub at: i64,
+    pub reason: String,
+}
+
+/// What one attempt of a schedule came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Tick {
+    /// Nothing is left for a worker to do.
+    Retire,
+    /// Nothing is due.
+    Waiting,
+    Ran,
+    PutOff(String),
+}
+
+type Slot = Arc<Mutex<Option<PutOff>>>;
+
+/// Make one attempt at `now`. False retires the worker.
+fn attempt(manager: &Manager, store: &ev_store::interval::Store, now: i64, slot: &Slot) -> bool {
+    let tick = manager
+        .tick_assistant_interval(store, now)
+        .unwrap_or_else(|error| Tick::PutOff(error.reason()));
+    match tick {
+        Tick::Retire => return false,
+        Tick::Waiting => {}
+        Tick::Ran => *crate::lock(slot) = None,
+        Tick::PutOff(reason) => *crate::lock(slot) = Some(PutOff { at: now, reason }),
+    }
+    true
+}
+
 #[derive(Default)]
 struct Control {
     stopped: bool,
@@ -19,12 +54,15 @@ struct Control {
 pub struct IntervalRunner {
     control: Arc<(Mutex<Control>, Condvar)>,
     thread: Option<JoinHandle<()>>,
+    put_off: Slot,
 }
 
 impl IntervalRunner {
     /// One worker follows a schedule ID, never a fixed chapter.
     pub fn start_assistant(manager: Weak<Manager>, store: ev_store::interval::Store) -> Self {
-        Self::spawn(Duration::from_secs(1), move || {
+        let put_off = Slot::default();
+        let slot = Arc::clone(&put_off);
+        let mut runner = Self::spawn(Duration::from_secs(1), move || {
             let Some(manager) = manager.upgrade() else {
                 return false;
             };
@@ -33,8 +71,15 @@ impl IntervalRunner {
                 .ok()
                 .and_then(|d| i64::try_from(d.as_secs()).ok());
             // Conflicts and unavailable evidence defer, never issue a fresh input.
-            now.is_none_or(|now| manager.tick_assistant_interval(&store, now).unwrap_or(true))
-        })
+            now.is_none_or(|now| attempt(&manager, &store, now, &slot))
+        });
+        runner.put_off = put_off;
+        runner
+    }
+
+    /// Why the last attempt did not run, if none has run since.
+    pub fn put_off(&self) -> Option<PutOff> {
+        crate::lock(&self.put_off).clone()
     }
 
     #[cfg(test)]
@@ -100,6 +145,7 @@ impl IntervalRunner {
         Self {
             control,
             thread: Some(thread),
+            put_off: Slot::default(),
         }
     }
 
@@ -314,6 +360,38 @@ mod tests {
         assert_eq!(reopened.interval_history(&runs), observations);
         assert!(reopened.loaded_infos().is_empty());
         reopened.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_run_that_is_put_off_keeps_its_reason_until_one_runs() {
+        use crate::tests::private_config;
+        let root = std::env::temp_dir().join(format!("ev-runner-test-{}", crate::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
+        let store = ev_store::interval::Store::open(root.join("schedule.json"));
+        store.create(10, 60, 1).unwrap();
+        store
+            .grant(
+                &store.read().unwrap().unwrap(),
+                "scheduled".into(),
+                "a".repeat(32),
+                "b".repeat(32),
+                100,
+                0,
+            )
+            .unwrap();
+        let slot = Slot::default();
+        assert!(attempt(&manager, &store, 10, &slot));
+        let put_off = crate::lock(&slot).clone().unwrap();
+        assert_eq!(put_off.at, 10);
+        assert!(put_off.reason.contains("assistant"), "{}", put_off.reason);
+        manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 
