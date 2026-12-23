@@ -411,6 +411,13 @@ fn p_replaces_a_visual_selection_in_one_step() {
     // p takes what it replaced; P keeps what it pasted
     assert_eq!(run("one two", "yewvep0P"), "twoone one");
     assert_eq!(run("one two", "yewveP0P"), "oneone one");
+    // every row of a block
+    let block = "ylj<c-v>jp";
+    assert_eq!(run("x\nab\ncd", block), "x\nxb\nxd");
+    let mut d = doc("x\nab\ncd");
+    d.vim_keys(block);
+    d.vim_keys("u");
+    assert_eq!((d.text().as_str(), d.cursor()), ("x\nab\ncd", 2));
 }
 
 #[test]

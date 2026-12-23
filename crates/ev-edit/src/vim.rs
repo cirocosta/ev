@@ -1044,11 +1044,15 @@ impl Document {
         } else {
             text.repeat(n.max(1))
         };
+        // a word goes into every row of a block, lines go in once
+        let every_row = !linewise && !text.contains('\n');
+        // undo goes back to where the selection began
+        self.cursor = at;
         self.change(|d| {
-            for range in ranges.iter().rev() {
-                d.splice(range.clone(), "");
+            for (row, range) in ranges.iter().enumerate().rev() {
+                let new = if row == 0 || every_row { &*block } else { "" };
+                d.splice(range.clone(), new);
             }
-            d.splice(at..at, &block);
             d.cursor = if lines || linewise {
                 let first = if lines { at } else { at + nl.len() };
                 d.first_nonblank(d.buf.line_of(first))
