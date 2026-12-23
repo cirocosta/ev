@@ -266,9 +266,6 @@ pub struct Desk {
     pub(crate) side_projects: Vec<Choice>,
     /// The generation of the project catalog last given to the menus.
     pub(crate) projects_taken: u64,
-    /// The machines whose catalog of projects could not be listed, each
-    /// with why, as the last catalog taken says.
-    pub(crate) catalog_failed: Vec<(Arc<str>, Arc<str>)>,
     /// The generation of the servers' defaults Home last drew.
     pub(crate) defaults_taken: u64,
     /// What was typed on Home and on the directory page when the page was
@@ -803,7 +800,6 @@ impl Desk {
             assistants: crate::assistant_ops::Assistants::default(),
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
             projects_taken: 0,
-            catalog_failed: Vec::new(),
             defaults_taken: 0,
             start_kept: (String::new(), String::new()),
             home_labels_kept: String::new(),

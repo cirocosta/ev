@@ -277,13 +277,6 @@ pub(crate) struct Picker {
     pub at: usize,
     /// The arrow keys put it there.
     chosen: bool,
-    /// A machine's projects are being asked for.
-    pub loading: bool,
-    /// The machines whose catalog could not be listed, each with the
-    /// line that says so: made with the rows, not every frame.
-    pub failed: Vec<(Arc<str>, String)>,
-    /// Some machine's projects are listed.
-    pub listed: bool,
     /// The kind it replaces, opened from the line.
     pub replacing: Option<MentionKind>,
     /// What the rows were made from.
@@ -896,8 +889,6 @@ impl Desk {
             .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
             .collect();
         self.set_projects(list);
-        // a pose before may have left a failed catalog
-        self.catalog_failed.clear();
         self.start = None;
         self.start_kept.0.clear();
         self.home_labels_kept.clear();
@@ -914,13 +905,6 @@ impl Desk {
             start.changed_mentions();
             start.focus = true;
         }
-        self.again = true;
-    }
-
-    /// Has the catalog of `machine` fail with `why`, as the picker says it
-    /// after [`Desk::stage_home`]: a screenshot's pose.
-    pub fn stage_catalog_failed(&mut self, machine: &str, why: &str) {
-        self.catalog_failed.push((machine.into(), why.into()));
         self.again = true;
     }
 
@@ -1418,9 +1402,6 @@ impl Desk {
                 directory: None,
                 at: 0,
                 chosen: false,
-                loading: false,
-                failed: Vec::new(),
-                listed: false,
                 replacing,
                 made: key,
             });
@@ -1467,17 +1448,6 @@ impl Desk {
             directory: None,
             at,
             chosen: false,
-            loading: self.wiring.hub().projects_asking(),
-            failed: self
-                .catalog_failed
-                .iter()
-                .map(|(machine, why)| {
-                    let line = format!("Could not list projects on {machine}: {why}");
-                    (Arc::clone(machine), line)
-                })
-                .collect(),
-            // "Unassigned" is always there
-            listed: self.side_projects.len() > 1,
             replacing,
             made: key,
         });
@@ -1784,20 +1754,13 @@ impl Desk {
             Self::dismiss_mention(start);
             changed = true;
         }
-        if out.retry.is_some()
+        if out.retry
             && let Some(picker) = &start.picker
             && let Some(query) = picker.directory_query()
             && let Some(machine) = &start.target
         {
             start.browser.retry(machine, query.parent);
             start.focus = true;
-            changed = true;
-        } else if let Some(picker) = &mut start.picker
-            && let Some((machine, _)) = out.retry.and_then(|at| picker.failed.get(at))
-        {
-            self.wiring.hub().refresh_projects(machine);
-            // asked again: the picker says so until the answer comes
-            picker.loading = true;
             changed = true;
         }
         if let Some(kind) = out.change {
@@ -2665,9 +2628,6 @@ impl Desk {
                 target: start.target_rev,
                 route: start.browser.route_revision(),
                 at: p.at,
-                loading: p.loading,
-                failed: &p.failed,
-                listed: p.listed,
             });
         let retry = start.can_retry();
         let prep = start.prep.as_ref().map(|p| empty::HomePrep {
@@ -2774,8 +2734,7 @@ impl Desk {
                     .flatten();
                 // the text field already painted warm results and their
                 // preview. A second frame would just redraw those rows.
-                self.again |=
-                    rank.is_none() || out.dismissed || out.retry.is_some() || out.remove.is_some();
+                self.again |= rank.is_none() || out.dismissed || out.retry || out.remove.is_some();
                 self.refresh_picker(start, rank);
                 if out.changed
                     && let Some((at, true)) = out.cursor
