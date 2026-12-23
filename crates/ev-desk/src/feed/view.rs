@@ -687,6 +687,10 @@ impl FeedTab {
         if !self.raster_scope_matches(&next) {
             self.retire_rasters();
         }
+        if next.questions_waiting == 0 && next.status == Status::Live {
+            // no card takes a reply any more, and none shows the words
+            self.composer.reply_drafts.clear();
+        }
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
         if let Some(facts) = self.facts.take() {

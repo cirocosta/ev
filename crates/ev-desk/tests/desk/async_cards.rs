@@ -137,6 +137,37 @@ fn a_refused_reply_keeps_the_typed_answer_until_accepted() {
 }
 
 #[test]
+fn a_kept_reply_goes_with_the_card_that_no_longer_takes_one() {
+    let dir = tempfile::tempdir().expect("records");
+    let mut h = Cards::new(dir.path());
+    h.post();
+    let row = h.row();
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    h.rig
+        .click_label("Write an answer or add detail to your choice");
+    h.rig.type_text("the release team");
+    h.rig.click_label("Send answer");
+    let gate = h.next();
+    h.finish(gate, Err(RequestError::new("reply refused")));
+    assert!(h.rig.desk().feed().unwrap().composer.has_local_work());
+    // another client answers the card
+    h.publish(
+        "question.async",
+        "async_question",
+        json!({"kind": "operation", "question": CARD,
+            "operation_id": "0123456789abcdef0123456789abcdef",
+            "action": {"action": "reply", "answers": [{"options": [1]}]},
+            "input": "0123456789abcdef0123456789abcdee"}),
+    );
+    let feed = h.rig.desk().feed().unwrap();
+    assert_eq!(feed.snapshot().questions_waiting, 0);
+    assert!(
+        !feed.composer.has_local_work(),
+        "nothing can show the words"
+    );
+}
+
+#[test]
 fn a_lost_reply_goes_again_with_its_operation_id_after_a_reconnect() {
     let dir = tempfile::tempdir().expect("records");
     let mut h = Cards::new(dir.path());
