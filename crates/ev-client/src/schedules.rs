@@ -57,13 +57,40 @@ pub struct ScheduleBudget {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ScheduleStatus {
     pub id: String,
-    pub interval: ScheduleCursor,
+    /// `active`, `paused`, `cancelled`, `expired`, `exhausted` or `unreadable`.
+    #[serde(default)]
+    pub state: String,
+    /// What each run tells the assistant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
+    /// The session the next run goes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<i64>,
+    /// Absent, with the fields below, from a record that cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<ScheduleCursor>,
+    #[serde(default)]
     pub bound: bool,
+    #[serde(default)]
     pub budget: Option<ScheduleBudget>,
+    #[serde(default)]
     pub next_run: Option<i64>,
+    /// Why the last attempt did not run, if none has run since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub put_off: Option<SchedulePutOff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Present on detail responses. Each row separates admission from delivery and turn outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<Vec<serde_json::Value>>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SchedulePutOff {
+    pub at: i64,
+    pub reason: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

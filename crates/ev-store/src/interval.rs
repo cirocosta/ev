@@ -231,6 +231,9 @@ pub struct Record {
     bound_revision: Option<u64>,
     #[serde(default)]
     grant: Option<Grant>,
+    /// The consent a cancel withdrew, kept so it can still be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revoked: Option<Grant>,
     /// The most recent admitted runs, oldest first. The journal owns outcomes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<Run>,
@@ -325,6 +328,25 @@ impl Record {
                 .or(cursor.next_due)
         };
         next.filter(|due| *due < expires)
+    }
+
+    /// The instruction, target session and expiry last consented to, whether
+    /// or not the consent still holds.
+    pub fn terms(&self) -> Option<(&str, &str, i64)> {
+        let grant = self.grant.as_ref().or(self.revoked.as_ref())?;
+        Some((&grant.instruction, &grant.session, grant.expires))
+    }
+
+    /// Where the schedule stands, in one word.
+    pub fn state(&self, now: i64) -> &'static str {
+        match &self.grant {
+            None if self.revoked.is_some() => "cancelled",
+            None => "ungranted",
+            Some(grant) if now >= grant.expires => "expired",
+            Some(_) if !self.has_run_capacity() => "exhausted",
+            Some(_) if self.interval.paused => "paused",
+            Some(_) => "active",
+        }
     }
 
     /// Return the target of a currently authorized revision.
@@ -554,6 +576,7 @@ impl Store {
                 bound: None,
                 bound_revision: None,
                 grant: None,
+                revoked: None,
                 history: Vec::new(),
                 budget: Some(RunBudget::default()),
             });
@@ -669,6 +692,7 @@ impl Store {
             bound: None,
             bound_revision: None,
             grant: Some(grant),
+            revoked: None,
             history: Vec::new(),
             budget: Some(RunBudget::default()),
         };
@@ -733,6 +757,7 @@ impl Store {
         self.update(Some(previous), |current| {
             let record = current.as_mut().unwrap();
             record.grant = Some(grant);
+            record.revoked = None;
             Ok(())
         })
     }
@@ -805,7 +830,10 @@ impl Store {
 
     pub fn revoke(&self, previous: &Record) -> Result<()> {
         self.update(Some(previous), |current| {
-            current.as_mut().unwrap().grant = None;
+            let record = current.as_mut().unwrap();
+            if let Some(grant) = record.grant.take() {
+                record.revoked = Some(grant);
+            }
             Ok(())
         })
     }

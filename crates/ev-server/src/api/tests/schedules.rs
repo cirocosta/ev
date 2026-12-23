@@ -118,3 +118,58 @@ async fn schedule_delivers_a_report_without_a_connected_client() {
     app.schedule_runners.shutdown();
     app.sessions.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn schedule_rows_say_what_runs_until_when_and_where() {
+    let (_root, app) = fixture(true);
+    let (cancelled, expired, corrupt) = ("1".repeat(32), "2".repeat(32), "3".repeat(32));
+    for (id, expires) in [(&cancelled, i64::MAX), (&expired, 100)] {
+        let store = crate::schedules::store(&app.config.state_dir, id).unwrap();
+        store.create(50, 60, 1).unwrap();
+        store
+            .grant(
+                &store.read().unwrap().unwrap(),
+                "check the build".into(),
+                "a".repeat(32),
+                "b".repeat(32),
+                expires,
+                0,
+            )
+            .unwrap();
+    }
+    let store = crate::schedules::store(&app.config.state_dir, &cancelled).unwrap();
+    store.revoke(&store.read().unwrap().unwrap()).unwrap();
+    let path = app
+        .config
+        .state_dir
+        .join(format!("schedules/{corrupt}.json"));
+    ev_store::fs::replace(&path, b"{").unwrap();
+
+    let response = request(app.clone(), "GET", "/v1/schedules", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let rows = value(response).await["schedules"].clone();
+    for (row, id, state) in [
+        (&rows[0], &cancelled, "cancelled"),
+        (&rows[1], &expired, "expired"),
+    ] {
+        assert_eq!(row["id"], *id);
+        assert_eq!(row["state"], state, "{row}");
+        assert_eq!(row["instruction"], "check the build");
+        assert_eq!(row["session"], "a".repeat(32));
+        assert!(row["expires"].is_i64());
+    }
+    assert_eq!(rows[2]["id"], corrupt);
+    assert_eq!(rows[2]["state"], "unreadable");
+    assert!(
+        rows[2]["error"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be read")
+    );
+    let _: ev_client::SchedulePage =
+        serde_json::from_value(json!({"schedules": rows, "next_after": null})).unwrap();
+
+    let response = request(app.clone(), "GET", &format!("/v1/schedules/{expired}"), "").await;
+    assert_eq!(value(response).await["instruction"], "check the build");
+    app.sessions.shutdown().unwrap();
+}
