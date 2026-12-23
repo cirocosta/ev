@@ -750,24 +750,22 @@ impl Directory {
         let label_choices = Arc::clone(self.label_choices_snap.get_or_insert_with(|| {
             let mut labels = BTreeMap::new();
             for summary in &self.rows {
-                if let Some(choices) = summary.labels() {
-                    for label in choices {
-                        labels
-                            .entry(label.id.clone())
-                            .and_modify(|kept: &mut ev_protocol::session_labels::Label| {
-                                // a server without the project lists its id.
-                                let rank = |label: &ev_protocol::session_labels::Label| {
-                                    label.unnamed_project().is_some()
-                                };
-                                if (rank(label), &label.name) < (rank(kept), &kept.name) {
-                                    kept.name.clone_from(&label.name);
-                                }
-                            })
-                            .or_insert_with(|| label.clone());
-                    }
+                for label in summary.labels().unwrap_or_default() {
+                    labels
+                        .entry(label.id.as_str())
+                        .and_modify(|kept: &mut &ev_protocol::session_labels::Label| {
+                            // a server without the project lists its id.
+                            let rank = |label: &ev_protocol::session_labels::Label| {
+                                label.unnamed_project().is_some()
+                            };
+                            if (rank(label), &label.name) < (rank(kept), &kept.name) {
+                                *kept = label;
+                            }
+                        })
+                        .or_insert(label);
                 }
             }
-            labels.into_values().collect()
+            labels.into_values().cloned().collect()
         }));
         let shown_full = !self.view.take_changes(&mut self.changed_view);
         let shown_changes = if self.changed_view.is_empty() {
@@ -1013,7 +1011,11 @@ impl Directory {
             self.assistants.insert(summary.key.clone());
             self.assistants_snap = None;
         }
-        if old.as_deref().and_then(Summary::labels) != summary.labels() {
+        // Unknown and explicitly empty sets both contribute nothing to the
+        // menu; keep their distinct meanings in the sidebar filter itself.
+        let old_labels = old.as_deref().and_then(Summary::labels).unwrap_or_default();
+        let new_labels = summary.labels().unwrap_or_default();
+        if !std::ptr::eq(old_labels, new_labels) && old_labels != new_labels {
             self.label_choices_snap = None;
         }
         if let Some(old) = &old {
@@ -1047,7 +1049,7 @@ impl Directory {
         if self.assistants.remove(key) {
             self.assistants_snap = None;
         }
-        if entry.summary.labels().is_some() {
+        if !entry.summary.labels().unwrap_or_default().is_empty() {
             self.label_choices_snap = None;
         }
         self.touch(&entry.summary);
