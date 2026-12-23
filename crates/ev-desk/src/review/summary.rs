@@ -537,10 +537,17 @@ impl Overview {
             description,
             events: events(detail, viewer, &mut budget, now),
             incomplete: !detail.complete,
-            totals: item
-                .additions
-                .zip(item.deletions)
-                .map(|(added, removed)| (format!("+{added}"), format!("−{removed}"))),
+            totals: item.additions.zip(item.deletions).map(|(added, removed)| {
+                // a count of zero is not drawn, as in the files below.
+                let one = |sign: char, n: u64| {
+                    if n == 0 {
+                        String::new()
+                    } else {
+                        format!("{sign}{n}")
+                    }
+                };
+                (one('+', added), one('−', removed))
+            }),
             aged: None,
         }
     }
@@ -1742,6 +1749,17 @@ mod tests {
             .expect("known checks")
             .line
             .words
+    }
+
+    #[test]
+    fn a_side_that_changed_no_lines_is_not_counted() {
+        let totals = |added: u64, removed: u64| {
+            let item = serde_json::json!({"additions": added, "deletions": removed});
+            words(&serde_json::json!({"item": item})).totals.unwrap()
+        };
+        assert_eq!(totals(24, 3), ("+24".into(), "−3".into()));
+        assert_eq!(totals(24, 0), ("+24".into(), String::new()));
+        assert_eq!(totals(0, 3), (String::new(), "−3".into()));
     }
 
     #[test]

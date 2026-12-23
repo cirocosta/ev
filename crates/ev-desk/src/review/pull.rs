@@ -587,16 +587,14 @@ fn tabs(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
                 .control(id, Role::Button, label, &style, |ui, _| {
                     text(ui, styles, "label", label, Type::UI, ink, false);
                     if let Some((added, removed)) = totals {
-                        text(ui, styles, "added", added, Type::MONO, role::SUCCESS, false);
-                        text(
-                            ui,
-                            styles,
-                            "removed",
-                            removed,
-                            Type::MONO,
-                            role::DANGER,
-                            false,
-                        );
+                        for (id, count, ink) in [
+                            ("added", added, role::SUCCESS),
+                            ("removed", removed, role::DANGER),
+                        ] {
+                            if !count.is_empty() {
+                                text(ui, styles, id, count, Type::MONO, ink, false);
+                            }
+                        }
                     }
                 })
                 .clicked();
