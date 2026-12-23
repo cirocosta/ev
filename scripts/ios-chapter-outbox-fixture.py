@@ -43,6 +43,8 @@ SCHEDULE_WRITES = []
 DIRECT_OPEN = False
 TITLE_EDGES = False
 SCHEDULED_RUN = False
+HELD_ASSISTANT = False
+ASSISTANT_RELEASED = threading.Event()
 SCHEDULE_CHANGED = threading.Event()
 SUCCESSOR_CLOSED = threading.Event()
 SUCCESSOR_RELEASED = threading.Event()
@@ -136,7 +138,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "next_run": None if changed else 1800000000, "put_off": None,
             }], "next_after": None})
         elif path.path == "/fixture/mode":
-            self.reply("scheduled-run" if SCHEDULED_RUN else "title-edges" if TITLE_EDGES else "schedule-retry" if SCHEDULE_RETRY else "direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+            self.reply("held-assistant" if HELD_ASSISTANT else "scheduled-run" if SCHEDULED_RUN else "title-edges" if TITLE_EDGES else "schedule-retry" if SCHEDULE_RETRY else "direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
         elif path.path == "/fixture/schedule-writes":
             with LOCK:
                 writes = SCHEDULE_WRITES[:]
@@ -271,6 +273,10 @@ class Fixture(BaseHTTPRequestHandler):
         global SUCCESSOR_LOOKUPS
         self.read_json()
         if self.path == "/v1/assistant":
+            if HELD_ASSISTANT:
+                if ASSISTANT_RELEASED.wait(20):
+                    self.reply(chapter(NEW))
+                return
             if (CATALOGUE_LAG or HELD_REPLAY) and CLOSED.is_set():
                 with LOCK:
                     SUCCESSOR_LOOKUPS += 1
@@ -286,6 +292,13 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         self.record_schedule_write()
         body = self.read_json()
+        if HELD_ASSISTANT and self.path in ("/fixture/hold-assistant", "/fixture/release-assistant"):
+            if self.path == "/fixture/hold-assistant":
+                ASSISTANT_RELEASED.clear()
+            else:
+                ASSISTANT_RELEASED.set()
+            self.reply({})
+            return
         if SCHEDULES and self.path == f"/v1/schedules/{OLD}/pause" and body == {"revision": 1}:
             SCHEDULE_CHANGED.set()
             self.reply({"error": "schedule revision changed"}, 409)
@@ -346,7 +359,9 @@ if __name__ == "__main__":
     mode.add_argument("--direct-open", action="store_true")
     mode.add_argument("--title-edges", action="store_true")
     mode.add_argument("--scheduled-run", action="store_true")
+    mode.add_argument("--held-assistant", action="store_true")
     args = parser.parse_args()
+    HELD_ASSISTANT = args.held_assistant
     SCHEDULED_RUN = args.scheduled_run
     TITLE_EDGES = args.title_edges
     DIRECT_OPEN = args.direct_open

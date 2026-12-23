@@ -19,6 +19,7 @@ struct SessionView: View {
     /// Back from a newer chapter must return here, even if its receipt
     /// arrived while the other page was open.
     @State private var keepsChapter = false
+    @Environment(\.nextChapter) private var chapters
     @Environment(\.openSession) private var openSession
     @Environment(\.openGitHub) private var openGitHub
     private let sessions: SessionsModel
@@ -196,6 +197,20 @@ struct SessionView: View {
             free: onlyText && reading == nil && forwarded == nil && model.asks.replying == nil,
             next: $next, intent: intent, keepsChapter: keepsChapter
         ))
+        .onChange(of: chapters?.openingSuccessor, initial: true) { _, current in
+            guard let current, current.id != model.id else { return }
+            if draft.isEmpty, onlyText, intent.isPlainText,
+               model.sent == nil, model.outgoing.isEmpty, !model.state.isRunning,
+               reading == nil, forwarded == nil, model.asks.replying == nil
+            {
+                chapters?.go(current, "")
+            } else {
+                // keep what was typed here; if this chapter has closed,
+                // Continue can still take plain text along explicitly.
+                keepsChapter = true
+                next = current
+            }
+        }
         .sheet(item: $forwarded) { ForwardSheet(forwarded: $0) }
         .environment(\.forwardAnswer) { forwarded = $0 }
         .environment(\.forkFrom) { [generation = model.inputLifeGeneration] seq in

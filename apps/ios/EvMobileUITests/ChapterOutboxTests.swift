@@ -4,6 +4,36 @@ import XCTest
 /// is called: it loses A's submit reply and exposes B in place of closed A.
 @MainActor
 final class ChapterOutboxTests: XCTestCase {
+    func testKnownChapterOpensBeforeLookupWithoutLosingADraft() async throws {
+        let address = try await fixture(mode: "held-assistant")
+        for typing in [false, true] {
+            try await control("hold-assistant", at: address)
+            let app = openAssistant(address)
+            let composer = app.textViews["composer"].firstMatch
+            let known = app.navigationBars["Chapter A"]
+            guard known.waitForExistence(timeout: 5), composer.waitForExistence(timeout: 5) else {
+                XCTFail("The known chapter should open before the assistant lookup returns")
+                try await control("release-assistant", at: address)
+                return
+            }
+            if typing {
+                composer.tap()
+                dismissKeyboardTip(in: app)
+                composer.typeText("Keep my draft on chapter A")
+            }
+            try await control("release-assistant", at: address)
+            let current = app.navigationBars["Chapter B"]
+            if typing {
+                XCTAssertFalse(current.waitForExistence(timeout: 2))
+                XCTAssertTrue(known.exists)
+                XCTAssertEqual(composer.value as? String, "Keep my draft on chapter A")
+            } else {
+                XCTAssertTrue(current.waitForExistence(timeout: 10))
+            }
+            app.terminate()
+        }
+    }
+
     func testScheduledRunReadsWholeInstruction() async throws {
         let address = try await fixture(mode: "scheduled-run")
         let app = openAssistant(address, launchArguments: [

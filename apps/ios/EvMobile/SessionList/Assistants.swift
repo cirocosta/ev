@@ -163,14 +163,15 @@ struct AssistantMark: View {
 /// it moves on with what is typed, or offers to.
 struct AssistantPage<Page: View>: View {
     let client: EvClient
-    /// The session the lists have for it, shown when the server does not
-    /// answer: its page says how the connection fares.
+    /// The session the lists have for it, shown while lookup runs.
     let known: SessionInfo?
     /// An explicit visit, distinct from asking for the current assistant.
     let visiting: ChapterVisit?
     let visit: @MainActor (ChapterVisit) -> Void
     @ViewBuilder let page: (String, SessionInfo?, _ draft: String) -> Page
     @State private var session: SessionInfo?
+    @State private var openingSuccessor: SessionInfo?
+    @State private var checked = false
     @State private var failure: ErrorText?
     @State private var attempt = 0
 
@@ -178,8 +179,12 @@ struct AssistantPage<Page: View>: View {
 
     var body: some View {
         Group {
-            if let session = session ?? opened {
-                ChapterPage(client: client, id: session.id, initial: session, visit: visit, page: page)
+            if let session = session ?? opened ?? (visiting == nil ? known : nil) {
+                ChapterPage(
+                    client: client, id: session.id, initial: session,
+                    checkingOpening: !checked && opened == nil && visiting == nil,
+                    openingSuccessor: openingSuccessor, visit: visit, page: page
+                )
             } else if let failure {
                 ContentUnavailableView {
                     Label("Can’t open the assistant", systemImage: "wifi.exclamationmark")
@@ -199,17 +204,26 @@ struct AssistantPage<Page: View>: View {
         .navigationTitle("Assistant")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: attempt) {
-            // once: a page come back to stays on its session, with its draft.
-            guard session == nil, opened == nil else { return }
+            // pin the first page before awaiting the server: a catalogue
+            // update during lookup must not replace its composer.
+            guard !checked, opened == nil else { return }
+            if visiting == nil, session == nil { session = known }
             do {
-                if let visiting {
-                    session = try await visiting.resolve(on: client)
+                let answer = if let visiting {
+                    try await visiting.resolve(on: client)
                 } else {
-                    session = try await client.assistant()
+                    try await client.assistant()
+                }
+                try Task.checkCancellation()
+                checked = true
+                if let session {
+                    if answer.id != session.id { openingSuccessor = answer }
+                } else {
+                    session = answer
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                session = known
+                checked = session != nil
                 failure = ErrorText(error)
             }
         }
@@ -223,6 +237,8 @@ struct ChapterPage<Page: View>: View {
     let client: EvClient
     let id: String
     let initial: SessionInfo?
+    var checkingOpening = false
+    var openingSuccessor: SessionInfo?
     let visit: @MainActor (ChapterVisit) -> Void
     @ViewBuilder let page: (String, SessionInfo?, _ draft: String) -> Page
     @State private var successor: SessionInfo?
@@ -242,7 +258,9 @@ struct ChapterPage<Page: View>: View {
                         from: SessionRef(server: client.endpoint.baseURL, id: shown),
                         next: next, pairing: client.endpoint.pairing
                     ))
-                }
+                },
+                checkingOpening: successor == nil && checkingOpening,
+                openingSuccessor: successor == nil ? openingSuccessor : nil
             ))
     }
 }
@@ -255,6 +273,9 @@ struct NextChapter {
     let go: @MainActor (SessionInfo, _ draft: String) -> Void
     /// Opens it over the old chapter without replacing it.
     let visit: @MainActor (SessionInfo) -> Void
+    /// Opening has its own lookup and must decide whether to keep the draft.
+    var checkingOpening = false
+    var openingSuccessor: SessionInfo?
 }
 
 struct ChapterVisit: Hashable {
@@ -313,7 +334,7 @@ struct FollowsChapters: ViewModifier {
     }
 
     private struct Ask: Equatable {
-        let closed: Bool
+        let needsSuccessor: Bool
         let front: Bool
     }
 
@@ -328,9 +349,13 @@ struct FollowsChapters: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let ask = Ask(
+            needsSuccessor: closedAssistant && chapters?.checkingOpening != true && chapters?.openingSuccessor == nil,
+            front: scene == .active
+        )
         content
-            .task(id: Ask(closed: closedAssistant, front: scene == .active)) {
-                guard closedAssistant, scene == .active, let chapters else { return }
+            .task(id: ask) {
+                guard ask.needsSuccessor, ask.front, let chapters else { return }
                 var wait = 1
                 while !Task.isCancelled {
                     if let answer = try? await chapters.ask() {
