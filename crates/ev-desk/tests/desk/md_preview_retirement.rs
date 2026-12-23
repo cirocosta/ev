@@ -12,7 +12,7 @@ use ev_live::row::document::Document;
 fn insert(rig: &mut Rig, text: &str) {
     let doc = rig
         .desk()
-        .shown_file_tab_mut()
+        .shown_preview_editor_mut()
         .expect("file")
         .host
         .editor_mut()
@@ -69,11 +69,11 @@ fn a_document_for_old_geometry_waits_for_runtime_retirement() {
 }
 
 #[test]
-fn an_answer_for_a_closed_file_waits_for_runtime_retirement() {
+fn an_answer_for_a_closed_companion_waits_for_runtime_retirement() {
     let (mut rig, _bus) = with_file("README.md", &"old paragraph\n\n".repeat(700));
     rig.desk().md_gate().hold(true);
     toggle(&mut rig);
-    let serial = rig.desk().file_tabs().shown_tab().expect("file").serial;
+    let serial = rig.desk().views().shown.expect("companion");
     rig.desk().close_view(serial);
     rig.nudge();
     assert!(rig.desk().shown_preview().is_none());
@@ -169,15 +169,6 @@ fn whole_preview_released(
 }
 
 #[test]
-fn clicking_edit_retires_the_whole_installed_preview_with_find_active() {
-    let (mut rig, document) = installed_with_find();
-    let before = rig.desk().preview_retirement_stats();
-    rig.click_label("Edit");
-    assert!(rig.desk().shown_preview().is_none());
-    whole_preview_released(&mut rig, &document, before);
-}
-
-#[test]
 fn clicking_the_tab_close_retires_the_whole_preview_with_a_pending_press() {
     let (mut rig, document) = installed_with_find();
     let before = rig.desk().preview_retirement_stats();
@@ -197,8 +188,11 @@ fn clicking_the_tab_close_retires_the_whole_preview_with_a_pending_press() {
         ..ev_host::Pointer::new(ev_host::PointerKind::Down, (row.x + 20.0, row.y + 5.0))
     }));
     rig.pump();
-    rig.click_label("Close Tab");
-    assert_eq!(rig.desk().file_tabs().len(), 0);
+    let preview = rig.desk().views().shown.unwrap();
+    rig.desk().close_view(preview);
+    rig.nudge();
+    assert!(rig.desk().views().get(preview).is_none());
+    assert_eq!(rig.desk().file_tabs().len(), 1);
     whole_preview_released(&mut rig, &document, before);
 }
 

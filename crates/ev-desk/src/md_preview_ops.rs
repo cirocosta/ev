@@ -1,9 +1,6 @@
-//! What the window does with a file tab's Markdown preview: switching
-//! between the editor and the preview (Toggle File Preview, its key, the
-//! palette, "Edit | Split | Preview" in the header), keeping the reader at
-//! the same place across the switch, asking the runtime for the document
-//! of the editor's text, and declaring and painting the page. The
-//! preview's state is in [`md_preview`](crate::md_preview).
+//! how a Markdown companion opens, hands off the reader's position,
+//! follows its source, and declares its page. the preview's state is in
+//! [`md_preview`](crate::md_preview).
 //!
 //! The place maps through the lines of the file: the editor's first line
 //! in view becomes the piece the preview shows at its top, and the piece
@@ -16,18 +13,14 @@ use std::sync::Arc;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use crate::app::Desk;
-#[cfg(feature = "probe")]
-use crate::chrome::controls::segmented;
 use crate::chrome::controls::{Button, Kind, button};
 use crate::document::Phase;
 use crate::feed::hit::Hit;
-use crate::file_tabs::{FileMode, Identity};
+use crate::file_tabs::Identity;
 use crate::icons::Mark;
 use crate::md_preview::adopt::FileRevision;
 use crate::md_preview::{MdPreview, TOP, is_markdown};
 use crate::md_preview_disk::DiskFollow;
-#[cfg(feature = "probe")]
-use crate::theme::height;
 use crate::theme::{Styles, role, space};
 use crate::{panes::Resource, views::Body};
 
@@ -70,8 +63,8 @@ pub(crate) enum Source {
 }
 
 /// What the reader did in the preview's page this frame.
-#[derive(Clone, Default)]
-pub struct PageOut {
+#[derive(Default)]
+struct PageOut {
     /// Edit was pressed on a refusal.
     pub edit: bool,
     /// A link that responds was clicked: a web or mail link, or a heading
@@ -83,40 +76,11 @@ pub struct PageOut {
     pub fit: Option<usize>,
 }
 
-/// The shared mode control used by legacy preview probes.
-#[cfg(feature = "probe")]
-pub(crate) fn head(ui: &mut Ui, styles: &Styles, mode: FileMode) -> Option<FileMode> {
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
-        .padding(Edges {
-            left: space::S12,
-            // the last segment's words end 24 before the edge
-            right: space::S12,
-            top: 0.0,
-            bottom: 0.0,
-        })
-        .align(Align::End, Align::Center);
-    let mut picked = None;
-    ui.container(Id::new("file-head"), &row, |ui| {
-        let modes = [FileMode::Edit, FileMode::Split, FileMode::Preview];
-        let on = modes.iter().position(|&item| item == mode).unwrap_or(0);
-        picked = segmented(
-            ui,
-            styles,
-            Id::new("edit-preview"),
-            &["Edit", "Split", "Preview"],
-            on,
-        )
-        .map(|at| modes[at]);
-    });
-    picked
-}
-
 /// Declares the preview's page: its rows, or what stands in their place
 /// (that it is being read, that it is empty, or why it cannot be shown,
 /// with Edit). `focus` gives the rows the keyboard.
 #[allow(clippy::too_many_lines)] // one preview declaration with its controls
-pub(crate) fn page(
+fn page(
     ui: &mut Ui,
     styles: &Styles,
     (marks, float): (&mut Vec<Mark>, &mut crate::icons::FloatMarks),
@@ -545,8 +509,6 @@ impl Desk {
         if let Some(serial) = matching.or_else(|| self.saved_preview_for(tab)) {
             let session = tab.session().clone();
             let shared_root = tab.host.adapter().shared_root.clone();
-            self.set_file_mode(source, FileMode::Edit);
-            self.apply_file_mode(source);
             let companion = self
                 .views
                 .companion_mut(serial)
@@ -576,8 +538,6 @@ impl Desk {
             .panes
             .placement(Resource::View(source))
             .unwrap_or(self.panes.command());
-        self.set_file_mode(source, FileMode::Edit);
-        self.apply_file_mode(source);
         let tab = self.views.file(source).expect("source view");
         companion.editor_top =
             (*tab.host.phase() == Phase::Ready).then(|| tab.host.editor().visible_lines().start);
@@ -712,7 +672,8 @@ impl Desk {
         }
     }
 
-    pub(crate) fn switch_preview_tab(&mut self) {
+    /// runs the open preview command for the active tab.
+    pub fn switch_preview_tab(&mut self) {
         if let Some(Resource::View(serial)) = self.command_resource() {
             if self.views.companion(serial).is_some() {
                 self.return_to_preview_editor(serial);
@@ -758,7 +719,6 @@ impl Desk {
             editor: source,
             line: None,
         });
-        self.set_file_mode(source, FileMode::Edit);
         self.preview_return = Some(PreviewReturn {
             pane,
             preview: serial,
@@ -871,132 +831,15 @@ impl Desk {
         }
     }
 
-    /// Toggle File Preview: the Markdown file on screen switches between
-    /// the editor and its preview. Any other file stays as it is.
-    pub fn toggle_file_preview(&mut self) {
-        if let Some(serial) = self.views.shown_file().map(|tab| tab.serial) {
-            self.toggle_file_mode(serial);
-        }
-    }
-
-    pub(crate) fn toggle_file_mode(&mut self, serial: u64) {
-        if let Some(tab) = self.views.file(serial) {
-            let mode = match tab.next_mode.unwrap_or(tab.mode) {
-                FileMode::Edit => FileMode::Preview,
-                FileMode::Split | FileMode::Preview => FileMode::Edit,
-            };
-            self.set_file_mode(serial, mode);
-        }
-    }
-
-    /// Queues a mode for the next declaration. A link can still name the
-    /// first preview line before that declaration.
-    pub(crate) fn set_file_mode(&mut self, serial: u64, mode: FileMode) {
-        let Some(tab) = self.views.file_mut(serial) else {
-            return;
-        };
-        if tab.next_mode.unwrap_or(tab.mode) == mode {
-            return;
-        }
-        if !is_markdown(&tab.identity.path) {
-            if mode == FileMode::Edit
-                && crate::table_preview::Format::of(&tab.identity.path).is_some()
-            {
-                tab.next_mode = (mode != tab.mode).then_some(mode);
-                self.again = true;
-            }
-            return;
-        }
-        if !tab.mode.shows_preview() && mode.shows_preview() && *tab.host.phase() == Phase::Ready {
-            let first = tab.host.editor().visible_lines().start;
-            tab.preview_line = u32::try_from(first).unwrap_or(u32::MAX);
-        } else if !mode.shows_preview()
-            && let Some(top) = tab.preview.as_deref().and_then(MdPreview::top_line)
-        {
-            tab.preview_line = top;
-            // hand off before an explicit file open overrides the editor location.
-            if tab.mode == FileMode::Preview && *tab.host.phase() == Phase::Ready {
-                tab.host.editor_mut().scroll_to_line(top as usize);
-            }
-        }
-        tab.next_mode = (mode != tab.mode).then_some(mode);
-        self.again = true;
-    }
-
-    pub(crate) fn apply_file_mode(&mut self, serial: u64) {
-        let Some(tab) = self.views.file_mut(serial) else {
-            return;
-        };
-        let Some(mode) = tab.next_mode.take() else {
-            return;
-        };
-        tab.mode = mode;
-        tab.focus = true;
-        if let Some(preview) = tab.preview.take_if(|_| !mode.shows_preview()) {
-            self.md_retirement.retire(self.wiring.hub(), preview);
-        }
-    }
-
-    /// Detaches the full retained view before its file tab goes away.
-    pub(crate) fn retire_file_preview(&mut self, serial: u64) {
-        self.reconcile_expansion();
-        if let Some(tab) = self.views.file_mut(serial) {
-            tab.mode = FileMode::Edit;
-            tab.next_mode = None;
-            if let Some(preview) = tab.preview.take() {
-                self.md_retirement.retire(self.wiring.hub(), preview);
-            }
-        }
-    }
-
-    /// Window shutdown and bulk replacement cannot leave a retained
-    /// preview to be destroyed with the file's editor on the UI thread.
+    /// retires companion state before bulk replacement or shutdown.
     pub(crate) fn retire_file_previews(&mut self) {
         for view in &mut self.views.list {
-            let preview = match &mut view.body {
-                Body::File(tab) => {
-                    tab.mode = FileMode::Edit;
-                    tab.next_mode = None;
-                    tab.preview.take()
+            if let Body::Preview(tab) = &mut view.body {
+                tab.disk.retire(self.wiring.hub());
+                if let Some(preview) = tab.preview.take() {
+                    self.md_retirement.retire(self.wiring.hub(), preview);
                 }
-                Body::Preview(tab) => {
-                    tab.disk.retire(self.wiring.hub());
-                    tab.preview.take()
-                }
-                _ => None,
-            };
-            if let Some(preview) = preview {
-                self.md_retirement.retire(self.wiring.hub(), preview);
             }
-        }
-    }
-
-    /// Makes the preview before declaration. Its post-layout paint asks
-    /// for rows only once the actual preview area is known.
-    pub(crate) fn sync_file_preview(&mut self, serial: u64) {
-        let Some(tab) = self.views.file_mut(serial) else {
-            return;
-        };
-        if !tab.mode.shows_preview() || *tab.host.phase() != Phase::Ready {
-            return;
-        }
-        if tab.preview.is_none() {
-            let key =
-                ev_live::SessionKey::new(&tab.session().machine, &format!("preview-{serial}"));
-            #[allow(unused_mut)] // a probe build hands it the window's gate
-            let mut preview = MdPreview::new(
-                &self.cx,
-                &self.styles,
-                &self.pictures,
-                key,
-                tab.preview_line,
-            );
-            #[cfg(feature = "probe")]
-            {
-                preview.gate = self.md_gate.clone();
-            }
-            preview.set_image_source(tab.session(), &tab.identity.root, &tab.identity.path);
-            tab.preview = Some(Box::new(preview));
         }
     }
 
@@ -1040,10 +883,7 @@ impl Desk {
     }
 
     /// Carries out what the reader did in a preview's page.
-    pub(crate) fn file_preview_out(&mut self, serial: u64, out: &PageOut) {
-        if out.edit {
-            self.set_file_mode(serial, FileMode::Edit);
-        }
+    fn file_preview_out(&mut self, serial: u64, out: &PageOut) {
         // only the links a preview leaves live reach here: a heading of
         // the document, or a web or mail destination for the system
         if let Some(link) = &out.link {
@@ -1157,6 +997,13 @@ impl Desk {
         self.views.shown_file_mut()
     }
 
+    /// the source editor of the shown preview, for test edits.
+    #[cfg(feature = "probe")]
+    pub fn shown_preview_editor_mut(&mut self) -> Option<&mut crate::file_tabs::FileTab> {
+        let source = self.preview_source(self.views.shown?)?;
+        self.views.file_mut(source)
+    }
+
     /// The preview of the file on screen, when it shows one.
     pub fn shown_preview(&self) -> Option<&MdPreview> {
         let serial = self.views.shown?;
@@ -1193,7 +1040,7 @@ impl Desk {
         };
         self.stage_file(path, &text, crate::file_tabs::Staged::Normal);
         if pose != PreviewPose::Editor {
-            self.toggle_file_preview();
+            self.switch_preview_tab();
         }
         self.again = true;
     }

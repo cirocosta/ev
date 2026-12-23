@@ -2402,7 +2402,18 @@ impl App for Desk {
                 if self.settings_takes_key(key) {
                     cx.request_frame();
                 } else if let Some(action) = self.keys.action(key, focus) {
-                    if action != Action::Search || !self.start_split_find(cx.geometry(), target) {
+                    let geometry = cx.geometry();
+                    let stale_search = action == Action::Search
+                        && !self.covered()
+                        && !self.expansion.blocked()
+                        && (target.is_some_and(|id| geometry.get(id).is_none())
+                            || self
+                                .pane_in(geometry, target)
+                                .is_some_and(|pane| pane != self.panes.command())
+                            || self
+                                .resource_in(geometry, target)
+                                .is_some_and(|origin| Some(origin) != self.command_resource()));
+                    if !stale_search {
                         self.run(action);
                     }
                 } else if key.state == ev_host::KeyState::Down

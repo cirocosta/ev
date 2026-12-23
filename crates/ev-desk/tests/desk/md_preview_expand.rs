@@ -544,7 +544,8 @@ fn owner_edit_keeps_release_capture_until_up_or_focus_loss() {
         let point = body(&mut rig);
         pointer(&mut rig, PointerKind::Down, Button::Left, point);
         rig.pump();
-        rig.desk().toggle_file_preview(); // owner disappears before its Up
+        let preview = rig.desk().views().shown.unwrap();
+        rig.desk().close_view(preview); // the owner disappears before its up
         rig.send(Event::Visibility(true));
         rig.pump();
         assert!(rig.desk().shown_preview().is_none());
@@ -730,7 +731,7 @@ fn source_failed_svg_and_budget_fallback_bodies_never_open_expansion() {
         let mut rig = TimelineRig::new(&journal_titled("Docs", &[("hi", "hello")]));
         rig.desk()
             .stage_file("README.md", source, ev_desk::file_tabs::Staged::Normal);
-        rig.desk().toggle_file_preview();
+        rig.desk().switch_preview_tab();
         rig.send(Event::Visibility(true));
         rig.wait("the non-expandable body is drawn", |desk| {
             desk.shown_preview()
@@ -779,7 +780,7 @@ fn a_pending_layout_has_no_expand_press_target() {
         &format!("```mermaid\n{source}```\n"),
         ev_desk::file_tabs::Staged::Normal,
     );
-    rig.desk().toggle_file_preview();
+    rig.desk().switch_preview_tab();
     rig.send(Event::Visibility(true));
     rig.wait("pending row is presented", |desk| {
         desk.shown_preview()
@@ -1458,7 +1459,7 @@ fn accepted_window_close_clears_capture_while_a_vetoed_close_preserves_it() {
                 rig.script.window(rig.window).is_some(),
                 "unsaved file vetoes close"
             );
-            rig.desk().toggle_file_preview();
+            rig.desk().switch_preview_tab();
             rig.send(Event::Visibility(true));
             rig.pump();
             rig.desk().run(Action::ToggleSidebar);

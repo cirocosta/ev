@@ -187,7 +187,6 @@ impl Views {
     /// The retained preview belonging to this view.
     pub fn preview(&self, serial: u64) -> Option<&crate::md_preview::MdPreview> {
         match &self.get(serial)?.body {
-            Body::File(tab) if tab.mode.shows_preview() => tab.preview.as_deref(),
             Body::Preview(tab) => tab.preview.as_deref(),
             _ => None,
         }
@@ -208,7 +207,6 @@ impl Views {
             .find(|view| view.serial == serial)?
             .body
         {
-            Body::File(tab) if tab.mode.shows_preview() => tab.preview.as_deref_mut(),
             Body::Preview(tab) => tab.preview.as_deref_mut(),
             _ => None,
         }
@@ -220,7 +218,6 @@ impl Views {
         self.list
             .iter_mut()
             .filter_map(|view| match &mut view.body {
-                Body::File(tab) => tab.preview.as_deref_mut(),
                 Body::Preview(tab) => tab.preview.as_deref_mut(),
                 _ => None,
             })

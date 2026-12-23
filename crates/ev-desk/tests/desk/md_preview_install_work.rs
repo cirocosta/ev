@@ -33,7 +33,7 @@ fn accept_rows(rig: &mut Rig, count: usize) -> u64 {
     let reads = rows_read_here() - before;
     let revision = rig
         .desk()
-        .shown_file_tab_mut()
+        .shown_preview_editor_mut()
         .expect("file")
         .host
         .editor()

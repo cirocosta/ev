@@ -26,14 +26,22 @@ pub fn consumed(rig: &mut Rig, answer: impl FnOnce()) {
     rig.pump();
 }
 
+pub fn file_under_test(rig: &mut Rig) -> &mut ev_desk::file_tabs::FileTab {
+    let desk = rig.desk();
+    if desk
+        .views()
+        .shown
+        .and_then(|serial| desk.preview_source(serial))
+        .is_some()
+    {
+        desk.shown_preview_editor_mut().expect("preview source")
+    } else {
+        desk.shown_file_tab_mut().expect("file")
+    }
+}
+
 pub fn replace_file_text(rig: &mut Rig, text: impl Into<String>) -> &mut ev_edit::doc::Document {
-    let doc = rig
-        .desk()
-        .shown_file_tab_mut()
-        .expect("file")
-        .host
-        .editor_mut()
-        .document_mut();
+    let doc = file_under_test(rig).host.editor_mut().document_mut();
     let len = doc.buffer().len();
     let cx = ev_edit::doc::Cx::default();
     doc.text_event_in(

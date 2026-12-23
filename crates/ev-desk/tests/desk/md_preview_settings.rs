@@ -125,7 +125,7 @@ fn zero_count_refuses_and_a_new_preview_reloads_settings() {
     );
     std::fs::write(&path, r#"{"preview":{"max_mermaid_bytes":0}}"#).unwrap();
     let revision = {
-        let tab = rig.desk().shown_file_tab_mut().expect("file");
+        let tab = rig.desk().shown_preview_editor_mut().expect("file");
         let doc = tab.host.editor_mut().document_mut();
         let cx = ev_edit::doc::Cx::default();
         doc.key(
@@ -148,7 +148,11 @@ fn zero_count_refuses_and_a_new_preview_reloads_settings() {
         rig.desk().shown_preview().and_then(|p| p.failed()),
         Some("Preview unavailable: more than 0 Mermaid diagrams. Use Edit.")
     );
-    toggle(&mut rig);
+    let preview = rig.desk().views().shown.unwrap();
+    let editor = rig.desk().preview_source(preview).unwrap();
+    rig.desk().close_view(preview);
+    rig.desk().show_file(editor);
+    rig.nudge();
     toggle(&mut rig);
     answered(&mut rig);
     let preview = rig.desk().shown_preview().expect("preview");

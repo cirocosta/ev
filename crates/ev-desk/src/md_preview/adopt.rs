@@ -8,7 +8,7 @@ use ev_edit::highlight::{self, Language, Span};
 use ev_live::row::document::{self, Document};
 use ev_live::row::model::BlockKind;
 use ev_live::{FileContent, Hub, RowBody};
-use ev_ui::surface::{Anchor, Change, RowList, Surface};
+use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Id, PaintCx};
 
 use super::{
@@ -398,7 +398,6 @@ impl MdPreview {
         &mut self,
         cx: &mut PaintCx,
         basis: Option<&PreviewBasis>,
-        split: bool,
         hub: &Hub,
         retirement: &Retirement,
     ) -> Option<Geometry> {
@@ -437,7 +436,7 @@ impl MdPreview {
             self.deferred = Some(geometry);
             return None;
         }
-        self.finalize(cx, basis, split, geometry, hub, retirement);
+        self.finalize(cx, basis, geometry, hub, retirement);
         Some(geometry)
     }
 
@@ -445,12 +444,11 @@ impl MdPreview {
         &mut self,
         cx: &mut PaintCx,
         basis: Option<&PreviewBasis>,
-        split: bool,
         hub: &Hub,
         retirement: &Retirement,
     ) -> Option<Geometry> {
         let geometry = self.deferred.take()?;
-        self.finalize(cx, basis, split, geometry, hub, retirement);
+        self.finalize(cx, basis, geometry, hub, retirement);
         Some(geometry)
     }
 
@@ -458,14 +456,13 @@ impl MdPreview {
         &mut self,
         cx: &mut PaintCx,
         basis: Option<&PreviewBasis>,
-        split: bool,
         geometry: Geometry,
         hub: &Hub,
         retirement: &Retirement,
     ) {
         if let Some(candidate) = self.candidate.take() {
             if let Some(basis) = basis {
-                self.accept(candidate, basis, split, geometry, hub, retirement);
+                self.accept(candidate, basis, geometry, hub, retirement);
                 cx.request_frame();
             } else {
                 self.asked = None;
@@ -480,7 +477,6 @@ impl MdPreview {
         &mut self,
         candidate: Candidate,
         basis: &PreviewBasis,
-        split: bool,
         geometry: Geometry,
         hub: &Hub,
         retirement: &Retirement,
@@ -521,22 +517,7 @@ impl MdPreview {
         let previous = Arc::clone(self.document());
         self.retire_images(Some(&built.list.images));
         let surface = self.view.surface_mut();
-        // show new text at the document start while editing in Split.
-        // Preview and Find keep their reading positions.
-        let keep_top = split
-            && has_content
-            && self.search.is_none()
-            && self
-                .shown
-                .is_some_and(|shown| shown.same_load(built_revision))
-            && previous.ids.first().is_some_and(|&id| {
-                built.list.doc.ids.first() != Some(&id)
-                    && surface.anchor() == Anchor::Row { id, offset: 0.0 }
-            });
         surface.adopt(&mut built.surface, &built.changes);
-        if keep_top {
-            surface.scroll_to_top();
-        }
         std::mem::swap(&mut self.list, &mut built.list);
         // keep displaced keys inside the complete payload sent to retirement.
         std::mem::swap(&mut self.diagram_keys, &mut built.diagram_keys);

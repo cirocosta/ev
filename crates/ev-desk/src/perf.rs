@@ -1904,14 +1904,14 @@ pub fn markdown_document(bytes: usize) -> String {
 /// in view prepared.
 fn preview_drawn(desk: &mut Desk) -> bool {
     let Some(revision) = desk
-        .file_tabs()
-        .shown_tab()
-        .map(|tab| tab.host.editor().document().buffer().revision())
+        .views
+        .shown
+        .and_then(|serial| desk.preview_revision(serial))
     else {
         return false;
     };
     desk.shown_preview()
-        .is_some_and(|p| p.shown() == Some(revision) && !p.asking() && p.drawn())
+        .is_some_and(|p| p.shown() == Some(revision.number) && !p.asking() && p.drawn())
 }
 
 /// A Markdown file tab with `text`, shown as its preview, drawn.
@@ -1920,7 +1920,7 @@ fn preview_world(bench: &mut dyn Bench, text: &str) {
     bench
         .desk()
         .stage_file("README.md", text, crate::file_tabs::Staged::Normal);
-    bench.desk().toggle_file_preview();
+    bench.desk().switch_preview_tab();
     bench.nudge();
     bench.settle(&mut preview_drawn);
 }
@@ -2214,8 +2214,10 @@ fn preview_edit_200k(run: &mut Run) {
         let text = markdown_document(200 * 1024);
         preview_world(bench, &text);
         let cx = ev_edit::doc::Cx::default();
+        let desk = bench.desk();
+        let source = desk.preview_source(desk.views.shown.unwrap()).unwrap();
         let edit = |bench: &mut dyn Bench| {
-            if let Some(tab) = bench.desk().shown_file_tab_mut() {
+            if let Some(tab) = bench.desk().views.file_mut(source) {
                 let doc = tab.host.editor_mut().document_mut();
                 doc.goto_line(400);
                 let key = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::char('i'))

@@ -315,20 +315,15 @@ fn closing_the_clean_file_by_shortcut_dismisses_its_menu() {
 }
 
 #[test]
-fn an_absolute_file_path_is_copied_in_each_markdown_mode() {
-    use ev_desk::file_tabs::FileMode;
-
+fn an_absolute_file_path_is_copied_with_a_companion_open() {
     let path = "/outside/link/../notes.md";
     let (mut rig, bus) = super::md_preview::with_file(path, "# Notes\n");
     rig.resize(1400.0, 800.0);
     let serial = rig.desk().file_tabs().shown_tab().unwrap().serial;
-    for (label, mode) in [
-        ("Edit", FileMode::Edit),
-        ("Split", FileMode::Split),
-        ("Preview", FileMode::Preview),
-    ] {
-        rig.click_label(label);
-        assert_eq!(rig.desk().file_tabs().shown_tab().unwrap().mode, mode);
+    for preview in [false, true] {
+        if preview {
+            rig.preview_shortcut();
+        }
         rig.script.host_mut().clipboard = Some("sentinel".into());
         let at = rig.center_of("notes.md").unwrap();
         rig.right_click(at.x, at.y);
@@ -337,8 +332,9 @@ fn an_absolute_file_path_is_copied_in_each_markdown_mode() {
         rig.pump();
         assert_eq!(rig.script.host().clipboard.as_deref(), Some(path));
         assert!(!shown(&rig, COPY_PATH));
-        let tab = rig.desk().file_tabs().shown_tab().unwrap();
-        assert_eq!((tab.serial, tab.mode), (serial, mode));
+        let desk = rig.desk();
+        let shown = desk.views().shown.unwrap();
+        assert_eq!(desk.preview_source(shown).unwrap_or(shown), serial);
     }
     assert_eq!(bus.file_calls().len(), 1, "only the initial read");
 }

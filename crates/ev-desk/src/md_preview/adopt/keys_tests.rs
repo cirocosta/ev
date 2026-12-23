@@ -113,7 +113,6 @@ impl Fixture {
                 revision: Self::revision(revision),
                 route: None,
             },
-            false,
             self.geometry,
             &self.hub,
             &self.retirement,

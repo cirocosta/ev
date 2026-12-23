@@ -232,7 +232,8 @@ editing without sending, and **Discard saved fork** drops the local request.
 
 Use **Cmd-P** to find a workspace file, or **Cmd-E** / `/files` for the tree. Session files come from
 the owning server; `ev open PATH` is a separate local editor. Opening a file again focuses its existing
-tab. Ordinary file opens start in Edit. A Markdown link in an answer opens Preview.
+tab. Ordinary file opens start in the editor. A Markdown link in an answer opens a
+rendered companion tab.
 
 Use **Cmd-Shift-V** or **Open Preview** in the palette to preview a draft. Open a workspace picture in
 **Files** or click an inline image to zoom. See [File previews](desk-previews.md) for supported formats

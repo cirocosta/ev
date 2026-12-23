@@ -24,10 +24,9 @@
 
 use std::sync::Arc;
 
-use ev_draw::color::Paint;
 use ev_edit::editor::EditEnv;
 use ev_live::SessionKey;
-use ev_ui::{Align, Geometry, Id, Sizing, Style, Ui};
+use ev_ui::{Align, Id, Sizing, Style, Ui};
 
 use crate::app::Desk;
 use crate::document::{Answered, Host, LoadFailure, Loaded, Phase, Poster, Step};
@@ -39,7 +38,6 @@ use crate::md_preview_ops::{PreviewOpen, Source};
 use crate::panes::Resource;
 use crate::record::workbench::{FileReference, OpenFile};
 use crate::table_preview::{self, Format as TableFormat};
-use crate::theme::role;
 use crate::views::{Body, View, Views};
 use crate::wiring::Mail;
 
@@ -103,26 +101,12 @@ impl From<&FileTab> for FileReference {
     }
 }
 
-/// Which surfaces a file tab shows.
+/// whether a file tab shows its editor or a table preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileMode {
     Edit,
-    Split,
     Preview,
 }
-
-impl FileMode {
-    pub(crate) fn shows_editor(self) -> bool {
-        self != Self::Preview
-    }
-
-    pub(crate) fn shows_preview(self) -> bool {
-        self != Self::Edit
-    }
-}
-
-// Leave enough room for the editor and the preview's reading gutter.
-const SIDE_BY_SIDE: f32 = 840.0;
 
 /// A requested route that cannot replace the admitted one yet.
 pub(crate) struct PendingRoute {
@@ -151,12 +135,7 @@ pub struct FileTab {
     /// The surfaces declared by the file tab.
     pub mode: FileMode,
     /// A change takes effect at declaration so paint sees the same mode.
-    pub(crate) next_mode: Option<FileMode>,
-    /// The preview body in the presented layout, including its Find float.
-    preview_root: Option<Id>,
-    /// Made the first frame the preview shows and retained across modes
-    /// that still show it.
-    pub preview: Option<Box<crate::md_preview::MdPreview>>,
+    next_mode: Option<FileMode>,
     json: Option<Box<json_preview::View>>,
     json_epoch: u64,
     toggle_json: bool,
@@ -396,13 +375,6 @@ impl Desk {
         let identity = identity_of(&session.machine, cwd, path);
         let shared_root = self.shared_file_root(session, cwd);
         let serial = self.open_file_route(origin, session, identity, line, shared_root, preview);
-        if self
-            .views
-            .file(serial)
-            .is_some_and(|tab| tab.next_mode.unwrap_or(tab.mode) != FileMode::Split)
-        {
-            self.set_file_mode(serial, FileMode::Edit);
-        }
         if !preview
             && self.preview_companion(serial).is_some()
             && !self.resource_visible(Resource::View(serial))
@@ -414,9 +386,6 @@ impl Desk {
         {
             tab.line = line;
             tab.preview_line = line - 1;
-            if let Some(preview) = tab.preview.as_mut() {
-                preview.show_line(line - 1);
-            }
             if *tab.host.phase() == Phase::Ready {
                 tab.host
                     .editor_mut()
@@ -552,9 +521,6 @@ impl Desk {
         tab.host.adapter_mut().rebind(&route.session);
         tab.json_epoch += 1;
         tab.table_epoch += 1;
-        if let Some(preview) = tab.preview.take() {
-            self.md_retirement.retire(self.wiring.hub(), preview);
-        }
         if !tab.unstarted && *tab.host.phase() != Phase::Ready {
             tab.host.start();
             tab.describe();
@@ -634,8 +600,6 @@ impl Desk {
             unstarted,
             mode: FileMode::Edit,
             next_mode: None,
-            preview_root: None,
-            preview: None,
             // a transcript is opened to be read: its records come first
             json: transcript.then(Box::default),
             json_epoch: 0,
@@ -722,8 +686,9 @@ impl Desk {
     pub(crate) fn show_file_editor(&mut self, serial: u64) {
         if let Some(tab) = self.views.file_mut(serial) {
             tab.toggle_json = tab.json.is_some();
-            if TableFormat::of(&tab.identity.path).is_some() {
-                self.set_file_mode(serial, FileMode::Edit);
+            if tab.next_mode.unwrap_or(tab.mode) == FileMode::Preview {
+                tab.next_mode = (tab.mode != FileMode::Edit).then_some(FileMode::Edit);
+                self.again = true;
             }
         }
         self.show_file(serial);
@@ -859,7 +824,6 @@ impl Desk {
             {
                 self.resume_preview_after_close(serial, &route.session, request);
             }
-            self.retire_file_preview(serial);
             self.views.list.retain(|view| view.serial != serial);
             self.again = true;
             self.forget_view(serial, owner.as_ref());
@@ -896,7 +860,7 @@ impl Desk {
         if *tab.host.phase() == Phase::Ready && tab.host.editor().files.discard.is_none() {
             let mode = match tab.next_mode.unwrap_or(tab.mode) {
                 FileMode::Preview => FileMode::Edit,
-                _ => FileMode::Preview,
+                FileMode::Edit => FileMode::Preview,
             };
             tab.next_mode = (mode != tab.mode).then_some(mode);
             self.again = true;
@@ -975,30 +939,25 @@ impl Desk {
         }
     }
 
-    /// Declares the file's editor, preview, or both.
+    /// declares the editor or its format-specific preview.
     #[allow(clippy::too_many_lines)] // one declaration of the page, top to bottom
-    pub(crate) fn file_page(
-        &mut self,
-        ui: &mut Ui,
-        serial: u64,
-        width: f32,
-        clipboard: &mut crate::feed::copy::FeedClipboard,
-    ) {
+    pub(crate) fn file_page(&mut self, ui: &mut Ui, serial: u64, width: f32) {
         // Consume the shortcut before the editor can treat it as paste.
         // Let the editor apply queued text before switching to the preview.
         let command = self.command_resource() == Some(Resource::View(serial));
         let preview_key = command && self.take_preview_key(ui);
-        #[cfg(feature = "probe")]
-        let companion = self.preview_companion(serial).is_some();
-        self.apply_file_mode(serial);
+        if let Some(tab) = self.views.file_mut(serial)
+            && let Some(mode) = tab.next_mode.take()
+        {
+            tab.mode = mode;
+            tab.focus = true;
+        }
         let table_format = self
             .views
             .file(serial)
             .and_then(|tab| TableFormat::of(&tab.identity.path));
         if let Some(format) = table_format {
             self.sync_table_preview(serial, format, ui.presentation_visible());
-        } else {
-            self.sync_file_preview(serial);
         }
         if let Some(tab) = self.views.file_mut(serial)
             && std::mem::take(&mut tab.toggle_json)
@@ -1015,7 +974,6 @@ impl Desk {
             tab.host.start();
             tab.describe();
         }
-        tab.preview_root = None;
         let focus = tab.focus && *tab.host.phase() == Phase::Ready;
         if focus {
             tab.focus = false;
@@ -1023,10 +981,7 @@ impl Desk {
         let mut closed = false;
         let mut retry = false;
         let mut editor_top = None;
-        #[cfg(feature = "probe")]
-        let mut picked = None;
         let table_ticket = table_format.map(|_| tab.table_ticket());
-        let mut preview_out = crate::md_preview_ops::PageOut::default();
         let styles = self.styles;
         let (marks, float) = (&mut self.marks, &mut self.float_marks);
         let json_format = JsonFormat::of(&tab.identity.path);
@@ -1053,10 +1008,6 @@ impl Desk {
             let (heading, caption) = (t.heading, t.caption);
             let column = Style::column().grow();
             ui.container(Id::new("file-page"), &column, |ui| {
-                #[cfg(feature = "probe")]
-                if !companion && crate::md_preview::is_markdown(&tab.identity.path) {
-                    picked = crate::md_preview_ops::head(ui, &styles, tab.mode);
-                }
                 if *tab.host.phase() == Phase::Ready {
                     if json_format.is_some() && tab.host.editor().files.discard.is_none() {
                         let shown = tab.json.as_deref().map(|view| (view, revision));
@@ -1073,55 +1024,21 @@ impl Desk {
                         view.show(ui, &styles, width, format, ticket);
                         return;
                     }
-                    let beside = tab.mode == FileMode::Split && width >= SIDE_BY_SIDE;
-                    let body = if beside {
-                        Style::row()
-                    } else {
-                        Style::column()
-                    }
-                    .grow();
+                    let body = Style::column().grow();
                     let section = Style::column().grow().clip();
                     ui.container(Id::new("file-body"), &body, |ui| {
-                        if tab.mode.shows_editor() {
-                            let editor = Id::new("file-editor");
-                            let laid_out = ui.rect(editor).is_some();
-                            ui.container(editor, &section, |ui| {
-                                if focus {
-                                    tab.host.editor_mut().request_focus();
-                                }
-                                closed = tab.host.show_dressed(ui, &styles, float) == Step::Close;
-                                let lines = tab.host.editor().visible_lines();
-                                if laid_out && ui.presentation_visible() && !lines.is_empty() {
-                                    editor_top = Some(lines.start);
-                                }
-                            });
-                        }
-                        if tab.mode == FileMode::Split {
-                            let line = Sizing::Fixed(1.0);
-                            let (w, h) = if beside {
-                                (line, Sizing::GROW)
-                            } else {
-                                (Sizing::GROW, line)
-                            };
-                            let divider = Style::row().size(w, h).fill(Paint::indexed(role::LINE));
-                            ui.container(Id::new("divider"), &divider, |_| {});
-                        }
-                        if let Some(preview) =
-                            tab.preview.as_mut().filter(|_| tab.mode.shows_preview())
-                        {
-                            let id = Id::new("file-preview");
-                            tab.preview_root = Some(ui.scoped(id));
-                            ui.container(id, &section, |ui| {
-                                preview_out = crate::md_preview_ops::page(
-                                    ui,
-                                    &styles,
-                                    (marks, float),
-                                    preview,
-                                    focus && tab.mode == FileMode::Preview,
-                                    true,
-                                );
-                            });
-                        }
+                        let editor = Id::new("file-editor");
+                        let laid_out = ui.rect(editor).is_some();
+                        ui.container(editor, &section, |ui| {
+                            if focus {
+                                tab.host.editor_mut().request_focus();
+                            }
+                            closed = tab.host.show_dressed(ui, &styles, float) == Step::Close;
+                            let lines = tab.host.editor().visible_lines();
+                            if laid_out && ui.presentation_visible() && !lines.is_empty() {
+                                editor_top = Some(lines.start);
+                            }
+                        });
                     });
                     return;
                 }
@@ -1171,54 +1088,6 @@ impl Desk {
         } else if preview_key {
             self.open_preview_tab(serial);
         }
-        #[cfg(feature = "probe")]
-        if let Some(mode) = picked {
-            self.set_file_mode(serial, mode);
-        }
-        if let Some((order, text)) = preview_out.copy.take() {
-            clipboard.offer(order, crate::feed::copy::FeedCopy::Text(text));
-        }
-        self.file_preview_out(serial, &preview_out);
-    }
-
-    /// Handles Search left over after the focused widget processed its keys.
-    pub(crate) fn start_split_find(&mut self, geometry: Geometry<'_>, target: Option<Id>) -> bool {
-        if self.covered() || self.expansion.blocked() {
-            return false;
-        }
-        let resource = self.command_resource();
-        let node = target.and_then(|id| geometry.get(id));
-        if (target.is_some() && node.is_none())
-            || self
-                .pane_in(geometry, target)
-                .is_some_and(|pane| pane != self.panes.command())
-            || self
-                .resource_in(geometry, target)
-                .is_some_and(|origin| Some(origin) != resource)
-        {
-            // a later selection can move focus before this key is delivered.
-            return true;
-        }
-        let Some(Resource::View(serial)) = resource else {
-            return false;
-        };
-        let Some(tab) = self
-            .views
-            .file(serial)
-            .filter(|tab| tab.mode == FileMode::Split && *tab.host.phase() == Phase::Ready)
-        else {
-            return false;
-        };
-        let in_preview = std::iter::successors(node, |node| geometry.node(node.parent()?))
-            .any(|node| Some(node.id()) == tab.preview_root);
-        let tab = self.views.file_mut(serial).expect("selected file");
-        if in_preview && let Some(preview) = &mut tab.preview {
-            preview.start_search(&self.cx.waker);
-        } else {
-            tab.host.editor_mut().open_find_bar();
-        }
-        self.again = true;
-        true
     }
 
     /// Whether the editor on screen asks for a frame.
@@ -1226,16 +1095,16 @@ impl Desk {
         self.views.iter().any(|view| {
             self.resource_visible(crate::panes::Resource::View(view.serial))
                 && matches!(&view.body, crate::views::Body::File(tab)
-                    if tab.json.is_none() && tab.mode.shows_editor() && tab.host.editor().wants_frame())
+                    if tab.json.is_none() && tab.mode == FileMode::Edit && tab.host.editor().wants_frame())
         })
     }
 
-    /// Paints the same editor and preview that declaration laid out.
+    /// paints the companion tab's declared preview.
     pub(crate) fn paint_preview_tab(&mut self, cx: &mut ev_ui::PaintCx, serial: u64) -> bool {
         if self.views.companion(serial).is_none() {
             return false;
         }
-        self.paint_file_preview(cx, serial, false);
+        self.paint_file_preview(cx, serial);
         true
     }
 
@@ -1244,23 +1113,20 @@ impl Desk {
         let Some(tab) = self.views.file_mut(serial) else {
             return false;
         };
-        if *tab.host.phase() == Phase::Ready && tab.mode.shows_editor() && tab.json.is_none() {
+        if *tab.host.phase() == Phase::Ready && tab.mode == FileMode::Edit && tab.json.is_none() {
             tab.host.editor_mut().paint(cx);
         }
-        let mode = tab.mode;
-        if mode.shows_preview() {
-            if let Some(table) = &mut tab.table_preview {
-                if command && let Some(cells) = table.semantics(cx) {
-                    self.home_semantics.grid(cells);
-                }
-            } else {
-                self.paint_file_preview(cx, serial, mode == FileMode::Split);
-            }
+        if tab.mode == FileMode::Preview
+            && let Some(table) = &mut tab.table_preview
+            && command
+            && let Some(cells) = table.semantics(cx)
+        {
+            self.home_semantics.grid(cells);
         }
         true
     }
 
-    fn paint_file_preview(&mut self, cx: &mut ev_ui::PaintCx, serial: u64, split: bool) {
+    fn paint_file_preview(&mut self, cx: &mut ev_ui::PaintCx, serial: u64) {
         let (basis, retained) = self.preview_frame(serial);
         if basis.is_none() && !retained {
             return;
@@ -1269,7 +1135,7 @@ impl Desk {
             return;
         };
         let hub = self.wiring.hub();
-        let geometry = preview.paint(cx, basis.as_ref(), split, hub, &self.md_retirement);
+        let geometry = preview.paint(cx, basis.as_ref(), hub, &self.md_retirement);
         if let (Some(geometry), Some(basis)) = (geometry, basis.filter(PreviewBasis::current)) {
             preview.load_visible_images(basis.revision, hub, (serial, &self.inbox, &self.cx.waker));
             self.schedule_file_preview(serial, geometry);
@@ -1281,18 +1147,8 @@ impl Desk {
         if basis.is_none() && !retained {
             return;
         }
-        let split = self
-            .views
-            .file(serial)
-            .is_some_and(|tab| tab.mode == FileMode::Split);
         let geometry = self.views.preview_mut(serial).and_then(|preview| {
-            preview.finalize_expansion(
-                cx,
-                basis.as_ref(),
-                split,
-                self.wiring.hub(),
-                &self.md_retirement,
-            )
+            preview.finalize_expansion(cx, basis.as_ref(), self.wiring.hub(), &self.md_retirement)
         });
         if let (Some(geometry), Some(_)) = (geometry, basis.filter(PreviewBasis::current)) {
             self.schedule_file_preview(serial, geometry);
@@ -1300,7 +1156,7 @@ impl Desk {
     }
 
     fn preview_editor(&self, serial: u64) -> Option<&FileTab> {
-        let source = self.preview_source(serial).unwrap_or(serial);
+        let source = self.preview_source(serial)?;
         self.views
             .file(source)
             .filter(|tab| *tab.host.phase() == Phase::Ready)

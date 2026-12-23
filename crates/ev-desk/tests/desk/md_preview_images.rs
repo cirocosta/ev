@@ -1475,7 +1475,7 @@ fn a_presented_retry_reads_from_the_replacement_machine_route() {
     let mut rig = Rig::with_setup(setup, firehose);
     open_preview(&mut rig, &local);
     let local_image = image(&mut rig, (60.0, 30.0), 4);
-    let local_tab = rig.desk().file_tabs().shown_tab().unwrap().serial;
+    let local_tab = rig.desk().views().shown.unwrap();
 
     let mut held = old.hold_next_image(ID, &remote.path);
     rig.desk().open_session(&remote.session);
@@ -1510,7 +1510,7 @@ fn a_presented_retry_reads_from_the_replacement_machine_route() {
     }
 
     let _ = held.release.send(());
-    rig.desk().show_file(local_tab);
+    rig.desk().show_view(local_tab);
     rig.nudge();
     assert_eq!(image(&mut rig, (60.0, 30.0), 4), local_image);
 }
@@ -1542,7 +1542,7 @@ fn a_revised_and_reopened_preview_retires_held_images() {
     assert!(!removed_send.is_closed());
     assert!(!staying_send.is_closed());
 
-    let tab = rig.desk().shown_file_tab_mut().expect("file");
+    let tab = rig.desk().shown_preview_editor_mut().expect("file");
     let editor = tab.host.editor_mut().document_mut();
     editor.goto_line(1);
     let delete = KeyEvent::new(KeyState::Down, Key::char('d')).with_text("d");
@@ -1560,7 +1560,11 @@ fn a_revised_and_reopened_preview_retires_held_images() {
         "the unchanged image keeps its read"
     );
 
-    rig.click_label("Edit");
+    let preview = rig.desk().views().shown.unwrap();
+    let source = rig.desk().preview_source(preview).unwrap();
+    rig.desk().close_view(preview);
+    rig.desk().show_file(source);
+    rig.nudge();
     assert!(rig.desk().shown_preview().is_none());
     rig.settle("closing the preview drops its remaining image read", |_| {
         staying_send.is_closed()

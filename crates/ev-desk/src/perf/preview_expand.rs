@@ -22,14 +22,7 @@ fn source() -> String {
 }
 
 fn inline_point(desk: &Desk) -> Option<Point> {
-    let revision = desk
-        .file_tabs()
-        .shown_tab()?
-        .host
-        .editor()
-        .document()
-        .buffer()
-        .revision();
+    let revision = desk.preview_revision(desk.views.shown?)?.number;
     let preview = desk.shown_preview()?;
     if preview.shown() != Some(revision)
         || preview.asking()
@@ -76,7 +69,7 @@ fn fixture<P: Present>(window: &mut ImageWorld<P>) -> Point {
         .world
         .desk()
         .stage_file("README.md", &text, crate::file_tabs::Staged::Normal);
-    window.world.desk().toggle_file_preview();
+    window.world.desk().switch_preview_tab();
     window.inline();
     let preview = window.world.desk().shown_preview().expect("preview");
     assert_eq!(

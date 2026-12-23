@@ -68,18 +68,18 @@ fn reload_fences_an_answer_with_the_same_buffer_revision() {
     let (mut rig, bus) = with_file("README.md", "First load.\n");
     let gate = rig.desk().md_gate().clone();
     gate.hold(true);
-    rig.click_label("Split");
+    toggle(&mut rig);
     let first = preparing(&mut rig);
     assert_eq!(first.revision, 0);
     let reload = |rig: &mut Rig, read, contents| {
-        let tab = rig.desk().shown_file_tab_mut().expect("file");
+        let tab = rig.desk().shown_preview_editor_mut().expect("file");
         let generation = tab.host.editor().files.generation;
         tab.host.start();
         rig.settle("the reload is requested", |_| {
             bus.file_calls().len() == read + 1
         });
         load(rig, &bus, read, contents);
-        let editor = rig.desk().file_tabs().shown_tab().unwrap().host.editor();
+        let editor = rig.desk().shown_preview_editor_mut().unwrap().host.editor();
         assert_eq!(editor.files.generation, generation + 1);
         assert_eq!(editor.document().buffer().revision(), 0);
     };
@@ -269,16 +269,10 @@ fn hidden_candidate_keeps_its_ticket_until_shown() {
     toggle(&mut rig);
     shown(&mut rig);
     let (_, asked) = queued_edit(&mut rig, text("after"));
-    let first = rig.desk().file_tabs().shown_tab().expect("file").serial;
+    let first = rig.desk().views().shown.expect("companion");
     rig.desk().open_file("other.txt", 0);
     rig.nudge();
-    let hidden = rig
-        .desk()
-        .file_tabs()
-        .iter()
-        .find(|tab| tab.serial == first)
-        .and_then(|tab| tab.preview.as_ref())
-        .expect("hidden preview");
+    let hidden = rig.desk().views().preview(first).expect("hidden preview");
     assert_eq!(hidden.preparation(), Some(asked));
     rig.desk().show_view(first);
     rig.desk().md_gate().hold(false);
@@ -390,7 +384,7 @@ fn missing_preview_answer_retires_its_full_built_index_on_the_worker() {
     let drops = gate.build_drops();
     gate.hold(true);
     toggle(&mut rig);
-    let serial = rig.desk().file_tabs().shown_tab().expect("file").serial;
+    let serial = rig.desk().views().shown.expect("companion");
     rig.desk().close_view(serial);
     rig.nudge();
     rig.settle("the empty view was retired", |desk| {

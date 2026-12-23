@@ -105,25 +105,16 @@ pub fn fixture() -> TimelineRig {
 }
 
 pub fn companion_fixture() -> TimelineRig {
-    fixture_with(SOURCE, true)
+    fixture_source(SOURCE)
 }
 
 pub fn fixture_source(source: &str) -> TimelineRig {
-    fixture_with(source, false)
-}
-
-fn fixture_with(source: &str, companion: bool) -> TimelineRig {
     let mut rig = TimelineRig::new(&journal_titled("Docs", &[("hi", "hello")]));
     rig.desk()
         .stage_file("README.md", source, ev_desk::file_tabs::Staged::Normal);
-    if companion {
-        rig.send(Event::Visibility(true));
-        rig.nudge();
-        rig.preview_shortcut();
-    } else {
-        rig.desk().toggle_file_preview();
-        rig.send(Event::Visibility(true));
-    }
+    rig.send(Event::Visibility(true));
+    rig.nudge();
+    rig.preview_shortcut();
     rig.wait("the ready diagram is presented", |desk| {
         desk.shown_preview()
             .is_some_and(|p| !p.asking() && p.drawn())
@@ -318,7 +309,7 @@ pub fn no_store() -> (Rig, super::wakes::Notifications) {
     });
     rig.desk()
         .stage_file("README.md", SOURCE, ev_desk::file_tabs::Staged::Normal);
-    rig.desk().toggle_file_preview();
+    rig.desk().switch_preview_tab();
     rig.send(Event::Visibility(true));
     notifications.until(&mut rig, "ready canvas without a renderer store", |desk| {
         desk.shown_preview()

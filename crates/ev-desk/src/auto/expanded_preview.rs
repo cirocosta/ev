@@ -7,22 +7,17 @@ const SOURCE: &str = "```mermaid\nflowchart TB\nSource[Unsaved editor text] --> 
 pub(super) fn pose(desk: &mut Desk) {
     desk.reset_expansion_pose();
     desk.stage_file("README.md", SOURCE, crate::file_tabs::Staged::Normal);
-    desk.toggle_file_preview();
+    desk.switch_preview_tab();
 }
 
 pub(super) fn ready(desk: &mut Desk) -> bool {
     // sampling comes before the current-revision check, just as it does
     // before ordinary declaration and mail's empty-queue early return.
     desk.observe_expansion();
-    let Some(tab) = desk
-        .views
-        .shown_file()
-        .filter(|tab| tab.mode.shows_preview())
-    else {
+    let Some(serial) = desk.views.shown else {
         return false;
     };
-    let serial = tab.serial;
-    let Some(preview) = tab.preview.as_ref() else {
+    let Some(preview) = desk.views.preview(serial) else {
         return false;
     };
     if preview.shown().is_none() || preview.asking() || !preview.drawn() {

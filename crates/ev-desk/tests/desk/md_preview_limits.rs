@@ -183,7 +183,7 @@ fn a_preview_refusal_offers_edit_and_preserves_the_draft() {
         rig.desk().shown_preview().and_then(|p| p.failed()),
         Some("Preview unavailable: list exceeds 1280 items. Use Edit.")
     );
-    rig.click_label("Edit");
+    rig.preview_shortcut();
     assert!(rig.desk().shown_preview().is_none());
     assert_eq!(
         rig.desk()

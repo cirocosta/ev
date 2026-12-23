@@ -580,7 +580,7 @@ impl Desk {
                     }
                     Resource::View(serial) => match self.views.get(serial).map(|view| &view.body) {
                         Some(crate::views::Body::File(_)) => {
-                            self.file_page(ui, serial, width, clipboard);
+                            self.file_page(ui, serial, width);
                         }
                         Some(crate::views::Body::Preview(_)) => {
                             self.preview_tab_page(ui, serial, clipboard);

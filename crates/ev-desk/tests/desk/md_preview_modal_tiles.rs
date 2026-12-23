@@ -71,7 +71,7 @@ fn fixture(textures: Option<Arc<dyn TextureFactory>>) -> TimelineRig {
     source.push_str("```\n");
     rig.desk()
         .stage_file("README.md", &source, ev_desk::file_tabs::Staged::Normal);
-    rig.desk().toggle_file_preview();
+    rig.preview_shortcut();
     rig.send(Event::Visibility(true));
     rig.wait("the ready diagram is presented", |desk| {
         desk.shown_preview()

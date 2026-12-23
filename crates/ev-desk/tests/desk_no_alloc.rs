@@ -1360,8 +1360,7 @@ fn md_preview_text(text: &str) -> Rig {
     rig.settle("the file arrived", |desk| {
         desk.documents_consumed() > before
     });
-    rig.desk().toggle_file_preview();
-    rig.nudge();
+    rig.preview_shortcut();
     rig.settle("the preview is drawn", |desk| {
         desk.shown_preview().is_some_and(|p| {
             p.shown().is_some() && !p.asking() && (p.failed().is_some() || p.drawn())

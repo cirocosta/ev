@@ -7,7 +7,7 @@ use ev_host::{Key, KeyEvent, KeyState, TextEvent, code};
 fn insert(rig: &mut Rig, text: &str) {
     let doc = rig
         .desk()
-        .shown_file_tab_mut()
+        .shown_preview_editor_mut()
         .expect("file")
         .host
         .editor_mut()

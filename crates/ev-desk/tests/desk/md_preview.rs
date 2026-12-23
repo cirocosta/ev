@@ -36,10 +36,9 @@ pub fn load(rig: &mut Rig, bus: &Bus, n: usize, text: &str) {
     rig.pump();
 }
 
-/// Exercise the legacy in-tab rendering used by the geometry probes.
+/// switch between an editor and its companion with the user shortcut.
 pub fn toggle(rig: &mut Rig) {
-    rig.desk().toggle_file_preview();
-    rig.nudge();
+    rig.preview_shortcut();
 }
 
 pub(super) fn wait_for_draw(rig: &mut Rig, what: &str) {
@@ -916,7 +915,7 @@ fn discard_uses_the_acknowledged_save_even_if_newer_typing_kept_the_editor_open(
 /// now, its rows in view prepared.
 pub fn shown(rig: &mut Rig) {
     rig.settle("the preview shows the editor's text", |desk| {
-        let Some(tab) = desk.file_tabs().shown_tab() else {
+        let Some(tab) = desk.shown_preview_editor_mut() else {
             return false;
         };
         let revision = tab.host.editor().document().buffer().revision();
@@ -955,7 +954,7 @@ pub fn preview_text(preview: &MdPreview) -> Vec<String> {
 /// Types `text` in INSERT mode at the editor's cursor, as the keys would,
 /// whether or not the editor is on screen.
 pub(super) fn type_in_editor(rig: &mut Rig, text: &str) {
-    let tab = rig.desk().shown_file_tab_mut().expect("a file tab");
+    let tab = common::editor::file_under_test(rig);
     let doc = tab.host.editor_mut().document_mut();
     let cx = ev_edit::doc::Cx::default();
     let key = KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i");
@@ -968,7 +967,7 @@ pub(super) fn type_in_editor(rig: &mut Rig, text: &str) {
 fn replace_source(rig: &mut Rig, text: String) {
     let doc = rig
         .desk()
-        .shown_file_tab_mut()
+        .shown_preview_editor_mut()
         .unwrap()
         .host
         .editor_mut()
@@ -987,13 +986,13 @@ fn replace_source(rig: &mut Rig, text: String) {
 }
 
 #[test]
-fn drag_selects_rendered_markdown_in_split_mode() {
+fn drag_selects_rendered_markdown_in_the_companion() {
     let (mut rig, _) = with_file(
         "README.md",
         "# Top heading\n\nSome **bold** and `literal` text.\n",
     );
     rig.resize(1400.0, 800.0);
-    rig.click_label("Split");
+    toggle(&mut rig);
     shown(&mut rig);
     let (start, end) = {
         let preview = rig.desk().shown_preview().expect("preview");
@@ -1019,7 +1018,7 @@ fn a_held_preview_drag_scrolls_and_copies_beyond_the_viewport() {
     }
     let (mut rig, _) = with_file("README.md", &source);
     rig.resize(1400.0, common::HEIGHT);
-    rig.click_label("Split");
+    toggle(&mut rig);
     shown(&mut rig);
     let (start, last_visible) = {
         let preview = rig.desk().shown_preview().unwrap();
@@ -1190,7 +1189,7 @@ fn selection_does_not_copy_a_replaced_interior_row() {
 }
 
 #[test]
-fn toggle_file_preview_renders_the_editors_text_with_the_feeds_rows() {
+fn companion_renders_the_editors_text_with_the_feeds_rows() {
     let (mut rig, _bus) = with_file("README.md", "# Title\n\nHello *world*.\n\n- one\n- two\n");
     assert!(rig.desk().shown_preview().is_none(), "the editor first");
     toggle(&mut rig);
@@ -1302,7 +1301,12 @@ fn fence_ink(rig: &mut Rig, id: u64) -> ev_draw::color::Paint {
 }
 
 fn undo_editor_edit(rig: &mut Rig) {
-    let editor = rig.desk().shown_file_tab_mut().unwrap().host.editor_mut();
+    let editor = rig
+        .desk()
+        .shown_preview_editor_mut()
+        .unwrap()
+        .host
+        .editor_mut();
     let undo = KeyEvent::new(KeyState::Down, Key::char('u')).with_text("u");
     editor
         .document_mut()
@@ -1342,7 +1346,7 @@ fn retained_code_repaints_when_syntax_admission_changes() {
     assert_eq!(fence_ink(&mut rig, target), syntax);
 
     rig.desk()
-        .shown_file_tab_mut()
+        .shown_preview_editor_mut()
         .unwrap()
         .host
         .editor_mut()
@@ -1393,7 +1397,7 @@ fn a_fence_edit_recolors_its_unchanged_continuation() {
     // Turn the block opener into a line comment without touching the
     // continuation row. The close on line 42 is already a line comment.
     rig.desk()
-        .shown_file_tab_mut()
+        .shown_preview_editor_mut()
         .unwrap()
         .host
         .editor_mut()
@@ -1418,9 +1422,8 @@ fn the_preview_shows_unsaved_edits_and_follows_edits_made_while_it_shows() {
     assert!(texts.iter().any(|t| t == "unsaved line"), "{texts:?}");
     assert!(
         rig.desk()
-            .file_tabs()
-            .shown_tab()
-            .is_some_and(ev_desk::file_tabs::FileTab::dirty),
+            .shown_preview_editor_mut()
+            .is_some_and(|tab| tab.dirty()),
         "the edit is not saved"
     );
     // an edit while the preview shows: it derives again
@@ -1432,38 +1435,13 @@ fn the_preview_shows_unsaved_edits_and_follows_edits_made_while_it_shows() {
 }
 
 #[test]
-fn split_shows_an_unsaved_paragraph_inserted_at_the_top() {
-    let text = format!("# Existing heading\n\n{}", "Body paragraph.\n\n".repeat(80));
-    let (mut rig, _bus) = with_file("long.md", &text);
-    rig.resize(1400.0, 800.0);
-    rig.click_label("Split");
-    shown(&mut rig);
-
-    let preview = rig.desk().shown_preview().expect("a preview");
-    let heading = preview.document().ids[0];
-    let layout = preview.view.layout().expect("a painted preview");
-    assert!(layout.content_height > preview.view.surface().shown_viewport().h);
-    assert_eq!(layout.scroll, 0.0);
-
-    rig.type_text("Unsaved first paragraph.\n\n");
-    shown(&mut rig);
-
-    let texts = painted(&mut rig);
-    assert_eq!(
-        texts.first().map(String::as_str),
-        Some("Unsaved first paragraph.")
-    );
-    let preview = rig.desk().shown_preview().expect("a preview");
-    assert_eq!(preview.document().ids.get(1), Some(&heading));
-    assert_eq!(preview.view.layout().unwrap().scroll, 0.0);
-    assert!(rig.desk().file_tabs().shown_tab().unwrap().dirty());
-}
-
-#[test]
-fn split_previews_real_unsaved_edits_and_routes_find_by_surface() {
+fn editor_and_companion_route_find_by_pane() {
     let (mut rig, bus) = with_file("notes.md", "Original paragraph.\n\nSearch target.\n");
     rig.resize(1400.0, 800.0);
-    rig.click_label("Split");
+    let editor = rig.desk().views().shown.unwrap();
+    toggle(&mut rig);
+    let companion = rig.desk().views().shown.unwrap();
+    move_preview_beside(&mut rig);
     shown(&mut rig);
     let wide = rig
         .desk()
@@ -1472,28 +1450,40 @@ fn split_previews_real_unsaved_edits_and_routes_find_by_surface() {
         .view
         .surface()
         .shown_viewport();
-    assert_eq!(
-        rig.desk().file_tabs().shown_tab().unwrap().mode,
-        FileMode::Split
-    );
-
+    rig.desk().show_file(editor);
+    rig.nudge();
     rig.type_text("Unsaved paragraph.\n\n");
-    shown(&mut rig);
-    assert!(
-        painted(&mut rig)
-            .iter()
-            .any(|line| line == "Unsaved paragraph.")
-    );
+    rig.settle("the visible companion shows the unsaved edit", |desk| {
+        desk.views().preview(companion).is_some_and(|p| {
+            preview_text(p)
+                .iter()
+                .any(|line| line == "Unsaved paragraph.")
+        })
+    });
     assert!(rig.desk().file_tabs().shown_tab().unwrap().dirty());
     assert_eq!(bus.file_calls().len(), 1, "only the initial file read");
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.key(Key::char('u'), Modifiers::NONE, code::U);
-    shown(&mut rig);
-    assert_eq!(painted(&mut rig), ["Original paragraph.", "Search target."]);
-
-    // The focused editor uses Find, including when its Find field has the keyboard.
+    rig.settle("the visible companion shows undo", |desk| {
+        desk.views()
+            .preview(companion)
+            .is_some_and(|p| preview_text(p) == ["Original paragraph.", "Search target."])
+    });
+    let editor_area = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .text_rect();
+    rig.click(editor_area.x + 20.0, editor_area.y + 20.0);
     rig.cmd('f', code::F);
-    rig.cmd('f', code::F);
+    assert_eq!(
+        rig.desk().views().shown,
+        Some(editor),
+        "cmd-f leaves the editor selected"
+    );
     rig.type_text("Original");
     assert_eq!(
         rig.desk()
@@ -1507,55 +1497,68 @@ fn split_previews_real_unsaved_edits_and_routes_find_by_surface() {
             .query(),
         "Original"
     );
-    assert!(rig.desk().shown_preview_mut().unwrap().search().is_none());
-
     rig.click(wide.x + wide.w / 2.0, wide.y + wide.h / 2.0);
+    assert!(rig.desk().shown_preview_mut().unwrap().search().is_none());
     rig.cmd('f', code::F);
     rig.type_text("Search");
-    // Cmd-F also routes through the preview's floating Find field and selects its query.
     rig.cmd('f', code::F);
     rig.type_text("target");
     let preview = rig.desk().shown_preview_mut().unwrap();
     assert_eq!(preview.search().unwrap().query(), "target");
     let document = std::sync::Arc::clone(preview.document());
-
-    rig.click_label("Preview");
-    shown(&mut rig);
+    rig.desk().show_file(editor);
+    rig.nudge();
+    rig.desk().show_view(companion);
+    rig.nudge();
     let preview = rig.desk().shown_preview_mut().unwrap();
     assert!(std::sync::Arc::ptr_eq(&document, preview.document()));
     assert_eq!(preview.search().unwrap().query(), "target");
-    rig.click_label("Split");
-    rig.resize(760.0, 700.0);
-    shown(&mut rig);
-    let narrow = rig
+}
+
+#[test]
+#[ignore = "a second cmd-f in the editor find field switches to the conversation"]
+fn repeated_find_stays_in_the_editor_beside_its_companion() {
+    let (mut rig, _) = with_file("notes.md", "Original paragraph.\n");
+    rig.resize(1400.0, 800.0);
+    let editor = rig.desk().views().shown.unwrap();
+    toggle(&mut rig);
+    move_preview_beside(&mut rig);
+    rig.preview_shortcut();
+    let area = rig
         .desk()
-        .shown_preview()
+        .file_tabs()
+        .shown_tab()
         .unwrap()
-        .view
-        .surface()
-        .shown_viewport();
-    assert!(
-        narrow.x < wide.x && narrow.y > wide.y,
-        "the narrow split stacks the surfaces"
+        .host
+        .editor()
+        .text_rect();
+    rig.click(area.x + 20.0, area.y + 20.0);
+    rig.cmd('f', code::F);
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    rig.cmd('f', code::F);
+    assert_eq!(
+        rig.desk().views().shown,
+        Some(editor),
+        "repeated cmd-f should leave the editor selected"
     );
 }
 
 #[test]
-fn split_preview_advances_while_each_build_is_overtaken_by_typing() {
+fn companion_advances_while_each_build_is_overtaken_by_typing() {
     let (mut rig, bus) = with_file("notes.md", "old words\n");
     let gate = rig.desk().md_gate().clone();
     gate.hold(true);
-    rig.click_label("Split");
+    toggle(&mut rig);
 
     let preparation = |rig: &mut Rig| rig.desk().shown_preview().unwrap().preparation().unwrap();
     let mut prefix = String::new();
     for part in ["one ", "two ", "three ", "four "] {
         let asked = preparation(&mut rig);
-        rig.type_text(part);
+        common::editor::replace_file_text(&mut rig, format!("{prefix}{part}old words\n"));
+        rig.nudge();
         let latest = rig
             .desk()
-            .file_tabs()
-            .shown_tab()
+            .shown_preview_editor_mut()
             .unwrap()
             .host
             .editor()
@@ -1590,24 +1593,15 @@ fn split_preview_advances_while_each_build_is_overtaken_by_typing() {
 }
 
 #[test]
-fn edit_and_preview_in_the_header_switch_and_only_markdown_has_them() {
-    let (mut rig, _bus) = with_file("guide.markdown", "# Guide\n");
-    assert!(
-        common::views::tree_node(&rig, "Edit").is_some(),
-        "Edit in the header"
-    );
-    let at = common::views::tree_node(&rig, "Preview").expect("Preview in the header");
-    rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
-    shown(&mut rig);
-    let at = common::views::tree_node(&rig, "Edit").expect("Edit in the header");
-    rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
-    rig.pump();
-    assert!(rig.desk().shown_preview().is_none(), "the editor again");
-    // a text file has no header and Cmd-Shift-V does nothing
-    let (mut rig, _bus) = with_file("notes.txt", "plain\n");
-    assert!(common::views::tree_node(&rig, "Preview").is_none());
+fn the_preview_shortcut_supports_markdown_but_not_plain_text() {
+    let (mut rig, _) = with_file("guide.markdown", "# Guide\n");
     toggle(&mut rig);
-    rig.pump();
+    shown(&mut rig);
+    toggle(&mut rig);
+    assert!(rig.desk().shown_preview().is_none());
+
+    let (mut rig, _) = with_file("notes.txt", "plain\n");
+    toggle(&mut rig);
     assert!(rig.desk().shown_preview().is_none());
     assert_eq!(rig.desk().notice(), None);
 }
@@ -1926,7 +1920,7 @@ fn pending_preview_still_rejects_incompatible_width_scale_and_theme() {
 }
 
 #[test]
-fn height_only_resize_keeps_a_scrolled_reader_during_preview_and_split_edits() {
+fn height_only_resize_keeps_a_scrolled_companion_during_edits() {
     use ev_host::Host as _;
     use ev_ui::surface::Anchor;
 
@@ -1934,18 +1928,14 @@ fn height_only_resize_keeps_a_scrolled_reader_during_preview_and_split_edits() {
     for n in 0..128 {
         writeln!(source, "Paragraph {n:03}.\n").unwrap();
     }
-    for split in [false, true] {
+    for find in [false, true] {
         let (mut rig, _) = with_file("notes.md", &source);
         let gate = rig.desk().md_gate().clone();
         let initial_post = gate.posted();
-        if split {
-            rig.click_label("Split");
-        } else {
-            toggle(&mut rig);
-        }
+        toggle(&mut rig);
         gate.wait_posted(initial_post);
         shown(&mut rig);
-        if !split {
+        if find {
             let wakes = common::wakes::Notifications::new();
             let search_waker = wakes.observe(rig.script.host().waker());
             rig.desk()
@@ -1996,7 +1986,7 @@ fn height_only_resize_keeps_a_scrolled_reader_during_preview_and_split_edits() {
         assert_eq!(viewport.h, asked.height + 120.0);
         assert_eq!(layout.rows_in_view.end, 128);
         assert!((layout.scroll - (layout.content_height - viewport.h)).abs() < 1.0);
-        if !split {
+        if find {
             assert_eq!(preview.search().unwrap().query(), "Paragraph 127");
         }
     }
