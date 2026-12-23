@@ -1,11 +1,13 @@
 import EvKit
 import SwiftUI
 
-/// Which sessions a list shows: all of them, one project's, or the ones
-/// on one machine.
+/// Which sessions a list shows: all of them, the ones with a label or
+/// with none, or the ones on one machine.
 enum Scope: Hashable {
     case all
-    case project(String)
+    /// By the label's id; the name it had is the list's title.
+    case label(SessionLabel)
+    case unlabeled
     case machine(URL)
 }
 
@@ -73,7 +75,7 @@ struct Started: Hashable {
 
 /// The app's navigation, as the mac app thinks of it: starting a session
 /// is home; back leads to all sessions and then to the library of
-/// projects and machines, where machines are only where things run.
+/// labels and machines, where machines are only where things run.
 struct Board: View {
     @State private var model: SessionsModel
     @State private var path = NavigationPath()

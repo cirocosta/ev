@@ -16,10 +16,10 @@ func aDelayedArchiveSuccessPreservesAnAlreadyVisibleReplacement(status: String) 
     for (n, life) in ["first", "replacement"].enumerated() {
         let poll = Task { await model.refresh() }
         await lists.settle(requests: n + 1)
-        let body = #"{"id":"42","status":"\#(status)","project_id":"p","#
+        let body = #"{"id":"42","status":"\#(status)","#
             + #""incarnation":"\#(life)","updated":"2026-11-21T20:00:00Z"}"#
         let session = try JSONDecoder().decode(SessionInfo.self, from: Data(body.utf8))
-        lists.answer(n, with: SessionsModel.Fetched(sessions: [session], projects: ["p": "App"], tag: life))
+        lists.answer(n, with: SessionsModel.Fetched(sessions: [session], tag: life))
         await poll.value
         try #require(model.session(ref)?.incarnation == life)
     }
@@ -27,7 +27,7 @@ func aDelayedArchiveSuccessPreservesAnAlreadyVisibleReplacement(status: String) 
     // The receipt is applied before its scheduled refresh can run.
     model.archived(ref, incarnation: "first")
     #expect(model.session(ref)?.incarnation == "replacement")
-    #expect(model.projectCounts == ["App": 1])
+    #expect(model.machineCounts == [server: 1])
     #expect(model.machines[0].running == (status == "running" ? 1 : 0))
     #expect(model.machines[0].waiting == (status == "approval" ? 1 : 0))
     await lists.settle(requests: 3)
@@ -38,7 +38,7 @@ func aDelayedArchiveSuccessPreservesAnAlreadyVisibleReplacement(status: String) 
     model.sessionOpened()
     model.archived(ref, incarnation: "replacement")
     #expect(model.session(ref) == nil)
-    #expect(model.projectCounts.isEmpty)
+    #expect(model.machineCounts.isEmpty)
     #expect(model.machines[0].running == 0 && model.machines[0].waiting == 0)
 }
 
@@ -57,10 +57,10 @@ func aHeldPageArchiveKeepsTheReplacementTheListMovedOnTo(pageKnew: Bool) async t
     func show(_ life: String, request n: Int) async throws {
         let poll = Task { await model.refresh() }
         await lists.settle(requests: n + 1)
-        let body = #"{"id":"42","status":"idle","project_id":"p","#
+        let body = #"{"id":"42","status":"idle","#
             + #""incarnation":"\#(life)","updated":"2026-11-21T20:00:00Z"}"#
         let session = try JSONDecoder().decode(SessionInfo.self, from: Data(body.utf8))
-        lists.answer(n, with: SessionsModel.Fetched(sessions: [session], projects: ["p": "App"], tag: life))
+        lists.answer(n, with: SessionsModel.Fetched(sessions: [session], tag: life))
         await poll.value
     }
     try await show("first", request: 0)
@@ -80,7 +80,7 @@ func aHeldPageArchiveKeepsTheReplacementTheListMovedOnTo(pageKnew: Bool) async t
     held?.resume(returning: .done)
     #expect(try await archive.value == .done)
     #expect(model.session(ref)?.incarnation == "replacement")
-    #expect(model.projectCounts == ["App": 1])
+    #expect(model.machineCounts == [server: 1])
     await lists.settle(requests: 3)
     lists.answerUnchanged(2)
 

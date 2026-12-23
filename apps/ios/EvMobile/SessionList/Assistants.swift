@@ -33,7 +33,7 @@ extension SessionsModel {
             guard machine.info?.hasAssistant == true else { return nil }
             switch scope {
             case .all: break
-            case .project: return nil
+            case .label, .unlabeled: return nil
             case let .machine(url): guard url == machine.id else { return nil }
             }
             return Assistant(

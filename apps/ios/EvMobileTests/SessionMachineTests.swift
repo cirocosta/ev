@@ -19,7 +19,7 @@ import Testing
     await lists.settle(requests: 2)
     for n in 0 ..< 2 {
         let host = try #require(lists.requests[n].host())
-        var fetched = SessionsModel.Fetched(projects: [:])
+        var fetched = SessionsModel.Fetched()
         // both servers use one session id: only the server tells them apart.
         fetched.sessions = try JSONDecoder().decode(
             [SessionInfo].self, from: Data(#"[{"id":"s","status":"idle","provider":"codex"}]"#.utf8)

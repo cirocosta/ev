@@ -13,7 +13,7 @@ import Testing
         ServerInfo.self,
         from: Data(#"{"api":9,"name":"Owner","capabilities":["session-inputs-v3"]}"#.utf8)
     )
-    let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: info) }
+    let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()
     let issues = try [#require(EvClient.GitHubIssueInput(
         number: 7, address: "https://github.com/fixture/app/issues/7",
@@ -216,7 +216,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
         ServerInfo.self,
         from: Data(#"{"api":9,"capabilities":["session-inputs-v3"]}"#.utf8)
     )
-    let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: server) }
+    let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: server) }
     await model.refresh()
     var attempt = Attempt(
         machine: client.endpoint.baseURL,
@@ -257,7 +257,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
         configuration: config
     )
     let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":[]}"#.utf8))
-    let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: old) }
+    let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: old) }
     await model.refresh()
     let attempt = Attempt(
         machine: client.endpoint.baseURL,
@@ -285,7 +285,7 @@ private final class PlanSetupStub: URLProtocol, @unchecked Sendable {
         configuration: config
     )
     let old = try JSONDecoder().decode(ServerInfo.self, from: Data(#"{"api":9,"capabilities":[]}"#.utf8))
-    let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: old) }
+    let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: old) }
     await model.refresh()
     let destination = SessionRef(server: client.endpoint.baseURL, id: "destination")
     let source = AnswerRef(session: SessionRef(server: client.endpoint.baseURL, id: "source"), turn: "t")

@@ -6,7 +6,9 @@ extension SessionInfo {
     func within(_ scope: Scope) -> Bool {
         switch scope {
         case .all: true
-        case let .project(name): projectName == name
+        // an assistant is in no such list: it is apart from the sessions.
+        case let .label(label): assistant == nil && labels.contains { $0.id == label.id }
+        case .unlabeled: assistant == nil && labels.isEmpty
         case let .machine(url): server == url
         }
     }
@@ -46,7 +48,7 @@ extension [SessionInfo] {
 }
 
 /// What a list shows in place of rows, from the scope it shows (#1544):
-/// an empty project or machine is not an empty fleet, and a search that
+/// an empty label or machine is not an empty fleet, and a search that
 /// finds nothing is not a scope without sessions.
 enum Placeholder: Equatable {
     case loading
@@ -64,7 +66,8 @@ extension SessionsModel {
     func count(in scope: Scope) -> Int {
         switch scope {
         case .all: sessions.count
-        case let .project(name): projectCounts[name] ?? 0
+        case let .label(label): labelCounts.first { $0.id == label.id }?.sessions ?? 0
+        case .unlabeled: unlabeledCount
         case let .machine(url): machineCounts[url] ?? 0
         }
     }
@@ -139,7 +142,7 @@ struct ScopePlaceholder: View {
     let query: String
     /// Whether the list's projection of scope and search kept any row.
     let hasMatches: Bool
-    /// Starts a session in this scope: its project, or its machine.
+    /// Starts a session in this scope: with its label, or on its machine.
     let new: () -> Void
 
     var body: some View {
@@ -208,7 +211,8 @@ struct ScopePlaceholder: View {
     private var emptyDescription: String {
         switch scope {
         case .all: "Start one here or from the ev CLI."
-        case .project: "\(title) has no sessions. Start one here or from the ev CLI."
+        case .label: "No session has the label \(title)."
+        case .unlabeled: "Every session has a label."
         case .machine: "\(title) has no sessions. Start one on it here or from the ev CLI."
         }
     }

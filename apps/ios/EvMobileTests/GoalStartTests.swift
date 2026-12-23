@@ -35,7 +35,7 @@ private final class GoalStartStub: URLProtocol, @unchecked Sendable {
         ServerInfo.self,
         from: Data(#"{"api":9,"capabilities":["session-inputs-v3"]}"#.utf8)
     )
-    let model = SessionsModel(clients: [client]) { _, _, _, _ in .init(sessions: [], info: server) }
+    let model = SessionsModel(clients: [client]) { _, _, _ in .init(sessions: [], info: server) }
     await model.refresh()
     var attempt = Attempt(
         machine: endpoint.baseURL,

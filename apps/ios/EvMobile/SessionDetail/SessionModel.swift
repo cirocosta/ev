@@ -432,8 +432,7 @@ extension SessionModel {
             try? await Task.sleep(for: delay)
             while infoDirty, !Task.isCancelled {
                 infoDirty = false
-                if var s = try? await client.session(id) {
-                    s.projectName = info?.projectName ?? ""
+                if let s = try? await client.session(id) {
                     FrameMeter.note("info")
                     info = s
                 }

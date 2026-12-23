@@ -1,7 +1,7 @@
 import EvKit
 import SwiftUI
 
-/// The sessions of a project, of a machine, or all of them.
+/// The sessions with a label, of a machine, or all of them.
 struct SessionsView: View {
     let model: SessionsModel
     let scope: Scope
@@ -38,7 +38,7 @@ struct SessionsView: View {
     }
 
     var body: some View {
-        // from the scope shown, not the fleet: one machine's or project's
+        // from the scope shown, not the fleet: one machine's or label's
         // list can be empty while others are full (#1544).
         let count = model.count(in: scope)
         // search stays while a query is typed, so an update that empties
@@ -237,7 +237,8 @@ struct SessionsView: View {
     private var title: String {
         switch scope {
         case .all: "All Sessions"
-        case let .project(name): name
+        case let .label(label): label.name
+        case .unlabeled: "Unlabeled"
         case let .machine(url):
             model.machines.firstIndex { $0.id == url }.map(model.label) ?? "Machine"
         }

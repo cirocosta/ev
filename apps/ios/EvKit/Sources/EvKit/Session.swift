@@ -52,7 +52,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// not ready (#1444). The status stays `provisioning`, and the same
     /// session is retried by its id; a successful setup clears it.
     public var setupError: SetupError?
-    public var projectID: String
     /// A chat in a server-allocated directory rather than a checkout.
     public var general: Bool
     /// Set on a chapter of the server's assistant: the one conversation
@@ -65,9 +64,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
     /// the revision an edit of them is checked against.
     public var labels: [SessionLabel]
     public var labelRevision: UInt64
-    /// The name of `projectID`, which the session list fills in from
-    /// `GET /v1/projects`.
-    public var projectName = ""
     /// The server that runs the session and its machine's name, which a
     /// list over several servers fills in.
     public var server: URL?
@@ -202,7 +198,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         waitingQuestion = c.lenient(.waitingQuestion, nil)
         struct Proposal: Decodable { var version: String }
         proposal = c.lenient(.proposal, Proposal?.none)?.version ?? ""
-        projectID = c.lenient(.projectID, "")
         general = c.lenient(.general, false)
         assistant = c.lenient(.assistant, nil)
         goal = c.lenient(.goal, Standing()).status ?? ""
@@ -249,7 +244,6 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         case general, assistant, volume, provisioning, ended, goal, incarnation, labels
         case labelRevision = "label_revision"
         case lastSeq = "last_seq"
-        case projectID = "project_id"
         case waitingQuestion = "waiting_question"
     }
 
@@ -270,13 +264,13 @@ public struct SessionInfo: Decodable, Identifiable, Hashable, Sendable {
         return "New session"
     }
 
-    /// Where the session works: its project, else its repo, else its
+    /// Where the session belongs: its labels, else its repo, else its
     /// inputs, else the last path component of its directory. A general
     /// chat's directory is a hash and a volume's is `data`, which say
     /// nothing.
     public var place: String {
-        if !projectName.isEmpty {
-            return projectName
+        if !labels.isEmpty {
+            return labels.map(\.name).joined(separator: ", ")
         }
         if !repo.isEmpty, let last = repo.split(separator: "/").last {
             return String(last)
@@ -479,34 +473,4 @@ public struct ServerInfo: Decodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey { case api, build, name, defaults, host, capabilities }
-}
-
-public extension Sequence<SessionInfo> {
-    /// How many of the sessions each project has, by the name the project
-    /// shows under: one pass over the sessions, for a list that shows a
-    /// number beside each of many projects. Projects that share a name,
-    /// as one project on two machines does, are counted together; a name
-    /// with no session is not in the answer.
-    func countsByProject() -> [String: Int] {
-        reduce(into: [:]) { $0[$1.projectName, default: 0] += 1 }
-    }
-}
-
-/// One entry of `GET /v1/projects`.
-public struct Project: Decodable, Identifiable, Hashable, Sendable {
-    public var id: String
-    public var name: String
-
-    public init(id: String, name: String) {
-        self.id = id
-        self.name = name
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = c.lenient(.id, "")
-        name = c.lenient(.name, "")
-    }
-
-    enum CodingKeys: String, CodingKey { case id, name }
 }

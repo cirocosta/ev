@@ -41,14 +41,14 @@
         private static func make(_ part: Part) -> SessionsModel {
             let answers = Answers()
             let clients = [toronto, lisbon].map { EvClient(endpoint: Endpoint(baseURL: $0, token: "")) }
-            return SessionsModel(clients: clients) { client, _, _, _ in
+            return SessionsModel(clients: clients) { client, _, _ in
                 let lisbonAsked = client.endpoint.baseURL == lisbon ? answers.next() : 0
                 switch (client.endpoint.baseURL == lisbon, part) {
-                case (false, _): return SessionsModel.Fetched(sessions: rows, projects: ["p": "ev"])
+                case (false, _): return SessionsModel.Fetched(sessions: rows)
                 case (true, .unreachable): throw URLError(.cannotConnectToHost)
                 case (true, .stale) where lisbonAsked > 1: throw URLError(.cannotConnectToHost)
-                case (true, .stale): return SessionsModel.Fetched(sessions: [lisbonRow], projects: [:])
-                case (true, _): return SessionsModel.Fetched(sessions: [], projects: [:])
+                case (true, .stale): return SessionsModel.Fetched(sessions: [lisbonRow])
+                case (true, _): return SessionsModel.Fetched(sessions: [])
                 }
             }
         }

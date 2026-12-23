@@ -15,7 +15,7 @@ struct BulkArchiveTests {
     let guarded = URL(string: "http://guarded.test:7448")!
 
     func row(_ id: String, _ status: String, life: String = "A") throws -> SessionInfo {
-        let json = #"{"id":"\#(id)","status":"\#(status)","project_id":"p","incarnation":"\#(life)","#
+        let json = #"{"id":"\#(id)","status":"\#(status)","incarnation":"\#(life)","#
             + #""updated":"2026-11-21T20:00:00Z"}"#
         return try JSONDecoder().decode(SessionInfo.self, from: Data(json.utf8))
     }
@@ -58,7 +58,7 @@ struct BulkArchiveTests {
         for machine in servers {
             let n = try #require(lists.requests.indices.last { lists.requests[$0] == machine.url })
             let fetched = try SessionsModel.Fetched(
-                sessions: machine.rows, info: info(), projects: ["p": "App"], tag: "t"
+                sessions: machine.rows, info: info(), tag: "t"
             )
             lists.answer(n, with: fetched)
         }

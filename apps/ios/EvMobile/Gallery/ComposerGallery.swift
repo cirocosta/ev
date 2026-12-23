@@ -75,8 +75,8 @@
                     // the machine answers with no session; what Start sends
                     // goes to an address that does not resolve.
                     let client = EvClient(endpoint: Endpoint(baseURL: Self.server, token: ""))
-                    let made = SessionsModel(clients: [client]) { _, _, _, _ in
-                        SessionsModel.Fetched(sessions: [], projects: [:])
+                    let made = SessionsModel(clients: [client]) { _, _, _ in
+                        SessionsModel.Fetched(sessions: [])
                     }
                     sessions = made
                     await made.refresh()

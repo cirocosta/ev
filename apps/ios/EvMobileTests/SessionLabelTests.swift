@@ -161,14 +161,14 @@ private final class LabelStub: URLProtocol, @unchecked Sendable {
         lists.answer(n, with: fetched)
         await refresh.value
     }
-    try await poll(.init(sessions: [row], info: info(""), projects: [:], tag: "v1"))
+    try await poll(.init(sessions: [row], info: info(""), tag: "v1"))
     #expect(!model.keepsLabels(url) && model.labels(on: url).isEmpty)
     #expect(model.sessions.first?.labels == [])
 
     // the same list, from the server as it is after an upgrade.
-    try await poll(.init(sessions: nil, info: info(#""session-labels-v1""#), projects: nil, tag: "v1"))
+    try await poll(.init(sessions: nil, info: info(#""session-labels-v1""#), tag: "v1"))
     #expect(model.keepsLabels(url))
-    await poll(.init(sessions: [row], info: nil, projects: nil, tag: "v1"))
+    await poll(.init(sessions: [row], info: nil, tag: "v1"))
     #expect(lists.tags == [nil, "v1", nil])
     #expect(model.labels(on: url) == [backend, release])
     #expect(model.sessions.first?.labels == [backend, release])

@@ -13,20 +13,21 @@ func aMachineCountsItsProvisioningSessionsAsRunning() async throws {
     let lists = Lists()
     let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: url, token: ""))], fetch: lists.fetch)
     let sessions = try ["running", "provisioning", "idle", "approval"].enumerated().map { n, status in
-        let project = n < 2 ? "app" : "other"
-        let line = #"{"id":"\#(n)","status":"\#(status)","updated":"2026-11-21T20:00:00Z","project_id":"\#(project)"}"#
+        let label = SessionLabel(named: n < 2 ? "app" : "other")
+        let line = #"{"id":"\#(n)","status":"\#(status)","updated":"2026-11-21T20:00:00Z","#
+            + #""labels":[{"id":"\#(label.id)","name":"\#(label.name)"}]}"#
         return try JSONDecoder().decode(SessionInfo.self, from: Data(line.utf8))
     }
     let task = Task { await model.refresh() }
     await lists.settle(requests: 1)
-    lists.answer(0, with: SessionsModel.Fetched(sessions: sessions, projects: ["app": "App", "other": "Other"]))
+    try lists.answer(0, with: SessionsModel.Fetched(sessions: sessions, info: labelsInfo()))
     await task.value
 
     #expect(model.running.count == 2)
     #expect(model.machines[0].running == model.running.count)
     #expect(model.machines[0].waiting == 1)
     #expect(model.subtitle(for: .machine(url)) == "1 needs you · 2 running")
-    #expect(model.subtitle(for: .project("App")) == "2 running")
+    #expect(model.subtitle(for: .label(SessionLabel(named: "app"))) == "2 running")
 }
 
 /// Two machines (#1444). A's session waits for its setup, B's last
@@ -56,7 +57,7 @@ func aRefusedSetupIsNotCountedRunning() async throws {
     await lists.settle(requests: 2)
     for n in 0 ..< 2 {
         let rows = lists.requests[n] == a ? [pending] : [refused]
-        lists.answer(n, with: SessionsModel.Fetched(sessions: rows, projects: [:]))
+        lists.answer(n, with: SessionsModel.Fetched(sessions: rows))
     }
     await task.value
 

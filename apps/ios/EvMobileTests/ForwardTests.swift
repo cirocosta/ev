@@ -307,7 +307,7 @@ func aForkIsAskedOnceAndOpensOverItsOwnPage() {
         ServerInfo.self,
         from: Data(#"{"api":9,"capabilities":["session-inputs-v3"]}"#.utf8)
     )
-    let model = SessionsModel(clients: [old]) { _, _, _, _ in .init(sessions: [], info: info) }
+    let model = SessionsModel(clients: [old]) { _, _, _ in .init(sessions: [], info: info) }
     await model.refresh()
     let destination = SessionRef(server: old.endpoint.baseURL, id: "s")
     let origin = answer("pairing")

@@ -3,10 +3,15 @@ import EvKit
 import Foundation
 import Testing
 
-private func row(_ id: String, title: String, project: String = "p") throws -> SessionInfo {
-    let line = #"{"id":"\#(id)","title":"\#(title)","status":"idle","project_id":"\#(project)""#
+private let app = SessionLabel(named: "App")
+private let docs = SessionLabel(named: "Docs")
+
+private func row(_ id: String, title: String, label: SessionLabel? = nil) throws -> SessionInfo {
+    let line = #"{"id":"\#(id)","title":"\#(title)","status":"idle""#
         + #","cwd":"/work/\#(title)","updated":"2026-11-21T20:00:00Z"}"#
-    return try JSONDecoder().decode(SessionInfo.self, from: Data(line.utf8))
+    var session = try JSONDecoder().decode(SessionInfo.self, from: Data(line.utf8))
+    session.labels = label.map { [$0] } ?? []
+    return session
 }
 
 /// What the list of `scope` shows in place of rows for `query`, with
@@ -28,13 +33,13 @@ private func placeholder(_ model: SessionsModel, _ scope: Scope, _ query: String
         row("f", title: "Replay elsewhere"),
     ]
     for i in rows.indices {
-        rows[i].projectName = i == 5 ? "Docs" : "App"
+        rows[i].labels = [i == 5 ? docs : app]
     }
     rows[0].status = "question"
     rows[1].status = "provisioning"
     rows[3].status = "approval"
 
-    let shown = rows.sections(in: .project("App"), query: " REPLAY ")
+    let shown = rows.sections(in: .label(app), query: " REPLAY ")
     #expect(shown.needs.map(\.id) == ["a", "d"])
     #expect(shown.running.map(\.id) == ["b"])
     #expect(shown.rest.map(\.id) == ["c"])
@@ -62,7 +67,7 @@ private struct Fleet {
         await lists.settle(requests: from + 2)
         for n in from ..< from + 2 {
             if let rows = answer(lists.requests[n]) {
-                lists.answer(n, with: SessionsModel.Fetched(sessions: rows, projects: ["p": "App", "d": "Docs"]))
+                lists.answer(n, with: SessionsModel.Fetched(sessions: rows, info: try? labelsInfo()))
             } else {
                 lists.fail(n)
             }
@@ -72,7 +77,7 @@ private struct Fleet {
 }
 
 /// A list says what its own scope holds (#1544): machine a has sessions
-/// and b none, so b's list and the empty project say there is nothing
+/// and b none, so b's list and the empty label say there is nothing
 /// here, and a's list and the fleet's show rows. Counted from the counts
 /// kept, not by a scan.
 @MainActor
@@ -81,7 +86,7 @@ func anEmptyScopeIsNotTheFleet() async throws {
     let fleet = Fleet()
     let (model, a, b) = (fleet.model, fleet.a, fleet.b)
     #expect(placeholder(model, .machine(b), "") == .loading, "nothing has answered yet")
-    let rows = try [row("1", title: "archive race"), row("2", title: "flaky test")]
+    let rows = try [row("1", title: "archive race", label: app), row("2", title: "flaky test", label: app)]
     await fleet.refresh { $0 == a ? rows : [] }
     #expect(model.count(in: .machine(a)) == 2)
     #expect(model.count(in: .machine(b)) == 0)
@@ -92,8 +97,9 @@ func anEmptyScopeIsNotTheFleet() async throws {
         placeholder(model, .machine(b), "zzz") == .empty(aside: nil),
         "a query over nothing finds nothing to search"
     )
-    #expect(placeholder(model, .project("App"), "") == nil)
-    #expect(placeholder(model, .project("Docs"), "") == .empty(aside: nil))
+    #expect(placeholder(model, .label(app), "") == nil)
+    #expect(placeholder(model, .label(docs), "") == .empty(aside: nil))
+    #expect(placeholder(model, .unlabeled, "") == .empty(aside: nil))
 }
 
 /// Archiving the last session of b leaves b's list empty, said as that,

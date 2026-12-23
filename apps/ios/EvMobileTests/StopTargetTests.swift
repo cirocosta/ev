@@ -31,7 +31,7 @@ import Testing
     let session = try JSONDecoder().decode(
         SessionInfo.self, from: Data(#"{"id":"s","status":"running","turn":"t1","incarnation":"life"}"#.utf8)
     )
-    let model = SessionsModel(clients: [old]) { _, _, _, _ in .init(sessions: [session], info: info) }
+    let model = SessionsModel(clients: [old]) { _, _, _ in .init(sessions: [session], info: info) }
     await model.refresh()
     let displayed = try #require(model.sessions.first)
     let displayedClient = model.client(for: displayed.server)
@@ -112,7 +112,7 @@ struct HeldStopTests {
         let row = try JSONDecoder().decode(
             SessionInfo.self, from: Data(#"{"id":"s","status":"running","turn":"t1","incarnation":"life"}"#.utf8)
         )
-        let sessions = SessionsModel(clients: [old]) { _, _, _, _ in .init(sessions: [row], info: info) }
+        let sessions = SessionsModel(clients: [old]) { _, _, _ in .init(sessions: [row], info: info) }
         await sessions.refresh()
         return try Fixture(
             sessions: sessions,

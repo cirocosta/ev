@@ -54,7 +54,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     let task = Task { await model.refresh() }
     await lists.settle(requests: 3)
     for n in 0 ..< 3 {
-        var fetched = SessionsModel.Fetched(projects: [:])
+        var fetched = SessionsModel.Fetched()
         switch lists.requests[n] {
         case hosts[0]:
             fetched.info = try info("mini", ["assistant-v1"])
@@ -79,7 +79,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     // the open chapter, or none before it is first used.
     #expect(all.map(\.session?.id) == ["now", nil])
     #expect(model.assistants(in: .machine(hosts[1])).map(\.machine) == ["xps"])
-    #expect(model.assistants(in: .project("App")).isEmpty)
+    #expect(model.assistants(in: .unlabeled).isEmpty)
 
     #expect(model.sessions.map(\.id) == ["work"])
     #expect(model.count(in: .machine(hosts[0])) == 1)
@@ -98,7 +98,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     let host = try #require(URL(string: "http://mini.test:7448"))
     let lists = Lists()
     let model = SessionsModel(clients: [EvClient(endpoint: Endpoint(baseURL: host, token: ""))], fetch: lists.fetch)
-    var fetched = SessionsModel.Fetched(projects: [:])
+    var fetched = SessionsModel.Fetched()
     fetched.info = try info("mini", ["assistant-v1"])
     fetched.sessions = try rows(#"[{"id":"now","status":"idle","assistant":{}}]"#)
 
@@ -132,7 +132,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     )
     let task = Task { await model.refresh() }
     await lists.settle(requests: 1)
-    var fetched = SessionsModel.Fetched(projects: [:])
+    var fetched = SessionsModel.Fetched()
     fetched.info = try info("mini", ["assistant-v1"])
     fetched.sessions = try rows(#"[{"id":"now","status":"approval","assistant":{"chapter":1}}]"#)
     lists.answer(0, with: fetched)

@@ -214,11 +214,6 @@ public final class EvClient: Sendable {
         return info
     }
 
-    /// `GET /v1/projects`: the names that group sessions.
-    public func projects() async throws -> [Project] {
-        try await send(request("/v1/projects"), as: [Project].self)
-    }
-
     /// `GET /v1/sessions/{id}/file`: a text file of the session, by its
     /// path in the session's directory.
     public func file(_ session: String, path: String) async throws -> FileContent {

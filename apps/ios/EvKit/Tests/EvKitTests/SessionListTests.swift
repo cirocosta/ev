@@ -69,32 +69,6 @@ private func list(_ count: Int, title: String) -> Data {
     #expect(tag == nil)
 }
 
-/// The sessions of each project are counted in one pass, by the name
-/// shown: a session that moves from one project to another changes both
-/// counts though the total stays, and the order of the sessions changes
-/// nothing (#1322).
-@Test func sessionsAreCountedByProjectName() throws {
-    func session(_ id: String, in project: String, on machine: String) throws -> SessionInfo {
-        var s = try JSONDecoder().decode(SessionInfo.self, from: Data(#"{"id":"\#(id)","status":"idle"}"#.utf8))
-        s.projectName = project
-        s.machine = machine
-        return s
-    }
-    var fleet = try [
-        session("1", in: "App", on: "a"), session("2", in: "App", on: "b"),
-        session("3", in: "Lib", on: "a"), session("4", in: "", on: "b"),
-    ]
-    #expect(fleet.countsByProject() == ["App": 2, "Lib": 1, "": 1])
-    #expect(fleet.reversed().countsByProject() == fleet.countsByProject())
-    // a name no session has, as a project the catalog alone knows.
-    #expect(fleet.countsByProject()["Docs", default: 0] == 0)
-
-    fleet[1].projectName = "Lib"
-    #expect(fleet.count == 4)
-    #expect(fleet.countsByProject() == ["App": 1, "Lib": 2, "": 1])
-    #expect([SessionInfo]().countsByProject().isEmpty)
-}
-
 /// A 304 nobody asked for is no list: it fails, as any answer that is
 /// not the list does.
 @Test func anUnaskedNotModifiedIsAnError() async {

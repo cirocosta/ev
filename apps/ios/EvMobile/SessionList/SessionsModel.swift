@@ -10,12 +10,14 @@ final class SessionsModel {
     /// The open session of each machine's assistant, once it was used.
     /// Kept out of `sessions`: it is one per machine, not one of many.
     private(set) var assistantSessions: [URL: SessionInfo] = [:]
-    /// How many of `sessions` each project has, by its name; a project
-    /// with none is not in it. Counted once when the sessions change, not
-    /// by each row of the library each time it is drawn, and published
-    /// only when a count differs: a new order or title redraws no row.
-    private(set) var projectCounts: [String: Int] = [:]
-    /// How many of `sessions` each machine has, counted with the projects.
+    /// The labels `sessions` have, by name, each with how many have it.
+    /// Counted once when the sessions change, not by each row of the
+    /// library each time it is drawn, and published only when a count
+    /// differs: a new order or title redraws no row.
+    private(set) var labelCounts: [LabelCount] = []
+    /// How many of `sessions` have no label, counted with them.
+    private(set) var unlabeledCount = 0
+    /// How many of `sessions` each machine has, counted with the labels.
     private(set) var machineCounts: [URL: Int] = [:]
     private(set) var loaded = false
     /// Which of the machines have answered, once the first has.
@@ -38,7 +40,6 @@ final class SessionsModel {
     }
 
     var error: ErrorText?
-    private var projectNames: [URL: [String: String]] = [:]
     private var polls = 0
     /// Each machine's last accepted sessions: a server that does not
     /// answer keeps its own, whatever the others say. A machine has one
@@ -70,16 +71,16 @@ final class SessionsModel {
     @ObservationIgnored private(set) var decorated = 0
 
     /// Fetches one server's list, unless it is as it was at `tag`, and
-    /// with `info` and `projects` who it is and what its projects are;
-    /// production asks the server, tests hold responses or fail them.
+    /// with `info` who it is; production asks the server, tests hold
+    /// responses or fail them.
     typealias Fetch = @MainActor @Sendable (
-        EvClient, _ info: Bool, _ projects: Bool, _ tag: String?
+        EvClient, _ info: Bool, _ tag: String?
     ) async throws -> Fetched
     private let fetch: Fetch
 
     init(clients: [EvClient], fetch: Fetch? = nil) {
         machines = clients.map { Machine(client: $0) }
-        self.fetch = fetch ?? { try await Self.fetch($0, info: $1, projects: $2, tag: $3) }
+        self.fetch = fetch ?? { try await Self.fetch($0, info: $1, tag: $2) }
     }
 
     /// Answers on their way from one session to another.
@@ -129,14 +130,13 @@ final class SessionsModel {
         let jobs = machines.filter { only == nil || $0.id == only }.map { machine in
             let generation = started[machine.id, default: 0] + 1
             started[machine.id] = generation
-            let projects = info || projectNames[machine.id] == nil
-            return (machine.id, generation, machine.client, projects, tags[machine.id])
+            return (machine.id, generation, machine.client, tags[machine.id])
         }
         let fetch = fetch
         let epoch = epoch
         await withTaskGroup(of: (URL, Int, Result<Fetched, Error>).self) { group in
-            for (id, generation, client, projects, tag) in jobs {
-                group.addTask { await (id, generation, Result { try await fetch(client, info, projects, tag) }) }
+            for (id, generation, client, tag) in jobs {
+                group.addTask { await (id, generation, Result { try await fetch(client, info, tag) }) }
             }
             for await (id, generation, result) in group {
                 // a session opened while this was in flight: resting the
@@ -235,7 +235,6 @@ final class SessionsModel {
             assistantSessions[id] = nil
             tags[id] = nil
             labelled[id] = nil
-            projectNames[id] = nil
             seen[id] = nil
         }
         machines = next
@@ -317,11 +316,6 @@ final class SessionsModel {
         sessions.filter { !$0.needsAttention && !$0.isAtWork }
     }
 
-    /// Every project name across machines, for grouping sessions.
-    var projectNamesAcross: [String] {
-        Set(projectNames.values.flatMap(\.values)).sorted()
-    }
-
     /// A session was archived from its own page: it leaves the lists now,
     /// and the lists ask again when the session leaves the screen (see
     /// `sessionClosed`). A problem the server reported after closing it
@@ -371,17 +365,14 @@ extension SessionsModel {
     struct Fetched: Sendable {
         var sessions: [SessionInfo]?
         var info: ServerInfo?
-        var projects: [String: String]?
         /// The server's name for this state of its list, if it gives one.
         var tag: String?
     }
 
-    /// The names a machine's rows wear: its own, as told apart from the
-    /// others, and its projects'; and whether they wear labels, which
-    /// count only on a machine that says it keeps them.
+    /// What a machine's rows wear: its name, as told apart from the
+    /// others, and their labels, if the machine says it keeps them.
     fileprivate struct Labels: Equatable {
         var machine: String
-        var projects: [String: String]
         var keepsLabels: Bool
     }
 
@@ -405,24 +396,18 @@ extension SessionsModel {
             machines[i].info = info
         }
         let id = machines[i].id
-        if let names = fetched.projects {
-            projectNames[id] = names
-        }
         if machines[i].error != nil {
             machines[i].error = nil
         }
         seen[id] = .now
-        let labels = Labels(
-            machine: label(i), projects: projectNames[id] ?? [:], keepsLabels: keepsLabels(id)
-        )
+        let labels = Labels(machine: label(i), keepsLabels: keepsLabels(id))
         let rows: [SessionInfo]
         if let sessions = fetched.sessions {
             rows = sessions
             tags[id] = fetched.tag
         } else if let kept = snapshots[id], fetched.tag == tags[id] {
             // the rows kept are the ones the server would have sent. they
-            // are labelled again only when a machine or a project was
-            // renamed since.
+            // are labelled again only when a machine was renamed since.
             guard labels != labelled[id] else { return nil }
             guard labels.keepsLabels == labelled[id]?.keepsLabels else {
                 // the rows kept left out what they should now show, or the
@@ -444,7 +429,6 @@ extension SessionsModel {
             var s = s
             s.server = id
             s.machine = labels.machine
-            s.projectName = labels.projects[s.projectID] ?? ""
             if !labels.keepsLabels {
                 s.labels = []
             }
@@ -491,12 +475,16 @@ extension SessionsModel {
         }
     }
 
-    /// Counts the sessions shown by project, in one pass, after a change
+    /// Counts the sessions shown by label and by machine, after a change
     /// of which sessions there are or of a name they wear.
     private func recount() {
-        let counts = sessions.countsByProject()
-        if counts != projectCounts {
-            projectCounts = counts
+        let counts = sessions.labelCounts
+        if counts != labelCounts {
+            labelCounts = counts
+        }
+        let unlabeled = sessions.count(where: \.labels.isEmpty)
+        if unlabeled != unlabeledCount {
+            unlabeledCount = unlabeled
         }
         let byMachine = Dictionary(sessions.compactMap { $0.server.map { ($0, 1) } }, uniquingKeysWith: +)
         if byMachine != machineCounts {
@@ -507,17 +495,12 @@ extension SessionsModel {
     fileprivate nonisolated static func fetch(
         _ client: EvClient,
         info: Bool,
-        projects: Bool,
         tag: String?
     ) async throws -> Fetched {
         async let list = client.sessions(unless: tag)
         let info = info ? try? await client.info() : nil
-        var names: [String: String]?
-        if projects, let list = try? await client.projects() {
-            names = Dictionary(list.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        }
         let listed = try await list
-        return Fetched(sessions: listed.sessions, info: info, projects: names, tag: listed.tag)
+        return Fetched(sessions: listed.sessions, info: info, tag: listed.tag)
     }
 }
 
@@ -530,7 +513,6 @@ extension SessionsModel {
         var generation: Int
         var client: EvClient
         var info: Bool
-        var projects: Bool
         var tag: String?
         var epoch: Int
     }
@@ -572,15 +554,13 @@ extension SessionsModel {
             let info = info || machine.info == nil
             return Poll(
                 id: machine.id, generation: generation, client: machine.client, info: info,
-                // the projects are asked with who it is: a project renamed
-                // or made there is learned while its list stays the same.
-                projects: info || projectNames[machine.id] == nil, tag: tags[machine.id], epoch: epoch
+                tag: tags[machine.id], epoch: epoch
             )
         }
     }
 
     private func answer(_ poll: Poll) async {
-        let result = await Result { try await fetch(poll.client, poll.info, poll.projects, poll.tag) }
+        let result = await Result { try await fetch(poll.client, poll.info, poll.tag) }
         polling.remove(poll.id)
         // the lists left the screen and the request was cancelled, which
         // says nothing of the machine. or a session opened while this was

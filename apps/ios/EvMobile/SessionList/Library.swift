@@ -1,7 +1,7 @@
 import EvKit
 import SwiftUI
 
-/// The library: all sessions, then each project's, then the machines
+/// The library: all sessions, then each label's, then the machines
 /// they run on, which matter least: they are only where things run.
 struct Library: View {
     @Environment(AppModel.self) private var app
@@ -14,8 +14,6 @@ struct Library: View {
     /// The machine whose removal waits for a confirmation.
     @State private var removing: URL?
     @State private var github = GitHubCatalog()
-    /// Projects are not folders: a session's folder has that symbol.
-    static let projectSymbol = "square.stack.3d.up"
 
     /// The person's Jira tickets, from each machine that can read them.
     @ViewBuilder private var jira: some View {
@@ -39,19 +37,26 @@ struct Library: View {
         }
     }
 
+    private func label(_ scope: Scope, _ row: LabelRow) -> some View {
+        NavigationLink(value: Route.sessions(scope)) { row }
+            .workItemInsets(top: Space.close, bottom: Space.close)
+            .listRowBackground(Color.clear)
+    }
+
     var body: some View {
         List {
             SessionsSummary(model: model, showSessions: showSessions, open: open)
-            // sessions made before labels are still found by their project.
-            if !model.projectNamesAcross.isEmpty {
-                Section("Projects") {
-                    ForEach(model.projectNamesAcross, id: \.self) { name in
-                        NavigationLink(value: Route.sessions(.project(name))) {
-                            // a project the catalog knows and no session has: none.
-                            ProjectRow(name: name, sessions: model.projectCounts[name, default: 0])
-                        }
-                        .workItemInsets(top: Space.close, bottom: Space.close)
-                        .listRowBackground(Color.clear)
+            if !model.labelCounts.isEmpty {
+                Section("Labels") {
+                    if model.unlabeledCount > 0 {
+                        label(.unlabeled, LabelRow(
+                            name: "Unlabeled", symbol: "tag.slash", sessions: model.unlabeledCount
+                        ))
+                    }
+                    ForEach(model.labelCounts) { count in
+                        label(.label(count.label), LabelRow(
+                            name: count.label.name, machine: count.machine, sessions: count.sessions
+                        ))
                     }
                 }
             }
@@ -196,13 +201,16 @@ func needsYou(_ count: Int) -> String {
     "\(count) need\(count == 1 ? "s" : "") you"
 }
 
-/// A project and how many sessions it has, as Mail lists a mailbox: the
+/// A label and how many sessions have it, as Mail lists a mailbox: the
 /// name gives way, the count keeps its place at the trailing edge. A long
-/// name is cut in its middle, where a project's name says least, and
+/// name is cut in its middle, where a name says least, and
 /// never pushes the count under it; at the largest text sizes it may take
 /// a second line.
-struct ProjectRow: View {
+struct LabelRow: View {
     let name: String
+    var symbol = "tag"
+    /// Set when another label has this name too.
+    var machine: String?
     /// How many sessions it has.
     let sessions: Int
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -210,23 +218,26 @@ struct ProjectRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.block) {
             Label {
-                Text(name)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    .truncationMode(.middle)
+                VStack(alignment: .leading, spacing: Space.hair) {
+                    Text(name)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        .truncationMode(.middle)
+                    if let machine {
+                        Text(machine).font(.footnote).foregroundStyle(Theme.inkDim)
+                    }
+                }
             } icon: {
-                Image(systemName: Library.projectSymbol)
+                Image(systemName: symbol)
             }
             Spacer(minLength: 0)
-            if sessions > 0 {
-                Text("\(sessions)")
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.inkDim)
-                    // the number is never the part that is cut.
-                    .layoutPriority(1)
-            }
+            Text("\(sessions)")
+                .monospacedDigit()
+                .foregroundStyle(Theme.inkDim)
+                // the number is never the part that is cut.
+                .layoutPriority(1)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name)
-        .accessibilityValue(sessions > 0 ? "\(sessions) sessions" : "No sessions")
+        .accessibilityLabel([name, machine].compactMap(\.self).joined(separator: ", "))
+        .accessibilityValue(sessions == 1 ? "1 session" : "\(sessions) sessions")
     }
 }

@@ -85,11 +85,21 @@ read, the page stays, and **Continue conversation** goes to the new chapter.
 A message that was not delivered, a photo, or a Plan or Goal draft stays on
 its chapter: **View newer messages** opens the new one, and back returns.
 
-## Projects and labels
+## Labels
 
-The app does not show or change the labels that [Desk](desk.md) sets. Library
-still lists the projects of sessions made before labels; the app makes no new
-ones.
+Labels group sessions, as in [Desk](desk.md). A session's row and header show
+its labels in place of its repository. Library lists each label with its
+sessions, and **Unlabeled** for the rest. Two labels can share a name, as one
+older project on two machines does: Library then names their machine.
+
+To change labels, tap the session's title and then **Labels**. Pick one that
+other sessions on that machine use, or type a name to create one. Changing
+labels starts no turn. If another client changed them meanwhile, nothing is
+overwritten: the sheet shows the labels as they are now with your changes, and
+you save again. If the result is unknown, **Save** sends the same change again.
+
+A machine needs the `session-labels-v1` capability. On an older server,
+sessions show no labels and have no **Labels** row.
 
 ## Send and recover safely
 

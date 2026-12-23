@@ -19,7 +19,6 @@ public extension SessionInfo {
     func facts(machine: String?) -> [Fact] {
         let machine = machine.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown"
         let all = [
-            Fact(name: "Project", value: projectName),
             Fact(name: "Repository", value: repo),
             // a general chat's directory is a hash: it says nothing.
             Fact(name: "Workspace", value: general ? "" : cwd),
