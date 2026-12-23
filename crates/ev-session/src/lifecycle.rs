@@ -459,27 +459,7 @@ impl Manager {
             None if references.is_empty() => self.branch_stage()?,
             None => self.stage_branch_blobs(source, &references)?,
         };
-        if let Some(labels) = labels {
-            events[0]["session"]["labels"] = json!(labels);
-            events[0]["session"]["fork_labels_override"] = json!(labels);
-        }
-        let source_project = original.view.effective_project_id();
-        let project = source_project
-            .map(str::to_owned)
-            .or_else(|| self.fork_ancestor_project(&original));
-        // The ancestor fallback serves older project clients only. It must
-        // not turn a source with no labels into a fork with a legacy label.
-        if labels.is_none()
-            && original.view.explicit_labels().is_none()
-            && project.as_deref() != source_project
-        {
-            events[0]["session"]["labels"] = json!(original.view.effective_labels());
-        }
-        if let Some(id) = project {
-            events[0]["session"]["project_id"] = json!(id);
-        } else if let Some(header) = events[0]["session"].as_object_mut() {
-            header.remove("project_id");
-        }
+        self.organize_fork(&mut events[0]["session"], &original, labels);
         let origin = fork_origin(&source_state, source, seq);
         let mut branch = validate_history(&events)?;
         let time = json!(now());
@@ -508,6 +488,37 @@ impl Manager {
         drop(volume_hold);
         drop(operation);
         Ok(fork)
+    }
+
+    /// Give a fork's header the labels asked for, or those of the source at
+    /// the selected message, and the project older clients read.
+    fn organize_fork(
+        &self,
+        header: &mut Value,
+        original: &AuthoritativeState,
+        labels: Option<&[ev_protocol::session_labels::Label]>,
+    ) {
+        if let Some(labels) = labels {
+            header["labels"] = json!(labels);
+            header["fork_labels_override"] = json!(labels);
+        }
+        let source_project = original.view.effective_project_id();
+        let project = source_project
+            .map(str::to_owned)
+            .or_else(|| self.fork_ancestor_project(original));
+        // The ancestor fallback serves older project clients only. It must
+        // not turn a source with no labels into a fork with a legacy label.
+        if labels.is_none()
+            && original.view.explicit_labels().is_none()
+            && project.as_deref() != source_project
+        {
+            header["labels"] = json!(original.view.effective_labels());
+        }
+        if let Some(id) = project {
+            header["project_id"] = json!(id);
+        } else if let Some(header) = header.as_object_mut() {
+            header.remove("project_id");
+        }
     }
 
     fn existing_fork(
