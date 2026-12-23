@@ -181,6 +181,35 @@ fn text_typed_in_a_target_after_confirming_keeps_its_tab_and_is_told() {
 }
 
 #[test]
+fn edits_to_a_warned_draft_survive_the_delete_reply() {
+    let (mut rig, world) = world();
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    rig.desk()
+        .open_session(&ev_live::SessionKey::new("alpha", "newer"));
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
+    rig.desk().feed().unwrap().composer.field.set_text("first");
+    start_held_deletion(&mut rig, &world);
+
+    rig.desk().close_archives();
+    rig.desk()
+        .feed()
+        .unwrap()
+        .composer
+        .field
+        .set_text("first and later");
+    world.hold_requests(false);
+    rig.settle("the report", |desk| {
+        desk.notice()
+            .is_some_and(|n| n.contains("Deleted 1 session"))
+    });
+    assert_eq!(rig.desk().tabs().len(), 1, "the edited draft stays open");
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.text(),
+        "first and later"
+    );
+}
+
+#[test]
 fn quitting_during_a_deletion_is_refused_and_says_why() {
     let (mut rig, world) = world();
     start_held_deletion(&mut rig, &world);

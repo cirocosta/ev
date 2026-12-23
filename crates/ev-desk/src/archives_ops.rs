@@ -577,7 +577,7 @@ impl Desk {
                     && (!t.data.composer.field.text().is_empty()
                         || !t.data.composer.attach.is_empty())
             })
-            .map(|t| t.key.clone())
+            .map(|t| (t.serial, t.data.composer.draft_revision()))
             .collect();
         let warned_files = self
             .file_tabs()
@@ -745,14 +745,13 @@ impl Desk {
             self.details.remove(key);
             self.files.remove(key);
             let at = self.tabs.iter().position(|t| t.key == *key);
-            if let Some(at) = at {
-                // text typed after the confirmation is not lost: the tab
-                // stays, and the notice says the session is gone
-                if !running.warned.contains(key)
-                    && self.tabs.get(at).is_some_and(|t| {
-                        !t.data.composer.field.text().is_empty()
-                            || !t.data.composer.attach.is_empty()
-                    })
+            if let Some((at, tab)) = at.and_then(|at| self.tabs.get(at).map(|tab| (at, tab))) {
+                let composer = &tab.data.composer;
+                // the confirmation covered only the draft as it was then
+                if (!composer.field.text().is_empty() || !composer.attach.is_empty())
+                    && !running
+                        .warned
+                        .contains(&(tab.serial, composer.draft_revision()))
                 {
                     kept_open.push(key.id.to_string());
                 } else {

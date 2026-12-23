@@ -319,7 +319,7 @@ pub struct Running {
     /// The targets whose tab held an unsent message when the reader
     /// confirmed: the dialog said it would go. Text typed after is not
     /// covered by that.
-    pub warned: Vec<SessionKey>,
+    pub warned: Vec<(u64, (u64, u64))>,
     /// The same for the file tabs that held unsaved edits.
     pub warned_files: Vec<u64>,
 }
