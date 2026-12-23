@@ -65,7 +65,11 @@ struct PendingStart: Codable, Equatable {
     func attempt(pairing endpoint: Endpoint, previews: [UIImage?] = [], inbox: ShareInbox? = nil) -> Attempt? {
         guard endpoint.pairing == pairing else { return nil }
         let place: Workplace = repositories.isEmpty ? .ownFolder : .repositories(repositories)
-        var attempt = Attempt(machine: server, id: session, place: place, project: project, labels: labels)
+        // The restored page shows the labels sent to this machine.
+        var attempt = Attempt(
+            machine: server, id: session, place: place, project: project,
+            chosenLabelIDs: Set((labels ?? []).map(\.id)), labels: labels
+        )
         attempt.firstInput = firstInput
         attempt.issues = issues
         attempt.settings = settings

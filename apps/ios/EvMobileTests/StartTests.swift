@@ -313,9 +313,8 @@ func aRetryResumesTheRequestItFirstSent() {
         .id != first.id)
 }
 
-/// The labels are part of what was asked for, by name: a retry keeps the
-/// ones it first sent, whatever ids the first machine had for them, and
-/// other labels, or none, are another start (#2112).
+/// A retry keeps the labels it first sent, even when resolving the
+/// original selection on the machine changed their IDs (#2112).
 @Test func aRetryKeepsItsLabels() {
     let chosen = [SessionLabel(named: "release")]
     var first = Attempt.next(after: nil, place: .ownFolder, project: nil, labels: chosen, chosen: nil, target: a)
@@ -325,6 +324,21 @@ func aRetryResumesTheRequestItFirstSent() {
     #expect(retry == first)
     let bare = Attempt.next(after: first, place: .ownFolder, project: nil, chosen: nil, target: a)
     #expect(bare.id != first.id && bare.labels == nil, "none is no field, not an empty list")
+}
+
+/// Two labels can have the same display name while identifying distinct
+/// migrated projects. The picker toggles them by ID, not by name.
+@Test func changingToAnotherLabelWithTheSameNameIsAnotherStart() {
+    let left = SessionLabel(id: "project:" + String(repeating: "a", count: 32), name: "release")
+    let right = SessionLabel(id: "project:" + String(repeating: "b", count: 32), name: "release")
+    let first = Attempt.next(after: nil, place: .ownFolder, project: nil, labels: [left], chosen: a, target: a)
+    let changed = Attempt.next(after: first, place: .ownFolder, project: nil, labels: [right], chosen: a, target: a)
+    #expect(changed.id != first.id)
+    #expect(changed.labels == [right])
+    let added = Attempt.next(after: first, place: .ownFolder, project: nil, labels: [left, right], chosen: a, target: a)
+    #expect(added.id != first.id)
+    #expect(added.labels == [left, right])
+    #expect(added.matches(place: .ownFolder, project: nil, labels: [right, left], live: false, chosen: a))
 }
 
 /// A refusal ends an attempt only when no try of it had an unknown
