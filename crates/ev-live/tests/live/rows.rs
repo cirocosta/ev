@@ -763,6 +763,61 @@ fn an_async_question_card_is_a_row_that_its_reply_updates() {
     assert_eq!(replied.questions_waiting, 0);
 }
 
+#[test]
+fn a_card_the_assistant_answered_says_so() {
+    let question = "fedcba9876543210fedcba9876543210";
+    let at = |seq: u64, kind: &str, field: &str, body: serde_json::Value| {
+        let mut value = json!({"seq": seq, "time": "2026-11-29T00:00:00Z", "type": kind});
+        value[field] = body;
+        event(value)
+    };
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(vec![
+        at(1, "session", "session", json!({"id": "s", "cwd": "/w"})),
+        at(2, "turn.start", "turn_start", json!({"id": "t"})),
+        at(
+            3,
+            "message",
+            "message",
+            json!({"role": "user", "text": "draft it"}),
+        ),
+        at(
+            4,
+            "message",
+            "message",
+            json!({"role": "assistant", "tool_calls": [
+            {"id": "c", "name": "ask_async", "arguments": {}}]}),
+        ),
+        at(
+            5,
+            "question.async",
+            "async_question",
+            json!({"kind": "posted", "id": question, "turn": "t", "call_id": "c",
+                "questions": [{"question": "Who reads it?",
+                "options": [{"title": "Users"}, {"title": "Maintainers"}]}]}),
+        ),
+        at(
+            6,
+            "question.async",
+            "async_question",
+            json!({"kind": "operation", "question": question,
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "action": {"action": "reply", "answers": [{"options": [1]}]},
+                "origin": format!("delegated/{}/{}", "a".repeat(32), "b".repeat(32)),
+                "input": "00112233445566778899aabbccddeeff"}),
+        ),
+    ]);
+    let answer = folder
+        .snapshot(Duration::ZERO)
+        .rows
+        .iter()
+        .find_map(|row| match &*row.body {
+            RowBody::AsyncQuestion(card) => Some(card.queries[0].answer.to_string()),
+            _ => None,
+        });
+    assert_eq!(answer.as_deref(), Some("From the assistant: Maintainers"));
+}
+
 /// A turn that has shown nothing says at once that the model is on it, on
 /// the row the first thing it shows takes over.
 #[test]

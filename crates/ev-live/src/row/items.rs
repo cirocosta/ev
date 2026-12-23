@@ -477,6 +477,13 @@ pub fn build(
                 .iter()
                 .enumerate()
                 .map(|(i, query)| query_row(query, answer.as_ref().and_then(|a| a.answers.get(i))))
+                .map(|row| {
+                    if answer.as_ref().is_some_and(|a| a.delegated.is_some()) {
+                        super::entries::by_assistant(row)
+                    } else {
+                        row
+                    }
+                })
                 .collect();
             let (state, reason) = match answer {
                 None => (QuestionState::Pending, ""),

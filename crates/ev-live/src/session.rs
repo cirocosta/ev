@@ -1450,6 +1450,9 @@ fn label(input: &ev_protocol::Input) -> String {
     if cut {
         out.push_str("...");
     }
+    if ev_protocol::delegated_input_source(&input.from).is_some() {
+        out.insert_str(0, crate::FROM_ASSISTANT);
+    }
     out
 }
 

@@ -228,3 +228,21 @@ fn inline_children_cannot_replace_root_targets_even_with_identical_protocol_obje
         )
     }));
 }
+
+#[test]
+fn an_answer_the_assistant_gave_says_so() {
+    let mut feed = Feed::new("s");
+    let _ = feed.snap();
+    feed.waits("one");
+    feed.push(
+        "answer",
+        json!({"question": "qone", "answers": [{"text": "small"}],
+            "delegated": {"session": "a".repeat(32)}}),
+    );
+    let snap = feed.snap();
+    let answer = snap.rows.iter().find_map(|r| match &*r.body {
+        RowBody::Question(q) => Some(q.queries[0].answer.to_string()),
+        _ => None,
+    });
+    assert_eq!(answer.as_deref(), Some("From the assistant: small"));
+}

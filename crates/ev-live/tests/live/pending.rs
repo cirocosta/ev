@@ -273,3 +273,18 @@ fn a_long_input_is_cut_to_its_first_lines() {
     wait_for("the row", || rig.pending().len() == 1);
     assert_eq!(&*rig.slot.load().pending[0].text, "one\ntwo\nthree...");
 }
+
+#[test]
+fn a_queued_input_the_assistant_wrote_says_so() {
+    let rig = rig();
+    let from = format!("delegated/{}/{}", "a".repeat(32), "b".repeat(32));
+    rig.record(
+        "input",
+        &json!({"id": "theirs", "text": "report what is left", "mode": "queue", "from": from}),
+    );
+    wait_for("the queued row", || rig.pending().len() == 1);
+    assert_eq!(
+        &*rig.slot.load().pending[0].text,
+        "From the assistant: report what is left"
+    );
+}

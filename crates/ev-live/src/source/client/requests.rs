@@ -275,6 +275,7 @@ async fn send(
                 question,
                 answers,
                 reason: String::new(),
+                delegated: None,
             };
             transport.answer(session, &answer).await
         }
