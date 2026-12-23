@@ -64,8 +64,6 @@ pub struct PeerSummary {
     pub cwd: String,
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
     pub updated: String,
     pub last_seq: u64,

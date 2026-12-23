@@ -310,17 +310,12 @@ impl Session {
                     .peer_list(&machine, request.after, request.limit, cancel)?
             };
             let filter = ListFilter::new(request);
-            let mut unknown = 0;
-            list.sessions
-                .retain(|summary| filter.select(summary, !machine.is_empty(), &mut unknown));
+            list.sessions.retain(|summary| filter.select(summary));
             for summary in &mut list.sessions {
                 summary.machine.clone_from(&machine);
             }
             let mut value = json!(list);
             value["scope"] = json!("machine");
-            if unknown != 0 {
-                value["project_filter_unknown"] = json!(unknown);
-            }
             return Ok(value);
         }
         let tree = self.tree(cancel);
@@ -329,7 +324,6 @@ impl Session {
             .min(tree.members.len());
         let end = (start + request.limit).min(tree.members.len());
         let filter = ListFilter::new(request);
-        let mut unknown = 0;
         let sessions: Vec<Value> = tree.members[start..end]
             .iter()
             .filter_map(|member| match self.peer_page(member, 0, 0, cancel) {
@@ -337,19 +331,15 @@ impl Session {
                     let mut summary = page.session;
                     summary.children.clear();
                     summary.machine.clone_from(&member.machine);
-                    filter.select(&summary, !member.machine.is_empty(), &mut unknown).then(|| json!(summary))
+                    filter.select(&summary).then(|| json!(summary))
                 }
                 Err(error) => Some(json!({"session":member.session,"machine":member.machine,"error":error.message})),
             })
             .collect();
-        let mut value = json!({
+        Ok(json!({
             "scope":"tree","verified":tree.verified,"root":tree.root,"sessions":sessions,
             "next_after":end,"has_more":end < tree.members.len(),"note":tree.note,
-        });
-        if unknown != 0 {
-            value["project_filter_unknown"] = json!(unknown);
-        }
-        Ok(value)
+        }))
     }
 
     fn archive_preview(
@@ -1086,26 +1076,14 @@ impl<'a> ListFilter<'a> {
         }
     }
 
-    fn select(&self, summary: &peer::PeerSummary, remote: bool, unknown: &mut usize) -> bool {
-        let matches_other_filters = self
-            .request
+    fn select(&self, summary: &peer::PeerSummary) -> bool {
+        self.request
             .status
             .is_none_or(|status| summary.status == status.as_str())
             && self.cutoff.is_none_or(|cutoff| {
                 chrono::DateTime::parse_from_rfc3339(&summary.updated)
                     .is_ok_and(|updated| updated <= cutoff)
-            });
-        if !matches_other_filters {
-            return false;
-        }
-        let Some(project) = &self.request.project else {
-            return true;
-        };
-        if remote && summary.project.is_none() {
-            // An older peer omits the field even for assigned sessions.
-            *unknown += 1;
-        }
-        summary.project.as_ref() == Some(project)
+            })
     }
 }
 
@@ -1116,22 +1094,6 @@ fn tool_error(error: ev_tools::ToolError) -> SessionError {
 #[cfg(test)]
 mod effect_tests {
     use super::*;
-
-    #[test]
-    fn project_filter_distinguishes_matches_from_missing_remote_data() {
-        let request = args::parse_list(&json!({"project":"release","status":"idle"})).unwrap();
-        let filter = ListFilter::new(&request);
-        let mut peer: peer::PeerSummary = serde_json::from_value(json!({"status":"idle"})).unwrap();
-        let mut unknown = 0;
-        assert!(!filter.select(&peer, true, &mut unknown));
-        assert!(!filter.select(&peer, false, &mut unknown));
-        assert_eq!(unknown, 1);
-        peer.project = Some("release".into());
-        assert!(filter.select(&peer, true, &mut unknown));
-        peer.status = "running".into();
-        assert!(!filter.select(&peer, true, &mut unknown));
-        assert_eq!(unknown, 1);
-    }
 
     #[test]
     fn a_json_prefix_is_the_longest_that_encodes_within_its_room() {

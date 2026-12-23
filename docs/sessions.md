@@ -116,11 +116,9 @@ approval shows at most 4 KiB.
 
 ### Inspect sessions on demand
 
-Ask the assistant to list sessions by project ID, status, or age since
-the last journal update. A filtered page can be empty even when another
-page exists; continue from `next_after` while `has_more` is true.
-`project_filter_unknown` counts remote candidates without project data,
-which may include matches on older servers.
+Ask the assistant to list sessions by status or age since the last
+journal update. A filtered page can be empty even when another page
+exists; continue from `next_after` while `has_more` is true.
 
 `session_inspect` takes an exact session ID on the same server. It follows
 the same verified-tree and `approvals.sessions.read_outside_tree` rules as

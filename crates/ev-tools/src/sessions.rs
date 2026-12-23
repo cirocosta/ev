@@ -92,7 +92,6 @@ pub struct ListRequest {
     pub machine: String,
     pub after: u64,
     pub limit: usize,
-    pub project: Option<String>,
     pub status: Option<ListStatus>,
     pub older_than_seconds: Option<u32>,
 }
@@ -219,7 +218,6 @@ pub fn parse_list(value: &Value) -> Result<ListRequest> {
         machine: String,
         after: u64,
         limit: Option<usize>,
-        project: Option<String>,
         status: Option<ListStatus>,
         older_than_seconds: Option<u32>,
     }
@@ -230,15 +228,6 @@ pub fn parse_list(value: &Value) -> Result<ListRequest> {
     } else {
         return Err(ToolError("session_list arguments must be an object".into()));
     };
-    if args
-        .project
-        .as_ref()
-        .is_some_and(|p| p.is_empty() || p.len() > 255 || p.chars().any(char::is_control))
-    {
-        return Err(ToolError(
-            "project must be a nonempty project ID of at most 255 bytes".into(),
-        ));
-    }
     check_machine(&args.machine)?;
     let scope = match args.scope.as_str() {
         "" | "tree" => Scope::Tree,
@@ -255,7 +244,6 @@ pub fn parse_list(value: &Value) -> Result<ListRequest> {
         machine: args.machine.trim().to_owned(),
         after: args.after,
         limit: limit(args.limit)?,
-        project: args.project,
         status: args.status,
         older_than_seconds: args.older_than_seconds,
     })
@@ -514,8 +502,8 @@ pub fn definitions() -> Vec<ToolSpec> {
         ),
         spec(
             LIST,
-            "Passively list sessions without loading or waking them. scope=tree (default) lists your verified task tree on every machine. scope=machine lists all sessions of one machine under approvals.sessions.list_machine (default allow; ask requires human approval even in full-access; deny blocks it). Filters apply to the candidate page (project is an exact ID; age is since last journal update). Continue from next_after when has_more is true, even if no rows match.",
-            json!({"scope":{"type":"string","enum":["tree","machine"]},"machine":target,"after":after,"limit":limit,"project":{"type":"string","minLength":1,"maxLength":255},"status":{"type":"string","enum":["closed","provisioning","approval","question","running","idle"]},"older_than_seconds":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
+            "Passively list sessions without loading or waking them. scope=tree (default) lists your verified task tree on every machine. scope=machine lists all sessions of one machine under approvals.sessions.list_machine (default allow; ask requires human approval even in full-access; deny blocks it). Filters apply to the candidate page (age is since last journal update). Continue from next_after when has_more is true, even if no rows match.",
+            json!({"scope":{"type":"string","enum":["tree","machine"]},"machine":target,"after":after,"limit":limit,"status":{"type":"string","enum":["closed","provisioning","approval","question","running","idle"]},"older_than_seconds":{"type":"integer","minimum":0,"maximum":u32::MAX}}),
             &[],
         ),
         spec(
@@ -586,10 +574,7 @@ mod tests {
         assert!(parse_inspect(&json!([session])).is_err());
         assert!(parse_inspect(&json!({"session":session,"claim":true})).is_err());
         assert!(parse_inspect(&json!({"session":"last"})).is_err());
-        let filters =
-            parse_list(&json!({"project":"release","status":"idle","older_than_seconds":60}))
-                .unwrap();
-        assert_eq!(filters.project.as_deref(), Some("release"));
+        let filters = parse_list(&json!({"status":"idle","older_than_seconds":60})).unwrap();
         assert_eq!(filters.status, Some(ListStatus::Idle));
         assert_eq!(filters.older_than_seconds, Some(60));
         assert!(parse_list(&json!([])).is_err());

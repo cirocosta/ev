@@ -557,10 +557,6 @@ fn info_summary(info: &Value) -> PeerSummary {
         ),
         cwd: ev_tools::cap_at(text(info, "cwd"), 2048),
         status: text(info, "status").into(),
-        project: info["project_id"]
-            .as_str()
-            .filter(|p| p.len() <= 255)
-            .map(str::to_owned),
         parent: serde_json::from_value(info["parent"].clone())
             .ok()
             .flatten(),
