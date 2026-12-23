@@ -279,6 +279,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one schedule's whole life
     fn runner_dispatches_authorized_schedule() {
         use crate::tests::{Script, private_config};
         use crate::{Manager, Settings, lock, new_id};
@@ -409,9 +410,9 @@ mod tests {
         );
         manager.shutdown().unwrap();
         let reopened = Manager::open(config).unwrap();
-        assert!(reopened.loaded_infos().is_empty());
+        assert_eq!(reopened.loaded_infos().len(), 0);
         assert_eq!(reopened.interval_history(&runs), observations);
-        assert!(reopened.loaded_infos().is_empty());
+        assert_eq!(reopened.loaded_infos().len(), 0);
         reopened.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }

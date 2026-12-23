@@ -2190,13 +2190,13 @@ async fn schedule_status_is_authenticated_and_read_only() {
     assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
     network.sessions.shutdown().unwrap();
     let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
-    store.create(2000000000, 60, 1).unwrap();
+    store.create(2_000_000_000, 60, 1).unwrap();
     let before = store.read().unwrap();
     let response = request(app.clone(), "GET", &path, "").await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = value(response).await;
     assert_eq!(body["id"], id);
-    assert_eq!(body["interval"]["next_due"], 2000000000_i64);
+    assert_eq!(body["interval"]["next_due"], 2_000_000_000_i64);
     assert_eq!(body["bound"], false);
     assert_eq!(store.read().unwrap(), before);
     app.sessions.shutdown().unwrap();
@@ -2208,7 +2208,7 @@ async fn schedule_pause_is_authenticated_and_revision_guarded() {
     let id = "c".repeat(32);
     let path = format!("/v1/schedules/{id}/pause");
     let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
-    store.create(2000000000, 60, 2).unwrap();
+    store.create(2_000_000_000, 60, 2).unwrap();
     let before = store.read().unwrap().unwrap();
     assert_eq!(
         request(app.clone(), "POST", &path, r#"{"revision":1}"#)
@@ -2342,7 +2342,7 @@ async fn schedule_cancel_checks_revision_and_revokes() {
     let id = "b".repeat(32);
     let path = format!("/v1/schedules/{id}/cancel");
     let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
-    store.create(2000000000, 60, 2).unwrap();
+    store.create(2_000_000_000, 60, 2).unwrap();
     let record = store.read().unwrap().unwrap();
     store
         .grant(
@@ -2350,7 +2350,7 @@ async fn schedule_cancel_checks_revision_and_revokes() {
             "test".into(),
             "a".repeat(32),
             "b".repeat(32),
-            2000000000,
+            2_000_000_000,
             1,
         )
         .unwrap();
@@ -2468,6 +2468,7 @@ async fn schedule_revise_is_authenticated_revision_guarded_and_replayable() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // every refusal, then the grant
 async fn schedule_creation_requires_the_observed_assistant() {
     let (_root, app) = fixture(true);
     // a schedule may last a year at most, so these follow the clock.

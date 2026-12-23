@@ -1223,8 +1223,8 @@ mod tests {
             (0, "ok".to_string(), "b".repeat(32), "c".repeat(32), 10),
             (10, " ".to_string(), "b".repeat(32), "c".repeat(32), 10),
             (10, "x".repeat(65537), "b".repeat(32), "c".repeat(32), 10),
-            (10, "ok".to_string(), "".into(), "c".repeat(32), 10),
-            (10, "ok".to_string(), "b".repeat(32), "".into(), 10),
+            (10, "ok".to_string(), String::new(), "c".repeat(32), 10),
+            (10, "ok".to_string(), "b".repeat(32), String::new(), 10),
             (10, "ok".to_string(), "b".repeat(32), "c".repeat(32), 0),
         ] {
             assert!(
@@ -1316,7 +1316,7 @@ mod tests {
         guard.complete(&binding, None).unwrap();
         assert!(store.expired_binding_guard(&binding, 10).is_err());
         let record = store.read().unwrap().unwrap();
-        assert!(record.history.is_empty());
+        assert_eq!(record.history.len(), 0);
         let next = store
             .bind(
                 &record,

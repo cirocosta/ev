@@ -44,12 +44,7 @@ impl Session {
         revision: u64,
         now: i64,
     ) -> std::result::Result<Admission, IntervalDispatchError> {
-        let mut record = store
-            .read()
-            .map_err(IntervalDispatchError::Store)?
-            .ok_or_else(|| {
-                IntervalDispatchError::Store(ev_store::Error::Conflict("missing schedule".into()))
-            })?;
+        let mut record = read_schedule(store)?;
         if let Some(binding) = &record.bound
             && binding
                 .occurrence
@@ -88,14 +83,7 @@ impl Session {
             if let Some(receipt) = receipt {
                 return Ok(receipt);
             }
-            record = store
-                .read()
-                .map_err(IntervalDispatchError::Store)?
-                .ok_or_else(|| {
-                    IntervalDispatchError::Store(ev_store::Error::Conflict(
-                        "missing schedule".into(),
-                    ))
-                })?;
+            record = read_schedule(store)?;
         }
         let (record, binding, revision) = if let Some(binding) = &record.bound {
             if binding.session != self.id() || binding.incarnation != incarnation {
@@ -130,14 +118,7 @@ impl Session {
                     incarnation.to_owned(),
                 )
                 .map_err(IntervalDispatchError::Store)?;
-            let record = store
-                .read()
-                .map_err(IntervalDispatchError::Store)?
-                .ok_or_else(|| {
-                    IntervalDispatchError::Store(ev_store::Error::Conflict(
-                        "missing schedule".into(),
-                    ))
-                })?;
+            let record = read_schedule(store)?;
             if bound_revision != revision {
                 return Err(IntervalDispatchError::Store(ev_store::Error::Conflict(
                     "schedule revision changed".into(),
@@ -529,6 +510,17 @@ pub(crate) fn check_input_turn(owner: &Inner, input: &Input) -> Result<()> {
         return Err(SessionError::steer_turn_mismatch());
     }
     Ok(())
+}
+
+fn read_schedule(
+    store: &ev_store::interval::Store,
+) -> std::result::Result<ev_store::interval::Record, IntervalDispatchError> {
+    store
+        .read()
+        .map_err(IntervalDispatchError::Store)?
+        .ok_or_else(|| {
+            IntervalDispatchError::Store(ev_store::Error::Conflict("missing schedule".into()))
+        })
 }
 
 /// Refuse a compaction request that could only fail or repeat one. The
@@ -934,6 +926,7 @@ mod idle_tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // each step builds on the last
     fn idle_submission_replays_while_busy_and_rejects_new_input() {
         let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
         std::fs::create_dir(&root).unwrap();
