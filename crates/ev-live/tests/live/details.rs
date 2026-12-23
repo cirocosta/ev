@@ -314,14 +314,10 @@ fn another_clients_control_refuses_a_goal_change_and_nothing_is_claimed() {
     hub.shutdown();
 }
 
-fn refreshed(
-    hub: &Hub,
-    key: &SessionKey,
-    replace: Option<ev_protocol::Edited>,
-) -> Result<Refreshed, RequestError> {
+fn refreshed(hub: &Hub, key: &SessionKey) -> Result<Refreshed, RequestError> {
     let (tx, rx) = mpsc::channel();
     let caller = std::thread::current().id();
-    hub.refresh_label(key, replace, move |answer| {
+    hub.refresh_label(key, move |answer| {
         assert_ne!(std::thread::current().id(), caller, "never the caller's");
         let _ = tx.send(answer);
     });
@@ -335,9 +331,8 @@ fn a_label_refresh_posts_to_the_label_route_and_returns_the_label() {
         "s1",
         json!({"title": "Fresh", "summary": "Sum", "state": "done"}),
     );
-    let done = refreshed(&hub, &key, None).expect("refreshed");
+    let done = refreshed(&hub, &key).expect("refreshed");
     assert_eq!(done.label.title, "Fresh");
-    assert_eq!(done.title_reset, Ok(()));
     let label = server.seen_where("POST", "/v1/sessions/s1/label");
     assert_eq!(label.len(), 1);
     assert_eq!(label[0].client, "test-client");
@@ -345,59 +340,20 @@ fn a_label_refresh_posts_to_the_label_route_and_returns_the_label() {
     assert_eq!(
         server.commands("s1"),
         Vec::<Value>::new(),
-        "no reset asked for"
+        "refresh does not edit the title"
     );
     hub.shutdown();
 }
 
 #[test]
-fn a_refresh_that_replaces_the_title_clears_it_once_the_label_is_new() {
-    let (server, hub, key) = rig();
-    let title = ev_protocol::Edited {
-        text: "Mine".into(),
-        client: "c".into(),
-        time: None,
-    };
-    let done = refreshed(&hub, &key, Some(title)).expect("refreshed");
-    assert_eq!(done.title_reset, Ok(()));
-    // the label first, then the reset, which names the title it replaces.
-    let order: Vec<String> = server
-        .seen()
-        .into_iter()
-        .filter(|s| s.method == "POST")
-        .map(|s| s.path)
-        .collect();
-    assert_eq!(order, ["/v1/sessions/s1/label", "/v1/sessions/s1/commands"]);
-    assert_eq!(
-        server.commands("s1")[0],
-        json!({"type": "meta.change", "title": "",
-            "expect": {"title": {"text": "Mine", "client": "c", "time": null}}})
-    );
-    // a refused reset leaves the new label and says why the title stays.
-    server.fault([Fault::Refuse(409, "conflict")]);
-    let title = ev_protocol::Edited {
-        text: "Newer".into(),
-        client: "c".into(),
-        time: None,
-    };
-    let done = refreshed(&hub, &key, Some(title)).expect("the label is new");
-    let why = done.title_reset.unwrap_err().to_string();
-    assert!(
-        why.starts_with("AI label refreshed, but could not replace the custom title"),
-        "{why}"
-    );
-    hub.shutdown();
-}
-
-#[test]
-fn a_refresh_the_server_refuses_fails_without_a_reset() {
+fn a_refresh_the_server_refuses_returns_the_error() {
     let (server, hub, _key) = rig();
     let missing = SessionKey::new("local", "nope");
-    let error = refreshed(&hub, &missing, None).unwrap_err();
+    let error = refreshed(&hub, &missing).unwrap_err();
     assert!(error.to_string().contains("no such session"), "{error}");
     let unknown = SessionKey::new("nowhere", "s1");
     assert!(
-        refreshed(&hub, &unknown, None)
+        refreshed(&hub, &unknown)
             .unwrap_err()
             .to_string()
             .contains("nowhere")

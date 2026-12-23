@@ -459,14 +459,10 @@ impl GoalCommand {
     }
 }
 
-/// What a refresh of the label came to: the label the server wrote, and
-/// whether the custom title it was asked to replace was cleared.
+/// the label the server wrote on refresh.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Refreshed {
     pub label: Arc<ev_client::Label>,
-    /// `Ok` when no title reset was asked for. The label was refreshed
-    /// either way: a failed reset says why the custom title stays.
-    pub title_reset: Result<(), RequestError>,
 }
 
 /// How a submitted input meets a turn that runs: the composer's Enter

@@ -1457,22 +1457,14 @@ impl Hub {
     /// with the label the server wrote, from a runtime thread. It returns
     /// at once, and it is not a command: it is not queued behind the
     /// session's commands (a model's call takes minutes), needs no
-    /// control, and has no request id. With `replace_title`, the custom
-    /// title the caller saw (`SessionFacts::meta_title` and its
-    /// `Edited` record are in the transcript's state), a successful
-    /// refresh also clears it unless a newer one replaced it meanwhile;
-    /// see [`Refreshed::title_reset`]. The new label shows in the
+    /// control, and has no request id. the new label shows in the
     /// snapshot's facts when the server's event arrives.
     pub fn refresh_label(
         &self,
         session: &SessionKey,
-        replace_title: Option<ev_protocol::Edited>,
         done: impl FnOnce(Result<Refreshed, RequestError>) + Send + 'static,
     ) {
-        let future = self
-            .inner
-            .source
-            .refresh_label(session.clone(), replace_title);
+        let future = self.inner.source.refresh_label(session.clone());
         self.inner.handle.spawn(async move { done(future.await) });
     }
 

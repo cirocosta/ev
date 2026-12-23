@@ -1026,41 +1026,19 @@ pub(super) async fn question(
         .map_err(|error| RequestError::new(&client_error_text(&error)))
 }
 
-/// Regenerates the label of `session`, and clears the custom title that
-/// the caller asked to replace once the label is new.
+/// regenerates the label of `session`.
 pub(super) async fn refresh_label(
     inner: Arc<Inner>,
     session: SessionKey,
-    replace_title: Option<ev_protocol::Edited>,
 ) -> Result<Refreshed, RequestError> {
     let transport = transport_of(&inner, &session.machine).await?;
     let label = transport
         .refresh_label(&session.id)
         .await
         .map_err(|error| RequestError::new(&client_error_text(&error)))?;
-    let title_reset = match replace_title {
-        None => Ok(()),
-        Some(title) => {
-            let reset = command::Meta {
-                title: Some(String::new()),
-                expect: Some(command::ExpectTitle { title: Some(title) }.into()),
-                ..command::Meta::default()
-            };
-            transport
-                .set_meta(&session.id, &reset)
-                .await
-                .map_err(|error| {
-                    RequestError::new(&format!(
-                        "AI label refreshed, but could not replace the custom title: {}",
-                        client_error_text(&error)
-                    ))
-                })
-        }
-    };
     inner.wake_listings();
     Ok(Refreshed {
         label: Arc::new(label),
-        title_reset,
     })
 }
 

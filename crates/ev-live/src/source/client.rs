@@ -423,13 +423,8 @@ impl Source for ClientSource {
     fn refresh_label(
         &self,
         session: SessionKey,
-        replace_title: Option<ev_protocol::Edited>,
     ) -> BoxFuture<'static, Result<Refreshed, RequestError>> {
-        Box::pin(requests::refresh_label(
-            Arc::clone(&self.inner),
-            session,
-            replace_title,
-        ))
+        Box::pin(requests::refresh_label(Arc::clone(&self.inner), session))
     }
 
     fn upload(

@@ -574,16 +574,13 @@ pub trait Source: Send + Sync + 'static {
     }
 
     /// Regenerates the AI title and summary of `session` (a call that
-    /// takes a model's time, so the future may run for minutes). With
-    /// `replace_title`, the custom title the caller saw, a successful
-    /// refresh also clears it, unless a newer one replaced it meanwhile.
+    /// takes a model's time, so the future may run for minutes).
     /// A source that has no labels keeps this default, which refuses.
     fn refresh_label(
         &self,
         session: SessionKey,
-        replace_title: Option<ev_protocol::Edited>,
     ) -> BoxFuture<'static, Result<Refreshed, RequestError>> {
-        let _ = (session, replace_title);
+        let _ = session;
         Box::pin(async { Err(RequestError::new("this source writes no labels")) })
     }
 

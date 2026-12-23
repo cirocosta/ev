@@ -458,7 +458,7 @@ impl Desk {
             d.set_refreshing(true);
         }
         let reply = key.clone();
-        self.wiring.hub().refresh_label(key, None, move |answer| {
+        self.wiring.hub().refresh_label(key, move |answer| {
             let answer = answer.map(drop).map_err(|e| e.to_string());
             inbox.push(Mail::Refreshed(serial, reply, answer), &waker);
         });
