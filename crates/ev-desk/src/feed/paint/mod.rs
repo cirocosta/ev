@@ -646,11 +646,6 @@ fn has_text_gutter(body: &RowBody) -> bool {
         )
 }
 
-/// The chevron of a row that folds.
-pub fn chevron(open: bool) -> &'static str {
-    if open { "\u{25BE}" } else { "\u{25B8}" }
-}
-
 /// How many lines `text` takes in `width` pixels at `per_char` pixels a
 /// character, counting bytes and no shaping.
 pub fn lines_guess(text: &str, width: f32, per_char: f32) -> f32 {

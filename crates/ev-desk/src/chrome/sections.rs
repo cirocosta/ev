@@ -1196,9 +1196,6 @@ fn goal(
     ui.label(Id::new("objective"), &goal.objective, &look.text, true);
 }
 
-/// A goal's button, on the button component: Ghost, so that three of
-/// them in a row stay quiet; disabled while a change of the goal is on its
-/// way.
 /// A section with nothing in it: its words in the faint ink and its action
 /// as a ghost button on the same line.
 fn empty_line(ui: &mut Ui, look: &Look, text: &str, label: &str, on: impl FnOnce()) {
@@ -1219,6 +1216,9 @@ fn empty_line(ui: &mut Ui, look: &Look, text: &str, label: &str, on: impl FnOnce
     }
 }
 
+/// A goal's button, on the button component: Ghost, so that three of
+/// them in a row stay quiet; disabled while a change of the goal is on its
+/// way.
 pub(super) fn action(
     ui: &mut Ui,
     look: &Look,
