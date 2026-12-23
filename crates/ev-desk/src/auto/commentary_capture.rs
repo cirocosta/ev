@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
 use ev_live::row::RowBody;
 use serde_json::json;
 
@@ -157,7 +156,7 @@ fn click_fold(window: &mut Window, id: u64) {
         row.rect.x + hit.x + hit.w / 2.0,
         row.rect.y + hit.y + hit.h / 2.0,
     );
-    click(window, point);
+    window.click_at(point);
 }
 
 fn check_grid(window: &mut Window, narrow: bool) -> (u64, u64) {
@@ -382,7 +381,7 @@ fn present(
     if let Some(directory) = directory {
         window.save(directory, "collapsed");
     }
-    click(&mut window, point);
+    window.click_at(point);
     let expanded = visible(&mut window);
     assert!(expanded.contains(&group));
     assert!(calls.iter().all(|call| expanded.contains(call)));
@@ -390,18 +389,4 @@ fn present(
         window.save(directory, "expanded");
     }
     window
-}
-
-fn click(window: &mut Window, point: (f32, f32)) {
-    for kind in [PointerKind::Down, PointerKind::Up] {
-        window.send(Event::Pointer(Pointer {
-            kind,
-            position: point,
-            button: Some(Button::Left),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        }));
-        window.draw();
-    }
 }

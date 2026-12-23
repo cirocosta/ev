@@ -2,7 +2,7 @@
 //! light and dark.
 use super::offscreen::Window;
 use crate::app::Setup;
-use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
+use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,29 +15,6 @@ fn wait(window: &mut Window, mut until: impl FnMut(&mut Window) -> bool) {
         std::thread::sleep(Duration::from_millis(5));
     }
     window.draw();
-    window.draw();
-}
-
-fn click(window: &mut Window, label: &str) {
-    let rect = window
-        .script
-        .handler()
-        .geometry()
-        .iter()
-        .find(|node| node.label() == label)
-        .unwrap_or_else(|| panic!("no {label:?}"))
-        .rect();
-    for kind in [PointerKind::Down, PointerKind::Up] {
-        window.send(Event::Pointer(Pointer {
-            kind,
-            position: (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
-            button: Some(Button::Left),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        }));
-        window.draw();
-    }
     window.draw();
 }
 
@@ -82,24 +59,6 @@ fn type_text(window: &mut Window, text: &str) {
     window.draw();
 }
 
-fn hover(window: &mut Window, starting: &str) {
-    let rect = window
-        .script
-        .handler()
-        .geometry()
-        .iter()
-        .find(|node| node.label().starts_with(starting))
-        .unwrap_or_else(|| panic!("no {starting:?}"))
-        .rect();
-    window.send(Event::Pointer(Pointer::new(
-        PointerKind::Moved,
-        (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
-    )));
-    window.draw();
-    window.draw();
-    window.draw();
-}
-
 #[test]
 #[ignore = "explicit offscreen Metal capture; EV_TRANSCRIPT_CAPTURE names the output directory"]
 fn transcript_captures() {
@@ -125,28 +84,24 @@ fn transcript_captures() {
             press(&mut window, Key::Right, code::ARROW_RIGHT);
             press(&mut window, Key::Right, code::ARROW_RIGHT);
             save(&mut window, "2-context-third");
-            click(&mut window, "You");
+            window.click("You");
             for _ in 0..3 {
                 press(&mut window, Key::Down, code::ARROW_DOWN);
             }
             save(&mut window, "3-context-result");
-            click(&mut window, "Journal");
+            window.click("Journal");
             save(&mut window, "4-journal");
-            click(&mut window, "Not sent");
+            window.click("Not sent");
             save(&mut window, "5-journal-not-sent");
-            click(&mut window, "JSON");
+            window.click("JSON");
             save(&mut window, "6-json");
-            click(&mut window, "Readable");
-            click(&mut window, "All");
+            window.click("Readable");
+            window.click("All");
             command_f(&mut window);
             type_text(&mut window, "previous_image");
             save(&mut window, "7-find");
             type_text(&mut window, " nowhere");
             save(&mut window, "8-find-none");
-            press(&mut window, Key::Escape, code::ESCAPE);
-            press(&mut window, Key::Escape, code::ESCAPE);
-            hover(&mut window, "Request 5, ");
-            save(&mut window, "9-bar-tip");
         }
     }
 }

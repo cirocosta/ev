@@ -6,7 +6,7 @@ use crate::{
     staged_feed::{self, Journal},
     timeline::Mode,
 };
-use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
+use ev_host::{Event, Modifiers, Pointer, PointerKind};
 use ev_ui::Role;
 use serde_json::json;
 use std::{
@@ -54,18 +54,8 @@ fn wait_for(window: &mut Window, label: &str) -> (f32, f32) {
 }
 
 fn click(window: &mut Window, label: &str) {
-    let position = wait_for(window, label);
-    for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
-        window.send(Event::Pointer(Pointer {
-            kind,
-            position,
-            button: Some(Button::Left),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        }));
-        window.draw();
-    }
+    let at = wait_for(window, label);
+    window.click_at(at);
 }
 
 fn overlap(count: usize, dominant: bool) -> String {

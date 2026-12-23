@@ -2,7 +2,6 @@
 //! clean, a worktree tab and a commit tab, wide and narrow, light and dark.
 use super::offscreen::Window;
 use crate::app::Setup;
-use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
 use ev_live::{Batch, BoxFuture, DirectoryUpdate, RequestError, SessionKey, Source};
 use ev_protocol::git_review::{
     Answer, ChangeGroup, Commit, File, FileStatus, History, Operation, Patch, Query, Repository,
@@ -263,25 +262,7 @@ fn settle(window: &mut Window) {
 }
 
 fn click(window: &mut Window, label: &str) {
-    let rect = window
-        .script
-        .handler()
-        .geometry()
-        .iter()
-        .find(|node| node.label() == label)
-        .unwrap_or_else(|| panic!("no {label:?}"))
-        .rect();
-    for kind in [PointerKind::Down, PointerKind::Up] {
-        window.send(Event::Pointer(Pointer {
-            kind,
-            position: (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
-            button: Some(Button::Left),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        }));
-        window.draw();
-    }
+    window.click(label);
     settle(window);
 }
 

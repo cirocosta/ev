@@ -421,13 +421,6 @@ impl Expanded {
         self.layout = Some(layout);
         true
     }
-
-    #[cfg(all(test, target_os = "macos"))]
-    pub(crate) fn waiting(&self) -> bool {
-        self.layout
-            .as_ref()
-            .is_some_and(|layout| layout.awaiting_worker)
-    }
 }
 
 impl super::MdPreview {

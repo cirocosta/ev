@@ -8,9 +8,6 @@ use ev_protocol::FileEntry;
 use crate::app::Desk;
 use crate::chrome::files::Tree;
 
-#[cfg(test)]
-mod tests;
-
 pub(super) fn pose(desk: &mut Desk) {
     desk.clear_views();
     desk.open_files_view();

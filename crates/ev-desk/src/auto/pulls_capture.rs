@@ -2,7 +2,7 @@
 //! and failure, the Changes tab, wide and narrow, light and dark.
 use super::offscreen::Window;
 use crate::app::Setup;
-use ev_host::{Button, Event, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit};
+use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
 use ev_live::{
     Batch, BoxFuture, DirectoryUpdate, RequestError, SessionKey, Source,
     github_pulls::{ConversationFailure, ConversationFailureKind, Reply, Request, Scope},
@@ -271,37 +271,16 @@ fn settle(window: &mut Window) {
 }
 
 /// Clicks the last node with `label`, when there is one.
+/// Clicks the last widget named `label`, if there is one, and moves the
+/// pointer out of the way.
 fn click(window: &mut Window, label: &str) -> bool {
-    let Some(rect) = window
-        .script
-        .handler()
-        .geometry()
-        .iter()
-        .filter(|node| node.label() == label)
-        .last()
-        .map(|node| node.rect())
-    else {
+    let geometry = window.script.handler().geometry();
+    let node = geometry.iter().filter(|node| node.label() == label).last();
+    let Some(rect) = node.map(|node| node.rect()) else {
         return false;
     };
-    for kind in [PointerKind::Down, PointerKind::Up] {
-        window.send(Event::Pointer(Pointer {
-            kind,
-            position: (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
-            button: Some(Button::Left),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        }));
-        window.draw();
-    }
-    window.send(Event::Pointer(Pointer {
-        kind: PointerKind::Moved,
-        position: (1.0, 1.0),
-        button: None,
-        clicks: 0,
-        modifiers: Modifiers::NONE,
-        time: ev_host::Time::default(),
-    }));
+    window.click_at((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+    window.send(Event::Pointer(Pointer::new(PointerKind::Moved, (1.0, 1.0))));
     settle(window);
     true
 }

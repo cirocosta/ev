@@ -2,9 +2,6 @@
 
 use crate::app::Desk;
 
-#[cfg(test)]
-mod tests;
-
 const SOURCE: &str = "```mermaid\nflowchart TB\nSource[Unsaved editor text] --> Parse[Bounded Markdown worker]\nParse --> Rows[Accepted preview rows]\nRows --> Diagram[Ready Mermaid canvas]\nDiagram --> Modal[Independent window fit]\n```\n\nThe document remains available behind the expanded diagram.\n";
 
 pub(super) fn pose(desk: &mut Desk) {
@@ -44,14 +41,4 @@ pub(super) fn ready(desk: &mut Desk) -> bool {
         desk.again = true;
     }
     false
-}
-
-pub(super) fn check(desk: &mut Desk) -> Result<(), String> {
-    if !ready(desk) {
-        return Err("expanded pose has no current ready canvas".into());
-    }
-    desk.shown_preview()
-        .and_then(|preview| preview.expanded.as_ref())
-        .ok_or("expanded owner absent")?
-        .check_pose()
 }

@@ -2,7 +2,6 @@
 use super::offscreen::Window;
 use crate::app::Setup;
 use crate::mention::Mention;
-use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
 use ev_live::{Batch, BoxFuture, DirectoryUpdate, RequestError, SessionKey, Signal, Source};
 use std::path::Path;
 use std::sync::Arc;
@@ -116,28 +115,6 @@ fn wait(window: &mut Window, mut until: impl FnMut(&mut Window) -> bool) {
     }
 }
 
-fn click(window: &mut Window, label: &str) {
-    let rect = window
-        .script
-        .handler()
-        .geometry()
-        .iter()
-        .find(|node| node.label() == label)
-        .unwrap()
-        .rect();
-    for kind in [PointerKind::Down, PointerKind::Up] {
-        window.send(Event::Pointer(Pointer {
-            kind,
-            position: (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
-            button: Some(Button::Left),
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-            time: ev_host::Time::default(),
-        }));
-        window.draw();
-    }
-}
-
 #[test]
 #[ignore = "explicit offscreen Metal capture; EV_PENDING_WORKSPACE_CAPTURE names the output directory"]
 fn native_pending_workspace_captures() {
@@ -153,7 +130,7 @@ fn native_pending_workspace_captures() {
     wait(&mut window, |w| {
         !w.desk().sidebar().snapshot().machines.is_empty()
     });
-    click(&mut window, "Start");
+    window.click("Start");
     wait(&mut window, |w| {
         w.desk().pending_setup_shown("Copying volume fixtures")
     });
@@ -161,7 +138,7 @@ fn native_pending_workspace_captures() {
     source.release.notify_one();
     wait(&mut window, |w| w.desk().start_failure().is_some());
     window.save(output, "failed");
-    click(&mut window, "Retry");
+    window.click("Retry");
     wait(&mut window, |w| {
         w.desk()
             .feed()
@@ -201,13 +178,13 @@ fn live_start_captures() {
         };
         let now = ["gpt-6.1-terra", "gpt-6.2-astra", "gpt-6-luna"];
         if let Some(now) = now.iter().find(|label| shown(&window, label)) {
-            click(&mut window, now);
-            click(&mut window, &model);
+            window.click(now);
+            window.click(&model);
         }
     }
     window.save(output, "000-home");
     let began = Instant::now();
-    click(&mut window, "Start");
+    window.click("Start");
     let mut next = 0;
     while began.elapsed() < Duration::from_secs(20) {
         window.draw();

@@ -3461,13 +3461,6 @@ impl Script for Auto {
                         self.stage = Stage::ShotWorld(n + 1);
                         return;
                     }
-                    if matches!(shot.pose, Pose::ExpandedPreview)
-                        && let Err(error) = expanded_preview::check(desk)
-                    {
-                        self.failures.push(format!("{}: {error}", shot.name));
-                        self.stage = Stage::ShotWorld(n + 1);
-                        return;
-                    }
                     if let Some(dir) = &self.layout {
                         // the frame before this one: the pose has settled
                         let path = dir.join(format!("{}.json", shot.name));

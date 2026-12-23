@@ -5,7 +5,7 @@ use ev_draw::arena::Arena;
 use ev_draw::atlas::Atlas;
 use ev_draw::metal::{MetalBlocks, MetalRenderer};
 use ev_draw::text::{CoreTextShaper, ShapeCache, Shaper};
-use ev_host::{Appearance, Event, Script, WindowOptions};
+use ev_host::{Appearance, Button, Event, Pointer, PointerKind, Script, WindowOptions};
 use ev_ui::{Context, Driver, MetalPresenter, surface::Pool};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -108,6 +108,26 @@ impl Window {
 
     pub fn send(&mut self, event: Event) {
         self.script.send(self.id, event);
+    }
+
+    /// Clicks the middle of the first widget named `label`.
+    pub fn click(&mut self, label: &str) {
+        let geometry = self.script.handler().geometry();
+        let node = geometry.iter().find(|node| node.label() == label);
+        let rect = node.unwrap_or_else(|| panic!("no {label:?}")).rect();
+        self.click_at((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+    }
+
+    pub fn click_at(&mut self, at: (f32, f32)) {
+        for kind in [PointerKind::Moved, PointerKind::Down, PointerKind::Up] {
+            self.send(Event::Pointer(
+                Pointer::new(kind, at)
+                    .with_button(Button::Left)
+                    .with_clicks(1),
+            ));
+            self.draw();
+        }
+        self.draw();
     }
 
     pub fn draw(&mut self) {

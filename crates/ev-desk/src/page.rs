@@ -950,7 +950,11 @@ impl Desk {
             .facts
             .planning_pending
             .unwrap_or_else(|| snap.facts.planning.as_ref().is_some_and(|p| p.enabled));
-        let stand = snap.facts.goal.as_ref().map(|goal| crate::slash::Stand::of(goal));
+        let stand = snap
+            .facts
+            .goal
+            .as_ref()
+            .map(|goal| crate::slash::Stand::of(goal));
         let state = self.voice.state();
         let replying = tab.data.composer.replying.clone();
         let view = View {
