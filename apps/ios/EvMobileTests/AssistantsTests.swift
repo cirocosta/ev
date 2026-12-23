@@ -15,6 +15,26 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     )
 }
 
+@MainActor @Test func assistantWelcomeRequiresAnEmptyFirstOpenChapter() throws {
+    let client = ChapterStatusStub.makeClient()
+    let chapters = try rows("""
+    [{"id":"first","status":"idle","assistant":{}},
+     {"id":"later","status":"idle","assistant":{"previous":"first"}},
+     {"id":"closed","status":"closed","assistant":{}},
+     {"id":"ordinary","status":"idle"}]
+    """)
+    for info in chapters {
+        let model = SessionModel(client: client, id: info.id, info: info)
+        #expect(!model.showsAssistantWelcome, "not before replay finishes")
+        model.receive(liveFrame())
+        #expect(model.showsAssistantWelcome == (info.id == "first"))
+        if info.id == "first" {
+            model.receive(try recordedInput("first-message", seq: 1))
+            #expect(!model.showsAssistantWelcome, "not once the conversation has a message")
+        }
+    }
+}
+
 /// Each machine has its own, apart from the sessions, and an older server
 /// has none.
 @MainActor @Test func eachMachineHasItsOwnAssistant() async throws {

@@ -68,7 +68,9 @@ Each paired server that keeps an [assistant](sessions.md#the-assistant) has
 one row above the sessions in **All Sessions**, and on its machine's own
 list. The row names the machine when you have more than one. The first tap
 creates the conversation; later taps go on in it, on any device. It has no
-**Archive** action, and the search does not look at it.
+**Archive** action, and the search does not look at it. Before the first
+message, the assistant offers example requests. Tapping one fills an empty
+composer without sending it.
 
 A long conversation goes on in a new chapter, which starts empty. **Show
 earlier messages** at its top opens the one before. If another client starts

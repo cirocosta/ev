@@ -339,6 +339,9 @@ extension SessionView {
                         Text("Row \(n): plain text, as tall as a line or two of an answer.")
                     }
                 } else {
+                    if model.showsAssistantWelcome {
+                        AssistantWelcome(draft: $draft)
+                    }
                     EarlierChapter(
                         model: model,
                         keepsPage: !(draft.isEmpty && onlyText && intent.isPlainText && model.outgoing.isEmpty)
@@ -462,6 +465,41 @@ extension SessionView {
                 withAnimation(reduceMotion ? nil : .smooth) { position.scrollTo(edge: .bottom) }
             }
         }
+    }
+}
+
+private struct AssistantWelcome: View {
+    @Binding var draft: String
+
+    private static let examples = [
+        "What’s running on this machine?",
+        "What did I work on recently?",
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.close) {
+            Text("Your assistant runs on this machine and keeps one ongoing conversation.")
+                .foregroundStyle(Theme.inkDim)
+            ForEach(Self.examples, id: \.self) { example in
+                Button {
+                    guard draft.isEmpty else { return }
+                    draft = example
+                } label: {
+                    Label(example, systemImage: "arrow.turn.down.right")
+                        .foregroundStyle(Theme.ink)
+                        .multilineTextAlignment(.leading)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(!draft.isEmpty)
+                .accessibilityHint("Fills the message draft without sending")
+            }
+        }
+        .font(.subheadline)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Space.block)
     }
 }
 

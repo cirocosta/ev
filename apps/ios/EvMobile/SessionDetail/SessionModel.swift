@@ -57,6 +57,13 @@ final class SessionModel {
     /// The stream has replayed what it missed since it last connected;
     /// before that, a waiting approval may already be decided.
     private(set) var caughtUp = false
+
+    var showsAssistantWelcome: Bool {
+        guard caughtUp, let info, let assistant = info.assistant else { return false }
+        return info.status != "closed" && assistant.previous == nil
+            && lines.isEmpty && outgoing.isEmpty && !state.isRunning
+    }
+
     /// Counts the followers started: the view starts one each time it
     /// appears, and the one before may not have ended yet.
     @ObservationIgnored private(set) var follower = 0

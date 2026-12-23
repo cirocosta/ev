@@ -4,6 +4,24 @@ import XCTest
 /// is called: it loses A's submit reply and exposes B in place of closed A.
 @MainActor
 final class ChapterOutboxTests: XCTestCase {
+    func testEmptyAssistantExampleFillsComposerWithoutSending() async throws {
+        let address = try await fixture(mode: "unconfirmed")
+        let app = openAssistant(address, launchArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        let request = "What’s running on this machine?"
+        let example = app.buttons[request].firstMatch
+        guard example.waitForExistence(timeout: 10) else {
+            XCTFail("The first empty chapter should offer an example request")
+            return
+        }
+        example.tap()
+        let composer = app.textViews["composer"].firstMatch
+        XCTAssertEqual(composer.value as? String, request)
+        let sent = try await posts(address)
+        XCTAssertTrue(sent.isEmpty, "choosing an example only fills the draft")
+    }
+
     func testNewerChapterDoesNotReplaceUnsettledOriginal() async throws {
         let address = try await fixture(mode: "unconfirmed")
         let app = openAssistant(address)
@@ -236,8 +254,9 @@ final class ChapterOutboxTests: XCTestCase {
         return address
     }
 
-    private func openAssistant(_ address: String) -> XCUIApplication {
+    private func openAssistant(_ address: String, launchArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchArguments = launchArguments
         app.launchEnvironment = ["EV_URL": address, "EV_FRAMES": "list", "EV_PHRASES": "off"]
         app.launch()
         let assistant = app.descendants(matching: .any)["assistant-chapter-fixture"].firstMatch
