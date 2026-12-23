@@ -1,7 +1,6 @@
 //! Inline references in a message: `@` tokens read as they are typed,
 //! a strip that says what each means, and the pills a finished one
-//! becomes, in place, so the sentence stays whole. Home's composer and
-//! the showcase's prototype share it.
+//! becomes in place in Home's composer, so the sentence stays whole.
 //!
 //! The grammar of a token, after `@`:
 //!
@@ -9,8 +8,7 @@
 //! [name=]git:URL[#branch[#commit]]   any Git URL: https, ssh, or a path
 //! [name=]gh:OWNER/REPO[#branch]      a GitHub repository; OWNER/REPO too
 //! [name=]gh-pr:OWNER/REPO#N          a GitHub pull request; OWNER/REPO#N too
-//! [name=]jira:KEY-N                  a Jira ticket, by its browse URL on Home
-//! dir:PATH  project:NAME  machine:NAME   where the session runs
+//! [name=]jira:URL                   a Jira ticket, by its browse URL
 //! ```
 //!
 //! [`Refs`] holds the pills of one message field and keeps them in step
@@ -24,7 +22,7 @@ use std::ops::Range;
 
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_host::{Event, Key, KeyState};
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
+use ev_ui::{Align, Edges, Id, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use super::controls::{Button, Kind as ButtonKind, button, field_edge};
 use crate::icons::{self, Icon, Mark};
@@ -47,14 +45,8 @@ fn small_field(ui: &Ui, styles: &Styles) -> TextFieldStyle {
     style
 }
 
-/// Where the showcase's `jira:KEY-N` points without a host.
-const JIRA_SITE: &str = "acme.atlassian.net";
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Kind {
-    Machine,
-    Project,
-    Directory,
     Git,
     Pull,
     Jira,
@@ -63,80 +55,22 @@ pub(crate) enum Kind {
 impl Kind {
     pub(crate) fn icon(self) -> Icon {
         match self {
-            Kind::Machine => Icon::Server,
-            Kind::Project | Kind::Directory => Icon::Folder,
             Kind::Git => Icon::GitFork,
             Kind::Pull => Icon::GitPullRequest,
             Kind::Jira => Icon::Bookmark,
         }
     }
-
-    /// Where the session runs, one of each; the rest are copied sources.
-    pub(crate) fn is_place(self) -> bool {
-        matches!(self, Kind::Machine | Kind::Project | Kind::Directory)
-    }
 }
 
-/// The prefixes, with what they are and an example, for the menu a bare
-/// `@` opens.
-pub(crate) const PREFIXES: [(&str, Kind, &str, &str); 7] = [
-    (
-        "gh:",
-        Kind::Git,
-        "GitHub repository, or just OWNER/REPO",
-        "@cirocosta/ev-fonts",
-    ),
-    (
-        "gh-pr:",
-        Kind::Pull,
-        "GitHub pull request, or OWNER/REPO#123",
-        "@cirocosta/ev#123",
-    ),
-    (
-        "jira:",
-        Kind::Jira,
-        "Jira ticket, with its description and comments",
-        "@jira:EV-212",
-    ),
-    (
-        "git:",
-        Kind::Git,
-        "Any Git repository: https, ssh or a path",
-        "@git:git@host:team/repo",
-    ),
-    (
-        "project:",
-        Kind::Project,
-        "Run in a configured project",
-        "@project:ev",
-    ),
-    (
-        "dir:",
-        Kind::Directory,
-        "Run in a directory of the machine",
-        "@dir:~/dev/ev",
-    ),
-    (
-        "machine:",
-        Kind::Machine,
-        "Run on another machine",
-        "@machine:xps",
-    ),
-];
-
-/// The prefixes of sources, which a bare `@` lists; the places follow
-/// once their first letter is typed.
+/// the source prefixes in the mention picker's order.
 pub(crate) fn source_prefixes() -> impl Iterator<Item = &'static str> {
-    PREFIXES
-        .iter()
-        .filter(|(_, kind, ..)| !kind.is_place())
-        .map(|&(prefix, ..)| prefix)
+    ["gh:", "gh-pr:", "jira:", "git:"].into_iter()
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Source {
     pub(crate) kind: Kind,
-    /// The folder the session sees it under, or the place's name.
+    /// The folder the session sees it under.
     pub(crate) name: String,
     /// Where it comes from, short.
     pub(crate) detail: String,
@@ -218,7 +152,7 @@ impl Source {
     }
 
     /// The input the server copies into the session, for a source.
-    pub(crate) fn input(&self) -> Option<ev_protocol::VolumeInput> {
+    fn input(&self) -> ev_protocol::VolumeInput {
         let mut input = ev_protocol::VolumeInput {
             name: self.name.clone(),
             ..ev_protocol::VolumeInput::default()
@@ -230,10 +164,9 @@ impl Source {
                 input.commit.clone_from(&self.commit);
             }
             Kind::Pull => input.pull_request.clone_from(&self.url),
-            Kind::Jira if !self.url.is_empty() => input.jira.clone_from(&self.url),
-            _ => return None,
+            Kind::Jira => input.jira.clone_from(&self.url),
         }
-        Some(input)
+        input
     }
 
     pub(crate) fn labeled(self, label: &str) -> Self {
@@ -246,31 +179,18 @@ impl Source {
     /// The same checkout referenced twice is one source: the same address
     /// the server copies from, pinned the same way. The detail is only
     /// what a reader sees, which two endpoints of one repository, or two
-    /// tickets of one site, share. A ticket without an address is told by
-    /// its key; a place by its detail.
+    /// tickets of one site, share.
     pub(crate) fn same_as(&self, other: &Source) -> bool {
-        let target = if self.url.is_empty() && other.url.is_empty() {
-            self.detail == other.detail && self.label == other.label
-        } else {
-            self.url == other.url
-        };
         self.kind == other.kind
-            && target
+            && self.url == other.url
             && self.branch == other.branch
             && self.commit == other.commit
-    }
-
-    #[allow(dead_code)] // removed with the prototype-only place kinds
-    pub(crate) fn removable(&self) -> bool {
-        self.kind != Kind::Machine
     }
 }
 
 /// What a token means, as far as it is typed.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Reading {
-    /// A bare `@` or the start of a prefix: the prefixes that fit.
-    Prefixes(Vec<usize>),
     /// A known prefix whose body is not complete yet.
     Partial {
         kind: Kind,
@@ -440,14 +360,15 @@ pub(crate) fn repository_token<'a>(token: &'a str, url: &str) -> Cow<'a, str> {
 /// read: `@git:/` infers no folder at all.
 pub(crate) fn read(token: &str) -> Reading {
     match read_grammar(token) {
-        Reading::Ready { source, .. } if !source.kind.is_place() && !valid_name(&source.name) => {
-            Reading::Wrong(format!(
-                "\u{201c}{}\u{201d} is not a folder name: write NAME= before the source",
-                source.name
-            ))
-        }
+        Reading::Ready { source, .. } if !valid_name(&source.name) => invalid_folder(&source.name),
         reading => reading,
     }
+}
+
+fn invalid_folder(name: &str) -> Reading {
+    Reading::Wrong(format!(
+        "\u{201c}{name}\u{201d} is not a folder name: write NAME= before the source"
+    ))
 }
 
 /// [`read`]'s grammar, before the folder is checked.
@@ -488,28 +409,7 @@ fn read_grammar(token: &str) -> Reading {
         return named(format!("gh:{spec}"));
     }
     let Some((prefix, body)) = spec.split_once(':') else {
-        let fits: Vec<usize> = PREFIXES
-            .iter()
-            .enumerate()
-            .filter(|(_, (p, kind, ..))| {
-                p.starts_with(spec) && (!spec.is_empty() || !kind.is_place())
-            })
-            .map(|(at, _)| at)
-            .collect();
-        // a word that is no kind may be a GitHub owner, or just a word
-        return if fits.is_empty() {
-            Reading::Partial {
-                kind: Kind::Git,
-                what: "GitHub repository",
-                expect: if cfg!(target_os = "macos") {
-                    "OWNER/REPO \u{b7} ⎋ keeps it as text"
-                } else {
-                    "OWNER/REPO \u{b7} esc keeps it as text"
-                },
-            }
-        } else {
-            Reading::Prefixes(fits)
-        };
+        return Reading::Wrong("A source needs a kind or an address".into());
     };
     let folder = |inferred: &str| name.unwrap_or(inferred).to_owned();
     match prefix {
@@ -692,47 +592,24 @@ fn read_grammar(token: &str) -> Reading {
                 };
             }
             let folder = folder(&key);
-            let (shown, url) = if site.is_empty() {
-                (JIRA_SITE.to_owned(), String::new())
-            } else {
-                (site.clone(), format!("https://{site}/browse/{key}"))
-            };
-            Reading::Ready {
-                source: Source::new(Kind::Jira, &folder, &shown, "")
-                    .labeled(&key)
-                    .at(url),
-                title: format!("Jira ticket {key}"),
-                detail: format!("on {shown}"),
-                facts: vec![("folder", format!("./{folder}"))],
-            }
-        }
-        "project" | "dir" | "machine" => {
-            let kind = match prefix {
-                "project" => Kind::Project,
-                "dir" => Kind::Directory,
-                _ => Kind::Machine,
-            };
-            if body.is_empty() {
-                return Reading::Partial {
-                    kind,
-                    what: match kind {
-                        Kind::Project => "Project",
-                        Kind::Directory => "Directory",
-                        _ => "Machine",
-                    },
-                    expect: "its name; matches are listed as you type",
+            if site.is_empty() {
+                return if valid_name(&folder) {
+                    Reading::Partial {
+                        kind: Kind::Jira,
+                        what: "Jira ticket",
+                        expect: "the ticket's browse URL",
+                    }
+                } else {
+                    invalid_folder(&folder)
                 };
             }
-            let what = match kind {
-                Kind::Project => "Runs in project",
-                Kind::Directory => "Runs in directory",
-                _ => "Runs on machine",
-            };
             Reading::Ready {
-                source: Source::new(kind, body, body, ""),
-                title: format!("{what} {body}"),
-                detail: "replaces the current one".into(),
-                facts: Vec::new(),
+                source: Source::new(Kind::Jira, &folder, &site, "")
+                    .labeled(&key)
+                    .at(format!("https://{site}/browse/{key}")),
+                title: format!("Jira ticket {key}"),
+                detail: format!("on {site}"),
+                facts: vec![("folder", format!("./{folder}"))],
             }
         }
         other => Reading::Wrong(format!(
@@ -762,17 +639,13 @@ pub(crate) fn token_at(text: &str, caret: usize) -> Option<(usize, usize)> {
 /// The reading of the token under the caret of `field`, unless Escape
 /// kept that token as plain text: the token's range after `@`, and what
 /// it reads.
-fn reading_of(
-    field: &TextFieldState,
-    literal: &[Range<usize>],
-    sources_only: bool,
-) -> Option<(Range<usize>, Reading)> {
+fn reading_of(field: &TextFieldState, literal: &[Range<usize>]) -> Option<(Range<usize>, Reading)> {
     let text = field.text();
     let (start, end) = token_at(text, field.selection().1)?;
     if kept_at(literal, start, end) {
         return None;
     }
-    read_in(&text[start + 1..end], sources_only).map(|reading| (start + 1..end, reading))
+    read_in(&text[start + 1..end]).map(|reading| (start + 1..end, reading))
 }
 
 /// Whether Escape kept the token at `start..end` as text: that one
@@ -799,45 +672,9 @@ fn is_source_token(token: &str) -> bool {
     !spec.contains(':') && spec.contains('/') && !spec.starts_with('/') && !spec.starts_with('~')
 }
 
-/// What `token` means where only sources are read: `None` for one that is
-/// the mention picker's, and a Jira key without its site still needing
-/// the address the server copies from.
-pub(crate) fn read_in(token: &str, sources_only: bool) -> Option<Reading> {
-    if !sources_only {
-        return Some(read(token));
-    }
-    if !is_source_token(token) {
-        return None;
-    }
-    Some(match read(token) {
-        Reading::Ready { source, .. } if source.kind == Kind::Jira && source.url.is_empty() => {
-            Reading::Partial {
-                kind: Kind::Jira,
-                what: "Jira ticket",
-                expect: "the ticket's browse URL",
-            }
-        }
-        other => other,
-    })
-}
-
-/// Puts prefix `at` in the token under the caret, keeping a `name=`, as
-/// one edit that undo takes back.
-fn complete_in(field: &mut TextFieldState, at: usize) {
-    let text = field.text().to_owned();
-    let Some((start, end)) = token_at(&text, field.selection().1) else {
-        return;
-    };
-    let token = &text[start + 1..end];
-    let name = token.split_once('=').map(|(n, _)| n);
-    let mut with = String::from("@");
-    if let Some(name) = name {
-        with.push_str(name);
-        with.push('=');
-    }
-    with.push_str(PREFIXES[at].0);
-    field.select(start, end);
-    field.insert(&with);
+/// read inline sources, leaving other tokens to the mention picker.
+pub(crate) fn read_in(token: &str) -> Option<Reading> {
+    is_source_token(token).then(|| read(token))
 }
 
 /// Ends the token under the caret with a space, which attaches it.
@@ -862,9 +699,8 @@ pub(crate) struct Asked {
 /// The keys of the message, taken in order before the field sees them,
 /// so focus stays in the field. A pill is one unit: an arrow onto it
 /// selects it, Enter or Space then opens it, Backspace and Delete take it
-/// whole, Shift extends over it. In a token, Up and Down move through the
-/// prefix list, Tab and Enter insert the lit prefix or attach a ready
-/// token, and Escape keeps the token as plain text.
+/// whole, Shift extends over it. Tab and Enter attach a ready token,
+/// and Escape keeps it as plain text.
 pub(crate) struct StripKeys<'a> {
     /// The text revision and caret the hook was made at, and whether the
     /// token there takes Tab: a frame whose events changed neither reads
@@ -872,9 +708,6 @@ pub(crate) struct StripKeys<'a> {
     read_at: (u64, usize, bool),
     pills: &'a [Pill],
     literal: &'a [Range<usize>],
-    sources_only: bool,
-    pick: &'a mut usize,
-    pick_for: &'a mut String,
     pub(crate) asked: Asked,
 }
 
@@ -964,23 +797,10 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
         if m.alt() || m.shift() {
             return false;
         }
-        let Some((token, reading)) = reading_of(state, self.literal, self.sources_only) else {
+        let Some((_, reading)) = reading_of(state, self.literal) else {
             return false;
         };
-        let token = &state.text()[token];
-        if token != *self.pick_for {
-            self.pick_for.clear();
-            self.pick_for.push_str(token);
-            *self.pick = 0;
-        }
         match (key.key, &reading) {
-            (Key::Up, Reading::Prefixes(fits)) => {
-                *self.pick = (*self.pick + fits.len() - 1) % fits.len();
-            }
-            (Key::Down, Reading::Prefixes(fits)) => *self.pick = (*self.pick + 1) % fits.len(),
-            (Key::Tab | Key::Enter, Reading::Prefixes(fits)) => {
-                complete_in(state, fits[(*self.pick).min(fits.len() - 1)]);
-            }
             (Key::Tab | Key::Enter, Reading::Ready { .. }) => {
                 end_token(state);
                 self.asked.attached = true;
@@ -994,7 +814,7 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
     }
 
     /// Tab belongs to the field while the style claims it (the mention
-    /// picker has rows) or while it means insert or attach here; asked
+    /// picker has rows) or while it means attach here; asked
     /// after the frame's events, so a token typed this frame counts.
     fn wants_tabs(&mut self, state: &TextFieldState, style: bool) -> bool {
         let (revision, caret, takes_tab) = self.read_at;
@@ -1005,8 +825,8 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
             return takes_tab;
         }
         matches!(
-            reading_of(state, self.literal, self.sources_only),
-            Some((_, Reading::Prefixes(_) | Reading::Ready { .. }))
+            reading_of(state, self.literal),
+            Some((_, Reading::Ready { .. }))
         )
     }
 }
@@ -1107,13 +927,6 @@ pub(crate) struct Refs {
     /// The tokens Escape kept as plain text, where they are: they move
     /// with edits as pills do, and an edit inside one reads it again.
     pub(crate) literal: Vec<Range<usize>>,
-    /// The highlighted row of the prefix list, for the token `pick_for`.
-    pick: usize,
-    /// The prefix row the pointer was last over: the pointer lights a row
-    /// when it comes onto it, and a pointer at rest leaves the arrow keys'
-    /// choice alone.
-    hovered: Option<usize>,
-    pick_for: String,
     scan: Option<Scan>,
     caret_read: Option<CaretRead>,
     /// The marks [`Refs::paint_marks`] hands the field, kept so a frame
@@ -1129,9 +942,6 @@ pub(crate) struct Refs {
     focus_editor: bool,
     /// The message wants the keyboard back (an editor closed).
     pub(crate) refocus: bool,
-    /// Only plain sources are read: Home, where the mention picker has the
-    /// places and plain words.
-    sources_only: bool,
     /// Pills an undo turned back into their tokens, with the token now
     /// at their place: a redo that brings the label back brings the
     /// pill, which the field's history does not hold.
@@ -1139,14 +949,6 @@ pub(crate) struct Refs {
 }
 
 impl Refs {
-    /// Pills that read sources only, for Home.
-    pub(crate) fn sources_only() -> Self {
-        Self {
-            sources_only: true,
-            ..Self::default()
-        }
-    }
-
     /// Takes `message` as it is, with no pills: a text set from outside.
     pub(crate) fn reset(&mut self, message: &TextFieldState) {
         self.pills.clear();
@@ -1198,7 +1000,6 @@ impl Refs {
         // a pill, an @ typed before it included
         let mut undone = Vec::new();
         if message.undone() {
-            let sources_only = self.sources_only;
             let token = |at: usize, pill: &Pill| {
                 let word = word_start(new, at);
                 let end = new[word..]
@@ -1206,7 +1007,7 @@ impl Refs {
                     .map_or(new.len(), |end| word + end);
                 let reads_back = new[word..].starts_with('@')
                     && matches!(
-                        read_in(&new[word + 1..end], sources_only),
+                        read_in(&new[word + 1..end]),
                         Some(Reading::Ready { source, .. })
                             if source.kind == pill.source.kind && source.detail == pill.source.detail
                     );
@@ -1313,18 +1114,13 @@ impl Refs {
 
     /// Takes the editor's name and branch for its pill, and for every
     /// pill of the same source; refuses a bad or taken folder name.
-    /// `taken` names folders that are not pills' (a project's).
-    pub(crate) fn apply(&mut self, taken: &dyn Fn(&str) -> bool) -> bool {
+    pub(crate) fn apply(&mut self) -> bool {
         let Some(id) = self.open else {
             return true;
         };
         let Some(source) = self.pill(id).map(|p| p.source.clone()) else {
             return true;
         };
-        if source.kind.is_place() {
-            self.close_editor();
-            return true;
-        }
         let name = self.name.text().trim().to_owned();
         if !valid_name(&name) {
             self.name_error = Some(
@@ -1332,7 +1128,7 @@ impl Refs {
             );
             return false;
         }
-        if self.taken(&name, &source, &[], taken) {
+        if self.taken(&name, &source, &[]) {
             self.name_error = Some(format!("Another source is already ./{name}"));
             return false;
         }
@@ -1353,42 +1149,28 @@ impl Refs {
     }
 
     /// Whether folder `name` belongs to a source other than `source`,
-    /// among the pills, the sources about to be, and `taken`.
-    fn taken(
-        &self,
-        name: &str,
-        source: &Source,
-        pending: &[Source],
-        taken: &dyn Fn(&str) -> bool,
-    ) -> bool {
+    /// among existing and pending pills.
+    fn taken(&self, name: &str, source: &Source, pending: &[Source]) -> bool {
         self.pills
             .iter()
-            .filter(|p| !p.source.kind.is_place())
             .map(|p| &p.source)
             .chain(pending)
             .any(|s| s.name == name && !s.same_as(source))
-            || taken(name)
     }
 
     /// The folder for a new `source`: the one its earlier reference has,
     /// else its own name, made unique with its owner or a number.
-    fn folder_for(
-        &self,
-        source: &Source,
-        pending: &[Source],
-        taken: &dyn Fn(&str) -> bool,
-    ) -> String {
+    fn folder_for(&self, source: &Source, pending: &[Source]) -> String {
         let earlier = self
             .pills
             .iter()
             .map(|p| &p.source)
-            .filter(|s| !s.kind.is_place())
             .chain(pending)
             .find(|s| s.same_as(source));
         if let Some(same) = earlier {
             return same.name.clone();
         }
-        let free = |name: &str| !self.taken(name, source, pending, taken);
+        let free = |name: &str| !self.taken(name, source, pending);
         if free(&source.name) {
             return source.name.clone();
         }
@@ -1428,28 +1210,22 @@ impl Refs {
     /// Escape kept, or whose space was not just typed (as after an undo)
     /// stay as they are. Each change is its own edit, so undo turns a pill
     /// back into its token.
-    pub(crate) fn lift(
-        &mut self,
-        message: &mut TextFieldState,
-        region: Range<usize>,
-        taken: &dyn Fn(&str) -> bool,
-    ) -> bool {
-        self.lift_where(message, taken, &|text, end| {
+    pub(crate) fn lift(&mut self, message: &mut TextFieldState, region: Range<usize>) -> bool {
+        self.lift_where(message, &|text, end| {
             text[end..].starts_with(char::is_whitespace) && region.start <= end && end < region.end
         })
     }
 
     /// Makes a pill of every reference that reads, the last one too
     /// though nothing follows it: what a message says when it is sent.
-    pub(crate) fn finish(&mut self, message: &mut TextFieldState, taken: &dyn Fn(&str) -> bool) {
+    pub(crate) fn finish(&mut self, message: &mut TextFieldState) {
         self.follow_edits(message);
-        self.lift_where(message, taken, &|_, _| true);
+        self.lift_where(message, &|_, _| true);
     }
 
     fn lift_where(
         &mut self,
         message: &mut TextFieldState,
-        taken: &dyn Fn(&str) -> bool,
         ends: &dyn Fn(&str, usize) -> bool,
     ) -> bool {
         let text = message.text().to_owned();
@@ -1457,12 +1233,10 @@ impl Refs {
         let mut found: Vec<(usize, usize, Source)> = tokens(&text)
             .filter(|&(_, end)| ends(&text, end))
             .filter(|&(start, end)| !kept_at(&self.literal, start, end))
-            .filter_map(
-                |(start, end)| match read_in(&text[start + 1..end], self.sources_only) {
-                    Some(Reading::Ready { source, .. }) => Some((start, end, source)),
-                    _ => None,
-                },
-            )
+            .filter_map(|(start, end)| match read_in(&text[start + 1..end]) {
+                Some(Reading::Ready { source, .. }) => Some((start, end, source)),
+                _ => None,
+            })
             .collect();
         if found.is_empty() {
             return false;
@@ -1471,10 +1245,8 @@ impl Refs {
         // name keeps it
         let mut pending: Vec<Source> = Vec::new();
         for (_, _, source) in &mut found {
-            if !source.kind.is_place() {
-                source.name = self.folder_for(source, &pending, taken);
-                pending.push(source.clone());
-            }
+            source.name = self.folder_for(source, &pending);
+            pending.push(source.clone());
         }
         let mut caret_after = caret;
         // from the last, so the earlier ranges still hold
@@ -1508,8 +1280,8 @@ impl Refs {
                 .filter(|&(start, end)| !kept_at(&self.literal, start, end))
                 .filter(|&(start, end)| {
                     matches!(
-                        read_in(&text[start + 1..end], self.sources_only),
-                        Some(Reading::Partial { .. } | Reading::Wrong(_) | Reading::Prefixes(_))
+                        read_in(&text[start + 1..end]),
+                        Some(Reading::Partial { .. } | Reading::Wrong(_))
                     )
                 })
                 .map(|(start, end)| start..end)
@@ -1546,7 +1318,7 @@ impl Refs {
             self.literal.len(),
         );
         if self.caret_read.as_ref().is_none_or(|(at, _)| *at != key) {
-            let read = reading_of(message, &self.literal, self.sources_only);
+            let read = reading_of(message, &self.literal);
             self.caret_read = Some((key, read));
         }
         let (_, read) = self.caret_read.as_ref()?;
@@ -1577,22 +1349,11 @@ impl Refs {
 
     /// The keys hook for the message's field, before it is declared.
     pub(crate) fn keys(&mut self, message: &TextFieldState) -> StripKeys<'_> {
-        let mut takes_tab = false;
-        if let Some((token, reading)) = self.reading(message) {
-            takes_tab = matches!(reading, Reading::Prefixes(_) | Reading::Ready { .. });
-            if token != self.pick_for {
-                self.pick_for.clear();
-                self.pick_for.push_str(token);
-                self.pick = 0;
-            }
-        }
+        let takes_tab = matches!(self.reading(message), Some((_, Reading::Ready { .. })));
         StripKeys {
             read_at: (message.revision(), message.selection().1, takes_tab),
             pills: &self.pills,
             literal: &self.literal,
-            sources_only: self.sources_only,
-            pick: &mut self.pick,
-            pick_for: &mut self.pick_for,
             asked: Asked::default(),
         }
     }
@@ -1653,10 +1414,8 @@ impl Refs {
             if seen.iter().any(|s| s.same_as(&pill.source)) {
                 continue;
             }
-            if let Some(input) = pill.source.input() {
-                seen.push(&pill.source);
-                inputs.push(input);
-            }
+            seen.push(&pill.source);
+            inputs.push(pill.source.input());
         }
         inputs
     }
@@ -1671,7 +1430,6 @@ pub(crate) fn editor(
     marks: &mut Vec<Mark>,
     refs: &mut Refs,
     message: &mut TextFieldState,
-    taken: &dyn Fn(&str) -> bool,
 ) {
     let Some(source) = refs
         .open
@@ -1714,16 +1472,14 @@ pub(crate) fn editor(
             );
             ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
             let w = Style::row().size(Sizing::Fixed(140.0), Sizing::FIT);
-            if !source.kind.is_place() {
-                ui.container(Id::new("name-box"), &w, |ui| {
-                    if focus {
-                        ui.focus(Id::new("name"));
-                    }
-                    let r = ui.text_field(Id::new("name"), &mut refs.name, "folder", &field);
-                    done |= r.submitted;
-                    close |= r.escaped;
-                });
-            }
+            ui.container(Id::new("name-box"), &w, |ui| {
+                if focus {
+                    ui.focus(Id::new("name"));
+                }
+                let r = ui.text_field(Id::new("name"), &mut refs.name, "folder", &field);
+                done |= r.submitted;
+                close |= r.escaped;
+            });
             if source.kind == Kind::Git {
                 ui.container(Id::new("branch-box"), &w, |ui| {
                     let r = ui.text_field(
@@ -1765,7 +1521,7 @@ pub(crate) fn editor(
     });
     if remove {
         refs.remove_open(message);
-    } else if done && !refs.apply(taken) {
+    } else if done && !refs.apply() {
         // its reason shows in the next frame, not at the next key
         ui.request_frame();
     } else if close {
@@ -1803,11 +1559,6 @@ const ESC: &str = if cfg!(target_os = "macos") {
     "⎋"
 } else {
     "esc"
-};
-const INSERT: &str = if cfg!(target_os = "macos") {
-    "⇥ ↩"
-} else {
-    "tab \u{21b5}"
 };
 const ATTACH: &str = if cfg!(target_os = "macos") {
     "space ⇥ ↩"
@@ -1864,14 +1615,13 @@ pub(crate) fn strip(
     refs: &mut Refs,
     message: &mut TextFieldState,
 ) {
-    let pick = refs.pick;
     let Some((token, reading)) = refs.reading(message) else {
         return;
     };
     let edge = match reading {
         Reading::Wrong(_) => role::DANGER,
         Reading::Ready { .. } => role::BLUE,
-        _ => role::LINE_STRONG,
+        Reading::Partial { .. } => role::LINE_STRONG,
     };
     let panel = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
@@ -1880,86 +1630,12 @@ pub(crate) fn strip(
         .radius(radius::BLOCK)
         .fill(Paint::indexed(role::FILL_1))
         .border(1.0, tint(edge, 120));
-    let mut picked = None;
-    let mut hovered = None;
     ui.container(Id::new("strip"), &panel, |ui| {
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S8)
             .align(Align::Start, Align::Center);
         match &reading {
-            Reading::Prefixes(fits) => {
-                ui.container(Id::new("head"), &row, |ui| {
-                    keycaps(
-                        ui,
-                        styles,
-                        &[
-                            ("\u{2191}\u{2193}", "choose"),
-                            (INSERT, "insert"),
-                            (ESC, "keep as text"),
-                        ],
-                    );
-                });
-                for (row_at, &at) in fits.iter().enumerate() {
-                    let (prefix, kind, what, example) = PREFIXES[at];
-                    let lit = row_at == pick;
-                    let id = Id::new("prefix").with(at as u64);
-                    let node = ui.scoped(id);
-                    let mut look = Style::row()
-                        .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-                        .padding(Edges::xy(space::S8, 0.0))
-                        .gap(space::S8)
-                        .radius(radius::CONTROL)
-                        .align(Align::Start, Align::Center);
-                    if ui.hovered() == Some(node) {
-                        hovered = Some(row_at);
-                    }
-                    if lit {
-                        look = look.fill(Paint::indexed(role::FILL_2));
-                    }
-                    let mono = ink(&styles.mono, if lit { role::TEXT } else { role::TEXT_2 });
-                    if ui
-                        .clickable(id, Role::MenuItem, prefix, &look, |ui, _| {
-                            icons::declare(
-                                ui,
-                                marks,
-                                Id::new("i"),
-                                kind.icon(),
-                                icon::SMALL,
-                                role::TEXT_2,
-                            );
-                            let w = Style::row().size(Sizing::Fixed(72.0), Sizing::FIT);
-                            ui.container(Id::new("p"), &w, |ui| {
-                                ui.label(Id::new("l"), prefix, &mono, false);
-                            });
-                            ui.label(Id::new("w"), what, &styles.ui, false);
-                            ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
-                            ui.label(
-                                Id::new("e"),
-                                example,
-                                &ink(&styles.mono, role::TEXT_3),
-                                false,
-                            );
-                        })
-                        .clicked()
-                    {
-                        picked = Some(at);
-                    }
-                }
-                if token.is_empty() {
-                    let line = Style::row()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .padding(Edges::xy(space::S8, space::S2));
-                    ui.container(Id::new("places"), &line, |ui| {
-                        ui.label(
-                            Id::new("l"),
-                            "project:, dir: and machine: change where it runs",
-                            &ink(&styles.caption, role::TEXT_3),
-                            false,
-                        );
-                    });
-                }
-            }
             Reading::Partial { kind, what, expect } => {
                 ui.container(Id::new("head"), &row, |ui| {
                     icons::declare(
@@ -2039,18 +1715,6 @@ pub(crate) fn strip(
             }
         }
     });
-    // the pointer lights the row it comes onto, as the arrows would
-    if hovered != refs.hovered {
-        refs.hovered = hovered;
-        if let Some(row) = hovered.filter(|&row| row != pick) {
-            refs.pick = row;
-            ui.request_frame();
-        }
-    }
-    if let Some(at) = picked {
-        complete_in(message, at);
-        refs.refocus = true;
-    }
 }
 
 /// Two hooks on one field, in order: the first takes a key before the
@@ -2077,33 +1741,27 @@ mod tests {
 
     /// A field with `text` typed and its references lifted, as Home's box.
     fn typed(text: &str) -> (Refs, TextFieldState) {
-        let mut refs = Refs::sources_only();
+        let mut refs = Refs::default();
         let mut message = TextFieldState::default();
         message.insert(text);
         let region = refs.follow_edits(&message).expect("an edit");
-        refs.lift(&mut message, region, &|_| false);
+        refs.lift(&mut message, region);
         (refs, message)
     }
 
     #[test]
     fn git_tokens_say_their_transport_and_folder() {
         let Some(Reading::Ready { facts, source, .. }) =
-            read_in("git:https://github.com/cirocosta/ev", true)
+            read_in("git:https://github.com/cirocosta/ev")
         else {
             panic!("the Git URL reads");
         };
         assert_eq!(facts[0], ("transport", "https".into()));
         assert_eq!(source.name, "ev");
         for token in ["git:https://", "git:cirocosta/"] {
-            assert!(matches!(
-                read_in(token, true),
-                Some(Reading::Partial { .. })
-            ));
+            assert!(matches!(read_in(token), Some(Reading::Partial { .. })));
         }
-        assert!(matches!(
-            read_in("git:ftp://x/y", true),
-            Some(Reading::Wrong(_))
-        ));
+        assert!(matches!(read_in("git:ftp://x/y"), Some(Reading::Wrong(_))));
         let (refs, _) = typed("@fonts=git:git@github.com:cirocosta/ev-fonts#v2 @git:cirocosta/ev ");
         let ssh = &refs.pills[0].source;
         assert_eq!((ssh.name.as_str(), ssh.branch.as_str()), ("fonts", "v2"));
@@ -2118,7 +1776,7 @@ mod tests {
         assert_eq!((pr.kind, pr.name.as_str()), (Kind::Pull, "pr-123"));
         assert_eq!(refs.pills[1].source.name, "pr-7");
         assert!(matches!(
-            read_in("gh-pr:cirocosta/ev#", true),
+            read_in("gh-pr:cirocosta/ev#"),
             Some(Reading::Partial { .. })
         ));
     }
@@ -2145,19 +1803,19 @@ mod tests {
         let (mut refs, mut message) = typed("see @gh:a/b");
         message.insert(" ");
         let region = refs.follow_edits(&message).unwrap();
-        assert!(refs.lift(&mut message, region, &|_| false));
+        assert!(refs.lift(&mut message, region));
         assert_eq!(message.text(), "see b ");
         message.undo_step();
         assert_eq!(message.text(), "see @gh:a/b ");
         let region = refs.follow_edits(&message).unwrap();
-        assert!(!refs.lift(&mut message, region, &|_| false));
+        assert!(!refs.lift(&mut message, region));
         assert_eq!(refs.pills.len(), 0);
 
         let (mut refs, mut message) = typed("ping @types/node");
         refs.literal.push(5..16);
         message.insert(" ");
         let region = refs.follow_edits(&message).unwrap();
-        assert!(!refs.lift(&mut message, region, &|_| false));
+        assert!(!refs.lift(&mut message, region));
         assert_eq!(refs.unresolved(&message).count(), 0);
     }
 
@@ -2221,12 +1879,12 @@ mod tests {
         let (core, ticket) = (refs.pills[0].id, refs.pills[1].id);
         refs.open_pill(core);
         refs.name.set_text("bad name");
-        assert!(!refs.apply(&|_| false));
+        assert!(!refs.apply());
         assert!(refs.name_error.is_some());
         refs.name.set_text("EV-2");
-        assert!(!refs.apply(&|_| false), "the ticket has that folder");
+        assert!(!refs.apply(), "the ticket has that folder");
         refs.name.set_text("engine");
-        assert!(refs.apply(&|_| false));
+        assert!(refs.apply());
         assert_eq!(message.text(), "in core and EV-2 ok");
         assert_eq!(refs.pill(core).unwrap().source.name, "engine");
         refs.open_pill(ticket);
@@ -2324,7 +1982,7 @@ mod tests {
 
     #[test]
     fn a_rejoined_field_is_read_afresh() {
-        let mut refs = Refs::sources_only();
+        let mut refs = Refs::default();
         let mut first = TextFieldState::default();
         first.set_text("@acme/app");
         refs.rejoin(&first);
@@ -2434,15 +2092,31 @@ mod tests {
             assert_eq!(back.url, source.url, "{typed}: {token}");
             assert_eq!(back.name, source.name, "{typed}: {token}");
         }
-        // a repository recent saved with the old short token is mended
-        assert_eq!(
-            repository_token("app=acme/app#123", "https://github.com/acme/app.git"),
-            "app=git:https://github.com/acme/app.git#123"
-        );
+        // old spellings are still repaired when reading a saved recent
+        for token in ["app=acme/app#123", "app=repo:acme/app#123"] {
+            assert_eq!(
+                repository_token(token, "https://github.com/acme/app.git"),
+                "app=git:https://github.com/acme/app.git#123"
+            );
+        }
         assert_eq!(
             repository_token("acme/app#dev", "https://github.com/acme/app.git"),
             "acme/app#dev"
         );
+    }
+
+    #[test]
+    fn an_inline_jira_ticket_needs_its_site() {
+        assert!(matches!(
+            read_in("jira:ev-212"),
+            Some(Reading::Partial {
+                expect: "the ticket's browse URL",
+                ..
+            })
+        ));
+        let (refs, message) = typed("see @jira:https://acme.atlassian.net/browse/ev-212 ");
+        assert_eq!(message.text(), "see EV-212 ");
+        assert_eq!(refs.pills[0].source.name, "EV-212");
     }
 
     #[test]
@@ -2467,11 +2141,11 @@ mod tests {
     #[test]
     fn a_pill_after_a_wide_space_follows_edits_without_panicking() {
         for space in ['\u{a0}', '\u{3000}'] {
-            let mut refs = Refs::sources_only();
+            let mut refs = Refs::default();
             let mut message = TextFieldState::default();
             message.set_text(&format!("see{space}@acme/app "));
             let region = refs.follow_edits(&message).expect("an edit");
-            assert!(refs.lift(&mut message, region, &|_| false));
+            assert!(refs.lift(&mut message, region));
             assert_eq!(message.text(), format!("see{space}app "));
             // an edit before the pill walks back over the wide space
             message.select(0, 0);

@@ -290,7 +290,7 @@ pub(crate) fn home(
                 if std::mem::take(&mut refs.refocus) {
                     *focus = true;
                 }
-                super::refs::editor(ui, styles, marks, refs, message, &|_| false);
+                super::refs::editor(ui, styles, marks, refs, message);
                 super::refs::strip(ui, styles, marks, refs, message);
                 // red once the caret has left a broken token; Start refuses
                 // every one, which `can_start` already says
@@ -906,7 +906,7 @@ fn message_box(
         if (response.changed || asked.attached)
             && let Some(region) = refs.follow_edits(message)
             && !facts.locked
-            && refs.lift(message, region, &|_| false)
+            && refs.lift(message, region)
         {
             ui.request_frame();
         }

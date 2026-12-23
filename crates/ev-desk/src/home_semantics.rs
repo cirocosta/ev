@@ -290,7 +290,7 @@ impl HomeSemantics {
 /// Why the reference `token` (with its `@`) does not read, as the strip
 /// under the box says it. Home reads sources only.
 fn why(token: &str) -> String {
-    match read_in(token.trim_start_matches('@'), true) {
+    match read_in(token.trim_start_matches('@')) {
         Some(Reading::Wrong(why)) => why,
         Some(Reading::Partial { what, expect, .. }) => format!("is an unfinished {what}: {expect}"),
         _ => "does not read as a source".into(),
@@ -300,9 +300,6 @@ fn why(token: &str) -> String {
 /// What the reader hears a source's kind as.
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
-        Kind::Machine => "machine",
-        Kind::Project => "project",
-        Kind::Directory => "directory",
         Kind::Git => "repository",
         Kind::Pull => "pull request",
         Kind::Jira => "Jira ticket",
@@ -342,7 +339,7 @@ fn snapshot(frame: &Frame<'_>, broken: &[Range<usize>]) -> Semantics {
             value.push_str(", branch ");
             value.push_str(&source.branch);
         }
-        if !source.kind.is_place() && !source.name.is_empty() {
+        if !source.name.is_empty() {
             value.push_str(", folder ");
             value.push_str(&source.name);
         }

@@ -396,7 +396,7 @@ impl Start {
             kind,
             message: TextFieldState::new(),
             labels: TextFieldState::new(),
-            refs: crate::chrome::refs::Refs::sources_only(),
+            refs: crate::chrome::refs::Refs::default(),
             pull: None,
             path: TextFieldState::new(),
             machine: None,
@@ -781,7 +781,7 @@ impl Desk {
             start.message.select(0, 0);
             start.message.insert(&format!("@{url} "));
             if let Some(region) = start.refs.follow_edits(&start.message) {
-                start.refs.lift(&mut start.message, region, &|_| false);
+                start.refs.lift(&mut start.message, region);
             }
             start.pull = Some((scope, url));
         }
@@ -816,17 +816,10 @@ impl Desk {
     /// What Home's strip says about the token under the caret, in a line:
     /// for tests and walkthroughs.
     pub fn home_strip(&mut self) -> Option<String> {
-        use crate::chrome::refs::{PREFIXES, Reading};
+        use crate::chrome::refs::Reading;
         let start = self.start.as_mut()?;
         let (token, reading) = start.refs.reading(&start.message)?;
         Some(match reading {
-            Reading::Prefixes(fits) => format!(
-                "kinds: {}",
-                fits.iter()
-                    .map(|&at| PREFIXES[at].0)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ),
             Reading::Partial { what, expect, .. } => format!("{what}: needs {expect}"),
             Reading::Ready { title, detail, .. } => format!("{title} {detail}"),
             Reading::Wrong(why) => format!("@{token}: {why}"),
@@ -900,9 +893,7 @@ impl Desk {
             start.message.set_text(text);
             // references in the text become pills, as typing them would
             start.refs.reset(&start.message);
-            start
-                .refs
-                .lift(&mut start.message, 0..text.len(), &|_| false);
+            start.refs.lift(&mut start.message, 0..text.len());
             start.changed_mentions();
             start.focus = true;
         }
@@ -1043,10 +1034,7 @@ impl Desk {
             if kind == Kind::Home {
                 // the pills come back with their words; a text that changed
                 // since keeps only the pills it still holds
-                page.refs = std::mem::replace(
-                    &mut self.home_refs_kept,
-                    crate::chrome::refs::Refs::sources_only(),
-                );
+                page.refs = std::mem::take(&mut self.home_refs_kept);
                 page.refs.rejoin(&page.message);
                 page.labels.set_text(&self.home_labels_kept);
                 let (mentions, pinned) = &self.start_context_kept;
@@ -1630,7 +1618,7 @@ impl Desk {
                 start.message.select(range.start, range.end);
                 start.message.insert(&format!("@{token} "));
                 if let Some(region) = start.refs.follow_edits(&start.message) {
-                    start.refs.lift(&mut start.message, region, &|_| false);
+                    start.refs.lift(&mut start.message, region);
                 }
                 start.picker = None;
                 start.focus = true;
@@ -2348,7 +2336,7 @@ impl Desk {
             start.message.set_text(text.trim());
             start.refs.reset(&start.message);
             let all = 0..start.message.text().len();
-            start.refs.lift(&mut start.message, all, &|_| false);
+            start.refs.lift(&mut start.message, all);
             start.focus = true;
         }
         self.again = true;
@@ -2782,7 +2770,7 @@ impl Desk {
         // and the button alike: a last reference with nothing after it
         // becomes a pill, and one that does not read keeps Start back
         if !locked && ((out.submitted && !out.keys.take) || out.start) {
-            start.refs.finish(&mut start.message, &|_| false);
+            start.refs.finish(&mut start.message);
             if let Some(first) = start.refs.unresolved_all(&start.message).first() {
                 if home {
                     self.home_semantics.refused(&start.message, first.clone());
@@ -2914,14 +2902,14 @@ impl Desk {
         let home = self.restored.home.get_or_insert_with(HomePicks::default);
         for pill in &start.refs.pills {
             let source = &pill.source;
-            if source.kind.is_place() || source.url.is_empty() {
+            if source.url.is_empty() {
                 continue;
             }
             // one row per source, however its token was spelled
             home.recent.retain(|r| {
                 r.url != source.url
                     || !matches!(
-                        crate::chrome::refs::read_in(&recent_token(r), true),
+                        crate::chrome::refs::read_in(&recent_token(r)),
                         Some(crate::chrome::refs::Reading::Ready { source: saved, .. })
                             if saved.same_as(source)
                     )
@@ -2929,7 +2917,7 @@ impl Desk {
             let (kind, label) = match source.kind {
                 crate::chrome::refs::Kind::Pull => (RecentKind::Pull, source.label.clone()),
                 crate::chrome::refs::Kind::Jira => (RecentKind::Ticket, source.label.clone()),
-                _ => (
+                crate::chrome::refs::Kind::Git => (
                     RecentKind::Repository,
                     source
                         .detail
@@ -2971,7 +2959,7 @@ impl Desk {
             // another branch or commit of it is another source
             .filter(|(_, token)| {
                 let Some(crate::chrome::refs::Reading::Ready { source, .. }) =
-                    crate::chrome::refs::read_in(token, true)
+                    crate::chrome::refs::read_in(token)
                 else {
                     return true;
                 };

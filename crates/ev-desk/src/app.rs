@@ -783,7 +783,7 @@ impl Desk {
             defaults_taken: 0,
             start_kept: (String::new(), String::new()),
             home_labels_kept: String::new(),
-            home_refs_kept: crate::chrome::refs::Refs::sources_only(),
+            home_refs_kept: crate::chrome::refs::Refs::default(),
             home_semantics: crate::home_semantics::HomeSemantics::default(),
             home_images: crate::chrome::attach::Attachments::local(),
             home_owner: crate::attach_ops::home_owner(),
