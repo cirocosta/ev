@@ -255,7 +255,6 @@ impl FileState {
         }
         if composing {
             self.notice = if self.draft_words {
-                // the old viewer's words (`144c5067:crates/ev-view/src/draft_editor.rs:210`)
                 "Finish text composition before saving the draft."
             } else {
                 "Finish text composition before saving the file."

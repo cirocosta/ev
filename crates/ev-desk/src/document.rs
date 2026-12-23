@@ -655,7 +655,6 @@ impl<A: Adapter> Host<A> {
         let mut step = Step::Stay;
         for event in self.editor.take_events() {
             match event {
-                EditorEvent::Changed => {}
                 EditorEvent::Save(request) => self.send(request),
                 EditorEvent::Close if std::mem::take(&mut self.save_closed) => {}
                 EditorEvent::Close => step = Step::Close,

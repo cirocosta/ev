@@ -1522,9 +1522,4 @@ impl Document {
             d.splice(start..end, &out);
         });
     }
-
-    /// The display column of the cursor, for the footer and tests.
-    pub fn display_column(&self) -> usize {
-        self.display_col(self.cursor)
-    }
 }

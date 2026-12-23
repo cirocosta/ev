@@ -45,12 +45,11 @@ use ev_draw::color::Paint;
 use ev_draw::geom::Rect;
 use ev_draw::text::{FontId, Shaper, StyleRun, TextStyle};
 use ev_host::{
-    Button, Cursor, Event, Key, KeyEvent, KeyState, PointerKind, ScrollPhase, ScrollUnit,
-    TextEvent, TextInput, Time, Waker,
+    Button, Event, Key, KeyEvent, KeyState, PointerKind, ScrollPhase, ScrollUnit, TextEvent,
+    TextInput, Time, Waker,
 };
 use ev_ui::{
-    Align, Context, Edges, Id, Input, Response, Role, Sizing, Style, TextFieldState,
-    TextFieldStyle, Ui, slot,
+    Align, Context, Edges, Id, Input, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui, slot,
 };
 
 use crate::changes::Changes;
@@ -210,8 +209,6 @@ pub struct FindIcons {
 /// What the editor asks of the application.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
-    /// The text changed.
-    Changed,
     /// Save this: write the text if the file still has the version.
     Save(SaveRequest),
     /// Close the editor; the user chose, or nothing is unsaved.
@@ -220,17 +217,6 @@ pub enum EditorEvent {
     Reload,
     /// Claim control of the session, then save.
     TakeControl,
-}
-
-/// What `show` tells the application.
-#[derive(Clone, Debug)]
-pub struct EditorResponse {
-    /// The text area's node.
-    pub response: Response,
-    /// The editor holds keyboard focus.
-    pub focused: bool,
-    /// The text changed during this frame's events.
-    pub changed: bool,
 }
 
 /// What one frame built, for the perf gate and the demo.
@@ -322,7 +308,6 @@ pub struct Editor {
     pub(crate) styles: [TextStyle; 14],
     pub(crate) gutter_style: [TextStyle; 2],
     pub(crate) laid: Option<Rect>,
-    changed_now: bool,
     edge_scroll: Option<f32>,
     pub(crate) blink_on: bool,
     want_find_focus: bool,
@@ -406,7 +391,6 @@ impl Editor {
                 background: None,
             }; 2],
             laid: None,
-            changed_now: false,
             edge_scroll: None,
             blink_on: true,
             want_find_focus: false,
@@ -788,9 +772,9 @@ impl Editor {
 
     /// Handles the frame's input, declares the chrome, and informs the input
     /// method. Call it while building; see the module documentation.
-    pub fn show(&mut self, ui: &mut Ui) -> EditorResponse {
+    pub fn show(&mut self, ui: &mut Ui) {
         let input = self.begin_frame(ui, false);
-        self.finish_frame(ui, input)
+        self.finish_frame(ui, input);
     }
 
     /// Applies input routed to this buffer before the host settles a reload.
@@ -802,7 +786,6 @@ impl Editor {
     fn begin_frame(&mut self, ui: &mut Ui, use_routed_focus: bool) -> FrameInput {
         self.presentation_visible = ui.presentation_visible();
         self.clock = ui.now();
-        self.changed_now = false;
         self.stats = EditorStats::default();
         let focused = ui.focused() == Some(self.full);
         if focused && !self.focused {
@@ -838,7 +821,7 @@ impl Editor {
     }
 
     /// Lays out and declares the editor after the host has settled its replies.
-    pub fn finish_frame(&mut self, ui: &mut Ui, input: FrameInput) -> EditorResponse {
+    pub fn finish_frame(&mut self, ui: &mut Ui, input: FrameInput) {
         let metrics = self.metrics.unwrap_or(Metrics { cw: 7.8, lh: 20.0 });
         self.view.top_inset = self.find_inset(ui);
         if self.presentation_visible {
@@ -849,13 +832,8 @@ impl Editor {
         for event in input.events {
             self.doc_event(event);
         }
-        let response = self.declare(ui, input.focused, metrics, &input.find_inputs);
+        self.declare(ui, input.focused, metrics, &input.find_inputs);
         self.focused = ui.focused() == Some(self.full);
-        EditorResponse {
-            response,
-            focused: self.focused,
-            changed: self.changed_now,
-        }
     }
 
     /// Brings the view, spans and markers up to the buffer's revision.
@@ -864,8 +842,6 @@ impl Editor {
         if self.seen == rev {
             return;
         }
-        self.changed_now = true;
-        self.events.push(EditorEvent::Changed);
         self.files.edited();
         self.footer.key = None;
         if let Some(changes) = self.doc.buf.changes_since(self.seen) {
@@ -1481,13 +1457,7 @@ impl Editor {
     }
 
     #[allow(clippy::too_many_lines)] // one declaration, top to bottom
-    fn declare(
-        &mut self,
-        ui: &mut Ui,
-        focused: bool,
-        metrics: Metrics,
-        find_inputs: &[FindInput],
-    ) -> Response {
+    fn declare(&mut self, ui: &mut Ui, focused: bool, metrics: Metrics, find_inputs: &[FindInput]) {
         let (surface, border, caption) = {
             let t = ui.theme();
             (t.surface, t.border, t.caption)
@@ -1556,7 +1526,6 @@ impl Editor {
             )
         });
         self.node_rect = response.rect();
-        response
     }
 
     /// The find bar's look: the host's, else one from the theme.
@@ -1803,11 +1772,6 @@ fn find_button(
         false
     };
     (clicked, icon)
-}
-
-/// Whether `cursor` is the I-beam's to set: the editor's text area.
-pub fn text_cursor() -> Cursor {
-    Cursor::IBeam
 }
 
 #[cfg(test)]
