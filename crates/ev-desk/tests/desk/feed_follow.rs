@@ -226,3 +226,37 @@ fn a_drag_keeps_the_presented_tail_when_output_arrives_in_its_first_frame() {
     assert!(feed.end_below());
     assert!((feed.view().layout().unwrap().scroll - scroll).abs() < 1.0);
 }
+
+/// A reader with the end of the feed in view, who follows nothing, keeps
+/// it in view when the window gets narrower or lower.
+fn keeps_its_end(journal: &str, narrower: (f32, f32)) {
+    let (mut rig, _bus) = Rig::with_bus(journal);
+    rig.resize(1400.0, 900.0);
+    drawn(&mut rig);
+    let surface = |rig: &mut Rig, by| {
+        let feed = rig.desk().feed().expect("feed");
+        feed.view().surface_mut().scroll_by(by);
+        rig.nudge();
+        drawn(rig);
+    };
+    surface(&mut rig, 1.0e6);
+    let feed = rig.desk().feed().expect("feed");
+    assert!(!feed.end_below() && !feed.following());
+    rig.resize(narrower.0, narrower.1);
+    drawn(&mut rig);
+    let feed = rig.desk().feed().expect("feed");
+    assert!(!feed.end_below(), "the end went out of view");
+    assert!(!feed.following(), "a resize is no wish to follow");
+    // the reader can still leave the end
+    surface(&mut rig, -300.0);
+    assert!(rig.desk().feed().expect("feed").end_below());
+}
+
+#[test]
+fn a_feed_at_its_end_stays_there_in_a_narrower_or_lower_window() {
+    let fits = "an answer that fits its window until that gets smaller. ".repeat(50);
+    for journal in [long_session(), common::journal(&[("question", &fits)])] {
+        keeps_its_end(&journal, (620.0, 900.0));
+        keeps_its_end(&journal, (1400.0, 420.0));
+    }
+}

@@ -49,6 +49,7 @@ mod finding;
 mod fold_focus;
 mod pan;
 mod pictures;
+mod resize;
 pub(crate) use crate::diagram::pose::Scene as PanScene;
 
 pub use catch_up::CATCH_UP_ROWS;
@@ -216,6 +217,11 @@ pub struct FeedTab {
     /// The reader sent a message and has not scrolled away since: the
     /// surface stays on its `Tail` anchor.
     following: bool,
+    /// How high the window was at the last paint.
+    window_height: f32,
+    /// The window got another size with the end of the feed in it: the
+    /// surface stays on its `Tail` anchor until the rows are laid out.
+    holds_end: bool,
     /// The message under the pointer, which shows its controls.
     hovered: Option<Hovered>,
     /// The "Search this chat" field and what it found, while it shows.
@@ -387,6 +393,8 @@ impl FeedTab {
             poses: crate::diagram::pose::Poses::default(),
             code_headers: copy::CodeHeaders::default(),
             following: false,
+            window_height: 0.0,
+            holds_end: false,
             hovered: None,
             search: None,
             catch: None,
@@ -849,10 +857,12 @@ impl FeedTab {
             .is_some_and(|l| l.scroll + view.h < l.content_height - 1.0);
         let changed = below != self.end_below;
         self.end_below = below;
+        let unsettled = self.view.layout().is_some_and(|l| l.needs_frame);
         let surface = self.view.surface_mut();
         // a reader who scrolled up left the tail: the follow ends there
         self.following &= surface.anchor() == Anchor::Tail;
-        if !self.following && surface.anchor() == Anchor::Tail {
+        self.holds_end &= surface.anchor() == Anchor::Tail && unsettled;
+        if !self.following && !self.holds_end && surface.anchor() == Anchor::Tail {
             let bottom = ev_draw::geom::Point::new(view.x + 2.0, view.y + view.h - 2.0);
             let anchor = surface
                 .hit(bottom)

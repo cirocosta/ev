@@ -132,6 +132,7 @@ impl FeedTab {
         prepared: bool,
         retirement: TileRetirement<'_>,
     ) {
+        self.hold_end(cx);
         self.poses.paint(
             &mut self.view,
             cx,
