@@ -148,32 +148,18 @@ impl Setup {
 /// change and not before.
 #[derive(Default)]
 pub(crate) struct Texts {
-    pub sidebar_counts: String,
     pub status_total: String,
-    counts: (u32, u32, u32),
+    counts: u32,
 }
 
 impl Texts {
     fn update(&mut self, snap: &DirectorySnap) {
         use crate::chrome::thousands;
-        let counts = (snap.running, snap.waiting, snap.total);
-        if counts == self.counts && !self.status_total.is_empty() {
+        if snap.total == self.counts && !self.status_total.is_empty() {
             return;
         }
-        self.counts = counts;
-        let mut n = String::new();
-        self.sidebar_counts.clear();
-        thousands(u64::from(snap.running), &mut n);
-        self.sidebar_counts.push_str(&n);
-        self.sidebar_counts.push_str(" running   ");
-        thousands(u64::from(snap.waiting), &mut n);
-        self.sidebar_counts.push_str(&n);
-        self.sidebar_counts.push_str(" waiting   ");
-        thousands(u64::from(snap.total), &mut n);
-        self.sidebar_counts.push_str(&n);
-        self.sidebar_counts.push_str(" total");
-        self.status_total.clear();
-        self.status_total.push_str(&n);
+        self.counts = snap.total;
+        thousands(u64::from(snap.total), &mut self.status_total);
         self.status_total.push_str(if snap.total == 1 {
             " session"
         } else {
@@ -1215,11 +1201,6 @@ impl Desk {
     /// The commands' outcomes as the window shows them.
     pub fn requests(&self) -> &Arc<Requests> {
         &self.requests
-    }
-
-    /// The text of the sidebar's counts, for tests.
-    pub fn sidebar_counts(&self) -> &str {
-        &self.texts.sidebar_counts
     }
 
     /// Ends the data plane of the showcase and starts another over

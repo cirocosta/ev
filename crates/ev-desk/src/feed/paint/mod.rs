@@ -653,23 +653,6 @@ fn has_text_gutter(body: &RowBody) -> bool {
         )
 }
 
-/// Whether the old viewer draws the row as part of an activity: under a
-/// rule at the left of the column.
-pub fn is_activity(body: &RowBody) -> bool {
-    matches!(
-        body,
-        RowBody::Tool(_)
-            | RowBody::Child(_)
-            | RowBody::Group(_)
-            | RowBody::Output(_)
-            | RowBody::Diff(_)
-            | RowBody::Tests(_)
-            | RowBody::TestFile(_)
-            | RowBody::TestCase(_)
-            | RowBody::Thinking(_)
-    )
-}
-
 /// The chevron of a row that folds.
 pub fn chevron(open: bool) -> &'static str {
     if open { "\u{25BE}" } else { "\u{25B8}" }

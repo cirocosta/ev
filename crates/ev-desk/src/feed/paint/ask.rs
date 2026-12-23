@@ -72,10 +72,6 @@ pub fn estimate_approval(row: &FeedRow, a: &ApprovalRow, width: f32) -> f32 {
     LINE + STEP + lines * MONO_LINE + link + BUTTONS_GAP + BUTTON + note
 }
 
-pub fn estimate_question(q: &QuestionRow, width: f32) -> f32 {
-    estimate_question_content(q, width, true, true)
-}
-
 pub(crate) fn estimate_question_row(row: &FeedRow, q: &QuestionRow, width: f32) -> f32 {
     estimate_question_content(q, width, row.open(), row.can_answer())
 }

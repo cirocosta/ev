@@ -33,18 +33,8 @@ use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The exit status of a viewer that a panic on its UI thread ended:
-/// `EX_SOFTWARE` of sysexits(3). The application shows its alert first.
-pub const PANIC_STATUS: i32 = 70;
-
 /// The size above which [`rotate`] sets the log aside.
 const ROTATE_ABOVE: u64 = 1 << 20;
-
-/// Ends the process with [`PANIC_STATUS`]. The window is not kept alive:
-/// a panic may have left its state half changed.
-pub fn exit_after_panic() -> ! {
-    std::process::exit(PANIC_STATUS)
-}
 
 /// Rotates the log if it is too large, then makes every later panic, on
 /// any thread, append a record to `path` before the previous hook runs, so
@@ -311,10 +301,5 @@ mod tests {
         rotate(&log).unwrap();
         assert!(fs::metadata(&log).unwrap().len() > ROTATE_ABOVE);
         assert!(!dir.path().join("view.log.1").exists());
-    }
-
-    #[test]
-    fn the_exit_status_is_ex_software() {
-        assert_eq!(PANIC_STATUS, 70);
     }
 }

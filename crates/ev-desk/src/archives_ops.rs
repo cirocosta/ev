@@ -178,11 +178,6 @@ impl Desk {
             .is_some_and(|a| a.stale(self.wiring.hub().archives().generation()))
     }
 
-    /// The snapshot generations the page has taken, to wait on.
-    pub fn archive_built(&self) -> u64 {
-        self.archives.as_ref().map_or(0, |a| a.snap.built)
-    }
-
     /// Whether the page took a deletion's answers: its dialog shows or
     /// it ended.
     pub fn archive_dialog(&self) -> Option<&'static str> {

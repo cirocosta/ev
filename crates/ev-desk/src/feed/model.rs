@@ -683,15 +683,6 @@ impl FeedList {
             }
     }
 
-    /// The same rows with `note` under the buttons of the approval that
-    /// waits.
-    #[must_use]
-    pub fn with_note(&self, note: Option<Arc<str>>) -> Self {
-        let mut waits = (*self.waits).clone();
-        waits.note = note;
-        self.with_waits(waits).unwrap_or_else(|| self.clone())
-    }
-
     /// The same rows with the pointer on the turn that `end` ends.
     #[must_use]
     pub(crate) fn with_pointed(&self, end: Option<u64>) -> Self {
@@ -704,11 +695,6 @@ impl FeedList {
     /// The end of the turn the pointer is on.
     pub(crate) fn pointed(&self) -> Option<u64> {
         self.pointed
-    }
-
-    /// the note associated with the current root approval.
-    pub fn note(&self) -> Option<&Arc<str>> {
-        self.waits.note.as_ref()
     }
 
     pub(crate) fn waits(&self) -> &Waits {

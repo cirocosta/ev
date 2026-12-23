@@ -1138,25 +1138,6 @@ impl FeedTab {
         Some(rect.y + rect.h)
     }
 
-    /// What answering the approval that waits asks of the reader, one
-    /// fact a line (or none): the row of the approval paints again when
-    /// it changes.
-    pub fn set_approval_note(&mut self, note: Option<&str>) {
-        let note = if self.list.note().map(|n| &**n) == note {
-            self.list.note().cloned()
-        } else {
-            note.map(Into::into)
-        };
-        self.set_waits(Waits {
-            approval: self.snap.approval_row,
-            question: self.snap.question_row,
-            busy: self.list.waits().busy,
-            note,
-            cards: Arc::clone(&self.list.waits().cards),
-            revision: 0,
-        });
-    }
-
     pub(crate) fn set_waits(&mut self, waits: Waits) {
         let old = self.list.waits().targets();
         let next = waits.targets();

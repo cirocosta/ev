@@ -405,12 +405,6 @@ impl Views {
         self.term(self.shown?)
     }
 
-    /// The terminal on screen, to change.
-    pub fn shown_term_mut(&mut self) -> Option<&mut TermTab> {
-        let serial = self.shown?;
-        self.term_mut(serial)
-    }
-
     /// The first terminal of `owner` that closing its conversation would
     /// leave running or end under the reader: one still connecting or
     /// live. A shell that ended or was lost has nothing to protect.
@@ -435,11 +429,6 @@ impl Views {
             .filter(|view| matches!(view.body, Body::Terminal(_)))
             .map(|view| view.serial)
             .collect()
-    }
-
-    /// Whether a file is on screen.
-    pub fn file_shown(&self) -> bool {
-        self.shown_file().is_some()
     }
 
     /// Whether a terminal is on screen.

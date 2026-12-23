@@ -378,8 +378,6 @@ struct SlashSent {
     text: String,
     /// What the command does, as a verb phrase for its failure.
     what: &'static str,
-    /// What the box says once the server accepts it.
-    done: Option<&'static str>,
     /// The mode of the box the request carries out: its answer ends it.
     aim: Option<Aim>,
     planning: Option<bool>,
@@ -1832,7 +1830,6 @@ impl Composer {
             request,
             text: self.field.text().trim_end().to_owned(),
             what,
-            done: None,
             aim: None,
             planning: None,
             held: None,
@@ -1868,20 +1865,6 @@ impl Composer {
         self.aim_request(request, "change Plan mode", Aim::Plan);
         if let Some(sent) = &mut self.slash_sent {
             sent.planning = Some(enabled);
-        }
-    }
-
-    /// As [`Composer::slash_request`], and `done` is said when the
-    /// server accepts it.
-    pub fn slash_request_saying(
-        &mut self,
-        request: RequestId,
-        what: &'static str,
-        done: &'static str,
-    ) {
-        self.slash_request(request, what);
-        if let Some(sent) = &mut self.slash_sent {
-            sent.done = Some(done);
         }
     }
 
@@ -2329,9 +2312,6 @@ impl Composer {
                     self.aim = None;
                 }
                 hub.acknowledge(session, sent.request);
-                if let Some(done) = sent.done {
-                    self.say(done);
-                }
             }
             // the request left and the server may have acted: not a refusal
             Fate::Failed(error) if error.is_uncertain() => {
