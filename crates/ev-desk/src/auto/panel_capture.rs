@@ -552,6 +552,31 @@ fn the_card_is_as_high_as_the_last_exchange() {
     assert!((again - tall).abs() < 1.0, "{again} after {tall}");
 }
 
+/// A long draft takes room from the messages only while it is there.
+#[test]
+fn the_card_is_as_high_again_after_a_long_draft() {
+    let mut window = open(Talk::Long, false);
+    let own = SessionKey::new("local", "assistant");
+    let at = window.desk().tabs.find(&own).unwrap();
+    let last = card(&mut window);
+    // the reader goes back, and to the end again: the card stays higher
+    let feed = &mut window.desk().tabs.get_mut(at).unwrap().data;
+    feed.view().surface_mut().scroll_to_top();
+    feed.reader_scrolled();
+    settle(&mut window);
+    let feed = &mut window.desk().tabs.get_mut(at).unwrap().data;
+    feed.follow_latest();
+    settle(&mut window);
+    let high = card(&mut window);
+    assert!(high > last + 20.0, "{high} {last}");
+    composer(&mut window).field.set_text(&"line\n".repeat(8));
+    settle(&mut window);
+    composer(&mut window).field.set_text("");
+    settle(&mut window);
+    let again = card(&mut window);
+    assert!((again - high).abs() < 1.0, "{again} after {high}");
+}
+
 /// The composer is the last thing on the card: it stays on a low screen.
 #[test]
 fn a_low_screen_cuts_the_messages_and_not_the_composer() {

@@ -408,8 +408,15 @@ impl Desk {
     /// the last exchange, until the card is as high as it gets. A reader
     /// who goes back gets all of that.
     fn panel_wants(&mut self, index: usize) -> f32 {
+        let (room, most) = self.panel_words(index);
+        room.clamp(LEAST, most).floor()
+    }
+
+    /// The most room the messages asked for so far, and what the card has
+    /// for them now.
+    fn panel_words(&mut self, index: usize) -> (f32, f32) {
         let (Some(panel), Some(tab)) = (&mut self.panel, self.tabs.get_mut(index)) else {
-            return LEAST;
+            return (LEAST, LEAST);
         };
         let most = (panel.most - HEADER - panel.composer).max(LEAST);
         let back = tab.data.end_below() && !tab.data.following();
@@ -421,7 +428,7 @@ impl Desk {
         // far under 2^24 points once it is cut to the card
         #[allow(clippy::cast_possible_truncation)]
         let words = words.min(f64::from(most)) as f32;
-        panel.room.max(words.ceil()).clamp(LEAST, most).floor()
+        (panel.room.max(words.ceil()), most)
     }
 
     fn panel_tab(&self) -> Option<usize> {
@@ -644,13 +651,14 @@ impl Desk {
         if let Some(panel) = &mut self.panel {
             panel.composer = page.h - reveal.h;
         }
+        let (room, _) = self.panel_words(index);
         let wants = self.panel_wants(index);
         let Some(panel) = &mut self.panel else {
             return;
         };
         // rows not laid out yet can be estimated too high
         if laid_out {
-            panel.room = wants;
+            panel.room = room;
         }
         if (ready && !panel.placed) || (wants - panel.height.at).abs() > f32::EPSILON {
             cx.request_frame();
