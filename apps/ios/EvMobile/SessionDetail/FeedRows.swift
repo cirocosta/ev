@@ -115,7 +115,40 @@ struct UserBubble: View {
     let session: String
     let discard: () -> Void
     @Environment(\.forkFrom) private var fork
+    @Environment(\.readWhole) private var read
+
     var body: some View {
+        if item.input.from == "schedule" {
+            VStack(alignment: .leading, spacing: Space.tight) {
+                Button {
+                    read?(Reading(title: "Scheduled run", text: item.input.text))
+                } label: {
+                    VStack(alignment: .leading, spacing: Space.hair) {
+                        Label("Scheduled run", systemImage: "clock")
+                            .font(.meta.weight(.semibold))
+                        Text(item.input.text)
+                            .font(.subheadline)
+                            .lineLimit(2)
+                    }
+                    .multilineTextAlignment(.leading)
+                    .foregroundStyle(Theme.inkDim)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .hitTarget()
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Scheduled run: \(item.input.text)")
+                .accessibilityHint("Opens the full instruction")
+                .accessibilityIdentifier("scheduled-run")
+                .contextMenu { menu }
+                stateLabel
+            }
+        } else {
+            bubble
+        }
+    }
+
+    private var bubble: some View {
         HStack {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: 6) {

@@ -42,6 +42,7 @@ SCHEDULE_READS = 0
 SCHEDULE_WRITES = []
 DIRECT_OPEN = False
 TITLE_EDGES = False
+SCHEDULED_RUN = False
 SCHEDULE_CHANGED = threading.Event()
 SUCCESSOR_CLOSED = threading.Event()
 SUCCESSOR_RELEASED = threading.Event()
@@ -135,7 +136,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "next_run": None if changed else 1800000000, "put_off": None,
             }], "next_after": None})
         elif path.path == "/fixture/mode":
-            self.reply("title-edges" if TITLE_EDGES else "schedule-retry" if SCHEDULE_RETRY else "direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+            self.reply("scheduled-run" if SCHEDULED_RUN else "title-edges" if TITLE_EDGES else "schedule-retry" if SCHEDULE_RETRY else "direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
         elif path.path == "/fixture/schedule-writes":
             with LOCK:
                 writes = SCHEDULE_WRITES[:]
@@ -200,6 +201,16 @@ class Fixture(BaseHTTPRequestHandler):
             if cursor < 1:
                 write({"seq": 1, "type": "session", "session": {"id": id, "incarnation": id}})
                 cursor = 1
+            if SCHEDULED_RUN and id == OLD and cursor < 3:
+                text = "Check the release notes, review the build results, and summarize anything that still needs attention."
+                if cursor < 2:
+                    write({"seq": 2, "type": "input", "input": {
+                        "id": THIRD, "mode": "queue", "from": "schedule", "text": text,
+                    }})
+                write({"seq": 3, "type": "message", "message": {
+                    "role": "user", "input": THIRD, "from": "schedule", "text": text,
+                }})
+                cursor = 3
             if TITLE_EDGES and id == OLD:
                 initial = [{"type": "question.async", "async_question": {
                     "kind": "posted", "id": "d" * 32, "turn": "fixture-turn", "call_id": "fixture-call",
@@ -334,7 +345,9 @@ if __name__ == "__main__":
     mode.add_argument("--schedule-retry", action="store_true")
     mode.add_argument("--direct-open", action="store_true")
     mode.add_argument("--title-edges", action="store_true")
+    mode.add_argument("--scheduled-run", action="store_true")
     args = parser.parse_args()
+    SCHEDULED_RUN = args.scheduled_run
     TITLE_EDGES = args.title_edges
     DIRECT_OPEN = args.direct_open
     if DIRECT_OPEN:

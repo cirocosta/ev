@@ -4,6 +4,23 @@ import XCTest
 /// is called: it loses A's submit reply and exposes B in place of closed A.
 @MainActor
 final class ChapterOutboxTests: XCTestCase {
+    func testScheduledRunReadsWholeInstruction() async throws {
+        let address = try await fixture(mode: "scheduled-run")
+        let app = openAssistant(address, launchArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        let instruction = "Check the release notes, review the build results, and summarize anything that still needs attention."
+        let row = app.buttons["scheduled-run"].firstMatch
+        guard row.waitForExistence(timeout: 10) else {
+            XCTFail("A scheduled input should be a readable run row, not a user bubble")
+            return
+        }
+        XCTAssertEqual(row.label, "Scheduled run: \(instruction)")
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Scheduled run"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[instruction].firstMatch.exists)
+    }
+
     func testSessionTitleAndScrollEdgesInBothAppearances() async throws {
         let address = try await fixture(mode: "title-edges")
         let original = XCUIDevice.shared.appearance
