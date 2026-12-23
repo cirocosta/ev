@@ -482,6 +482,29 @@ impl History {
 }
 
 #[test]
+fn scheduled_instruction_keeps_a_literal_schedule_prefix_in_history() {
+    // The instruction can contain a pasted schedule header. Only the
+    // actual wrapper around it, not any literal part of it, is metadata.
+    let instruction = "[ev schedule copied]\n\nExplain the log.";
+    let history = history(&[
+        input("i", instruction),
+        start("t"),
+        message(&json!({
+            "role": "user", "input": "i", "from": "schedule",
+            "text": ev_protocol::scheduled_message("outer", instruction),
+        })),
+        end("t", "done", ""),
+    ]);
+    let text = history.terminal(120, 1);
+    assert!(
+        text.contains("· scheduled run: [ev schedule copied]"),
+        "{text}"
+    );
+    assert!(text.contains("Explain the log."), "{text}");
+    assert!(!text.contains("[ev schedule outer:"), "{text}");
+}
+
+#[test]
 fn only_public_messages_and_summaries_appear_in_order() {
     let history = history(&[
         input("i", "**literal**"),

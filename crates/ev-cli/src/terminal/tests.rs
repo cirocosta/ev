@@ -4239,6 +4239,31 @@ fn a_skill_is_a_receipt_before_body_processing_including_empty_text() {
 }
 
 #[test]
+fn scheduled_instruction_keeps_a_literal_schedule_prefix_live() {
+    let app = test_app();
+    let mut ui = test_ui(&app);
+    ui.compact = true;
+    let instruction = "[ev schedule copied]\n\nExplain the log.";
+    ui.message(
+        1,
+        Some(ev_protocol::Message {
+            role: "user".into(),
+            input: "delivered".into(),
+            from: ev_protocol::WorkInput::Schedule,
+            text: ev_protocol::scheduled_message("outer", instruction),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let blocks = ui.replay.take("s", &ui.args);
+    assert_eq!(blocks[0].kind, feed::Kind::Context);
+    assert_eq!(
+        blocks[0].text,
+        "· scheduled run: [ev schedule copied]\n  \n  Explain the log."
+    );
+}
+
+#[test]
 fn submission_style_requires_input_and_excludes_every_generated_provenance() {
     let app = test_app();
     let base = ev_protocol::Message {
