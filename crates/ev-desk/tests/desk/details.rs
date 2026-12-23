@@ -1426,6 +1426,96 @@ fn goal_edit_keeps_its_original_target_and_draft_after_replacement() {
     );
 }
 
+#[test]
+fn switching_from_a_goal_edit_keeps_the_draft_and_focus() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+    press(&mut rig, "Edit");
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text("Revised objective");
+    press(&mut rig, "hi");
+    rig.nudge();
+    assert!(labelled(&rig, "What should the session reach?"));
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("Revised objective")
+    );
+    assert!(says(&rig, "Finish the current Details edit"));
+    rig.type_text("!");
+    rig.enter(false);
+    rig.settle("the original goal edit arrives", |_| {
+        goal_commands(&bus) == 1
+    });
+    assert!(matches!(
+        bus.sent().as_slice(),
+        [Command::Goal(GoalCommand::Edit { objective, expect })]
+            if objective == "Revised objective!" && *expect == original_goal()
+    ));
+}
+
+#[test]
+fn switching_from_a_saving_title_keeps_its_editor() {
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+    bus.hold(true);
+    retitle(&mut rig, "Title draft");
+    rig.enter(false);
+    bus.await_entered(1);
+    press(&mut rig, "Edit");
+    rig.nudge();
+    assert!(labelled(&rig, "Name this session"));
+    assert!(labelled(&rig, "Saving"));
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("Title draft")
+    );
+    assert!(says(&rig, "Finish the current Details edit"));
+    bus.hold(false);
+    settled(&mut rig);
+    assert_eq!(metas(&bus), ["Title draft"]);
+    assert_eq!(goal_commands(&bus), 0);
+}
+
+#[test]
+fn a_folded_goal_editor_is_reopened_on_a_rejected_switch() {
+    let mut rig = details(Rig::with_journal(&session_with_goal()));
+    press(&mut rig, "Edit");
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text("Kept goal draft");
+    press(&mut rig, "Goal");
+    assert!(!labelled(&rig, "What should the session reach?"));
+    press(&mut rig, "Add labels");
+    rig.nudge();
+    assert!(labelled(&rig, "What should the session reach?"));
+    assert_eq!(
+        rig.script
+            .window(rig.window)
+            .and_then(|window| window.text_input())
+            .map(|input| input.text.as_str()),
+        Some("Kept goal draft")
+    );
+    escape(&mut rig);
+    press(&mut rig, "Add labels");
+    assert!(labelled(&rig, "Labels separated by commas"));
+}
+
+#[test]
+fn a_clean_details_editor_requires_an_explicit_finish_too() {
+    let mut rig = details(Rig::with_journal(&session_with_title()));
+    press(&mut rig, "hi");
+    press(&mut rig, "Set a goal");
+    rig.nudge();
+    assert!(labelled(&rig, "Name this session"));
+    assert!(says(&rig, "Finish the current Details edit"));
+    escape(&mut rig);
+    press(&mut rig, "Set a goal");
+    assert!(labelled(&rig, "What is this session for?"));
+}
+
 fn press(rig: &mut Rig, label: &str) {
     let button = node_from(rig, label, 272.0).unwrap_or_else(|| panic!("the {label} button"));
     click_at(rig, button);

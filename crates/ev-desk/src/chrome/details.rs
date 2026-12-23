@@ -168,6 +168,8 @@ pub struct Out {
     /// A field's new text to save (`""` resets it to automatic) and the
     /// generation of the editor that asked, 0 for a reset.
     pub save: Option<FieldSave>,
+    /// A different field was clicked while an editor was open.
+    pub(crate) keep_edit: bool,
     /// The composer to resume after canceling a focused rename.
     pub(crate) rename_return: Option<Origin>,
     /// A change of the goal.
@@ -199,8 +201,27 @@ pub struct Editor {
 }
 
 impl Editor {
-    /// Opens the editor of `field` on `text`, in place of any open one.
-    pub(super) fn start(&mut self, field: Field, text: &str) -> &mut Edit {
+    /// A click cannot displace an editor. Even a field that looks clean
+    /// can still have input waiting for its declaration later this frame.
+    pub(super) fn can_start(&mut self, out: &mut Out) -> bool {
+        if let Some(edit) = &mut self.open {
+            edit.focus = true;
+            out.keep_edit = true;
+            return false;
+        }
+        true
+    }
+
+    /// Opens the editor only after the previous one was finished.
+    pub(super) fn start(&mut self, field: Field, text: &str, out: &mut Out) -> Option<&mut Edit> {
+        if self.can_start(out) {
+            Some(self.open_new(field, text))
+        } else {
+            None
+        }
+    }
+
+    fn open_new(&mut self, field: Field, text: &str) -> &mut Edit {
         self.opened += 1;
         let mut state = TextFieldState::new();
         state.set_text(text);
@@ -333,7 +354,7 @@ impl Details {
     ) {
         let opening = !self.edit.is(Field::Title);
         if opening {
-            self.edit.start(Field::Title, title).title_base = version;
+            self.edit.open_new(Field::Title, title).title_base = version;
         }
         if let Some(edit) = self.edit.open.as_mut() {
             if opening && select {
@@ -347,7 +368,7 @@ impl Details {
     /// Stages the actual editor for an appearance capture.
     #[cfg(target_os = "macos")]
     pub(crate) fn pose_title_edit(&mut self, draft: &str, error: Option<&str>) {
-        let edit = self.edit.start(Field::Title, draft);
+        let edit = self.edit.open_new(Field::Title, draft);
         edit.title_base = Some(ExpectTitle { title: None });
         edit.error = error.map(str::to_owned);
     }
@@ -959,6 +980,16 @@ pub(crate) fn show(
             origin: origin.clone(),
         });
     details.pending_transcript = Some((cx.serial, PresentedTranscript { chip, menu }));
+    if out.keep_edit
+        && let Some(edit) = &details.edit.open
+    {
+        if matches!(edit.field, Field::Description | Field::Goal) {
+            details.sections.closed.remove("Goal");
+        }
+        // The editor may have been declared before the rejected click,
+        // or its section may have been folded. Let it take focus again.
+        ui.request_frame();
+    }
     // a click changed what the tab shows: the new state needs a frame
     if details.shape() != before {
         ui.request_frame();
@@ -1021,6 +1052,7 @@ fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, o
                     },
                 )
                 .clicked()
+                && details.edit.can_start(out)
                 && let Some(route) = snap.image_origin().filter(|route| route.is_current())
                 && let Some(draft) = crate::start::LabelEditDraft::new(
                     uuid::Uuid::new_v4().to_string(),
@@ -1029,7 +1061,8 @@ fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, o
                     Arc::clone(&details.known.choices),
                 )
             {
-                details.edit.start(Field::Labels, text).label_base = Some((draft, route.clone()));
+                details.edit.open_new(Field::Labels, text).label_base =
+                    Some((draft, route.clone()));
             }
         }
         if details.edit.is(Field::Labels) {
@@ -1059,11 +1092,9 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         ui.scope(Id::new("editor"), |ui| {
             if ui.response(Id::new("field")).clicked() {
                 let shown = &details.shown_title;
-                details
-                    .edit
-                    .start(Field::Title, &shown.text)
-                    .title_base
-                    .clone_from(&shown.version);
+                if let Some(edit) = details.edit.start(Field::Title, &shown.text, out) {
+                    edit.title_base.clone_from(&shown.version);
+                }
             }
         });
     }

@@ -723,7 +723,7 @@ pub(super) fn show(
     {
         // nothing to say: one faint line, with the way to say it
         empty_line(ui, look, "No goal", "Set a goal", || {
-            edit.start(Field::Description, "");
+            let _ = edit.start(Field::Description, "", out);
         });
     } else {
         section(ui, look, marks, closed, "Goal", "", |ui, _| {
@@ -1027,7 +1027,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out:
                         })
                         .clicked()
                     {
-                        edit.start(Field::Description, text.text);
+                        let _ = edit.start(Field::Description, text.text, out);
                     }
                 },
             );
@@ -1069,7 +1069,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out:
                         )
                         .clicked()
                     {
-                        edit.start(Field::Description, "");
+                        let _ = edit.start(Field::Description, "", out);
                     }
                 },
             );
@@ -1104,11 +1104,11 @@ fn goal(
         edit_box(ui, look, edit, "What should the session reach?", None, out);
         return;
     }
+    if edit.is(Field::Description) {
+        edit_box(ui, look, edit, "What is this session for?", None, out);
+        return;
+    }
     let Some(goal) = explicit else {
-        if edit.is(Field::Description) {
-            edit_box(ui, look, edit, "What is this session for?", None, out);
-            return;
-        }
         purpose(ui, look, edit, snap, out);
         return;
     };
@@ -1157,10 +1157,12 @@ fn goal(
             if action(ui, look, "act", label, !change.busy, true) {
                 out.goal = Some(target.map(|shown| (act, shown.clone())));
             }
-            if action(ui, look, "edit", "Edit", !change.busy, false) {
+            if action(ui, look, "edit", "Edit", !change.busy, false) && edit.can_start(out) {
                 match target {
                     Ok(shown) => {
-                        edit.start(Field::Goal, &goal.objective).goal_base = Some(shown.clone());
+                        if let Some(open) = edit.start(Field::Goal, &goal.objective, out) {
+                            open.goal_base = Some(shown.clone());
+                        }
                     }
                     Err(message) => out.goal = Some(Err(message)),
                 }

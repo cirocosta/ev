@@ -144,6 +144,12 @@ impl Desk {
         snap: &ev_live::SessionSnap,
         out: &mut Out,
     ) {
+        if std::mem::take(&mut out.keep_edit) {
+            self.notify_at(
+                NoticeHost::Resource(Resource::View(serial)),
+                "Finish the current Details edit before opening another field".to_owned(),
+            );
+        }
         if let Some((order, text)) = out.copy.take() {
             ui.clipboard_set_at(&text, order);
         }
