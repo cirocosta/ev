@@ -531,6 +531,8 @@ fn archive_does_not_repair_or_run_an_uncertain_turn_opening() {
             },
         )
         .unwrap();
+    // the session is idle for a moment between the two turns
+    wait(|| asked(&script).len() == 2);
     done(&session);
     assert_eq!(asked(&script), ["first", "second"]);
     manager.shutdown().unwrap();
