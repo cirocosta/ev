@@ -492,70 +492,78 @@ fn a_burst_of_states_publishes_at_most_once_per_refresh_and_shares_old_lines() {
     let handle = rig.live();
     let id = handle.id().to_string();
     let slot = handle.slot().clone();
-    let before = slot.generation();
-    let started = Instant::now();
-    // 60 deltas of 1,000 new lines each (60,000 lines through a scrollback
-    // of 5,000), the screen's three rows rewritten every time
-    let mut next_id = 100u64;
-    let mut history: std::collections::VecDeque<u64> = std::collections::VecDeque::new();
-    let mut revision = 1;
-    for step in 0..60u64 {
-        let mut rows = Vec::new();
-        let mut add = Vec::new();
-        for n in 0..1000u64 {
-            rows.push(row(next_id, 1, &format!("line {}", step * 1000 + n)));
-            add.push(next_id);
-            history.push_back(next_id);
-            next_id += 1;
-        }
-        let drop = history.len().saturating_sub(5000);
-        for _ in 0..drop {
-            history.pop_front();
-        }
-        for r in 1..=1u64 {
-            rows.push(row(r, revision + 1, &format!("$ step {step}")));
-        }
-        revision += 1;
+    let send_delta = |step: u64| {
+        let revision = step + 2;
+        let first = 100 + step * 1000;
         let mut state = baseline(1, revision, &["$"]);
         state.base = revision - 1;
-        state.colors = Vec::new();
-        state.history_drop = u32::try_from(drop).unwrap();
-        state.history_add = add;
-        state.rows = rows;
+        state.colors.clear();
+        state.history_drop = if step >= 5 { 1000 } else { 0 };
+        state.history_add = (first..first + 1000).collect();
+        state.rows = (0..1000)
+            .map(|n| row(first + n, 1, &format!("line {}", step * 1000 + n)))
+            .collect();
+        state.rows.push(row(1, revision, &format!("$ step {step}")));
         rig.server.send(&id, &Frame::State(state));
-    }
-    let mut last: Option<Arc<TerminalSnap>> = None;
-    let mut seen = slot.generation();
-    let mut rebuilt_most = 0;
-    wait_for("the last line", || {
-        let snap = slot.load();
-        if slot.generation() != seen {
-            seen = slot.generation();
-            if let Some(previous) = &last {
-                let by_id: std::collections::HashMap<u64, _> =
-                    previous.lines().map(|l| (l.id, l)).collect();
-                let rebuilt = snap
-                    .lines()
-                    .filter(|l| by_id.get(&l.id).is_some_and(|old| !Arc::ptr_eq(old, l)))
-                    .count();
-                rebuilt_most = rebuilt_most.max(rebuilt);
+    };
+    let observe_step = |step| {
+        let expected = format!("$ step {step}");
+        let mut observed = None;
+        wait_for("the requested screen row", || {
+            let snap = slot.load();
+            if snap
+                .live()
+                .first()
+                .is_some_and(|line| line.text.trim_end() == expected)
+            {
+                observed = Some(snap);
             }
-            last = Some(Arc::clone(&snap));
-        }
-        screen(&snap).ends_with("$ step 59")
-    });
+            observed.is_some()
+        });
+        observed.expect("the observed terminal snapshot")
+    };
+
+    // Ensure two publications share real scrollback even if the reader
+    // misses every intermediate snapshot during the following burst.
+    for step in 0..5 {
+        send_delta(step);
+    }
+    let full = observe_step(4);
+    send_delta(5);
+    let advanced = observe_step(5);
+    assert_eq!(full.history_len(), 5000);
+    assert_eq!(advanced.history_len(), 5000);
+    for i in 0..4000 {
+        let old = full.line(i + 1000).unwrap();
+        let new = advanced.line(i).unwrap();
+        assert!(
+            Arc::ptr_eq(old, new),
+            "retained history row {i} was rebuilt"
+        );
+    }
+    assert_eq!(full.live()[0].id, advanced.live()[0].id);
+    assert_ne!(full.live()[0].revision, advanced.live()[0].revision);
+    assert!(!Arc::ptr_eq(&full.live()[0], &advanced.live()[0]));
+
+    // 60 rapid deltas of 1,000 new lines each (60,000 lines through
+    // a 5,000-line scrollback). No requirement to observe every refresh.
+    let before = slot.generation();
+    let started = Instant::now();
+    for step in 6..66 {
+        send_delta(step);
+    }
+    let snap = observe_step(65);
     let elapsed = started.elapsed();
     let publishes = slot.generation() - before;
-    // the keys typed before the clock started publish too: a few more
+    // Allow the same slack for scheduling and the initial generation.
     let refreshes = elapsed.as_millis() / INTERVAL.as_millis() + 8;
     assert!(
         u128::from(publishes) <= refreshes,
         "{publishes} publishes in {elapsed:?}"
     );
-    assert_eq!(rebuilt_most, 1, "only the screen's row changes");
-    let snap = slot.load();
     assert_eq!(snap.history_len(), 5000);
-    assert!(screen(&snap).contains("line 59999"));
+    assert_eq!(snap.line(0).unwrap().text.trim_end(), "line 61000");
+    assert_eq!(snap.line(4999).unwrap().text.trim_end(), "line 65999");
 }
 
 #[test]
