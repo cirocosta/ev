@@ -200,8 +200,10 @@ impl Harness {
     pub fn published(slot: &Slot<SessionSnap>, before: u64, check: impl Fn(&SessionSnap) -> bool) {
         wait(async {
             loop {
-                let generation = slot.generation();
-                if generation > before && check(&slot.load()) {
+                let (snapshot, generation) = slot.load_with_generation();
+                // The slot swaps the snapshot before incrementing its counter.
+                // A newer snapshot alone is not a completed publication.
+                if generation > before && snapshot.generation == generation && check(&snapshot) {
                     break;
                 }
                 slot.changed(generation).await;
