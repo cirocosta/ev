@@ -1008,7 +1008,7 @@ fn working_text_is_editable_before_git_head_returns() {
     let key = SessionKey::new(&runtime.block_on(machine(&server)), &id);
     let proxy =
         runtime.block_on(async { Proxy::start(scratch.path("files.sock"), server.socket.clone()) });
-    let (at_head, release) = proxy.hold_file_request(format!("GET /v1/sessions/{id}/file/head?"));
+    let (at_head, release) = proxy.hold_request(format!("GET /v1/sessions/{id}/file/head?"));
 
     let mut setup = Setup::new(Arc::new(ClientSource::new(config_for(
         Endpoint::Socket(proxy.path.clone()),
@@ -1078,7 +1078,7 @@ fn working_text_is_editable_before_git_head_returns() {
         timer.join().unwrap();
     }
 
-    let (at_save, release) = proxy.hold_file_request(format!("PUT /v1/sessions/{id}/file "));
+    let (at_save, release) = proxy.hold_request(format!("PUT /v1/sessions/{id}/file "));
     rig.cmd('s', code::S);
     rig.settle("the viewer's PUT reached the owning server route", |_| {
         at_save.try_recv().is_ok()
@@ -1101,7 +1101,7 @@ fn working_text_is_editable_before_git_head_returns() {
     runtime.block_on(server.stop());
 }
 
-struct FileGate {
+struct RequestGate {
     request_prefix: String,
     entered: std::sync::mpsc::Sender<()>,
     release: tokio::sync::oneshot::Receiver<()>,
@@ -1116,7 +1116,7 @@ struct Proxy {
     streams: Arc<Mutex<Vec<Vec<u8>>>>,
     cuts: Arc<AtomicUsize>,
     drop_volume_result: Arc<std::sync::atomic::AtomicBool>,
-    file_gate: Arc<Mutex<Option<FileGate>>>,
+    request_gate: Arc<Mutex<Option<RequestGate>>>,
 }
 
 impl Proxy {
@@ -1127,8 +1127,8 @@ impl Proxy {
         let cuts = Arc::new(AtomicUsize::new(0));
         let drop_volume_result = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let lost_result = Arc::clone(&drop_volume_result);
-        let file_gate = Arc::new(Mutex::new(None));
-        let gated = Arc::clone(&file_gate);
+        let request_gate = Arc::new(Mutex::new(None));
+        let gated = Arc::clone(&request_gate);
         let shared = (Arc::clone(&cut), Arc::clone(&streams), Arc::clone(&cuts));
         tokio::spawn(async move {
             loop {
@@ -1150,11 +1150,11 @@ impl Proxy {
             streams,
             cuts,
             drop_volume_result,
-            file_gate,
+            request_gate,
         }
     }
 
-    fn hold_file_request(
+    fn hold_request(
         &self,
         request_prefix: String,
     ) -> (
@@ -1163,12 +1163,12 @@ impl Proxy {
     ) {
         let (entered, arrived) = std::sync::mpsc::channel();
         let (release, wait) = tokio::sync::oneshot::channel();
-        let mut gate = self.file_gate.lock().unwrap();
+        let mut gate = self.request_gate.lock().unwrap();
         assert!(
             gate.is_none(),
             "the previous request has not reached the relay"
         );
-        *gate = Some(FileGate {
+        *gate = Some(RequestGate {
             request_prefix,
             entered,
             release: wait,
@@ -1184,7 +1184,7 @@ async fn relay(
     streams: Arc<Mutex<Vec<Vec<u8>>>>,
     cuts: Arc<AtomicUsize>,
     drop_volume_result: &std::sync::atomic::AtomicBool,
-    file_gate: &Mutex<Option<FileGate>>,
+    request_gate: &Mutex<Option<RequestGate>>,
 ) -> std::io::Result<()> {
     let mut server = UnixStream::connect(upstream).await?;
     // the first request tells whether this connection is an event stream.
@@ -1205,7 +1205,7 @@ async fn relay(
     .any(|route| head.starts_with(route))
         && drop_volume_result.swap(false, Ordering::SeqCst);
     let gate = {
-        let mut waiting = file_gate.lock().unwrap();
+        let mut waiting = request_gate.lock().unwrap();
         if waiting
             .as_ref()
             .is_some_and(|gate| head.starts_with(gate.request_prefix.as_bytes()))
@@ -1869,6 +1869,8 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
             .count()
     };
     assert_eq!(inputs(), 0, "no input while the create result is unknown");
+    let (at_replay, release) =
+        proxy.hold_request(format!("GET /v1/sessions/{}/events?", original.id));
     rig.click_label("Retry");
     rig.settle(
         "the lost result leaves the first draft for review",
@@ -1889,7 +1891,34 @@ fn check_repository_retry(proxy: &Proxy, client: &Client, repo: &Path, scratch: 
         0,
         "the retry alone cannot confirm the original session"
     );
+    at_replay
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the recovered session attempts to follow its journal");
     rig.cmd('l', code::L);
+    rig.enter(false);
+    assert_eq!(inputs(), 0, "Enter cannot send before the live journal");
+    let feed = rig.desk().feed().unwrap();
+    assert_ne!(feed.snapshot().status, Status::Live);
+    assert_eq!(feed.composer.field.text(), prompt);
+    assert!(!feed.composer.sending());
+    assert!(
+        feed.composer
+            .notice()
+            .is_some_and(|notice| notice.contains("your draft is kept")),
+        "the early Enter explains why the draft remains"
+    );
+    release.send(()).expect("release journal replay");
+    rig.settle("the prepared session is live", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let snap = feed.snapshot();
+            snap.status == Status::Live
+                && snap.lineage.as_deref().is_some_and(|id| !id.is_empty())
+                && snap.rows.iter().any(|row| {
+                    matches!(&*row.body, RowBody::Setup(line) if line.state == SetupState::Ready)
+                })
+        })
+    });
+    assert_eq!(inputs(), 0, "replay cannot send the restored draft");
     rig.enter(false);
     rig.settle("the reviewed draft is sent", |_| inputs() == 1);
     for _ in 0..5 {
