@@ -2163,14 +2163,14 @@ impl App for Desk {
     }
 
     fn paint(&mut self, cx: &mut PaintCx) {
-        self.paint_surfaces(cx);
+        let panel_ready = self.paint_surfaces(cx);
         self.home_semantics.end(cx);
         self.request_held(self.held_generation(self.wiring.directory().generation()));
         self.paint_machine_charts(cx);
         self.check_settings_edge(cx);
         self.paint_pane_drag(cx);
         self.paint_workbench(cx);
-        self.measure_panel(cx);
+        self.measure_panel(cx, panel_ready);
         #[cfg(feature = "probe")]
         self.trace_paint();
     }

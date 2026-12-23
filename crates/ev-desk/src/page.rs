@@ -1136,7 +1136,9 @@ impl Desk {
         }
     }
 
-    pub(crate) fn paint_surfaces(&mut self, cx: &mut PaintCx) {
+    pub(crate) fn paint_surfaces(&mut self, cx: &mut PaintCx) -> bool {
+        let panel_feed = self.panel.as_ref().and_then(|_| self.command_resource());
+        let mut panel_ready = false;
         if self.sidebar_open && self.local.is_none() {
             self.sidebar.view().paint(cx);
             self.paint_selection(cx);
@@ -1204,10 +1206,23 @@ impl Desk {
                                 }
                                 if (!prepared || ready)
                                     && let Some(rect) = tab.data.view().rect(cx)
-                                    && (tab.data.after_paint(rect, cx.scale())
-                                        | tab.data.sync_rasters(self.wiring.hub()))
                                 {
-                                    cx.request_frame();
+                                    let changed = tab.data.after_paint(rect, cx.scale())
+                                        | tab.data.sync_rasters(self.wiring.hub());
+                                    if changed {
+                                        cx.request_frame();
+                                    }
+                                    // A cached layout is not a measurement if
+                                    // this paint just invalidated its rows.
+                                    if panel_feed == Some(Resource::Session(serial)) {
+                                        panel_ready = !changed
+                                            && tab.data.snapshot().status == ev_live::Status::Live
+                                            && tab
+                                                .data
+                                                .view()
+                                                .layout()
+                                                .is_some_and(|layout| !layout.needs_frame);
+                                    }
                                 }
                             }
                             self.paint_chips_at(cx, index);
@@ -1229,6 +1244,7 @@ impl Desk {
                 self.workbench.finish_transcript_release();
             }
         }
+        panel_ready
     }
 
     /// Marks the session open in the active tab with a card, as the old

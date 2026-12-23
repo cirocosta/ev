@@ -132,7 +132,10 @@ impl Panel {
         self.acts.push(act);
     }
 
-    fn room_for(&mut self, words: f32, most: f32) -> f32 {
+    fn room_for(&mut self, words: f32, most: f32, back: bool) -> f32 {
+        // A reader who takes control before placement keeps the expanded
+        // room, even after the full feed fits and end_below becomes false.
+        self.placed |= back;
         let words = words.ceil();
         // Until the initial feed is laid out, its extent is an estimate.
         // Only a placed panel keeps the high-water mark for later replies.
@@ -439,7 +442,7 @@ impl Desk {
         // far under 2^24 points once it is cut to the card
         #[allow(clippy::cast_possible_truncation)]
         let words = words.min(f64::from(most)) as f32;
-        panel.room_for(words, most)
+        panel.room_for(words, most, back)
     }
 
     fn panel_tab(&self) -> Option<usize> {
@@ -637,20 +640,14 @@ impl Desk {
 
     /// Notes what the frame laid out. A height that is not the one the card
     /// is going to asks for the next step.
-    pub(crate) fn measure_panel(&mut self, cx: &mut ev_ui::PaintCx) {
+    pub(crate) fn measure_panel(&mut self, cx: &mut ev_ui::PaintCx, ready: bool) {
         let Some(index) = self.panel_tab() else {
             return;
         };
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
         let serial = tab.serial;
-        let ready = tab.data.snapshot().status == ev_live::Status::Live
-            && tab
-                .data
-                .view()
-                .layout()
-                .is_some_and(|layout| !layout.needs_frame);
         let page = cx.rect(crate::pane_ops::pane_node(self.panes.command()));
         let reveal = cx.rect(Id::within(page_scope(serial), Id::new("reveal")));
         let (Some(page), Some(reveal)) = (page, reveal) else {
@@ -716,14 +713,14 @@ mod tests {
     fn initial_estimates_do_not_become_the_room_for_later_replies() {
         let mut panel = Panel::default();
         let now = Time::from_nanos(1);
-        let estimate = panel.room_for(438.0, 540.0);
+        let estimate = panel.room_for(438.0, 540.0, false);
         panel.height.step(estimate, now, true);
         assert!(!panel.measure(estimate, false));
         assert!(!panel.placed);
 
         // The real rows are shorter than the initial estimate. A new frame
         // places the card at that height, before any hold-open behavior.
-        let measured = panel.room_for(416.0, 540.0);
+        let measured = panel.room_for(416.0, 540.0, false);
         assert!((measured - 416.0).abs() < f32::EPSILON);
         assert!(panel.measure(measured, true));
         assert!(!panel.placed);
@@ -733,9 +730,21 @@ mod tests {
 
         // Later replies may grow the room; a fold or shorter exchange does
         // not shrink the card before it is reopened.
-        assert!((panel.room_for(380.0, 540.0) - 416.0).abs() < f32::EPSILON);
-        assert!((panel.room_for(470.0, 540.0) - 470.0).abs() < f32::EPSILON);
-        assert!((panel.room_for(380.0, 540.0) - 470.0).abs() < f32::EPSILON);
+        assert!((panel.room_for(380.0, 540.0, false) - 416.0).abs() < f32::EPSILON);
+        assert!((panel.room_for(470.0, 540.0, false) - 470.0).abs() < f32::EPSILON);
+        assert!((panel.room_for(380.0, 540.0, false) - 470.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn scrolling_back_before_placement_keeps_the_full_feed_room() {
+        let mut panel = Panel::default();
+        let _ = panel.room_for(200.0, 540.0, false);
+        assert!(!panel.placed);
+        let expanded = panel.room_for(460.0, 540.0, true);
+        assert!(panel.placed);
+        // Once the whole feed fits, it is no longer below the view.
+        let next = panel.room_for(200.0, 540.0, false);
+        assert!((next - expanded).abs() < f32::EPSILON);
     }
 
     #[test]
