@@ -96,9 +96,11 @@ struct Attempt: Equatable {
     var place: Workplace
     /// The project as the person chose it, by name: the same on any machine.
     var project: String?
-    /// The labels chosen, and once sent the ones sent: nil for none, which
-    /// goes as no labels at all. A retry that said otherwise, even an
-    /// empty list, would be another request.
+    /// The labels the person chose, before resolving their IDs on the
+    /// machine. Distinct labels can have the same name.
+    var chosenLabelIDs: Set<String> = []
+    /// The labels sent to the machine, nil for none. Once sent, retries
+    /// keep this exact payload rather than resolving the labels again.
     var labels: [SessionLabel]?
     /// A voice start sends no words.
     var live = false
@@ -159,19 +161,18 @@ struct Attempt: Equatable {
         }
         return Attempt(
             machine: target, id: EvID.make(), place: place, project: project,
-            labels: labels.isEmpty ? nil : labels, live: live
+            chosenLabelIDs: Set(labels.map(\.id)), labels: labels.isEmpty ? nil : labels, live: live
         )
     }
 
     /// Whether a start asking for this is this attempt again: the same
-    /// place, project, labels and kind, and no other machine picked by
-    /// hand. Labels compare by name: the machine it was sent to may know
-    /// a chosen name under another id.
+    /// place, project, chosen label IDs and kind, and no other machine
+    /// picked by hand. The sent label IDs can differ from the chosen IDs.
     func matches(
         place: Workplace, project: String?, labels: [SessionLabel] = [], live: Bool, chosen: URL?
     ) -> Bool {
         self.place == place && self.project == project && self.live == live && (chosen == nil || chosen == machine)
-            && Set((self.labels ?? []).map(\.name)) == Set(labels.map(\.name))
+            && chosenLabelIDs == Set(labels.map(\.id))
     }
 
     static func next(

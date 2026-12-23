@@ -157,6 +157,26 @@ struct PendingStartTests {
         #expect(await PendingStarts(directory: directory).all().isEmpty)
     }
 
+    @Test func aRestoredStartMatchesTheLabelsItShows() throws {
+        var original = sent(photos: 1)
+        let selected = SessionLabel(
+            id: "project:" + String(repeating: "a", count: 32), name: "release"
+        )
+        let other = SessionLabel(
+            id: "project:" + String(repeating: "b", count: 32), name: "release"
+        )
+        original.labels = [selected] // resolved on the receiving machine before sending
+        let stored = try #require(PendingStart(original))
+        let restored = try #require(stored.attempt(pairing: pairing))
+        #expect(restored.matches(
+            place: original.place, project: original.project, labels: [selected], live: false, chosen: server
+        ))
+        #expect(!restored.matches(
+            place: original.place, project: original.project, labels: [other], live: false, chosen: server
+        ))
+        #expect(restored.labels == [selected])
+    }
+
     /// A start an earlier version kept says nothing of labels, and is
     /// sent again without the field.
     @Test func aStartKeptBeforeLabelsHasNone() throws {
