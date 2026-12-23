@@ -152,23 +152,6 @@ fn text_frame(offset: usize, delta: &str) -> String {
     .to_string()
 }
 
-/// Waits, drawing nothing, until the data plane has published a snapshot
-/// whose rows `done` likes: the moment the window can take it.
-fn published(rig: &mut Rig, what: &str, done: impl Fn(&ev_live::SessionSnap) -> bool) {
-    let started = Instant::now();
-    loop {
-        let snap = rig.desk().feed().expect("feed").slot().load();
-        if done(&snap) {
-            return;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "never published: {what}"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
 fn live_text(snap: &ev_live::SessionSnap) -> String {
     snap.rows
         .iter()
@@ -192,35 +175,92 @@ fn taken(rig: &mut Rig) -> String {
     live_text(rig.desk().feed().expect("feed").snapshot())
 }
 
+/// Wait for the real publication wake and stop on the first frame that
+/// takes this chunk. Loading a newer Slot value does not imply its wake
+/// has reached the host yet. No nudge or extra frame after adoption.
+fn take_chunk(rig: &mut Rig, whole: &str) {
+    let started = Instant::now();
+    loop {
+        if one_frame(rig) && taken(rig) == whole {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no requested frame took {whole:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn prepared_frame(rig: &mut Rig) {
+    assert!(
+        rig.pool.run_pending(usize::MAX) > 0,
+        "a row was sent to prepare"
+    );
+    assert!(rig.script.wake_pending(), "the prepare wakes the window");
+    assert!(
+        rig.script.frame(rig.window),
+        "the prepared row asks for a frame"
+    );
+}
+
 #[test]
 fn a_streamed_chunk_shows_in_the_frame_after_it_is_taken_and_the_answer_replaces_it() {
+    streamed_chunks(false);
+}
+
+#[test]
+fn a_streamed_chunk_with_no_inline_budget_is_painted_on_the_worker_wake() {
+    streamed_chunks(true);
+}
+
+fn streamed_chunks(worker_only: bool) {
     let (mut rig, bus) = Rig::with_bus(&running());
     assert_eq!(answers(&mut rig), vec![], "no answer yet");
-    // the first chunk is a new row: the frame that takes it prepares it
-    // on the UI thread and paints it
+    if worker_only {
+        rig.desk()
+            .feed()
+            .unwrap()
+            .view()
+            .set_budget(Duration::ZERO, Duration::ZERO);
+    }
+    // A new row can paint inline if the frame has time. If it cannot,
+    // it must queue a prepare and paint on the very next worker frame.
     bus.append(&text_frame(0, "Hello"));
-    published(&mut rig, "the first chunk", |s| live_text(s) == "Hello");
-    assert!(one_frame(&mut rig), "the chunk asks for a frame");
-    assert_eq!(taken(&mut rig), "Hello");
+    take_chunk(&mut rig, "Hello");
     let tail = answers(&mut rig);
     assert_eq!(tail.len(), 1, "one stream row at the end of the turn");
     let first = screen::row(&mut rig, tail[0].1).expect("the stream row is on screen");
-    assert_eq!(first.line(), "Hello");
+    if worker_only || first.line().is_empty() {
+        assert_eq!(first.line(), "", "no chunk has been installed");
+        let layout = rig.desk().feed().unwrap().view().layout().unwrap();
+        assert!(layout.awaiting_worker && layout.placeholders > 0);
+        prepared_frame(&mut rig);
+        let first = screen::row(&mut rig, tail[0].1).expect("the stream row is on screen");
+        assert_eq!(first.line(), "Hello");
+    } else {
+        assert_eq!(first.line(), "Hello");
+    }
 
-    // a later chunk grows the row: the frame that takes it draws the
-    // row's previous chunk while the pool prepares the grown one, and
-    // the next frame shows it (`ev-ui` `Surface::inline_round`)
+    // A revision keeps its previous chunk while the pool prepares the
+    // grown one; the next frame must install the prepared text.
+    let mut previous = "Hello";
     for (offset, delta, whole) in [
         (5, ", world", "Hello, world"),
         (12, " again", "Hello, world again"),
     ] {
         bus.append(&text_frame(offset, delta));
-        published(&mut rig, whole, |s| live_text(s) == whole);
-        assert!(one_frame(&mut rig), "the chunk asks for a frame");
-        assert_eq!(taken(&mut rig), whole, "this frame took it");
-        assert!(one_frame(&mut rig), "the prepared row asks for a frame");
+        take_chunk(&mut rig, whole);
+        let retained = screen::row(&mut rig, tail[0].1).expect("still on screen");
+        assert_eq!(
+            retained.line(),
+            previous,
+            "the previous chunk remains until prepared"
+        );
+        prepared_frame(&mut rig);
         let grown = screen::row(&mut rig, tail[0].1).expect("still on screen");
         assert_eq!(grown.line(), whole, "the frame after it was taken shows it");
+        previous = whole;
     }
 
     // the recorded answer takes the stream's row
