@@ -763,7 +763,7 @@ impl Desk {
     pub fn drag_sidebar_to(&mut self, width: f32, from: f32) {
         let (low, high) = crate::record::layout::SIDEBAR_RANGE;
         self.again = true;
-        if width < crate::record::layout::INSPECTOR_FOLD {
+        if width < crate::record::layout::SIDEBAR_FOLD {
             self.sidebar_open = false;
             self.sidebar_width = from.clamp(low, high);
             return;

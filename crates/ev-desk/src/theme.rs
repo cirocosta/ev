@@ -669,12 +669,6 @@ pub mod size {
     pub const TAB: f32 = 200.0;
     /// The grip on the sidebar's edge.
     pub const GRIP: f32 = 6.0;
-    /// The least width the session column keeps before the right panel
-    /// gives way. The old window's column at its default size is about
-    /// 720 points and keeps all three columns down to 820 points, where
-    /// the feed has a few words to a line; below this the panel collapses
-    /// by itself and its toggle brings it back over the session.
-    pub const FEED_MIN: f32 = 520.0;
     /// The sidebar's width when no record says otherwise: it also decides
     /// where the navigation controls sit (old `layout.rs`).
     pub const INLINE_NAVIGATION: f32 = 216.0;
@@ -724,8 +718,6 @@ pub struct Styles {
     /// The `caption` role (11/14) in the faint ink: a sidebar row's second
     /// line and age, key hints, section labels of menus.
     pub caption: TextStyle,
-    /// A breadcrumb: 14 points, muted.
-    pub crumb: TextStyle,
     /// The current title in the toolbar: 14 points, medium.
     pub crumb_title: TextStyle,
     /// A sidebar row's title when it has a new result: medium.
@@ -756,8 +748,6 @@ pub struct Styles {
     pub mono: TextStyle,
     /// Faint monospace text.
     pub mono_dim: TextStyle,
-    /// The verb of a tool line.
-    pub mono_verb: TextStyle,
     /// Muted body text (thinking).
     pub muted: TextStyle,
     /// Error text.
@@ -799,7 +789,6 @@ impl Styles {
             ui_strong: Type::UI.weight(600).style(shaper, slot::TEXT),
             label: Type::LABEL.style(shaper, slot::TEXT_DIM),
             caption: Type::CAPTION.style(shaper, slots::FAINT),
-            crumb: style(regular, 14.0, scale::line(14.0), slot::TEXT_DIM),
             crumb_title: style(medium, 14.0, scale::line(14.0), slot::TEXT),
             row_meta: Type::CAPTION.style(shaper, slots::FAINT),
             control: style(regular, 12.0, scale::line(12.0), slot::TEXT),
@@ -814,7 +803,6 @@ impl Styles {
             faint: style(regular, SMALL, SMALL_LINE, slots::FAINT),
             mono: style(mono, MONO, MONO_LINE, slot::TEXT),
             mono_dim: style(mono, MONO, MONO_LINE, slot::TEXT_DIM),
-            mono_verb: style(mono, MONO, MONO_LINE, slot::TEXT_DIM),
             muted: style(regular, TEXT, TEXT_LINE, slot::TEXT_DIM),
             error: style(regular, SMALL, SMALL_LINE, slots::FAILED),
         }

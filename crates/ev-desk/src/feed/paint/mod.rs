@@ -353,10 +353,6 @@ pub struct Canvas<'a, 'b> {
     pub left: f32,
     /// The width of the row's content.
     pub w: f32,
-    /// The left edge of the column, without indentation.
-    pub col_left: f32,
-    /// The width of the column.
-    pub col_w: f32,
     /// Quads that go over the block's own background, which a painter
     /// puts down last (see [`Canvas::quad_over`]).
     over: Vec<(Rect, u8, f32)>,
@@ -377,8 +373,6 @@ impl<'a, 'b> Canvas<'a, 'b> {
             row,
             left: col_left + indent,
             w: (col_w - indent).max(80.0),
-            col_left,
-            col_w,
             over: Vec::new(),
         }
     }
