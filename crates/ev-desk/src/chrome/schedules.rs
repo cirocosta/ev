@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ev_host::Waker;
 use ev_live::{Hub, ScheduleAct, ScheduleControl, ScheduleStatus, SessionKey, SessionSnap};
-use ev_ui::{Align, Id, Sizing, Style, Ui, slot};
+use ev_ui::{Align, Edges, Id, Sizing, Style, Ui, slot};
 
 use super::controls::segmented;
 use super::details::Look;
@@ -273,6 +273,10 @@ pub(super) fn show(ui: &mut Ui, styles: &Styles, look: &Look, state: &mut State)
         }
         let column = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges {
+                bottom: space::S8,
+                ..Edges::default()
+            })
             .gap(space::S2);
         ui.container(Id::new("schedule").with(at as u64), &column, |ui| {
             let text = if row.live { &look.text } else { &look.muted };
