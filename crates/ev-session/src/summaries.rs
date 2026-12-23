@@ -32,7 +32,7 @@ pub(crate) struct KeptSummaries {
 /// `summarize` or the authoritative fold changes what a journal
 /// summarizes to: a saved summary of another format is folded again.
 /// `fixtures_summarize_as_this_version_recorded` fails until it is.
-pub(crate) const VERSION: u64 = 8;
+pub(crate) const VERSION: u64 = 9;
 
 /// The summaries `directory` keeps for this format; none when it keeps
 /// none, they are unreadable, or another format wrote them.
@@ -213,9 +213,9 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// The protocol fixtures' summaries as `VERSION` writes them. When
-    /// they change, bump `VERSION`; then record them again with
-    /// `EV_UPDATE_SUMMARIES=1`.
+    /// The protocol fixtures' summaries, and one of a session whose question
+    /// card waits, as `VERSION` writes them. When they change, bump
+    /// `VERSION`; then record them again with `EV_UPDATE_SUMMARIES=1`.
     #[test]
     fn fixtures_summarize_as_this_version_recorded() {
         let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -227,8 +227,9 @@ mod tests {
                     .is_some_and(|extension| extension == "jsonl")
             })
             .collect();
-        paths.sort();
         assert!(paths.len() > 10, "the protocol fixtures moved");
+        paths.push(crate_root.join("src/summaries/waiting-question.jsonl"));
+        paths.sort();
         let mut summaries = Map::new();
         for path in paths {
             let mut state = ev_protocol::authority::AuthoritativeState::default();

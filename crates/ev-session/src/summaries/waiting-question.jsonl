@@ -1,0 +1,8 @@
+{"seq":1,"time":"2026-10-18T18:00:00.000000+02:00","type":"session","session":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","incarnation":"cccccccccccccccccccccccccccccccc","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}
+{"seq":2,"time":"2026-10-18T18:00:01.000000+02:00","type":"input","input":{"id":"i1","text":"add a settings page","mode":"queue"}}
+{"seq":3,"time":"2026-10-18T18:00:02.000000+02:00","type":"turn.start","turn_start":{"id":"t1"}}
+{"seq":4,"time":"2026-10-18T18:00:03.000000+02:00","type":"message","message":{"role":"user","text":"add a settings page","input":"i1"}}
+{"seq":5,"time":"2026-10-18T18:00:04.000000+02:00","type":"message","message":{"role":"assistant","tool_calls":[{"id":"c1","name":"ask_async","arguments":{"questions":[{"question":"Which framework?"}]}}]}}
+{"seq":6,"time":"2026-10-18T18:00:05.000000+02:00","type":"question.async","async_question":{"kind":"posted","id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","turn":"t1","call_id":"c1","questions":[{"question":"Which framework?"}]}}
+{"seq":7,"time":"2026-10-18T18:00:06.000000+02:00","type":"message","message":{"role":"tool","tool_call_id":"c1","text":"posted"}}
+{"seq":8,"time":"2026-10-18T18:00:07.000000+02:00","type":"turn.end","turn_end":{"id":"t1","status":"done","usage":{"input_tokens":10,"output_tokens":5}}}
