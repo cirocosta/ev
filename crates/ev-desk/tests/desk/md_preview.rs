@@ -255,6 +255,55 @@ fn an_existing_companion_follows_the_editor_after_it_scrolls() {
 }
 
 #[test]
+fn opening_a_source_location_updates_the_hidden_companions_handoff() {
+    let (mut rig, _) = with_file("notes.md", &sectioned_text());
+    let editor = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    let companion = rig.desk().views().shown.unwrap();
+    wait_for_draw(&mut rig, "companion paints");
+
+    rig.desk().open_file("notes.md", 200);
+    rig.nudge();
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    let top = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .unwrap()
+        .host
+        .editor()
+        .visible_lines()
+        .start;
+    assert!(top.abs_diff(199) < 50, "editor opened at {top}");
+    rig.preview_shortcut();
+    assert_eq!(rig.desk().views().shown, Some(companion));
+    wait_for_draw(&mut rig, "companion paints after source navigation");
+    let top = rig.desk().shown_preview().unwrap().top_line().unwrap();
+    assert!(top.abs_diff(199) < 50, "companion reopened at {top}");
+}
+
+#[test]
+fn opening_a_source_location_leaves_a_visible_companion_in_place() {
+    let (mut rig, _) = with_file("notes.md", &sectioned_text());
+    rig.resize(1440.0, 900.0);
+    let editor = rig.desk().views().shown.unwrap();
+    rig.preview_shortcut();
+    let companion = rig.desk().views().shown.unwrap();
+    move_preview_beside(&mut rig);
+    wait_for_draw(&mut rig, "side-by-side companion paints");
+    let top = rig.desk().views().preview(companion).unwrap().top_line();
+    assert_eq!(top, Some(0));
+
+    rig.desk().open_file("notes.md", 200);
+    rig.nudge();
+    assert_eq!(rig.desk().views().shown, Some(editor));
+    assert_eq!(
+        rig.desk().views().preview(companion).unwrap().top_line(),
+        top
+    );
+}
+
+#[test]
 fn returning_to_the_editor_near_eof_does_not_move_the_companion() {
     let (mut rig, _) = with_file("notes.md", &sectioned_text());
     rig.preview_shortcut();

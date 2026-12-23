@@ -673,7 +673,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn handoff_preview_line(&mut self, source: u64) {
+    pub(crate) fn handoff_preview_line(&mut self, source: u64, explicit_jump: bool) {
         if let Some(serial) = self.preview_companion(source)
             && let Some(top) = self.views.preview(serial).and_then(MdPreview::top_line)
             && let Some(tab) = self.views.file_mut(source)
@@ -681,6 +681,10 @@ impl Desk {
             tab.preview_line = top;
             if *tab.host.phase() == Phase::Ready {
                 self.scroll_editor_from_companion(source, serial, top);
+                if explicit_jump {
+                    // don't record the position after goto_line as the handoff baseline
+                    self.note_companion_editor_top(source, top as usize);
+                }
             }
         }
     }
@@ -722,7 +726,7 @@ impl Desk {
 
     fn return_to_preview_editor(&mut self, serial: u64) {
         if let Some(source) = self.preview_source(serial) {
-            self.handoff_preview_line(source);
+            self.handoff_preview_line(source, false);
             self.show_file(source);
             return;
         }
@@ -833,7 +837,7 @@ impl Desk {
         if out.edit
             && let Some(source) = source
         {
-            self.handoff_preview_line(source);
+            self.handoff_preview_line(source, false);
             self.show_file(source);
         }
         self.file_preview_out(serial, &out);

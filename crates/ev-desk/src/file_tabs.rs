@@ -407,7 +407,7 @@ impl Desk {
             && self.preview_companion(serial).is_some()
             && !self.resource_visible(Resource::View(serial))
         {
-            self.handoff_preview_line(serial);
+            self.handoff_preview_line(serial, line > 0);
         }
         if line > 0
             && let Some(tab) = self.views.file_mut(serial)
