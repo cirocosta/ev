@@ -119,28 +119,6 @@ fn a_missing_file_shows_the_defaults_and_is_never_created() {
 }
 
 #[test]
-fn a_malformed_file_says_why_and_stays_as_it_was() {
-    let dir = tempfile::tempdir().expect("scratch");
-    let path = files(dir.path()).settings.expect("path");
-    std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-    std::fs::write(&path, b"{\"dictation\": tru").expect("write");
-    let mut rig = rig_in(dir.path(), |_| {});
-    open_and_read(&mut rig);
-    assert!(
-        rig.desk()
-            .settings_status()
-            .starts_with("Invalid settings object"),
-        "{}",
-        rig.desk().settings_status()
-    );
-    // leaving and coming back does not repair the file either
-    escape(&mut rig);
-    rig.cmd(',', code::COMMA);
-    rig.pump();
-    assert_eq!(std::fs::read(&path).expect("read"), b"{\"dictation\": tru");
-}
-
-#[test]
 fn a_window_with_no_settings_file_says_so() {
     let (setup, firehose) = showcase::setup(calm(), 1);
     let mut rig = Rig::with_setup(setup, firehose);

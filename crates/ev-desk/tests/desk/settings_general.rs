@@ -115,6 +115,10 @@ fn a_malformed_file_offers_nothing_to_edit_and_is_never_replaced() {
     );
     assert!(rig.rect_of("Notification sounds switch").is_none());
     assert_eq!(std::fs::read(&w.settings).expect("read"), bad);
+    escape(rig);
+    rig.cmd(',', code::COMMA);
+    rig.pump();
+    assert_eq!(std::fs::read(&w.settings).expect("read after reopen"), bad);
 }
 
 #[test]

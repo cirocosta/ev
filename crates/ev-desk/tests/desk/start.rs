@@ -733,26 +733,6 @@ fn a_ready_reply_on_a_retired_route_cannot_send_or_retarget_the_draft() {
     assert_eq!(sent(&ledger), []);
 }
 
-#[test]
-fn completing_a_pending_start_does_not_select_it_over_another_tab() {
-    let (mut rig, ledger) = rig();
-    ledger.hold.store(true, Ordering::SeqCst);
-    rig.type_text("@code=git:https://github.com/acme/app.git#main ");
-    rig.click_label("Start");
-    rig.settle("setup is painted", |desk| {
-        desk.pending_setup_shown("Preparing workspace")
-    });
-    let key = SessionKey::new("alpha", "elsewhere");
-    rig.desk().open_session(&key);
-    rig.pump();
-    ledger.hold.store(false, Ordering::SeqCst);
-    rig.settle("the new session opens in the background", |desk| {
-        desk.tabs().len() == 2
-    });
-    assert_eq!(rig.desk().active_key(), Some(&key));
-    assert!(!rig.desk().pending_setup_shown("Preparing workspace"));
-}
-
 /// A start that ends behind another tab takes neither the screen nor the
 /// keyboard, and what the reader entered for it goes out all the same: a
 /// message must not wait unsaid for a look at its tab.
@@ -769,6 +749,9 @@ fn a_background_start_sends_what_was_entered_and_takes_nothing() {
     rig.type_text("then run the tests");
     rig.enter(false);
     rig.type_text("not entered");
+    rig.settle("setup is painted", |desk| {
+        desk.pending_setup_shown("Preparing workspace")
+    });
     let id = ledger.volumes.lock().unwrap()[0].1.id.clone();
     let other = SessionKey::new("alpha", "elsewhere");
     rig.desk().open_session(&other);
@@ -778,6 +761,7 @@ fn a_background_start_sends_what_was_entered_and_takes_nothing() {
         desk.tabs().len() == 2 && sent(&ledger).len() == 2
     });
     assert_eq!(rig.desk().active_key(), Some(&other));
+    assert!(!rig.desk().pending_setup_shown("Preparing workspace"));
     rig.type_text("here");
     assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "here");
     let started = SessionKey::new("alpha", &id);
