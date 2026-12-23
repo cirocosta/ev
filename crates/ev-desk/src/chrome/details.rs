@@ -99,6 +99,7 @@ pub struct Edit {
     /// act on the editor that replaced it. 0 is no editor.
     pub generation: u64,
     pub state: TextFieldState,
+    original: String,
     /// The save was sent and has not come back.
     pub saving: bool,
     pub error: Option<String>,
@@ -170,6 +171,7 @@ pub struct Out {
     pub save: Option<FieldSave>,
     /// The composer to resume after canceling a focused rename.
     pub(crate) rename_return: Option<Origin>,
+    pub(crate) switch_blocked: bool,
     /// A change of the goal.
     pub(crate) goal: Option<Result<(GoalAct, GoalWitness), &'static str>>,
     /// "Inspect transcript and context" was chosen.
@@ -199,8 +201,20 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// Opens a different field only if the current edit can be replaced.
+    pub(super) fn switch(&mut self, field: Field, text: &str, out: &mut Out) -> Option<&mut Edit> {
+        if let Some(edit) = self.open.as_mut()
+            && (edit.saving || edit.state.text() != edit.original)
+        {
+            edit.focus = true;
+            out.switch_blocked = true;
+            return None;
+        }
+        Some(self.start(field, text))
+    }
+
     /// Opens the editor of `field` on `text`, in place of any open one.
-    pub(super) fn start(&mut self, field: Field, text: &str) -> &mut Edit {
+    fn start(&mut self, field: Field, text: &str) -> &mut Edit {
         self.opened += 1;
         let mut state = TextFieldState::new();
         state.set_text(text);
@@ -208,6 +222,7 @@ impl Editor {
             field,
             generation: self.opened,
             state,
+            original: text.to_owned(),
             saving: false,
             error: None,
             title_base: None,
@@ -1011,8 +1026,9 @@ fn labels(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, o
                     details.known.named(&snap.facts.session_labels),
                     Arc::clone(&details.known.choices),
                 )
+                && let Some(edit) = details.edit.switch(Field::Labels, text, out)
             {
-                details.edit.start(Field::Labels, text).label_base = Some((draft, route.clone()));
+                edit.label_base = Some((draft, route.clone()));
             }
         }
         if details.edit.is(Field::Labels) {
@@ -1042,11 +1058,9 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         ui.scope(Id::new("editor"), |ui| {
             if ui.response(Id::new("field")).clicked() {
                 let shown = &details.shown_title;
-                details
-                    .edit
-                    .start(Field::Title, &shown.text)
-                    .title_base
-                    .clone_from(&shown.version);
+                if let Some(edit) = details.edit.switch(Field::Title, &shown.text, out) {
+                    edit.title_base.clone_from(&shown.version);
+                }
             }
         });
     }

@@ -47,6 +47,7 @@ fn quoted(text: &str) -> String {
 /// What the editor says when a save's outcome was dropped unread.
 const UNKNOWN: &str = "The result of the save is unknown. Your text is kept; \
                        saving again writes the same text.";
+const FINISH_EDIT: &str = "Finish the current Details edit before renaming";
 const UNKNOWN_TITLE: &str =
     "The result of the save is unknown. Check the current title before saving again.";
 
@@ -83,7 +84,7 @@ impl Desk {
             .and_then(|details| details.edit.open.as_ref())
             .is_some_and(|edit| edit.field != Field::Title)
         {
-            self.notify("Finish the current Details edit before renaming".to_owned());
+            self.notify(FINISH_EDIT.to_owned());
             return false;
         }
         if self.covered() {
@@ -144,6 +145,12 @@ impl Desk {
         snap: &ev_live::SessionSnap,
         out: &mut Out,
     ) {
+        if out.switch_blocked {
+            self.notify_at(
+                NoticeHost::Resource(Resource::View(serial)),
+                FINISH_EDIT.to_owned(),
+            );
+        }
         if let Some((order, text)) = out.copy.take() {
             ui.clipboard_set_at(&text, order);
         }

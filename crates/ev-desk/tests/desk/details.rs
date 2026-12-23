@@ -1397,6 +1397,39 @@ fn goal_action_keeps_the_displayed_target_when_the_owner_changes_it() {
 }
 
 #[test]
+fn clicking_the_title_keeps_a_dirty_or_saving_goal_editor() {
+    for saving in [false, true] {
+        let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
+        press(&mut rig, "Edit");
+        rig.cmd('a', ev_host::code::A);
+        rig.type_text("Revised objective");
+        if saving {
+            bus.hold(true);
+            rig.enter(false);
+            bus.await_entered(1);
+            assert!(labelled(&rig, "Saving"));
+        }
+        press(&mut rig, "hi");
+        rig.nudge();
+        assert_eq!(
+            rig.script
+                .window(rig.window)
+                .and_then(|window| window.text_input())
+                .map(|input| input.text.as_str()),
+            Some("Revised objective"),
+            "the goal draft must keep the keyboard (saving: {saving})"
+        );
+        assert!(says(
+            &rig,
+            "Finish the current Details edit before renaming"
+        ));
+        if saving {
+            bus.hold(false);
+        }
+    }
+}
+
+#[test]
 fn goal_edit_keeps_its_original_target_and_draft_after_replacement() {
     let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
     press(&mut rig, "Edit");

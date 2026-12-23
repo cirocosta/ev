@@ -723,7 +723,7 @@ pub(super) fn show(
     {
         // nothing to say: one faint line, with the way to say it
         empty_line(ui, look, "No goal", "Set a goal", || {
-            edit.start(Field::Description, "");
+            edit.switch(Field::Description, "", out);
         });
     } else {
         section(ui, look, marks, closed, "Goal", "", |ui, _| {
@@ -1027,7 +1027,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out:
                         })
                         .clicked()
                     {
-                        edit.start(Field::Description, text.text);
+                        edit.switch(Field::Description, text.text, out);
                     }
                 },
             );
@@ -1069,7 +1069,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out:
                         )
                         .clicked()
                     {
-                        edit.start(Field::Description, "");
+                        edit.switch(Field::Description, "", out);
                     }
                 },
             );
@@ -1160,7 +1160,9 @@ fn goal(
             if action(ui, look, "edit", "Edit", !change.busy, false) {
                 match target {
                     Ok(shown) => {
-                        edit.start(Field::Goal, &goal.objective).goal_base = Some(shown.clone());
+                        if let Some(edit) = edit.switch(Field::Goal, &goal.objective, out) {
+                            edit.goal_base = Some(shown.clone());
+                        }
                     }
                     Err(message) => out.goal = Some(Err(message)),
                 }
