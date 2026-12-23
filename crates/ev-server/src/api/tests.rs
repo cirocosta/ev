@@ -4,6 +4,7 @@ use crate::sessions::expand_home;
 
 mod github_discussion;
 mod github_files;
+mod schedules;
 #[cfg(target_os = "linux")]
 mod target_dns;
 use axum::body::{Bytes, to_bytes};
@@ -2163,6 +2164,533 @@ async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
     assert_eq!(reloaded.events(), original);
     assert_eq!(reloaded.info()["archive"]["keep_workspace"], true);
     app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn schedule_status_is_authenticated_and_read_only() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    let path = format!("/v1/schedules/{id}");
+    let directory = app.config.state_dir.join("schedules");
+    assert_eq!(
+        request(app.clone(), "GET", &path, "").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(!directory.exists());
+    let (_network_root, network) = fixture(false);
+    let denied = crate::router(network.clone())
+        .oneshot(
+            Request::get(&path)
+                .header("X-Ev-Client", "schedule-test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    network.sessions.shutdown().unwrap();
+    let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
+    store.create(2000000000, 60, 1).unwrap();
+    let before = store.read().unwrap();
+    let response = request(app.clone(), "GET", &path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = value(response).await;
+    assert_eq!(body["id"], id);
+    assert_eq!(body["interval"]["next_due"], 2000000000_i64);
+    assert_eq!(body["bound"], false);
+    assert_eq!(store.read().unwrap(), before);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn schedule_pause_is_authenticated_and_revision_guarded() {
+    let (_root, app) = fixture(true);
+    let id = "c".repeat(32);
+    let path = format!("/v1/schedules/{id}/pause");
+    let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
+    store.create(2000000000, 60, 2).unwrap();
+    let before = store.read().unwrap().unwrap();
+    assert_eq!(
+        request(app.clone(), "POST", &path, r#"{"revision":1}"#)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(store.read().unwrap().unwrap(), before);
+    let (_root, network) = fixture(false);
+    let denied = crate::router(network.clone())
+        .oneshot(
+            Request::post(&path)
+                .header("X-Ev-Client", "schedule-test")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"revision":2}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        request(app.clone(), "POST", &path, r#"{"revision":2}"#)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let record = store.read().unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(&record.interval).unwrap()["paused"],
+        true
+    );
+    network.sessions.shutdown().unwrap();
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn schedule_resume_requires_current_grant_and_revision() {
+    let (_root, app) = fixture(true);
+    let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
+    let id = "d".repeat(32);
+    let path = format!("/v1/schedules/{id}/resume");
+    let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
+    store.create(1, 60, 2).unwrap();
+    let record = store.read().unwrap().unwrap();
+    store
+        .grant(
+            &record,
+            "test".into(),
+            assistant["id"].as_str().unwrap().into(),
+            assistant["incarnation"].as_str().unwrap().into(),
+            i64::MAX,
+            1,
+        )
+        .unwrap();
+    let record = store.read().unwrap().unwrap();
+    store.set_paused(&record, 2, true, 0).unwrap();
+    let before = store.read().unwrap().unwrap();
+    let (_root, network) = fixture(false);
+    let denied = crate::router(network.clone())
+        .oneshot(
+            Request::post(&path)
+                .header("X-Ev-Client", "schedule-test")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"revision":2}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        request(app.clone(), "POST", &path, r#"{"revision":1}"#)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(store.read().unwrap().unwrap(), before);
+    assert_eq!(
+        request(app.clone(), "POST", &path, r#"{"revision":2}"#)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let resumed = store.read().unwrap().unwrap();
+    let interval = serde_json::to_value(&resumed.interval).unwrap();
+    assert_eq!(interval["paused"], false);
+    assert!(interval["next_due"].as_i64().unwrap() > 1);
+    store.set_paused(&resumed, 2, true, 0).unwrap();
+    let paused = store.read().unwrap().unwrap();
+    app.schedule_runners.shutdown();
+    assert_eq!(
+        request(app.clone(), "POST", &path, r#"{"revision":2}"#)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(store.read().unwrap().unwrap(), paused);
+    store.revoke(&paused).unwrap();
+    let revoked = store.read().unwrap().unwrap();
+    assert_eq!(
+        request(app.clone(), "POST", &path, r#"{"revision":2}"#)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(store.read().unwrap().unwrap(), revoked);
+    store
+        .grant(
+            &revoked,
+            "test".into(),
+            "a".repeat(32),
+            "b".repeat(32),
+            2,
+            1,
+        )
+        .unwrap();
+    let expired = store.read().unwrap().unwrap();
+    assert_eq!(
+        request(app.clone(), "POST", &path, r#"{"revision":2}"#)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(store.read().unwrap().unwrap(), expired);
+    network.sessions.shutdown().unwrap();
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn schedule_cancel_checks_revision_and_revokes() {
+    let (_root, app) = fixture(true);
+    let id = "b".repeat(32);
+    let path = format!("/v1/schedules/{id}/cancel");
+    let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
+    store.create(2000000000, 60, 2).unwrap();
+    let record = store.read().unwrap().unwrap();
+    store
+        .grant(
+            &record,
+            "test".into(),
+            "a".repeat(32),
+            "b".repeat(32),
+            2000000000,
+            1,
+        )
+        .unwrap();
+    let before = store.read().unwrap().unwrap();
+    assert_eq!(
+        request(app.clone(), "POST", &path, r#"{"revision":1}"#)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(store.read().unwrap().unwrap(), before);
+    assert_eq!(
+        request(app.clone(), "POST", &path, r#"{"revision":2}"#)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert!(store.read().unwrap().unwrap().active_target(1).is_none());
+    let (_root, network) = fixture(false);
+    let denied = crate::router(network.clone())
+        .oneshot(
+            Request::post(&path)
+                .header("X-Ev-Client", "schedule-test")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"revision":2}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    network.sessions.shutdown().unwrap();
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn schedule_revise_is_authenticated_revision_guarded_and_replayable() {
+    let (_root, app) = fixture(true);
+    let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
+    let id = "a".repeat(32);
+    let create = json!({"id":id,"session":assistant["id"],"incarnation":assistant["incarnation"],
+        "first_due":2000000000_i64,"interval":60,"revision":1,"instruction":"before",
+        "expires":2100000000_i64});
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/schedules", &create.to_string())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let path = format!("/v1/schedules/{id}");
+    assert_eq!(
+        request(
+            app.clone(),
+            "POST",
+            &format!("{path}/pause"),
+            r#"{"revision":1}"#
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let revise = format!("{path}/revise");
+    let edit = json!({"revision":1,"first_due":2000000010_i64,"interval":90,"instruction":"after","expires":2100000001_i64});
+    let (_network_root, network) = fixture(false);
+    let denied = crate::router(network.clone())
+        .oneshot(
+            Request::post(&revise)
+                .header("X-Ev-Client", "schedule-test")
+                .header("Content-Type", "application/json")
+                .body(Body::from(edit.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    network.sessions.shutdown().unwrap();
+    let response = request(app.clone(), "POST", &revise, &edit.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let receipt = value(response).await;
+    assert_eq!(receipt, json!({"id":id,"revision":2}));
+    let observed = value(request(app.clone(), "GET", &path, "").await).await;
+    assert_eq!(observed["interval"]["revision"], 2);
+    assert_eq!(observed["interval"]["paused"], true);
+    assert_eq!(observed["interval"]["next_due"], 2000000010_i64);
+    assert_eq!(observed["next_run"], Value::Null);
+    let replay = request(app.clone(), "POST", &revise, &edit.to_string()).await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(value(replay).await, receipt);
+    let mut stale = edit;
+    stale["instruction"] = json!("unreviewed different instruction");
+    assert_eq!(
+        request(app.clone(), "POST", &revise, &stale.to_string())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        value(request(app.clone(), "GET", &path, "").await).await,
+        observed
+    );
+    app.schedule_runners.shutdown();
+    stale["revision"] = json!(2);
+    assert_eq!(
+        request(app.clone(), "POST", &revise, &stale.to_string())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        value(request(app.clone(), "GET", &path, "").await).await,
+        observed
+    );
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn schedule_creation_requires_the_observed_assistant() {
+    let (_root, app) = fixture(true);
+    let empty = request(app.clone(), "GET", "/v1/schedules", "").await;
+    assert_eq!(empty.status(), StatusCode::OK);
+    assert_eq!(
+        value(empty).await,
+        json!({"schedules":[],"next_after":null})
+    );
+    assert!(!app.config.state_dir.join("schedules").exists());
+    let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
+    let id = "a".repeat(32);
+    let mut body = json!({"id":id,"session":assistant["id"],"incarnation":assistant["incarnation"],
+        "first_due":2000000000_i64,"interval":60,"revision":1,"instruction":"check",
+        "expires":2100000000_i64});
+    let correct = body.clone();
+    let (_network_root, network) = fixture(false);
+    let denied = crate::router(network.clone())
+        .oneshot(
+            Request::post("/v1/schedules")
+                .header("X-Ev-Client", "schedule-test")
+                .header("Content-Type", "application/json")
+                .body(Body::from(correct.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    network.sessions.shutdown().unwrap();
+    let unauthenticated = crate::router(app.clone())
+        .oneshot(
+            Request::post("/v1/schedules")
+                .body(Body::from(correct.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::BAD_REQUEST);
+    for field in ["instruction", "expires"] {
+        let mut missing = correct.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/schedules", &missing.to_string())
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    body["session"] = json!("b".repeat(32));
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/schedules", &body.to_string())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    body = correct.clone();
+    body["incarnation"] = json!("b".repeat(32));
+    assert_eq!(
+        request(app.clone(), "POST", "/v1/schedules", &body.to_string())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert!(
+        crate::schedules::store(&app.config.state_dir, &id)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(app.schedule_runners.count(), 0);
+    let response = request(app.clone(), "POST", "/v1/schedules", &correct.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(app.schedule_runners.count(), 1);
+    assert_eq!(value(response).await["id"], id);
+    let list = value(request(app.clone(), "GET", "/v1/schedules", "").await).await;
+    assert_eq!(list["schedules"].as_array().unwrap().len(), 1);
+    assert_eq!(list["schedules"][0]["id"], id);
+    assert_eq!(list["schedules"][0]["interval"]["next_due"], 2000000000_i64);
+    assert_eq!(list["schedules"][0]["next_run"], 2000000000_i64);
+    let after = format!("/v1/schedules?after={id}");
+    assert_eq!(
+        value(request(app.clone(), "GET", &after, "").await).await["schedules"],
+        json!([])
+    );
+    let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
+    let original = store.read().unwrap().unwrap();
+    store.set_revision(&original, 2, 2000000001).unwrap();
+    let modified = store.read().unwrap();
+    let retry = request(app.clone(), "POST", "/v1/schedules", &correct.to_string()).await;
+    assert_eq!(retry.status(), StatusCode::OK);
+    assert_eq!(value(retry).await["id"], id);
+    assert_eq!(app.schedule_runners.count(), 1);
+    for (field, replacement) in [
+        ("session", json!("b".repeat(32))),
+        ("incarnation", json!("b".repeat(32))),
+        ("first_due", json!(2000000001_i64)),
+        ("interval", json!(61)),
+        ("revision", json!(2)),
+        ("instruction", json!("changed")),
+        ("expires", json!(2100000001_i64)),
+    ] {
+        let mut changed = correct.clone();
+        changed[field] = replacement;
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/schedules", &changed.to_string())
+                .await
+                .status(),
+            StatusCode::CONFLICT,
+            "{field}"
+        );
+    }
+    assert_eq!(store.read().unwrap(), modified);
+    assert!(
+        crate::schedules::store(&app.config.state_dir, &id)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_some()
+    );
+    app.schedule_runners.shutdown();
+    assert_eq!(app.schedule_runners.count(), 0);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn restart_discovers_active_grants_without_rewriting_targets() {
+    for case in [
+        "active",
+        "paused",
+        "expired",
+        "wrong-target",
+        "stale-incarnation",
+    ] {
+        let (_root, app) = fixture(true);
+        let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
+        let id = "a".repeat(32);
+        let body = json!({"id":id,"session":assistant["id"],"incarnation":assistant["incarnation"],
+            "first_due":2000000000_i64,"interval":60,"revision":1,"instruction":"check",
+            "expires":2100000000_i64});
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/schedules", &body.to_string())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        app.schedule_runners.shutdown();
+        let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
+        if case == "paused" {
+            let previous = store.read().unwrap().unwrap();
+            store.set_paused(&previous, 1, true, 0).unwrap();
+        } else if case != "active" {
+            let previous = store.read().unwrap().unwrap();
+            let target = if case == "wrong-target" {
+                "b".repeat(32)
+            } else {
+                assistant["id"].as_str().unwrap().to_owned()
+            };
+            let expires = if case == "expired" { 2 } else { 2100000000 };
+            store
+                .grant(
+                    &previous,
+                    "check".into(),
+                    target,
+                    if case == "stale-incarnation" {
+                        "d".repeat(32)
+                    } else {
+                        assistant["incarnation"].as_str().unwrap().into()
+                    },
+                    expires,
+                    1,
+                )
+                .unwrap();
+        }
+        let before = store.read().unwrap();
+        std::fs::write(
+            app.config
+                .state_dir
+                .join("schedules")
+                .join(format!("{}.json", "0".repeat(32))),
+            b"not json",
+        )
+        .unwrap();
+        let config = (*app.config).clone();
+        app.sessions.shutdown().unwrap();
+        drop(app);
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let reopened = crate::make_app(
+            config,
+            "secret".into(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
+        assert_eq!(
+            reopened
+                .sessions
+                .current_assistant_chapter()
+                .unwrap()
+                .unwrap()
+                .info()["id"],
+            assistant["id"]
+        );
+        assert_eq!(
+            reopened.schedule_runners.count(),
+            usize::from(case != "expired"),
+            "{case}"
+        );
+        // Discovery restores workers, not authorization to move grants. The
+        // owner must verify a successor or refuse when the occurrence is due.
+        assert_eq!(store.read().unwrap(), before, "{case}");
+        if case == "paused" {
+            assert!(before.unwrap().interval.is_paused());
+            let path = format!("/v1/schedules/{id}/resume");
+            assert_eq!(
+                request(reopened.clone(), "POST", &path, r#"{"revision":1}"#)
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+            assert!(!store.read().unwrap().unwrap().interval.is_paused());
+            assert_eq!(reopened.schedule_runners.count(), 1);
+        }
+        reopened.schedule_runners.shutdown();
+        reopened.sessions.shutdown().unwrap();
+    }
 }
 
 #[tokio::test]

@@ -25,6 +25,7 @@ mod procs;
 mod providers;
 mod repositories;
 mod routes;
+pub mod schedules;
 mod sessions;
 mod ssh;
 mod stores;
@@ -128,6 +129,7 @@ impl App {
 struct Shared {
     config: Arc<Config>,
     sessions: Arc<ev_session::Manager>,
+    schedule_runners: Arc<schedules::Runners>,
     providers: Arc<ev_provider::config::Store>,
     notifications: Arc<ev_store::notify::Center>,
     notice_queue: Arc<notifications::Queue>,
@@ -357,6 +359,10 @@ where
     })
     .await
     .map_err(ServerError::from);
+    let schedule_runners = app.schedule_runners.clone();
+    let schedules_result = tokio::task::spawn_blocking(move || schedule_runners.shutdown())
+        .await
+        .map_err(ServerError::from);
     let sessions = app.sessions.clone();
     let sessions_result = tokio::task::spawn_blocking(move || sessions.shutdown())
         .await
@@ -375,6 +381,7 @@ where
         background_result,
         notices_result,
         host_result,
+        schedules_result,
         sessions_result,
     ] {
         if let Err(error) = result {
@@ -484,6 +491,12 @@ fn make_app(
     // the background's first pass resumes pending bug reports, so
     // listeners need not wait for it.
     let sessions = Arc::new(ev_session::Manager::open(session_config)?);
+    let schedule_runners = Arc::new(schedules::Runners::default());
+    if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        && let Ok(now) = i64::try_from(now.as_secs())
+    {
+        schedule_runners.discover(&config.state_dir, &sessions, now)?;
+    }
     let host = Arc::new(host::Cache::default());
     let host_owner = host.clone();
     let loaded = Arc::downgrade(&sessions);
@@ -505,6 +518,7 @@ fn make_app(
         owner_domain,
         config,
         sessions,
+        schedule_runners,
         providers,
         notifications,
         notice_queue,

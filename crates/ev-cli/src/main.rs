@@ -20,6 +20,7 @@ mod pair;
 mod paths;
 mod pod;
 mod remote;
+mod schedules;
 mod selection;
 mod show;
 mod terminal;

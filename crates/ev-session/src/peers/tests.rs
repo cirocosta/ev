@@ -2079,6 +2079,7 @@ fn an_input_names_who_wrote_it_and_an_unmarked_one_is_a_persons() {
     assert_eq!(origin(&input("")), "human");
     for (from, expected) in [
         ("parent", "parent"),
+        (ev_protocol::INPUT_FROM_SCHEDULE, "schedule"),
         ("plan", "plan"),
         ("voice", "voice"),
         ("notification", "notification"),

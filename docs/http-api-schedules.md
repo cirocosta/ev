@@ -1,0 +1,19 @@
+# HTTP API: interval schedules
+
+See the [route reference](http-api-routes.md) for authentication and error conventions. Schedules run on the owner server and target the standing assistant, not a client connection.
+
+| Method and path | Access | Purpose |
+| --- | --- | --- |
+| `GET /v1/schedules` | client | List the stored schedules in ID order, up to 64 per page. Response: `{schedules, next_after}`. Pass `after=<next_after>` to read the next page; null means no further page. This does not create storage or advance cursors. |
+| `GET /v1/schedules/{id}` | client | Read `{id, interval, bound, budget, next_run, history}`. See [status and limits](#status-and-limits). Returns 404 if absent. This does not advance cursors, load sessions, or create storage. |
+| `POST /v1/schedules/{id}/cancel` | client | Revoke the schedule grant. Body: `{revision}`. Returns `{id}`, 404 if absent, or 409 if the revision or stored schedule changed. |
+| `POST /v1/schedules/{id}/pause` | client | Pause future admissions and clear the pending occurrence. Body: `{revision}`. Returns `{id}`, 404 if absent, or 409 if the revision or stored schedule changed. Already admitted work is not cancelled. |
+| `POST /v1/schedules/{id}/resume` | client | Resume an actively granted schedule, skipping elapsed paused ticks. Body: `{revision}`. Returns `{id}`, 404 if absent, or 409 if the grant is inactive or the revision or stored schedule changed. |
+| `POST /v1/schedules/{id}/revise` | client | Authorize replacement of future instruction and timing. Body: observed `revision`, `first_due`, `interval`, `expires`, and `instruction`. Returns `{id, revision}`. A new edit refuses stale revisions, expired or revoked grants, exhausted budgets, or unresolved bindings. An identical retry of the latest edit recovers the receipt without renewing revoked consent. Admitted turns, history, budget, and pause state are unchanged. |
+| `POST /v1/schedules` | client | Create a granted interval schedule. Body: `id`, observed assistant `session` and `incarnation`, `first_due`, `interval`, `revision`, `instruction`, and `expires`. Returns `{id}`. An exact retry returns the same receipt even if the schedule or assistant has since changed; reusing an ID with a different creation payload returns 409. A changed assistant target on a new creation returns 409. The server starts the schedule worker. |
+
+## Status and limits
+
+Times are UTC epoch seconds. `next_run` is the next eligible occurrence, not a promise of admission. It is null when there is no eligible next run, including when a schedule is paused, disabled, or exhausted. `bound` indicates an occurrence is in flight. A busy assistant defers admission; missed occurrences coalesce instead of queueing behind human work.
+
+New schedules stop at expiry or 256 admitted runs, whichever comes first. Admissions count even if the turn fails or needs approval. `history` contains up to 32 recent admissions with separate journal-derived delivery and turn outcomes. A missing or replaced journal is unknown, and delivery alone is not completion.

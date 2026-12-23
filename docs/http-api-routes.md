@@ -28,6 +28,8 @@ object of at most 2 MiB with no unknown fields; a route without a body ignores o
 | `GET /v1/compute-pools` | local | Configured compute pools, as `{"pools": [...]}`. `?refresh=true` skips the cache. |
 | `GET /v1/activity` | client | Per-session activity since a time. `?since=` takes an RFC 3339 time or a duration such as `90m` (units `ms`, `s`, `m`, `h`); the default is one hour. |
 
+See [interval schedule routes](http-api-schedules.md) for owner-side assistant schedules.
+
 ### Server info
 
 `GET /v1/info` returns this object. Check `api` and capabilities separately before a guarded write. See [API version](http-api.md#api-version).

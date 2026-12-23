@@ -69,6 +69,269 @@ fn record(session: &Session, kind: &str, key: &str, payload: Value) {
 }
 
 #[test]
+fn current_chapter_selection_does_not_create_and_stale_selection_cannot_grant() {
+    let fixture = fixture();
+    assert!(
+        fixture
+            .manager
+            .current_assistant_chapter()
+            .unwrap()
+            .is_none()
+    );
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    let selected = fixture
+        .manager
+        .current_assistant_chapter()
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.id(), first.id());
+    let incarnation = lock(&selected.inner)
+        .state
+        .view
+        .session
+        .incarnation
+        .clone()
+        .unwrap();
+    let second = get(&fixture.manager, 1);
+    assert_ne!(first.id(), second.id());
+    assert_eq!(
+        fixture
+            .manager
+            .current_assistant_chapter()
+            .unwrap()
+            .unwrap()
+            .id(),
+        second.id()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let store = ev_store::interval::Store::open(fixture.root.join("stale.json"));
+    assert!(
+        selected
+            .create_granted_interval(&store, &incarnation, 0, 60, 1, "hello".into(), 120, 0)
+            .is_err()
+    );
+    assert!(store.read().unwrap().is_none());
+}
+
+#[test]
+fn selected_chapter_closed_by_concurrent_rollover_refuses_grant() {
+    let fixture = fixture();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    let selected = fixture
+        .manager
+        .current_assistant_chapter()
+        .unwrap()
+        .unwrap();
+    let incarnation = lock(&selected.inner)
+        .state
+        .view
+        .session
+        .incarnation
+        .clone()
+        .unwrap();
+    let store = ev_store::interval::Store::open(fixture.root.join("race.json"));
+    let (ready, waiting) = std::sync::mpsc::channel();
+    let (resume, release) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let manager = &fixture.manager;
+        let rollover = scope.spawn(move || {
+            BEFORE_THE_CLOSE.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |_| {
+                    ready.send(()).unwrap();
+                    release.recv().unwrap();
+                }));
+            });
+            get(manager, 1)
+        });
+        waiting.recv().unwrap();
+        resume.send(()).unwrap();
+        let second = rollover.join().unwrap();
+        assert_ne!(first.id(), second.id());
+        assert!(
+            selected
+                .create_granted_interval(&store, &incarnation, 0, 60, 1, "hello".into(), 120, 0)
+                .is_err()
+        );
+        assert!(store.read().unwrap().is_none());
+    });
+}
+
+#[test]
+fn granted_interval_requires_the_open_exact_assistant_chapter() {
+    let fixture = fixture();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let first = get(&fixture.manager, CHAPTER_BYTES);
+    let incarnation = lock(&first.inner)
+        .state
+        .view
+        .session
+        .incarnation
+        .clone()
+        .unwrap();
+    let store = ev_store::interval::Store::open(fixture.root.join("schedule.json"));
+    let create = |session: &Session, incarnation: &str| {
+        session.create_granted_interval(&store, incarnation, 0, 60, 1, "hello".into(), 120, 0)
+    };
+    assert!(create(&first, &crate::new_id()).is_err());
+    assert!(store.read().unwrap().is_none());
+    {
+        let mut owner = lock(&first.inner);
+        owner.closing = true;
+    }
+    assert!(create(&first, &incarnation).is_err());
+    lock(&first.inner).closing = false;
+    assert!(create(&first, &incarnation).is_ok());
+    assert!(store.read().unwrap().is_some());
+    let closed_store = ev_store::interval::Store::open(fixture.root.join("closed.json"));
+    let second = get(&fixture.manager, 1);
+    assert_ne!(first.id(), second.id());
+    assert!(
+        first
+            .create_granted_interval(
+                &closed_store,
+                &incarnation,
+                0,
+                60,
+                1,
+                "hello".into(),
+                120,
+                0
+            )
+            .is_err()
+    );
+    assert!(closed_store.read().unwrap().is_none());
+}
+
+#[test]
+fn interval_rollover_reconciles_the_exact_old_binding_after_restart() {
+    for case in ["idle", "unadmitted", "admitted", "mismatched", "torn"] {
+        let fixture = fixture();
+        let schedule_dir = fixture.root.join("schedules");
+        ev_store::fs::private_dir(&schedule_dir).unwrap();
+        let old = get(&fixture.manager, CHAPTER_BYTES);
+        let old_id = old.id();
+        let incarnation = text(&old.info(), "incarnation").to_owned();
+        let store = ev_store::interval::Store::open(schedule_dir.join("rollover.json"));
+        old.create_granted_interval(
+            &store,
+            &incarnation,
+            10,
+            60,
+            1,
+            "check progress".into(),
+            120,
+            0,
+        )
+        .unwrap();
+        if case != "idle" {
+            let granted = store.read().unwrap().unwrap();
+            let (binding, _) = store
+                .bind_granted(
+                    &granted,
+                    10,
+                    crate::new_id(),
+                    old_id.clone(),
+                    incarnation.clone(),
+                )
+                .unwrap();
+            if matches!(case, "admitted" | "mismatched") {
+                let mut value = json!(crate::input::bound_input(&binding));
+                if case == "mismatched" {
+                    value["text"] = json!("different payload");
+                }
+                record(&old, "input", "input", value);
+                record(
+                    &old,
+                    "discard",
+                    "discard",
+                    json!({"input":binding.input_id,"reason":"fixture"}),
+                );
+            }
+        }
+        let before = store.read().unwrap().unwrap();
+        let middle = get(&fixture.manager, 1);
+        let successor = get(&fixture.manager, 1);
+        assert_ne!(middle.id(), successor.id());
+        assert!(old.is_closed());
+        assert!(middle.is_closed());
+        let target_id = successor.id();
+        let target_incarnation = text(&successor.info(), "incarnation").to_owned();
+        let old_log = fixture.manager.path(&old_id);
+        fixture.manager.shutdown().unwrap();
+        if case == "torn" {
+            use std::io::Write as _;
+            fs::OpenOptions::new()
+                .append(true)
+                .open(old_log)
+                .unwrap()
+                .write_all(b"{\"seq\":")
+                .unwrap();
+        }
+        let reopened = open(&fixture.root);
+        assert!(reopened.loaded_infos().is_empty());
+        let result = reopened.tick_assistant_interval(&store, 10);
+        let after = store.read().unwrap().unwrap();
+        if matches!(case, "mismatched" | "torn") {
+            assert!(result.is_err(), "{case}");
+            assert_eq!(after, before, "{case}");
+        } else {
+            assert!(result.unwrap(), "{case}");
+            assert_eq!(
+                after.active_target(10),
+                Some((target_id.as_str(), target_incarnation.as_str(), 1))
+            );
+            assert!(after.bound.is_none());
+            assert_eq!(
+                after.budget.unwrap().admitted,
+                u32::from(case == "admitted")
+            );
+            assert!(
+                store
+                    .creation_replay(10, 60, 1, "check progress", &old_id, &incarnation, 120)
+                    .unwrap()
+            );
+            if case == "admitted" {
+                assert_eq!(after.history.len(), 1);
+                assert_eq!(after.history[0].session, old_id);
+                assert_eq!(
+                    reopened.interval_history(&after.history)[0]["delivery"],
+                    "discarded"
+                );
+                assert!(after.interval.pending().is_none());
+            } else {
+                assert!(after.history.is_empty());
+                let (bound, _) = store
+                    .bind_granted(&after, 10, crate::new_id(), target_id, target_incarnation)
+                    .unwrap();
+                assert_eq!(bound.occurrence.due, 10);
+                assert_ne!(
+                    Some(&bound.input_id),
+                    before.bound.as_ref().map(|old| &old.input_id)
+                );
+            }
+        }
+        assert!(
+            reopened.loaded(&old_id).is_none(),
+            "must not load historical chapter"
+        );
+        reopened.shutdown().unwrap();
+    }
+}
+
+#[test]
 fn everyone_who_asks_gets_one_conversation_and_each_server_has_its_own() {
     let fixture = fixture();
     let first = get(&fixture.manager, CHAPTER_BYTES);

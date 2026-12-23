@@ -661,6 +661,7 @@ pub(crate) fn origin(m: &Value) -> &'static str {
             // older journals mark no input, and none can be told apart.
             "" => "human",
             ev_protocol::INPUT_FROM_PARENT => "parent",
+            ev_protocol::INPUT_FROM_SCHEDULE => "schedule",
             ev_protocol::INPUT_FROM_PLAN => "plan",
             ev_protocol::INPUT_FROM_VOICE => "voice",
             ev_protocol::INPUT_FROM_NOTIFICATION => "notification",
