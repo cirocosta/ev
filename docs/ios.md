@@ -87,8 +87,9 @@ its chapter: **View newer messages** opens the new one, and back returns.
 
 ## Projects and labels
 
-The app groups sessions by project. It does not show or change the labels
-that [Desk](desk.md) sets.
+The app does not show or change the labels that [Desk](desk.md) sets. Library
+still lists the projects of sessions made before labels; the app makes no new
+ones.
 
 ## Send and recover safely
 

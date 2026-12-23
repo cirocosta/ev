@@ -307,25 +307,9 @@ final class SessionsModel {
         sessions.filter { !$0.needsAttention && !$0.isAtWork }
     }
 
-    /// The projects a machine's server knows, by name.
-    func projects(on server: URL?) -> [Project] {
-        guard let server, let names = projectNames[server] else { return [] }
-        return names.map { Project(id: $0.key, name: $0.value) }.sorted { $0.name < $1.name }
-    }
-
     /// Every project name across machines, for grouping sessions.
     var projectNamesAcross: [String] {
         Set(projectNames.values.flatMap(\.values)).sorted()
-    }
-
-    func createProject(id: String, name: String, on server: URL) async throws -> Project {
-        guard let client = client(for: server) else { throw URLError(.cannotFindHost) }
-        let project = try await client.createProject(id: id, name: name)
-        guard self.client(for: server) === client else { throw URLError(.cannotFindHost) }
-        // a catalog read already in flight may predate the write.
-        accepted[server] = started[server, default: 0]
-        projectNames[server, default: [:]][project.id] = project.name
-        return project
     }
 
     /// A session was archived from its own page: it leaves the lists now,

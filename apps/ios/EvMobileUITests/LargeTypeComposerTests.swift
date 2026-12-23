@@ -322,25 +322,20 @@ final class LargeTypeComposerTests: XCTestCase {
                 XCTAssertTrue(composer(app).waitForExistence(timeout: 5))
                 let folded = app.buttons["session-where"].firstMatch
                 if size == nil {
-                    XCTAssertTrue(app.buttons["No project"].exists, "the chips stay at the default size")
+                    XCTAssertTrue(app.buttons["repository-chip"].exists, "the chips stay at the default size")
                     XCTAssertFalse(folded.exists)
                 } else {
                     XCTAssertTrue(folded.exists, "one Where menu")
-                    XCTAssertFalse(app.buttons["No project"].exists, "not four chips")
+                    XCTAssertFalse(app.buttons["repository-chip"].exists, "not three chips")
                     XCTAssertTrue(folded.label.contains("toronto-ev"))
                     XCTAssertTrue((folded.value as? String)?.contains("toronto-ev") == true)
                     XCTAssertTrue(app.buttons["model-picker"].exists)
                     folded.tap()
-                    let project = app.buttons.matching(NSPredicate(format: "label == 'No project'")).firstMatch
-                    XCTAssertTrue(project.waitForExistence(timeout: 5), "its menu holds the project")
+                    XCTAssertTrue(
+                        app.buttons["repository-chip"].firstMatch.waitForExistence(timeout: 5),
+                        "its menu holds the repository"
+                    )
                     keep("where-\(name(size))-\(look == .dark ? "dark" : "light")-open")
-                    project.tap()
-                    let newProject = app.buttons["New Project…"]
-                    XCTAssertTrue(newProject.waitForExistence(timeout: 5), "and project creation")
-                    if look == .light {
-                        newProject.tap()
-                        XCTAssertTrue(app.navigationBars["New Project"].waitForExistence(timeout: 5))
-                    }
                 }
                 keep("where-\(name(size))-\(look == .dark ? "dark" : "light")")
                 app.terminate()

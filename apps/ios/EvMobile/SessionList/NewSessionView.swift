@@ -9,8 +9,7 @@ struct NewSessionView: View {
     /// listens at once, or starts a session to talk to.
     @Binding var opening: Launch.Opening
     let model: SessionsModel
-    /// Where the page was opened from: its machine or project become the
-    /// defaults.
+    /// Where the page was opened from: its machine becomes the default.
     let scope: Scope
     let open: (Started) -> Void
     let showSessions: () -> Void
@@ -20,7 +19,9 @@ struct NewSessionView: View {
     /// nil picks the least busy machine when Start is tapped.
     @State private var machine: URL?
     @State private var place: Workplace = .ownFolder
-    @State private var project = StartProject()
+    /// The project of a start that an earlier version left unfinished, which
+    /// goes again as it was. A new one has none: labels took their place.
+    @State private var project: String?
     /// The model by its provider, and its effort: one choice. A name alone
     /// does not say whose model it is when two providers share it.
     @State private var selection = ModelSelection(choice: ModelChoice(provider: "", model: ""), effort: "")
@@ -150,10 +151,8 @@ struct NewSessionView: View {
         // again once the machine's defaults arrive with the first poll.
         .task(id: catalogKey) { await loadCatalog() }
         .onAppear {
-            switch scope {
-            case let .machine(url): machine = machine ?? url
-            case let .project(name): project.name = project.name ?? name
-            case .all: break
+            if case let .machine(url) = scope {
+                machine = machine ?? url
             }
             focused = true
         }
@@ -161,8 +160,7 @@ struct NewSessionView: View {
 
     private var chips: some View {
         NewSessionChoices(
-            fleet: model, target: target?.id, project: $project, machine: $machine,
-            repositoryTitle: place.repositoryTitle
+            fleet: model, machine: $machine, repositoryTitle: place.repositoryTitle
         ) {
             Button { addingRepository = true } label: {
                 Chip(place.repositoryTitle, symbol: "arrow.triangle.branch")
@@ -191,12 +189,12 @@ struct NewSessionView: View {
 
     /// A session already made for this start still waits for its photos.
     private var uploadsAgain: Bool {
-        sessionStart.created?.attempt.matches(place: place, project: project.name, live: false, chosen: machine) == true
+        sessionStart.created?.attempt.matches(place: place, project: project, live: false, chosen: machine) == true
     }
 
     private func retries(live: Bool) -> Bool {
         sessionStart.attempt?.settings != nil &&
-            sessionStart.attempt?.matches(place: place, project: project.name, live: live, chosen: machine) == true
+            sessionStart.attempt?.matches(place: place, project: project, live: live, chosen: machine) == true
     }
 
     /// The chosen machine, or the least busy one that answers: fewest
@@ -205,7 +203,7 @@ struct NewSessionView: View {
         if let machine, let chosen = model.machines.first(where: { $0.id == machine }) {
             return chosen
         }
-        return project.candidates(in: model).min { a, b in
+        return model.machines.filter { $0.error == nil }.min { a, b in
             let (x, y) = (a.running + a.waiting, b.running + b.waiting)
             return x != y ? x < y : (a.info?.host?.cpuPressure ?? 1) < (b.info?.host?.cpuPressure ?? 1)
         }
@@ -274,7 +272,7 @@ private extension NewSessionView {
     func create(on target: Machine, payload: SessionStart.Payload?) async throws -> SessionStart.Outcome {
         let live = payload == nil
         var attempt = Attempt.next(
-            after: sessionStart.attempt, place: place, project: project.name, live: live, chosen: machine,
+            after: sessionStart.attempt, place: place, project: project, live: live, chosen: machine,
             target: target.id
         )
         let (now, projectID): (StartSettings, String?)
@@ -283,7 +281,7 @@ private extension NewSessionView {
             projectID = attempt.projectID
         } else {
             now = try checked(on: target)
-            projectID = try project.id(in: model, on: attempt.machine, machineName: name(of: attempt.machine))
+            projectID = nil
         }
         // a resume sends the photos of its first try, as its words.
         guard attempt.confirms(
@@ -566,7 +564,7 @@ private extension NewSessionView {
         photos.hold(restored.photos)
         sessionStart.attempt = restored
         place = restored.place
-        project.name = restored.project
+        project = restored.project
         machine = start.server
         permissions = start.permissions ?? permissions
     }

@@ -10,7 +10,6 @@ struct Library: View {
     var showSessions: () -> Void = {}
     var open: (SessionRef) -> Void = { _ in }
     @State private var adding = false
-    @State private var addingProject = false
     @State private var removeError: ErrorText?
     /// The machine whose removal waits for a confirmation.
     @State private var removing: URL?
@@ -43,18 +42,18 @@ struct Library: View {
     var body: some View {
         List {
             SessionsSummary(model: model, showSessions: showSessions, open: open)
-            Section("Projects") {
-                ForEach(model.projectNamesAcross, id: \.self) { name in
-                    NavigationLink(value: Route.sessions(.project(name))) {
-                        // a project the catalog knows and no session has: none.
-                        ProjectRow(name: name, sessions: model.projectCounts[name, default: 0])
+            // sessions made before labels are still found by their project.
+            if !model.projectNamesAcross.isEmpty {
+                Section("Projects") {
+                    ForEach(model.projectNamesAcross, id: \.self) { name in
+                        NavigationLink(value: Route.sessions(.project(name))) {
+                            // a project the catalog knows and no session has: none.
+                            ProjectRow(name: name, sessions: model.projectCounts[name, default: 0])
+                        }
+                        .workItemInsets(top: Space.close, bottom: Space.close)
+                        .listRowBackground(Color.clear)
                     }
-                    .workItemInsets(top: Space.close, bottom: Space.close)
-                    .listRowBackground(Color.clear)
                 }
-                Button("New Project", systemImage: "plus") { addingProject = true }
-                    .workItemInsets(top: Space.close, bottom: Space.close)
-                    .listRowBackground(Color.clear)
             }
             GitHubSection(model: model, catalog: github)
             jira
@@ -90,9 +89,6 @@ struct Library: View {
         .task(id: model.machines.map(\.client.endpoint)) { github.load(model.machines) }
         .sheet(isPresented: $adding) {
             ConnectView { adding = false }
-        }
-        .sheet(isPresented: $addingProject) {
-            ProjectSheet(model: model)
         }
         .confirmationDialog(
             "Remove this machine?",

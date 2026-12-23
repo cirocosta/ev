@@ -5,14 +5,11 @@ import SwiftUI
 /// Model directly available.
 struct NewSessionChoices<Repository: View, Model: View>: View {
     let fleet: SessionsModel
-    let target: URL?
-    @Binding var project: StartProject
     @Binding var machine: URL?
     let repositoryTitle: String
     @ViewBuilder let repository: () -> Repository
     @ViewBuilder let model: () -> Model
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var addingProject = false
 
     var body: some View {
         // a chip's tap area is taller than the chip and parts the lines, up
@@ -20,7 +17,6 @@ struct NewSessionChoices<Repository: View, Model: View>: View {
         Flow(spacing: Space.item, lineSpacing: typeSize.isAccessibilitySize ? Space.item : 0) {
             if typeSize.isAccessibilitySize {
                 Menu {
-                    projectPicker
                     repository()
                     if fleet.machines.count > 1 {
                         computerPicker
@@ -31,7 +27,6 @@ struct NewSessionChoices<Repository: View, Model: View>: View {
                 .accessibilityValue(location)
                 .accessibilityIdentifier("session-where")
             } else {
-                projectPicker
                 repository()
             }
             model()
@@ -41,12 +36,6 @@ struct NewSessionChoices<Repository: View, Model: View>: View {
         }
         .padding(.horizontal, Space.card)
         .tint(.primary)
-        .sheet(isPresented: $addingProject) {
-            ProjectSheet(model: fleet, preferredMachine: target) { created, server in
-                project = StartProject(name: created.name, created: (created, server))
-                machine = server
-            }
-        }
     }
 
     private var computerName: String {
@@ -75,19 +64,7 @@ struct NewSessionChoices<Repository: View, Model: View>: View {
         }
     }
 
-    private var projectPicker: some View {
-        Menu {
-            Picker("Project", selection: $project.name) {
-                Text("No project").tag(String?.none)
-                ForEach(fleet.projectNamesAcross, id: \.self) { Text($0).tag(Optional($0)) }
-            }
-            Button("New Project…", systemImage: "plus") { addingProject = true }
-        } label: {
-            Chip(project.name ?? "No project", symbol: Library.projectSymbol)
-        }
-    }
-
     private var location: String {
-        [project.name ?? "No project", repositoryTitle, computerName].joined(separator: " · ")
+        [repositoryTitle, computerName].joined(separator: " · ")
     }
 }
