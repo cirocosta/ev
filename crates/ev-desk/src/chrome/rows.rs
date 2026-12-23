@@ -10,14 +10,16 @@ use ev_ui::{Id, Sizing, Style, Ui};
 const MARGIN: usize = 4;
 
 /// The rows to declare of `len` in the scroll area `scroll`, where each
-/// takes `pitch` of its height, the gap to the next one included.
+/// takes `pitch` of its height, the gap to the next one included. There
+/// are enough for an area as high as the window, and they reach the last
+/// row when the list got shorter than the offset: the area's own height
+/// and its clamped offset are known only after this frame's layout.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(crate) fn near(ui: &mut Ui, scroll: Id, len: usize, pitch: f32) -> Range<usize> {
-    let y = ui.scroll_offset_of(scroll);
-    let viewport = ui.rect(scroll).map_or(ui.input().size.h, |rect| rect.h);
-    let first = (y / pitch) as usize;
-    let last = ((y + viewport) / pitch).ceil() as usize;
-    first.saturating_sub(MARGIN).min(len)..last.saturating_add(MARGIN).min(len)
+    let many = (ui.input().size.h / pitch).ceil() as usize + 2 * MARGIN;
+    let top = (ui.scroll_offset_of(scroll) / pitch) as usize;
+    let first = top.saturating_sub(MARGIN).min(len.saturating_sub(many));
+    first..(first + many).min(len)
 }
 
 /// The space of `rows` that are not declared, in a column with `gap`

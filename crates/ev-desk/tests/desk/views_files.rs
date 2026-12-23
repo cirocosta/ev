@@ -1320,6 +1320,20 @@ fn a_long_tree_declares_only_the_rows_near_the_screen() {
         rows.count()
     };
     assert!(declared(&rig) < 100, "{} rows declared", declared(&rig));
+    // the first frame of a higher window has the rows to fill it
+    let filled = |rig: &Rig| {
+        let geometry = rig.script.handler().geometry();
+        let rows = geometry
+            .iter()
+            .filter(|n| n.role() == ev_ui::Role::Button && n.label().starts_with("file-"));
+        rows.map(|n| n.rect().y + n.rect().h).fold(0.0, f32::max)
+    };
+    rig.send(Event::Resized {
+        size: (common::WIDTH, 1600.0),
+        scale: 2.0,
+    });
+    rig.pump();
+    assert!(filled(&rig) >= 1600.0, "rows end at {}", filled(&rig));
     // the list is still as long as all of its rows
     rig.key(Key::End, Modifiers::NONE, code::END);
     assert!(tree_node(&rig, &names[1999]).is_some());
