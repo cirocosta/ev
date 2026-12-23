@@ -37,6 +37,8 @@ REFUSE = False
 CATALOGUE_LAG = False
 HELD_REPLAY = False
 SCHEDULES = False
+SCHEDULE_RETRY = False
+SCHEDULE_READS = 0
 DIRECT_OPEN = False
 SCHEDULE_CHANGED = threading.Event()
 SUCCESSOR_CLOSED = threading.Event()
@@ -91,6 +93,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.reply({"code": "not_found", "message": "Unavailable in fixture"}, 404)
 
     def do_GET(self):
+        global SCHEDULE_READS
         path = urlsplit(self.path)
         if path.path == "/v1/info":
             self.reply({
@@ -112,7 +115,13 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply([])
         elif path.path == "/v1/models":
             self.reply({})
-        elif SCHEDULES and path.path == "/v1/schedules":
+        elif (SCHEDULES or SCHEDULE_RETRY) and path.path == "/v1/schedules":
+            with LOCK:
+                SCHEDULE_READS += 1
+                reads = SCHEDULE_READS
+            if SCHEDULE_RETRY and reads <= 2:
+                self.reply({"code": "unavailable", "error": "fixture transient read"}, 503)
+                return
             changed = SCHEDULE_CHANGED.is_set()
             self.reply({"schedules": [{
                 "id": OLD, "state": "paused" if changed else "active",
@@ -123,7 +132,11 @@ class Fixture(BaseHTTPRequestHandler):
                 "next_run": None if changed else 1800000000, "put_off": None,
             }], "next_after": None})
         elif path.path == "/fixture/mode":
-            self.reply("direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+            self.reply("schedule-retry" if SCHEDULE_RETRY else "direct-open" if DIRECT_OPEN else "schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+        elif path.path == "/fixture/schedule-reads":
+            with LOCK:
+                reads = SCHEDULE_READS
+            self.reply(reads)
         elif path.path == "/fixture/successor-lookups":
             with LOCK:
                 lookups = SUCCESSOR_LOOKUPS
@@ -286,12 +299,14 @@ if __name__ == "__main__":
     mode.add_argument("--catalogue-lag", action="store_true")
     mode.add_argument("--held-successor-replay", action="store_true")
     mode.add_argument("--schedules", action="store_true")
+    mode.add_argument("--schedule-retry", action="store_true")
     mode.add_argument("--direct-open", action="store_true")
     args = parser.parse_args()
     DIRECT_OPEN = args.direct_open
     if DIRECT_OPEN:
         CLOSED.set()
     SCHEDULES = args.schedules
+    SCHEDULE_RETRY = args.schedule_retry
     LATE = args.late_settlement
     PLAN_COMMENT = args.plan_comment
     REFUSE = args.refuse

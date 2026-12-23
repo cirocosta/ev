@@ -7,6 +7,9 @@ final class AssistantSchedules {
 
     let client: EvClient
     private(set) var rows: [Schedule]?
+    /// A failed discovery is retryable; only an explicit unsupported response
+    /// hides the menu. Keep the entry while a retry is in flight or cancelled.
+    private(set) var canOpen = false
     private(set) var busy = false
     private(set) var notice: ErrorText?
 
@@ -23,9 +26,11 @@ final class AssistantSchedules {
     private func read() async {
         do {
             rows = try await client.schedules()
+            canOpen = rows != nil
         } catch {
-            guard !Task.isCancelled else { return }
-            notice = ErrorText(error)?.of("Could not load schedules")
+            guard !Task.isCancelled, let error = ErrorText(error) else { return }
+            notice = error.of("Could not load schedules")
+            canOpen = true
         }
     }
 
@@ -87,6 +92,10 @@ struct SchedulesSheet: View {
             List {
                 if let notice = model.notice {
                     Text(notice.summary).foregroundStyle(Theme.inkDim).errorDetail(notice)
+                    if model.rows == nil {
+                        Button("Retry") { Task { await model.refresh() } }
+                            .disabled(model.busy)
+                    }
                 }
                 if let rows = model.rows {
                     if rows.isEmpty {

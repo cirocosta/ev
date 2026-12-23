@@ -23,7 +23,7 @@ struct SessionHeader: ViewModifier {
                 ToolbarItem(placement: .topBarTrailing) {
                     SessionMenu(
                         model: model,
-                        openSchedules: model.info?.assistant != nil && schedules.rows != nil
+                        openSchedules: model.info?.assistant != nil && schedules.canOpen
                             ? { showingSchedules = true } : nil,
                         rename: { renaming = true }
                     )
