@@ -486,7 +486,10 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
             &["resume", "--cwd", "/tmp", "x"],
             "the session keeps its own directory; ev resume takes no --cwd",
         ),
-        // a typo must not start a paid turn.
+        // a typo or unknown command must not start a paid turn.
+        (&["projects", "list"], "unknown command"),
+        (&["--model", "--", "projects", "list"], "unknown command"),
+        (&["projects", "list", "--"], "unknown command"),
         (&["sessoins"], "did you mean ev sessions?"),
         (&["ls"], "did you mean ev sessions?"),
         (&["models"], "did you mean ev help flags?"),
@@ -846,14 +849,31 @@ fn prompt_text_is_never_answered_with_help() {
         assert!(stderr.contains(expected), "{args:?}: {stderr}");
         assert!(output.stdout.is_empty(), "{args:?}");
     }
-    // these are prompts, so they reach for the server this state refuses.
+    // Unmarked multi-word invocations without a terminal are ambiguous;
+    // they must fail before starting a session, never print help.
     for args in [
         &["help", "me", "fix", "this"][..],
         &["help", "flags", "for", "this", "command"],
         &["version", "of", "node"],
+        &["clsoe", "the", "door"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unknown command"),
+            "{args:?}"
+        );
+    }
+    // Marked or single-argument prompts still reach for the server this
+    // state refuses.
+    for args in [
+        &["help me fix this"][..],
+        &["--", "help", "flags", "for", "this", "command"],
+        &["ask", "version", "of", "node"],
         &["ask", "--", "-h"],
         &["remove"],
-        &["clsoe", "the", "door"],
+        &["clsoe the door"],
     ] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(1), "{args:?}");
@@ -1461,6 +1481,64 @@ fn ask_with_only_an_id_continues_the_session_and_with_inputs_retries() {
 }
 
 #[test]
+fn unattended_unknown_command_does_not_start_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    local_home(root);
+    let provider = fixture_chat(root, 3, |body| {
+        assert_eq!(
+            body["messages"].as_array().unwrap().last().unwrap()["content"],
+            "projects list"
+        );
+        json!({"role":"assistant","content":"fixture answer"})
+    });
+    let server = guard(root);
+    let invoke = |args: &[&str]| {
+        let mut cmd = command(root);
+        cmd.env("EV_PROVIDER", "fixture")
+            .env("EV_MODEL", "fixture-model")
+            .env_remove("EV_EFFORT")
+            .stdin(Stdio::null())
+            .args(args);
+        bounded(cmd)
+    };
+    // An already-running synthetic server, so refusal cannot be confused
+    // with an unavailable server or real provider credentials.
+    checked(invoke(&["__app-server"]));
+    assert!(server.0.list().unwrap().is_empty());
+    let refused = invoke(&["projects", "list"]);
+    let after = server.0.list().unwrap();
+    assert_eq!(
+        after.len(),
+        0,
+        "unattended unknown command created a session: stdout={}, stderr={}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(refused.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("unknown command \"projects\""), "{stderr}");
+    assert!(
+        stderr.contains("ev ask") && stderr.contains("ev --"),
+        "{stderr}"
+    );
+    for words in [
+        &["projects list"][..],
+        &["--", "projects", "list"],
+        &["ask", "projects", "list"],
+    ] {
+        let answer = checked(invoke(words));
+        assert_eq!(
+            String::from_utf8_lossy(&answer.stdout).trim(),
+            "fixture answer"
+        );
+    }
+    provider.join().unwrap();
+    assert_eq!(server.0.list().unwrap().len(), 3);
+}
+
+#[test]
 fn words_near_no_command_or_escaped_are_prompts() {
     for (input, prompt) in [
         (&["fix"][..], "fix"),
@@ -1559,7 +1637,7 @@ fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session
             "fixture-model",
             "test prompt",
         ][..],
-        &["test", "prompt"][..],
+        &["--", "test", "prompt"][..],
         &[
             "--provider",
             "fixture",

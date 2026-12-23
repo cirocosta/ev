@@ -1015,8 +1015,9 @@ impl App {
     }
 
     fn interactive(command: &str, input: &[String]) -> Result<()> {
+        let terminal = terminal_available();
         // one that reads no keys answers once, as ev ask does.
-        if command == ASSISTANT && !terminal_available() {
+        if command == ASSISTANT && !terminal {
             keeps_directory(
                 command,
                 &Args::parse(input, &[], &["json", "stdin", "plan"])?,
@@ -1038,6 +1039,10 @@ impl App {
                 "--observe cannot change --provider, --model or --effort".into(),
             ));
         }
+        if command.is_empty() {
+            args.check_retry()?;
+            check_implicit_prompt(&args, terminal)?;
+        }
         let app = Self::find()?;
         let (client, session, prompt) = if matches!(command, "resume" | ASSISTANT) {
             if ["input", "id", "pod", "on", "image"]
@@ -1050,7 +1055,7 @@ impl App {
             }
             keeps_permissions(&args)?;
             keeps_directory(command, &args)?;
-            if !terminal_available() {
+            if !terminal {
                 return Err(Error::Message("resume needs a terminal".into()));
             }
             let mut prompt = String::new();
@@ -1080,16 +1085,8 @@ impl App {
             args.set_remote(machine);
             (client, session, prompt)
         } else {
-            args.check_retry()?;
-            // a misspelled command must not start a paid turn; ev ask and
-            // -- say the word is meant.
-            if !input.iter().any(|word| word == "--")
-                && let Some(refusal) = misspelled(&args.words)
-            {
-                return Err(Error::Usage(refusal));
-            }
             let prompt = session_prompt(&args)?;
-            if !terminal_available() && prompt.is_empty() {
+            if !terminal && prompt.is_empty() {
                 return Err(Error::Message(
                     "the interactive client needs a terminal on stdin and stdout and a TERM other than dumb; pass a prompt, or use ev ask in scripts".into(),
                 ));
@@ -1098,7 +1095,7 @@ impl App {
             let session = app.create(&client, &args)?;
             (client, session, prompt)
         };
-        if !terminal_available() {
+        if !terminal {
             return run_ask(&app, &client, &args, &session, &prompt);
         }
         terminal::run(&app, client, session, args, prompt)
@@ -2518,6 +2515,25 @@ fn prompt_from(input: impl Read) -> Result<String> {
     decode_prompt(prompt)
 }
 
+/// The default invocation is convenient at a terminal. In a script,
+/// several unmarked arguments are indistinguishable from an unknown
+/// command and must not start a session or a paid turn.
+fn check_implicit_prompt(args: &Args, terminal: bool) -> Result<()> {
+    // Keep the existing specific typo hints for unescaped commands.
+    if args.literal_from().is_none()
+        && let Some(refusal) = misspelled(&args.words)
+    {
+        return Err(Error::Usage(refusal));
+    }
+    if !terminal && args.words.len() > 1 && args.literal_from() != Some(0) {
+        return Err(Error::Usage(format!(
+            "unknown command {:?}; use ev ask \"...\" or ev -- ... for a multi-word prompt",
+            args.words[0]
+        )));
+    }
+    Ok(())
+}
+
 /// Why words that begin with a command, or nearly, are no prompt. An exact
 /// command gets here only behind a flag: run reads the first argument.
 fn misspelled(words: &[String]) -> Option<String> {
@@ -2665,6 +2681,46 @@ mod prompt_tests {
         args.words = vec![format!("{at_limit}x")];
         let error = session_prompt(&args).unwrap_err();
         assert!(error.to_string().contains("1048577 bytes"), "{error}");
+    }
+
+    #[test]
+    fn an_implicit_prompt_requires_intent_only_without_a_terminal() {
+        let words = |input: &[&str]| {
+            Args::parse(
+                &input
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect::<Vec<_>>(),
+                &[],
+                &[],
+            )
+            .unwrap()
+        };
+        for input in [
+            &["projects", "list"][..],
+            &["--model", "--", "projects", "list"],
+            &["projects", "list", "--"],
+            &["projects", "--", "list"],
+        ] {
+            let args = words(input);
+            assert!(check_implicit_prompt(&args, true).is_ok(), "{input:?}");
+            assert!(
+                matches!(check_implicit_prompt(&args, false), Err(Error::Usage(_))),
+                "{input:?}"
+            );
+        }
+        for input in [
+            &["projects list"][..],
+            &["--", "projects", "list"],
+            &["--model", "m", "--", "projects", "list"],
+            &["fix"],
+            &[],
+        ] {
+            assert!(
+                check_implicit_prompt(&words(input), false).is_ok(),
+                "{input:?}"
+            );
+        }
     }
 
     #[test]

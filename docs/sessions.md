@@ -30,7 +30,10 @@ a session without losing its state. Build ev using the [README](../README.md).
    model in the banner. `/help` lists terminal commands.
    A prompt that is only a command-like word or a near typo, such as `ev ls`
    or `ev models`, is refused with the command you probably meant. Use
-   `ev -- ls` to send the word.
+   `ev -- ls` to send the word. Without a terminal, several positional
+   arguments require an explicit prompt: quote the entire message, use
+   `ev ask`, or put `--` before its first word. An unknown multi-word
+   command must not accidentally start a session.
 3. If an approval appears, read the effect before answering. `y` or `yes`
    allows it; `n`, an empty answer, or Esc denies it. A question instead asks
    for an option or free text. Prefix a numeric answer with `=` when you

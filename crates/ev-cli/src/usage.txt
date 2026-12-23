@@ -1,7 +1,7 @@
 ev: a coding agent whose sessions live on a server
 
 Usage:
-  ev [flags] [PROMPT]
+  ev [flags] [PROMPT]  Without a terminal, quote a multi-word prompt, use ev ask, or put -- before its first word.
   ev ask [--json] [--stdin] [--plan] [flags] [PROMPT]  --json: one JSON object on stdout, with session, turn, status, answer, usage. --plan: Plan mode before the prompt
   ev ask --id ID|PREFIX|last [flags] [PROMPT]  Continues that idle session, taking control of it
   ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed
