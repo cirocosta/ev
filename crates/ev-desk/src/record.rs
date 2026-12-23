@@ -48,7 +48,21 @@ pub(crate) struct OpenWorkbench {
     pub loaded: workbench::Loaded,
     pub layout: Layout,
     pub seen: Seen,
-    pub writer_lock: Option<std::fs::File>,
+    pub writer_lock: Option<WorkbenchLock>,
+}
+
+/// Owns the isolated workbench's exclusive lock. Closing our descriptor
+/// is not enough if a concurrently forked child inherited it before exec.
+pub(crate) struct WorkbenchLock(std::fs::File);
+
+impl Drop for WorkbenchLock {
+    fn drop(&mut self) {
+        // Unlock the shared open file description explicitly; an inherited
+        // descriptor is not another writer. Then close this descriptor.
+        if let Err(error) = self.0.unlock() {
+            eprintln!("ev-view: cannot unlock workbench: {error}");
+        }
+    }
 }
 
 /// The record files under one state directory.
@@ -164,6 +178,7 @@ impl Records {
                 ),
                 std::fs::TryLockError::Error(err) => err,
             })?;
+            let writer_lock = WorkbenchLock(file);
             // Compare resolved directory identities: a relative legacy link can
             // name this directory just as an absolute link can.
             match std::fs::metadata(self.state.join("view-workbench")) {
@@ -186,7 +201,7 @@ impl Records {
                     .clamped(),
                 seen: atomic::read_json_at(&dir, &self.seen())?
                     .unwrap_or_else(|| Seen::new(chrono::Utc::now().fixed_offset())),
-                writer_lock: Some(file),
+                writer_lock: Some(writer_lock),
             })
         };
         lock().map_err(|err| std::io::Error::new(err.kind(), format!("{}: {err}", path.display())))
@@ -257,6 +272,30 @@ impl Records {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_the_workbench_owner_releases_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path()).isolated();
+        let opened = records.open_workbench().unwrap();
+        let inherited = opened.writer_lock.as_ref().unwrap().0.try_clone().unwrap();
+        assert_eq!(
+            records.open_workbench().err().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(opened);
+        let next = records
+            .open_workbench()
+            .expect("the original owner released its lock");
+        // The duplicate stays open, as a forked child can keep the same
+        // open file description until it execs.
+        drop(inherited);
+        assert_eq!(
+            records.open_workbench().err().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(next);
+    }
+
     use super::*;
 
     #[test]

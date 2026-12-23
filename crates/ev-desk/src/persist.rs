@@ -413,8 +413,6 @@ pub struct Persist {
     recorder: Arc<Recorder>,
     records: Records,
     thread: Option<JoinHandle<()>>,
-    // dropped after the recorder has drained and joined its worker.
-    _workbench_lock: Option<std::fs::File>,
 }
 
 impl Persist {
@@ -455,7 +453,7 @@ impl Persist {
             mut seen,
             writer_lock,
         } = records.open_workbench()?;
-        let recorder = Recorder::with_delay(delay)?;
+        let recorder = Recorder::with_workbench_lock(delay, writer_lock)?;
         let (mut file, set_aside) = match loaded {
             Loaded::Empty => (WorkbenchFile::default(), false),
             Loaded::Ready(file) => (*file, false),
@@ -533,7 +531,6 @@ impl Persist {
                 recorder,
                 records,
                 thread: Some(thread),
-                _workbench_lock: writer_lock,
             },
             restored,
         ))
@@ -2606,6 +2603,25 @@ mod tests {
         measure("after restart");
         assert_eq!(restored.session(&sent).draft, "");
         assert_eq!(restored.session(&other).draft, other_text);
+    }
+
+    #[test]
+    fn a_workbench_flush_handle_keeps_the_writer_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = Records::new(dir.path()).isolated();
+        let (persist, _) = Persist::open(records.clone()).unwrap();
+        persist.tabs([key(1)].iter(), Some(0));
+        persist.draft(&key(1), "kept");
+        let handle = persist.flush_handle();
+        drop(persist);
+        let blocked = Persist::open(records.clone())
+            .err()
+            .expect("the flush handle still owns the writer");
+        assert_eq!(blocked.kind(), std::io::ErrorKind::WouldBlock);
+        handle.flush_generation().1.unwrap();
+        drop(handle);
+        let (_persist, restored) = Persist::open(records).expect("writer released its lock");
+        assert_eq!(restored.session(&key(1)).draft, "kept");
     }
 
     #[test]
