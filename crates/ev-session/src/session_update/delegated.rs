@@ -4,6 +4,7 @@ use super::{
     ToolResult, json, lock,
 };
 use crate::{Arc, ErrorCode, Inner, Manager, Value, check_loaded};
+use bytes::Bytes;
 use ev_protocol::DelegatedMeta;
 use ev_tools::sessions::{GuardedEdit, MAX_EDIT_REVIEW_BYTES};
 use sha2::Digest as _;
@@ -18,7 +19,7 @@ impl Session {
         proposal: &ev_tools::sessions::AsyncCardAnswer,
         cancel: &AtomicBool,
     ) -> Result<Value> {
-        use ev_protocol::async_question::{Action, Request};
+        use ev_protocol::async_question::{Action, Operation, Request};
         let ev_tools::sessions::AsyncCardAnswer::AsyncCard {
             target,
             operation_id,
@@ -36,7 +37,7 @@ impl Session {
             serde_json::to_string_pretty(proposal)?
         );
         let source = self.approve_delegated(call, &effect, cancel, policy)?;
-        let manager = self.manager()?;
+        let uncertain = |why: &str| json!({"status":"uncertain","operation_id":operation_id,"message":unreadable(why)});
         let request = Request {
             target: target.clone(),
             operation_id: source.operation_id("delegated-async-answer-v1", operation_id)?,
@@ -60,9 +61,30 @@ impl Session {
         let (receipt, start) = self.with_delegated_target(
             &source,
             cancel,
-            &manager,
             (&target.session, TargetGuard::Lineage(&target.lineage)),
             policy,
+            |found| {
+                let lines = match found {
+                    Recorded::Unreadable(why) => return Ok(Some((uncertain(&why), None))),
+                    Recorded::Journal(journal) => journal.lines,
+                };
+                let Some(record) = records(lines, &request.operation_id).find(|record| {
+                    record["async_question"]["operation_id"].as_str() == Some(&request.operation_id)
+                }) else {
+                    return Ok(None);
+                };
+                let done: Operation = serde_json::from_value(record["async_question"].clone())?;
+                if done.question != request.target.question
+                    || done.action != request.action
+                    || done.origin.as_deref() != Some(&origin)
+                {
+                    return Err(SessionError::conflict(
+                        "async operation was reused with different arguments",
+                    ));
+                }
+                let seq = record["seq"].as_u64().unwrap_or_default();
+                Ok(Some((json!(done.receipt(seq)), None)))
+            },
             |target, owner| {
                 let (receipt, start) = target.question_operation_locked(
                     owner,
@@ -70,11 +92,14 @@ impl Session {
                     &request,
                     Some(&origin),
                 )?;
-                Ok((receipt, start.then(|| target.clone())))
+                Ok((json!(receipt), start.then(|| target.clone())))
             },
         )?;
         if let Some(target) = start {
             target.start_turn();
+        }
+        if receipt["status"] == "uncertain" {
+            return Ok(receipt);
         }
         Ok(json!({"status":"accepted","operation_id":operation_id,"receipt":receipt}))
     }
@@ -91,31 +116,40 @@ impl Session {
             serde_json::to_string_pretty(request)?
         );
         let source = self.approve_delegated(call, &effect, cancel, policy)?;
-        let manager = self.manager()?;
         let operation = source.operation_id("delegated-answer-v1", &request.operation_id)?;
         let answer = json!({"question": request.question, "answers": request.answers, "delegated": {"session": source.session, "incarnation": source.incarnation, "operation_id": request.operation_id, "operation": operation, "turn": request.turn}});
         self.with_delegated_target(
             &source,
             cancel,
-            &manager,
             (&request.session, TargetGuard::Incarnation(&request.incarnation)),
             policy,
-            |target, owner| {
-                if let Some(event) = owner.journal.mentioning(&operation).find(|event| {
+            |found| {
+                let lines = match found {
+                    Recorded::Unreadable(why) => {
+                        return Ok(Some(json!({"status":"uncertain","question":request.question,
+                            "operation_id":request.operation_id,"message":unreadable(&why)})));
+                    }
+                    Recorded::Journal(journal) if journal.is(&request.incarnation) => journal.lines,
+                    Recorded::Journal(_) => return Ok(None),
+                };
+                let Some(event) = records(lines, &operation).find(|event| {
                     crate::text(event, "type") == "answer"
                         && event["answer"]["delegated"]["operation"].as_str() == Some(&operation)
-                }) {
-                    if event["answer"] != answer {
-                        return Err(SessionError::conflict("answer operation was reused with different arguments"));
-                    }
-                    return Ok(json!({"status":"accepted","question":request.question,"seq":event["seq"],"duplicate":true}));
+                }) else {
+                    return Ok(None);
+                };
+                if event["answer"] != answer {
+                    return Err(SessionError::conflict("answer operation was reused with different arguments"));
                 }
+                Ok(Some(json!({"status":"accepted","question":request.question,"seq":event["seq"],"duplicate":true})))
+            },
+            |target, owner| {
                 target.answer_blocking_locked(
                     owner,
                     &source.session,
                     &request.incarnation,
                     &request.turn,
-                    answer,
+                    answer.clone(),
                 )?;
                 Ok(json!({"status":"accepted","question":request.question,"seq":owner.state.last_seq,"duplicate":false}))
             },
@@ -125,9 +159,46 @@ impl Session {
 
 type Policy = fn(&std::path::Path) -> Result<()>;
 
+#[derive(Clone, Copy)]
 enum TargetGuard<'a> {
     Incarnation(&'a str),
     Lineage(&'a str),
+}
+
+/// What can be read of a target before any guard on it: an exact retry is
+/// answered from its journal, whoever holds the session by now.
+enum Recorded<'a> {
+    Journal(TargetJournal<'a>),
+    /// Nothing can be said about earlier work, so nothing may be refused.
+    Unreadable(String),
+}
+
+struct TargetJournal<'a> {
+    incarnation: Option<&'a str>,
+    lines: &'a [Bytes],
+    /// The owner, when the target is loaded.
+    owner: Option<&'a Inner>,
+}
+
+impl TargetJournal<'_> {
+    fn is(&self, incarnation: &str) -> bool {
+        self.incarnation == Some(incarnation)
+    }
+}
+
+/// The records naming `needle`, a cheap superset of those sought.
+fn records<'a>(lines: &'a [Bytes], needle: &'a str) -> impl Iterator<Item = Value> + 'a {
+    let finder = memchr::memmem::Finder::new(needle.as_bytes());
+    lines
+        .iter()
+        .filter(move |line| finder.find(line).is_some())
+        .map(|line| crate::journal::decode(line))
+}
+
+fn unreadable(why: &str) -> String {
+    format!(
+        "the target cannot be read ({why}); this may already have been done. Retry only with the same operation and arguments"
+    )
 }
 
 #[derive(PartialEq, Eq)]
@@ -242,11 +313,10 @@ impl Session {
             serde_json::to_string_pretty(edits)?,
         );
         let source = self.approve_delegated(call, &effect, cancel, policy)?;
-        let manager = self.manager()?;
         // No model-controlled data can change this grant or use it on a
         // later call. Do not hold either lock while waiting for approval.
         let results: Vec<_> = edits.iter().map(|edit| {
-            self.apply_metadata_row(&manager, &source, edit, cancel).unwrap_or_else(|error| {
+            self.apply_metadata_row(&source, edit, cancel).unwrap_or_else(|error| {
                 json!({"session":edit.session,"operation_id":edit.operation_id,"status":"refused","message":error.message})
             })
         }).collect();
@@ -274,19 +344,48 @@ impl Session {
 
     fn apply_metadata_row(
         &self,
-        manager: &Manager,
         source: &Source,
         edit: &GuardedEdit,
         cancel: &AtomicBool,
     ) -> Result<Value> {
         let change = source.change(edit)?;
+        let receipt = |seq, duplicate| json!({"session":edit.session,"operation_id":edit.operation_id,"status":"applied","seq":seq,"duplicate":duplicate});
         self.with_delegated_target(
             source,
             cancel,
-            manager,
             (&edit.session, TargetGuard::Incarnation(&edit.incarnation)),
             crate::peers::allow_delegated_metadata,
-            |target, owner| Self::write_metadata(target, owner, edit, change),
+            |found| {
+                let lines = match found {
+                    Recorded::Unreadable(why) => {
+                        return Ok(Some(
+                            json!({"session":edit.session,"operation_id":edit.operation_id,
+                            "status":"uncertain","message":unreadable(&why)}),
+                        ));
+                    }
+                    Recorded::Journal(journal) if journal.is(&edit.incarnation) => journal.lines,
+                    Recorded::Journal(_) => return Ok(None),
+                };
+                let Some(record) = records(lines, &change.request)
+                    .find(|record| record["meta"]["request"].as_str() == Some(&change.request))
+                else {
+                    return Ok(None);
+                };
+                let done: MetaChange = serde_json::from_value(record["meta"].clone())?;
+                if done.proposal != change.proposal {
+                    return Err(SessionError::conflict(
+                        "operation ID belongs to different metadata arguments",
+                    ));
+                }
+                Ok(Some(receipt(
+                    record["seq"].as_u64().unwrap_or_default(),
+                    true,
+                )))
+            },
+            |target, owner| {
+                let change = change.clone();
+                Self::write_metadata(target, owner, edit, change, receipt)
+            },
         )
     }
 
@@ -294,28 +393,30 @@ impl Session {
         &self,
         source: &Source,
         cancel: &AtomicBool,
-        manager: &Manager,
         target: (&str, TargetGuard<'_>),
         policy: Policy,
+        recorded: impl Fn(Recorded<'_>) -> Result<Option<T>>,
         apply: impl FnOnce(&Arc<Session>, &mut Inner) -> Result<T>,
     ) -> Result<T> {
         self.with_delegated_owner(
             source,
             cancel,
-            manager,
             target,
             policy,
+            recorded,
             |target, mut owner| apply(target, &mut owner),
         )
     }
 
+    /// Answers from `recorded` if the target already holds this operation,
+    /// and only then holds it to the guards a fresh write must pass.
     fn with_delegated_owner<T>(
         &self,
         source: &Source,
         cancel: &AtomicBool,
-        manager: &Manager,
         (id, guard): (&str, TargetGuard<'_>),
         policy: Policy,
+        recorded: impl Fn(Recorded<'_>) -> Result<Option<T>>,
         apply: impl for<'a> FnOnce(&'a Arc<Session>, std::sync::MutexGuard<'a, Inner>) -> Result<T>,
     ) -> Result<T> {
         if source.session == id {
@@ -323,22 +424,70 @@ impl Session {
                 "delegated operations cannot target the standing assistant itself",
             ));
         }
-        let target = manager.loaded(id).ok_or_else(|| {
-            SessionError::unavailable(
-                "target owner is not loaded; delegated operations do not load or recover sessions",
-            )
-        })?;
-        let caller = lock(&self.inner);
-        // Never block on another owner while holding the caller's lock.
-        let owner = target
-            .inner
-            .try_lock()
-            .map_err(|_| SessionError::conflict("target owner is busy"))?;
-        source.check(&caller, cancel)?;
-        policy(&target.config.config_directory)?;
+        let manager = self.manager()?;
+        let found = |why: &str| {
+            recorded(Recorded::Unreadable(why.into()))?
+                .ok_or_else(|| SessionError::unavailable(why.to_owned()))
+        };
+        if let Some(target) = manager.loaded(id) {
+            let caller = lock(&self.inner);
+            // Never block on another owner while holding the caller's lock.
+            let Ok(owner) = target.inner.try_lock() else {
+                return found("target owner is busy");
+            };
+            source.check(&caller, cancel)?;
+            policy(&target.config.config_directory)?;
+            if !owner.unloaded {
+                let journal = TargetJournal {
+                    incarnation: owner.state.view.session.incarnation.as_deref(),
+                    lines: owner.journal.lines(),
+                    owner: Some(&owner),
+                };
+                if let Some(done) = recorded(Recorded::Journal(journal))? {
+                    return Ok(done);
+                }
+                Self::check_delegated_target(&manager, &owner, id, guard)?;
+                target.action(&owner, &source.session)?;
+                // A controller named the same as the assistant session ID is
+                // still a controller. Never infer that it delegated control.
+                if !owner.controller.is_empty() {
+                    return Err(SessionError::new(
+                        ErrorCode::NotController,
+                        "a client controls this target; no takeover was attempted",
+                    ));
+                }
+                crate::refuse_disabled_reclaim(&owner.state)?;
+                return apply(&target, owner);
+            }
+        }
+        source.check(&lock(&self.inner), cancel)?;
+        policy(&self.config.config_directory)?;
+        // Reading an unloaded target neither loads nor recovers it.
+        let done = manager.passive_journal(id, |incarnation, lines| {
+            recorded(Recorded::Journal(TargetJournal {
+                incarnation,
+                lines,
+                owner: None,
+            }))
+        });
+        match done {
+            Ok(done) => done?.ok_or_else(|| {
+                SessionError::unavailable(
+                    "target owner is not loaded; delegated operations do not load or recover sessions",
+                )
+            }),
+            Err(error) => found(&error.message),
+        }
+    }
+
+    fn check_delegated_target(
+        manager: &Manager,
+        owner: &Inner,
+        id: &str,
+        guard: TargetGuard<'_>,
+    ) -> Result<()> {
         if manager.stopped.load(Ordering::Acquire)
             || owner.ending()
-            || owner.unloaded
             || owner.state.delete.is_some()
             || owner.state.view.session.assistant.is_some()
         {
@@ -349,30 +498,19 @@ impl Session {
         }
         match guard {
             TargetGuard::Incarnation(expected) => crate::input::check_incarnation(
-                &owner,
+                owner,
                 Some(expected),
                 "session_incarnation_mismatch",
-            )?,
+            ),
             TargetGuard::Lineage(expected)
                 if owner.state.view.async_lineage() != Some(expected) =>
             {
-                return Err(SessionError::conflict(
+                Err(SessionError::conflict(
                     "async question belongs to another journal",
-                ));
+                ))
             }
-            TargetGuard::Lineage(_) => {}
+            TargetGuard::Lineage(_) => Ok(()),
         }
-        target.action(&owner, &source.session)?;
-        // A controller named the same as the assistant session ID is still
-        // a controller. Never infer that it delegated control to this tool.
-        if !owner.controller.is_empty() {
-            return Err(SessionError::new(
-                ErrorCode::NotController,
-                "a client controls this target; no takeover was attempted",
-            ));
-        }
-        crate::refuse_disabled_reclaim(&owner.state)?;
-        apply(&target, owner)
     }
 
     fn write_metadata(
@@ -380,16 +518,8 @@ impl Session {
         owner: &mut Inner,
         edit: &GuardedEdit,
         change: MetaChange,
+        receipt: impl Fn(u64, bool) -> Value,
     ) -> Result<Value> {
-        let receipt = |seq, duplicate| json!({"session":edit.session,"operation_id":edit.operation_id,"status":"applied","seq":seq,"duplicate":duplicate});
-        if let Some(done) = owner.state.view.meta_requests.get(&change.request) {
-            if !done.same_content(&change) {
-                return Err(SessionError::conflict(
-                    "operation ID belongs to different metadata arguments",
-                ));
-            }
-            return Ok(receipt(done.seq, true));
-        }
         let uncertain = || {
             json!({"session":edit.session,"operation_id":edit.operation_id,"status":"uncertain",
             "message":"target storage needs reconciliation; do not retry with a different operation ID or changed arguments"})

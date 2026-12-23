@@ -1,5 +1,8 @@
-use super::{AppendClass, AtomicBool, Result, Session, SessionError, ToolCall, Value, json};
-use crate::{Arc, Inner, Input};
+use super::{
+    AppendClass, AtomicBool, Recorded, Result, Session, SessionError, ToolCall, Value, json,
+    records,
+};
+use crate::{Arc, Inner, Input, Manager};
 use ev_tools::sessions::{Submit, SubmitMode};
 
 impl Session {
@@ -19,7 +22,6 @@ impl Session {
             serde_json::to_string_pretty(request)?
         );
         let source = self.approve_delegated(call, &effect, cancel, policy)?;
-        let manager = self.manager()?;
         let input = Input {
             id: source.operation_id("delegated-submit-v1", &request.operation_id)?,
             text: request.text.clone(),
@@ -33,15 +35,16 @@ impl Session {
             ),
             ..Input::default()
         };
+        let manager = self.manager()?;
         let (receipt, start) = self.with_delegated_target(
             &source,
             cancel,
-            &manager,
             (
                 &request.session,
                 super::TargetGuard::Incarnation(&request.incarnation),
             ),
             policy,
+            |found| recorded_input(&manager, &input, request, found),
             |target, owner| target.write_delegated_input(owner, &input, request),
         )?;
         if let Some(target) = start {
@@ -57,25 +60,6 @@ impl Session {
         input: &Input,
         request: &Submit,
     ) -> Result<(Value, Option<Arc<Self>>)> {
-        let receipt = |owner: &Inner, seq, duplicate| {
-            json!({
-                "session":request.session,"incarnation":request.incarnation,"operation_id":request.operation_id,
-                "input":input.id,"seq":seq,"status":"accepted","duplicate":duplicate,
-                "input_state":owner.state.view.input_status(&input.id).map(|(_, state)| state),
-            })
-        };
-        if let Some(done) = crate::input::recorded(owner, input, Some(&request.incarnation), None)?
-        {
-            // The observed steer turn can be over now. A committed queue
-            // head, unlike a steer, may still need its original startup.
-            let start = request.mode == SubmitMode::Queue
-                && owner
-                    .state
-                    .queue()
-                    .first()
-                    .is_some_and(|head| head.id == input.id);
-            return Ok((receipt(owner, done.seq, true), start.then(|| self.clone())));
-        }
         let uncertain = || {
             (
                 json!({"session":request.session,"incarnation":request.incarnation,
@@ -95,7 +79,7 @@ impl Session {
             Ok(()) => {
                 self.changed.notify_all();
                 Ok((
-                    receipt(owner, owner.state.last_seq, false),
+                    receipt(request, input, Some(owner), owner.state.last_seq, false),
                     (request.mode == SubmitMode::Queue).then(|| self.clone()),
                 ))
             }
@@ -103,4 +87,67 @@ impl Session {
             Err(error) => Err(error),
         }
     }
+}
+
+fn receipt(
+    request: &Submit,
+    input: &Input,
+    owner: Option<&Inner>,
+    seq: u64,
+    duplicate: bool,
+) -> Value {
+    json!({
+        "session":request.session,"incarnation":request.incarnation,"operation_id":request.operation_id,
+        "input":input.id,"seq":seq,"status":"accepted","duplicate":duplicate,
+        "input_state":owner.and_then(|owner| owner.state.view.input_status(&input.id)).map(|(_, state)| state),
+    })
+}
+
+type Submitted = (Value, Option<Arc<Session>>);
+
+fn recorded_input(
+    manager: &Manager,
+    input: &Input,
+    request: &Submit,
+    found: Recorded<'_>,
+) -> Result<Option<Submitted>> {
+    let journal = match found {
+        Recorded::Unreadable(why) => {
+            return Ok(Some((
+                json!({"session":request.session,"incarnation":request.incarnation,
+                    "operation_id":request.operation_id,"input":input.id,"status":"uncertain",
+                    "message":super::unreadable(&why)}),
+                None,
+            )));
+        }
+        Recorded::Journal(journal) if journal.is(&request.incarnation) => journal,
+        Recorded::Journal(_) => return Ok(None),
+    };
+    let Some(record) = records(journal.lines, &input.id).find(|record| {
+        record["type"] == "input" && record["input"]["id"].as_str() == Some(&input.id)
+    }) else {
+        return Ok(None);
+    };
+    crate::input::check_resubmitted_input(&record["input"], input, false)?;
+    // The observed steer turn can be over now. A committed queue head,
+    // unlike a steer, may still need its original startup, which a
+    // controller who has since claimed the target now owns.
+    let start = journal
+        .owner
+        .filter(|owner| {
+            request.mode == SubmitMode::Queue
+                && owner.controller.is_empty()
+                && !owner.ending()
+                && owner
+                    .state
+                    .queue()
+                    .first()
+                    .is_some_and(|head| head.id == input.id)
+        })
+        .and_then(|_| manager.loaded(&request.session));
+    let seq = record["seq"].as_u64().unwrap_or_default();
+    Ok(Some((
+        receipt(request, input, journal.owner, seq, true),
+        start,
+    )))
 }

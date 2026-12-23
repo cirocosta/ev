@@ -983,6 +983,164 @@ fn archive_preview_refuses_a_working_goal_between_turns() {
     assert_eq!(preview["status"], "refused", "{preview}");
 }
 
+/// Has the assistant make one tool call, approves it, and reads the result.
+fn propose(
+    fixture: &Fixture,
+    assistant: &Arc<Session>,
+    call_id: &str,
+    tool: &str,
+    arguments: Value,
+    turn: usize,
+) -> Value {
+    fixture
+        .script("submitter")
+        .reply(call(call_id, tool, arguments));
+    assistant.submit("client", input("do it")).unwrap();
+    decide(assistant, true);
+    idle_after_turns(assistant, turn);
+    let result = result_of(assistant, call_id);
+    assert_eq!(result["failed"], false, "{result}");
+    serde_json::from_str(text(&result, "text")).unwrap()
+}
+
+#[test]
+fn retries_report_recorded_work_after_a_takeover() {
+    let fixture = Fixture::with(|config| config.archive_terminal_idle = Some(Arc::new(|_| true)));
+    let assistant = submit_assistant(&fixture);
+    let target = fixture.session("target", &new_id(), None);
+    let observed = target.info();
+    let submit = json!({"session":observed["id"],"incarnation":observed["incarnation"],
+        "operation_id":new_id(),"mode":"queue","text":"Report remaining work."});
+    let first = propose(
+        &fixture,
+        &assistant,
+        "a",
+        "session_submit",
+        submit.clone(),
+        1,
+    );
+    idle_after_turns(&target, 1);
+    let current = target.info();
+    let edit = json!({"edits":[{"session":current["id"],"incarnation":current["incarnation"],
+        "operation_id":new_id(),"title":{"revision":current["meta"]["title_revision"].as_u64().unwrap_or_default(),"text":"Done"}}]});
+    let edited = propose(&fixture, &assistant, "b", "session_update", edit.clone(), 2);
+    assert_eq!(edited["results"][0]["status"], "applied", "{edited}");
+
+    target.claim("another client").unwrap();
+    let retry = propose(
+        &fixture,
+        &assistant,
+        "c",
+        "session_submit",
+        submit.clone(),
+        3,
+    );
+    assert_eq!(retry["status"], "accepted", "{retry}");
+    assert_eq!(retry["seq"], first["seq"]);
+    assert_eq!(retry["duplicate"], true);
+    let again = propose(&fixture, &assistant, "d", "session_update", edit, 4);
+    assert_eq!(again["results"][0]["duplicate"], true, "{again}");
+    assert_eq!(kinds(&target, "input").len(), 1);
+}
+
+#[test]
+fn retries_report_a_recorded_answer_after_a_takeover() {
+    let fixture = Fixture::new();
+    let assistant = submit_assistant(&fixture);
+    let target = fixture.session("target", &new_id(), None);
+    fixture.script("target").reply(call(
+        "question-call",
+        "ask",
+        json!({"questions":[{"question":"Which scope?","options":[{"title":"small"},{"title":"large"}]}]}),
+    ));
+    target.submit("client", input("ask a question")).unwrap();
+    wait(|| text(&target.info(), "status") == "question");
+    let observed = target.info();
+    let answer = json!({"session":observed["id"],"incarnation":observed["incarnation"],
+        "operation_id":new_id(),"turn":observed["turn"],"question":observed["question"]["id"],
+        "answers":[{"text":"small","options":[]}]});
+    let first = propose(
+        &fixture,
+        &assistant,
+        "a",
+        "session_answer",
+        answer.clone(),
+        1,
+    );
+    idle_after_turns(&target, 1);
+    target.claim("another client").unwrap();
+    let retry = propose(&fixture, &assistant, "b", "session_answer", answer, 2);
+    assert_eq!(retry["seq"], first["seq"]);
+    assert_eq!(retry["duplicate"], true);
+}
+
+#[test]
+fn retries_read_an_unloaded_target_and_report_a_recorded_archive() {
+    let fixture = Fixture::with(|config| config.archive_terminal_idle = Some(Arc::new(|_| true)));
+    let assistant = submit_assistant(&fixture);
+    let target = fixture.session("target", &new_id(), None);
+    let observed = target.info();
+    let id = target.id();
+    let submit = json!({"session":id,"incarnation":observed["incarnation"],
+        "operation_id":new_id(),"mode":"queue","text":"Report remaining work."});
+    let first = propose(
+        &fixture,
+        &assistant,
+        "a",
+        "session_submit",
+        submit.clone(),
+        1,
+    );
+    idle_after_turns(&target, 1);
+    let preview = assistant.delegated_archive_preview_row(&id).unwrap();
+    let apply = json!({"previews":[preview["preview"]]});
+    let closed = propose(
+        &fixture,
+        &assistant,
+        "b",
+        "session_archive_apply",
+        apply.clone(),
+        2,
+    );
+    assert_eq!(closed["results"][0]["status"], "closed", "{closed}");
+    let again = propose(&fixture, &assistant, "c", "session_archive_apply", apply, 3);
+    assert_eq!(again["results"][0]["status"], "closed", "{again}");
+    assert_eq!(again["results"][0]["seq"], closed["results"][0]["seq"]);
+
+    drop(target);
+    wait(|| {
+        fixture.manager.unload_idle(Duration::ZERO);
+        fixture.manager.loaded(&id).is_none()
+    });
+    let retry = propose(&fixture, &assistant, "d", "session_submit", submit, 4);
+    assert_eq!(retry["seq"], first["seq"], "{retry}");
+    assert_eq!(retry["duplicate"], true);
+}
+
+#[test]
+fn an_unreadable_target_is_uncertain_not_refused() {
+    let fixture = Fixture::new();
+    let assistant = submit_assistant(&fixture);
+    let target = fixture.session("target", &new_id(), None);
+    let observed = target.info();
+    fixture.script("submitter").reply(call(
+        "busy",
+        "session_submit",
+        json!({"session":observed["id"],"incarnation":observed["incarnation"],
+            "operation_id":new_id(),"mode":"queue","text":"Report remaining work."}),
+    ));
+    assistant.submit("client", input("submit")).unwrap();
+    wait(|| text(&assistant.info(), "status") == "approval");
+    let held = lock(&target.inner);
+    decide(&assistant, true);
+    idle_after_turns(&assistant, 1);
+    drop(held);
+    let result = result_of(&assistant, "busy");
+    assert_eq!(result["failed"], false, "{result}");
+    let result: Value = serde_json::from_str(text(&result, "text")).unwrap();
+    assert_eq!(result["status"], "uncertain", "{result}");
+}
+
 fn submit_assistant(fixture: &Fixture) -> Arc<Session> {
     let session = fixture
         .manager
