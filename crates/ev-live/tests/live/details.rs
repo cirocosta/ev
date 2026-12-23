@@ -45,6 +45,9 @@ fn labels_use_the_captured_route_and_publish_the_receipt() {
             "labels": [label]
         }),
     );
+    for server in [&old, &new] {
+        server.set_capabilities(&[ev_protocol::session_labels::CAPABILITY]);
+    }
     local.set_machines(vec![
         machine("local", true, None),
         machine("ssh:remote", false, Some(old.path())),
@@ -86,6 +89,54 @@ fn labels_use_the_captured_route_and_publish_the_receipt() {
     assert!(matches!(outcome(&hub, &key, id), Outcome::Failed(_)));
     assert_eq!(old.seen_where("PUT", path).len(), 1);
     assert!(new.seen_where("PUT", path).is_empty());
+    hub.shutdown();
+}
+
+#[test]
+fn a_label_edit_is_refused_by_a_server_without_labels() {
+    use std::sync::Arc;
+
+    use ev_live::{ClientConfig, ClientSource, Config, Source, Wakes};
+    use ev_protocol::session_labels::SetLabels;
+    use fake_server::{FakeServer, machine};
+
+    let local = FakeServer::start("local");
+    let old = FakeServer::start("ssh:remote");
+    local.set_machines(vec![
+        machine("local", true, None),
+        machine("ssh:remote", false, Some(old.path())),
+    ]);
+    let source = Arc::new(ClientSource::new(
+        ClientConfig::new("test-client").socket(local.path()),
+    ));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let key = SessionKey::new("ssh:remote", "s1");
+    runtime
+        .block_on(source.refresh_machine(Arc::clone(&key.machine)))
+        .unwrap();
+    let route = source.registered_route(&key.machine).unwrap();
+    let hub = Hub::new(source.clone(), Wakes::new(|| {}), Config::default());
+    let _slot = hub.open(key.clone());
+    let edit = SetLabels {
+        request_id: "edit-1".into(),
+        expected_incarnation: "first".into(),
+        expected_revision: 0,
+        labels: Vec::new(),
+    };
+    let id = hub.request_labels(&key, edit, route);
+    let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("does not support session labels"),
+        "{error}"
+    );
+    assert!(old.seen_where("PUT", "/v1/sessions/s1/labels").is_empty());
     hub.shutdown();
 }
 

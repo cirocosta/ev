@@ -63,6 +63,7 @@ pub(super) async fn run_labels(
     route: crate::DirectoryRoute,
 ) -> Result<ev_protocol::session_labels::Receipt, RequestError> {
     let transport = session_transport(&inner, &session.machine, Some(&route)).await?;
+    require_label_support(transport.info().await)?;
     let result = transport
         .set_labels(&session.id, &request)
         .await
