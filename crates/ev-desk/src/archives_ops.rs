@@ -583,7 +583,7 @@ impl Desk {
             .file_tabs()
             .iter()
             .filter(|t| t.dirty() && plan.targets.contains(t.session()))
-            .map(|t| t.serial)
+            .map(|t| (t.serial, t.host.editor().document().buffer().revision()))
             .collect();
         self.deleting = Some(Running {
             ticket,
@@ -736,8 +736,12 @@ impl Desk {
                 .map(|t| t.serial)
                 .collect();
             for serial in serials {
-                if running.warned_files.contains(&serial) {
-                    self.views.file_closing.push((serial, false));
+                if let Some(&(_, revision)) =
+                    running.warned_files.iter().find(|(id, _)| *id == serial)
+                {
+                    self.views
+                        .file_closing
+                        .push((serial, false, Some(revision)));
                 } else {
                     self.close_file(serial);
                 }

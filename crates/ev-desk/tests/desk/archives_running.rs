@@ -66,6 +66,46 @@ fn unsaved_edits_that_the_dialog_named_go_with_the_session() {
     assert_eq!(left, ["later.txt"]);
 }
 
+#[test]
+fn edits_to_a_warned_file_survive_the_delete_reply() {
+    let (mut rig, world) = world();
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    rig.desk()
+        .open_session(&ev_live::SessionKey::new("alpha", "newer"));
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
+    edit(&mut rig, "named.txt");
+    start_held_deletion(&mut rig, &world);
+
+    rig.desk().close_archives();
+    let serial = rig.desk().file_tabs().iter().next().unwrap().serial;
+    rig.pump();
+    rig.click_label("named.txt");
+    press(&mut rig, 'i');
+    rig.type_text("later");
+    let text = rig
+        .desk()
+        .file_tabs()
+        .get(serial)
+        .unwrap()
+        .host
+        .editor()
+        .text();
+    assert!(text.contains("later"));
+
+    world.hold_requests(false);
+    rig.settle("the report", |desk| {
+        desk.notice()
+            .is_some_and(|n| n.contains("Deleted 1 session"))
+    });
+    rig.pump();
+    let tab = rig
+        .desk()
+        .file_tabs()
+        .get(serial)
+        .expect("the edited file stays open");
+    assert_eq!(tab.host.editor().text(), text);
+}
+
 /// Opens `path` of the active session and types in it.
 fn edit(rig: &mut Rig, path: &str) {
     let before = rig.desk().documents_consumed();

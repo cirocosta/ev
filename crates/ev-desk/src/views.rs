@@ -112,10 +112,9 @@ pub struct Views {
     pub(crate) serial: u64,
     /// The serial of the view on screen, if one is.
     pub shown: Option<u64>,
-    /// Files whose editors asked to close, applied after the frame. The
-    /// flag marks a close a save's answer decided: the keys of the same
-    /// frame may have made the buffer dirty since, and then the tab stays.
-    pub(crate) file_closing: Vec<(u64, bool)>,
+    /// Files to close after input, with a flag for save-and-close and an
+    /// optional revision confirmed for discard by a session deletion.
+    pub(crate) file_closing: Vec<(u64, bool, Option<u64>)>,
     /// Terminals gone from the strip whose close the server has not
     /// answered (see [`term_tabs`](crate::term_tabs)).
     pub(crate) term_closing: Vec<TermTab>,

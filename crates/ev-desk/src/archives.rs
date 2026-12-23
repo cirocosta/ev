@@ -321,7 +321,7 @@ pub struct Running {
     /// covered by that.
     pub warned: Vec<(u64, (u64, u64))>,
     /// The same for the file tabs that held unsaved edits.
-    pub warned_files: Vec<u64>,
+    pub warned_files: Vec<(u64, u64)>,
 }
 
 /// A deletion the reader asked for, and the ticket its answers carry.
