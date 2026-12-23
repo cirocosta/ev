@@ -117,7 +117,7 @@ private func info(_ name: String, _ capabilities: [String]) throws -> ServerInfo
     #expect(model.assistants(in: .all).first?.preview == "Ready")
     await refresh(1, failing: true)
     let offline = try #require(model.assistants(in: .machine(host)).first)
-    #expect(offline.preview == "Offline")
+    #expect(offline.preview == "Unreachable")
     #expect(offline.session?.id == "now", "the cached chapter is still available to open")
     await refresh(2)
     #expect(model.assistants(in: .all).first?.preview == "Ready")

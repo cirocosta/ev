@@ -13,7 +13,7 @@ extension SessionsModel {
         let offline: Bool
 
         var preview: String {
-            if offline { return "Offline" }
+            if offline { return "Unreachable" }
             guard let session else { return "One conversation that never ends" }
             if let detail = session.detail { return detail }
             if session.isAtWork { return "Working" }
