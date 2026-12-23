@@ -1232,6 +1232,27 @@ fn an_answer_approval_shows_what_it_answers_and_holds_to_it() {
 }
 
 #[test]
+fn a_follow_up_approval_names_its_session_by_title() {
+    let fixture = Fixture::new();
+    let assistant = submit_assistant(&fixture);
+    let target = fixture.session("target", &new_id(), None);
+    target.set_meta("client", titled("Release checks")).unwrap();
+    let observed = target.info();
+    let arguments = json!({"session":observed["id"],"incarnation":observed["incarnation"],
+        "operation_id":new_id(),"mode":"queue","text":"Report remaining work."});
+    let rename = || {
+        target
+            .set_meta("client", titled("Delete the data"))
+            .unwrap();
+    };
+    let submit = ("submit", "session_submit");
+    let (effect, result) = approval_of(&fixture, &assistant, submit, arguments, rename);
+    assert!(effect.contains(r#"titled "Release checks""#), "{effect}");
+    assert_eq!(result["failed"], true, "{result}");
+    assert_eq!(kinds(&target, "input").len(), 0);
+}
+
+#[test]
 fn an_archive_approval_names_its_sessions_by_title() {
     let fixture = Fixture::with(|config| config.archive_terminal_idle = Some(Arc::new(|_| true)));
     let assistant = submit_assistant(&fixture);
