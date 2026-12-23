@@ -36,7 +36,7 @@ pub mod tree;
 
 pub use archive_ops::{
     ArchiveError, ArchiveMode, ArchiveReport, ArchiveStep, DeleteError, DeletePlan, DeleteReport,
-    PlanRefusal, Selection,
+    PlanRefusal,
 };
 pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
 pub use defaults::ServerDefaults;

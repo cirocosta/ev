@@ -29,7 +29,6 @@ use std::sync::Arc;
 use ev_client::Error;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::archives::ArchiveSnap;
 use crate::directory::{DirectorySnap, MachineStatus, SessionKey, SessionStatus, Summary};
 
 use crate::request::{RequestError, client_error_text};
@@ -332,15 +331,6 @@ impl std::fmt::Display for PlanRefusal {
     }
 }
 
-/// Which records a deletion is asked for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Selection {
-    /// These sessions.
-    Keys(Vec<SessionKey>),
-    /// Every record the library shows, except these.
-    Shown { except: Vec<SessionKey> },
-}
-
 /// What a deletion would remove, and what it leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeletePlan {
@@ -511,8 +501,7 @@ fn live_parent(dir: &View, summary: &Summary) -> bool {
 pub(crate) fn plan_delete(
     dir: &DirectorySnap,
     peers: Option<&[Arc<str>]>,
-    shown: &ArchiveSnap,
-    selection: &Selection,
+    selection: &[SessionKey],
 ) -> Result<DeletePlan, PlanRefusal> {
     // every machine the source knows must have listed: one that has not
     // could hold a live parent or a child of a target
@@ -536,24 +525,11 @@ pub(crate) fn plan_delete(
     );
     let view = View::of(dir);
     let dir = &view;
-    let roots: Vec<SessionKey> = match selection {
-        Selection::Keys(keys) => keys.clone(),
-        Selection::Shown { except } => {
-            let except: FxHashSet<&SessionKey> = except.iter().collect();
-            shown
-                .rows
-                .iter()
-                .map(|r| &r.summary.key)
-                .filter(|key| !except.contains(key))
-                .cloned()
-                .collect()
-        }
-    };
     let children = children_of(dir);
     let mut targets: Vec<Arc<Summary>> = Vec::new();
     let mut taken: FxHashSet<SessionKey> = FxHashSet::default();
     let mut skipped: Vec<Arc<str>> = Vec::new();
-    for key in &roots {
+    for key in selection {
         let mut tree = Vec::new();
         let result = visit(
             key,

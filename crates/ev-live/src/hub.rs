@@ -713,13 +713,12 @@ impl Hub {
         });
     }
 
-    /// What deleting `selection` would remove from the archived sessions
-    /// `shown` lists, or why it cannot be planned, called on a runtime
-    /// thread. Nothing is deleted.
+    /// what deleting the selected sessions would remove, or why it
+    /// cannot be planned. calls `done` on a runtime thread. nothing is
+    /// deleted.
     pub fn plan_delete(
         &self,
-        shown: Arc<crate::ArchiveSnap>,
-        selection: crate::Selection,
+        selection: Vec<SessionKey>,
         done: impl FnOnce(Result<crate::DeletePlan, crate::PlanRefusal>) + Send + 'static,
     ) {
         let inner = Arc::clone(&self.inner);
@@ -729,7 +728,6 @@ impl Hub {
             done(crate::archive_ops::plan_delete(
                 &dir,
                 peers.as_deref(),
-                &shown,
                 &selection,
             ));
         });

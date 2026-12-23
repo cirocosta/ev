@@ -14,8 +14,7 @@ use ev_draw::frame::Slot as DrawSlot;
 use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
 use ev_live::{
-    ArchiveError, ArchiveMode, ArchiveReport, DeletePlan, DeleteReport, PlanRefusal, Selection,
-    SessionKey,
+    ArchiveError, ArchiveMode, ArchiveReport, DeletePlan, DeleteReport, PlanRefusal, SessionKey,
 };
 use ev_ui::{PaintCx, Ui};
 use std::fmt::Write as _;
@@ -498,7 +497,7 @@ impl Desk {
 
     // -- deleting ---------------------------------------------------------
 
-    fn begin_delete(&mut self, selection: Selection) {
+    fn begin_delete(&mut self, selection: Vec<SessionKey>) {
         // one deletion at a time: the report of a running one is told to
         // the window, and a second would share its page
         if self.deleting.is_some() {
@@ -521,11 +520,9 @@ impl Desk {
             stage: Stage::Planning,
         });
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
-        self.wiring
-            .hub()
-            .plan_delete(std::sync::Arc::clone(&page.snap), selection, move |plan| {
-                inbox.push(Mail::Archives(ticket, Answer::Planned(plan)), &waker);
-            });
+        self.wiring.hub().plan_delete(selection, move |plan| {
+            inbox.push(Mail::Archives(ticket, Answer::Planned(plan)), &waker);
+        });
         self.again = true;
     }
 

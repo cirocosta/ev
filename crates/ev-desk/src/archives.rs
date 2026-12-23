@@ -95,8 +95,8 @@ impl Checked {
     }
 
     /// What a deletion of the checked records is asked as.
-    pub fn selection(&self) -> ev_live::Selection {
-        ev_live::Selection::Keys(self.set.iter().cloned().collect())
+    pub fn selection(&self) -> Vec<SessionKey> {
+        self.set.iter().cloned().collect()
     }
 }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ev_live::{
     BoxFuture, Config, DeleteError, DeletePlan, DeleteReport, DirectoryUpdate, Hub, PlanRefusal,
-    RequestError, Selection, SessionKey, SessionStatus, Source, Summary, Wakes,
+    RequestError, SessionKey, SessionStatus, Source, Summary, Wakes,
 };
 use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
@@ -165,10 +165,9 @@ impl Rig {
     fn plan(&self, keys: &[(&str, &str)]) -> Result<DeletePlan, PlanRefusal> {
         let (tx, rx) = mpsc::channel();
         let keys = keys.iter().map(|(m, k)| SessionKey::new(m, k)).collect();
-        self.hub
-            .plan_delete(Arc::default(), Selection::Keys(keys), move |r| {
-                let _ = tx.send(r);
-            });
+        self.hub.plan_delete(keys, move |r| {
+            let _ = tx.send(r);
+        });
         rx.recv_timeout(Duration::from_secs(10)).expect("a plan")
     }
 
