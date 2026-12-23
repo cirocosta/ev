@@ -59,28 +59,10 @@ pub struct Drafts {
 impl Drafts {
     /// The file of a session's drafts inside `directory`.
     pub fn path(directory: &Path, machine: &str, session: &str) -> PathBuf {
-        let machine: String = machine
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
         // the session id is a file name too: never a path.
-        let session: String = session
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        directory.join(format!("{machine}-{session}.json"))
+        let part =
+            |text: &str| text.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '-'), "_");
+        directory.join(format!("{}-{}.json", part(machine), part(session)))
     }
 
     /// The drafts at `path`, or none.
@@ -178,28 +160,41 @@ impl CardOperation {
 
     /// Removes the operation once the owner answered it.
     pub fn remove(&self, directory: &Path) -> io::Result<()> {
-        match std::fs::remove_file(self.path(directory)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        remove(&self.path(directory))
     }
 
     /// Every operation in `directory`; one that does not read or validate
     /// is returned with the reason and left on disk.
     pub fn load_all(directory: &Path) -> Vec<(PathBuf, Result<Self, String>)> {
-        atomic::json_files(directory)
-            .into_iter()
-            .map(|path| {
-                let result = atomic::read(&path)
-                    .ok_or_else(|| "unreadable".to_owned())
-                    .and_then(|bytes| {
-                        serde_json::from_slice::<Self>(&bytes).map_err(|e| e.to_string())
-                    })
-                    .and_then(|op| op.validate().map(|()| op).map_err(str::to_owned));
-                (path, result)
-            })
-            .collect()
+        load_all(directory, Self::validate)
     }
+}
+
+/// Removes a settled record; one that is not there is as good.
+fn remove(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn load_all<T: serde::de::DeserializeOwned>(
+    directory: &Path,
+    validate: fn(&T) -> Result<(), &'static str>,
+) -> Vec<(PathBuf, Result<T, String>)> {
+    let load = |path: &Path| {
+        let bytes = atomic::read(path).ok_or("unreadable")?;
+        let record = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        validate(&record)?;
+        Ok(record)
+    };
+    atomic::json_files(directory)
+        .into_iter()
+        .map(|path| {
+            let record = load(&path);
+            (path, record)
+        })
+        .collect()
 }
 
 fn is_id(text: &str) -> bool {
@@ -268,27 +263,13 @@ impl ForkIntent {
 
     /// Removes the intent once the fork has settled.
     pub fn remove(&self, directory: &Path) -> io::Result<()> {
-        match std::fs::remove_file(self.path(directory)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        remove(&self.path(directory))
     }
 
     /// Every intent in `directory`; a file that does not read or validate
     /// is returned with the reason and left on disk for recovery.
     pub fn load_all(directory: &Path) -> Vec<(PathBuf, Result<Self, String>)> {
-        atomic::json_files(directory)
-            .into_iter()
-            .map(|path| {
-                let result = atomic::read(&path)
-                    .ok_or_else(|| "unreadable".to_owned())
-                    .and_then(|bytes| {
-                        serde_json::from_slice::<Self>(&bytes).map_err(|e| e.to_string())
-                    })
-                    .and_then(|intent| intent.validate().map(|()| intent).map_err(str::to_owned));
-                (path, result)
-            })
-            .collect()
+        load_all(directory, Self::validate)
     }
 }
 
