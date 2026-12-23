@@ -153,6 +153,13 @@ impl ArchiveReview {
     }
 }
 
+/// How many nonblocking questions wait, and what the oldest one asks.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WaitingQuestion {
+    pub count: usize,
+    pub text: String,
+}
+
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
@@ -259,6 +266,10 @@ pub struct SessionInfo {
     /// The question that waits for the reader.
     #[serde(default)]
     pub question: Option<Question>,
+    /// The questions that wait beside the conversation: no turn stopped
+    /// for them, so the status does not say so.
+    #[serde(default)]
+    pub waiting_question: Option<WaitingQuestion>,
     /// The plan presented in Plan mode that waits for review while no
     /// turn runs.
     #[serde(default)]

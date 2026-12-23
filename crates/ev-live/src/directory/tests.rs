@@ -642,6 +642,26 @@ fn free_text_is_not_interned() {
     assert_eq!(strings.len(), 2);
 }
 
+#[test]
+fn a_resting_session_with_a_waiting_question_lists_as_one() {
+    let mut strings = Interner::default();
+    let machine: Arc<str> = "m".into();
+    for (listed, shown) in [
+        ("idle", SessionStatus::Question),
+        ("running", SessionStatus::Running),
+        ("approval", SessionStatus::Approval),
+        ("closed", SessionStatus::Closed),
+    ] {
+        let info: ev_client::SessionInfo = serde_json::from_value(serde_json::json!({
+            "id": "abc", "cwd": "/w", "status": listed, "updated": "2026-10-18T12:00:00Z",
+            "waiting_question": {"count": 1, "text": "Which one?"}
+        }))
+        .expect("session info");
+        let summary = Summary::from_info(&machine, &info, &mut strings);
+        assert_eq!(summary.status, shown, "{listed}");
+    }
+}
+
 #[path = "tests/sidebar_tests.rs"]
 mod sidebar_tests;
 

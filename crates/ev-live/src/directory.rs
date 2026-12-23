@@ -383,7 +383,10 @@ impl Summary {
                 id: strings.intern(&info.id),
             },
             title: info.display_title().into(),
-            status: SessionStatus::from_name(&info.status),
+            status: match SessionStatus::from_name(&info.status) {
+                SessionStatus::Idle if info.waiting_question.is_some() => SessionStatus::Question,
+                status => status,
+            },
             updated_ms: info.updated.timestamp_millis(),
             parent,
             depth: 0,
