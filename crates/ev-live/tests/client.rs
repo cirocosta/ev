@@ -63,6 +63,7 @@ fn file_watch_refuses_an_old_server_on_the_same_endpoint() {
         "notes.md".into(),
         "initial".into(),
         None,
+        None,
     );
     wait_for("initial file", WAIT, || watch.slot().load().version == "v1");
     server.set_route(
@@ -173,6 +174,7 @@ fn file_watch_refuses_an_unmarked_first_read_without_a_route_token() {
         "notes.md".into(),
         String::new(),
         None,
+        None,
     );
     wait_for("unmarked first read", WAIT, || {
         matches!(
@@ -230,6 +232,7 @@ fn file_watch_stops_on_old_route_and_resumes_on_a_current_route() {
         SessionKey::new("beta", "s1"),
         "notes.md".into(),
         "initial".into(),
+        None,
         None,
     );
     wait_for("first file", WAIT, || {
@@ -2424,10 +2427,13 @@ fn file_watch_and_fresh_drafts_share_one_check_until_the_route_changes() {
     let key = key("ssh:beta", &session);
     live(&rig.hub.open(key.clone()));
     let before = remote.seen_where("GET", "/v1/info").len();
-    let watch =
-        rig.hub
-            .file_requests()
-            .watch_file(key.clone(), "notes.md".into(), String::new(), None);
+    let watch = rig.hub.file_requests().watch_file(
+        key.clone(),
+        "notes.md".into(),
+        String::new(),
+        None,
+        None,
+    );
     wait_for("saved preview", WAIT, || {
         watch.slot().load().version == "v1"
     });

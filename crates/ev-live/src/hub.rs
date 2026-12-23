@@ -739,20 +739,13 @@ impl Hub {
     /// the directory again; a parent stays when a child of it could not
     /// be deleted. Calls `done` from a runtime thread. Each deletion is
     /// sent once; see [`DeleteError`](crate::DeleteError).
+    ///
+    /// `step` learns how many targets were dealt with (deleted, failed or
+    /// kept), after each one. A machine that answered uncertainly or not
+    /// at all gets nothing more: its remaining targets are in the
+    /// report's `unsent`. A deletion that ends without a report (a panic)
+    /// still reports, saying so.
     pub fn delete_sessions(
-        &self,
-        plan: Arc<crate::DeletePlan>,
-        done: impl FnOnce(crate::DeleteReport) + Send + 'static,
-    ) {
-        self.delete_sessions_reporting(plan, |_| {}, done);
-    }
-
-    /// As [`Hub::delete_sessions`], and `step` learns how many targets
-    /// were dealt with (deleted, failed or kept), after each one. A
-    /// machine that answered uncertainly or not at all gets nothing more:
-    /// its remaining targets are in the report's `unsent`. A deletion
-    /// that ends without a report (a panic) still reports, saying so.
-    pub fn delete_sessions_reporting(
         &self,
         plan: Arc<crate::DeletePlan>,
         step: impl Fn(usize) + Send + 'static,
@@ -2371,20 +2364,11 @@ impl FileRequests {
         run_file(&self.inner, FileClass::Interactive, None, future, done);
     }
 
-    /// Follows the saved file through the existing route. Only changed state wakes Desk.
+    /// Follows the saved file through the existing route. Only changed state
+    /// wakes Desk. The first changed text is compared to a confirmed
+    /// `baseline`: that runs on a blocking worker, never on the caller's
+    /// thread.
     pub fn watch_file(
-        &self,
-        session: SessionKey,
-        path: String,
-        version: String,
-        route: Option<crate::FolderRoute>,
-    ) -> crate::file::FileWatch {
-        self.watch_file_with_baseline(session, path, version, route, None)
-    }
-
-    /// Follows a file, comparing its first changed text to a confirmed baseline.
-    /// The predicate runs on a blocking worker, never on the caller's thread.
-    pub fn watch_file_with_baseline(
         &self,
         session: SessionKey,
         path: String,

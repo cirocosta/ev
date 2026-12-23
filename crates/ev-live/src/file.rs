@@ -473,7 +473,7 @@ mod tests {
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let release_rx = Mutex::new(release_rx);
-        let watch = hub.file_requests().watch_file_with_baseline(
+        let watch = hub.file_requests().watch_file(
             crate::SessionKey::new("remote", "session"),
             "a.md".into(),
             "v0".into(),

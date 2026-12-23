@@ -347,7 +347,7 @@ impl DiskFollow {
                 matches: Arc::new(|_| false),
             })
         };
-        let watch = requests.watch_file_with_baseline(
+        let watch = requests.watch_file(
             session.clone(),
             path.to_owned(),
             version.unwrap_or_default().to_owned(),

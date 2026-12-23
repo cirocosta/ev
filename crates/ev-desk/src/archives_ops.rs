@@ -596,7 +596,7 @@ impl Desk {
         });
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
         let (steps, step_waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
-        self.wiring.hub().delete_sessions_reporting(
+        self.wiring.hub().delete_sessions(
             plan,
             move |done| steps.push(Mail::ArchivesStep(ticket, done), &step_waker),
             move |report| {

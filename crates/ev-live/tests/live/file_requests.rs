@@ -129,6 +129,7 @@ fn a_file_watch_keeps_unchanged_checks_quiet_and_stops_on_drop() {
         "notes.md".into(),
         "initial".into(),
         None,
+        None,
     );
     let mut releases = checks.recv_timeout(Duration::from_secs(5)).unwrap();
     target.take();
@@ -197,6 +198,7 @@ fn an_unchanged_large_file_slows_its_checks_and_drop_stops_them() {
         "large.md".into(),
         "initial".into(),
         None,
+        None,
     );
     assert_eq!(
         checks.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -220,7 +222,7 @@ fn an_unchanged_large_file_slows_its_checks_and_drop_stops_them() {
     assert!(checks.recv_timeout(Duration::from_millis(1200)).is_err());
 
     // A known saved baseline can enter the idle cadence without a full reply.
-    let watch = hub.file_requests().watch_file_with_baseline(
+    let watch = hub.file_requests().watch_file(
         SessionKey::new("machine", "session"),
         "large.md".into(),
         "large".into(),

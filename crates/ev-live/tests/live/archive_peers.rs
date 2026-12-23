@@ -184,9 +184,13 @@ impl Rig {
 
     fn delete(&self, plan: DeletePlan) -> DeleteReport {
         let (tx, rx) = mpsc::channel();
-        self.hub.delete_sessions(Arc::new(plan), move |r| {
-            let _ = tx.send(r);
-        });
+        self.hub.delete_sessions(
+            Arc::new(plan),
+            |_| {},
+            move |r| {
+                let _ = tx.send(r);
+            },
+        );
         rx.recv_timeout(Duration::from_secs(10)).expect("a report")
     }
 

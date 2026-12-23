@@ -73,7 +73,6 @@ struct World {
     /// What the next calls fail with, oldest first.
     close_failures: VecDeque<TerminalError>,
     start_failures: VecDeque<TerminalError>,
-    attach_failures: VecDeque<TerminalError>,
 }
 
 /// The synthetic source. Clone the `Arc` to keep a handle for the test.
@@ -140,11 +139,6 @@ impl SyntheticTerminals {
     /// The next `start` calls fail with these, in order.
     pub fn fail_starts(&self, failures: impl IntoIterator<Item = TerminalError>) {
         self.world.lock().start_failures.extend(failures);
-    }
-
-    /// The next `attach` calls fail with these, in order.
-    pub fn fail_attaches(&self, failures: impl IntoIterator<Item = TerminalError>) {
-        self.world.lock().attach_failures.extend(failures);
     }
 
     /// Whether the server still has terminal `id`.
@@ -301,9 +295,6 @@ impl TerminalSource for SyntheticTerminals {
             let shell = {
                 let mut w = world.lock();
                 w.stats.attaches += 1;
-                if let Some(error) = w.attach_failures.pop_front() {
-                    return Err(error);
-                }
                 w.shells.get(&id).cloned().ok_or_else(|| {
                     TerminalError::new("terminal no longer exists; no replacement was created")
                 })?

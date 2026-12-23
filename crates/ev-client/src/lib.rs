@@ -717,15 +717,6 @@ impl Client {
         self.list_at(SESSIONS)
     }
 
-    /// A server may ignore these hints; callers still filter the rows.
-    pub fn list_with_hints(
-        &self,
-        status: &str,
-        top_level: bool,
-    ) -> Result<Vec<SessionInfo>, Error> {
-        self.list_with_recent_hint(status, top_level, None)
-    }
-
     fn list_at(&self, path: &str) -> Result<Vec<SessionInfo>, Error> {
         // go encodes an empty list as null.
         let list: Option<Vec<SessionInfo>> = self.get_json(path)?;
