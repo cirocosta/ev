@@ -72,6 +72,11 @@ creates the conversation; later taps go on in it, on any device. It has no
 message, the assistant offers example requests. Tapping one fills an empty
 composer without sending it.
 
+On a machine that supports schedules, open **Schedules** from the
+assistant’s menu. You can see when a schedule next runs or why it was put
+off, pause or resume it, or cancel future runs. Delete removes a schedule
+that has ended and its history. Ask the assistant to set up a new one.
+
 A long conversation goes on in a new chapter, which starts empty. **Show
 earlier messages** at its top opens the one before. If another client starts
 the chapter while you type here, the page moves with your text. If you only

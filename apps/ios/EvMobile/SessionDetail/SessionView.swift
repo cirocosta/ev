@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SessionView: View {
     @State private var model: SessionModel
+    @State private var schedules: AssistantSchedules
     @State private var draft = ""
     @State private var intent = Composer.DraftIntent()
     @State private var attachments: [Attachment] = []
@@ -71,6 +72,7 @@ struct SessionView: View {
             }
         )
         _model = State(initialValue: model)
+        _schedules = State(initialValue: AssistantSchedules(client: client))
         _entersLive = State(initialValue: live)
         // a session started by saying what to do opens on that message.
         _anchor = State(initialValue: model.sent?.id)
@@ -164,7 +166,11 @@ struct SessionView: View {
         }
         .navigationTitle(model.title)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(SessionHeader(model: model))
+        .modifier(SessionHeader(model: model, schedules: schedules))
+        .task(id: model.info?.assistant != nil) {
+            guard model.info?.assistant != nil else { return }
+            await schedules.refresh()
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 WaitingCards(model: model) { id in
@@ -340,7 +346,7 @@ extension SessionView {
                     }
                 } else {
                     if model.showsAssistantWelcome {
-                        AssistantWelcome(draft: $draft)
+                        AssistantWelcome(draft: $draft, supportsSchedules: schedules.rows != nil)
                     }
                     EarlierChapter(
                         model: model,
@@ -470,6 +476,7 @@ extension SessionView {
 
 private struct AssistantWelcome: View {
     @Binding var draft: String
+    let supportsSchedules: Bool
 
     private static let examples = [
         "What’s running on this machine?",
@@ -480,7 +487,8 @@ private struct AssistantWelcome: View {
         VStack(alignment: .leading, spacing: Space.close) {
             Text("Your assistant runs on this machine and keeps one ongoing conversation.")
                 .foregroundStyle(Theme.inkDim)
-            ForEach(Self.examples, id: \.self) { example in
+            let examples = Self.examples + (supportsSchedules ? [AssistantSchedules.example] : [])
+            ForEach(examples, id: \.self) { example in
                 Button {
                     guard draft.isEmpty else { return }
                     draft = example

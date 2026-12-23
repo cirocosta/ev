@@ -4,6 +4,7 @@ import SwiftUI
 /// The session's one menu: what can be done with it, then what it is.
 struct SessionMenu: View {
     let model: SessionModel
+    var openSchedules: (() -> Void)?
     /// Opens the rename sheet, which hangs on the page: a menu is gone
     /// once it is tapped.
     let rename: () -> Void
@@ -39,6 +40,9 @@ struct SessionMenu: View {
             // known once the session's entry is.
             if model.info != nil {
                 Button("Rename", systemImage: "pencil", action: rename)
+            }
+            if let openSchedules {
+                Button("Schedules", systemImage: "clock", action: openSchedules)
             }
             // an assistant is never put away.
             if model.info?.assistant == nil {

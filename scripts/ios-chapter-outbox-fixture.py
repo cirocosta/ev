@@ -36,6 +36,8 @@ PLAN_COMMENT = False
 REFUSE = False
 CATALOGUE_LAG = False
 HELD_REPLAY = False
+SCHEDULES = False
+SCHEDULE_CHANGED = threading.Event()
 SUCCESSOR_CLOSED = threading.Event()
 SUCCESSOR_RELEASED = threading.Event()
 SUCCESSOR_LOOKUPS = 0
@@ -105,8 +107,18 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply([])
         elif path.path == "/v1/models":
             self.reply({})
+        elif SCHEDULES and path.path == "/v1/schedules":
+            changed = SCHEDULE_CHANGED.is_set()
+            self.reply({"schedules": [{
+                "id": OLD, "state": "paused" if changed else "active",
+                "instruction": "Check the build", "session": OLD, "expires": 1900000000,
+                "interval": {"interval": 600, "next_due": 1800000000,
+                             "pending": None, "revision": 2 if changed else 1, "paused": changed},
+                "bound": False, "budget": {"admitted": 0, "limit": 256},
+                "next_run": None if changed else 1800000000, "put_off": None,
+            }], "next_after": None})
         elif path.path == "/fixture/mode":
-            self.reply("late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
+            self.reply("schedules" if SCHEDULES else "late" if LATE else "plan-comment" if PLAN_COMMENT else "refuse" if REFUSE else "catalogue-lag" if CATALOGUE_LAG else "held-replay" if HELD_REPLAY else "unconfirmed")
         elif path.path == "/fixture/successor-lookups":
             with LOCK:
                 lookups = SUCCESSOR_LOOKUPS
@@ -208,6 +220,10 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.read_json()
+        if SCHEDULES and self.path == f"/v1/schedules/{OLD}/pause" and body == {"revision": 1}:
+            SCHEDULE_CHANGED.set()
+            self.reply({"error": "schedule revision changed"}, 409)
+            return
         if HELD_REPLAY and self.path in ("/fixture/close-successor", "/fixture/release-successor"):
             if self.path == "/fixture/close-successor":
                 SUCCESSOR_CLOSED.set()
@@ -259,7 +275,9 @@ if __name__ == "__main__":
     mode.add_argument("--refuse", action="store_true")
     mode.add_argument("--catalogue-lag", action="store_true")
     mode.add_argument("--held-successor-replay", action="store_true")
+    mode.add_argument("--schedules", action="store_true")
     args = parser.parse_args()
+    SCHEDULES = args.schedules
     LATE = args.late_settlement
     PLAN_COMMENT = args.plan_comment
     REFUSE = args.refuse

@@ -22,6 +22,31 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertTrue(sent.isEmpty, "choosing an example only fills the draft")
     }
 
+    func testAssistantSchedulesReloadAfterConflictAtLargeType() async throws {
+        let address = try await fixture(mode: "schedules")
+        let app = openAssistant(address, launchArguments: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        let example = app.buttons["Check the build every 30 minutes for the next two hours."]
+        XCTAssertTrue(example.waitForExistence(timeout: 10))
+        app.buttons["session-menu"].tap()
+        app.buttons["Schedules"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Check the build"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Every 10 minutes"].exists)
+        let actions = app.buttons["Actions"].firstMatch
+        if !actions.isHittable { app.swipeUp() }
+        actions.tap()
+        app.buttons["Cancel schedule"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Cancel this schedule?"].waitForExistence(timeout: 5))
+        app.buttons["Keep schedule"].firstMatch.tap()
+        actions.tap()
+        app.buttons["Pause"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["This schedule changed."].waitForExistence(timeout: 10))
+        if !actions.isHittable { app.swipeUp() }
+        actions.tap()
+        XCTAssertTrue(app.buttons["Resume"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     func testNewerChapterDoesNotReplaceUnsettledOriginal() async throws {
         let address = try await fixture(mode: "unconfirmed")
         let app = openAssistant(address)
