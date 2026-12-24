@@ -414,6 +414,44 @@ fn a_cut_connection_is_lost_and_reconnecting_attaches_the_same_terminal() {
 }
 
 #[test]
+fn a_disconnect_after_an_uncertain_close_can_reconnect() {
+    let rig = rig();
+    let handle = rig.live();
+    let id = handle.id().to_string();
+    rig.server.fault(
+        "DELETE",
+        [
+            Fault::Drop,
+            Fault::Refuse(503, "unavailable", "server busy"),
+        ],
+    );
+    handle.close().unwrap();
+    wait_for("uncertain close", || {
+        matches!(handle.slot().load().status, Status::CloseUncertain(_))
+    });
+
+    rig.server.drop_attachments(&id);
+    wait_for("lost after the uncertain close", || {
+        matches!(handle.slot().load().status, Status::Lost(_))
+    });
+    handle.reconnect().unwrap();
+    wait_for("the second attachment", || {
+        rig.server.attachments_total(&id) == 2
+    });
+    rig.server
+        .send(&id, &Frame::State(baseline(9, 5, &["$ again"])));
+    wait_for("live again", || handle.slot().load().status.is_live());
+    handle.key(KeyName::typed("x", "x"), Mods::NONE).unwrap();
+    wait_for("input reaches the reattached terminal", || {
+        inputs(&rig.server, &id)
+            .iter()
+            .any(|c| matches!(&c.input, Input::Key(key) if key.text == "x"))
+    });
+    assert_eq!(rig.server.seen_where("POST").len(), 1);
+    assert_eq!(rig.server.seen_where("DELETE").len(), 2);
+}
+
+#[test]
 fn a_resize_is_told_once_with_the_cell_size() {
     let rig = rig();
     let handle = rig.live();

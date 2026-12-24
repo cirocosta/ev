@@ -254,10 +254,7 @@ impl Task {
 
     fn set_lost(&mut self, reason: &str) {
         // a tab that is being closed does not come back as an error
-        if matches!(
-            self.status,
-            Status::Closed | Status::CloseUncertain(_) | Status::Exited
-        ) {
+        if matches!(self.status, Status::Closed | Status::Exited) {
             return;
         }
         self.set_status(Status::Lost(reason.into()));
