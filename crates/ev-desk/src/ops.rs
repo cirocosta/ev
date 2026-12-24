@@ -688,13 +688,22 @@ impl Desk {
     /// With none it says so.
     fn open_next_needing(&mut self) {
         use crate::sidebar::Mark;
+        let snap = self.wiring.directory().load();
+        let lost = |key: &SessionKey| {
+            snap.machines.iter().any(|machine| {
+                machine.name == key.machine
+                    && matches!(machine.status, ev_live::MachineStatus::Lost(_))
+            })
+        };
         let mut waiting: Vec<(u8, i64, SessionKey)> = Vec::new();
         for at in 0..self.sidebar.len() {
             let Some(row) = self.sidebar.row(at) else {
                 continue;
             };
             let mark = row.mark();
-            if matches!(mark, Mark::Approval | Mark::Question | Mark::NewResult) {
+            if matches!(mark, Mark::Approval | Mark::Question | Mark::NewResult)
+                && !lost(&row.summary.key)
+            {
                 let rank = match mark {
                     Mark::Approval => 0,
                     Mark::Question => 1,
@@ -704,18 +713,13 @@ impl Desk {
             }
         }
         // the assistants have rows of their own, in the header
-        let snap = self.wiring.directory().load();
         for summary in snap.assistants.iter() {
             let rank = match summary.status {
                 ev_live::SessionStatus::Approval => 0,
                 ev_live::SessionStatus::Question => 1,
                 _ => continue,
             };
-            let lost = snap.machines.iter().any(|machine| {
-                machine.name == summary.key.machine
-                    && matches!(machine.status, ev_live::MachineStatus::Lost(_))
-            });
-            if !lost && !waiting.iter().any(|(_, _, key)| *key == summary.key) {
+            if !lost(&summary.key) && !waiting.iter().any(|(_, _, key)| *key == summary.key) {
                 waiting.push((rank, summary.updated_ms, summary.key.clone()));
             }
         }

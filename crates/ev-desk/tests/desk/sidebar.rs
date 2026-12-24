@@ -139,6 +139,37 @@ fn a_machine_that_cannot_be_listed_marks_its_rows_offline() {
 }
 
 #[test]
+fn next_needing_you_skips_an_approval_on_a_lost_machine() {
+    let (mut rig, later) = rig(vec![
+        listing(
+            "alpha",
+            vec![summary("alpha", "question", SessionStatus::Question, JUNE)],
+        ),
+        listing(
+            "beta",
+            vec![summary("beta", "approval", SessionStatus::Approval, JUNE)],
+        ),
+    ]);
+    later.lock().expect("later").push(DirectoryUpdate::Machine {
+        machine: "beta".into(),
+        status: MachineStatus::Lost("unreachable".into()),
+    });
+    rig.settle("the approval's machine is lost", |desk| {
+        let sidebar = desk.sidebar();
+        (0..sidebar.len()).any(|at| {
+            sidebar
+                .row(at)
+                .is_some_and(|r| r.offline && r.mark() == Mark::Approval)
+        })
+    });
+    rig.cmd('j', ev_host::code::J);
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "question"))
+    );
+}
+
+#[test]
 fn a_change_after_the_turn_was_read_is_no_new_result() {
     let read = summary("alpha", "read", SessionStatus::Idle, JUNE);
     let (mut rig, later) = rig(vec![listing("alpha", vec![read.clone()])]);
