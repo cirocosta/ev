@@ -24,7 +24,7 @@ use ev_draw::geom::Rect;
 use ev_host::{SemanticAction, SemanticNode, SemanticRole, Semantics};
 use ev_ui::{PaintCx, TextFieldState};
 
-use crate::chrome::refs::{Asked, Kind, Reading, Refs, read_in};
+use crate::chrome::refs::{Kind, Reading, Refs, read_in};
 
 /// The message box's key.
 pub const MESSAGE: u64 = 1;
@@ -235,10 +235,7 @@ impl HomeSemantics {
                     .cloned();
                 if let Some(range) = kept {
                     // as Escape on the token does
-                    refs.asked(&Asked {
-                        kept: Some(range),
-                        ..Asked::default()
-                    });
+                    refs.literal.push(range);
                     *focus = true;
                 }
             }

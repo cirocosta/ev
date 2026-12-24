@@ -685,35 +685,43 @@ fn end_token(field: &mut TextFieldState) {
     }
 }
 
-/// What the keys asked of the draft beyond the text.
-#[derive(Default)]
-pub(crate) struct Asked {
-    /// Tab or Enter attached a ready token.
-    pub(crate) attached: bool,
-    /// Enter or Space on a selected pill: open its editor.
-    pub(crate) open: Option<Range<usize>>,
-    /// Escape on a token: keep it as plain text.
-    pub(crate) kept: Option<Range<usize>>,
-}
-
 /// The keys of the message, taken in order before the field sees them,
 /// so focus stays in the field. A pill is one unit: an arrow onto it
 /// selects it, Enter or Space then opens it, Backspace and Delete take it
 /// whole, Shift extends over it. Tab and Enter attach a ready token,
-/// and Escape keeps it as plain text.
+/// and Escape keeps it as plain text. The pills follow the text before each
+/// key: the caret tells which of two equal words an edit took, until
+/// another key moves it.
 pub(crate) struct StripKeys<'a> {
     /// The text revision and caret the hook was made at, and whether the
     /// token there takes Tab: a frame whose events changed neither reads
     /// nothing again.
     read_at: (u64, usize, bool),
-    pills: &'a [Pill],
-    literal: &'a [Range<usize>],
-    pub(crate) asked: Asked,
+    refs: &'a mut Refs,
+    /// Where the edits since the hook was made put their bytes.
+    region: Option<Range<usize>>,
 }
 
 impl StripKeys<'_> {
+    fn follow(&mut self, message: &TextFieldState) {
+        let Some((from, old_end, new_len)) = self.refs.follow(message) else {
+            return;
+        };
+        let (start, end) = self
+            .region
+            .take()
+            .map_or((from, old_end), |r| (r.start.min(from), r.end.max(old_end)));
+        self.region = Some(start..end + new_len - (old_end - from));
+    }
+
+    /// Follows the last edit too, and returns where the new bytes are.
+    pub(crate) fn finish(mut self, message: &TextFieldState) -> Option<Range<usize>> {
+        self.follow(message);
+        self.region
+    }
+
     fn ranges(&self) -> impl Iterator<Item = &Range<usize>> {
-        self.pills.iter().map(|p| &p.range)
+        self.refs.pills.iter().map(|p| &p.range)
     }
 
     fn behind(&self, at: usize) -> Option<Range<usize>> {
@@ -738,7 +746,12 @@ impl StripKeys<'_> {
             match key.key {
                 Key::Left => state.select(r.start, r.start),
                 Key::Right | Key::Escape => state.select(r.end, r.end),
-                Key::Enter | Key::Space => self.asked.open = Some(r),
+                Key::Enter | Key::Space => {
+                    let pill = self.refs.pills.iter().find(|p| p.range == r);
+                    if let Some(id) = pill.map(|p| p.id) {
+                        self.refs.open_pill(id);
+                    }
+                }
                 Key::Backspace | Key::Delete => state.insert(""),
                 _ => return false,
             }
@@ -786,6 +799,7 @@ impl StripKeys<'_> {
 
 impl ev_ui::TextFieldHook for StripKeys<'_> {
     fn event(&mut self, _: usize, event: &Event, state: &mut TextFieldState) -> bool {
+        self.follow(state);
         let Event::Key(key) = event else { return false };
         let m = key.modifiers;
         if key.state != KeyState::Down || m.ctrl() || m.meta() {
@@ -797,16 +811,14 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
         if m.alt() || m.shift() {
             return false;
         }
-        let Some((_, reading)) = reading_of(state, self.literal) else {
+        let Some((_, reading)) = reading_of(state, &self.refs.literal) else {
             return false;
         };
         match (key.key, &reading) {
-            (Key::Tab | Key::Enter, Reading::Ready { .. }) => {
-                end_token(state);
-                self.asked.attached = true;
-            }
+            (Key::Tab | Key::Enter, Reading::Ready { .. }) => end_token(state),
             (Key::Escape, _) => {
-                self.asked.kept = token_at(state.text(), state.selection().1).map(|(s, e)| s..e);
+                let token = token_at(state.text(), state.selection().1);
+                self.refs.literal.extend(token.map(|(s, e)| s..e));
             }
             _ => return false,
         }
@@ -825,7 +837,7 @@ impl ev_ui::TextFieldHook for StripKeys<'_> {
             return takes_tab;
         }
         matches!(
-            reading_of(state, self.literal),
+            reading_of(state, &self.refs.literal),
             Some((_, Reading::Ready { .. }))
         )
     }
@@ -987,6 +999,13 @@ impl Refs {
     /// method composes: its marked text is not the message yet, and the
     /// commit is followed as one edit with what came before it.
     pub(crate) fn follow_edits(&mut self, message: &TextFieldState) -> Option<Range<usize>> {
+        let (from, _, new_len) = self.follow(message)?;
+        Some(from..from + new_len)
+    }
+
+    /// The edit [`Refs::follow_edits`] followed: where it starts, where it
+    /// ended in the old text, and how many bytes it put there.
+    fn follow(&mut self, message: &TextFieldState) -> Option<(usize, usize, usize)> {
         let new = message.text();
         if new == self.known || message.composition().is_some() {
             return None;
@@ -1090,7 +1109,7 @@ impl Refs {
             self.open = None;
         }
         new.clone_into(&mut self.known);
-        Some(from..from + new_len)
+        Some((from, old_end, new_len))
     }
 
     /// Changes with every pill made, renamed or removed: with the text's
@@ -1359,22 +1378,8 @@ impl Refs {
         let takes_tab = matches!(self.reading(message), Some((_, Reading::Ready { .. })));
         StripKeys {
             read_at: (message.revision(), message.selection().1, takes_tab),
-            pills: &self.pills,
-            literal: &self.literal,
-            asked: Asked::default(),
-        }
-    }
-
-    /// What the keys asked, after the field took its events: a kept
-    /// token, a pill to open.
-    pub(crate) fn asked(&mut self, asked: &Asked) {
-        if let Some(range) = &asked.kept {
-            self.literal.push(range.clone());
-        }
-        if let Some(range) = &asked.open
-            && let Some(id) = self.pills.iter().find(|p| p.range == *range).map(|p| p.id)
-        {
-            self.open_pill(id);
+            refs: self,
+            region: None,
         }
     }
 

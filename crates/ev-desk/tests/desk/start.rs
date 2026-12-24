@@ -2922,20 +2922,52 @@ fn a_label_only_home_stays_when_another_tab_is_shown() {
 
 #[test]
 fn deleting_the_first_of_two_same_named_sources_keeps_the_second() {
-    let (mut rig, ledger) = rig();
-    rig.type_text("@acme/app @other/app fix");
-    assert_eq!(rig.desk().start_message(), Some("app app fix"));
-    // select the first word and its space, then delete the selection
-    rig.key(Key::Left, Modifiers::META, code::ARROW_LEFT);
-    rig.key(Key::Right, Modifiers::SHIFT, code::ARROW_RIGHT);
-    rig.key(Key::Right, Modifiers::SHIFT, code::ARROW_RIGHT);
-    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
-    assert_eq!(rig.desk().start_message(), Some("app fix"));
-    rig.click_label("Start");
-    rig.settle("the copied inputs were sent", |_| {
-        !ledger.volumes.lock().unwrap().is_empty()
-    });
-    let sent = ledger.volumes.lock().unwrap();
-    let repositories: Vec<_> = sent[0].1.inputs.iter().map(|i| &i.repository).collect();
-    assert_eq!(repositories, ["https://github.com/other/app.git"]);
+    use ev_host::{KeyEvent, KeyState};
+    let key = |key, modifiers, code| {
+        Event::Key(
+            KeyEvent::new(KeyState::Down, key)
+                .with_modifiers(modifiers)
+                .with_code(code),
+        )
+    };
+    // the caret may have left the edit by the time a frame sees it
+    for caret_moves in [false, true] {
+        let (mut rig, ledger) = rig();
+        rig.type_text("@acme/app @other/app fix");
+        assert_eq!(rig.desk().start_message(), Some("app app fix"));
+        // select the first word and its space, then delete the selection
+        rig.key(Key::Left, Modifiers::META, code::ARROW_LEFT);
+        rig.key(Key::Right, Modifiers::SHIFT, code::ARROW_RIGHT);
+        rig.key(Key::Right, Modifiers::SHIFT, code::ARROW_RIGHT);
+        rig.send(key(Key::Backspace, Modifiers::NONE, code::BACKSPACE));
+        if caret_moves {
+            rig.send(key(Key::Right, Modifiers::META, code::ARROW_RIGHT));
+        }
+        rig.pump();
+        assert_eq!(rig.desk().start_message(), Some("app fix"));
+        rig.click_label("Start");
+        rig.settle("the copied inputs were sent", |_| {
+            !ledger.volumes.lock().unwrap().is_empty()
+        });
+        let sent = ledger.volumes.lock().unwrap();
+        let repositories: Vec<_> = sent[0].1.inputs.iter().map(|i| &i.repository).collect();
+        assert_eq!(repositories, ["https://github.com/other/app.git"]);
+    }
+}
+
+#[test]
+fn a_source_typed_and_left_in_one_frame_becomes_a_pill() {
+    use ev_host::{KeyEvent, KeyState, TextEvent, Time};
+    let (mut rig, _ledger) = rig();
+    rig.send(Event::Text(
+        TextEvent::Commit("@acme/app ".into()),
+        Time::from_nanos(0),
+    ));
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::Left)
+            .with_modifiers(Modifiers::META)
+            .with_code(code::ARROW_LEFT),
+    ));
+    rig.pump();
+    assert_eq!(rig.desk().start_message(), Some("app "));
 }

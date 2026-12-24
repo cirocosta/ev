@@ -872,11 +872,10 @@ fn message_box(
         // first: none of them completes a token
         refs.follow_edits(message);
         refs.paint_marks(message);
-        let asked;
+        let mut pills = refs.keys(message);
         let response = if let Some(with) = facts.directories {
             let claimed = inner.wants_tabs;
             let mut keys = DirectoryKeys::new(with, message, claimed);
-            let mut pills = refs.keys(message);
             let response = ui.text_field_with_hook(
                 id,
                 message,
@@ -884,7 +883,6 @@ fn message_box(
                 &inner,
                 &mut super::refs::Both(&mut pills, &mut keys),
             );
-            asked = std::mem::take(&mut pills.asked);
             keys.follow(message);
             let dismissed =
                 keys.dismissed != with.dismissed && keys.dismissed == Some(message.revision());
@@ -895,16 +893,12 @@ fn message_box(
             held_send = keys.held_send;
             response
         } else {
-            let mut pills = refs.keys(message);
-            let response = ui.text_field_with_hook(id, message, placeholder, &inner, &mut pills);
-            asked = std::mem::take(&mut pills.asked);
-            response
+            ui.text_field_with_hook(id, message, placeholder, &inner, &mut pills)
         };
-        refs.asked(&asked);
+        let region = pills.finish(message);
         // while the session is being made its sources are fixed: a
         // reference typed now stays words of the first message
-        if (response.changed || asked.attached)
-            && let Some(region) = refs.follow_edits(message)
+        if let Some(region) = region
             && !facts.locked
             && refs.lift(message, region)
         {
