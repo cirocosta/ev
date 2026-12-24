@@ -172,15 +172,7 @@ impl Source for Fixture {
         cancel: CancellationToken,
         out: Sender<DirectoryUpdate>,
     ) -> BoxFuture<'static, ()> {
-        Box::pin(async move {
-            let _ = out
-                .send(DirectoryUpdate::Listing {
-                    machine: "".into(),
-                    sessions: Vec::new(),
-                })
-                .await;
-            cancel.cancelled().await;
-        })
+        super::offscreen::watch_empty_directory(cancel, out)
     }
 
     fn git_review(

@@ -5,7 +5,7 @@ use crate::common;
 
 use std::sync::{Arc, Mutex};
 
-use common::{Rig, calm};
+use common::{Rig, calm, listed::sidebar_ids as ids};
 use ev_desk::app::Setup;
 use ev_desk::record::Seen;
 use ev_desk::sidebar::Mark;
@@ -51,23 +51,7 @@ impl Source for Roster {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        let first = self.first.clone();
-        let later = Arc::clone(&self.later);
-        Box::pin(async move {
-            for update in first {
-                let _ = out.send(update).await;
-            }
-            loop {
-                tokio::select! {
-                    () = cancel.cancelled() => return,
-                    () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
-                }
-                let more: Vec<_> = std::mem::take(&mut *later.lock().expect("later"));
-                for update in more {
-                    let _ = out.send(update).await;
-                }
-            }
-        })
+        common::listed::watch_updates(self.first.clone(), Arc::clone(&self.later), cancel, out)
     }
 }
 
@@ -367,14 +351,6 @@ fn child_of(parent: &str, id: &str, updated_ms: i64) -> Summary {
     let mut child = summary("alpha", id, SessionStatus::Idle, updated_ms);
     child.parent = Some(SessionKey::new("alpha", parent));
     child
-}
-
-fn ids(rig: &mut Rig) -> Vec<String> {
-    let side = rig.desk().sidebar();
-    (0..side.len())
-        .filter_map(|at| side.row(at))
-        .map(|row| row.summary.key.id.to_string())
-        .collect()
 }
 
 #[test]

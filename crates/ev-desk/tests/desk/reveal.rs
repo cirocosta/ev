@@ -6,7 +6,7 @@ use crate::common;
 
 use std::sync::Arc;
 
-use common::{Rig, calm};
+use common::{Rig, calm, listed::sidebar_ids as ids};
 use ev_desk::app::Setup;
 use ev_desk::record::Seen;
 use ev_live::{DirectoryUpdate, Firehose, Params, SessionKey, SessionStatus, Source, Summary};
@@ -72,15 +72,6 @@ fn rig(sessions: Vec<Summary>) -> Rig {
     let mut rig = Rig::with_setup(setup, firehose);
     rig.settle("the listing", |desk| desk.sidebar().len() >= count.min(1));
     rig
-}
-
-/// The ids of the rows the sidebar shows.
-fn ids(rig: &mut Rig) -> Vec<String> {
-    let side = rig.desk().sidebar();
-    (0..side.len())
-        .filter_map(|at| side.row(at))
-        .map(|row| row.summary.key.id.to_string())
-        .collect()
 }
 
 fn search(rig: &mut Rig, text: &str) {

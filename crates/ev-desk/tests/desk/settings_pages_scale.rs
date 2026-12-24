@@ -7,6 +7,7 @@
 //! only while the row is under the pointer.
 
 use crate::common;
+use crate::common::screen::{last_role_rect as node, role_rects as all};
 
 use common::{Rig, calm};
 use ev_desk::settings::Files;
@@ -44,23 +45,6 @@ fn open(tab: &str) -> (tempfile::TempDir, Rig) {
     }
     rig.pump();
     (dir, rig)
-}
-
-fn all(rig: &Rig, role: Role, label: &str) -> Vec<Rect> {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .filter(|n| n.role() == role && n.label() == label)
-        .map(|n| n.rect())
-        .collect()
-}
-
-/// The last node of `role` labelled `label`: the column's, where the
-/// navigation has the same words first.
-fn node(rig: &Rig, role: Role, label: &str) -> Rect {
-    all(rig, role, label)
-        .pop()
-        .unwrap_or_else(|| panic!("no {role:?} {label:?}"))
 }
 
 /// The column's text edges: the title's left, and a bleed inside the

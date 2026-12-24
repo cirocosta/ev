@@ -57,17 +57,7 @@ impl Source for Server {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        Box::pin(async move {
-            for machine in ["alpha", "beta"] {
-                let _ = out
-                    .send(DirectoryUpdate::Listing {
-                        machine: machine.into(),
-                        sessions: Vec::new(),
-                    })
-                    .await;
-            }
-            cancel.cancelled().await;
-        })
+        common::listed::watch_listings([("alpha", Vec::new()), ("beta", Vec::new())], cancel, out)
     }
 
     common::record_bound_commands!();

@@ -28,11 +28,7 @@ fn node(rig: &Rig, role: Role, label: &str) -> Option<Rect> {
 
 /// How many nodes of `role` are labelled `label`.
 fn count(rig: &Rig, role: Role, label: &str) -> usize {
-    let geometry = rig.script.handler().geometry();
-    geometry
-        .iter()
-        .filter(|n| n.role() == role && n.label() == label)
-        .count()
+    common::screen::role_rects(rig, role, label).len()
 }
 
 /// The feed's rectangle in the window.

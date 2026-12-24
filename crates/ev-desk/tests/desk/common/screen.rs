@@ -208,6 +208,16 @@ pub fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
         .map(|n| n.rect())
 }
 
+pub fn role_rects(rig: &Rig, role: ev_ui::Role, label: &str) -> Vec<Rect> {
+    rig.script
+        .handler()
+        .geometry()
+        .iter()
+        .filter(|n| n.role() == role && n.label() == label)
+        .map(|n| n.rect())
+        .collect()
+}
+
 pub fn role_rect(rig: &Rig, role: ev_ui::Role, label: &str) -> Rect {
     let geometry = rig.script.handler().geometry();
     geometry

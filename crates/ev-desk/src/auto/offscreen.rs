@@ -186,3 +186,18 @@ impl Window {
         .expect("layout evidence");
     }
 }
+
+pub(super) fn watch_empty_directory(
+    cancel: tokio_util::sync::CancellationToken,
+    out: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
+) -> ev_live::BoxFuture<'static, ()> {
+    Box::pin(async move {
+        let _ = out
+            .send(ev_live::DirectoryUpdate::Listing {
+                machine: "".into(),
+                sessions: Vec::new(),
+            })
+            .await;
+        cancel.cancelled().await;
+    })
+}

@@ -96,17 +96,7 @@ impl Source for Starter {
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
         let listed = self.0.listed.lock().expect("listed").clone();
-        Box::pin(async move {
-            for (machine, sessions) in [("alpha", listed), ("beta", Vec::new())] {
-                let _ = out
-                    .send(DirectoryUpdate::Listing {
-                        machine: machine.into(),
-                        sessions,
-                    })
-                    .await;
-            }
-            cancel.cancelled().await;
-        })
+        common::listed::watch_listings([("alpha", listed), ("beta", Vec::new())], cancel, out)
     }
 
     common::record_bound_commands!();

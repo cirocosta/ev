@@ -118,19 +118,56 @@ impl Source for Listed {
             machine: "alpha".into(),
             sessions: self.sessions.clone(),
         };
-        let later = Arc::clone(&self.later);
-        Box::pin(async move {
-            let _ = out.send(first).await;
-            loop {
-                tokio::select! {
-                    () = cancel.cancelled() => return,
-                    () = tokio::time::sleep(Duration::from_millis(5)) => {}
-                }
-                let more: Vec<_> = std::mem::take(&mut *later.lock().expect("later"));
-                for update in more {
-                    let _ = out.send(update).await;
-                }
-            }
-        })
+        watch_updates(vec![first], Arc::clone(&self.later), cancel, out)
     }
+}
+
+pub fn watch_updates(
+    first: Vec<DirectoryUpdate>,
+    later: Arc<Mutex<Vec<DirectoryUpdate>>>,
+    cancel: tokio_util::sync::CancellationToken,
+    out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+) -> ev_live::BoxFuture<'static, ()> {
+    Box::pin(async move {
+        for update in first {
+            let _ = out.send(update).await;
+        }
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+            let more: Vec<_> = std::mem::take(&mut *later.lock().expect("later"));
+            for update in more {
+                let _ = out.send(update).await;
+            }
+        }
+    })
+}
+
+/// The ids of the rows the sidebar shows.
+pub fn sidebar_ids(rig: &mut super::Rig) -> Vec<String> {
+    let side = rig.desk().sidebar();
+    (0..side.len())
+        .filter_map(|at| side.row(at))
+        .map(|row| row.summary.key.id.to_string())
+        .collect()
+}
+
+pub fn watch_listings<const N: usize>(
+    listings: [(&'static str, Vec<Summary>); N],
+    cancel: tokio_util::sync::CancellationToken,
+    out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+) -> ev_live::BoxFuture<'static, ()> {
+    Box::pin(async move {
+        for (machine, sessions) in listings {
+            let _ = out
+                .send(DirectoryUpdate::Listing {
+                    machine: machine.into(),
+                    sessions,
+                })
+                .await;
+        }
+        cancel.cancelled().await;
+    })
 }
