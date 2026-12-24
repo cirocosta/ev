@@ -311,7 +311,13 @@ pub(crate) struct HomeDraft {
 
 impl HomeDraft {
     fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.aim.is_none()
+        draft_is_blank(
+            &self.text,
+            &self.labels,
+            &self.refs,
+            &self.mentions,
+            self.aim,
+        )
     }
 
     /// Adds words typed elsewhere for a first message, after its own.
@@ -324,6 +330,22 @@ impl HomeDraft {
         }
         self.text.push_str(words);
     }
+}
+
+/// A default machine is not a draft; labels, sources and a selected
+/// directory or repository are, even before any words are typed.
+fn draft_is_blank(
+    text: &str,
+    labels: &str,
+    refs: &crate::chrome::refs::Refs,
+    mentions: &[Mention],
+    aim: Option<Aim>,
+) -> bool {
+    text.trim().is_empty()
+        && labels.trim().is_empty()
+        && refs.pills.is_empty()
+        && aim.is_none()
+        && mentions.iter().all(|m| m.kind() == MentionKind::Machine)
 }
 
 /// What the picker's rows are made from: the box's revision, the
@@ -378,19 +400,19 @@ impl Start {
     }
 
     /// Holds nothing a reader would miss: Home, not the directory page,
-    /// with no words, mode, sources, directory or repository, or
+    /// with no words, labels, mode, sources, directory or repository, or
     /// request on its way. The machine comes from the
     /// sidebar's filters, and comes back with the next Home.
     pub(crate) fn blank(&self) -> bool {
         self.kind == Kind::Home
-            && self.message.text().trim().is_empty()
-            && self.refs.pills.is_empty()
             && self.prep.is_none()
-            && self.aim.is_none()
-            && self
-                .mentions
-                .iter()
-                .all(|m| m.kind() == MentionKind::Machine)
+            && draft_is_blank(
+                self.message.text(),
+                self.labels.text(),
+                &self.refs,
+                &self.mentions,
+                self.aim,
+            )
     }
 
     /// The pull request the page was opened for, while its pill is in the
