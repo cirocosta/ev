@@ -469,3 +469,46 @@ fn browser_opens_beside_its_session_and_closes_with_it() {
     desk.close_tab(index);
     assert!(desk.views().get(serial).is_none());
 }
+
+/// Cmd-L selects the address so that what is typed replaces it. A page
+/// that changes its own address meanwhile must not turn that into typing
+/// after the new address.
+#[cfg(target_os = "macos")]
+#[test]
+fn typing_after_cmd_l_replaces_the_address_of_a_page_that_moved() {
+    use ev_host::{BrowserEvent, BrowserEventKind, BrowserId, BrowserNavigation};
+    use ev_host::{BrowserShortcut, Event};
+
+    let mut rig = Rig::with_journal(&journal_titled("A named session", &[("hi", "hello")]));
+    rig.click_label("Open view");
+    rig.pump();
+    rig.click_label("Browser");
+    let id = BrowserId(rig.desk().views().shown.unwrap());
+    let navigated = |rig: &mut Rig, url: &str| {
+        rig.send(Event::Browser(BrowserEvent {
+            id,
+            kind: BrowserEventKind::Navigation(BrowserNavigation {
+                url: url.into(),
+                title: "Page".into(),
+                loading: false,
+                can_go_back: false,
+                can_go_forward: false,
+            }),
+        }));
+        rig.pump();
+    };
+    let address = |rig: &Rig| {
+        let window = rig.script.window(rig.window).unwrap();
+        window.text_input().unwrap().text.clone()
+    };
+    navigated(&mut rig, "https://example.com/app");
+    rig.send(Event::Browser(BrowserEvent {
+        id,
+        kind: BrowserEventKind::Shortcut(BrowserShortcut::Address),
+    }));
+    rig.pump();
+    // the page moves on by itself before the first letter
+    navigated(&mut rig, "https://example.com/app#/home");
+    rig.type_text("docs.rs");
+    assert_eq!(address(&rig), "docs.rs");
+}

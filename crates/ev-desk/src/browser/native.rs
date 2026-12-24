@@ -51,6 +51,25 @@ impl BrowserTab {
         status
     }
 
+    /// Puts the page's `url` in the address field. An address that was
+    /// selected whole, as Cmd-L does, stays so: typing replaces it.
+    fn show_url(&mut self, url: &str) {
+        let url = if url == ev_host::BROWSER_BLANK_URL {
+            ""
+        } else {
+            url
+        };
+        let was = self.address.text();
+        if was == url {
+            return;
+        }
+        let selected = !was.is_empty() && self.address.selected_text() == was;
+        self.address.set_text(url);
+        if selected {
+            self.address.select(0, url.len());
+        }
+    }
+
     fn shortcut(&mut self, cx: &mut EventCx, id: BrowserId, key: BrowserShortcut) {
         match key {
             BrowserShortcut::Address => {
@@ -332,14 +351,7 @@ impl Desk {
                     self.tabs_dirty = true;
                 }
                 if !tab.editing_address {
-                    let url = if nav.url == ev_host::BROWSER_BLANK_URL {
-                        ""
-                    } else {
-                        &nav.url
-                    };
-                    if tab.address.text() != url {
-                        tab.address.set_text(url);
-                    }
+                    tab.show_url(&nav.url);
                 }
                 if nav.loading {
                     tab.load = Load::Loading;
