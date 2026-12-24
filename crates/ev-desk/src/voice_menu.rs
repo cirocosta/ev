@@ -3,7 +3,10 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
 
-use ev_dictation::{Entry, Place, StatusAction, StatusMenu, VoiceMenu, VoiceMenuAction};
+use ev_dictation::{
+    AssistantEntry, AssistantMenuId, AssistantTarget, Entry, Place, StatusAction, StatusMenu,
+    VoiceMenu, VoiceMenuAction,
+};
 use ev_live::{DirectorySnap, MachineStatus, SessionKey, SessionSnap, SessionStatus, Summary};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -14,6 +17,13 @@ use crate::assistant_ops::LOCAL;
 use crate::voice::Phase;
 use crate::voice_ops::{Act, label};
 
+pub(crate) enum PanelRequest {
+    /// A shortcut press toggles the local Default panel.
+    Toggle(Place),
+    /// A menu selection asks to see it, even if it was already open.
+    Show(Place),
+}
+
 #[derive(Default)]
 pub(super) struct Menu {
     receiver: Option<Receiver<StatusAction>>,
@@ -21,8 +31,7 @@ pub(super) struct Menu {
     status: StatusMenu,
     directory: Option<u64>,
     window: Option<Retained<NSWindow>>,
-    /// Where the panel was asked for, until the shell shows it.
-    place: Option<Place>,
+    panel: Option<PanelRequest>,
     target: Option<SessionKey>,
     shown: Option<Arc<SessionSnap>>,
     title: String,
@@ -113,6 +122,11 @@ impl Menu {
         None
     }
 
+    fn item_place(&self) -> Option<Place> {
+        self.receiver.as_ref()?;
+        ev_dictation::item_place(MainThreadMarker::new().expect("viewer main thread"))
+    }
+
     pub(super) fn show(&self) {
         let mtm = MainThreadMarker::new().expect("viewer main thread");
         #[allow(deprecated)]
@@ -180,7 +194,70 @@ fn listed(snap: &DirectorySnap, menu: &mut StatusMenu) {
     (menu.working, menu.works) = name(working);
 }
 
+fn connected(snap: &DirectorySnap, name: &str) -> bool {
+    snap.machines
+        .iter()
+        .any(|machine| &*machine.name == name && machine.status == MachineStatus::Connected)
+}
+
+/// Compare borrowed catalog rows first. Only a change to a menu-visible field
+/// warrants allocating a new slice; voice/status updates share that slice.
+type AssistantRow<'a> = (&'a Arc<str>, Option<&'a str>, &'a str);
+
+fn updated_assistants<'a, I>(
+    current: &'a [AssistantEntry],
+    rows: impl Fn() -> I,
+) -> Option<Arc<[AssistantEntry]>>
+where
+    I: Iterator<Item = AssistantRow<'a>>,
+{
+    let shown = current.iter().map(|entry| {
+        let id = match &entry.target.id {
+            AssistantMenuId::Default => None,
+            AssistantMenuId::Named(id) => Some(&**id),
+        };
+        (&entry.target.machine, id, &*entry.name)
+    });
+    if rows().eq(shown) {
+        return None;
+    }
+    Some(
+        rows()
+            .map(|(machine, id, name)| AssistantEntry {
+                target: AssistantTarget {
+                    machine: Arc::clone(machine),
+                    id: id.map_or(AssistantMenuId::Default, |id| {
+                        AssistantMenuId::Named(id.into())
+                    }),
+                },
+                name: name.into(),
+            })
+            .collect(),
+    )
+}
+
 impl Desk {
+    fn assistant_menu_rows<'a>(
+        &'a self,
+        snap: &'a DirectorySnap,
+    ) -> impl Iterator<Item = AssistantRow<'a>> {
+        // The legacy sidebar projection lists the machines that advertised
+        // Default. Its display title can be a chapter's title; don't use it.
+        let defaults = self
+            .assistants
+            .rows
+            .iter()
+            .filter(|(row, _)| row.id.is_none())
+            .map(|(row, _)| (&row.machine, None, "Default"));
+        let named = self
+            .named_assistants
+            .menu_rows()
+            .map(|(machine, id, name)| (machine, Some(id.as_str()), &**name));
+        defaults
+            .chain(named)
+            .filter(|(machine, _, _)| connected(snap, machine))
+    }
+
     pub(crate) fn install_voice_menu(&mut self) {
         if !self
             .dictation
@@ -198,7 +275,7 @@ impl Desk {
         self.voice_ui.menu.window = app
             .mainWindow()
             .or_else(|| app.windows().iter().find(|w| w.canBecomeMainWindow()));
-        ev_dictation::install_status_menu(mtm, true, move |action| {
+        ev_dictation::install_status_menu(mtm, move |action| {
             if sender.try_send(action).is_ok() {
                 wake.wake();
             }
@@ -224,23 +301,25 @@ impl Desk {
         let title = tab.map_or("", |tab| tab.data.facts().display_title());
         let shown = tab.map(|tab| tab.data.snapshot());
         let voice = self.voice_ui.menu.update(&state, target, title, shown);
-        let assistant = self.has_own_assistant();
         let generation = self.wiring.directory().generation();
+        let snap = self.wiring.directory().load();
+        let assistants = updated_assistants(&self.voice_ui.menu.status.assistants, || {
+            self.assistant_menu_rows(&snap)
+        });
         let menu = &mut self.voice_ui.menu;
-        if voice.is_none()
-            && menu.directory == Some(generation)
-            && menu.status.assistant == assistant
-        {
+        if voice.is_none() && menu.directory == Some(generation) && assistants.is_none() {
             return;
         }
         let mut status = menu.status.clone();
-        status.assistant = assistant;
+        if let Some(assistants) = assistants {
+            status.assistants = assistants;
+        }
         if let Some(voice) = voice {
             status.voice = voice;
         }
         if menu.directory != Some(generation) {
             menu.directory = Some(generation);
-            listed(&self.wiring.directory().load(), &mut status);
+            listed(&snap, &mut status);
         }
         if status != menu.status {
             menu.status.clone_from(&status);
@@ -289,20 +368,23 @@ impl Desk {
         }
     }
 
-    /// Asks for the panel as a click on the menu bar item does.
+    /// The configured shortcut still toggles the local Default panel.
     pub(crate) fn ask_for_panel(&mut self) {
-        let menu = &mut self.voice_ui.menu;
-        if menu.receiver.is_some() {
-            let mtm = MainThreadMarker::new().expect("viewer main thread");
-            menu.place = ev_dictation::item_place(mtm);
-        }
-        if menu.place.is_none() {
+        if let Some(place) = self.voice_ui.menu.item_place() {
+            self.voice_ui.menu.panel = Some(PanelRequest::Toggle(place));
+        } else {
             self.notify("The menu bar has no room for ev's item".into());
         }
     }
 
-    pub(crate) fn take_panel_place(&mut self) -> Option<Place> {
-        self.voice_ui.menu.place.take()
+    pub(crate) fn take_panel_request(&mut self) -> Option<PanelRequest> {
+        self.voice_ui.menu.panel.take()
+    }
+
+    pub(crate) fn open_local_default_in_window(&mut self) {
+        self.open_assistant_on(&LOCAL.into());
+        self.voice_ui.menu.show();
+        self.again = true;
     }
 
     /// Does in this window what the panel left to it, and shows the window.
@@ -321,16 +403,55 @@ impl Desk {
         self.again = true;
     }
 
-    /// What a menu item that is not about voice does. It shows the window,
-    /// which may be hidden, behind another application or minimized.
+    fn choose_assistant(&mut self, target: AssistantTarget) {
+        let snap = self.wiring.directory().load();
+        if !connected(&snap, &target.machine) {
+            return;
+        }
+        match target.id {
+            AssistantMenuId::Default => {
+                if !self
+                    .assistants
+                    .rows
+                    .iter()
+                    .any(|(row, _)| row.machine == target.machine)
+                {
+                    return;
+                }
+                self.named_assistants.new_intent();
+                if &*target.machine == LOCAL
+                    && let Some(place) = self.voice_ui.menu.item_place()
+                {
+                    self.voice_ui.menu.panel = Some(PanelRequest::Show(place));
+                    return;
+                }
+                self.voice_ui.menu.panel = None;
+                self.open_assistant_on(&target.machine);
+            }
+            AssistantMenuId::Named(id) => {
+                // Resolve the ID against the current catalog, not the label,
+                // row position, or whatever conversation is already open.
+                let id = self
+                    .named_assistants
+                    .menu_rows()
+                    .find_map(|(machine, current, _)| {
+                        (*machine == target.machine && current.as_str() == &*id)
+                            .then(|| current.clone())
+                    });
+                let Some(id) = id else { return };
+                self.voice_ui.menu.panel = None;
+                self.open_named_row(target.machine, id);
+            }
+        }
+        self.voice_ui.menu.show();
+        self.again = true;
+    }
+
+    /// Most menu commands show the ordinary window, even when it was hidden.
     fn menu_action(&mut self, action: StatusAction) {
         match action {
-            StatusAction::Panel(place) => {
-                self.voice_ui.menu.place = Some(place);
-                return;
-            }
             StatusAction::Voice(..) | StatusAction::Open => {}
-            StatusAction::Assistant => self.open_assistant_on(&LOCAL.into()),
+            StatusAction::Assistant(target) => return self.choose_assistant(target),
             StatusAction::NewSession => self.open_home(),
             StatusAction::Session(machine, id) => {
                 self.open_session(&SessionKey::new(&machine, &id));
@@ -353,6 +474,19 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::voice::State;
+
+    #[test]
+    fn picker_rows_change_on_identity_changes_even_with_the_same_label() {
+        let machine: Arc<str> = "local".into();
+        let rows = |id| [(&machine, None, "Default"), (&machine, Some(id), "Review")].into_iter();
+        let first = updated_assistants(&[], || rows("first-id")).unwrap();
+        assert!(updated_assistants(&first, || rows("first-id")).is_none());
+        let second = updated_assistants(&first, || rows("second-id")).unwrap();
+        assert_eq!(first[1].name, second[1].name);
+        assert_ne!(first[1].target, second[1].target);
+        let empty = updated_assistants(&second, std::iter::empty).unwrap();
+        assert!(empty.is_empty());
+    }
 
     #[test]
     fn the_menu_names_who_needs_the_reader_and_who_works() {

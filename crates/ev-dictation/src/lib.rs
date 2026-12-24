@@ -36,8 +36,9 @@ pub use status::Status;
 
 #[cfg(target_os = "macos")]
 pub use menu_bar::{
-    Entry, Place, StatusAction, StatusMenu, VoiceMenu, VoiceMenuAction, highlight,
-    install_status_menu, item_place, open_menu_soon, set_status_menu,
+    AssistantEntry, AssistantMenuId, AssistantTarget, Entry, Place, StatusAction, StatusMenu,
+    VoiceMenu, VoiceMenuAction, highlight, install_status_menu, item_place, open_menu_soon,
+    set_status_menu,
 };
 #[cfg(target_os = "macos")]
 pub use panel::{Panel, mouse_down};

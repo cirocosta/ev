@@ -1,6 +1,5 @@
-//! ev's menu-bar item: the viewer's panel and commands, its voice room, and
-//! computer-wide dictation. A click asks for the panel; a secondary click,
-//! or a click with Control or Option, opens the menu.
+//! ev's native status menu: assistants, viewer commands, live voice, and
+//! computer-wide dictation.
 #![allow(unsafe_code)]
 
 use crate::status::Status;
@@ -9,12 +8,13 @@ use objc2::{
     rc::Retained, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSCellImagePosition, NSColor, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSImage, NSMenu, NSMenuItem, NSSound, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSCellImagePosition, NSColor, NSEventMask, NSImage, NSMenu, NSMenuItem, NSSound, NSStatusBar,
+    NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSData, NSObject, NSRect, NSRunLoop, NSString, ns_string};
 use std::{
     cell::{OnceCell, RefCell},
+    collections::BTreeMap,
     rc::Rc,
     sync::Arc,
 };
@@ -93,12 +93,31 @@ pub struct Entry {
     pub title: String,
 }
 
+/// An assistant's identity on its machine, not its display name or chapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssistantMenuId {
+    Default,
+    /// The opaque ID supplied by Desk's catalog.
+    Named(Arc<str>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssistantTarget {
+    pub machine: Arc<str>,
+    pub id: AssistantMenuId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssistantEntry {
+    pub target: AssistantTarget,
+    pub name: Arc<str>,
+}
+
 /// What the item shows of the viewer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusMenu {
     pub voice: VoiceMenu,
-    /// This machine has an assistant to open.
-    pub assistant: bool,
+    pub assistants: Arc<[AssistantEntry]>,
     /// The first sessions with an approval or a question, and how many
     /// there are.
     pub waiting: Vec<Entry>,
@@ -119,10 +138,8 @@ pub struct Place {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StatusAction {
-    /// Shows or hides the panel under the item.
-    Panel(Place),
     Open,
-    Assistant,
+    Assistant(AssistantTarget),
     NewSession,
     Session(Arc<str>, Arc<str>),
     Voice(u64, VoiceMenuAction),
@@ -148,8 +165,26 @@ impl StatusMenu {
             item("Open ev", StatusAction::Open),
             item("New Session", StatusAction::NewSession),
         ];
-        if self.assistant {
-            rows.push(item("Open Assistant in Window", StatusAction::Assistant));
+        if !self.assistants.is_empty() {
+            rows.extend([Row::Line, Row::Heading("Assistants")]);
+            let mut labels = BTreeMap::new();
+            for entry in &*self.assistants {
+                *labels
+                    .entry((&*entry.name, &*entry.target.machine))
+                    .or_insert(0) += 1;
+            }
+            rows.extend(self.assistants.iter().map(|entry| {
+                let key = (&*entry.name, &*entry.target.machine);
+                let (name, machine) = key;
+                let mut title = format!("{name} · {machine}");
+                if labels[&key] > 1
+                    && let AssistantMenuId::Named(id) = &entry.target.id
+                {
+                    title.push_str(" · ");
+                    title.push_str(id);
+                }
+                Row::Item(title, StatusAction::Assistant(entry.target.clone()))
+            }));
         }
         for (heading, entries, count) in [
             ("Needs You", &self.waiting, self.waits),
@@ -191,7 +226,7 @@ impl StatusMenu {
 type Handler = Rc<dyn Fn(StatusAction)>;
 
 struct Chosen {
-    /// None on the item itself, whose click opens the panel or the menu.
+    /// None on the status button itself, whose click opens the menu.
     action: Option<StatusAction>,
     handle: Option<Handler>,
 }
@@ -209,7 +244,8 @@ define_class!(
             let chosen = self.ivars();
             match (&chosen.action, &chosen.handle) {
                 (Some(action), Some(handle)) => handle(action.clone()),
-                _ => pressed(self.mtm()),
+                (None, _) => open_menu(self.mtm()),
+                (Some(_), None) => {},
             }
         }
     }
@@ -240,31 +276,8 @@ fn item(mtm: MainThreadMarker, title: &str, chosen: Chosen) -> Retained<NSMenuIt
     }
 }
 
-/// A click on the item. The bar is not borrowed while the menu is open: it
-/// tracks in a run loop of its own, where voice and dictation go on.
-fn pressed(mtm: MainThreadMarker) {
-    let event = NSApplication::sharedApplication(mtm).currentEvent();
-    let secondary = event.is_some_and(|event| {
-        matches!(
-            event.r#type(),
-            NSEventType::RightMouseDown | NSEventType::RightMouseUp
-        ) || event
-            .modifierFlags()
-            .intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Option)
-    });
-    let mut found = None;
-    with_bar(|bar| {
-        let place = (bar.panel && !secondary).then(|| bar.place(mtm)).flatten();
-        found = Some((bar.handle.clone(), place));
-    });
-    match found {
-        Some((Some(handle), Some(place))) => handle(StatusAction::Panel(place)),
-        Some(_) => open_menu(mtm),
-        None => {}
-    }
-}
-
-/// Opens the menu under the item, as a click on an item with a menu does.
+/// Opens the menu under the item. The bar is not borrowed while AppKit
+/// tracks the menu in its own run loop, where voice and dictation go on.
 fn open_menu(mtm: MainThreadMarker) {
     let mut bar = None;
     with_bar(|b| {
@@ -277,7 +290,7 @@ fn open_menu(mtm: MainThreadMarker) {
             // SAFETY: performClick takes any sender, and none is given.
             unsafe { button.performClick(None) };
         }
-        // with a menu of its own the item would never ask for the panel
+        // let the next click rebuild from the latest model before tracking
         status_item.setMenu(None);
         with_bar(|bar| bar.light(mtm));
     }
@@ -306,9 +319,7 @@ struct MenuBar {
     voice_line: Retained<NSMenuItem>,
     mark: Retained<NSImage>,
     dictation: bool,
-    /// The viewer shows a panel under the item.
-    panel: bool,
-    /// That panel is open.
+    /// The assistant panel is open.
     lit: bool,
     status: Status,
     shown: StatusMenu,
@@ -330,18 +341,12 @@ pub fn install(mtm: MainThreadMarker) {
     });
 }
 
-/// Shows the item for a viewer and gives it the clicks. It needs neither
-/// dictation nor its permissions. `panel` says that the viewer shows a panel
-/// on a click; without one the menu opens.
-pub fn install_status_menu(
-    mtm: MainThreadMarker,
-    panel: bool,
-    action: impl Fn(StatusAction) + 'static,
-) {
+/// Shows the item for a viewer and gives it the menu selections. It needs
+/// neither dictation nor its permissions.
+pub fn install_status_menu(mtm: MainThreadMarker, action: impl Fn(StatusAction) + 'static) {
     install(mtm);
     with_bar(|bar| {
         bar.handle = Some(Rc::new(action));
-        bar.panel = panel;
         bar.render(mtm);
     });
 }
@@ -441,7 +446,6 @@ impl MenuBar {
             status: Status::Idle,
             shown: StatusMenu::default(),
             dictation: false,
-            panel: false,
             lit: false,
             handle: None,
             start_cue: cue(include_bytes!("../assets/dictation-start.wav")),
@@ -608,7 +612,14 @@ mod tests {
                 ticket: 1,
                 target: "A".into(),
             },
-            assistant: true,
+            assistants: [AssistantEntry {
+                target: AssistantTarget {
+                    machine: "local".into(),
+                    id: AssistantMenuId::Default,
+                },
+                name: "Default".into(),
+            }]
+            .into(),
             waiting: vec![entry("fix ci")],
             waits: 3,
             working: vec![entry("docs")],
@@ -619,7 +630,9 @@ mod tests {
             [
                 "Open ev",
                 "New Session",
-                "Open Assistant in Window",
+                "-",
+                "# Assistants",
+                "Default · local",
                 "-",
                 "# Needs You",
                 "fix ci",
@@ -639,6 +652,53 @@ mod tests {
             "fix ci".into(),
             StatusAction::Session("local".into(), "fix ci".into())
         )));
+    }
+
+    #[test]
+    fn assistant_rows_bind_exact_machine_and_id_not_the_name() {
+        let default = AssistantTarget {
+            machine: "local".into(),
+            id: AssistantMenuId::Default,
+        };
+        let named = |machine: &str, id: &str| AssistantTarget {
+            machine: machine.into(),
+            id: AssistantMenuId::Named(id.into()),
+        };
+        let first = named("local", "first-id");
+        let second = named("remote", "second-id");
+        let third = named("local", "third-id");
+        let entry = |target, name: &str| AssistantEntry {
+            target,
+            name: name.into(),
+        };
+        let menu = StatusMenu {
+            assistants: [
+                entry(default.clone(), "Default"),
+                entry(first.clone(), "Review"),
+                entry(second.clone(), "Review"),
+                entry(third.clone(), "Review"),
+            ]
+            .into(),
+            ..StatusMenu::default()
+        };
+        let rows = menu.rows(false);
+        assert_eq!(
+            &rows[2..8],
+            &[
+                Row::Line,
+                Row::Heading("Assistants"),
+                Row::Item("Default · local".into(), StatusAction::Assistant(default)),
+                Row::Item(
+                    "Review · local · first-id".into(),
+                    StatusAction::Assistant(first)
+                ),
+                Row::Item("Review · remote".into(), StatusAction::Assistant(second)),
+                Row::Item(
+                    "Review · local · third-id".into(),
+                    StatusAction::Assistant(third)
+                ),
+            ]
+        );
     }
 
     #[test]

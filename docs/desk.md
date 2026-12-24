@@ -90,20 +90,19 @@ unrecorded session aren't restored.
 
 ## The assistant
 
-Each machine whose server has an [assistant](sessions.md#the-assistant) gets a row under **New session**
-in the sidebar. Click it to open that machine's conversation; the first click creates it. With more than
-one machine, the row names the machine. The row shows **Approval**, **Question**, **Working**,
-**Offline**, or a new result, and **Cmd-J** goes to it when it needs you.
+Open a conversation from **Assistants**. On a supported server, use **+** to name an assistant and choose
+its machine, optional project folder, and instructions. The folder cannot change after creation. Each
+assistant keeps its own history on that machine. Use **Assistant details** to rename it or edit instructions
+for the next turn. Named assistants have no schedules or triggers.
 
-The assistant has no **Archive** action. Long conversations continue in a new, empty chapter after
-you read the last answer and leave. The tab carries your draft, images, and model choice forward;
-**Show earlier messages** opens the prior chapter. If another client starts a chapter while you type,
-Desk moves the draft; readers stay in the old chapter until **Continue conversation**.
+The assistant has no **Archive** action. Desk carries your draft, images, and model choice to the next
+chapter. **Show earlier messages** opens the prior chapter; **Continue conversation** resumes the current one.
 
 ### The panel in the menu bar
 
-On macOS, click ev's menu-bar waves to open the local assistant over any app. It opens at the latest
-exchange's height and grows as the answer arrives. Scroll for older messages; paste or drop images.
+On macOS, click ev's menu-bar waves and choose an assistant by name and machine. The local Default opens
+in quick chat; the other assistants open in Desk. The panel grows with the latest exchange. Scroll for older
+messages, or paste or drop images.
 
 - **Esc**, **Cmd-W**, or a click elsewhere hides the panel. A running turn goes
   on; **Stop** in the header ends it.
@@ -111,7 +110,7 @@ exchange's height and grows as the answer arrives. Scroll for older messages; pa
   settings open there too.
 - Text you did not send follows you between the panel and the main window. A
   draft with images stays in the window where you attached them.
-- **More**, or a right-click on the waves, opens the menu.
+- **More** in the panel opens the native menu again.
 
 **Window > Assistant Panel** opens it from the application. The command has no default shortcut; [bind
 one](#settings-and-shortcuts) to `app.assistant_panel`.
@@ -401,8 +400,8 @@ The microphone cannot be shared with a voice room.
 
 ## Organize the workbench
 
-The sidebar starts with **New session**, a row for each [assistant](#the-assistant), and **More**: **New
-in directory…**, **Archive**, and **Settings…**. Under **Sessions**, **Filter sessions** narrows the
+The sidebar starts with **New session** and the [Assistants](#the-assistant) section. **Archive** and
+**Settings** are at the bottom. Under **Sessions**, **Filter sessions** narrows the
 list by machine or label, and the search icon finds old work by title or machine name. Each session is one line: its
 title, then its state (**Approval**, **Question**, **Working**, **Failed**, **New result**, **Offline**)
 or its age, with the machine's name for work on another machine when there is room. Sessions that
@@ -424,7 +423,7 @@ doesn't remove a chosen in-place directory or a session volume. If dirty or unpu
 cleanup, inspect them before using **Finish archive cleanup**. Unsaved file edits or a pending save can
 block archiving.
 
-Choose **More > Archive** in the sidebar to open **Archives**. Search archived records, open **Full
+Choose **Archive** at the bottom of the sidebar to open **Archives**. Search archived records, open **Full
 record**, or use **Start from context** to stage a reviewed summary in a new-session draft. Check one or
 more records, then **Delete** and **Delete permanently** to remove their history and attachments for
 good, including archived children and unsaved editor drafts. The deletion doesn't remove workspace

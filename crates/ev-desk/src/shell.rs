@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_dictation::{Place, mouse_down};
+use ev_dictation::mouse_down;
 use ev_host::{
     Appearance, Command, Event, Handler, Host, Pointer, PointerKind, WindowId, WindowOptions,
 };
@@ -18,6 +18,7 @@ use crate::app::{Desk, Setup};
 use crate::meter::{Script, Sink};
 use crate::panel::{self, Act};
 use crate::theme::make_theme;
+use crate::voice_menu::PanelRequest;
 
 /// The timer that looks whether a click elsewhere has ended.
 const LEAVE: u64 = u64::from_be_bytes(*b"ev-leave");
@@ -122,15 +123,28 @@ impl Shell {
         Ok(())
     }
 
-    fn toggle(&mut self, host: &mut dyn Host, place: &Place) {
-        if let Some(pane) = &self.pane {
+    fn show_panel(&mut self, host: &mut dyn Host, request: PanelRequest) {
+        let (place, toggle) = match request {
+            PanelRequest::Toggle(place) => (place, true),
+            PanelRequest::Show(place) => (place, false),
+        };
+        if let Some(pane) = &mut self.pane {
             if pane.native.is_shown() {
-                return self.hide(host);
+                if toggle {
+                    return self.hide(host);
+                }
+                host.cancel_timer(LEAVE);
+                pane.leaving = None;
+                pane.native.take_keyboard();
+                return;
             }
         } else if let Err(error) = self.open_pane(host) {
             eprintln!("ev-view: the assistant panel cannot open: {error}");
-            // the conversation is still one click away
-            self.act(host, Act::run(crate::keys::Action::NewSession));
+            // fall back to the same Default conversation, not New Session
+            if let Some((window, main)) = &mut self.main {
+                main.app_mut().open_local_default_in_window();
+                frame(host, *window);
+            }
             return;
         }
         let (Some(pane), Some((_, main))) = (&mut self.pane, &mut self.main) else {
@@ -146,7 +160,7 @@ impl Shell {
         }
         desk.panel_shown(true);
         pane.leaving = None;
-        pane.native.show(place);
+        pane.native.show(&place);
         ev_dictation::highlight(true);
         frame(host, pane.window);
     }
@@ -201,12 +215,12 @@ impl Shell {
 
     /// Does what the last callback asked for across the windows.
     fn settle(&mut self, host: &mut dyn Host) {
-        let place = self
+        let request = self
             .main
             .as_mut()
-            .and_then(|(_, main)| main.app_mut().take_panel_place());
-        if let Some(place) = place {
-            self.toggle(host, &place);
+            .and_then(|(_, main)| main.app_mut().take_panel_request());
+        if let Some(request) = request {
+            self.show_panel(host, request);
         }
         // only the main window saves what is not sent, and it looks for
         // changes again before it ends
