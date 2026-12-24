@@ -644,6 +644,20 @@ fn a_copied_answer_keeps_its_code_links_and_tables() {
 }
 
 #[test]
+fn a_quote_or_a_table_in_a_list_leaves_the_later_items_nested() {
+    for inner in ["> quoted", "| a |\n  | --- |\n  | 1 |"] {
+        let answer = format!("- one\n\n  {inner}\n\n  - nested");
+        let mut rig = Rig::with_journal(&journal(&[("go", &answer)]));
+        let first = text_rows(&mut rig, Role::Answer)[0].1;
+        hover_row(&mut rig, first);
+        let copy = rig.center_of("Copy answer").expect("the copy control");
+        rig.click(copy.x, copy.y);
+        let copied = rig.script.host().clipboard.clone().expect("copied");
+        assert!(copied.ends_with("\n  - nested"), "{copied}");
+    }
+}
+
+#[test]
 fn code_copy_uses_the_whole_fence_and_stops_before_the_next_fence() {
     use ev_live::row::model::BlockKind;
     let first = format!("\tlet café = \"\\n\";  \n{}\n\n\tlast line  \n", lines(42));
