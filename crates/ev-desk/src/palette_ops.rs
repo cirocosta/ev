@@ -192,7 +192,11 @@ impl Desk {
     /// palette is open.
     fn palette_others(&self) -> Vec<Item> {
         let mut items = Vec::new();
-        if self.tabs.active_tab().is_some() {
+        // they are for the message box of the session on screen
+        let session = self
+            .command_resource()
+            .is_some_and(|shown| self.resource_owner(shown).is_some());
+        if session {
             for (name, detail) in crate::slash::catalog() {
                 items.push(Item::new(
                     "Command",
@@ -201,8 +205,6 @@ impl Desk {
                     Target::Command(name),
                 ));
             }
-        }
-        if self.tabs.active_tab().is_some() {
             // the box's command is in the catalog but not in the table of
             // the application's: the row runs the same opening as Ctrl-G
             items.push(action_item(
@@ -428,7 +430,12 @@ impl Desk {
                 if let Some(key) = context {
                     self.open_session(&key);
                     if let Some(tab) = self.tabs.active_tab_mut() {
-                        tab.data.composer.field.set_text(&format!("{name} "));
+                        let field = &mut tab.data.composer.field;
+                        if field.text().trim().is_empty() {
+                            field.set_text(&format!("{name} "));
+                        } else {
+                            self.notify(format!("Send or clear the message to use {name}."));
+                        }
                     }
                 }
                 self.focus_composer();

@@ -1033,3 +1033,29 @@ fn a_drag_between_the_panel_and_the_dim_keeps_the_palette() {
         "a click on the dim closes it"
     );
 }
+
+#[test]
+fn a_command_does_not_replace_the_message() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    rig.type_text("three paragraphs I have not sent");
+    assert_eq!(rig.composer_text(), "three paragraphs I have not sent");
+    open(&mut rig);
+    rig.type_text("command: model");
+    press(&mut rig, Key::Enter);
+    assert_eq!(rig.composer_text(), "three paragraphs I have not sent");
+    assert_eq!(
+        rig.desk().notice(),
+        Some("Send or clear the message to use /model.")
+    );
+}
+
+#[test]
+fn the_commands_of_a_session_are_not_listed_over_home() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    rig.cmd('n', code::N);
+    open(&mut rig);
+    rig.type_text("command: plan");
+    assert!(palette(&mut rig).is_empty());
+}
