@@ -407,19 +407,15 @@ impl Desk {
         };
         self.view_menu_origin = Some((origin, resource));
         let key = |id: &str| self.keys.key_of(id).unwrap_or_default();
-        let enabled = true;
+        let item = |label, id| Item {
+            label,
+            key: key(id),
+            enabled: true,
+        };
         self.view_menu_cursor.set(0);
         self.view_menu = Some(vec![
-            Item {
-                label: "Files",
-                key: key("app.explorer"),
-                enabled,
-            },
-            Item {
-                label: "Details",
-                key: key("app.inspector"),
-                enabled,
-            },
+            item("Files", "app.explorer"),
+            item("Details", "app.inspector"),
             Item {
                 label: "Changes",
                 key: key("app.changes"),
@@ -427,21 +423,9 @@ impl Desk {
                     .resource_owner(resource)
                     .is_some_and(|owner| self.repository_review_root(owner).is_some()),
             },
-            Item {
-                label: "Timeline",
-                key: key("app.timeline"),
-                enabled,
-            },
-            Item {
-                label: "Transcript",
-                key: key("app.transcript"),
-                enabled,
-            },
-            Item {
-                label: "Terminal",
-                key: key("app.terminal"),
-                enabled,
-            },
+            item("Timeline", "app.timeline"),
+            item("Transcript", "app.transcript"),
+            item("Terminal", "app.terminal"),
         ]);
         #[cfg(target_os = "macos")]
         if ev_host::native_browser_available()
@@ -450,7 +434,7 @@ impl Desk {
             items.push(Item {
                 label: "Browser",
                 key: String::new(),
-                enabled,
+                enabled: true,
             });
         }
     }
