@@ -999,12 +999,16 @@ impl Composer {
         self.start_binding = None;
         let texts = self.held.drain(..).map(|held| held.text);
         let text = texts.fold(String::new(), |out, text| join(&out, &text));
-        if !text.is_empty() {
-            let text = join(&text, self.field.text());
-            self.field.set_text(&text);
-        }
+        self.return_text(&text);
         self.held_changed();
         self.announce = Some(Opening(None));
+    }
+
+    /// Returns unsent words ahead of the current message draft.
+    pub(crate) fn return_text(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            self.field.set_text(&join(text, self.field.text()));
+        }
     }
 
     fn held_changed(&mut self) {

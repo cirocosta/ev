@@ -138,6 +138,35 @@ fn a_refused_reply_keeps_the_typed_answer_until_accepted() {
 }
 
 #[test]
+fn sending_after_someone_else_replies_returns_the_words_to_the_box() {
+    let dir = tempfile::tempdir().expect("records");
+    let mut h = Cards::new(dir.path());
+    h.rig.cmd('l', ev_host::code::L);
+    h.rig.type_text("existing draft");
+    h.post();
+    let row = h.row();
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    h.rig
+        .click_label("Write an answer or add detail to your choice");
+    h.rig.type_text("the release team");
+
+    *h.status.lock().unwrap() = Status::ReplyQueued;
+    h.publish(
+        "question.async",
+        "async_question",
+        json!({"kind": "operation", "question": CARD,
+            "operation_id": "0123456789abcdef0123456789abcdef",
+            "action": {"action": "reply", "answers": [{"options": [1]}]},
+            "input": "0123456789abcdef0123456789abcdee"}),
+    );
+    h.rig.click_label("Send answer");
+    h.settle();
+    let shown = screen::painted(&mut h.rig, row);
+    assert!(shown.has("Nothing was sent"), "{}", shown.line());
+    assert_eq!(h.rig.composer_text(), "the release team\nexisting draft");
+}
+
+#[test]
 fn a_kept_reply_goes_with_the_card_that_no_longer_takes_one() {
     let dir = tempfile::tempdir().expect("records");
     let mut h = Cards::new(dir.path());

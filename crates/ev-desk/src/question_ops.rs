@@ -368,6 +368,16 @@ impl Desk {
                 match answer {
                     Err(_) => self.card_failed(&key, UNREAD.into()),
                     Ok(detail) if detail.card.status != from => {
+                        if let Action::Reply { answers } = action
+                            && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == key.0)
+                        {
+                            let composer = &mut tab.data.composer;
+                            composer.reply_drafts.remove(key.1.as_ref());
+                            let text = answers.iter().fold(String::new(), |text, reply| {
+                                crate::chrome::composer::join(&text, &reply.text)
+                            });
+                            composer.return_text(&text);
+                        }
                         self.card_failed(&key, MOVED.into());
                     }
                     Ok(detail) => {
