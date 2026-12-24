@@ -64,7 +64,7 @@ fn tab_to_a_settings_navigation_row_fills_it_and_draws_no_ring() {
 fn tab_to_a_menu_item_fills_it_and_draws_no_ring() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
-    rig.click_label("More");
+    rig.click_label("Filter sessions");
     rig.nudge();
     assert_eq!(
         rows(&rig, role::FILL_2, 32.0).len(),

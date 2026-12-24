@@ -100,13 +100,15 @@ fn the_header_shares_the_rows_edges() {
     // the rows: 30 tall on a pitch of 32, their fill where the cards'
     // are and their label after a 16-point icon on the text edge
     let new = node(&rig, Role::Button, "New session");
-    let more = node(&rig, Role::Button, "More");
-    for r in [new, more] {
-        assert!(near(r.h, 30.0), "{r:?}");
-        assert!(near(r.x, FILL) && near(r.x + r.w, width - FILL), "{r:?}");
-    }
-    assert!(near(more.y, new.y + 32.0), "{new:?} {more:?}");
-    let label = node(&rig, Role::Label, "More");
+    assert!(near(new.h, 30.0), "{new:?}");
+    assert!(
+        near(new.x, FILL) && near(new.x + new.w, width - FILL),
+        "{new:?}"
+    );
+    let archive = node(&rig, Role::Button, "Archive");
+    let settings = node(&rig, Role::Button, "Settings");
+    assert!(near(archive.y, settings.y) && archive.y > new.y);
+    let label = node(&rig, Role::Label, "New session");
     assert!(near(label.x, TEXT + 16.0 + 8.0), "{label:?}");
     // the list's own line: its name on the text edge, two icon buttons
     // that end with the cards

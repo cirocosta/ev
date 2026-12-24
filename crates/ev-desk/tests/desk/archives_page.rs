@@ -34,7 +34,6 @@ fn world() -> (Rig, World) {
 
 fn open_page(rig: &mut Rig, records: usize) {
     rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
-    rig.click_label("More");
     rig.click_label("Archive");
     rig.settle("the page", |desk| desk.archives_open());
     rig.settle("the records", |desk| {

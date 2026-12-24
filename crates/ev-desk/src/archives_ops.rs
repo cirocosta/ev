@@ -800,7 +800,9 @@ impl Desk {
     /// archiving it again takes control.
     pub fn archive(&mut self, key: &SessionKey) {
         let snap = self.wiring.directory().load();
-        if snap.assistants.iter().any(|summary| summary.key == *key) {
+        if self.named_identity(key).is_some()
+            || snap.assistants.iter().any(|summary| summary.key == *key)
+        {
             self.notify("The assistant is one lasting conversation: it cannot be archived.".into());
             return;
         }

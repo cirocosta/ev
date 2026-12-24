@@ -875,7 +875,7 @@ impl Desk {
         }
     }
 
-    /// Shows the directory page (Cmd-Shift-N, More > New in directory).
+    /// Shows the directory page (Cmd-Shift-N).
     pub fn open_directory_page(&mut self) {
         self.show_start(Kind::Directory);
     }

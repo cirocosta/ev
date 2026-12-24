@@ -177,6 +177,7 @@ impl Desk {
             }
             self.restore_palette_focus(ui);
             self.declare_palette(ui);
+            self.declare_named_assistant_dialog(ui);
             if std::mem::take(&mut self.restore_focus)
                 && !self
                     .restore_to
@@ -242,7 +243,7 @@ impl Desk {
                     &self.styles,
                     &mut self.filters,
                     &choices,
-                    &self.assistants.rows,
+                    (&self.assistants.rows, self.named_assistants.can_create()),
                     &mut marks,
                     (window.w, window.h),
                 );
@@ -267,6 +268,7 @@ impl Desk {
                     .filter(|_| response.response.secondary_clicked())
                     .map(|hit| hit.index);
                 focused = response.response.focused();
+                side::footer(ui, &self.styles, &mut marks, &mut side_out);
             });
         });
         self.marks = marks;
@@ -573,6 +575,7 @@ impl Desk {
                     },
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
+                            self.named_assistant_header(ui, index);
                             self.find_bar(ui, index);
                             self.feed_page(ui, index, width, pane_height, clipboard);
                         }

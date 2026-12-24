@@ -65,6 +65,7 @@ struct Ended {
 
 /// A conversation on its way from one session to the next.
 struct Move {
+    named: bool,
     from: SessionKey,
     to: SessionKey,
     incarnation: Option<String>,
@@ -177,6 +178,7 @@ impl Desk {
                 .any(|m| m.name == *machine && matches!(m.status, MachineStatus::Lost(_)));
             let on = summary.is_some_and(|s| active == Some(&s.key));
             side::Assistant {
+                id: None,
                 machine: Arc::clone(machine),
                 title: summary
                     .filter(|s| !s.title.is_empty())
@@ -193,6 +195,7 @@ impl Desk {
                 active: on,
             }
         });
+        let rows = rows.chain(self.named_rows(active));
         // most frames change nothing: compare before a vector is made
         let shown = self.assistants.rows.iter().map(|(row, _)| row.clone());
         if rows.clone().eq(shown) {
@@ -250,7 +253,7 @@ impl Desk {
     }
 
     /// Whether the session's page is on screen.
-    fn assistant_on_screen(&self, key: &SessionKey) -> bool {
+    pub(crate) fn assistant_on_screen(&self, key: &SessionKey) -> bool {
         let tab = self.tabs.find(key).and_then(|at| self.tabs.get(at));
         tab.is_some_and(|tab| self.resource_visible(Resource::Session(tab.serial)))
     }
@@ -322,6 +325,9 @@ impl Desk {
 
     /// Whether the session is one an assistant's conversation is or was in.
     pub(crate) fn is_assistant(&self, key: &SessionKey) -> bool {
+        if self.named_identity(key).is_some() {
+            return true;
+        }
         let snap = self.wiring.directory().load();
         snap.session(key)
             .is_some_and(|session| session.is_assistant())
@@ -329,6 +335,9 @@ impl Desk {
 
     /// The session the assistant in `key` was in before.
     pub(crate) fn earlier_chapter(&self, key: &SessionKey) -> Option<SessionKey> {
+        if let Some(earlier) = self.named_chapter_before(key) {
+            return Some(earlier);
+        }
         let snap = self.wiring.directory().load();
         let earlier = snap.session(key)?.extra.as_ref()?.earlier.as_ref()?;
         Some(SessionKey::new(&key.machine, earlier))
@@ -406,15 +415,22 @@ impl Desk {
 
     /// Opens the assistant of the row at `at`.
     pub(crate) fn open_assistant(&mut self, at: usize) {
-        if let Some(machine) = self.assistants.machines.get(at).cloned() {
+        let Some((row, _)) = self.assistants.rows.get(at) else {
+            return;
+        };
+        let (machine, id) = (Arc::clone(&row.machine), row.id.clone());
+        if let Some(id) = id {
+            self.open_named_row(machine, id);
+        } else {
             self.open_assistant_on(&machine);
         }
     }
 
     /// Opens the session a machine's assistant is in now.
     pub(crate) fn open_assistant_on(&mut self, machine: &Arc<str>) {
+        self.named_assistants.new_intent();
         let mut moves = self.assistants.moves.iter_mut();
-        if let Some(moving) = moves.find(|m| m.to.machine == *machine) {
+        if let Some(moving) = moves.find(|m| !m.named && m.to.machine == *machine) {
             moving.clicked = true;
             let to = moving.to.clone();
             self.move_on();
@@ -529,12 +545,56 @@ impl Desk {
         let clicked = ask == Ask::Click || moves.iter().any(|m| m.from == from && m.clicked);
         moves.retain(|m| m.from != from);
         moves.push(Move {
+            named: false,
             from,
             to,
             incarnation,
             clicked,
         });
         self.move_on();
+    }
+
+    /// The named caller has already proved both keys are chapters of the same identity.
+    pub(crate) fn queue_named_move(
+        &mut self,
+        from: SessionKey,
+        to: SessionKey,
+        incarnation: Option<String>,
+        clicked: bool,
+    ) {
+        let clicked = clicked
+            || self
+                .assistants
+                .moves
+                .iter()
+                .any(|m| m.named && m.from == from && m.clicked);
+        self.assistants.moves.retain(|m| m.from != from);
+        self.assistants.moves.push(Move {
+            named: true,
+            from,
+            to,
+            incarnation,
+            clicked,
+        });
+        self.move_on();
+    }
+
+    pub(crate) fn activate_named_move(&mut self, to: &SessionKey) -> bool {
+        let Some(moving) = self
+            .assistants
+            .moves
+            .iter_mut()
+            .find(|m| m.named && m.to == *to)
+        else {
+            return false;
+        };
+        moving.clicked = true;
+        self.move_on();
+        if self.tabs.find(to).is_some() {
+            self.show_session(to);
+        }
+        self.again = true;
+        true
     }
 
     /// Takes each conversation that went on to its next session, once
@@ -550,8 +610,9 @@ impl Desk {
             };
             let read = !moving.clicked
                 && self.assistant_on_screen(&moving.from)
-                && !old.data.composer.has_local_work()
-                && !old.data.snapshot().rows.is_empty();
+                && (moving.named
+                    || (!old.data.composer.has_local_work()
+                        && !old.data.snapshot().rows.is_empty()));
             // two drafts do not mix: the older waits for an empty box
             let drafts = old.data.composer.has_local_work()
                 && tab(&moving.to).is_some_and(|tab| tab.data.composer.has_local_work());
@@ -566,6 +627,7 @@ impl Desk {
 
     fn go_on(&mut self, moving: Move) {
         let Move {
+            named,
             from,
             to,
             incarnation,
@@ -582,8 +644,10 @@ impl Desk {
         let shown = self.command_resource() == Some(old);
         let new = self.ensure_tab(&to);
         self.move_draft(&from, &to, incarnation);
-        self.assistants.current.retain(|old| *old != from);
-        self.assistants.current.push(to);
+        if !named {
+            self.assistants.current.retain(|old| *old != from);
+            self.assistants.current.push(to);
+        }
         self.panes.replace(old, new);
         if shown {
             self.panes.select(new);

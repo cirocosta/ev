@@ -1607,9 +1607,7 @@ fn start_without_a_project_asks_for_a_general_session_and_escape_leaves_a_page()
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     rig.click_label("New session");
     assert_eq!(page(&mut rig), Some("home"));
-    // More > New in directory... is the directory page
-    rig.click_label("More");
-    rig.click_label("New in directory\u{2026}");
+    cmd_shift(&mut rig, 'n', code::N);
     assert_eq!(page(&mut rig), Some("directory"));
     rig.click_label("Start without a project");
     rig.settle("the session opens", |desk| desk.active_key().is_some());
@@ -1671,8 +1669,7 @@ fn a_new_session_runs_on_the_machine_the_sidebar_filters_to() {
 fn what_was_typed_on_home_survives_closing_the_page() {
     let (mut rig, ledger) = rig();
     ledger.live.store(true, Ordering::SeqCst);
-    rig.click_label("More");
-    rig.click_label("New in directory\u{2026}");
+    cmd_shift(&mut rig, 'n', code::N);
     rig.click_label("Start without a project");
     rig.settle("the session opens", |desk| desk.active_key().is_some());
     let key = rig.desk().active_key().cloned().expect("a tab");

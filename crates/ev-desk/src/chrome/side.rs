@@ -2,11 +2,13 @@
 //!
 //! ```text
 //!  (+)  New session                         <- 32 points each
+//!  Assistants                        +
 //!  (o)  Assistant               Working
-//!  (o)  Assistant   xps                     <- one for each machine
-//!  ...  More
+//!  (o)  Bug Scout   xps
 //!
 //!  Sessions                      =   Q      <- filter and search
+//!  ...
+//!  Archive                    Settings
 //! ```
 //!
 //! Icons start on the sidebar's text edge ([`side::TEXT`], 16) and every
@@ -37,19 +39,6 @@ use crate::theme::{Styles, height, icon, radius, role, side, slots, space};
 pub enum Menu {
     /// The machine and the label the list keeps.
     Filter,
-    /// The "More" menu.
-    More,
-}
-
-/// What a "More" item leads to.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum More {
-    /// "New in directory...".
-    Directory,
-    /// "Settings...".
-    Settings,
-    /// "Archive".
-    Archives,
 }
 
 /// Whether the search field shows.
@@ -147,8 +136,9 @@ pub struct Out {
     pub assistant: Option<usize>,
     /// The search field was put away with the keyboard in it.
     pub closed: bool,
-    /// An item of the "More" menu.
-    pub more: Option<More>,
+    pub archive: bool,
+    pub settings: bool,
+    pub new_assistant: bool,
     /// "Machine page" of the machine filter: the page of the machine
     /// chosen.
     pub machine_page: Option<String>,
@@ -168,6 +158,7 @@ pub struct Choices<'a> {
 /// An assistant's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assistant {
+    pub id: Option<ev_protocol::assistants::NamedAssistantId>,
     pub machine: std::sync::Arc<str>,
     /// Its name: "Assistant", or what a person called it.
     pub title: std::sync::Arc<str>,
@@ -192,12 +183,6 @@ impl Assistant {
     }
 }
 
-const ITEMS: [(More, &str); 3] = [
-    (More::Directory, "New in directory\u{2026}"),
-    (More::Archives, "Archive"),
-    (More::Settings, "Settings\u{2026}"),
-];
-
 /// The label of the chosen key, or `all`.
 fn label_of<'a>(choices: &'a [Choice], chosen: Option<&'a String>, all: &'a str) -> &'a str {
     chosen.map_or(all, |key| {
@@ -215,7 +200,7 @@ pub fn header(
     styles: &Styles,
     filters: &mut Filters,
     choices: &Choices,
-    assistants: &[(Assistant, String)],
+    (assistants, can_create): (&[(Assistant, String)], bool),
     marks: &mut Vec<Mark>,
     window: (f32, f32),
 ) -> Out {
@@ -231,42 +216,89 @@ pub fn header(
         // between two rows' fills, as between the sessions' cards
         .gap(space::S2);
     ui.container(Id::new("filters"), &block, |ui| {
-        let new = Row::new("New session", Icon::SquarePen);
+        let new = Row::new("New session", Some(Icon::SquarePen));
         out.new = row(ui, styles, marks, Id::new("new"), &new);
+        if can_create || !assistants.is_empty() {
+            section_gap(ui);
+            ui.container(Id::new("assistants-line"), &section_line(), |ui| {
+                ui.label_truncated(Id::new("l"), "Assistants", &styles.label);
+                if can_create {
+                    ui.spacer(Sizing::GROW, Sizing::FIT);
+                    out.new_assistant = icon_button(
+                        ui,
+                        marks,
+                        Id::new("assistant-create"),
+                        "New assistant",
+                        Icon::Plus,
+                        IconButton::CONTROL,
+                    );
+                }
+            });
+        }
         // one machine needs no name; with more, each row says whose it is
         let named = assistants.len() > 1;
         for (at, (assistant, spoken)) in assistants.iter().enumerate() {
             let look = Row {
-                aside: if named { &assistant.machine } else { "" },
+                aside: if named || assistant.id.is_some() {
+                    &assistant.machine
+                } else {
+                    ""
+                },
                 state: assistant.state,
                 strong: assistant.unread,
                 on: assistant.active,
                 spoken,
-                ..Row::new(&assistant.title, Icon::Assistant)
+                ..Row::new(&assistant.title, None)
             };
             if row(
                 ui,
                 styles,
                 marks,
-                Id::new("assistant").with(at as u64),
+                Id::within(
+                    Id::within(Id::new("assistant"), Id::new(&assistant.machine)),
+                    Id::new(assistant.id.as_ref().map_or("default", |id| id.as_str())),
+                ),
                 &look,
             ) {
                 out.assistant = Some(at);
             }
         }
-        let open = filters.menu == Some(Menu::More);
-        let more = Row {
-            hovered: open,
-            ..Row::new("More", Icon::Ellipsis)
-        };
-        if row(ui, styles, marks, trigger_id(Menu::More), &more) {
-            filters.menu = if open { None } else { Some(Menu::More) };
-        }
-        menu(ui, styles, filters, choices, &mut out, window, Menu::More);
-        ui.spacer(Sizing::GROW, Sizing::Fixed(space::S12 - space::S2));
+        section_gap(ui);
         list_line(ui, styles, filters, choices, marks, &mut out, window);
     });
     out
+}
+
+pub fn footer(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, out: &mut Out) {
+    let footer = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(side::FILL, 0.0));
+    ui.container(Id::new("sidebar-footer"), &footer, |ui| {
+        let rule = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(1.0))
+            .fill(Paint::indexed(role::LINE));
+        ui.container(Id::new("footer-rule"), &rule, |_| {});
+        let line = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(0.0, space::S4))
+            .gap(space::S2);
+        ui.container(Id::new("footer-actions"), &line, |ui| {
+            out.archive = row(
+                ui,
+                styles,
+                marks,
+                Id::new("archive"),
+                &Row::new("Archive", Some(Icon::Archive)),
+            );
+            out.settings = row(
+                ui,
+                styles,
+                marks,
+                Id::new("settings"),
+                &Row::new("Settings", Some(Icon::Settings)),
+            );
+        });
+    });
 }
 
 /// How one of the rows over the list looks.
@@ -274,7 +306,7 @@ struct Row<'a> {
     label: &'a str,
     /// What a screen reader says.
     spoken: &'a str,
-    icon: Icon,
+    icon: Option<Icon>,
     /// A quiet word after the label.
     aside: &'a str,
     /// A word at the right, and its ink.
@@ -287,7 +319,7 @@ struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
-    fn new(label: &'a str, icon: Icon) -> Self {
+    fn new(label: &'a str, icon: Option<Icon>) -> Self {
         Self {
             label,
             spoken: label,
@@ -318,14 +350,9 @@ fn row(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, id: Id, look: &Row) 
         }));
     }
     ui.clickable(id, Role::Button, look.spoken, &style, |ui, _| {
-        icons::declare(
-            ui,
-            marks,
-            Id::new("icon"),
-            look.icon,
-            icon::ROW,
-            role::TEXT_2,
-        );
+        if let Some(icon) = look.icon {
+            icons::declare(ui, marks, Id::new("icon"), icon, icon::ROW, role::TEXT_2);
+        }
         let text = if look.strong {
             &styles.ui_medium
         } else {
@@ -350,6 +377,22 @@ fn row(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, id: Id, look: &Row) 
     .clicked()
 }
 
+fn section_gap(ui: &mut Ui) {
+    ui.spacer(Sizing::GROW, Sizing::Fixed(space::S12 - space::S2));
+}
+
+fn section_line() -> Style {
+    Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+        .padding(Edges {
+            left: side::TEXT - side::FILL,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .align(Align::Start, Align::Center)
+}
+
 /// The list's own line: its name, or the filter in force, with the filter
 /// and the search at its right; the search field while it is open.
 fn list_line(
@@ -368,16 +411,7 @@ fn list_line(
         search(ui, styles, filters, marks, out);
         return;
     }
-    let line = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-        .padding(Edges {
-            left: side::TEXT - side::FILL,
-            right: 0.0,
-            top: 0.0,
-            bottom: 0.0,
-        })
-        .align(Align::Start, Align::Center);
-    ui.container(Id::new("list-line"), &line, |ui| {
+    ui.container(Id::new("list-line"), &section_line(), |ui| {
         let kept = filters.machine.is_some() || filters.label != ev_live::LabelFilter::Any;
         let name = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
@@ -418,7 +452,7 @@ fn list_line(
         ) {
             filters.menu = if open { None } else { Some(Menu::Filter) };
         }
-        menu(ui, styles, filters, choices, out, window, Menu::Filter);
+        menu(ui, styles, filters, choices, out, window);
         if icon_button(
             ui,
             marks,
@@ -433,11 +467,8 @@ fn list_line(
     });
 }
 
-fn trigger_id(menu: Menu) -> Id {
-    match menu {
-        Menu::Filter => Id::new("trigger-filter"),
-        Menu::More => Id::new("trigger-more"),
-    }
+fn trigger_id(_: Menu) -> Id {
+    Id::new("trigger-filter")
 }
 
 /// The search field, with its magnifier and a button that clears it: a
@@ -578,12 +609,11 @@ fn menu(
     choices: &Choices,
     out: &mut Out,
     window: (f32, f32),
-    kind: Menu,
 ) {
-    if filters.menu != Some(kind) {
+    if filters.menu != Some(Menu::Filter) {
         return;
     }
-    let trigger = trigger_id(kind);
+    let trigger = trigger_id(Menu::Filter);
     if ui.pressed_outside(trigger) {
         filters.menu = None;
         return;
@@ -598,20 +628,16 @@ fn menu(
         id: trigger,
         side: Side::Below,
         // the filter's trigger is by the sidebar's right edge
-        align: if kind == Menu::Filter {
-            Align::End
-        } else {
-            Align::Start
-        },
+        align: Align::End,
         offset: ev_draw::geom::Point::new(0.0, space::S4),
     };
     let mut chosen: Option<Pick> = None;
     ui.floating(
-        Id::new("menu").with(kind as u64),
+        Id::new("menu").with(Menu::Filter as u64),
         at,
         &panel,
-        |ui| match kind {
-            Menu::Filter => ui.scroll(
+        |ui| {
+            ui.scroll(
                 Id::new("filter-scroll"),
                 &Style::column().size(Sizing::GROW, Sizing::fit(0.0, height)),
                 |ui| {
@@ -641,14 +667,7 @@ fn menu(
                         }
                     }
                 },
-            ),
-            Menu::More => {
-                for (at, (what, label)) in ITEMS.iter().enumerate() {
-                    if item(ui, styles, at as u64, label, false) {
-                        chosen = Some(Pick::More(*what));
-                    }
-                }
-            }
+            )
         },
     );
     match chosen {
@@ -660,7 +679,6 @@ fn menu(
             filters.label = label;
             out.changed = true;
         }
-        Some(Pick::More(what)) => out.more = Some(what),
         Some(Pick::Page(machine)) => out.machine_page = Some(machine),
         None => return,
     }
@@ -670,7 +688,6 @@ fn menu(
 enum Pick {
     Machine(Option<String>),
     Label(ev_live::LabelFilter),
-    More(More),
     Page(String),
 }
 

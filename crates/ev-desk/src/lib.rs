@@ -62,6 +62,7 @@ mod md_preview_ops;
 pub mod mention;
 pub mod meter;
 pub mod monitor;
+mod named_assistants;
 pub mod ops;
 mod page;
 pub mod pages;

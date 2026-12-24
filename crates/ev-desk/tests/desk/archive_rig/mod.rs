@@ -316,7 +316,6 @@ pub fn closed(id: &str, title: &str, updated: i64) -> Summary {
 /// Opens the Archives page and waits until it lists `records`.
 pub fn open_page(rig: &mut Rig, records: usize) {
     rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
-    rig.click_label("More");
     rig.click_label("Archive");
     rig.settle("the page", |desk| desk.archives_open());
     rig.settle("the records", |desk| {

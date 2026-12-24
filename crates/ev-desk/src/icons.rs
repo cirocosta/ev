@@ -32,6 +32,8 @@ pub enum Icon {
     Bell,
     /// The plus of "New".
     Plus,
+    Archive,
+    Settings,
     /// The search field's magnifier.
     Search,
     /// A menu's chevron; the find bar's next match.
@@ -146,7 +148,9 @@ pub enum Icon {
     Waveform,
 }
 
-const SOURCES: [(Icon, &str); 61] = [
+const SOURCES: [(Icon, &str); 63] = [
+    (Icon::Archive, include_str!("../assets/icons/archive.svg")),
+    (Icon::Settings, include_str!("../assets/icons/settings.svg")),
     (Icon::Mic, include_str!("../assets/icons/mic.svg")),
     (
         Icon::PanelLeft,

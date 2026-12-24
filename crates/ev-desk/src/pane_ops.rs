@@ -84,6 +84,8 @@ impl Desk {
     /// Projects only the command selection for legacy command/API readers.
     pub(crate) fn derive_selection(&mut self) {
         let selected = self.command_resource();
+        self.named_assistants
+            .selection((self.panes.command(), selected));
         if let Some(request) = self.preview_return
             && (request.pane != self.panes.command()
                 || selected != Some(Resource::View(request.preview))

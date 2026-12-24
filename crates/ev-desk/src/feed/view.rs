@@ -198,6 +198,7 @@ pub struct FeedTab {
     label: String,
     /// The session is a machine's assistant, now or in an earlier chapter.
     pub(crate) assistant: bool,
+    pub(crate) named_assistant_title: Option<Arc<str>>,
     /// The text field, drafts and requests of the session.
     pub composer: Composer,
     /// The `Child` rows whose sessions are shown inside this feed.
@@ -380,6 +381,7 @@ impl FeedTab {
             watched: false,
             label: String::new(),
             assistant: false,
+            named_assistant_title: None,
             stand_in: None,
             setup_actions: super::paint::note::SetupActions::default(),
             ticked: None,
@@ -1469,6 +1471,12 @@ impl FeedTab {
     }
 
     /// The title of the tab, whole.
+    pub(crate) fn tab_label(&self) -> &str {
+        self.named_assistant_title
+            .as_deref()
+            .unwrap_or_else(|| self.label())
+    }
+
     pub fn label(&self) -> &str {
         &self.label
     }

@@ -838,7 +838,7 @@ impl Desk {
         if let Some(objective) = goal {
             self.run_slash_at(tab_index, crate::slash::Command::Goal, Some(&objective));
         }
-        if out.go_on {
+        if out.go_on && !self.continue_named_chapter(&key) {
             // last: it can change which tabs are open
             self.open_assistant_on(&key.machine);
         }

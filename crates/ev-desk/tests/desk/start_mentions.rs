@@ -212,8 +212,7 @@ fn key(rig: &mut Rig, key: Key, hardware: u16) {
 /// Opens a General session from the directory page, so that a page put
 /// away shows a conversation instead of Home again; back on Home after.
 fn open_a_session(rig: &mut Rig, ledger: &Ledger) {
-    rig.click_label("More");
-    rig.click_label("New in directory\u{2026}");
+    rig.key(Key::char('N'), Modifiers::META | Modifiers::SHIFT, code::N);
     rig.click_label("Start without a project");
     rig.settle("the session opens", |desk| desk.active_key().is_some());
     ledger.created.lock().expect("created").clear();

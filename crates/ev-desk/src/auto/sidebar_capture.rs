@@ -46,9 +46,6 @@ fn sidebar_captures() {
         pose("filter", &|desk| {
             desk.filters.menu = Some(crate::chrome::side::Menu::Filter);
         });
-        pose("more", &|desk| {
-            desk.filters.menu = Some(crate::chrome::side::Menu::More);
-        });
         pose("search", &|desk| {
             desk.filters.menu = None;
             desk.filters.focus = true;

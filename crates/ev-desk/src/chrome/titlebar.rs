@@ -140,7 +140,7 @@ fn one_of<'a>(
             let tab = tabs.get(tabs.find_serial(serial)?)?;
             Some(One {
                 id: Id::new("tab").with(tab.serial),
-                label: tab.data.label(),
+                label: tab.data.tab_label(),
                 lead: match tab.data.dot() {
                     slots::IDLE if tab.data.assistant => Lead::Icon(Icon::Assistant),
                     slots::IDLE => Lead::None,

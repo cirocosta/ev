@@ -143,6 +143,7 @@ pub enum Mail {
         u64,
         Result<ev_live::CreatedSession, RequestError>,
     ),
+    NamedAssistant(Box<crate::named_assistants::Reply>),
     /// The saved payload read for this tab's one restore request.
     DraftRead(u64, std::io::Result<String>),
     StartProgress(u64, String),

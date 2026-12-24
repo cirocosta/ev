@@ -248,6 +248,7 @@ pub struct Desk {
     /// The machines the filter menu lists, rebuilt with the directory.
     pub(crate) side_machines: Vec<Choice>,
     pub(crate) assistants: crate::assistant_ops::Assistants,
+    pub(crate) named_assistants: crate::named_assistants::NamedAssistants,
     /// The generation of the servers' defaults Home last drew.
     pub(crate) defaults_taken: u64,
     /// Home's draft and the directory page's path while their page is
@@ -777,6 +778,7 @@ impl Desk {
             dir_taken: 0,
             side_machines: Vec::new(),
             assistants: crate::assistant_ops::Assistants::default(),
+            named_assistants: crate::named_assistants::NamedAssistants::default(),
             defaults_taken: 0,
             home_kept: crate::start::HomeDraft::default(),
             path_kept: String::new(),
@@ -1236,6 +1238,7 @@ impl Desk {
             self.wiring.hub().set_terminal_source(Arc::clone(terminals));
         }
         self.notices = crate::inbox::Notices::new(self.wiring.hub());
+        self.named_assistants.reset();
         self.pictures.set_fetch(fetch_of(&self.wiring));
         self.close_preview();
         self.notice = None;
@@ -1294,6 +1297,7 @@ impl Desk {
         }
         self.apply_toolbar_acts();
         self.apply_inbox();
+        self.settle_named_opens();
         self.settle_details_saves(ui.focused());
         self.place_completed_fork(ui.focused());
     }
@@ -1301,6 +1305,7 @@ impl Desk {
     /// Brings every snapshot the window shows up to date.
     fn sync(&mut self, ui: &mut Ui) {
         self.sync_directory();
+        self.sync_named_assistants(ui);
         self.sync_assistants();
         self.sync_transcripts();
         self.run_panel_job();
@@ -1346,7 +1351,9 @@ impl Desk {
             if details_shown {
                 let details = self.details.entry(tab.key.clone()).or_default();
                 details.poll_calls(hub, &tab.key, &self.cx.waker, true);
-                details.poll_schedules(hub, &tab.key, tab.data.snapshot(), &self.cx.waker);
+                if tab.data.named_assistant_title.is_none() {
+                    details.poll_schedules(hub, &tab.key, tab.data.snapshot(), &self.cx.waker);
+                }
                 if let Some(id) = details.take_jump() {
                     jump = Some((tab.key.clone(), id));
                 }
@@ -1852,14 +1859,14 @@ impl Desk {
             self.filter_dirty = true;
             self.again = true;
         }
-        if out.more == Some(side::More::Settings) {
+        if out.settings {
             self.set_settings_open(true);
             self.tabs_changed();
         }
-        if out.more == Some(side::More::Directory) {
-            self.open_directory_page();
+        if out.new_assistant {
+            self.new_named_assistant();
         }
-        if out.more == Some(side::More::Archives) {
+        if out.archive {
             self.open_archives();
         }
         let paged = out.machine_page.is_some();
@@ -1876,7 +1883,7 @@ impl Desk {
             // the field took the keyboard with it
             self.focus_selected();
         }
-        if out.changed || out.more.is_some() || out.new || out.closed || paged {
+        if out.changed || out.archive || out.settings || out.new || out.closed || paged {
             self.again = true;
         }
     }
@@ -2419,6 +2426,8 @@ impl App for Desk {
                 }
             }
             Event::Focus(active) => self.focus_changed(cx, *active),
+            // Let the toolkit route keys to the active assistant modal.
+            Event::Key(_) if self.named_assistants.dialog_open() => {}
             Event::Key(key) => {
                 let focus = Focus {
                     composer: false,

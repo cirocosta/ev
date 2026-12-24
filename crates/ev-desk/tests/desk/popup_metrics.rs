@@ -82,9 +82,6 @@ fn every_popup_has_the_one_look() {
     assert!(rig.rect_of("Machine page").is_some(), "the page is offered");
     check(&rig, "the filter menu with its page", 8.0);
     rig.click_label("All machines");
-    rig.click_label("More");
-    check(&rig, "More", 8.0);
-    rig.click_label("More");
     rig.click_label("Open view");
     check(&rig, "the view menu", 8.0);
     escape(&mut rig);

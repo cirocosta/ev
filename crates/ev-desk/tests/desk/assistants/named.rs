@@ -1,0 +1,351 @@
+//! Named catalog RPCs and chapter placement through the native controls.
+
+use std::sync::{Arc, Mutex};
+
+use ev_client::SessionInfo;
+use ev_desk::app::Setup;
+use ev_live::{
+    AssistantCatalog, AssistantCatalogEntry, BoxFuture, DirectoryUpdate, Firehose, Params,
+    RequestError, SessionKey, Source,
+};
+use ev_protocol::assistants::{
+    AssistantConfig, CreateAssistant, NamedAssistantId, RenameAssistant, SaveAssistantInstructions,
+};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+use crate::common::{self, Rig, calm};
+
+#[derive(Clone, Default)]
+struct Named(Arc<Mutex<Server>>);
+
+#[derive(Default)]
+struct Server {
+    rows: Vec<AssistantCatalogEntry>,
+    hold: Option<(NamedAssistantId, oneshot::Receiver<()>)>,
+    roll: Option<NamedAssistantId>,
+    refuse_instructions: bool,
+    opens: Vec<NamedAssistantId>,
+    next_revision: u64,
+}
+
+impl Server {
+    fn row(&mut self, id: &NamedAssistantId) -> Result<&mut AssistantCatalogEntry, RequestError> {
+        self.rows
+            .iter_mut()
+            .find(|row| row.config.id == *id)
+            .ok_or_else(|| RequestError::new("no such named assistant"))
+    }
+
+    fn seed(&mut self, name: &str) -> NamedAssistantId {
+        let id = ev_client::new_assistant_id();
+        self.rows.push(AssistantCatalogEntry {
+            config: AssistantConfig {
+                id: id.clone(),
+                name: name.to_owned(),
+                project: None,
+                instructions: String::new(),
+                revision: "initial".into(),
+            },
+            current: None,
+        });
+        id
+    }
+}
+
+fn receipt(id: &NamedAssistantId, chapter: u64, previous: Option<&str>) -> SessionInfo {
+    let key = format!("{}-{chapter}", id.as_str());
+    serde_json::from_value(serde_json::json!({
+        "id": key, "incarnation": format!("life-{key}"), "cwd": "/project",
+        "status": "idle", "updated": "2026-10-18T12:00:01Z", "title": "Journal title",
+        "assistant": { "owner": id, "chapter": chapter, "previous": previous }
+    }))
+    .expect("named chapter fixture")
+}
+
+impl Source for Named {
+    fn watch(
+        &self,
+        cancel: CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let _ = out
+                .send(DirectoryUpdate::Listing {
+                    machine: "alpha".into(),
+                    sessions: Vec::new(),
+                })
+                .await;
+            cancel.cancelled().await;
+        })
+    }
+
+    fn follow(
+        &self,
+        session: SessionKey,
+        _after: u64,
+        cancel: CancellationToken,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let life = format!("life-{}", session.id);
+            let _ = out.send(common::started_session(&session.id, &life)).await;
+            cancel.cancelled().await;
+        })
+    }
+
+    fn assistant_catalog(
+        &self,
+        _machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<AssistantCatalog, RequestError>> {
+        let rows = self.0.lock().unwrap().rows.clone();
+        Box::pin(async move { Ok(Some(rows)) })
+    }
+
+    fn create_assistant(
+        &self,
+        _machine: Arc<str>,
+        request: CreateAssistant,
+    ) -> BoxFuture<'static, Result<AssistantConfig, RequestError>> {
+        let config = AssistantConfig {
+            id: request.id,
+            name: request.name,
+            project: request.project,
+            instructions: request.instructions,
+            revision: "created".into(),
+        };
+        self.0.lock().unwrap().rows.push(AssistantCatalogEntry {
+            config: config.clone(),
+            current: None,
+        });
+        Box::pin(async move { Ok(config) })
+    }
+
+    fn open_assistant(
+        &self,
+        _machine: Arc<str>,
+        id: NamedAssistantId,
+    ) -> BoxFuture<'static, Result<SessionInfo, RequestError>> {
+        let mut server = self.0.lock().unwrap();
+        server.opens.push(id.clone());
+        let hold = server
+            .hold
+            .take_if(|(owner, _)| *owner == id)
+            .map(|(_, reply)| reply);
+        let roll = server.roll.take_if(|owner| *owner == id).is_some();
+        let result = server.row(&id).map(|row| {
+            if roll && let Some(old) = &row.current {
+                row.current = Some(receipt(
+                    &id,
+                    old.assistant.as_ref().unwrap().chapter + 1,
+                    Some(&old.id),
+                ));
+            }
+            row.current
+                .get_or_insert_with(|| receipt(&id, 1, None))
+                .clone()
+        });
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                let _ = hold.await;
+            }
+            result
+        })
+    }
+
+    fn rename_assistant(
+        &self,
+        _machine: Arc<str>,
+        id: NamedAssistantId,
+        request: RenameAssistant,
+    ) -> BoxFuture<'static, Result<AssistantConfig, RequestError>> {
+        let mut server = self.0.lock().unwrap();
+        server.next_revision += 1;
+        let revision = server.next_revision.to_string();
+        let result = server.row(&id).and_then(|row| {
+            if row.config.revision != request.revision {
+                return Err(RequestError::new("wrong revision for rename"));
+            }
+            row.config.name = request.name;
+            row.config.revision = revision;
+            Ok(row.config.clone())
+        });
+        Box::pin(async move { result })
+    }
+
+    fn save_assistant_instructions(
+        &self,
+        _machine: Arc<str>,
+        id: NamedAssistantId,
+        request: SaveAssistantInstructions,
+    ) -> BoxFuture<'static, Result<AssistantConfig, RequestError>> {
+        let mut server = self.0.lock().unwrap();
+        let refuse = std::mem::take(&mut server.refuse_instructions);
+        server.next_revision += 1;
+        let revision = server.next_revision.to_string();
+        let result = server.row(&id).and_then(|row| {
+            if row.config.revision != request.revision {
+                return Err(RequestError::new("wrong revision for save"));
+            }
+            if refuse {
+                return Err(RequestError::new("Instructions were rejected"));
+            }
+            row.config.instructions = request.instructions;
+            row.config.revision = revision;
+            Ok(row.config.clone())
+        });
+        Box::pin(async move { result })
+    }
+}
+
+fn rig(server: &Named) -> Rig {
+    let mut setup = Setup::new(Arc::new(server.clone()));
+    setup.restored.sidebar_open = true;
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle_frame("named creation is available", |rig| {
+        rig.rect_of("New assistant").is_some()
+    });
+    rig
+}
+
+fn replace_field(rig: &mut Rig, label: &str, text: &str) {
+    let rect = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|node| node.role() == ev_ui::Role::TextField && node.label() == label)
+        .expect("assistant field")
+        .rect();
+    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text(text);
+}
+
+fn live(rig: &mut Rig, id: &NamedAssistantId, chapter: u64) {
+    let key = SessionKey::new("alpha", &receipt(id, chapter, None).id);
+    rig.settle("the named chapter is on screen and live", |desk| {
+        desk.active_key() == Some(&key)
+            && desk
+                .feed()
+                .is_some_and(|tab| tab.snapshot().status == ev_live::Status::Live)
+    });
+    rig.nudge();
+}
+
+#[test]
+fn supported_empty_create_rename_and_retry_rejected_instructions() {
+    let server = Named::default();
+    let mut rig = rig(&server);
+    assert!(rig.rect_of("Assistants").is_some());
+    assert!(
+        server.0.lock().unwrap().opens.is_empty(),
+        "catalog is passive"
+    );
+    rig.click_label("New assistant");
+    rig.nudge();
+    rig.type_text("Scout");
+    replace_field(&mut rig, "Project folder (optional)", "/project");
+    replace_field(&mut rig, "Instructions", "Initial instructions");
+    rig.click_label("Create assistant");
+    rig.settle_frame("Scout is named in the sidebar", |rig| {
+        rig.rect_of("Scout, alpha").is_some()
+    });
+    let id = server.0.lock().unwrap().rows[0].config.id.clone();
+    live(&mut rig, &id, 1);
+    rig.click_label("Assistant details");
+    assert!(rig.rect_of("/project").is_some());
+    replace_field(&mut rig, "Name", "Bug Scout");
+    replace_field(&mut rig, "Instructions", "Draft across rename and failure");
+    rig.click_label("Rename");
+    rig.settle_frame("rename receipt is reflected on the row", |rig| {
+        rig.rect_of("Bug Scout, alpha").is_some()
+    });
+    server.0.lock().unwrap().refuse_instructions = true;
+    rig.click_label("Save instructions");
+    rig.settle_frame("the rejection is inline", |rig| {
+        rig.rect_of("Instructions were rejected").is_some()
+    });
+    assert_eq!(
+        server.0.lock().unwrap().rows[0].config.instructions,
+        "Initial instructions"
+    );
+    rig.click_label("Save instructions");
+    rig.settle(
+        "retry sends the retained draft with the rename receipt's revision",
+        |_| {
+            server.0.lock().unwrap().rows[0].config.instructions
+                == "Draft across rename and failure"
+        },
+    );
+    live(&mut rig, &id, 1);
+}
+
+#[test]
+fn late_open_and_rollover_do_not_steal_the_other_assistants_draft() {
+    let server = Named::default();
+    let (a, b, release) = {
+        let mut state = server.0.lock().unwrap();
+        let a = state.seed("Scout");
+        let b = state.seed("Reviewer");
+        let (release, held) = oneshot::channel();
+        state.hold = Some((a.clone(), held));
+        (a, b, release)
+    };
+    let mut rig = rig(&server);
+    rig.click_label("Scout, alpha");
+    rig.settle_frame("Scout's open is pending", |rig| {
+        rig.rect_of("Scout, alpha, Opening").is_some()
+    });
+    rig.click_label("Reviewer, alpha");
+    live(&mut rig, &b, 1);
+    rig.type_text("Reviewer's draft");
+    release.send(()).unwrap();
+    rig.settle_frame("the late open settled", |rig| {
+        rig.rect_of("Scout, alpha").is_some()
+    });
+    assert_eq!(
+        rig.desk().active_key().unwrap().id.as_ref(),
+        receipt(&b, 1, None).id
+    );
+    assert_eq!(rig.composer_text(), "Reviewer's draft");
+    assert!(
+        rig.desk()
+            .tabs()
+            .find(&SessionKey::new("alpha", &receipt(&a, 1, None).id))
+            .is_none()
+    );
+
+    rig.click_label("Scout, alpha");
+    live(&mut rig, &a, 1);
+    rig.type_text("Scout's draft");
+    let (release, held) = oneshot::channel();
+    {
+        let mut state = server.0.lock().unwrap();
+        state.hold = Some((a.clone(), held));
+        state.roll = Some(a.clone());
+    }
+    // Leaving Scout after reading initiates the rollover, on Scout's identity.
+    rig.click_label("Reviewer, alpha");
+    live(&mut rig, &b, 1);
+    rig.settle("Scout's rollover has been requested", |_| {
+        server.0.lock().unwrap().roll.is_none()
+    });
+    release.send(()).unwrap();
+    let next = SessionKey::new("alpha", &receipt(&a, 2, None).id);
+    rig.settle("Scout's tab advanced in the background", |desk| {
+        desk.tabs().find(&next).is_some()
+    });
+    assert_eq!(
+        rig.desk().active_key().unwrap().id.as_ref(),
+        receipt(&b, 1, None).id
+    );
+    assert_eq!(rig.composer_text(), "Reviewer's draft");
+    rig.click_label("Scout, alpha");
+    live(&mut rig, &a, 2);
+    assert_eq!(rig.composer_text(), "Scout's draft");
+}

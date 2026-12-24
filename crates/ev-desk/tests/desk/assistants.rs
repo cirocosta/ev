@@ -3,6 +3,8 @@
 
 use crate::common;
 
+mod named;
+
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -736,12 +738,16 @@ fn the_headers_rows_do_not_touch() {
     let rig = rig(&Arc::new(Server::default()));
     let at = |label: &str| rig.rect_of(label).expect("a row");
     let (_, new, _, tall) = at("New session");
+    assert!(rig.rect_of("More").is_none());
+    let (assistants_x, assistants, ..) = at("Assistants");
     let (_, assistant, ..) = at("Assistant, alpha");
-    let (_, more, ..) = at("More");
-    for pair in [(new, assistant), (assistant, more)] {
-        assert!(pair.1 - (pair.0 + tall) >= 2.0, "{pair:?}, {tall} tall");
-        assert!((pair.1 - pair.0 - 32.0).abs() < 0.5, "the pitch: {pair:?}");
-    }
+    let (sessions_x, sessions, ..) = at("Sessions");
+    assert_eq!(assistants_x, sessions_x);
+    assert!(assistants - (new + tall) >= 2.0);
+    assert!(assistants < assistant && assistant < sessions);
+    let (_, archive, ..) = at("Archive");
+    let (_, settings, ..) = at("Settings");
+    assert!(archive > sessions && settings == archive);
 }
 
 #[test]
@@ -755,6 +761,7 @@ fn a_server_without_the_capability_has_no_assistant_row() {
     rig.pump();
     assert!(rig.rect_of("New session").is_some(), "the header shows");
     assert!(rig.rect_of("Assistant, alpha").is_none());
+    assert!(rig.rect_of("Assistants").is_none());
 }
 
 #[test]
@@ -778,10 +785,11 @@ fn an_assistant_offers_no_archive() {
     rig.click_label("Assistant, alpha");
     rig.settle("it is open", |desk| desk.tabs().active_tab().is_some());
     rig.pump();
+    let archive_buttons = rig.rects_of("Archive").len();
     for label in ["Assistant, alpha", "Assistant"] {
         for (x, y, w, h) in rig.rects_of(label) {
             rig.right_click(x + w / 2.0, y + h / 2.0);
-            assert!(rig.rect_of("Archive").is_none(), "{label}");
+            assert_eq!(rig.rects_of("Archive").len(), archive_buttons, "{label}");
             rig.key(
                 ev_host::Key::Escape,
                 ev_host::Modifiers::NONE,
@@ -863,6 +871,13 @@ fn the_tabs_of_two_assistants_say_whose_they_are() {
     }
     two.nudge();
     assert!(named(&two, "alpha") && named(&two, "beta"));
+    assert_eq!(two.rects_of("Assistants").len(), 1);
+    let header = two.rect_of("Assistants").unwrap().1;
+    let sessions = two.rect_of("Sessions").unwrap().1;
+    for label in ["Assistant, alpha", "Assistant, beta"] {
+        let y = two.rect_of(label).unwrap().1;
+        assert!(header < y && y < sessions, "{label}");
+    }
 }
 
 /// A session of one task is not the assistant.
