@@ -774,6 +774,7 @@ mod tests {
             .capabilities
             .set(super::Capabilities {
                 session_inputs: Ok(()),
+                guarded_answer: true,
                 file_read: true,
                 assistant: false,
                 pull_write_viewer: false,
@@ -795,6 +796,7 @@ mod tests {
             .capabilities
             .set(super::Capabilities {
                 session_inputs: Ok(()),
+                guarded_answer: true,
                 file_read: true,
                 assistant: false,
                 pull_write_viewer: false,
