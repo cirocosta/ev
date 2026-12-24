@@ -110,32 +110,42 @@ fn ctrl_backquote_shows_a_shell_that_still_connects() {
 }
 
 #[test]
-fn a_shell_that_exits_does_not_leave_the_keyboard_to_another_sessions() {
-    let (mut rig, _source) = rig_with(2);
-    let first = rig.desk().active_key().expect("a session").clone();
-    open_terminal(&mut rig);
-    live(&mut rig);
-    let shell = rig.desk().terms().shown.expect("shown");
-    let second = (0..2)
-        .map(|at| common::key_of(&rig, at))
-        .find(|key| *key != first)
-        .expect("another session");
-    rig.desk().open_session(&second);
-    rig.nudge();
-    open_terminal(&mut rig);
-    live(&mut rig);
-    // both shells are in the pane beside the conversations
-    rig.desk().show_terminal(shell);
-    rig.nudge();
-    live(&mut rig);
-    rig.type_text("exit");
-    rig.enter(false);
-    rig.settle("the first shell left", |desk| desk.terms().len() == 1);
-    rig.nudge();
-    assert_eq!(rig.desk().active_key(), Some(&first));
-    assert!(!rig.desk().terms().grid_focused());
-    rig.type_text("typed on");
-    assert_eq!(rig.composer_text(), "typed on");
+fn a_shell_that_exits_leaves_the_keyboard_to_its_own_session() {
+    // what the other session has beside the conversations
+    for shell_beside in [true, false] {
+        let (mut rig, _source) = rig_with(2);
+        let first = rig.desk().active_key().expect("a session").clone();
+        open_terminal(&mut rig);
+        live(&mut rig);
+        let shell = rig.desk().terms().shown.expect("shown");
+        let second = (0..2)
+            .map(|at| common::key_of(&rig, at))
+            .find(|key| *key != first)
+            .expect("another session");
+        rig.desk().open_session(&second);
+        rig.nudge();
+        if shell_beside {
+            open_terminal(&mut rig);
+            live(&mut rig);
+        } else {
+            rig.desk().run(ev_desk::keys::Action::ToggleTimeline);
+            rig.nudge();
+        }
+        rig.desk().show_terminal(shell);
+        rig.nudge();
+        live(&mut rig);
+        let shells = rig.desk().terms().len();
+        rig.type_text("exit");
+        rig.enter(false);
+        rig.settle("the first shell left", |desk| {
+            desk.terms().len() == shells - 1
+        });
+        rig.nudge();
+        assert_eq!(rig.desk().active_key(), Some(&first), "{shell_beside}");
+        assert!(!rig.desk().terms().grid_focused());
+        rig.type_text("typed on");
+        assert_eq!(rig.composer_text(), "typed on");
+    }
 }
 
 #[test]
