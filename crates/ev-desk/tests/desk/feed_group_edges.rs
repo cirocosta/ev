@@ -93,6 +93,48 @@ fn a_folded_group_has_no_mark_beside_its_label_and_still_takes_a_click() {
 }
 
 #[test]
+fn commentary_has_space_on_both_sides_without_spreading_out_tool_rows() {
+    use std::sync::Arc;
+
+    use ev_desk::feed::{FeedList, Folds, paint::gap_above};
+    use ev_live::row::model::Role;
+    use ev_ui::surface::RowList as _;
+
+    let mut j = turn();
+    call(&mut j, "a", json!({"text": "one"}));
+    j.push(
+        2,
+        "message",
+        json!({"role":"assistant","phase":"commentary",
+        "text":"Check again.\n\nThis is the same note.","tool_calls":[
+            {"id":"b","name":"read_file","arguments":{"path":"/w/b"}}
+        ]}),
+    );
+    j.push(
+        3,
+        "message",
+        json!({"role":"tool","tool_call_id":"b","text":"two"}),
+    );
+    call(&mut j, "c", json!({"text": "three"}));
+    let mut rig = Rig::with_journal(&j.text());
+    let snap = rig.desk().feed().expect("feed").snapshot();
+    let list = FeedList::new(snap.rows.clone(), Arc::new(Folds::default()));
+    let rows: Vec<_> = (0..list.len()).filter_map(|i| list.get(i)).collect();
+    let notes: Vec<_> = rows
+        .iter()
+        .filter(|r| matches!(r.body(), RowBody::Text(block) if block.role == Role::Note))
+        .map(gap_above)
+        .collect();
+    assert_eq!(notes, [12.0, 4.0]);
+    let tool_gaps: Vec<_> = rows
+        .iter()
+        .filter(|r| matches!(r.body(), RowBody::Tool(_)))
+        .map(gap_above)
+        .collect();
+    assert_eq!(tool_gaps, [4.0, 12.0, 4.0]);
+}
+
+#[test]
 fn a_pending_plan_shows_a_running_mark_without_a_preview() {
     let mut j = turn();
     j.push(1, "message", json!({"role":"assistant","phase":"commentary","text":"Set the plan.","tool_calls":[

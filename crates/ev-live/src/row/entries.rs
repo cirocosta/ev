@@ -152,10 +152,10 @@ pub fn note_row(note_: &Note, turn: Option<&Turn>, cwd: &str) -> NoteRow {
             note(
                 NoteKind::Mail,
                 format!("Mail from session {}{state}", short(&from)),
-                &clipped(&mail.text, 400),
+                &mail.text,
             )
         }
-        Note::PeerMailHistory { text, .. } => note(NoteKind::Mail, "Mail", &clipped(text, 400)),
+        Note::PeerMailHistory { text, .. } => note(NoteKind::Mail, "Mail", text),
         Note::ForkCreated { fork, .. } => {
             note(NoteKind::Fork, format!("Created fork: {}", fork.title), "")
         }

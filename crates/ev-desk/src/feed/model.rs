@@ -149,6 +149,8 @@ pub enum Before {
     Table,
     /// A tool call, a group, a thinking head.
     Call,
+    /// A block of commentary between activity rows.
+    Commentary,
     /// What is nested under a call: its output, a diff, a test run, the
     /// text of a thought.
     Detail,
@@ -169,7 +171,7 @@ impl Before {
                 BlockKind::TableRow { .. } => Self::Table,
                 _ => Self::Block,
             },
-            RowBody::Text(t) if t.role == Role::Note => Self::Call,
+            RowBody::Text(t) if t.role == Role::Note => Self::Commentary,
             RowBody::Text(t) if matches!(t.role, Role::Said | Role::Voice) => Self::Spoken,
             RowBody::Text(_)
             | RowBody::Output(_)
@@ -181,7 +183,9 @@ impl Before {
                 Self::Call
             }
             // its text sits under it as a thought's does
-            RowBody::Note(note) if matches!(note.kind, NoteKind::Automatic(_)) => Self::Call,
+            RowBody::Note(note) if matches!(note.kind, NoteKind::Automatic(_) | NoteKind::Mail) => {
+                Self::Call
+            }
             RowBody::Plan(_) => Self::Plan,
             _ => Self::Card,
         }
@@ -449,6 +453,9 @@ pub fn default_fold(row: &LiveRow, next: Next, compact: bool, clip: Option<&Clip
             }
         }
         _ if row.fold != Fold::None => row.fold,
+        RowBody::Note(note) if note.kind == NoteKind::Mail && !note.detail.is_empty() => {
+            Fold::Closed
+        }
         RowBody::Output(o) if o.preview && o.lines >= FULL_PREVIEW => Fold::Closed,
         RowBody::Output(o)
             if o.kind == OutputKind::Terminal && o.preview && next == Next::OutputMore =>

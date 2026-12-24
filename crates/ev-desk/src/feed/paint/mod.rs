@@ -152,8 +152,9 @@ pub fn gap_above(row: &FeedRow) -> f32 {
             _ => S24,
         },
         RowBody::Text(b) if b.role == Role::Note => match before {
-            Before::Plan => S8,
-            Before::Call | Before::Detail => S4,
+            Before::Call | Before::Commentary | Before::Detail if !b.opens => S4,
+            Before::Call | Before::Commentary | Before::Detail => S12,
+            Before::Plan => S16,
             _ => S24,
         },
         // a call reads as a conversation, closer than the blocks around it
@@ -165,12 +166,25 @@ pub fn gap_above(row: &FeedRow) -> f32 {
         // the text of a thought: under its head, then between paragraphs
         RowBody::Text(_) => match before {
             Before::Call => S8,
-            Before::Detail => S12,
+            Before::Commentary | Before::Detail => S12,
             _ => S16,
         },
-        RowBody::Plan(_) if row.nesting() > 1 => S8,
+        // keep a pause after commentary, not between successive calls
+        RowBody::Note(n) if n.kind == ev_live::row::NoteKind::Mail && row.nesting() > 1 => {
+            match before {
+                Before::Commentary => S12,
+                Before::Plan => S8,
+                Before::Call | Before::Detail => S4,
+                _ => S24,
+            }
+        }
+        RowBody::Plan(_) if row.nesting() > 1 => match before {
+            Before::Commentary => S12,
+            _ => S8,
+        },
         RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) | RowBody::Thinking(_) => {
             match before {
+                Before::Commentary if row.nesting() > 1 => S12,
                 Before::Plan if row.nesting() > 1 => S8,
                 Before::Call | Before::Detail if row.nesting() > 1 => S4,
                 _ => S24,
@@ -741,7 +755,7 @@ impl FeedPrepare {
             RowBody::Question(q) => ask::estimate_question_row(row, q, w),
             RowBody::AsyncQuestion(q) => ask::estimate_card(row, q, w),
             RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown, st),
-            RowBody::Note(n) => note::estimate_note(n, w),
+            RowBody::Note(n) => note::estimate_note(row, n, w),
             RowBody::Setup(setup) => note::estimate_setup(row, setup, w),
             RowBody::Originals(_) => shell::HEIGHT,
             RowBody::Attachments(a) => attach::estimate(a, w),

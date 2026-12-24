@@ -23,9 +23,16 @@ pub const ESTIMATE_SETUP: f32 = LABEL;
 /// The height of a head line (a thinking segment).
 pub const HEAD: f32 = LABEL;
 
-pub fn estimate_note(n: &NoteRow, width: f32) -> f32 {
+pub fn estimate_note(row: &FeedRow, n: &NoteRow, width: f32) -> f32 {
     if matches!(n.kind, NoteKind::Automatic(_)) {
         return HEAD;
+    }
+    if n.kind == NoteKind::Mail {
+        return if row.open() && !n.detail.is_empty() {
+            HEAD + space::S4 + lines_guess(&n.detail, width - LEVEL, 6.4) * 16.0
+        } else {
+            HEAD
+        };
     }
     let detail = if n.detail.is_empty() {
         0.0
@@ -44,7 +51,7 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         NoteKind::Voice => return rule_note(c, &n.text, Some(Icon::Waveform)),
         NoteKind::Automatic(from) => return automatic(c, n, from),
         NoteKind::Error => ("\u{26A0}", st.error),
-        NoteKind::Mail => ("\u{2709}", st.small),
+        NoteKind::Mail => return mail(c, n),
         NoteKind::Fork => ("\u{2442}", st.small),
         NoteKind::Compact | NoteKind::CompactRequested => ("\u{2193}", st.small),
         NoteKind::Discard => ("\u{2715}", st.small),
@@ -80,6 +87,36 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         );
     }
     y
+}
+
+/// A one-line mail heading, with the body disclosed on demand.
+fn mail(c: &mut Canvas, n: &NoteRow) -> f32 {
+    let st = c.st;
+    let x = c.left;
+    let at = x + LEVEL;
+    let style = super::activity_text(&st, slot::TEXT_DIM);
+    let reserve = if c.row.foldable() { LEVEL } else { 0.0 };
+    let title = c.fit(&n.text, style, c.right() - at - reserve);
+    c.label("\u{2709}", tint(st.small, slots::FAINT), x, 0.0);
+    let end = at + c.label(&title, style, at, 0.0);
+    if c.row.foldable() {
+        c.gutter_chevron(c.row.open(), end, (0.0, HEAD));
+        c.hit(
+            Rect::new(x - 4.0, -2.0, end + LEVEL + 4.0 - x, HEAD + 4.0),
+            Hit::Fold,
+        );
+    }
+    if c.row.open() && !n.detail.is_empty() {
+        let top = HEAD + space::S4;
+        return top
+            + c.put(
+                &n.detail,
+                st.small,
+                Point::new(at, top),
+                Some(c.right() - at),
+            );
+    }
+    HEAD
 }
 
 /// An input nobody typed just then: what it is and, while closed, how its

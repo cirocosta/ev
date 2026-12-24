@@ -1820,7 +1820,20 @@ fn shell_activity_paints_completion_and_warning_ahead_of_optional_metadata() {
     );
     let painted = bench.paint(&mail, 900.0, 1.0);
     assert!(painted.has_text("Mail from session bbbbbbbbbbbb"));
-    assert!(painted.has_text("The dependency checks passed."));
+    assert!(!painted.has_text("The dependency checks passed."));
+    assert!(painted.can_hit(Hit::Fold));
+    let folds = Folds::default()
+        .with(mail.fold_key(), mail.default_fold(), true)
+        .expect("expand mail");
+    let opened = at(
+        &list.with_folds(folds),
+        index_of(&list, |r| matches!(r.body(), RowBody::Note(_))),
+    );
+    assert!(
+        bench
+            .paint(&opened, 900.0, 1.0)
+            .has_text("The dependency checks passed.")
+    );
 
     let head = index_of(&list, |r| matches!(r.body(), RowBody::Originals(_)));
     assert!(

@@ -241,10 +241,11 @@ fn notes_between_turns_say_what_happened_in_the_products_words() {
         "discard",
         json!({"input": "d", "reason": "the server restarted"}),
     );
+    let mail_text = format!("{}end of mail", "hello there ".repeat(40));
     j.push(
         4,
         "mail",
-        json!({"id": "m1", "key": "k", "text": "hello there",
+        json!({"id": "m1", "key": "k", "text": mail_text,
             "from": {"machine": "", "session": "abcdefghijklmnopqrstuvwxyz"},
             "to": {"machine": "", "session": "0123456789abcdef0123456789abcdef"}}),
     );
@@ -266,7 +267,7 @@ fn notes_between_turns_say_what_happened_in_the_products_words() {
     let seen: Vec<_> = shown.iter().map(screen::Shown::line).collect();
     let want = [
         "\u{2715} | Discarded \"second task\": the server restarted",
-        "\u{2709} | Mail from session abcdefghijkl (not delivered yet) | hello there",
+        "\u{2709} | Mail from session abcdefghijkl (not delivered yet)",
         "\u{26A0} | Could not read event 10: missing planning",
         "\u{2193} | Earlier messages compacted for the model",
         "Session closed",
@@ -277,10 +278,21 @@ fn notes_between_turns_say_what_happened_in_the_products_words() {
             "{line:?} is not painted; the notes: {seen:#?}"
         );
     }
-    for words in ["Discarded", "hello there", "Session closed"] {
+    for words in ["Discarded", "Mail from session", "Session closed"] {
         let text = shown.iter().find_map(|row| row.text(words)).expect(words);
         assert_eq!(text.ink, Some(role::TEXT_2), "{words}");
     }
+    let mail = shown.iter().find(|r| r.has("Mail from session")).unwrap();
+    assert!(!mail.has("hello there"));
+    assert_eq!(mail.text("Mail from session").unwrap().lines, 1);
+    screen::click_on(&mut rig, mail.id, ev_desk::feed::hit::Hit::Fold);
+    let expanded = painted(&mut rig, mail.id);
+    assert!(expanded.has("hello there"));
+    assert!(expanded.has("end of mail"));
+    assert!(expanded.rect.h > mail.rect.h);
+    screen::click_on(&mut rig, mail.id, ev_desk::feed::hit::Hit::Fold);
+    assert!(!painted(&mut rig, mail.id).has("hello there"));
+
     let turns = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)));
     let discard = rows_where(
         &mut rig,
