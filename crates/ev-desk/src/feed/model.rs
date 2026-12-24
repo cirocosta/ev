@@ -1021,6 +1021,29 @@ pub fn convert(live: &[LiveChange], (old_len, new_len): (usize, usize), out: &mu
     }
 }
 
+/// `change` from [`convert`] without the neighbors that draw as before,
+/// for the surface, which ends a selection in a row that it is told
+/// changed. `None` when nothing is left.
+pub fn drawn(change: &Change, from: &FeedList, to: &FeedList) -> Option<Change> {
+    let same = |old: usize, new: usize| {
+        let look = |list: &FeedList, at| {
+            let row = list.get(at)?;
+            Some((row.id(), row.depth(), row.rev()))
+        };
+        look(from, old) == look(to, new)
+    };
+    let Change { mut old, mut new } = change.clone();
+    if !old.is_empty() && !new.is_empty() && same(old.start, new.start) {
+        old.start += 1;
+        new.start += 1;
+    }
+    if !old.is_empty() && !new.is_empty() && same(old.end - 1, new.end - 1) {
+        old.end -= 1;
+        new.end -= 1;
+    }
+    (!old.is_empty() || !new.is_empty()).then_some(Change { old, new })
+}
+
 /// The change that says one row, at `index`, differs: a fold toggled.
 pub fn one(index: usize) -> Change {
     Change {

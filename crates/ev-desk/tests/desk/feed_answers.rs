@@ -319,6 +319,61 @@ fn a_missed_frame_leaves_the_text_until_the_recorded_answer() {
     assert_eq!(painted(&mut rig, rows[0].1).line(), "Hello, world, late");
 }
 
+/// How many rectangles of selected text the last frame drew.
+fn selected(rig: &Rig) -> usize {
+    let paint = ev_draw::color::Paint::indexed(ev_edit::palette::slot::SELECTION);
+    let presenter = &rig.script.handler().presenter().0;
+    presenter
+        .resolved()
+        .filter(|(i, _)| i.glyph_slot().is_none() && i.fill_paint() == paint)
+        .count()
+}
+
+#[test]
+fn a_selection_outlives_the_paragraph_after_it_streaming() {
+    use ev_host::{Event, Pointer, PointerKind, code};
+
+    let (mut rig, bus) = Rig::with_bus(&running());
+    rig.settle("drawn", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.view().layout().is_some() && !feed.snapshot().rows.is_empty())
+    });
+    rig.nudge();
+    let mut sent = String::new();
+    let mut stream = |rig: &mut Rig, more: &str| {
+        bus.append(&text_frame(sent.len(), more));
+        sent.push_str(more);
+        let word = more.split(' ').next_back().expect("a word").to_owned();
+        rig.settle("the words show", |desk| {
+            live_text(desk.feed().expect("feed").snapshot()).contains(&word)
+        });
+        rig.nudge();
+    };
+    stream(&mut rig, "Alpha bravo charlie delta.\n\nFoxtrot golf");
+    let id = answers(&mut rig)[0].1;
+    let point = |rig: &mut Rig, kind, byte| {
+        let feed = rig.desk().feed().expect("feed");
+        let row = feed.view().surface().shown_rows().find(|r| r.id == id);
+        let at = common::text_point(&row.expect("the first paragraph"), byte);
+        rig.send(Event::Pointer(Pointer::new(kind, (at.x, at.y))));
+        rig.pump();
+    };
+    point(&mut rig, PointerKind::Down, 0);
+    point(&mut rig, PointerKind::Moved, 11);
+    stream(&mut rig, " hotel india");
+    point(&mut rig, PointerKind::Moved, 19);
+    point(&mut rig, PointerKind::Up, 19);
+    let drawn = selected(&rig);
+    assert!(drawn > 0);
+    stream(&mut rig, " juliet kilo");
+    assert_eq!(selected(&rig), drawn, "the highlight stays");
+    rig.cmd('c', code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("Alpha bravo charlie")
+    );
+}
+
 #[test]
 fn a_narrower_window_does_not_cut_an_answer_that_was_shown_whole() {
     use ev_ui::surface::Anchor;

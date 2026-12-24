@@ -36,7 +36,7 @@ use ev_ui::surface::{Anchor, Change, Surface};
 use ev_ui::{Context, FrameRequest, Id, SurfaceView, Ui};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::model::{FeedList, Folds, Waits, convert, one};
+use super::model::{FeedList, Folds, Waits, convert, drawn, one};
 use super::{copy, paint::FeedPrepare};
 use crate::chrome::composer::Composer;
 use crate::chrome::snapshot_dot;
@@ -663,6 +663,11 @@ impl FeedTab {
             self.changes.iter().map(|c| c.new.clone()),
         )
         .unwrap_or(list);
+        let drawn: Vec<Change> = self
+            .changes
+            .iter()
+            .filter_map(|change| drawn(change, &self.list, &list))
+            .collect();
         for change in &self.changes {
             for id in group_ids(self.list.rows().range(change.old.clone())) {
                 self.groups.remove(&id);
@@ -674,9 +679,7 @@ impl FeedTab {
         }
         self.list = list;
         if !self.changes.is_empty() {
-            self.view
-                .surface_mut()
-                .set_rows(self.list.clone(), &self.changes);
+            self.view.surface_mut().set_rows(self.list.clone(), &drawn);
             let changes = std::mem::take(&mut self.changes);
             self.mirror(&changes);
             self.track_latest();
