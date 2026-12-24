@@ -36,7 +36,10 @@ fn replay_header(ui: &mut Ui<'_>, incarnation: &str) {
 }
 
 fn test_ui_with_prompt<'a>(app: &'a App, prompt: &str) -> Ui<'a> {
-    let (sender, _receiver) = mpsc::sync_channel(64);
+    let (sender, receiver) = mpsc::sync_channel(64);
+    // a request worker stops once nobody receives its updates, and later
+    // sends are then refused. it outlives this call, so the receiver must.
+    std::mem::forget(receiver);
     test_ui_with_sender(app, prompt, sender)
 }
 fn test_ui_with_sender<'a>(
