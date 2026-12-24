@@ -331,24 +331,36 @@ pub struct Details {
 
 impl Details {
     /// Opens or refocuses the title editor without replacing a title draft.
+    /// `named` is a title the reader typed; false when an open editor
+    /// could not take it, because it holds other words of theirs.
     pub(crate) fn rename(
         &mut self,
         title: &str,
         version: Option<ExpectTitle>,
-        select: bool,
+        named: bool,
         origin: Origin,
-    ) {
+    ) -> bool {
         let opening = !self.edit.is(Field::Title);
         if opening {
             self.edit.start(Field::Title, title).title_base = version;
         }
-        if let Some(edit) = self.edit.open.as_mut() {
-            if opening && select {
-                edit.state.select(0, title.len());
-            }
-            edit.focus = true;
-            edit.rename_origin = Some(origin);
+        let Some(edit) = self.edit.open.as_mut() else {
+            return false;
+        };
+        edit.focus = true;
+        edit.rename_origin = Some(origin);
+        if opening && !named {
+            edit.state.select(0, title.len());
         }
+        if opening || !named {
+            return true;
+        }
+        if edit.saving || edit.state.text() != edit.original {
+            return edit.state.text() == title;
+        }
+        edit.state.set_text(title);
+        title.clone_into(&mut edit.original);
+        true
     }
 
     /// Stages the actual editor for an appearance capture.

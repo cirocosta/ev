@@ -900,6 +900,30 @@ fn slash_rename_opens_the_title_editor_and_returns_to_the_composer() {
 }
 
 #[test]
+fn a_second_slash_rename_reaches_the_open_editor_or_stays_in_the_box() {
+    for edited in [false, true] {
+        let (mut rig, bus) = Rig::with_bus(&session_with_title());
+        rig.type_text("/rename First name");
+        rig.enter(false);
+        if edited {
+            rig.type_text("!");
+        }
+        let (one, digit) = common::digit(1);
+        rig.cmd(one, digit);
+        rig.nudge();
+        rig.type_text("/rename Second name");
+        rig.enter(false);
+        assert!(labelled(&rig, "Name this session"));
+        let kept = if edited { "/rename Second name" } else { "" };
+        assert_eq!(rig.composer_text(), kept);
+        rig.enter(false);
+        rig.settle("the title request arrives", |_| !metas(&bus).is_empty());
+        let saved = if edited { "First name!" } else { "Second name" };
+        assert_eq!(metas(&bus), [saved]);
+    }
+}
+
+#[test]
 fn a_batched_rename_never_submits_as_chat() {
     use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, TextEvent, Time, code};
 

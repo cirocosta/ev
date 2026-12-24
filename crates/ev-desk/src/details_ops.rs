@@ -115,16 +115,19 @@ impl Desk {
             .or_else(|| facts.resolved_title())
             .or_else(|| directory.session(key).map(|summary| summary.title.as_ref()))
             .unwrap_or("");
-        self.details.entry(key.clone()).or_default().rename(
+        let taken = self.details.entry(key.clone()).or_default().rename(
             title,
             (facts.status == Status::Live).then(|| ExpectTitle {
                 title: facts.facts.meta_title.as_deref().cloned(),
             }),
-            prefill.is_none(),
+            prefill.is_some(),
             return_to,
         );
+        if !taken {
+            self.notify(FINISH_EDIT.to_owned());
+        }
         self.again = true;
-        true
+        taken
     }
 
     fn return_from_rename(&mut self, (pane, resource): Origin) {
