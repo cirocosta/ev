@@ -252,6 +252,25 @@ fn a_user_message_is_paragraphs_with_their_newlines() {
 }
 
 #[test]
+fn plain_paragraphs_keep_blank_line_counts_without_adding_render_rows() {
+    let long = (0..41).map(|_| "line").collect::<Vec<_>>().join("\r\n");
+    let src = format!("\r\n\r\nfirst\r\n \r\n\t\r\n{long}\r\n\r\nlast\r\n\r\n");
+    let parsed = plain(&src, Role::User);
+    assert_eq!(parsed.blocks.len(), 4);
+    assert_eq!(
+        parsed
+            .blocks
+            .iter()
+            .map(|block| block.blank_lines_before)
+            .collect::<Vec<_>>(),
+        [0, 2, 0, 1]
+    );
+    assert_eq!(parsed.blocks[1].text.lines().count(), 40);
+    assert_eq!(&*parsed.blocks[2].text, "line");
+    assert_eq!(&*parsed.blocks[3].text, "last");
+}
+
+#[test]
 fn a_block_prefix_never_changes_once_the_next_block_began() {
     // the stream relies on this: parsing from the last top-level block's
     // line gives the same rows as parsing the whole text.
