@@ -129,8 +129,9 @@ pub struct Views {
     /// Terminals gone from the strip whose close the server has not
     /// answered (see [`term_tabs`](crate::term_tabs)).
     pub(crate) term_closing: Vec<TermTab>,
-    /// The terminal on screen went since the window last asked.
-    pub(crate) left_shown: bool,
+    /// The session of the terminal that was on screen and went since the
+    /// window last asked.
+    pub(crate) left_shown: Option<SessionKey>,
 }
 
 impl Views {
@@ -412,9 +413,8 @@ impl Views {
         self.term(self.shown?)
     }
 
-    /// The first terminal of `owner` that closing its conversation would
-    /// leave running or end under the reader: one still connecting or
-    /// live. A shell that ended or was lost has nothing to protect.
+    /// The first terminal of `owner` that has a shell or is about to: one
+    /// still connecting or live, not one that ended or was lost.
     pub fn live_terminal_of(&self, owner: &SessionKey) -> Option<u64> {
         self.of(owner)
             .filter_map(|view| match &view.body {

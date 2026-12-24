@@ -69,15 +69,7 @@ impl Desk {
         if self.panes.pane(origin).is_none() {
             return;
         }
-        let live = (!new)
-            .then(|| {
-                self.views
-                    .term_iter()
-                    .find(|tab| tab.session == *owner && tab.snapshot().status.is_live())
-                    .map(|tab| tab.serial)
-            })
-            .flatten();
-        if let Some(serial) = live {
+        if !new && let Some(serial) = self.views.live_terminal_of(owner) {
             self.show_terminal(serial);
             return;
         }
@@ -122,14 +114,25 @@ impl Desk {
         self.again = true;
     }
 
-    /// When the terminal on screen went, shows the conversation it sat
-    /// under, which is the active one while a view is on screen, as closing
-    /// any shown view does.
+    /// When the terminal on screen went, gives the keyboard to the tab that
+    /// took its place, but not to another session's shell: what is typed
+    /// after `exit` would run there. Its own conversation gets it then.
     fn leave_closed_terminal(&mut self) {
-        if self.views.take_left_shown() && !self.tabs.is_empty() {
-            self.reconcile_panes();
-            self.focus_selected();
+        let Some(owner) = self.views.take_left_shown() else {
+            return;
+        };
+        if self.tabs.is_empty() {
+            return;
         }
+        self.reconcile_panes();
+        let next = self.views.shown_term();
+        if next.is_some_and(|shell| shell.session != owner)
+            && let Some(tab) = self.tabs.find(&owner).and_then(|at| self.tabs.get(at))
+        {
+            let conversation = crate::panes::Resource::Session(tab.serial);
+            self.select_resource(conversation);
+        }
+        self.focus_selected();
     }
 
     /// Attaches the terminal `id` of the session on screen and shows it:

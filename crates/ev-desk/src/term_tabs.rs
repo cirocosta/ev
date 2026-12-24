@@ -240,9 +240,10 @@ impl Views {
         serial
     }
 
-    /// Whether the terminal that was on screen went since the last call.
-    pub fn take_left_shown(&mut self) -> bool {
-        std::mem::take(&mut self.left_shown)
+    /// The session of the terminal that was on screen, if it went since
+    /// the last call.
+    pub fn take_left_shown(&mut self) -> Option<SessionKey> {
+        self.left_shown.take()
     }
 
     /// Shows the terminal `serial` and gives its grid the keyboard.
@@ -292,7 +293,7 @@ impl Views {
         };
         if self.shown == Some(serial) {
             self.shown = None;
-            self.left_shown = true;
+            self.left_shown = Some(tab.session.clone());
         }
         // the answer of the close wakes the window; the data plane stops
         // publishing the output of a terminal while its close is in flight
