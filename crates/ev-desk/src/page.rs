@@ -400,7 +400,7 @@ impl Desk {
                         &self.styles,
                         &self.keys,
                         &mut self.marks,
-                        self.dark,
+                        (self.dark, (window.w - sidebar).max(0.0)),
                     );
                     if let Some(dark) = dark {
                         self.set_dark(ui, dark);
@@ -574,7 +574,7 @@ impl Desk {
                     Resource::Session(serial) => {
                         if let Some(index) = self.tabs.find_serial(serial) {
                             self.find_bar(ui, index);
-                            self.feed_page(ui, index, pane_height, clipboard);
+                            self.feed_page(ui, index, width, pane_height, clipboard);
                         }
                     }
                     Resource::View(serial) => match self.views.get(serial).map(|view| &view.body) {
@@ -602,6 +602,7 @@ impl Desk {
         &mut self,
         ui: &mut Ui,
         index: usize,
+        pane_width: f32,
         pane_height: f32,
         clipboard: &mut FeedClipboard,
     ) {
@@ -836,7 +837,7 @@ impl Desk {
         };
         self.feed_keys_at(index, &keys, feed_node, ui);
         self.take_edit_key_at(index, ui);
-        self.composer_page(ui, index, pane_height);
+        self.composer_page(ui, index, pane_width, pane_height);
     }
 
     /// Whether the tab holds an assistant nothing was said to yet: its
@@ -917,7 +918,7 @@ impl Desk {
     /// The composer of the active tab, declared in the tab's scope so its
     /// state belongs to the session.
     #[allow(clippy::too_many_lines)] // one tab composer: its waits, view and outcome
-    fn composer_page(&mut self, ui: &mut Ui, index: usize, pane_height: f32) {
+    fn composer_page(&mut self, ui: &mut Ui, index: usize, pane_width: f32, pane_height: f32) {
         let requests = std::sync::Arc::clone(&self.requests);
         let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
             return;
@@ -976,6 +977,7 @@ impl Desk {
         let state = self.voice.state();
         let replying = tab.data.composer.replying.clone();
         let view = View {
+            pane_width,
             mode: composer::Mode::of(planning, stand),
             machine: Some(&tab.key.machine),
             question: snap.question.as_deref().or(replying.as_deref()),

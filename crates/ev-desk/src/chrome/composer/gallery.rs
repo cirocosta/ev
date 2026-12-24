@@ -134,10 +134,15 @@ impl Atlas {
         styles: &Styles,
         keys: &Keys,
         marks: &mut Vec<Mark>,
+        width: f32,
     ) {
         // columns keep the three modes adjacent and let the question use its
         // natural height. a narrow window stacks the same specimens.
-        let columns = if ui.input().size.w < 1000.0 { 1 } else { 3 };
+        let (columns, pane_width) = if width < 1000.0 {
+            (1, width)
+        } else {
+            (3, (width - 2.0 * space::S12).max(0.0) / 3.0)
+        };
         let row = if columns == 1 {
             Style::column()
         } else {
@@ -305,6 +310,7 @@ impl Atlas {
                                     _ => Mode::Compose,
                                 };
                                 let view = View {
+                                    pane_width,
                                     mode,
                                     inset: crate::theme::size::INSET,
                                     machine: None,

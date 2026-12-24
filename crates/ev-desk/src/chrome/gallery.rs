@@ -65,7 +65,7 @@ impl Gallery {
         styles: &Styles,
         keys: &crate::keys::Keys,
         marks: &mut Vec<Mark>,
-        dark: bool,
+        (dark, width): (bool, f32),
     ) -> Option<bool> {
         let mut appearance = None;
         let page = Style::column()
@@ -101,7 +101,13 @@ impl Gallery {
                             &mut self.choice,
                         );
                     }
-                    Section::Composers => self.composers.show(ui, styles, keys, marks),
+                    Section::Composers => self.composers.show(
+                        ui,
+                        styles,
+                        keys,
+                        marks,
+                        (width - 2.0 * space::S12).max(0.0),
+                    ),
                     Section::Changes => {}
                 },
             );

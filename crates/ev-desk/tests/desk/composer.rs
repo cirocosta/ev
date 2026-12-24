@@ -922,6 +922,103 @@ fn decline_uses_the_displayed_blocking_question_without_claiming() {
 }
 
 #[test]
+fn narrow_question_header_keeps_all_actions_inside() {
+    let journal = common::with_incarnation(&head("question", 6));
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    rig.resize(1200.0, 900.0);
+    let focus = rig
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|n| n.label() == "Message mode" && n.role() == ev_ui::Role::Button)
+        .expect("message mode button")
+        .id();
+    for _ in 0..48 {
+        if rig.script.handler().focused_node_id() == Some(focus) {
+            break;
+        }
+        rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+    }
+    assert_eq!(rig.script.handler().focused_node_id(), Some(focus));
+    for (width, height, sidebar, wraps) in [
+        (1200.0, 900.0, 272.0, false),
+        (720.0, 900.0, 272.0, false),
+        (640.0, 900.0, 272.0, false),
+        (640.0, 900.0, 320.0, false),
+        (640.0, 900.0, 480.0, true),
+        (1200.0, 900.0, 272.0, false),
+        (640.0, 420.0, 480.0, true),
+    ] {
+        rig.desk().set_sidebar_width(sidebar);
+        rig.resize(width, height);
+        assert_eq!(rig.script.handler().focused_node_id(), Some(focus));
+        let geometry = rig.script.handler().geometry();
+        let title = geometry
+            .iter()
+            .find(|n| n.label() == "Answering question · 1 of 2")
+            .unwrap();
+        let parent = geometry.node(title.parent().unwrap()).unwrap().rect();
+        let mut previous = title.rect();
+        assert!(
+            previous.x >= parent.x - 0.5 && previous.x + previous.w <= parent.x + parent.w + 0.5
+        );
+        assert!(
+            previous.y >= parent.y - 0.5 && previous.y + previous.h <= parent.y + parent.h + 0.5
+        );
+        if wraps {
+            assert!(
+                parent.w <= 64.5,
+                "the minimum-width fixture actually exercised the narrow header"
+            );
+            assert!(
+                previous.h > 24.0,
+                "the full title and progress wrap at the minimum width"
+            );
+        }
+        for label in ["Decline to answer", "Message mode"] {
+            let node = geometry.iter().find(|n| n.label() == label).unwrap();
+            let rect = node.rect();
+            eprintln!(
+                "window {width}x{height} sidebar {sidebar} parent {parent:?} {label}: {rect:?}"
+            );
+            assert!(
+                rect.x >= parent.x - 0.5
+                    && rect.x + rect.w <= parent.x + parent.w + 0.5
+                    && rect.y >= parent.y - 0.5
+                    && rect.y + rect.h <= parent.y + parent.h + 0.5
+                    && rect.y >= 0.0
+                    && rect.y + rect.h <= height + 0.5,
+                "{label} overflows header at {width}/{sidebar}: {rect:?} in {parent:?}"
+            );
+            assert!(
+                rect.x >= previous.x + previous.w - 0.5 || rect.y >= previous.y + previous.h - 0.5,
+                "{label} overlaps the preceding widget"
+            );
+            previous = rect;
+        }
+    }
+    rig.click_label("Message mode");
+    assert!(
+        rig.center_of("Question waiting · Resume answering")
+            .is_some()
+    );
+    assert_eq!(bus.sent(), []);
+    // Resume on a wider pane (the message composer's waiting affordance
+    // is a different control), then decline at the smallest width.
+    rig.desk().set_sidebar_width(272.0);
+    rig.resize(1200.0, 900.0);
+    rig.click_label("Question waiting · Resume answering");
+    rig.desk().set_sidebar_width(480.0);
+    rig.resize(640.0, 420.0);
+    rig.click_label("Decline to answer");
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::DeclineQuestion { question, turn }] if question == "q1" && turn == "t1")
+    );
+}
+
+#[test]
 fn decline_reports_stale_question_or_missing_binding() {
     use ev_desk::chrome::{answer, composer::Outcome};
 

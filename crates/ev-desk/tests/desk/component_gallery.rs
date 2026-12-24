@@ -225,6 +225,40 @@ fn composers_cover_sessions_and_keep_interactions_local() {
 }
 
 #[test]
+fn question_header_reflows_with_the_gallery_sidebar_open() {
+    let (mut rig, bus) = gallery();
+    rig.desk().set_sidebar_open(true);
+    rig.desk().set_sidebar_width(480.0);
+    for width in [1530.0, 1200.0, 640.0, 1530.0] {
+        rig.resize(width, 900.0);
+        let geometry = rig.script.handler().geometry();
+        let title = geometry
+            .iter()
+            .find(|node| node.label() == "Answering question")
+            .expect("question title");
+        let head = geometry.node(title.parent().unwrap()).unwrap().rect();
+        let mut previous = title.rect();
+        for label in ["Decline to answer", "Message mode"] {
+            let rect = geometry
+                .iter()
+                .find(|node| node.label() == label && node.role() == Role::Button)
+                .expect("question header action")
+                .rect();
+            assert!(
+                rect.x >= head.x - 0.5 && rect.x + rect.w <= head.x + head.w + 0.5,
+                "{label} overflows {width}: {rect:?} in {head:?}"
+            );
+            assert!(
+                rect.x >= previous.x + previous.w - 0.5 || rect.y >= previous.y + previous.h - 0.5,
+                "{label} overlaps the preceding widget"
+            );
+            previous = rect;
+        }
+    }
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
 fn sections_and_narrow_layout_remain_reachable() {
     let (mut rig, bus) = gallery();
     for width in [640.0, 400.0] {

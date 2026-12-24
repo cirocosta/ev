@@ -2252,6 +2252,7 @@ impl Desk {
             .composer
             .set_settings(&settings.provider, &settings.model, &settings.effort);
         let view = composer::View {
+            pane_width: ui.input().size.w,
             inset: crate::theme::size::INSET,
             mode: composer::Mode::Compose,
             machine: None,
