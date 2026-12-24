@@ -98,6 +98,7 @@ pub(super) struct Routed {
 /// Keep only the capabilities used by the data plane. The full server
 /// report can also contain a large model catalogue.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // one flag for each capability
 pub(super) struct Capabilities {
     pub(super) session_inputs: Result<(), ev_client::Error>,
     pub(super) guarded_answer: bool,
