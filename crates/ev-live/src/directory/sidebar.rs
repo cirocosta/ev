@@ -311,8 +311,8 @@ impl super::Directory {
         }
         let filter = Arc::clone(&self.filter);
         let words = filter.words();
-        let dirty: Vec<SessionKey> = self.dirty.drain().collect();
-        for key in dirty {
+        let mut dirty = std::mem::take(&mut self.dirty);
+        for key in dirty.drain() {
             let top = self
                 .by_key
                 .get(&key)
@@ -326,7 +326,8 @@ impl super::Directory {
             {
                 let Some(at) = self.find(top) else {
                     // the rows and the map disagree: start over.
-                    return self.rebuild_view();
+                    self.rebuild_view();
+                    break;
                 };
                 for summary in self
                     .rows
@@ -338,6 +339,7 @@ impl super::Directory {
             }
             self.replace_row(&key, tree.and_then(Branch::finish));
         }
+        self.dirty = dirty;
     }
 
     /// Puts `row` in the place of the row of the top session `key`: where
