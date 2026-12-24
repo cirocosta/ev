@@ -1576,14 +1576,23 @@ fn two_failed_commands_finishing_before_the_ui_looks_do_not_clear_the_draft() {
     await_sending_label(&mut rig);
     rig.cmd('l', code::L);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    // both commands finish while the window does not run a frame
+    // wait for the runtime's second failure without pumping the window
+    let key = rig.desk().active_key().expect("a live session").clone();
+    let requests = rig.desk().hub().requests();
+    let later_error = ev_live::RequestError::new("boom two");
     bus.hold(false);
     let started = std::time::Instant::now();
-    while bus.sent().len() < 2 {
-        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    while !requests
+        .load()
+        .last_error(&key)
+        .is_some_and(|failure| failure.error == later_error)
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the stop failure was not published"
+        );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    std::thread::sleep(std::time::Duration::from_millis(150));
     rig.pump();
     rig.settle("the failure shows", |desk| {
         desk.feed().is_some_and(|f| f.composer.error().is_some())
