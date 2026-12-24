@@ -951,10 +951,12 @@ fn splitter(ui: &mut Ui, page: &mut Page, room: f32) -> f32 {
     if let Some(drag) = ui.drag_handle(grip, &style).drag() {
         let displayed = page.detail_height.clamp(min, max);
         let start = *page.detail_drag.get_or_insert(displayed);
-        let tall = (start + drag.start.y - drag.current.y).clamp(min, max);
-        // A press without movement must not replace a viewport-clamped preference.
-        if tall.to_bits() != displayed.to_bits() {
-            page.detail_height = tall;
+        // A resize during capture can change the clamp without moving the pointer.
+        if drag.delta.y.abs() > 0.0 {
+            let tall = (start + (drag.start.y - drag.current.y)).clamp(min, max);
+            if tall.to_bits() != displayed.to_bits() {
+                page.detail_height = tall;
+            }
         }
         if drag.ended {
             page.detail_drag = None;

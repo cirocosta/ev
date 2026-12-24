@@ -889,6 +889,31 @@ fn wide_transcript_stacks_and_resizes_both_lenses() {
 }
 
 #[test]
+fn holding_a_clamped_splitter_during_resize_preserves_the_preference() {
+    use ev_host::PointerKind::{Down, Moved, Up};
+
+    let mut rig = transcript(&two_requests(), None);
+    rig.resize(620.0, 720.0);
+    drag_split(&mut rig, -60.0);
+    let chosen = list_bottom(&rig);
+    rig.resize(620.0, 320.0);
+    let (x, y, w, h) = rig.rect_of("Lines").expect("presented list");
+    let grip = (x + w / 2.0, y + h + 4.0);
+    rig.left_pointer(Down, grip);
+    // start capture without changing the split
+    let across = (grip.0 + 16.0, grip.1);
+    rig.left_pointer(Moved, across);
+    rig.resize(620.0, 720.0);
+    rig.left_pointer(Up, across);
+    rig.nudge();
+    let restored = list_bottom(&rig);
+    assert!(
+        (restored - chosen).abs() < 1.0,
+        "resizing without pointer motion: expected {chosen}, got {restored}"
+    );
+}
+
+#[test]
 fn dragging_the_splitter_does_not_scroll_back_to_the_pick() {
     use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit, code};
 
