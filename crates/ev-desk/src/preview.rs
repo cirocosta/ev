@@ -426,7 +426,7 @@ impl Desk {
                             .dismiss
                             .into_iter()
                             .chain(frame.controls)
-                            .chain([frame.annotate])
+                            .chain([frame.annotate, frame.retry])
                             .any(|button| button == target)
                 }
                 _ => false,

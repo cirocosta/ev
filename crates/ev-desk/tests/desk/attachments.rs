@@ -209,6 +209,63 @@ fn failed_thumbnails_wait_for_their_machine_to_reconnect() {
     settle_ready(&mut rig, SHOT1, Variant::Thumb);
 }
 
+#[test]
+fn preview_retry_works_with_enter_and_space() {
+    use ev_draw::image::{ImageKey, Pixels};
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    for (key, hardware) in [(Key::Enter, code::RETURN), (Key::Space, code::SPACE)] {
+        let (mut rig, bus) = Rig::with_bus(&journal());
+        for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+            bus.set_blob(reference, png(16, 16));
+        }
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        rig.images
+            .request_isolated(ImageKey(0), move |_| {
+                entered.send(()).unwrap();
+                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                Pixels::from_straight(1, 1, vec![0; 4])
+            })
+            .unwrap();
+        started.recv_timeout(Duration::from_secs(20)).unwrap();
+        for n in 1..=32 {
+            rig.images
+                .request_isolated(ImageKey(n), |_| Pixels::from_straight(1, 1, vec![0; 4]))
+                .unwrap();
+        }
+        let first = attachment_rows(&mut rig)[0];
+        click_hit(&mut rig, first, Hit::Preview(0));
+        let overview = rig.desk().preview_overview_key().unwrap();
+        assert!(rig.images.isolated_can_retry(overview));
+        rig.nudge();
+        let driver = rig.script.handler();
+        let retry = driver
+            .geometry()
+            .iter()
+            .find(|n| n.label() == "Retry")
+            .unwrap()
+            .id();
+        for _ in 0..8 {
+            if rig.script.handler().focused_node_id() == Some(retry) {
+                break;
+            }
+            rig.key(Key::Tab, Modifiers::NONE, code::TAB);
+        }
+        assert_eq!(rig.script.handler().focused_node_id(), Some(retry));
+        rig.images.remove(ImageKey(1));
+        rig.key(key, Modifiers::NONE, hardware);
+        assert!(
+            !matches!(rig.images.peek(overview), ImageState::Failed(_)),
+            "{key:?} must start the retry"
+        );
+        drop(release);
+        settle_ready(&mut rig, SHOT1, Variant::Overview);
+    }
+}
+
 fn has_overlay(rig: &Rig, rect: Rect) -> bool {
     let theme = rig.script.handler().app().theme();
     rig.script
