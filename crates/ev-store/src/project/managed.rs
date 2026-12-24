@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self as stdfs, File},
-    io,
+    io::{self, Read as _, Seek as _},
     os::unix::{fs::symlink, process::CommandExt},
     path::{Path, PathBuf},
     process::Stdio,
@@ -479,7 +479,7 @@ impl Provisioner {
             .await
             .map_err(|error| match error {
                 Error::Cancelled => error,
-                _ => invalid("project fetch failed; check repository access and base branch"),
+                _ => invalid(format!("project fetch failed: {error}")),
             })?;
         let selected = run_git(
             &cache,
@@ -1272,7 +1272,6 @@ pub(crate) async fn run_git_bytes(
         .current_dir(directory)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .kill_on_drop(true);
     command.as_std_mut().process_group(0);
     for (name, _) in
@@ -1326,7 +1325,10 @@ async fn collect_git_bytes(
     mut command: Command,
     cancellation: &CancellationToken,
 ) -> Result<Vec<u8>> {
-    let mut child = command.spawn()?;
+    // a file and not a pipe: an ssh connection that git leaves open for the
+    // next command would hold the pipe, and this would wait for it
+    let mut errors = tempfile::tempfile()?;
+    let mut child = command.stderr(errors.try_clone()?).spawn()?;
     let mut group = ProcessGroup(Some(
         child
             .id()
@@ -1347,9 +1349,10 @@ async fn collect_git_bytes(
         };
         let (status, ()) = tokio::try_join!(child.wait(), read)?;
         if !status.success() {
-            return Err(invalid(
-                "Git operation failed; check repository access and state",
-            ));
+            return Err(invalid(match last_error(&mut errors) {
+                Some(why) => format!("Git operation failed: {why}"),
+                None => "Git operation failed; check repository access and state".into(),
+            }));
         }
         Ok(())
     };
@@ -1363,6 +1366,32 @@ async fn collect_git_bytes(
     }
     result?;
     Ok(bytes)
+}
+
+/// Why git failed, in its own words: the last `fatal:` or `error:` line it
+/// wrote, without the credentials a URL in it may hold.
+fn last_error(errors: &mut File) -> Option<String> {
+    const TAIL: u64 = 8 << 10;
+    let end = errors.seek(io::SeekFrom::End(0)).ok()?;
+    errors
+        .seek(io::SeekFrom::Start(end.saturating_sub(TAIL)))
+        .ok()?;
+    let mut tail = Vec::new();
+    errors.take(TAIL).read_to_end(&mut tail).ok()?;
+    let tail = String::from_utf8_lossy(&tail);
+    let line = tail.lines().rev().find_map(|line| {
+        line.strip_prefix("fatal: ")
+            .or_else(|| line.strip_prefix("error: "))
+    })?;
+    let mut parts = line.split("://");
+    let mut shown = parts.next()?.to_owned();
+    for part in parts {
+        let host = part.find(['/', '\'', '"', ' ']).unwrap_or(part.len());
+        let start = part[..host].rfind('@').map_or(0, |at| at + 1);
+        shown.push_str("://");
+        shown.push_str(&part[start..]);
+    }
+    Some(shown.chars().take(400).collect())
 }
 
 #[cfg(test)]
@@ -1412,6 +1441,30 @@ mod tests {
             waitpid(Some(pid.unwrap()), WaitOptions::NOHANG),
             Err(rustix::io::Errno::CHILD)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_failed_git_command_says_why_without_credentials() {
+        let failed = async |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]).stdout(Stdio::piped());
+            command.as_std_mut().process_group(0);
+            let result = collect_git_bytes(command, &CancellationToken::new()).await;
+            result.unwrap_err().to_string()
+        };
+        let why = "echo warning: slow >&2; echo \"fatal: cannot read 'https://me:secret@host/a?b@c'\" >&2; exit 128";
+        assert_eq!(
+            failed(why).await,
+            "Git operation failed: cannot read 'https://host/a?b@c'"
+        );
+        // a helper that outlives git keeps its error output open
+        let lingers = "sleep 60 >&- & echo fatal: gone >&2; exit 1";
+        let answer = tokio::time::timeout(Duration::from_secs(5), failed(lingers)).await;
+        assert_eq!(answer.unwrap(), "Git operation failed: gone");
+        assert_eq!(
+            failed("exit 1").await,
+            "Git operation failed; check repository access and state"
+        );
     }
 
     fn git(path: &Path, args: &[&str], input: Option<&[u8]>) -> String {

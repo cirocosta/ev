@@ -12,6 +12,7 @@ ev-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile = "3"
 getrandom = "0.3"
 cap-std = "4"
 rustix = { version = "1", features = ["fs", "process"] }
@@ -20,9 +21,6 @@ tokio = { version = "1", features = ["process", "io-util", "time", "rt", "macros
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 tar = { version = "0.4", default-features = false }
-
-[dev-dependencies]
-tempfile = "3"
 
 [features]
 # filesystem publication barriers for downstream tests
