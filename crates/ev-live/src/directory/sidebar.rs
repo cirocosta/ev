@@ -305,14 +305,14 @@ fn visit_rows<'a>(
 
 impl super::DirectorySnap {
     /// Visit sidebar-eligible top sessions irrespective of the reader's
-    /// machine, label and text filters. Closed-session visibility and
-    /// descendant grouping match the sidebar. Fast path: the published
-    /// rows already cover every eligible top session. Otherwise visit
-    /// the path-ordered full tree once, without collecting all its rows.
-    pub fn visit_unfiltered(&self, mut visit: impl FnMut(&SidebarRow)) {
-        if self.filter.narrows() {
+    /// machine, label and text filters. The caller supplies its closed
+    /// visibility policy, which may not have reached the hub yet.
+    /// Reuse the published rows only if they already match that policy;
+    /// otherwise visit the path-ordered tree once, without collecting rows.
+    pub fn visit_unfiltered(&self, hide_closed: bool, mut visit: impl FnMut(&SidebarRow)) {
+        if self.filter.narrows() || self.filter.hide_closed != hide_closed {
             let filter = Filter {
-                hide_closed: self.filter.hide_closed,
+                hide_closed,
                 ..Filter::default()
             };
             visit_rows(self.rows.iter(), &filter, |row| visit(&row));

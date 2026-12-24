@@ -808,6 +808,42 @@ fn next_needing_reveals_a_new_approval_while_sidebar_order_is_held() {
 }
 
 #[test]
+fn next_needing_ignores_closed_branches_before_the_filter_is_published() {
+    let question = summary("alpha", "question", SessionStatus::Question, JUNE);
+    let (mut rig, _) = rig(vec![listing("alpha", vec![question.clone()])]);
+    let mut closed_child = child_of("closed", "closed-child", NOW);
+    closed_child.status = SessionStatus::Approval;
+
+    // Simulate the listing that the hub can publish before Desk's first
+    // filter arrives. No UI frame or new filter request intervenes.
+    let mut directory = ev_live::Directory::new();
+    directory.relist(
+        &"alpha".into(),
+        &[
+            question,
+            summary("alpha", "closed", SessionStatus::Closed, NOW),
+            closed_child,
+        ],
+    );
+    let slot = rig.desk().hub().directory();
+    slot.publish(directory.snapshot());
+    let initial = slot.load();
+    assert!(!initial.filter.hide_closed);
+    assert!(
+        initial
+            .shown
+            .iter()
+            .any(|row| row.summary.key.id.as_ref() == "closed")
+    );
+
+    rig.cmd('j', code::J);
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "question"))
+    );
+}
+
+#[test]
 fn next_needing_hidden_parent_uses_descendant_attention_and_excludes_closed_branches() {
     let mut child = child_of("parent", "waiting-child", SEPTEMBER);
     child.status = SessionStatus::Approval;
