@@ -1774,6 +1774,17 @@ impl Desk {
             );
         });
         if ui.presentation_visible() {
+            let dispatch_pull = |machine, ticket, request| {
+                let inbox = Arc::clone(&self.inbox);
+                let waker = self.cx.waker.clone();
+                self.wiring
+                    .hub()
+                    .github_pulls(machine, request, move |answer| {
+                        // prepare the bodies beside the decode, off the ui thread
+                        let answer = PullsAnswer::prepare(answer);
+                        inbox.push(Mail::Pulls(serial, ticket, Box::new(answer)), &waker);
+                    });
+            };
             if review.pull.is_some() {
                 let next = |review: &mut Review, write: bool| {
                     let ticket = review.ticket + 1;
@@ -1791,18 +1802,7 @@ impl Desk {
                     .into_iter()
                     .flatten()
                 {
-                    let inbox = Arc::clone(&self.inbox);
-                    let waker = self.cx.waker.clone();
-                    self.wiring.hub().github_pulls(
-                        Arc::clone(&review.machine),
-                        request,
-                        move |answer| {
-                            // the bodies are derived here, beside the decode:
-                            // the frame that adopts them only draws
-                            let answer = PullsAnswer::prepare(answer);
-                            inbox.push(Mail::Pulls(serial, ticket, Box::new(answer)), &waker);
-                        },
-                    );
+                    dispatch_pull(Arc::clone(&review.machine), ticket, request);
                 }
             } else {
                 let live = review.live_queries(ui);
@@ -1827,18 +1827,7 @@ impl Desk {
                     let ticket = review.ticket + 1;
                     if let Some(request) = review.pulls.request(ui, &review.root, ticket) {
                         review.ticket = ticket;
-                        let inbox = Arc::clone(&self.inbox);
-                        let waker = self.cx.waker.clone();
-                        self.wiring.hub().github_pulls(
-                            Arc::clone(&review.machine),
-                            request,
-                            move |answer| {
-                                // the bodies are derived here, beside the
-                                // decode: the frame that adopts them only draws
-                                let answer = PullsAnswer::prepare(answer);
-                                inbox.push(Mail::Pulls(serial, ticket, Box::new(answer)), &waker);
-                            },
-                        );
+                        dispatch_pull(Arc::clone(&review.machine), ticket, request);
                     }
                 }
             }
