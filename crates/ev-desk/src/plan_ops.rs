@@ -25,7 +25,7 @@ use crate::app::Desk;
 use crate::chrome::composer;
 use crate::chrome::plan::{Act, View};
 use crate::slash::{Command, Stand};
-use crate::slash_ops::capitalized;
+use crate::text::capitalized;
 use crate::wiring::Mail;
 
 /// What Implement says when work of the reader's is pending.

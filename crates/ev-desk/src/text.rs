@@ -55,6 +55,14 @@ pub fn baseline_offset(shaper: &dyn Shaper, line: &TextStyle, other: &TextStyle)
     base(line) - base(other)
 }
 
+/// `text` with its first letter in capitals.
+pub(crate) fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 /// The first line of `text`: titles and hints are one line.
 pub fn first_line(text: &str) -> &str {
     text.split(['\n', '\r']).next().unwrap_or("")

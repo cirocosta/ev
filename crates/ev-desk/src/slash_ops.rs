@@ -17,6 +17,7 @@ use crate::app::Desk;
 use crate::chrome::composer::{self, Aim};
 use crate::panes::Resource;
 use crate::slash::Command;
+use crate::text::capitalized;
 
 // the places of a session's views in its menu
 const FILES: usize = 0;
@@ -333,13 +334,4 @@ impl Desk {
             self.open_view_in(origin, &key, view);
         }
     }
-}
-
-/// `text` with its first letter in capitals.
-pub(crate) fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
 }

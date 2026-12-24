@@ -24,6 +24,7 @@ use crate::{
         page_shell::typed,
     },
     icons::{self, Icon, Mark},
+    text::capitalized,
     theme::{Styles, Type, icon, radius, role, space},
 };
 
@@ -189,14 +190,6 @@ fn standing(state: Option<&str>, base: &str) -> (Merge, Option<Line>) {
         Some("blocked") => held("Reviews or checks required by the branch are missing".into()),
         _ => (Merge::Ready, None),
     }
-}
-
-/// The server's words, as a sentence of the card.
-fn capitalized(words: &str) -> String {
-    let mut rest = words.chars();
-    rest.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(rest).collect()
-    })
 }
 
 /// The write on its way, or whose reply was lost.

@@ -218,7 +218,7 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
             _ if a.reason.trim().is_empty() => ("Denied", slots::FAILED),
             Decision::Denied => ("", slots::FAINT),
         };
-        let reason = crate::slash_ops::capitalized(a.reason.trim());
+        let reason = crate::text::capitalized(a.reason.trim());
         let said = if word.is_empty() {
             reason.as_str()
         } else {
@@ -364,7 +364,7 @@ fn asked_count(q: &QuestionRow) -> String {
 
 fn withdrawn(q: &QuestionRow) -> String {
     let reason = q.reason.trim();
-    crate::slash_ops::capitalized(if reason.is_empty() {
+    crate::text::capitalized(if reason.is_empty() {
         "not answered"
     } else {
         reason
