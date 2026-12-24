@@ -444,6 +444,8 @@ pub struct Composer {
     error: Option<String>,
     /// What the reader chose for the question that waits.
     pub form: answer::Form,
+    /// When the reader last typed with this pane in command.
+    typed_at: Option<ev_host::Time>,
     /// The client that controls the session when it is not this one.
     other: Option<String>,
     seen_controller: String,
@@ -2544,9 +2546,25 @@ const MOVED_ON: &str = "This conversation has moved on.";
 pub(crate) const GOAL_ATTACHMENTS: &str =
     "Goals cannot include photos. Remove the photos to set a goal, or send them in a message.";
 
+/// A question that comes this soon after a key is not read yet: the next
+/// keys are the rest of a sentence, not letters and a Space that answer it.
+const TYPING: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Gives the question on screen its answer form, and keeps the words of a
-/// card's reply that left the screen unsent.
-fn pair_form(composer: &mut Composer, question: Option<&Question>) {
+/// card's reply that left the screen unsent. A question that interrupts a
+/// sentence does not take the keyboard.
+fn pair_form(ui: &Ui, composer: &mut Composer, question: Option<&Question>, editing: bool) {
+    let now = ui.frame_time().now;
+    // the keys of another pane say nothing about this one, and a question
+    // that comes behind it takes no key
+    let commands = ui.focus_requests_allowed();
+    if commands && ui.events().any(|event| typed(&event.event).is_some()) {
+        composer.typed_at = Some(now);
+    }
+    let opened = |q| (composer.replying.as_deref()).is_some_and(|card| std::ptr::eq(card, q));
+    let interrupts = commands
+        && question.is_some_and(|q| q.id != composer.form.question_id() && !opened(q))
+        && composer.typed_at.is_some_and(|at| now.since(at) < TYPING);
     if question.is_none_or(|q| q.id != composer.form.question_id())
         && let Some(slot @ None) = composer.reply_drafts.get_mut(composer.form.question_id())
     {
@@ -2565,6 +2583,11 @@ fn pair_form(composer: &mut Composer, question: Option<&Question>) {
         composer.form = draft;
     }
     composer.form.track(question);
+    if interrupts && editing {
+        composer.form.leave_keyboard();
+    } else if interrupts && !composer.field.text().trim().is_empty() {
+        composer.form.message_mode = true;
+    }
 }
 
 /// Says that a closed session takes no message. Returns whether "Continue
@@ -2884,7 +2907,8 @@ pub(crate) fn show(
         composer.shell_confirm = None;
         composer.confirm = None;
     }
-    pair_form(composer, view.question);
+    let editing = draft_slot.is_some() && composer.draft.is_some();
+    pair_form(ui, composer, view.question, editing);
     let answer_focus = match (&composer.answered, view.question) {
         (Some(answered), None) => {
             let root = Id::within(

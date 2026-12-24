@@ -147,6 +147,11 @@ impl Form {
         self.focus_options = OptionFocus::Pending;
     }
 
+    /// Leaves the keyboard where it is when the options come on screen.
+    pub(super) fn leave_keyboard(&mut self) {
+        self.focus_options = OptionFocus::None;
+    }
+
     /// The query on screen.
     pub fn step(&self) -> usize {
         self.step

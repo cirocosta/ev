@@ -181,6 +181,9 @@ impl Desk {
                 // the reader asked for it: only now does the composer
                 // become the reply panel and take the keyboard
                 let composer = &mut tab.data.composer;
+                // a place for the form when the panel leaves the screen
+                let drafts = &mut composer.reply_drafts;
+                drafts.entry(card.id.to_string()).or_insert(None);
                 composer.replying = Some(Arc::new(ev_protocol::Question {
                     id: card.id.to_string(),
                     call_id: String::new(),

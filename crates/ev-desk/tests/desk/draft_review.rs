@@ -125,6 +125,8 @@ fn a_question_replaces_vim_and_its_answer_restores_the_dirty_editor() {
         ev_host::Time::default(),
     ));
     rig.pump();
+    // the reader stopped typing: the options take the keyboard
+    rig.script.advance(std::time::Duration::from_secs(3));
     bus.append(&lines[5]);
     rig.settle("the question shows", |desk| {
         desk.feed().is_some_and(|f| f.snapshot().question.is_some())

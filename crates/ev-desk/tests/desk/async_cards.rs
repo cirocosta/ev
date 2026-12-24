@@ -4,6 +4,7 @@
 //! the same operation id once the session reconnects.
 
 use ev_desk::feed::hit::{CardAct, Hit};
+use ev_host::{Event, Key, KeyEvent, KeyState};
 use ev_live::{Command, RequestError, Signal};
 use ev_protocol::async_question::{Action, Status};
 use serde_json::json;
@@ -352,4 +353,81 @@ fn a_held_send_press_cannot_answer_a_different_question() {
         h.entered.try_recv().is_err(),
         "a press on the async card cannot answer the blocking question"
     );
+}
+
+#[test]
+fn message_mode_keeps_the_first_reply_to_a_card() {
+    let dir = tempfile::tempdir().expect("records");
+    let mut h = Cards::new(dir.path());
+    h.post();
+    let row = h.row();
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    h.rig.click_label("Maintainers");
+    h.rig
+        .click_label("Write an answer or add detail to your choice");
+    h.rig.type_text("the release team");
+    h.rig.click_label("Message mode");
+    screen::click_on(&mut h.rig, row, Hit::Card(CardAct::Reply));
+    let form = &h.rig.desk().feed().unwrap().composer.form;
+    assert_eq!(form.field.text(), "the release team");
+    assert_eq!(form.picked(0), [1]);
+}
+
+/// The key, which options take, with the text a message box takes.
+fn press_a(rig: &mut crate::common::Rig) {
+    let mut key = KeyEvent::new(KeyState::Down, Key::char('a'));
+    key.text = Some("a".into());
+    rig.send(Event::Key(key));
+}
+
+/// "a" picks the first option and Space presses Send: the rest of a
+/// sentence must do neither. A pause makes them answers again.
+#[test]
+fn a_question_does_not_take_the_keys_of_a_sentence() {
+    for pause in [false, true] {
+        let dir = tempfile::tempdir().expect("records");
+        let mut h = Cards::new(dir.path());
+        h.rig.desk().focus_composer();
+        h.rig.nudge();
+        h.rig.ready();
+        h.rig.type_text("please ");
+        if pause {
+            h.rig.script.advance(std::time::Duration::from_secs(3));
+        }
+        let queries = crate::common::async_cards::queries();
+        h.publish(
+            "message",
+            "message",
+            json!({"role":"assistant","tool_calls":[
+                {"id":"blocking-call","name":"ask","arguments":{"questions":queries}}]}),
+        );
+        h.publish(
+            "question",
+            "question",
+            json!({"id":"blocking-q","call_id":"blocking-call","questions":queries}),
+        );
+        h.rig.pump();
+        press_a(&mut h.rig);
+        h.rig.pump();
+        let composer = &h.rig.desk().feed().unwrap().composer;
+        let (text, picks): (_, &[usize]) = if pause {
+            ("please ", &[0])
+        } else {
+            ("please a", &[])
+        };
+        assert_eq!(composer.field.text(), text);
+        assert_eq!(composer.form.picked(0), picks);
+        if !pause {
+            h.rig
+                .click_label("Question waiting \u{b7} Resume answering");
+            press_a(&mut h.rig);
+            h.rig.pump();
+            let composer = &h.rig.desk().feed().unwrap().composer;
+            assert_eq!(
+                composer.form.picked(0),
+                [0],
+                "its options have the keyboard"
+            );
+        }
+    }
 }
