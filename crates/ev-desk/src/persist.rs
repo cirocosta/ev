@@ -385,8 +385,8 @@ impl Gate {
     }
 
     /// The background writer, after its snapshot: waits while held.
-    fn pass(&self) {
-        if std::thread::current().name() != Some("persist") {
+    fn pass(&self, has_work: bool) {
+        if !has_work || std::thread::current().name() != Some("persist") {
             return;
         }
         let mut state = self.state();
@@ -973,9 +973,7 @@ fn write_now(
         (seen, workbench)
     };
     #[cfg(test)]
-    if seen.is_some() || workbench.is_some() {
-        shared.gate.pass();
-    }
+    shared.gate.pass(seen.is_some() || workbench.is_some());
     if let Some(bytes) = seen {
         let _ = recorder.put(&records.seen(), bytes);
     }
