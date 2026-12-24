@@ -122,8 +122,10 @@ impl Manager {
     }
 
     /// Read config and passive chapter rows; never load a session or create a directory.
+    /// An assistant that cannot be read is left out with a log line, so that
+    /// one damaged directory does not hide the others.
     pub fn assistant_catalog(&self) -> Result<Vec<CatalogEntry>> {
-        let _guard = lock(&self.assistant_catalog);
+        let mut unreadable = lock(&self.assistant_catalog);
         let root = match self.catalog_root(false) {
             Ok(root) => root,
             Err(error) if error.code == ErrorCode::NotFound => return Ok(Vec::new()),
@@ -138,7 +140,19 @@ impl Manager {
             let Ok(id) = NamedAssistantId::try_from(name.to_owned()) else {
                 continue;
             };
-            configs.push(read_stored(&private_dir(&root, name)?, &id)?.config);
+            match private_dir(&root, name).and_then(|dir| read_stored(&dir, &id)) {
+                Ok(stored) => {
+                    unreadable.remove(&id);
+                    configs.push(stored.config);
+                }
+                // clients poll the catalog: say each reason only once.
+                Err(error) => {
+                    if unreadable.get(&id) != Some(&error.message) {
+                        eprintln!("ev: could not read assistant {id}: {}", error.message);
+                        unreadable.insert(id, error.message);
+                    }
+                }
+            }
         }
         if configs.is_empty() {
             return Ok(Vec::new());

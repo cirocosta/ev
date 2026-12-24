@@ -2,6 +2,7 @@ use super::*;
 use crate::tests::{Script, done, input, wait};
 use ev_protocol::assistants::{CreateAssistant, RenameAssistant, SaveAssistantInstructions};
 use ev_protocol::model::{Message, ToolCall};
+use std::slice;
 use std::sync::atomic::Ordering;
 
 fn request(name: &str, project: Option<String>) -> CreateAssistant {
@@ -197,4 +198,63 @@ fn named_assistants_freeze_prompt_sources_from_execution_until_completion() {
             .text,
         "new named instruction"
     );
+}
+
+#[test]
+fn an_unreadable_assistant_does_not_hide_the_others() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = fixture();
+    let manager = &fixture.manager;
+    let (broken, healthy) = (request("Broken", None), request("Healthy", None));
+    manager.create_assistant(&broken).unwrap();
+    manager.create_assistant(&healthy).unwrap();
+    let listed = || {
+        let catalog = manager.assistant_catalog().unwrap();
+        let mut ids: Vec<_> = catalog.into_iter().map(|entry| entry.config.id).collect();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![broken.id.clone(), healthy.id.clone()];
+    both.sort();
+    assert_eq!(listed(), both);
+
+    // what an editor, a sync tool or a stray chmod leaves behind.
+    let directory = fixture
+        .root
+        .join("config/assistants")
+        .join(broken.id.as_str());
+    let (instructions, manifest) = (
+        directory.join("AGENTS.md"),
+        directory.join("assistant.json"),
+    );
+    let kept = (
+        fs::read(&instructions).unwrap(),
+        fs::read(&manifest).unwrap(),
+    );
+    let mode = |mode| fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
+    let damages: [(&str, &dyn Fn()); 4] = [
+        ("open directory", &|| mode(0o755)),
+        ("oversized instructions", &|| {
+            fs::write(&instructions, vec![b'x'; (64 << 10) + 1]).unwrap();
+        }),
+        ("missing instructions", &|| {
+            fs::remove_file(&instructions).unwrap();
+        }),
+        ("torn manifest", &|| fs::write(&manifest, b"{").unwrap()),
+    ];
+    for (case, damage) in damages {
+        damage();
+        assert_eq!(listed(), slice::from_ref(&healthy.id), "{case}");
+        // skipping it in the list does not make it usable.
+        assert!(
+            manager
+                .open_assistant(SERVER, &broken.id, "desk", Vec::new(), settings)
+                .is_err(),
+            "{case}"
+        );
+        mode(0o700);
+        fs::write(&instructions, &kept.0).unwrap();
+        fs::write(&manifest, &kept.1).unwrap();
+        assert_eq!(listed(), both, "{case} repaired");
+    }
 }
