@@ -50,13 +50,15 @@ pub struct Match {
     pub range: Range<u32>,
 }
 
+type PaintIndex = FxHashMap<u64, (Range<u32>, u32)>;
+
 /// The matches of one scan.
 #[derive(Debug, Default)]
 pub struct MatchSet {
     matches: Vec<Match>,
     /// Each row's matches: the range of `matches` that belongs to it, and
-    /// a hash of their bytes, which the row's paint depends on.
-    by_row: FxHashMap<u64, (Range<u32>, u32)>,
+    /// a paint generation, reused only for identical match ranges.
+    by_row: Arc<PaintIndex>,
     capped: bool,
     /// Tells two sets apart.
     epoch: u64,
@@ -64,23 +66,110 @@ pub struct MatchSet {
 
 static EPOCHS: AtomicU64 = AtomicU64::new(1);
 
+fn same_ranges(a: &[Match], b: &[Match]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.row == b.row && a.range == b.range)
+}
+
+/// Reindex structural changes, keeping an existing generation only for
+/// equal ranges. Reuse the old table allocation shape when it still fits.
+#[allow(clippy::cast_possible_truncation)] // a scan is bounded by CAP
+fn rebuild_paint_index(matches: &[Match], before: Option<&MatchSet>, print: u32) -> PaintIndex {
+    // A drastic shrink should not clone a large old table only to
+    // discard nearly all of it. Match count bounds the new row count.
+    let reuse = before
+        .filter(|old| old.by_row.capacity() <= matches.len().saturating_mul(4).saturating_add(32));
+    let mut by_row = reuse.map_or_else(FxHashMap::default, |old| (*old.by_row).clone());
+    let old_rows = by_row.len();
+    let mut retained = 0;
+    let mut at = 0u32;
+    for group in matches.chunk_by(|a, b| a.row == b.row) {
+        let row = group[0].row;
+        let end = at + group.len() as u32;
+        match by_row.entry(row) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                retained += 1;
+                let (old, old_print) = entry.get_mut();
+                let same = before.is_some_and(|before| {
+                    same_ranges(group, &before.matches[old.start as usize..old.end as usize])
+                });
+                *old = at..end;
+                if !same {
+                    *old_print = print;
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let old_print = if reuse.is_none() {
+                    before.and_then(|before| {
+                        let (old, old_print) = before.by_row.get(&row)?;
+                        same_ranges(group, &before.matches[old.start as usize..old.end as usize])
+                            .then_some(*old_print)
+                    })
+                } else {
+                    None
+                };
+                entry.insert((at..end, old_print.unwrap_or(print)));
+            }
+        }
+        at = end;
+    }
+    if retained != old_rows {
+        by_row.retain(|row, (range, _)| {
+            matches
+                .get(range.start as usize)
+                .is_some_and(|m| m.row == *row)
+        });
+    }
+    if by_row.capacity() > by_row.len().saturating_mul(4).saturating_add(32) {
+        by_row.shrink_to_fit();
+    }
+    by_row
+}
+
 impl MatchSet {
     /// A set of `matches`, which come in row order.
     pub fn new(matches: Vec<Match>, capped: bool) -> Self {
-        let mut by_row: FxHashMap<u64, (Range<u32>, u32)> = FxHashMap::default();
-        for (at, found) in matches.iter().enumerate() {
-            let at = u32::try_from(at).unwrap_or(u32::MAX);
-            let (range, print) = by_row.entry(found.row).or_insert((at..at, 1));
-            range.end = at + 1;
-            for byte in [found.range.start, found.range.end] {
-                *print = (print.rotate_left(5) ^ byte).wrapping_mul(0x9E37_79B1);
+        Self::with_previous(matches, capped, None)
+    }
+
+    /// Retains paint generations only for identical ranges. If the matches
+    /// are unchanged in row order, even their index can be shared.
+    #[allow(clippy::cast_possible_truncation)] // the surface revision is 32 bits
+    pub(crate) fn with_previous(matches: Vec<Match>, capped: bool, before: Option<&Self>) -> Self {
+        let epoch = EPOCHS.fetch_add(1, Ordering::Relaxed);
+        let print = epoch as u32;
+        let by_row = if let Some(before) = before
+            && same_ranges(&matches, &before.matches)
+        {
+            Arc::clone(&before.by_row)
+        } else if let Some(before) = before
+            && matches.len() == before.matches.len()
+            && matches
+                .iter()
+                .zip(&before.matches)
+                .all(|(a, b)| a.row == b.row)
+        {
+            // Same row IDs in the same slots: the lookup ranges are
+            // unchanged. Copy the table only when a row's marks differ.
+            let mut by_row = (*before.by_row).clone();
+            for (a, b) in matches.iter().zip(&before.matches) {
+                if a.range != b.range
+                    && let Some((_, old_print)) = by_row.get_mut(&a.row)
+                {
+                    *old_print = print;
+                }
             }
-        }
+            Arc::new(by_row)
+        } else {
+            Arc::new(rebuild_paint_index(&matches, before, print))
+        };
         Self {
             matches,
             by_row,
             capped,
-            epoch: EPOCHS.fetch_add(1, Ordering::Relaxed),
+            epoch,
         }
     }
 
@@ -194,8 +283,8 @@ impl Found {
         })
     }
 
-    /// A number that differs whenever what the row paints of the search
-    /// does, and only then: a new scan with the same matches keeps it.
+    /// The row's paint stamp, combining its range generation and the
+    /// active match's ordinal. Equal range sets keep their generation.
     pub fn print(&self) -> u32 {
         let current = self
             .current
@@ -203,7 +292,7 @@ impl Found {
             .map_or(0, |at| {
                 u32::try_from(at - self.first).map_or(u32::MAX, |n| n + 1)
             });
-        self.print ^ current.wrapping_mul(0x85EB_CA6B)
+        self.print.wrapping_mul(0x9E37_79B1) ^ current.wrapping_mul(0x85EB_CA6B)
     }
 }
 
@@ -357,6 +446,7 @@ impl Search {
         self.scanning = true;
         self.recount();
         let (generation, query) = (self.generation, query.to_owned());
+        let before = (refresh && !self.set.is_empty()).then(|| Arc::clone(&self.set));
         let (cancel, shared, waker) = (
             Arc::clone(&self.cancel),
             Arc::clone(&self.shared),
@@ -369,7 +459,14 @@ impl Search {
         let spawned = std::thread::Builder::new()
             .name("feed-search".into())
             .spawn(move || {
-                if let Some(set) = find::scan(&rows, &query, CAP, &cancel, &shared.scanned) {
+                if let Some(set) = find::scan(
+                    &rows,
+                    &query,
+                    CAP,
+                    &cancel,
+                    &shared.scanned,
+                    before.as_deref(),
+                ) {
                     #[cfg(test)]
                     if let Some(hook) = &hook {
                         hook(generation);
@@ -665,6 +762,92 @@ mod tests {
     fn selected(search: &Search) -> Option<(u64, Range<u32>)> {
         let found = search.set().get(search.current()?)?;
         Some((found.row, found.range.clone()))
+    }
+
+    #[test]
+    fn changed_ranges_get_a_new_paint_generation_and_unchanged_ranges_keep_it() {
+        let m = |row, index, start| Match {
+            row,
+            index,
+            range: start..start + 3,
+        };
+        let before = Arc::new(MatchSet::new(
+            vec![m(1, 0, 820), m(1, 0, 976), m(2, 1, 7)],
+            false,
+        ));
+        let after = MatchSet::with_previous(
+            vec![m(3, 0, 2), m(1, 1, 629), m(1, 1, 699), m(2, 2, 7)],
+            false,
+            Some(&before),
+        );
+        let old = Look {
+            set: before,
+            current: Some(2),
+        };
+        let new = Look {
+            set: Arc::new(after),
+            current: Some(3),
+        };
+        assert_ne!(
+            Found::of(&old, 1).unwrap().print(),
+            Found::of(&new, 1).unwrap().print()
+        );
+        assert_eq!(
+            Found::of(&old, 2).unwrap().print(),
+            Found::of(&new, 2).unwrap().print()
+        );
+    }
+
+    #[test]
+    fn identical_ranges_share_the_lookup_and_same_shape_changes_touch_only_the_changed_row() {
+        let m = |row, index, start| Match {
+            row,
+            index,
+            range: start..start + 3,
+        };
+        let old = MatchSet::new(vec![m(7, 0, 1), m(8, 1, 2)], false);
+        let same = MatchSet::with_previous(vec![m(7, 6, 1), m(8, 9, 2)], false, Some(&old));
+        assert!(Arc::ptr_eq(&old.by_row, &same.by_row));
+        assert_ne!(old.epoch(), same.epoch());
+        let changed = MatchSet::with_previous(vec![m(7, 6, 3), m(8, 9, 2)], false, Some(&same));
+        assert!(!Arc::ptr_eq(&old.by_row, &changed.by_row));
+        assert_ne!(old.by_row[&7].1, changed.by_row[&7].1);
+        assert_eq!(old.by_row[&8], changed.by_row[&8]);
+    }
+
+    #[test]
+    fn mixed_row_removal_insertion_and_reorder_preserve_only_matching_generations() {
+        let m = |row, index, start| Match {
+            row,
+            index,
+            range: start..start + 3,
+        };
+        let old = MatchSet::new(vec![m(7, 0, 1), m(7, 0, 5), m(8, 1, 2), m(9, 2, 3)], false);
+        let new =
+            MatchSet::with_previous(vec![m(9, 0, 3), m(10, 1, 1), m(7, 2, 5)], false, Some(&old));
+        assert!(new.in_row(8).is_none());
+        assert_eq!(new.by_row.len(), 3);
+        assert_eq!(new.by_row[&9].1, old.by_row[&9].1);
+        assert_ne!(new.by_row[&7].1, old.by_row[&7].1);
+        assert_eq!(new.in_row(7).unwrap().0, 2);
+        assert_eq!(new.in_row(7).unwrap().1, &[m(7, 2, 5)]);
+        assert_eq!(new.in_row(9).unwrap().0, 0);
+        assert_eq!(new.in_row(10).unwrap().0, 1);
+    }
+
+    #[test]
+    fn a_large_shrink_keeps_surviving_paint_generations_without_the_old_capacity() {
+        let m = |row, index| Match {
+            row,
+            index,
+            range: 0..3,
+        };
+        let old = MatchSet::new((0..10_000).map(|n| m(u64::from(n), n)).collect(), false);
+        let new = MatchSet::with_previous(vec![m(7, 0), m(9, 1)], false, Some(&old));
+        assert_eq!(new.by_row.len(), 2);
+        assert!(new.by_row.capacity() < 64);
+        assert_eq!(new.by_row[&7].1, old.by_row[&7].1);
+        assert_eq!(new.by_row[&9].1, old.by_row[&9].1);
     }
 
     #[test]

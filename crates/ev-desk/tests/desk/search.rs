@@ -628,3 +628,82 @@ fn a_selection_is_dragged_on_while_rows_arrive_under_find() {
         Some("alpha beta gamma")
     );
 }
+
+#[test]
+fn search_repaint_distinguishes_colliding_match_ranges() {
+    use ev_desk::theme::slots;
+    use ev_draw::{color::Paint, geom::Rect};
+    // Distinct match ranges with the same MatchSet paint fingerprint.
+    let mut text = vec![b'x'; 1000];
+    for at in [820, 976] {
+        text[at..at + 3].copy_from_slice(b"foo");
+    }
+    for at in [629, 699] {
+        text[at..at + 3].copy_from_slice(b"bar");
+    }
+    let text = String::from_utf8(text).unwrap();
+    let mut rig = Rig::with_journal(&journal(&[("query", &text)]));
+    rig.resize(1200.0, 1000.0);
+    let check = |rig: &mut Rig, bytes: [u32; 4]| -> [bool; 4] {
+        let points = {
+            let feed = rig.desk().feed().unwrap();
+            let id = feed
+                .snapshot()
+                .rows
+                .iter()
+                .find(|r| matches!(&*r.body, RowBody::Text(t) if t.text.as_ref() == text.as_str()))
+                .unwrap()
+                .id
+                .0;
+            let row = feed
+                .view()
+                .surface()
+                .shown_rows()
+                .find(|r| r.id == id)
+                .unwrap();
+            bytes.map(|b| common::text_point(&row, b))
+        };
+        let highlights: Vec<_> = rig
+            .script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .filter(|(inst, _)| {
+                inst.glyph_slot().is_none()
+                    && [
+                        Paint::indexed(slots::MATCH),
+                        Paint::indexed(slots::MATCH_CURRENT),
+                    ]
+                    .contains(&inst.fill_paint())
+            })
+            .map(|(inst, place)| {
+                let r = inst.rect();
+                Rect::new(r.x + place.offset[0], r.y + place.offset[1], r.w, r.h)
+            })
+            .collect();
+        eprintln!("points {points:?}, highlights {highlights:?}");
+        points.map(|p| {
+            highlights
+                .iter()
+                .any(|r| p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h)
+        })
+    };
+    let offsets = [821, 977, 630, 700];
+    search_for(&mut rig, "foo");
+    rig.pump();
+    assert_eq!(
+        check(&mut rig, offsets),
+        [true, true, false, false],
+        "initial paint"
+    );
+    search_for(&mut rig, "bar");
+    rig.pump();
+    // Match count is identical, but the geometry must move to the new query.
+    assert_eq!(rig.desk().feed().unwrap().found(), Some(("bar", 2)));
+    assert_eq!(
+        check(&mut rig, offsets),
+        [false, false, true, true],
+        "changed paint"
+    );
+}

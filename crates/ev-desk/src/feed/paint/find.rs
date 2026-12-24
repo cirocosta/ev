@@ -45,6 +45,7 @@ pub fn scan(
     cap: usize,
     cancel: &AtomicBool,
     scanned: &AtomicU64,
+    before: Option<&MatchSet>,
 ) -> Option<MatchSet> {
     let mut found = Vec::new();
     let mut capped = false;
@@ -72,7 +73,7 @@ pub fn scan(
             }
         }
     }
-    (!cancel.load(Ordering::Relaxed)).then(|| MatchSet::new(found, capped))
+    (!cancel.load(Ordering::Relaxed)).then(|| MatchSet::with_previous(found, capped, before))
 }
 
 #[cfg(test)]
@@ -115,7 +116,7 @@ mod tests {
 
     fn run(rows: &Tree<LiveRow>, query: &str, cap: usize) -> MatchSet {
         let scanned = AtomicU64::new(0);
-        scan(rows, query, cap, &AtomicBool::new(false), &scanned).expect("not cancelled")
+        scan(rows, query, cap, &AtomicBool::new(false), &scanned, None).expect("not cancelled")
     }
 
     #[test]
@@ -166,14 +167,21 @@ mod tests {
         let rows = rows(&texts);
         let scanned = AtomicU64::new(0);
         let cancel = AtomicBool::new(true);
-        assert!(scan(&rows, "text", 100_000, &cancel, &scanned).is_none());
+        assert!(scan(&rows, "text", 100_000, &cancel, &scanned, None).is_none());
         assert!(
             scanned.load(Ordering::Relaxed) < 5_000,
             "it did not read every row after the cancel"
         );
         // and a scan that is not cancelled reads them all
         let scanned = AtomicU64::new(0);
-        let done = scan(&rows, "text", 100_000, &AtomicBool::new(false), &scanned);
+        let done = scan(
+            &rows,
+            "text",
+            100_000,
+            &AtomicBool::new(false),
+            &scanned,
+            None,
+        );
         assert_eq!(done.map(|set| set.len()), Some(5_000));
         assert_eq!(scanned.load(Ordering::Relaxed), 5_000);
     }
