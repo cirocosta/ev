@@ -292,6 +292,8 @@ pub struct SessionSnap {
     pub latest_user_row: Option<RowId>,
     /// Rises by one on every `Reset`: rows and ids may all be new.
     pub reset_epoch: u64,
+    /// The reset epoch that produced these rows, unchanged while retained.
+    pub rows_epoch: u64,
     /// Counts the snapshots this follow built, so a reader can tell two
     /// apart.
     pub generation: u64,
@@ -436,6 +438,7 @@ impl SessionSnap {
             parent: None,
             latest_user_row: None,
             reset_epoch: 0,
+            rows_epoch: 0,
             generation: 0,
             changes: Arc::from([]),
             prev_generation: 0,
@@ -1327,6 +1330,7 @@ impl Folder {
             parent: self.parent(prev.and_then(|p| p.parent.as_ref())),
             latest_user_row: self.index.latest_user_row(&self.transcript, &self.rows),
             reset_epoch: self.reset_epoch,
+            rows_epoch: self.reset_epoch,
             generation: self.generation,
             changes,
             prev_generation,

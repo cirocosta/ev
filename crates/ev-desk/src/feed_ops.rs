@@ -762,7 +762,9 @@ impl Desk {
         let Some(row) = tab.data.row(index).filter(|r| r.id.0 == id) else {
             return;
         };
-        if !matches!(&*row.body, RowBody::Child(_)) {
+        if !matches!(&*row.body, RowBody::Child(_))
+            || tab.data.snapshot().rows_epoch != tab.data.slot().load().reset_epoch
+        {
             return;
         }
         let open = !tab.data.inline_open.contains(&id);

@@ -141,6 +141,43 @@ fn a_click_on_a_child_row_opens_the_child_in_place_and_a_second_closes_it() {
     });
 }
 
+#[test]
+fn retained_child_rows_cannot_be_opened_during_reset_replay() {
+    use common::connection_display::{Harness, live};
+    use ev_desk::staged_feed::ID;
+    use ev_live::{Signal, Status};
+
+    let (journal, _) = parent(ID, "");
+    let events = || {
+        journal
+            .lines()
+            .map(|line| Signal::Event(Box::new(serde_json::from_str(line).expect("event"))))
+    };
+    let mut initial = vec![Signal::Connected];
+    initial.extend(events());
+    initial.push(live());
+    let mut h = Harness::with_initial(initial, |s| s.status == Status::Live && s.seq == 6);
+
+    h.send(vec![Signal::Reset], |s| s.reset_epoch == 1);
+    h.rig.settle("the feed shows its retained rows", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().reset_epoch == 1)
+    });
+    let (index, id) = child_row(&mut h.rig, 0);
+    h.rig.desk().toggle_inline_child(index, id);
+    assert!(!h.rig.desk().feed().unwrap().inline_open.contains(&id));
+
+    let mut replay: Vec<_> = events().collect();
+    replay.push(live());
+    h.send(replay, |s| s.status == Status::Live && s.seq == 6);
+    h.rig.settle("the feed shows its replayed rows", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().status == Status::Live)
+    });
+    let (index, id) = child_row(&mut h.rig, 0);
+    h.rig.desk().toggle_inline_child(index, id);
+    assert!(h.rig.desk().feed().unwrap().inline_open.contains(&id));
+}
+
 fn picture_journal(id: &str, reference: &str) -> String {
     [
         line(1, "session", &json!({"id": id, "cwd": "/w"})),
