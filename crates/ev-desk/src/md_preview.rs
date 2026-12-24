@@ -1200,10 +1200,7 @@ impl MdPreview {
         let Some(search) = &self.search else {
             return;
         };
-        let look = Look {
-            set: Arc::clone(search.set()),
-            current: search.current(),
-        };
+        let look = Look::new(Arc::clone(search.set()), search.current());
         let feed = self.list.feed().with_look(Some(look));
         let near = self.near();
         self.refresh(feed, &near);

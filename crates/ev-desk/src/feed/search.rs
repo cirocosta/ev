@@ -274,6 +274,12 @@ impl Look {
         }
     }
 
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.set, &other.set)
+            && self.current == other.current
+            && self.active_stamp == other.active_stamp
+    }
+
     fn active_identity(&self) -> Option<(u64, u32, usize)> {
         let at = self.current?;
         let row = self.set.get(at)?.row;

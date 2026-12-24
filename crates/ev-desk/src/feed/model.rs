@@ -665,7 +665,7 @@ impl FeedList {
             && Arc::ptr_eq(&self.waits, &other.waits)
             && match (&self.look, &other.look) {
                 (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(&a.set, &b.set) && a.current == b.current,
+                (Some(a), Some(b)) => a.same(b),
                 _ => false,
             }
     }
