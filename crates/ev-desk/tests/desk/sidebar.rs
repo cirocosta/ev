@@ -792,7 +792,25 @@ fn next_needing_hidden_parent_uses_descendant_attention_and_excludes_closed_bran
     rig.click_label("Search sessions");
     rig.type_text("visible");
     rig.settle("the hub filtered", |desk| desk.sidebar().len() == 1);
-    for next in ["parent", "question", "result", "parent"] {
+    rig.cmd('j', code::J);
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "parent"))
+    );
+    rig.desk()
+        .open_session(&SessionKey::new("alpha", "waiting-child"));
+    rig.pump();
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "waiting-child"))
+    );
+    // The child belongs to the parent's row in the cycle. Hide both again.
+    rig.click_label("Search sessions");
+    rig.type_text("visible");
+    rig.settle("the current tree is hidden", |desk| {
+        desk.sidebar().len() == 1
+    });
+    for next in ["question", "result", "parent"] {
         rig.cmd('j', code::J);
         assert_eq!(
             rig.desk().active_key(),
