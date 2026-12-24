@@ -87,7 +87,7 @@ files or Git review; record which server and checkout were used.
 For a layout or latency investigation, use a reproducible showcase
 pose. `ev-view showcase --auto` runs scripted poses; set
 `EV_DESK_LAYOUT=DIR` to keep the layout dump. Use
-`ev-view perf --help` to choose a focused case. A hang on an iPhone
+`ev-view perf --list` to choose a focused case. A hang on an iPhone
 needs a native Release trace; the [iOS guide](docs/ios.md) links the
 fixture and live-device workflows.
 
