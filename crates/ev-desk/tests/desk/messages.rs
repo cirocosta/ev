@@ -628,6 +628,7 @@ fn a_copied_answer_keeps_its_code_links_and_tables() {
         "```text\n{code}\n```\n\n\
          ````markdown\nrun:\n\n```sh\nls\n```\n````\n\n\
          see [the **user** guide](https://example.com/g) first\n\n\
+         1. run\n\n   ```sh\n   ls\n\n   pwd\n   ```\n\n2. read\n   - nested\n     1. deep\n\n\
          | name | size | at |\n| :--- | ---: | :---: |\n| a | 1 | b |"
     );
     let mut rig = Rig::with_journal(&journal(&[("go", &answer)]));

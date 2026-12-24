@@ -290,6 +290,8 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
         .collect();
     let mut out = String::new();
     let mut fence = String::new();
+    // where the content of the open list items starts, outermost first
+    let mut columns: Vec<usize> = Vec::new();
     for (at, block) in blocks.iter().enumerate() {
         if at > 0 {
             out.push_str(if role == Role::User {
@@ -311,6 +313,7 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
         {
             fence = fence_of(&blocks[at..]);
         }
+        let from = out.len();
         markdown(block, &fence, &mut out);
         match &block.kind {
             // a table's separator row follows its header
@@ -338,8 +341,40 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
             }
             _ => {}
         }
+        let column = column_of(block, &mut columns);
+        if column > 0 {
+            indent(&mut out, from, column);
+        }
     }
     out.trim().to_owned()
+}
+
+/// The column a block starts at: that of the content of the list item it
+/// is in. `columns` holds those of the open items and is brought up to date.
+fn column_of(block: &TextBlock, columns: &mut Vec<usize>) -> usize {
+    let BlockKind::ListItem { ordered, level, .. } = block.kind else {
+        columns.truncate(usize::from(block.indent));
+        return columns.last().copied().unwrap_or(0);
+    };
+    columns.truncate(usize::from(level));
+    let column = columns.last().copied().unwrap_or(0);
+    let marker = ordered.map_or(2, |n| n.to_string().len() + 2);
+    columns.push(column + marker);
+    column
+}
+
+/// Moves the lines of `out` after the byte `from` right by `column`.
+fn indent(out: &mut String, from: usize, column: usize) {
+    let text = out.split_off(from);
+    for (at, line) in text.split('\n').enumerate() {
+        if at > 0 {
+            out.push('\n');
+        }
+        if !line.is_empty() {
+            out.extend(std::iter::repeat_n(' ', column));
+        }
+        out.push_str(line);
+    }
 }
 
 /// True for a later chunk of a code block that several rows show.
@@ -380,12 +415,7 @@ fn separator(prev: &TextBlock, next: &TextBlock) -> &'static str {
 /// One block as Markdown, a code block between lines of `fence`.
 fn markdown(block: &TextBlock, fence: &str, out: &mut String) {
     match &block.kind {
-        BlockKind::Paragraph => {
-            for _ in 0..block.indent {
-                out.push_str("  ");
-            }
-            inline(block, 0..block.text.len(), out);
-        }
+        BlockKind::Paragraph => inline(block, 0..block.text.len(), out),
         BlockKind::Heading(level) => {
             for _ in 0..(*level).max(1) {
                 out.push('#');
@@ -401,14 +431,7 @@ fn markdown(block: &TextBlock, fence: &str, out: &mut String) {
             }
             out.push_str(&block.text);
         }
-        BlockKind::ListItem {
-            ordered,
-            task,
-            level,
-        } => {
-            for _ in 0..*level {
-                out.push_str("  ");
-            }
+        BlockKind::ListItem { ordered, task, .. } => {
             match ordered {
                 Some(n) => {
                     let _ = write!(out, "{n}. ");
