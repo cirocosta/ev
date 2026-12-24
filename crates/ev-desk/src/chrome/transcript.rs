@@ -4,9 +4,9 @@
 //! Two lists of one selection. **Context** is one request, as an ordered
 //! list of what it had, then what it could have had and did not. **Journal**
 //! is every line, with what it is to that request. The selected line shows
-//! beside the list, or under it in a narrow pane, as words or as JSON. The
-//! lines are the journal's own bytes, and what a request had comes from the
-//! server's fold ([`ev_live::journal`]): the page works nothing out itself.
+//! below the list, as words or as JSON. The lines are the journal's own
+//! bytes, and what a request had comes from the server's fold
+//! ([`ev_live::journal`]): the page works nothing out itself.
 
 mod detail;
 mod rows;
@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 
 use ev_draw::color::Paint;
 use ev_draw::geom::Point;
-use ev_host::{Event, Key, KeyState, Modifiers};
+use ev_host::{Cursor, Event, Key, KeyState, Modifiers};
 use ev_live::SessionKey;
 use ev_live::journal::{self, Journal, JournalPage, JournalReader, Mark, bytes_text, grouped};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, TextFieldState, Ui};
@@ -28,8 +28,10 @@ use crate::icons::{FloatMarks, Icon, Mark as IconMark};
 use crate::theme::{Styles, Type, bleed, height, role, space};
 use rows::{ROW, Row};
 
-/// A pane this wide has the line beside the list.
-const WIDE: f32 = 860.0;
+const SPLITTER: f32 = 11.0;
+const LIST_MIN: f32 = 3.0 * ROW + 2.0 * space::S8;
+const DETAIL_MIN: f32 = 176.0;
+const DETAIL_INITIAL: f32 = 224.0;
 /// The page's text edge.
 const EDGE: f32 = space::S16;
 /// The strip of requests: a bar for each, or for a few that follow each
@@ -153,8 +155,12 @@ pub struct Page {
     find: Option<Find>,
     /// The find field's words, in lower case.
     query: String,
-    /// The height the list had, to keep the pick in it when it changes.
+    /// The viewport used to declare the virtual list last frame.
     viewport: f32,
+    /// The reader's chosen height before any viewport clamp.
+    detail_height: f32,
+    /// The displayed height when a splitter drag began.
+    detail_drag: Option<f32>,
     raw: bool,
     whole: bool,
     made: Option<Made>,
@@ -240,6 +246,8 @@ impl Page {
             find: None,
             query: String::new(),
             viewport: 0.0,
+            detail_height: DETAIL_INITIAL,
+            detail_drag: None,
             raw: false,
             whole: false,
             made: None,
@@ -428,7 +436,7 @@ impl Page {
         self.request
     }
 
-    /// The line that shows beside the list.
+    /// The line that shows below the list.
     pub fn picked(&self) -> Option<u64> {
         self.picked.map(|(seq, _)| seq)
     }
@@ -836,60 +844,53 @@ pub fn show(
         header(ui, styles, marks, page, width);
         // what the header chose shows in this frame
         page.make();
-        rule(ui, "head-line", true);
+        rule(ui, "head-line");
         // a filter or a search with nothing in it keeps its controls
         let lines = page.lens == Lens::Journal && !page.journal.lines().is_empty();
         if page.rows.is_empty() && !lines {
+            page.detail_drag = None;
             empty(ui, styles, page, &mut out);
             return;
         }
         failed(ui, styles, page, &mut out);
-        let wide = width >= WIDE;
-        let body = if wide { Style::row() } else { Style::column() };
-        ui.container(
-            Id::new("transcript-body"),
-            &body.size(Sizing::GROW, Sizing::GROW),
-            |ui| {
-                // under the list the line is as tall as it needs, to half
-                let cap = (!wide).then(|| {
-                    let room = ui
-                        .rect(Id::new("transcript-body"))
-                        .map_or(400.0, |rect| rect.h);
-                    (room * 0.5).floor()
-                });
-                let side_width = if wide { (width * 0.46).floor() } else { width };
-                let side = if wide {
-                    Style::column().size(Sizing::Fixed(side_width), Sizing::GROW)
-                } else {
-                    Style::column().size(Sizing::GROW, Sizing::GROW)
-                };
-                ui.container(Id::new("transcript-side"), &side, |ui| {
-                    if page.lens == Lens::Journal {
-                        filters(ui, styles, page);
-                        page.make();
-                    }
-                    let room = Style::column().size(Sizing::GROW, Sizing::GROW);
-                    ui.container(Id::new("found"), &room, |ui| {
-                        // the find bar floats in a strip of its own
-                        if page.find.is_some() {
-                            let strip = Sizing::Fixed(search::REVEAL_INSET);
-                            ui.spacer(Sizing::Fixed(0.0), strip);
-                        }
-                        list(ui, styles, page, &mut out);
-                    });
-                    // the bar is clipped by all under the filters, so that
-                    // its shadow has room
-                    find(ui, styles, floats, page, side_width);
-                    page.make();
-                });
-                if page.rows.iter().all(|row| row.pick().is_none()) {
-                    return;
-                }
-                rule(ui, "side-line", !wide);
-                page.describe();
-                detail::show(ui, styles, marks, page, cap, &mut out);
+        let body = Id::new("transcript-body");
+        let room = ui.rect(body).map_or_else(
+            || {
+                ui.request_frame();
+                0.0
             },
+            |rect| rect.h,
         );
+        let fill = Style::column().size(Sizing::GROW, Sizing::GROW).clip();
+        ui.container(body, &fill, |ui| {
+            let side = Style::column().size(Sizing::GROW, Sizing::GROW);
+            ui.container(Id::new("transcript-side"), &side, |ui| {
+                if page.lens == Lens::Journal {
+                    filters(ui, styles, page);
+                    page.make();
+                }
+                let room = Style::column().size(Sizing::GROW, Sizing::GROW);
+                ui.container(Id::new("found"), &room, |ui| {
+                    // the find bar floats in a strip of its own
+                    if page.find.is_some() {
+                        let strip = Sizing::Fixed(search::REVEAL_INSET);
+                        ui.spacer(Sizing::Fixed(0.0), strip);
+                    }
+                    list(ui, styles, page, &mut out);
+                });
+                // the bar is clipped by all under the filters, so that
+                // its shadow has room
+                find(ui, styles, floats, page, width);
+                page.make();
+            });
+            if page.rows.iter().all(|row| row.pick().is_none()) {
+                page.detail_drag = None;
+                return;
+            }
+            let tall = splitter(ui, page, room);
+            page.describe();
+            detail::show(ui, styles, marks, page, tall, &mut out);
+        });
     });
     out
 }
@@ -924,14 +925,54 @@ fn failed(ui: &mut Ui, styles: &Styles, page: &Page, out: &mut Out) {
     });
 }
 
-/// A line between two parts of the page.
-fn rule(ui: &mut Ui, id: &'static str, across: bool) {
-    let style = Style::row().fill(Paint::indexed(role::LINE));
-    let style = if across {
-        style.size(Sizing::GROW, Sizing::Fixed(1.0))
+/// The in-flow grip after the list. Returns the detail's displayed height.
+fn splitter(ui: &mut Ui, page: &mut Page, room: f32) -> f32 {
+    let grip = Id::new("transcript-divider");
+    let controls = if page.lens == Lens::Journal {
+        height::STRIP
     } else {
-        style.size(Sizing::Fixed(1.0), Sizing::GROW)
+        0.0
+    } + if page.find.is_some() {
+        search::REVEAL_INSET
+    } else {
+        0.0
     };
+    let band = (room - controls).clamp(0.0, SPLITTER);
+    let panes = (room - controls - band).max(0.0);
+    // below the combined minima, share the shortage between the panes
+    let min = DETAIL_MIN.min(panes * DETAIL_MIN / (LIST_MIN + DETAIL_MIN));
+    let max = (panes - LIST_MIN).max(min);
+    let mut style = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed((band - 1.0).max(0.0)))
+        .cursor(Cursor::ResizeVertical);
+    if page.detail_drag.is_some() || ui.hovered() == Some(ui.scoped(grip)) {
+        style = style.fill(Paint::indexed(role::FILL_2));
+    }
+    if let Some(drag) = ui.drag_handle(grip, &style).drag() {
+        let displayed = page.detail_height.clamp(min, max);
+        let start = *page.detail_drag.get_or_insert(displayed);
+        let tall = (start + drag.start.y - drag.current.y).clamp(min, max);
+        // A press without movement must not replace a viewport-clamped preference.
+        if tall.to_bits() != displayed.to_bits() {
+            page.detail_height = tall;
+        }
+        if drag.ended {
+            page.detail_drag = None;
+        }
+    } else {
+        page.detail_drag = None;
+    }
+    if band >= 1.0 {
+        rule(ui, "side-line");
+    }
+    page.detail_height.clamp(min, max)
+}
+
+/// A line between two parts of the page.
+fn rule(ui: &mut Ui, id: &'static str) {
+    let style = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(1.0))
+        .fill(Paint::indexed(role::LINE));
     ui.container(Id::new(id), &style, |_| {});
 }
 
@@ -1217,14 +1258,20 @@ fn list(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
     let look = Style::column().size(Sizing::GROW, Sizing::GROW);
     let mut clicked = None;
     ui.control(holder, Role::List, "Lines", &look, |ui, _| {
-        let viewport = ui.rect(node).map_or(ui.input().size.h, |rect| rect.h);
-        if viewport.to_bits() != page.viewport.to_bits() {
+        let measured = ui.rect(node);
+        let viewport = measured.map_or(0.0, |rect| rect.h);
+        let resized = viewport.to_bits() != page.viewport.to_bits();
+        if resized {
+            // Rebuild the visible range without scrolling back to the pick.
             page.viewport = viewport;
-            page.reveal = true;
+            ui.request_frame();
         }
         let most = (page.rows.len() as f32 * ROW + 2.0 * space::S8 - viewport).max(0.0);
         let mut y = ui.scroll_offset_of(node).min(most);
-        if std::mem::take(&mut page.reveal)
+        // An explicit reveal waits for the new split to settle.
+        if measured.is_some()
+            && !resized
+            && std::mem::take(&mut page.reveal)
             && let Some(at) = page.picked_row()
         {
             let top = at as f32 * ROW;

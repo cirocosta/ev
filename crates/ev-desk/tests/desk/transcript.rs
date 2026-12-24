@@ -768,19 +768,161 @@ fn enter_in_find_steps_through_the_matches_around_the_ends() {
     }
 }
 
-#[test]
-fn under_the_list_the_line_is_no_taller_than_it_needs() {
-    let mut rig = transcript(&two_requests(), None);
-    rig.send(ev_host::Event::Resized {
-        size: (620.0, 720.0),
-        scale: 2.0,
-    });
-    for _ in 0..3 {
+fn list_bottom(rig: &Rig) -> f32 {
+    let (_, y, _, h) = rig.rect_of("Lines").expect("presented list");
+    y + h
+}
+
+fn drag_split(rig: &mut Rig, dy: f32) {
+    use ev_host::PointerKind::{Down, Moved, Up};
+
+    let (x, _, w, _) = rig.rect_of("Lines").expect("presented list");
+    let x = x + w / 2.0;
+    let y = list_bottom(rig) + 4.0;
+    rig.left_pointer(Down, (x, y));
+    rig.left_pointer(Moved, (x, y + dy * 0.5));
+    rig.left_pointer(Up, (0.0, y + dy));
+    rig.nudge();
+}
+
+fn splitter_at(width: f32) {
+    let mut rig = transcript(&two_requests(), Some(1));
+    rig.resize(width, 720.0);
+    for lens in [Lens::Context, Lens::Journal] {
+        if lens == Lens::Journal {
+            rig.click_label("Journal");
+            rig.nudge();
+        }
+        assert_eq!(page(&mut rig).lens(), lens);
+        let start = list_bottom(&rig);
+        let (_, _, list_width, _) = rig.rect_of("Lines").unwrap();
+        assert_eq!(list_width > 860.0, width > 860.0);
+        let (_, detail, _, _) = rig.rect_of("Readable").expect("presented detail");
+        assert!(
+            detail > start,
+            "{lens:?} at {width}: detail must be below the list"
+        );
+
+        let pick = page(&mut rig).picked();
+        drag_split(&mut rig, -60.0);
+        let raised = list_bottom(&rig);
+        assert!(
+            (raised - start + 60.0).abs() < 1.0,
+            "upward drag: {start} → {raised}"
+        );
+        drag_split(&mut rig, 40.0);
+        let chosen = list_bottom(&rig);
+        assert!(
+            (chosen - raised - 40.0).abs() < 1.0,
+            "downward drag: {raised} → {chosen}"
+        );
+        assert_eq!(page(&mut rig).picked(), pick);
+
+        let other = {
+            let current = format!("Line {},", pick.unwrap());
+            let (_, top, _, _) = rig.rect_of("Lines").unwrap();
+            let geometry = rig.script.handler().geometry();
+            (0..geometry.len())
+                .filter_map(|at| geometry.node(at))
+                .find(|node| {
+                    let rect = node.rect();
+                    node.label().starts_with("Line ")
+                        && !node.label().starts_with(&current)
+                        && rect.y >= top
+                        && rect.y + rect.h <= chosen
+                })
+                .expect("another visible transcript row")
+                .rect()
+        };
+        rig.click(other.x + other.w / 2.0, other.y + other.h / 2.0);
         rig.nudge();
+        assert_ne!(page(&mut rig).picked(), pick);
+        assert!((list_bottom(&rig) - chosen).abs() < 1.0);
+
+        rig.resize(width, 320.0);
+        let (_, _, _, list) = rig.rect_of("Lines").expect("list at small height");
+        assert!(list > 0.0);
+        rig.resize(width, 720.0);
+        assert!((list_bottom(&rig) - chosen).abs() < 1.0);
+
+        drag_split(&mut rig, -1000.0);
+        let upper = list_bottom(&rig);
+        let (_, _, _, list) = rig.rect_of("Lines").expect("list at upper limit");
+        assert!(
+            list >= 60.0 && upper < chosen,
+            "upper limit: {upper}, list: {list}"
+        );
+        drag_split(&mut rig, 1000.0);
+        let lower = list_bottom(&rig);
+        assert!(lower > chosen && lower < 600.0, "lower limit: {lower}");
+        assert!(shows(&rig, "Copy"), "detail actions remain visible");
+        drag_split(&mut rig, -100.0);
     }
-    let (_, top, _, tall) = rig.rect_of("Lines").expect("the list");
-    let rest = 720.0 - top;
-    assert!(tall > rest * 0.6, "the list has {tall} of {rest}");
+    let chosen = list_bottom(&rig);
+    rig.cmd('f', ev_host::code::F);
+    rig.nudge();
+    rig.type_text("not a fixture line");
+    rig.nudge();
+    assert!(shows(&rig, "No matches"));
+    assert!(!shows(&rig, "Readable"));
+    assert!(
+        list_bottom(&rig) > 719.0,
+        "the list fills the empty detail's space"
+    );
+    rig.key(
+        ev_host::Key::Escape,
+        ev_host::Modifiers::NONE,
+        ev_host::code::ESCAPE,
+    );
+    rig.nudge();
+    assert!((list_bottom(&rig) - chosen).abs() < 1.0);
+}
+
+#[test]
+fn narrow_transcript_stacks_and_resizes_both_lenses() {
+    splitter_at(620.0);
+}
+
+#[test]
+fn wide_transcript_stacks_and_resizes_both_lenses() {
+    splitter_at(1280.0);
+}
+
+#[test]
+fn dragging_the_splitter_does_not_scroll_back_to_the_pick() {
+    use ev_host::{Event, Key, Modifiers, Scroll, ScrollUnit, code};
+
+    let (mut rig, bus) = Rig::with_bus(&two_requests());
+    let key = rig.desk().active_key().cloned().expect("the session");
+    rig.desk().open_transcript(&key, None);
+    rig.resize(620.0, 720.0);
+    read(&mut rig);
+    for seq in 10..=80 {
+        bus.append(&format!(
+            r#"{{"seq":{seq},"time":"2026-10-18T10:01:00Z","type":"input","input":{{"id":"i{seq}","text":"queued line {seq}","mode":"queue"}}}}"#
+        ));
+    }
+    has_line(&mut rig, 80);
+    rig.key(Key::End, Modifiers::NONE, code::END);
+    rig.nudge();
+    assert_eq!(page(&mut rig).picked(), Some(80));
+    let first = |rig: &Rig| {
+        let geometry = rig.script.handler().geometry();
+        (0..geometry.len())
+            .filter_map(|at| geometry.node(at))
+            .find(|node| node.label().starts_with("Line 1,"))
+            .map(|node| node.rect().y)
+    };
+    assert!(first(&rig).is_none(), "the selection starts near the end");
+    let center = rig.center_of("Lines").unwrap();
+    rig.send(Event::Scroll(
+        Scroll::new((0.0, 10_000.0), ScrollUnit::Pixels).with_position((center.x, center.y)),
+    ));
+    rig.nudge();
+    let first_y = first(&rig).expect("manual scroll shows the beginning");
+    drag_split(&mut rig, -60.0);
+    assert_eq!(page(&mut rig).picked(), Some(80));
+    assert!(first(&rig).is_some_and(|y| (y - first_y).abs() < 1.0));
 }
 
 #[test]

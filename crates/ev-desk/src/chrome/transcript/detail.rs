@@ -15,24 +15,20 @@ pub fn show(
     styles: &Styles,
     marks: &mut Vec<IconMark>,
     page: &mut Page,
-    cap: Option<f32>,
+    tall: f32,
     out: &mut Out,
 ) {
-    // under the list it is as tall as it needs; beside it, as the pane
-    let tall = if cap.is_some() {
-        Sizing::FIT
-    } else {
-        Sizing::GROW
-    };
-    let column = Style::column().size(Sizing::GROW, tall).padding(Edges {
-        left: EDGE,
-        right: EDGE,
-        top: space::S4,
-        bottom: EDGE,
-    });
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::Fixed(tall))
+        .clip()
+        .padding(Edges {
+            left: EDGE,
+            right: EDGE,
+            top: space::S4,
+            bottom: EDGE,
+        });
     ui.container(Id::new("transcript-detail"), &column, |ui| {
         let top = Id::new("line-top");
-        let above = ui.rect(top).map_or(80.0, |rect| rect.h);
         let fit = Style::column().size(Sizing::GROW, Sizing::FIT);
         ui.container(top, &fit, |ui| {
             head(ui, styles, page);
@@ -45,9 +41,7 @@ pub fn show(
             acts(ui, styles, marks, page, &label, out);
         });
         ui.spacer(Sizing::Fixed(0.0), Sizing::Fixed(space::S4));
-        // what the pane's padding and the parts above leave of the half
-        let room = cap.map(|cap| cap - above - 2.0 * space::S4 - EDGE);
-        text(ui, styles, page, room);
+        text(ui, styles, page);
     });
 }
 
@@ -127,7 +121,7 @@ fn acts(
 
 /// The text, to read, select and copy, as tall as it is or as the pane.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn text(ui: &mut Ui, styles: &Styles, page: &mut Page, cap: Option<f32>) {
+fn text(ui: &mut Ui, styles: &Styles, page: &mut Page) {
     let shown = &mut page.detail;
     let mut style = TextFieldStyle::from_theme(ui.theme());
     style.fill = Some(Paint::indexed(role::FILL_1));
@@ -139,19 +133,14 @@ fn text(ui: &mut Ui, styles: &Styles, page: &mut Page, cap: Option<f32>) {
     let kind = if shown.prose { Type::PROSE } else { Type::MONO };
     style.text = typed(styles, kind, role::TEXT);
     let holder = Id::new("text-room");
-    let room = cap.unwrap_or_else(|| ui.rect(holder).map_or(200.0, |rect| rect.h));
+    let room = ui.rect(holder).map_or(0.0, |rect| rect.h);
     let lines = ((room - 2.0 * space::S12) / style.text.line_height).floor();
-    style.max_lines = lines.max(3.0) as u32;
+    style.max_lines = lines.max(1.0) as u32;
     // the room is from the frame before: a change takes one more
     if std::mem::replace(&mut shown.lines, style.max_lines) != style.max_lines {
         ui.request_frame();
     }
-    let tall = if cap.is_some() {
-        Sizing::FIT
-    } else {
-        Sizing::GROW
-    };
-    let fill = Style::column().size(Sizing::GROW, tall);
+    let fill = Style::column().size(Sizing::GROW, Sizing::GROW).clip();
     ui.container(holder, &fill, |ui| {
         let r = ui.text_field(Id::new("text"), &mut shown.field, "", &style);
         // the text is for reading and copying: an edit is undone

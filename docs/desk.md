@@ -353,8 +353,8 @@ journal.
   Filter by **All**, **Sent**, or **Not sent**, and use **Cmd-F** to find.
 
 Select a line to read it as **Readable** text or **JSON**, **Copy** it, or **Show in conversation**.
-Claude Code builds its own requests, so **Context** is empty for its sessions; the journal is still
-complete.
+In both views, drag the divider up to make more room for details or down to see more rows.
+Claude Code builds its own requests, so its **Context** is empty; its journal is still complete.
 
 ## Inspect a session and its timeline
 
