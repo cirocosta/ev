@@ -62,6 +62,8 @@ pub enum Answer {
 /// A request of an entry that has not been answered.
 struct Pending {
     generation: u64,
+    /// The entry changed; keep it busy but discard the feedback.
+    changed: bool,
     /// The action it runs, when it is not a mark-read.
     action: Option<String>,
 }
@@ -173,9 +175,31 @@ impl Notices {
         if generation == self.taken {
             return false;
         }
-        self.snap = self.slot.load();
+        let next = self.slot.load();
+        self.forget_changed(&next);
+        self.snap = next;
         self.taken = generation;
         true
+    }
+
+    fn forget_changed(&mut self, next: &Notifications) {
+        fn key(entry: &Entry) -> (&str, &str) {
+            (&entry.machine, &entry.notification.id)
+        }
+        if self.pending.is_empty() && self.failures.is_empty() && self.armed.is_empty() {
+            return;
+        }
+        let current: FxHashMap<_, _> = next.iter().map(|entry| (key(entry), entry)).collect();
+        for old in self.snap.iter() {
+            if current.get(&key(old)).is_none_or(|next| *next != old) {
+                let key = (Arc::clone(&old.machine), old.notification.id.clone());
+                if let Some(pending) = self.pending.get_mut(&key) {
+                    pending.changed = true;
+                }
+                self.failures.remove(&key);
+                self.armed.remove(&key);
+            }
+        }
     }
 
     /// The bell's count.
@@ -403,6 +427,7 @@ impl Desk {
                     (Arc::clone(&machine), id.clone()),
                     Pending {
                         generation,
+                        changed: false,
                         action: None,
                     },
                 );
@@ -449,6 +474,7 @@ impl Desk {
             key,
             Pending {
                 generation,
+                changed: false,
                 action: Some(action.id.clone()),
             },
         );
@@ -496,6 +522,9 @@ impl Desk {
                 continue;
             }
             let pending = self.notices.pending.remove(&key);
+            if pending.as_ref().is_some_and(|p| p.changed) {
+                continue;
+            }
             match answer {
                 Answer::Done => {}
                 Answer::Control => {

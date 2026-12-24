@@ -181,6 +181,12 @@ fn a_failed_mark_read_leaves_the_entry_unread_and_says_why() {
             .is_some(),
         "the card says why"
     );
+    server.upsert(note("a", "updated a", "important", &at(-1), false));
+    rig.until_shown("updated a");
+    assert!(
+        rig.rect_of("Could not mark read: the store is read-only")
+            .is_none()
+    );
 }
 
 #[test]
@@ -217,6 +223,52 @@ fn an_action_runs_on_the_server_and_a_refusal_for_control_arms_it() {
 }
 
 #[test]
+fn an_updated_notification_requires_its_own_confirmation() {
+    let (mut rig, server) = rig(noon(), vec![unread("a", "important")]);
+    wait_badge(&mut rig, "1");
+    open_panel(&mut rig);
+    server.fail_next(RequestError::NotController {
+        controller: "".into(),
+    });
+    rig.click_label("Approve");
+    answered(&mut rig, 1);
+    assert!(rig.rect_of("Click again").is_some());
+    server.upsert(note("b", "an unrelated card", "important", &at(-2), false));
+    rig.until_shown("an unrelated card");
+    assert!(rig.rect_of("Click again").is_some());
+
+    let mut changed = note("a", "updated a", "important", &at(-1), false);
+    changed.state = "s2".into();
+    server.upsert(changed);
+    rig.until_shown("updated a");
+    assert!(rig.rect_of("Click again").is_none());
+    rig.click_label("Approve");
+    answered(&mut rig, 2);
+    let acts = server.acts();
+    assert_eq!(acts[1].state, "s2");
+    assert!(!acts[1].claim);
+}
+
+#[test]
+fn an_updated_notification_does_not_show_an_earlier_read_failure() {
+    let (mut rig, server) = rig(noon(), vec![unread("a", "important")]);
+    wait_badge(&mut rig, "1");
+    open_panel(&mut rig);
+    server.hold(true);
+    server.fail_next(RequestError::new("the store is read-only"));
+    rig.click_label("title a");
+    open_panel(&mut rig);
+    server.upsert(note("a", "updated a", "important", &at(-1), false));
+    rig.until_shown("updated a");
+    server.hold(false);
+    answered(&mut rig, 1);
+    assert!(
+        rig.rect_of("Could not mark read: the store is read-only")
+            .is_none()
+    );
+}
+
+#[test]
 fn a_held_request_is_not_sent_twice() {
     let (mut rig, server) = rig(noon(), vec![unread("a", "important")]);
     wait_badge(&mut rig, "1");
@@ -224,7 +276,8 @@ fn a_held_request_is_not_sent_twice() {
     server.hold(true);
     rig.click_label("Approve");
     rig.settle("the request is pending", |desk| desk.inbox_pending() == 1);
-    rig.pump();
+    server.upsert(note("a", "updated a", "important", &at(-1), false));
+    rig.until_shown("updated a");
     assert!(rig.rect_of("Sending").is_some());
     // the button is disabled while its request is in flight
     if let Some(p) = rig.center_of("Sending") {
