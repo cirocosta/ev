@@ -159,3 +159,47 @@ fn a_relaunch_at_the_end_by_hand_is_not_pulled_along() {
 fn a_relaunch_partway_up_keeps_its_row() {
     relaunched(Left::Partway);
 }
+
+#[test]
+fn a_tab_behind_follows_after_two_relaunches() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = || ev_desk::record::Records::new(dir.path());
+    let launch = |fresh: bool| {
+        let (mut setup, firehose) = ev_desk::showcase::setup(common::calm(), 2);
+        let keys = setup.open.clone();
+        let (persist, restored) = ev_desk::persist::Persist::open(records()).expect("open");
+        setup.persist = Some(persist);
+        setup.restored = restored;
+        if !fresh {
+            setup.open = Vec::new();
+        }
+        firehose.pause_live();
+        (Rig::with_setup(setup, firehose), keys)
+    };
+    let saved_follow = |key: &ev_live::SessionKey| {
+        let (_persist, restored) = ev_desk::persist::Persist::open(records()).expect("open");
+        restored.session(key).follow
+    };
+    let keys = {
+        let (mut rig, keys) = launch(true);
+        for key in &keys {
+            rig.desk().open_session(key);
+            drawn(&mut rig);
+            rig.desk().feed().expect("feed").follow_latest();
+            rig.nudge();
+        }
+        rig.desk().shutdown();
+        keys
+    };
+    assert!(saved_follow(&keys[0]), "tab A was saved following");
+    {
+        let (mut rig, _) = launch(false);
+        drawn(&mut rig);
+        // the reader only types in tab B, which is on screen
+        rig.desk().focus_composer();
+        rig.nudge();
+        rig.type_text("hello");
+        rig.desk().shutdown();
+    }
+    assert!(saved_follow(&keys[0]), "tab A, never shown, still follows");
+}

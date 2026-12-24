@@ -497,6 +497,7 @@ impl Persist {
                         key.clone(),
                         PerSession {
                             anchor: r.view.anchor,
+                            follow: r.view.follow,
                             ..PerSession::default()
                         },
                     )
