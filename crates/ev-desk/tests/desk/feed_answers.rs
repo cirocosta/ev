@@ -318,3 +318,38 @@ fn a_missed_frame_leaves_the_text_until_the_recorded_answer() {
     let rows = answers(&mut rig);
     assert_eq!(painted(&mut rig, rows[0].1).line(), "Hello, world, late");
 }
+
+#[test]
+fn a_narrower_window_does_not_cut_an_answer_that_was_shown_whole() {
+    use ev_ui::surface::Anchor;
+
+    let paragraphs: Vec<String> = (1..=6)
+        .map(|n| format!("Paragraph {n} says a few plain words about the subject at hand here."))
+        .collect();
+    let old = paragraphs.join("\n\n");
+    let later = "a later answer that fills lines of the feed. ".repeat(60);
+    let turns = [("one", &*old), ("two", &*later), ("three", &*later)];
+    let mut rig = Rig::with_journal(&common::journal(&turns));
+    rig.resize(1400.0, 700.0);
+    rig.settle("drawn", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.view().layout().is_some() && !feed.snapshot().rows.is_empty())
+    });
+    rig.nudge();
+    let rows = answers(&mut rig);
+    let (first, fifth) = (rows[0].1, rows[4].1);
+    let feed = rig.desk().feed().expect("feed");
+    feed.view().surface_mut().scroll_to(Anchor::Row {
+        id: first,
+        offset: 0.0,
+    });
+    let shown = |rig: &mut Rig| {
+        rig.nudge();
+        rig.nudge();
+        let rows = screen::shown(rig);
+        rows.iter().any(|r| r.id == fifth && r.rect.h > 0.5)
+    };
+    assert!(shown(&mut rig));
+    rig.resize(640.0, 700.0);
+    assert!(shown(&mut rig), "{}", screen::dump(&mut rig));
+}

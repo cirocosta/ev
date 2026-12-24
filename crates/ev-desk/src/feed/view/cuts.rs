@@ -4,7 +4,7 @@
 //! arrive ([`FeedTab::recut`]). An answer's cut follows from heights, so
 //! it is made after a paint that laid out rows of the answer
 //! ([`FeedTab::judge_answers`]); the latest answer is never cut, and an
-//! answer that was the latest while the reader was here stays open (the
+//! answer that was shown whole while the reader was here stays open (the
 //! reader may be in the middle of it) with its "View less" control.
 //!
 //! A cut is the surface's fold on the message's cut row, with the rows
@@ -175,6 +175,10 @@ impl FeedTab {
                     )
                 }))
             };
+            // narrower, it may be too long: the reader keeps what they saw
+            if cut.is_none() {
+                self.sticky.insert(head);
+            }
             let entries =
                 message::answer_clips(head, ids(), message.len(), cut, self.sticky.contains(&head));
             for (offset, (id, clip)) in entries.enumerate() {
