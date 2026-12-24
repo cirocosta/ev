@@ -297,6 +297,35 @@ impl Picker {
     }
 }
 
+/// What Home holds that was not sent, while its page is away.
+#[derive(Default)]
+pub(crate) struct HomeDraft {
+    text: String,
+    refs: crate::chrome::refs::Refs,
+    labels: String,
+    mentions: Vec<Mention>,
+    pinned: Option<String>,
+    pull: Option<(ev_live::github_pulls::Scope, String)>,
+    aim: Option<Aim>,
+}
+
+impl HomeDraft {
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.aim.is_none()
+    }
+
+    /// Adds words typed elsewhere for a first message, after its own.
+    fn append(&mut self, words: &str) {
+        if words.trim().is_empty() {
+            return;
+        }
+        if !self.text.trim().is_empty() {
+            self.text.push('\n');
+        }
+        self.text.push_str(words);
+    }
+}
+
 /// What the picker's rows are made from: the box's revision, the
 /// mentions, and the generation of the machines.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -317,6 +346,8 @@ struct PickerKey {
 struct LineKey {
     rev: u64,
     machines: u64,
+    /// The pull request's pill is in the box.
+    pull: bool,
     machine: Option<String>,
 }
 
@@ -347,19 +378,52 @@ impl Start {
     }
 
     /// Holds nothing a reader would miss: Home, not the directory page,
-    /// with no words, sources, directory or repository, pinned pull
-    /// request or request on its way. The machine comes from the
+    /// with no words, mode, sources, directory or repository, or
+    /// request on its way. The machine comes from the
     /// sidebar's filters, and comes back with the next Home.
     pub(crate) fn blank(&self) -> bool {
         self.kind == Kind::Home
             && self.message.text().trim().is_empty()
             && self.refs.pills.is_empty()
             && self.prep.is_none()
-            && self.pull.is_none()
+            && self.aim.is_none()
             && self
                 .mentions
                 .iter()
                 .all(|m| m.kind() == MentionKind::Machine)
+    }
+
+    /// The pull request the page was opened for, while its pill is in the
+    /// box.
+    fn pull(&self) -> Option<&(ev_live::github_pulls::Scope, String)> {
+        let pull = self.pull.as_ref()?;
+        let mut pills = self.refs.pills.iter();
+        pills.any(|pill| pill.source.url == pull.1).then_some(pull)
+    }
+
+    fn into_draft(self) -> HomeDraft {
+        HomeDraft {
+            text: self.message.text().to_owned(),
+            refs: self.refs,
+            labels: self.labels.text().to_owned(),
+            mentions: self.mentions,
+            pinned: self.pinned,
+            pull: self.pull,
+            aim: self.aim,
+        }
+    }
+
+    fn restore(&mut self, draft: HomeDraft) {
+        self.message.set_text(&draft.text);
+        // the pills come back with their words; a text that changed since
+        // keeps only the pills it still holds
+        self.refs = draft.refs;
+        self.refs.rejoin(&self.message);
+        self.labels.set_text(&draft.labels);
+        self.mentions = draft.mentions;
+        self.pinned = draft.pinned;
+        self.pull = draft.pull;
+        self.aim = draft.aim;
     }
 
     /// Where the words that are not sent yet begin: after the message of a
@@ -776,12 +840,14 @@ impl Desk {
         if let Some(start) = &mut self.start {
             start.mentions.clear();
             start.rev += 1;
-            start.pinned = Some(scope.machine.to_string());
+            start.pinned = None;
             // the pull request is a pill at the box's start, as if typed
-            start.message.select(0, 0);
-            start.message.insert(&format!("@{url} "));
-            if let Some(region) = start.refs.follow_edits(&start.message) {
-                start.refs.lift(&mut start.message, region);
+            if !start.refs.pills.iter().any(|p| p.source.url == url) {
+                start.message.select(0, 0);
+                start.message.insert(&format!("@{url} "));
+                if let Some(region) = start.refs.follow_edits(&start.message) {
+                    start.refs.lift(&mut start.message, region);
+                }
             }
             start.pull = Some((scope, url));
         }
@@ -884,9 +950,7 @@ impl Desk {
     /// caret at its end: a screenshot's pose.
     pub fn stage_home(&mut self, taken: Vec<Mention>, text: &str) {
         self.start = None;
-        self.start_kept.0.clear();
-        self.home_labels_kept.clear();
-        self.start_context_kept = (Vec::new(), None);
+        self.home_kept = HomeDraft::default();
         self.open_home();
         if let Some(start) = &mut self.start {
             start.mentions = taken;
@@ -1020,26 +1084,9 @@ impl Desk {
             self.drop_start();
             let mut page = Start::new(kind);
             // what was typed and not sent when a page was put away
-            let kept = match kind {
-                Kind::Home => &self.start_kept.0,
-                Kind::Directory => &self.start_kept.1,
-            };
-            if !kept.is_empty() {
-                let field = match kind {
-                    Kind::Home => &mut page.message,
-                    Kind::Directory => &mut page.path,
-                };
-                field.set_text(kept);
-            }
-            if kind == Kind::Home {
-                // the pills come back with their words; a text that changed
-                // since keeps only the pills it still holds
-                page.refs = std::mem::take(&mut self.home_refs_kept);
-                page.refs.rejoin(&page.message);
-                page.labels.set_text(&self.home_labels_kept);
-                let (mentions, pinned) = &self.start_context_kept;
-                page.mentions.clone_from(mentions);
-                page.pinned.clone_from(pinned);
+            match kind {
+                Kind::Home => page.restore(std::mem::take(&mut self.home_kept)),
+                Kind::Directory => page.path.set_text(&self.path_kept),
             }
             self.start = Some(page);
         } else if let Some(start) = &mut self.start {
@@ -1098,26 +1145,16 @@ impl Desk {
         self.start.as_ref().is_some_and(Start::blank) && self.home_images.is_empty()
     }
 
-    pub(crate) fn keep_start_text(&mut self, mut start: Start) {
-        // Home's words are kept even while a session is made of them:
-        // its answer is dropped once the page is gone, so they were not
-        // sent; the directory page's path was
-        if start.prep.is_some() && start.kind == Kind::Directory {
-            if !start.message.text().trim().is_empty() {
-                start.message.text().clone_into(&mut self.start_kept.0);
-            }
-            return;
-        }
+    pub(crate) fn keep_start_text(&mut self, start: Start) {
         match start.kind {
-            Kind::Home => {
-                start.message.text().clone_into(&mut self.start_kept.0);
-                self.home_refs_kept = std::mem::take(&mut start.refs);
-                start.labels.text().clone_into(&mut self.home_labels_kept);
-                if start.pull.is_none() {
-                    self.start_context_kept = (start.mentions.clone(), start.pinned.clone());
-                }
+            // Home's words are kept even while a session is made of them:
+            // its answer is dropped once the page is gone, so they were not
+            // sent
+            Kind::Home => self.home_kept = start.into_draft(),
+            Kind::Directory if start.prep.is_some() => {
+                self.home_kept.append(start.message.text());
             }
-            Kind::Directory => start.path.text().clone_into(&mut self.start_kept.1),
+            Kind::Directory => start.path.text().clone_into(&mut self.path_kept),
         }
     }
 
@@ -1154,7 +1191,7 @@ impl Desk {
                 Mention::Repository(_) => {}
             }
         }
-        if let Some((scope, _)) = &start.pull {
+        if let Some((scope, _)) = start.pull() {
             context.machine = Some(scope.machine.to_string());
         } else if context.machine.is_none() {
             context.machine = start.pinned.clone().or_else(|| self.default_machine());
@@ -1182,8 +1219,9 @@ impl Desk {
                 return;
             }
         };
-        if let Some((scope, url)) = &start.pull
-            && (!scope.route.is_current() || !start.refs.pills.iter().any(|p| p.source.url == *url))
+        if start
+            .pull()
+            .is_some_and(|(scope, _)| !scope.route.is_current())
         {
             self.notify("The pull request target changed. Open it again in Changes.".into());
             return;
@@ -1262,8 +1300,12 @@ impl Desk {
     /// Makes the line above Home's box again when what it says changed.
     fn refresh_line(&self, start: &mut Start) {
         let machines = self.dir_taken;
+        let pull = start.pull().is_some();
         let same = start.made.as_ref().is_some_and(|k| {
-            k.rev == start.rev && k.machines == machines && k.machine == self.filters.machine
+            k.rev == start.rev
+                && k.machines == machines
+                && k.pull == pull
+                && k.machine == self.filters.machine
         });
         if same {
             return;
@@ -1301,6 +1343,7 @@ impl Desk {
         start.made = Some(LineKey {
             rev: start.rev,
             machines,
+            pull,
             machine: self.filters.machine.clone(),
         });
     }
@@ -1836,14 +1879,9 @@ impl Desk {
             uncertain: false,
         };
         let kind = self.start.as_ref().map_or(Kind::Home, |s| s.kind);
-        // sent: nothing is kept for the next page
-        match kind {
-            Kind::Home => {
-                self.start_kept.0.clear();
-                self.home_labels_kept.clear();
-                self.start_context_kept = (Vec::new(), None);
-            }
-            Kind::Directory => self.start_kept.1.clear(),
+        // sent: the path is not kept for the next page
+        if kind == Kind::Directory {
+            self.path_kept.clear();
         }
         // the reader's elements of the draft as it was act on nothing now:
         // a press taken during the launch reaches the window only later,
@@ -1972,9 +2010,9 @@ impl Desk {
             unreachable!()
         };
         prep.failed = None;
+        let (id, machine, create) = (prep.id.clone(), prep.machine.clone(), create.clone());
         pending.step = None;
         pending.since = chrono::Local::now().fixed_offset();
-        let id = prep.id.clone();
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let (updates, wake) = (Arc::clone(&inbox), waker.clone());
         let progress = move |step: &str| {
@@ -1983,16 +2021,10 @@ impl Desk {
         };
         let done = move |answer| inbox.push(Mail::Created(id, answer), &waker);
         let hub = self.wiring.hub();
-        if let Some((scope, _)) = &pending.draft.pull {
-            hub.create_routed_volume_session(scope, create.clone(), progress, done);
+        if let Some((scope, _)) = pending.draft.pull() {
+            hub.create_routed_volume_session(scope, create, progress, done);
         } else {
-            hub.create_volume_session(
-                &prep.machine,
-                pending.route.clone(),
-                create.clone(),
-                progress,
-                done,
-            );
+            hub.create_volume_session(&machine, pending.route.clone(), create, progress, done);
         }
         pending.refresh_feed();
         self.again = true;
@@ -2046,8 +2078,7 @@ impl Desk {
         }
         let route = pending
             .draft
-            .pull
-            .as_ref()
+            .pull()
             .map(|(scope, _)| &scope.route)
             .or(pending.route.as_ref())
             .cloned();
@@ -2346,6 +2377,11 @@ impl Desk {
         use crate::{pages::Page, panes::Resource};
         if self.pages.serial(Page::Home).is_some() {
             self.notify("Close the other New session tab before editing these sources.".into());
+            return;
+        }
+        // these sources take Home's place, and its draft has no other
+        if !self.home_kept.is_empty() || !self.home_images.is_empty() {
+            self.notify("Send or clear the New session draft before editing these sources.".into());
             return;
         }
         let mut pending = self.pending_starts.remove(&serial).expect("pending start");
@@ -3068,9 +3104,7 @@ impl Desk {
                 HomeDid::Back => {
                     // back to the directory page, which asked; what was
                     // typed for the first message waits on Home
-                    if !start.message.text().trim().is_empty() {
-                        start.message.text().clone_into(&mut self.start_kept.0);
-                    }
+                    self.home_kept.append(start.message.text());
                     start.message.clear();
                     start.prep = None;
                     start.focus = true;

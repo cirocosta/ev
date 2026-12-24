@@ -1775,3 +1775,80 @@ fn a_pull_tab_moves_beside_the_inbox() {
         "moving and refocusing the tab reads nothing"
     );
 }
+
+/// The inbox and one pull tab on ssh:beta, beside a local alpha.
+fn pull_on_beta() -> (FakeServer, FakeServer, Rig) {
+    let local = FakeServer::start("alpha");
+    let beta = FakeServer::start("ssh:beta");
+    local.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(beta.path())),
+    ]);
+    repo(&local, "local-only");
+    repo(&beta, "beta-only");
+    let key = SessionKey::new("ssh:beta", ID);
+    let mut config = ClientConfig::new("pull-start-fixture");
+    config.local = Endpoint::Socket(local.path().to_path_buf());
+    let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
+    setup.open = vec![key.clone()];
+    let mut rig = Rig::with_setup(setup, Arc::new(Firehose::new(calm())));
+    rig.resize(1280.0, 720.0);
+    rig.settle("beta is live", |desk| {
+        desk.active_key() == Some(&key)
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot().status == Status::Live && feed.snapshot().events >= 6
+            })
+    });
+    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
+    rig.click_label("Pull Requests");
+    wait_label(&mut rig, "#42 Fix beta-only");
+    click_row(&mut rig, "#42 Fix beta-only");
+    wait_ready(&mut rig);
+    (local, beta, rig)
+}
+
+#[test]
+fn a_pull_session_keeps_its_machine_while_home_is_away() {
+    let (local, beta, mut rig) = pull_on_beta();
+    rig.click_label("Start session");
+    let staged = rig.desk().start_message().unwrap().to_owned();
+    rig.cmd('w', code::W);
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().start_message(), Some(&*staged));
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on ssh:beta");
+    rig.type_text("Address the review");
+    rig.enter(false);
+    rig.settle("a machine is asked", |_| {
+        [&local, &beta]
+            .iter()
+            .any(|machine| !machine.seen_where("POST", CREATE).is_empty())
+    });
+    assert!(local.seen_where("POST", CREATE).is_empty());
+}
+
+#[test]
+fn home_starts_elsewhere_once_the_pull_pill_is_removed() {
+    let (local, beta, mut rig) = pull_on_beta();
+    rig.click_label("Start session");
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on ssh:beta");
+    rig.cmd('a', code::A);
+    rig.type_text("Never mind the review, fix the build");
+    assert_eq!(rig.desk().start_line().unwrap()[0], "Runs on alpha");
+    rig.enter(false);
+    rig.settle("alpha is asked", |_| {
+        !local.seen_where("POST", "/v1/sessions").is_empty()
+    });
+    assert!(beta.seen_where("POST", "/v1/sessions").is_empty());
+}
+
+#[test]
+fn starting_from_a_pull_twice_puts_one_pill() {
+    let (_local, _beta, mut rig) = pull_on_beta();
+    let pull = shown(&mut rig);
+    rig.click_label("Start session");
+    show_view(&mut rig, pull);
+    wait_ready(&mut rig);
+    rig.click_label("Start session");
+    let message = rig.desk().start_message().unwrap().to_owned();
+    assert_eq!(message.matches("beta-only#42").count(), 1, "{message:?}");
+}

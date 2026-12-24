@@ -250,21 +250,16 @@ pub struct Desk {
     pub(crate) assistants: crate::assistant_ops::Assistants,
     /// The generation of the servers' defaults Home last drew.
     pub(crate) defaults_taken: u64,
-    /// What was typed on Home and on the directory page when the page was
-    /// put away, for the page that opens next.
-    pub(crate) start_kept: (String, String),
-    pub(crate) home_labels_kept: String,
-    /// Home's pills, kept with its words while the page is away.
-    pub(crate) home_refs_kept: crate::chrome::refs::Refs,
+    /// Home's draft and the directory page's path while their page is
+    /// away, for the page that opens next.
+    pub(crate) home_kept: crate::start::HomeDraft,
+    pub(crate) path_kept: String,
     /// What a screen reader sees of Home's composer.
     pub(crate) home_semantics: crate::home_semantics::HomeSemantics,
     pub(crate) home_images: crate::chrome::attach::Attachments,
     pub(crate) home_owner: u64,
     pub(crate) home_thumbs: Vec<crate::chrome::chips::Thumb>,
     pub(crate) home_image_notice: Option<String>,
-    /// Home's mentions and the machine its directory was named on, kept
-    /// with its words.
-    pub(crate) start_context_kept: (Vec<crate::mention::Mention>, Option<String>),
     /// Views of a kind this version does not know, read from the records
     /// and written back as they were.
     pub(crate) unknown_views: Vec<crate::record::workbench::OpenView>,
@@ -781,15 +776,13 @@ impl Desk {
             side_machines: Vec::new(),
             assistants: crate::assistant_ops::Assistants::default(),
             defaults_taken: 0,
-            start_kept: (String::new(), String::new()),
-            home_labels_kept: String::new(),
-            home_refs_kept: crate::chrome::refs::Refs::default(),
+            home_kept: crate::start::HomeDraft::default(),
+            path_kept: String::new(),
             home_semantics: crate::home_semantics::HomeSemantics::default(),
             home_images: crate::chrome::attach::Attachments::local(),
             home_owner: crate::attach_ops::home_owner(),
             home_thumbs: Vec::new(),
             home_image_notice: None,
-            start_context_kept: (Vec::new(), None),
             unknown_views: Vec::new(),
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),

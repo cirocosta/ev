@@ -2794,3 +2794,67 @@ fn escape_on_home_closes_an_open_menu_before_the_page() {
     assert!(rig.center_of("Read-only").is_none(), "the menu closed");
     assert_eq!(page(&mut rig), Some("home"), "and the page stays");
 }
+
+#[test]
+fn plan_mode_comes_back_with_the_words() {
+    let (mut rig, _ledger) = rig();
+    rig.type_text("/plan fix the build");
+    assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
+    rig.cmd('w', code::W);
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().start_message(), Some("fix the build"));
+    assert_eq!(rig.desk().start_aim(), Some(Aim::Plan));
+}
+
+#[test]
+fn words_for_a_refused_directory_start_join_homes_draft() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("a long prompt written on Home");
+    rig.desk().open_directory_page();
+    rig.nudge();
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::new("refused"));
+    rig.click_label("Start without a project");
+    rig.until_shown("New session message");
+    rig.settle("refused", |desk| desk.start_failure().is_some());
+    rig.click_label("New session message");
+    rig.type_text("x");
+    // Escape: back to the directory page
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(page(&mut rig), Some("directory"));
+    rig.cmd('n', code::N);
+    assert_eq!(
+        rig.desk().start_message(),
+        Some("a long prompt written on Home\nx")
+    );
+}
+
+#[test]
+fn edit_sources_does_not_replace_a_draft_that_is_put_away() {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    ledger
+        .failures
+        .lock()
+        .unwrap()
+        .push_back(RequestError::new("repository not found"));
+    rig.type_text("@code=git:https://github.com/acme/app.git#main count the files");
+    rig.click_label("Start");
+    rig.settle("the create is asked", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    // while it prepares, another task is written on a new Home and put away
+    rig.cmd('n', code::N);
+    rig.type_text("the other long task");
+    rig.cmd('w', code::W);
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.until_shown("Edit sources");
+    rig.click_label("Edit sources");
+    rig.until_shown("Send or clear the New session draft before editing these sources.");
+    assert_eq!(page(&mut rig), None, "the failed start stays");
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().start_message(), Some("the other long task"));
+}
