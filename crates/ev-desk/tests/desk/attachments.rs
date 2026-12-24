@@ -837,7 +837,9 @@ fn preview_keeps_overview_during_detail_upload_and_discards_a_late_result() {
     assert!(!rig.images.contains(old));
     click_hit(&mut rig, first, Hit::Preview(1));
     release.send(()).unwrap();
-    settle_ready(&mut rig, SHOT2, Variant::Overview);
+    // Ready pixels can precede the worker's wake. Drain the upload and
+    // its notification before pumping the frame whose picture we inspect.
+    assert!(rig.images.wait_idle(Duration::from_secs(5)));
     rig.pump();
     let oversize = rig.desk().preview_overview_key().unwrap();
     assert_ne!(oversize, old);
