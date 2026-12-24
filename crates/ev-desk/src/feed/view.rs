@@ -1135,6 +1135,24 @@ impl FeedTab {
         self.hovered.as_ref().map(|hovered| hovered.head)
     }
 
+    /// The exact recorded answer behind the chip, if it belongs to this journal.
+    pub(crate) fn answer_transcript(&self, head: u64) -> Option<(Id, &str, u64)> {
+        if self.snap.rows_epoch != self.snap.reset_epoch {
+            return None;
+        }
+        let row = self.list.rows().get(self.view.surface().row_index(head)?)?;
+        let RowBody::Text(block) = &*row.body else {
+            return None;
+        };
+        let (incarnation, _) = self.snap.transcript_owner()?;
+        let seq = block.answer_seq?.get();
+        let id = Id::within(Id::new("answer-transcript"), Id::new(incarnation))
+            .with(head)
+            .with(seq)
+            .with(self.snap.rows_epoch);
+        Some((id, incarnation, seq))
+    }
+
     /// Where the text goes on a feed this wide: its left edge and width.
     pub(crate) fn column(&self, width: f32) -> (f32, f32) {
         self.prepare.column(width)

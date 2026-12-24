@@ -288,6 +288,24 @@ impl Page {
         self.settle();
     }
 
+    /// Opens the journal on a recorded answer, even before its page arrives.
+    pub(crate) fn open_line(&mut self, incarnation: String, line: u64, seq: u64) {
+        if self
+            .incarnation
+            .as_ref()
+            .is_some_and(|old| old != &incarnation)
+        {
+            self.restart();
+        }
+        self.incarnation = Some(incarnation);
+        self.open(None, seq);
+        self.filter = Filter::All;
+        self.picked = Some((line, None));
+        self.held = true;
+        self.chose = true;
+        self.reveal = true;
+    }
+
     /// Says why the lines up to `seq` cannot be read, when some are missing
     /// and no read of them is out.
     pub(crate) fn refuse(&mut self, seq: u64, why: &str) {
@@ -405,6 +423,8 @@ impl Page {
             Ok(page) => {
                 if page.is_empty() {
                     self.ended_at = seq;
+                    // Reconcile the selection even when EOF added no rows.
+                    self.made = None;
                 }
                 self.journal.extend(page);
                 if self.doubt.is_none()
@@ -547,8 +567,17 @@ impl Page {
         let listed = self
             .picked
             .is_some_and(|picked| self.rows.iter().any(|row| row.is(picked)));
-        // a list with nothing in it keeps the pick for when it has again
-        if (!stays || !listed) && !self.rows.is_empty() {
+        // An explicit line can still arrive after a failed read is retried.
+        let missing = stays
+            && self.chose
+            && !listed
+            && self.lens == Lens::Journal
+            && self
+                .picked()
+                .is_some_and(|seq| self.journal.line(seq).is_none());
+        let waiting = missing && !matches!(self.load, Load::Ready);
+        // A filtered list with no rows normally keeps its pick.
+        if !waiting && (!stays || !listed) && (!self.rows.is_empty() || missing) {
             let same = self
                 .picked
                 .filter(|_| stays)
@@ -642,6 +671,7 @@ impl Page {
             return;
         }
         let Some(line) = self.journal.line(picked.0) else {
+            self.detail = Detail::default();
             return;
         };
         let request = self.request.and_then(|at| self.journal.requests().get(at));
@@ -887,8 +917,12 @@ pub fn show(
                 page.detail_drag = None;
                 return;
             }
-            let tall = splitter(ui, page, room);
             page.describe();
+            if page.detail.made.is_none() {
+                page.detail_drag = None;
+                return;
+            }
+            let tall = splitter(ui, page, room);
             detail::show(ui, styles, marks, page, tall, &mut out);
         });
     });
@@ -1273,9 +1307,10 @@ fn list(ui: &mut Ui, styles: &Styles, page: &mut Page, out: &mut Out) {
         // An explicit reveal waits for the new split to settle.
         if measured.is_some()
             && !resized
-            && std::mem::take(&mut page.reveal)
+            && page.reveal
             && let Some(at) = page.picked_row()
         {
+            page.reveal = false;
             let top = at as f32 * ROW;
             let low = (top + ROW + 2.0 * space::S8 - viewport).max(0.0);
             // a scroll ends on a row's edge, so that the first one is whole
@@ -1538,6 +1573,83 @@ mod tests {
         page.read(reader, Ok(read), 7);
         assert_eq!(page.request(), Some(1));
         assert_eq!(page.journal.requests()[1].turn, 2);
+    }
+
+    #[test]
+    fn a_journal_line_target_survives_a_partial_read() {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        page.open_line("life".into(), 255, 260);
+        let mut reader = page.take_reader(260).unwrap();
+        let first = reader.read(&lines(1..=250));
+        page.read(reader, Ok(first), 260);
+        page.make();
+        assert_eq!(page.picked(), Some(255));
+        assert_eq!(page.picked_row(), None);
+
+        let mut reader = page.take_reader(260).unwrap();
+        let rest = reader.read(&lines(251..=260));
+        page.read(reader, Ok(rest), 260);
+        page.make();
+        assert_eq!(page.picked(), Some(255));
+        assert!(page.picked_row().is_some());
+        assert!(page.reveal);
+    }
+
+    #[test]
+    fn a_failed_partial_journal_keeps_the_target_until_completion() {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        let mut reader = page.take_reader(310).unwrap();
+        let first = reader.read(&lines(1..=250));
+        page.read(reader, Ok(first), 310);
+        let reader = page.take_reader(310).unwrap();
+        page.read(reader, Err("the next page failed".into()), 310);
+
+        page.open_line("life".into(), 300, 310);
+        page.make();
+        assert_eq!(page.picked(), Some(300));
+        page.resume();
+        let mut reader = page.take_reader(310).unwrap();
+        page.make();
+        assert_eq!(page.picked(), Some(300));
+
+        let end = reader.read(&bytes::Bytes::new());
+        page.read(reader, Ok(end), 310);
+        page.make();
+        assert_eq!(
+            page.picked(),
+            Some(250),
+            "the completed journal lacks line 300"
+        );
+    }
+
+    #[test]
+    fn a_held_journal_page_does_not_leave_the_old_detail_copyable() {
+        let mut page = Page::new(SessionKey::new("m", "s"), None);
+        page.open_line("life".into(), 200, 250);
+        let mut reader = page.take_reader(250).unwrap();
+        let first = reader.read(&lines(1..=250));
+        page.read(reader, Ok(first), 250);
+        page.make();
+        page.describe();
+        assert_eq!(page.detail.text, "reply 200");
+
+        page.open_line("life".into(), 300, 310);
+        let mut reader = page.take_reader(310).unwrap();
+        page.make();
+        page.describe();
+        assert_eq!(page.picked(), Some(300));
+        assert!(
+            page.detail.text.is_empty(),
+            "previous reply is still cached"
+        );
+        assert!(page.detail.made.is_none());
+
+        let rest = reader.read(&lines(251..=310));
+        page.read(reader, Ok(rest), 310);
+        page.make();
+        page.describe();
+        assert_eq!(page.detail.text, "reply 300");
+        assert!(page.reveal);
     }
 
     /// The rows and the words above them, as a comparison takes them.

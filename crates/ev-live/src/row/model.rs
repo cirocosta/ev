@@ -374,8 +374,10 @@ pub struct TextBlock {
     /// A user message that was said in Live Voice, which handed it to the
     /// main thread.
     pub from_voice: bool,
-    /// The first block of a user message: two messages in a row stay two.
+    /// The first block of a message: two messages in a row stay two.
     pub opens: bool,
+    /// The recorded sequence on the first block of an answer in this feed.
+    pub answer_seq: Option<std::num::NonZeroU64>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

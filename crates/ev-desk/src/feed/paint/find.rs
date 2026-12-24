@@ -98,6 +98,7 @@ mod tests {
             interrupted: false,
             from_voice: false,
             opens: false,
+            answer_seq: None,
         }
     }
 

@@ -1,5 +1,5 @@
 //! The controls that appear beside a message while the pointer is on it:
-//! copy, and fork. They float over the feed and never cover a message's
+//! Copy, Fork and, for recorded answers, Transcript. They never cover a message's
 //! text: outside the column's right edge when the window has room for
 //! them, else in the 16 points above the message's first line, aligned
 //! to the column's right edge. A message's rows know nothing of them.
@@ -40,6 +40,12 @@ fn fork_id(head: u64) -> Id {
 /// Activation of the fork button for the message on screen.
 pub fn fork_clicked(ui: &Ui, head: u64) -> bool {
     ui.last_click_order(Id::within(ui.scoped(Id::new(CONTROLS)), fork_id(head)))
+        .is_some()
+}
+
+/// Activation of the Transcript button for the message on screen.
+pub fn transcript_clicked(ui: &Ui, id: Id) -> bool {
+    ui.last_click_order(Id::within(ui.scoped(Id::new(CONTROLS)), id))
         .is_some()
 }
 
@@ -150,6 +156,7 @@ pub fn controls(
     (right, top): (f32, f32),
     head: u64,
     answer: bool,
+    transcript: Option<Id>,
 ) {
     let t = ui.theme();
     let (raised, border) = (t.raised, t.border);
@@ -157,7 +164,12 @@ pub fn controls(
         return;
     };
     let room = area.x + area.w - right;
-    let in_gutter = room >= width(if answer { 2.0 } else { 4.0 }) + 2.0 * AIR;
+    let actions = match (answer, transcript.is_some()) {
+        (true, true) => 3.0,
+        (true, false) => 2.0,
+        (false, _) => 4.0,
+    };
+    let in_gutter = room >= width(actions) + 2.0 * AIR;
     if !in_gutter && top < area.y {
         return;
     }
@@ -211,6 +223,16 @@ pub fn controls(
             Icon::GitFork,
             ACTION,
         );
+        if let Some(id) = transcript {
+            icon_button(
+                ui,
+                marks.marks(),
+                id,
+                "Show answer in Transcript",
+                Icon::FileText,
+                ACTION,
+            );
+        }
         if !answer {
             icon_button(
                 ui,

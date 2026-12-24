@@ -64,18 +64,58 @@ impl Desk {
     /// Opens the Transcript of `key`, or shows the one that is open: on the
     /// context of turn `turn`, or on the journal.
     pub fn open_transcript(&mut self, key: &SessionKey, turn: Option<u32>) {
+        self.open_transcript_at(key, turn, None);
+    }
+
+    pub(crate) fn open_answer_transcript(
+        &mut self,
+        key: &SessionKey,
+        seq: u64,
+        incarnation: String,
+    ) {
+        self.open_transcript_at(key, None, Some((incarnation, seq)));
+    }
+
+    fn open_transcript_at(
+        &mut self,
+        key: &SessionKey,
+        turn: Option<u32>,
+        line: Option<(String, u64)>,
+    ) {
         let session = key.clone();
-        if self.leaves(Some(key), move |desk| desk.open_transcript(&session, turn)) {
+        let target = line.clone();
+        if self.leaves(Some(key), move |desk| {
+            desk.open_transcript_at(&session, turn, target);
+        }) {
             return;
         }
-        let serial = if let Some(serial) = self.views.find_transcript(key) {
-            let seq = self
-                .tabs
-                .find(key)
-                .and_then(|at| self.tabs.get(at))
-                .map_or(0, |tab| tab.data.slot().load().seq);
-            if let Some(page) = self.views.transcript_of_mut(key) {
+        let snap = self
+            .tabs
+            .find(key)
+            .and_then(|at| self.tabs.get(at))
+            .map(|tab| tab.data.slot().load());
+        let seq = snap.as_ref().map_or(0, |snap| snap.seq);
+        if let Some((incarnation, line)) = &line
+            && !snap.as_ref().is_some_and(|snap| {
+                snap.rows_epoch == snap.reset_epoch
+                    && snap.seq >= *line
+                    && snap
+                        .transcript_owner()
+                        .is_some_and(|(actual, _)| actual == incarnation)
+            })
+        {
+            return;
+        }
+        let open = |page: &mut Page| {
+            if let Some((incarnation, line)) = line {
+                page.open_line(incarnation, line, seq);
+            } else {
                 page.open(turn, seq);
+            }
+        };
+        let serial = if let Some(serial) = self.views.find_transcript(key) {
+            if let Some(page) = self.views.transcript_of_mut(key) {
+                open(page);
             }
             serial
         } else {
@@ -88,7 +128,10 @@ impl Desk {
                         .placement(crate::panes::Resource::Session(tab.serial))
                 })
                 .unwrap_or(self.panes.command());
-            let page = Page::new(key.clone(), turn);
+            let mut page = Page::new(key.clone(), turn);
+            if turn.is_none() {
+                open(&mut page);
+            }
             self.push_view_in(origin, key, Body::Transcript(Box::new(page)))
         };
         self.show_view(serial);

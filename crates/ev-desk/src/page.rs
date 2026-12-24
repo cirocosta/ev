@@ -614,6 +614,7 @@ impl Desk {
         let mut turn_act = None;
         let mut setup_act = None;
         let mut fork_at = None;
+        let mut transcript_at = None;
         let command = self
             .tabs
             .get(index)
@@ -705,6 +706,12 @@ impl Desk {
                 {
                     fork_at = Some(head);
                 }
+                if let Some(head) = tab.data.hovered_message()
+                    && let Some((id, incarnation, seq)) = tab.data.answer_transcript(head)
+                    && message::transcript_clicked(ui, id)
+                {
+                    transcript_at = Some((incarnation.to_owned(), seq));
+                }
                 // a prompt's turn actions act on the turn that holds it: the
                 // row above a turn's first prompt, further up for one sent
                 // while the turn ran. walked only on a click
@@ -740,6 +747,7 @@ impl Desk {
                         at,
                         hovered.head,
                         hovered.role == ev_live::row::model::Role::Answer,
+                        tab.data.answer_transcript(hovered.head).map(|(id, _, _)| id),
                     );
                     if let Some(bottom) = tab.data.delegated_bottom(&hovered) {
                         message::delegated(ui, &self.styles, Id::new("feed"), (at.0, bottom), hovered.head);
@@ -805,6 +813,11 @@ impl Desk {
         }
         if let Some(head) = fork_at {
             self.fork_message(index, head);
+        }
+        if let Some((incarnation, seq)) = transcript_at
+            && let Some(key) = self.tabs.get(index).map(|tab| tab.key.clone())
+        {
+            self.open_answer_transcript(&key, seq, incarnation);
         }
         match turn_act {
             Some((message::TurnAct::Context, _, turn)) => {

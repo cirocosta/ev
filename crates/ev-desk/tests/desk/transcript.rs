@@ -98,6 +98,61 @@ fn turn_shown(rig: &mut Rig) -> Option<u32> {
 }
 
 #[test]
+fn the_answer_chip_opens_and_retargets_the_exact_journal_message() {
+    // Two answers in one turn, and a turn end: none is interchangeable.
+    let journal = common::journal(&[("prompt", "first answer")])
+        .replace(r#""seq":6"#, r#""seq":7"#)
+        .lines()
+        .flat_map(|line| {
+            let extra = line
+                .replace("first answer", "second answer")
+                .replace(r#""seq":5"#, r#""seq":6"#);
+            [
+                Some(line.to_owned()),
+                line.contains("first answer").then_some(extra),
+            ]
+            .into_iter()
+            .flatten()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut rig = Rig::with_journal(&journal);
+    let mut shown = None;
+    for (text, seq) in [("first answer", 5), ("second answer", 6)] {
+        click_answer(&mut rig, text);
+        read(&mut rig);
+        assert_eq!(page(&mut rig).lens(), Lens::Journal);
+        assert_eq!(page(&mut rig).picked(), Some(seq));
+        let current = rig.desk().views().shown.expect("shown Transcript");
+        assert_eq!(*shown.get_or_insert(current), current);
+        assert_eq!(rig.desk().views().len(), 1);
+        rig.desk().activate_tab(0);
+        rig.nudge();
+    }
+}
+
+fn click_answer(rig: &mut Rig, text: &str) {
+    let rect = {
+        let feed = rig.desk().feed().expect("conversation");
+        let row = feed
+            .snapshot()
+            .rows
+            .iter()
+            .find(|row| matches!(&*row.body, RowBody::Text(block) if &*block.text == text))
+            .expect("answer row")
+            .id
+            .0;
+        feed.view().surface().row_rect(row).expect("visible answer")
+    };
+    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
+        ev_host::PointerKind::Moved,
+        (rect.x + 100.0, rect.y + rect.h - 6.0),
+    )));
+    rig.pump();
+    rig.click_label("Show answer in Transcript");
+}
+
+#[test]
 fn the_context_control_opens_what_the_turns_first_request_had() {
     let mut rig = Rig::with_journal(&journal());
     assert!(rig.center_of("Transcript").is_none(), "no view before");
@@ -1000,6 +1055,55 @@ fn a_failed_read_of_a_page_with_lines_says_why_and_can_be_retried() {
     rig.click_label("Retry");
     has_line(&mut rig, last + 1);
     assert!(rig.center_of("Retry").is_none(), "nothing left to say");
+}
+
+#[test]
+fn an_answer_target_on_a_failed_journal_is_selected_and_revealed_after_retry() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("prompt", "old answer")]));
+    click_answer(&mut rig, "old answer");
+    read(&mut rig);
+    assert!(shows(&rig, "Copy"));
+    assert!(shows(&rig, "Show in conversation"));
+
+    *bus.unreadable.lock().unwrap() = Some("the next page failed".into());
+    bus.append(&common::more_turns(1, &[("last prompt", "target answer")]));
+    await_label(&mut rig, "Could not read the journal: the next page failed");
+    assert_eq!(page(&mut rig).journal().last_seq(), 6);
+
+    rig.desk().activate_tab(0);
+    rig.settle("the new answer is visible", |desk| {
+        desk.feed().is_some_and(|feed| {
+            let id = feed.snapshot().rows.iter().find_map(|row| {
+                matches!(&*row.body, RowBody::Text(text) if &*text.text == "target answer")
+                    .then_some(row.id.0)
+            });
+            feed.view()
+                .layout()
+                .is_some_and(|layout| !layout.needs_frame && layout.placeholders == 0)
+                && id.is_some_and(|id| feed.view().surface().row_rect(id).is_some())
+        })
+    });
+    click_answer(&mut rig, "target answer");
+    rig.nudge();
+    let target = 10;
+    assert_eq!(page(&mut rig).picked(), Some(target));
+    assert!(shows(&rig, "Retry"));
+    assert!(!shows(&rig, "Copy"));
+    assert!(!shows(&rig, "Show in conversation"));
+
+    *bus.unreadable.lock().unwrap() = None;
+    rig.click_label("Retry");
+    read(&mut rig);
+    assert_eq!(page(&mut rig).picked(), Some(target));
+    assert!(shows(&rig, "Copy"));
+    assert!(shows(&rig, "Show in conversation"));
+    let geometry = rig.script.handler().geometry();
+    assert!(
+        (0..geometry.len())
+            .filter_map(|at| geometry.node(at))
+            .any(|node| { node.label().starts_with("Line 10,") && node.rect().h > 0.0 }),
+        "the target row was scrolled into view"
+    );
 }
 
 #[test]

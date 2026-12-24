@@ -342,9 +342,9 @@ the main workbench.
 
 ## Inspect the transcript and context
 
-**Context** on your message opens the **Transcript** page on what that turn's first model request held.
-**Inspect transcript and context** in Details, or the **Show Transcript** action, opens the page on the
-journal.
+Hover a recorded answer and choose **Show answer in Transcript** next to Copy and Fork to select
+its line in **Journal**. **Context** on your message shows the turn's first model request instead.
+**Inspect transcript and context** in Details or **Show Transcript** opens the journal.
 
 - **Context** lists one request: instructions, tools, and conversation, each
   with its size and share, then what was not in it. Sizes are bytes of text;

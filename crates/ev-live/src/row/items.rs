@@ -353,6 +353,7 @@ pub fn build(
             built
         }
         Item::Assistant {
+            seq,
             text,
             interrupted,
             marks,
@@ -382,6 +383,13 @@ pub fn build(
                     last.interrupted = true;
                 }
                 text_pieces(blocks, 0, 0, out);
+            }
+            if !attached
+                && let Some(piece) = out.get_mut(start)
+                && let RowBody::Text(block) = &mut piece.body
+            {
+                block.opens = true;
+                block.answer_seq = std::num::NonZeroU64::new(*seq);
             }
             let class = if attached { Class::Run } else { Class::Barrier };
             let mut built = Built::new(id, class, out, start);
