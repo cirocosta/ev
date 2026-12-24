@@ -624,6 +624,7 @@ impl Desk {
         let unstarted = self.unstarted_assistant(index);
         let mut go_earlier = false;
         let room = self.panel_room(index);
+        let mut copy_candidates = Vec::new();
         if let Some(tab) = self.tabs.get_mut(index) {
             let below = tab.data.end_below();
             ui.scope(Id::new("tab").with(tab.serial), |ui| {
@@ -631,8 +632,20 @@ impl Desk {
                     ui.focus(Id::new("feed"));
                 }
                 tab.data.tick_setup(ui);
+                let composer = &tab.data.composer;
+                let target = composer.field_id.filter(|&id| {
+                    command && composer.draft.is_none() && composer.attach.is_empty()
+                        // A lone Copy in a nonempty field cannot use the
+                        // fallback. Multiple input events might clear it
+                        // before Copy, so prepare candidates conservatively.
+                        && (composer.field.is_empty() || ui.events().filter(|event| {
+                            event.target == Some(id) && !event.consumed()
+                                && (matches!(&event.event, ev_host::Event::Key(key) if key.state == ev_host::KeyState::Down)
+                                    || matches!(&event.event, ev_host::Event::Text(..)))
+                        }).nth(1).is_some())
+                });
                 let view = tab.data.shown_view();
-                let response = crate::panel::declare_feed(ui, view, serial, room);
+                let response = crate::panel::declare_feed(ui, view, serial, room, target.map(|id| (id, &mut copy_candidates)));
                 if response.response.secondary_clicked()
                     && let Some((at, href)) = crate::feed_ops::link_at_secondary(ui, response.response.id(), &mut tab.data)
                 {
@@ -837,7 +850,7 @@ impl Desk {
         };
         self.feed_keys_at(index, &keys, feed_node, ui);
         self.take_edit_key_at(index, ui);
-        self.composer_page(ui, index, pane_width, pane_height);
+        self.composer_page(ui, index, pane_width, pane_height, &mut copy_candidates);
     }
 
     /// Whether the tab holds an assistant nothing was said to yet: its
@@ -918,7 +931,14 @@ impl Desk {
     /// The composer of the active tab, declared in the tab's scope so its
     /// state belongs to the session.
     #[allow(clippy::too_many_lines)] // one tab composer: its waits, view and outcome
-    fn composer_page(&mut self, ui: &mut Ui, index: usize, pane_width: f32, pane_height: f32) {
+    fn composer_page(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        pane_width: f32,
+        pane_height: f32,
+        copy_candidates: &mut Vec<(usize, String)>,
+    ) {
         let requests = std::sync::Arc::clone(&self.requests);
         let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
             return;
@@ -929,6 +949,7 @@ impl Desk {
         ui.scope(Id::new("tab").with(serial), |ui| {
             self.fork_controls(ui, index, inset);
         });
+        let command = self.command_resource() == Some(Resource::Session(serial));
         let goes_on = (self.tabs.get(index))
             .is_some_and(|tab| tab.data.snapshot().closed && self.is_assistant(&tab.key));
         let Some(tab) = self.tabs.get_mut(index) else {
@@ -1001,6 +1022,8 @@ impl Desk {
         let key = tab.key.clone();
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
+        let copy_feed = (command && composer.attach.is_empty() && !copy_candidates.is_empty())
+            .then_some(copy_candidates);
         composer.set_voice_choices(crate::voice_ops::choices(&state, &key));
         let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
@@ -1024,7 +1047,7 @@ impl Desk {
                     self.window_active.then_some(&self.voice),
                 );
             }
-            out = show(ui, styles, composer, &view, marks, Some(slot));
+            out = show(ui, styles, composer, &view, marks, Some(slot), copy_feed);
         });
         if let Some(action) = voice_act.or(out.voice.then_some(crate::voice_ops::Act::Start)) {
             self.voice_action(&key, action, None);

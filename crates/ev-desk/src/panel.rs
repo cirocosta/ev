@@ -672,9 +672,17 @@ pub(crate) fn declare_feed(
     view: &mut SurfaceView<FeedList, FeedPrepare>,
     serial: u64,
     room: Option<(f32, f32)>,
+    mut copy: Option<(Id, &mut Vec<(usize, String)>)>,
 ) -> ViewResponse {
+    let mut declare = |ui: &mut Ui, height| {
+        if let Some((target, candidates)) = copy.as_mut() {
+            view.declare_with_copy_candidates(ui, Sizing::GROW, height, *target, candidates)
+        } else {
+            view.declare_sized(ui, Sizing::GROW, height)
+        }
+    };
     let Some((words, shown)) = room else {
-        return view.declare(ui);
+        return declare(ui, Sizing::GROW);
     };
     let cut = Style::column()
         .size(Sizing::GROW, Sizing::Fixed(shown))
@@ -682,7 +690,7 @@ pub(crate) fn declare_feed(
     let mut response = None;
     ui.container(Id::new("reveal"), &cut, |ui| {
         ui.absolute_scope(page_scope(serial), |ui| {
-            response = Some(view.declare_sized(ui, Sizing::GROW, Sizing::Fixed(words)));
+            response = Some(declare(ui, Sizing::Fixed(words)));
         });
     });
     response.expect("a container declares its children")
