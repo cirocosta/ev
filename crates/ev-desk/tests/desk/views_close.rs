@@ -110,3 +110,35 @@ fn the_close_button_of_the_shown_files_tab_closes_it_and_shows_its_owner() {
     assert!(rig.desk().conversation_shown());
     assert!(rig.desk().views().is_empty());
 }
+
+/// Closing a conversation takes its Details with it. The tab limit closes a
+/// conversation too, and must not leave a Details tab behind that shows
+/// nothing.
+#[test]
+fn the_tab_limit_leaves_no_details_of_the_tab_it_closes() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    let first = common::key_of(&rig, 0);
+    rig.desk().open_session(&first);
+    rig.ready();
+    rig.desk().open_details_view();
+    rig.pump();
+    let serial = rig.desk().views().shown.expect("Details");
+    // another session's Details takes the pane, so the first is behind it
+    let second = common::key_of(&rig, 1);
+    let at = rig.desk().tabs().find(&first).expect("open");
+    rig.desk().activate_tab(at);
+    rig.pump();
+    rig.desk().open_session(&second);
+    rig.pump();
+    rig.desk().open_details_view();
+    rig.pump();
+    for n in 2..=14 {
+        let next = common::key_of(&rig, n);
+        rig.desk().open_session(&next);
+        rig.pump();
+    }
+    assert!(rig.desk().tabs().find(&first).is_none(), "evicted");
+    let left = rig.desk().views().get(serial).is_some();
+    assert!(!left, "the Details of the closed tab is left in the strip");
+}

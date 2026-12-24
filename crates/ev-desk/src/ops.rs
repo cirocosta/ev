@@ -139,13 +139,9 @@ impl Desk {
         if let Some(route) = self.restored.start_route(key) {
             hub.pin_start_route(key, route.clone());
         }
-        if let Some(mut evicted) = opened.evicted {
-            self.voice_closed(&evicted.key);
-            self.remember_closed_tab(&mut evicted);
-            self.panes
-                .remove(crate::panes::Resource::Session(evicted.serial));
-            self.drop_chips(&mut evicted.data);
-            evicted.data.release(self.wiring.hub());
+        if let Some(evicted) = opened.evicted {
+            self.close_owned_views(&evicted.key);
+            self.let_go(evicted);
         }
         let tab = self.tabs.get(opened.index).expect("opened tab");
         let serial = tab.serial;
@@ -430,27 +426,38 @@ impl Desk {
             self.notify(CLOSE_BLOCKED.to_owned());
             return;
         }
-        for serial in self.views.terms_of(&key) {
-            let _ = self.views.close_term(serial);
-        }
+        self.close_owned_views(&key);
         self.terminals_changed();
-        self.close_session_views(&key);
-        if let Some(mut tab) = self.tabs.close(index) {
-            self.voice_closed(&tab.key);
+        if let Some(tab) = self.tabs.close(index) {
             let focused =
                 self.command_resource() == Some(crate::panes::Resource::Session(tab.serial));
-            self.panes
-                .remove(crate::panes::Resource::Session(tab.serial));
-            self.remember_closed_tab(&mut tab);
-            self.drop_chips(&mut tab.data);
-            tab.data
-                .retire_refinement(self.md_retirement.tiles(self.wiring.hub()));
-            tab.data.release(self.wiring.hub());
+            self.let_go(tab);
             self.tabs_changed();
             if focused {
                 self.focus_selected();
             }
         }
+    }
+
+    /// The views that go with a conversation, its ended shells too.
+    fn close_owned_views(&mut self, key: &SessionKey) {
+        for serial in self.views.terms_of(key) {
+            let _ = self.views.close_term(serial);
+        }
+        self.close_session_views(key);
+    }
+
+    /// Keeps what is remembered of a tab that left the strip, closed or
+    /// over the limit, and frees the rest.
+    fn let_go(&mut self, mut tab: crate::tabs::Tab<FeedTab>) {
+        self.voice_closed(&tab.key);
+        self.panes
+            .remove(crate::panes::Resource::Session(tab.serial));
+        self.remember_closed_tab(&mut tab);
+        self.drop_chips(&mut tab.data);
+        tab.data
+            .retire_refinement(self.md_retirement.tiles(self.wiring.hub()));
+        tab.data.release(self.wiring.hub());
     }
 
     /// What follows any change of the tabs: watch the slots on screen,
