@@ -290,6 +290,8 @@ impl SavedFolds {
 struct Model {
     layout: Layout,
     seen: Seen,
+    /// `seen` has to be written. A session on screen is marked every two
+    /// seconds, which must not write the workbench.
     seen_dirty: bool,
     file: WorkbenchFile,
     placement: Option<workbench::Workbench>,
@@ -551,8 +553,7 @@ impl Persist {
     pub fn see(&self, key: &SessionKey, at: chrono::DateTime<chrono::FixedOffset>) {
         let mut model = lock(&self.shared.model);
         if model.seen.mark(&key.machine, &key.id, at) {
-            model.seen_dirty = true;
-            self.touch(model);
+            self.touch_seen(model);
         }
     }
 
@@ -560,8 +561,7 @@ impl Persist {
     pub fn unsee(&self, key: &SessionKey, ended: chrono::DateTime<chrono::FixedOffset>) {
         let mut model = lock(&self.shared.model);
         model.seen.forget(&key.machine, &key.id, Some(ended));
-        model.seen_dirty = true;
-        self.touch(model);
+        self.touch_seen(model);
     }
 
     /// Remembers the open tabs and the active one.
@@ -719,6 +719,12 @@ impl Persist {
             .generation
             .checked_add(1)
             .expect("workbench generation");
+        drop(model);
+        self.shared.wake.notify_one();
+    }
+
+    fn touch_seen(&self, mut model: MutexGuard<'_, Model>) {
+        model.seen_dirty = true;
         drop(model);
         self.shared.wake.notify_one();
     }
@@ -893,7 +899,7 @@ fn writer(shared: &Shared, recorder: &Recorder, records: &Records) {
     loop {
         {
             let mut model = lock(&shared.model);
-            while !model.dirty && !model.stop {
+            while !model.dirty && !model.seen_dirty && !model.stop {
                 model = shared
                     .wake
                     .wait(model)
@@ -931,41 +937,46 @@ fn write_now(
         requested: measurement_now(),
         ..measure::WritePass::default()
     });
-    let (generation, layout, mut file, updates, seen, folds) = {
+    let (seen, workbench) = {
         let mut model = lock(&shared.model);
         #[cfg(all(target_os = "macos", feature = "perf"))]
         if let Some(timing) = &mut timing {
             timing.locked = measurement_now();
         }
-        if !model.dirty && !retry {
-            return;
-        }
-        model.dirty = false;
-        let layout = serde_json::to_vec(&model.layout).ok();
-        let file = merged(&model);
-        let folds: Vec<_> = model
-            .sessions
-            .iter()
-            .filter_map(|(key, entry)| Some((record_key(key), entry.folds.as_ref()?.clone())))
-            .collect();
-        let updates = model
-            .sessions
-            .iter()
-            .filter_map(|(key, entry)| {
-                entry
-                    .draft
-                    .as_ref()
-                    .map(|text| (record_key(key).name(), Arc::clone(text)))
-            })
-            .collect();
         let seen = std::mem::take(&mut model.seen_dirty)
             .then(|| serde_json::to_vec(&model.seen).ok())
             .flatten();
+        let changed = std::mem::take(&mut model.dirty);
+        let workbench = (changed || retry).then(|| {
+            let layout = serde_json::to_vec(&model.layout).ok();
+            let folds: Vec<_> = model
+                .sessions
+                .iter()
+                .filter_map(|(key, entry)| Some((record_key(key), entry.folds.as_ref()?.clone())))
+                .collect();
+            let updates = model
+                .sessions
+                .iter()
+                .filter_map(|(key, entry)| {
+                    entry
+                        .draft
+                        .as_ref()
+                        .map(|text| (record_key(key).name(), Arc::clone(text)))
+                })
+                .collect();
+            (model.generation, layout, merged(&model), updates, folds)
+        });
         #[cfg(all(target_os = "macos", feature = "perf"))]
         if let Some(timing) = &mut timing {
             timing.before_unlock = measurement_now();
         }
-        (model.generation, layout, file, updates, seen, folds)
+        (seen, workbench)
+    };
+    if let Some(bytes) = seen {
+        let _ = recorder.put(&records.seen(), bytes);
+    }
+    let Some((generation, layout, mut file, updates, folds)) = workbench else {
+        return;
     };
     #[cfg(test)]
     shared.gate.pass();
@@ -1014,9 +1025,6 @@ fn write_now(
     *lock(&shared.workbench_write) = Some((generation, outcome.map_err(io::Error::other)));
     if let Some(bytes) = layout {
         let _ = recorder.put(&records.layout(), bytes);
-    }
-    if let Some(bytes) = seen {
-        let _ = recorder.put(&records.seen(), bytes);
     }
     #[cfg(test)]
     if let Some(release) = release {
@@ -1976,6 +1984,23 @@ mod tests {
         assert!(text.contains("alpha/s1"), "{text}");
         let (_persist, restored) = Persist::open(records).expect("reopen");
         assert_eq!(restored.seen.last("alpha", "s1"), Some(at));
+    }
+
+    #[test]
+    fn seeing_a_session_writes_only_what_was_seen() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-02T09:30:00Z").expect("date");
+        let (persist, _) = Persist::open(records.clone()).expect("open");
+        persist.tabs([key(1)].iter(), Some(0));
+        persist.flush().expect("flush");
+        std::fs::remove_file(records.workbench()).expect("the workbench");
+        std::fs::remove_file(records.layout()).expect("the layout");
+        persist.see(&key(1), at);
+        persist.flush().expect("flush");
+        assert!(records.seen().exists());
+        assert!(!records.workbench().exists(), "written again for a mark");
+        assert!(!records.layout().exists(), "written again for a mark");
     }
 
     #[test]
