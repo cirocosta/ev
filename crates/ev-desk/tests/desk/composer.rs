@@ -1178,13 +1178,9 @@ fn the_answers_stay_when_the_submission_fails_and_can_be_sent_again() {
         (1, vec![0], vec![1]),
         "nothing is lost"
     );
-    assert!(
-        rig.desk()
-            .feed()
-            .expect("feed")
-            .composer
-            .error()
-            .is_some_and(|e| e.contains("the server is down"))
+    assert_eq!(
+        rig.desk().feed().expect("feed").composer.error(),
+        Some("Could not send your answer: the server is down")
     );
     assert!(
         rig.center_of("Send answers").is_some(),

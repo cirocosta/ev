@@ -2099,7 +2099,7 @@ impl Composer {
     /// it finishes. Only `stopping` follows it, so one branch owns its
     /// outcome: a refusal is told, and the id is acknowledged once.
     pub fn stop_sent(&mut self, id: RequestId) {
-        self.stopping = Some(id);
+        self.loose.extend(self.stopping.replace(id));
     }
 
     /// Records a command the composer does not wait for (a stop, a
@@ -2131,7 +2131,13 @@ impl Composer {
             match requests.fate(session, request) {
                 // the picks and the words stay: the reader sends again
                 Fate::Failed(error) => {
-                    self.error = Some(failure_text(error));
+                    self.error = Some(match classify(error) {
+                        Failure::Control => {
+                            "Another client took control first; your answer was not sent".to_owned()
+                        }
+                        Failure::Closed => CLOSED.to_owned(),
+                        Failure::Other => format!("Could not send your answer: {error}"),
+                    });
                     self.form.sent = None;
                     hub.acknowledge(session, request);
                 }
@@ -2581,6 +2587,9 @@ fn pair_form(ui: &Ui, composer: &mut Composer, question: Option<&Question>, edit
             .and_then(Option::take)
     {
         composer.form = draft;
+    }
+    if question.is_some_and(|q| q.id != composer.form.question_id()) {
+        composer.loose.extend(composer.form.sent.take());
     }
     composer.form.track(question);
     if interrupts && editing {
