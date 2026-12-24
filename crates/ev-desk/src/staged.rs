@@ -680,7 +680,11 @@ fn summary(
         depth: 0,
         cwd: "".into(),
         activity: "".into(),
-        last_turn: None,
+        last_turn: Some(ev_live::LastTurn {
+            time_ms: updated_ms,
+            end: ev_live::TurnEnd::Done,
+            error: None,
+        }),
         extra: None,
     }
 }

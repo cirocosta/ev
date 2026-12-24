@@ -343,7 +343,7 @@ impl RowList for SidebarList {
             .is_some_and(|home| *home != summary.key.machine);
         let unread = summary.status == SessionStatus::Idle
             && summary.parent.is_none()
-            && self.seen.unread(&summary.key, summary.updated_ms);
+            && self.seen.unread(&summary);
         Some(SidebarRow::new(
             (summary, shown.descendants),
             self.now_ms,

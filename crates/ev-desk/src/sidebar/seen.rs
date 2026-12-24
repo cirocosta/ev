@@ -1,20 +1,16 @@
 //! What the reader has seen, as the sidebar reads it: an index by session
 //! of the millisecond each was last looked at, and the millisecond the
 //! record began. A session whose last turn ended after both has "a new
-//! result" (`record::seen::Seen::unread` states the rule in dates).
+//! result".
 //!
-//! The directory's summary carries when the session last changed
-//! (`updated_ms`) and not when its last turn ended, so an idle session's
-//! update time stands for the end of its last turn: a rename or a mark by
-//! another client reads as a new result too. The summary has no `ended`
-//! (time and status); with it, this index reads it, and a failed last
-//! turn becomes a mark of its own.
+//! A session changes after its last turn too: a title, a label or a goal
+//! is no result, so the time of its last change does not count.
 
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use ev_live::SessionKey;
+use ev_live::{SessionKey, Summary};
 use rustc_hash::FxHasher;
 
 use crate::record::Seen;
@@ -51,21 +47,24 @@ impl SeenIndex {
         Arc::new(next)
     }
 
-    /// This index with the turn that last changed `key` at `updated_ms`
-    /// unread again: the record's `forget`.
+    /// This index with the turn of `key` that ended at `ended_ms` unread
+    /// again: the record's `forget`.
     #[must_use]
-    pub fn unseen(&self, key: &SessionKey, updated_ms: i64) -> Arc<Self> {
+    pub fn unseen(&self, key: &SessionKey, ended_ms: i64) -> Arc<Self> {
         let mut next = self.clone();
-        let before = updated_ms - 1_000;
+        let before = ended_ms - 1_000;
         next.last.put(key.clone(), |_| before);
         next.since_ms = next.since_ms.min(before);
         Arc::new(next)
     }
 
-    /// Whether the session has a result the reader has not seen: it
-    /// last changed after the record began and after they last looked.
-    pub fn unread(&self, key: &SessionKey, updated_ms: i64) -> bool {
-        updated_ms > self.since_ms && updated_ms > self.last.get(key).unwrap_or(self.since_ms)
+    /// Whether the session has a result the reader has not seen: its last
+    /// turn ended after the record began and after they last looked.
+    pub fn unread(&self, session: &Summary) -> bool {
+        session.last_turn.as_ref().is_some_and(|turn| {
+            turn.time_ms > self.since_ms
+                && turn.time_ms > self.last.get(&session.key).unwrap_or(self.since_ms)
+        })
     }
 
     /// When the reader last saw the session.

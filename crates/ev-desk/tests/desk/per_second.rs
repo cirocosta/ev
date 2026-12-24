@@ -39,5 +39,4 @@ fn marking_a_session_seen_copies_a_number_of_entries_that_does_not_grow_with_the
             Some(1_000 + i64::try_from(at).expect("small"))
         );
     }
-    assert!(big.unread(&key(3), i64::MAX));
 }

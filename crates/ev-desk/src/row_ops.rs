@@ -64,24 +64,21 @@ impl Desk {
             }
             Pick::Archive => self.archive(&state.key),
             Pick::Toggle(Toggle::Read) => {
-                let index = self.sidebar.seen_index().with(&state.key, state.updated_ms);
+                let index = self.sidebar.seen_index().with(&state.key, state.ended_ms);
                 self.sidebar.set_seen(index);
                 if let (Some(persist), Some(time)) = (
                     &self.persist,
-                    chrono::DateTime::from_timestamp_millis(state.updated_ms),
+                    chrono::DateTime::from_timestamp_millis(state.ended_ms),
                 ) {
                     persist.see(&state.key, time.fixed_offset());
                 }
             }
             Pick::Toggle(Toggle::Unread) => {
-                let index = self
-                    .sidebar
-                    .seen_index()
-                    .unseen(&state.key, state.updated_ms);
+                let index = self.sidebar.seen_index().unseen(&state.key, state.ended_ms);
                 self.sidebar.set_seen(index);
                 if let (Some(persist), Some(time)) = (
                     &self.persist,
-                    chrono::DateTime::from_timestamp_millis(state.updated_ms),
+                    chrono::DateTime::from_timestamp_millis(state.ended_ms),
                 ) {
                     persist.unsee(&state.key, time.fixed_offset());
                 }

@@ -65,21 +65,6 @@ impl Seen {
         self.sessions.get(&key(machine, session)).copied()
     }
 
-    /// Whether a turn that ended at `ended` is unread: it ended after the
-    /// record started and after the reader last saw the session.
-    pub fn unread(&self, machine: &str, session: &str, ended: Option<Time>) -> bool {
-        let Some(ended) = ended else {
-            return false;
-        };
-        if ended <= self.since {
-            return false;
-        }
-        let last = self
-            .last(machine, session)
-            .map_or(self.since, |t| t.max(self.since));
-        ended > last
-    }
-
     /// Records that the reader saw the session as of `at` (its update or
     /// last turn end, whichever is later); true when that changed the
     /// record.
@@ -152,39 +137,28 @@ mod tests {
     }
 
     #[test]
-    fn unread_follows_since_and_the_last_sight() {
+    fn a_mark_keeps_the_newest_sight() {
         let mut seen = Seen::new(at("2026-11-01T00:00:00Z"));
-        let old = Some(at("2026-10-31T00:00:00Z"));
-        let new = Some(at("2026-11-02T00:00:00Z"));
-        assert!(!seen.unread("m", "s", None));
-        assert!(!seen.unread("m", "s", old), "before the record began");
-        assert!(seen.unread("m", "s", new));
-        assert!(seen.mark("m", "s", at("2026-11-02T00:00:00Z")));
-        assert!(!seen.unread("m", "s", new));
-        assert!(
-            !seen.mark("m", "s", at("2026-11-01T12:00:00Z")),
-            "older sight"
-        );
-        assert!(
-            !seen.mark("m", "s", at("2026-11-02T00:00:00Z")),
-            "same sight"
-        );
-        assert!(seen.unread("m", "s", Some(at("2026-11-03T00:00:00Z"))));
-        assert!(seen.unread("other", "s", new), "keyed by machine");
+        let sight = at("2026-11-02T00:00:00Z");
+        assert!(seen.mark("m", "s", sight));
+        assert!(!seen.mark("m", "s", at("2026-11-01T12:00:00Z")), "older");
+        assert!(!seen.mark("m", "s", sight), "same");
+        assert_eq!(seen.last("m", "s"), Some(sight));
+        assert_eq!(seen.last("other", "s"), None, "keyed by machine");
     }
 
     #[test]
-    fn forget_makes_the_last_turn_unread_again() {
-        let mut seen = Seen::new(at("2026-11-01T00:00:00Z"));
-        let ended = Some(at("2026-11-02T00:00:00Z"));
-        seen.mark("m", "s", at("2026-11-02T00:00:00Z"));
-        assert!(!seen.unread("m", "s", ended));
-        seen.forget("m", "s", ended);
-        assert!(seen.unread("m", "s", ended));
+    fn forget_puts_the_last_sight_before_the_turn() {
+        let began = at("2026-11-01T00:00:00Z");
+        let mut seen = Seen::new(began);
+        let ended = at("2026-11-02T00:00:00Z");
+        seen.mark("m", "s", ended);
+        seen.forget("m", "s", Some(ended));
+        assert!(seen.last("m", "s").is_some_and(|last| last < ended));
+        assert_eq!(seen.since(), began);
         seen.forget("m", "s", None);
         assert!(seen.is_empty());
         // a turn from before the record began becomes unread too.
-        let mut seen = Seen::new(at("2026-11-01T00:00:00Z"));
         seen.forget("m", "s", Some(at("2026-10-01T00:00:00Z")));
         assert!(seen.since() < at("2026-10-01T00:00:00Z"));
     }

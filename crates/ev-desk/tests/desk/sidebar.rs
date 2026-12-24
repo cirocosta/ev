@@ -30,7 +30,11 @@ fn summary(machine: &str, id: &str, status: SessionStatus, updated_ms: i64) -> S
         depth: 0,
         cwd: "".into(),
         activity: "".into(),
-        last_turn: None,
+        last_turn: Some(ev_live::LastTurn {
+            time_ms: updated_ms,
+            end: ev_live::TurnEnd::Done,
+            error: None,
+        }),
         extra: None,
     }
 }
@@ -148,6 +152,28 @@ fn a_machine_that_cannot_be_listed_marks_its_rows_offline() {
         Mark::NewResult,
         "alpha is reachable"
     );
+}
+
+#[test]
+fn a_change_after_the_turn_was_read_is_no_new_result() {
+    let read = summary("alpha", "read", SessionStatus::Idle, JUNE);
+    let (mut rig, later) = rig(vec![listing("alpha", vec![read.clone()])]);
+    let y = common::side_rows::row_y(&rig, 0);
+    rig.right_click(120.0, y);
+    rig.click_label("Mark as Read");
+    assert_eq!(mark_of(&mut rig, "read"), Mark::Quiet);
+    // the server labels it, an hour later
+    let labelled = Summary {
+        updated_ms: JUNE + 3_600_000,
+        ..read
+    };
+    let changed = listing("alpha", vec![labelled]);
+    later.lock().expect("later").push(changed);
+    rig.settle("the change is listed", |desk| {
+        let row = desk.sidebar().row(0);
+        row.is_some_and(|row| row.summary.updated_ms > JUNE)
+    });
+    assert_eq!(mark_of(&mut rig, "read"), Mark::Quiet);
 }
 
 #[test]

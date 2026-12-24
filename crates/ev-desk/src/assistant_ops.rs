@@ -189,9 +189,7 @@ impl Desk {
                     summary.and_then(|s| state(s.status))
                 },
                 unread: !on
-                    && summary.is_some_and(|s| {
-                        s.status == SessionStatus::Idle && seen.unread(&s.key, s.updated_ms)
-                    }),
+                    && summary.is_some_and(|s| s.status == SessionStatus::Idle && seen.unread(s)),
                 active: on,
             }
         });
@@ -441,7 +439,7 @@ impl Desk {
             // that ended while the window was away is known by the row's
             // mark alone
             let seen = self.sidebar.seen_index();
-            let unread = open.is_some_and(|s| s.key == *key && seen.unread(key, s.updated_ms));
+            let unread = open.is_some_and(|s| s.key == *key && seen.unread(s));
             if unread && !self.assistants.ended.iter().any(|e| e.key == *key) {
                 self.assistants.ended.push(Ended {
                     key: key.clone(),

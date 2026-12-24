@@ -70,7 +70,11 @@ impl Server {
                 depth: 0,
                 cwd: "".into(),
                 activity: "".into(),
-                last_turn: None,
+                last_turn: Some(ev_live::LastTurn {
+                    time_ms: self.updated.load(Ordering::SeqCst).max(1),
+                    end: ev_live::TurnEnd::Done,
+                    error: None,
+                }),
                 extra: Some(Arc::new(ev_live::Extra {
                     assistant: !self.plain.load(Ordering::SeqCst),
                     earlier: (at > 1).then(|| chapter(at - 1).into()),

@@ -35,7 +35,8 @@ pub struct RowMenu {
     pub(crate) open: bool,
     /// The working directory the session lists; empty when none.
     pub cwd: Arc<str>,
-    pub updated_ms: i64,
+    /// When its last turn ended; zero when none did.
+    pub ended_ms: i64,
     pub toggle: Option<Toggle>,
     /// The words of the archive item, when the session offers one.
     pub archive: Option<&'static str>,
@@ -61,7 +62,7 @@ impl RowMenu {
             origin: None,
             open: false,
             cwd: Arc::clone(&summary.cwd),
-            updated_ms: summary.updated_ms,
+            ended_ms: summary.last_turn.as_ref().map_or(0, |turn| turn.time_ms),
             toggle,
             archive: archive_label(summary),
             at,
