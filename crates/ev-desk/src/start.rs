@@ -2335,6 +2335,9 @@ impl Desk {
             self.notify("Close the other New session tab before editing these sources.".into());
             return;
         }
+        if self.home_draft_waits() {
+            return;
+        }
         let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
@@ -2373,15 +2376,23 @@ impl Desk {
         self.again = true;
     }
 
+    /// Whether a put-away draft keeps Home from the sources of a session,
+    /// which would take its place; says so.
+    fn home_draft_waits(&mut self) -> bool {
+        let waits = !self.home_kept.is_empty() || !self.home_images.is_empty();
+        if waits {
+            self.notify("Send or clear the New session draft before editing these sources.".into());
+        }
+        waits
+    }
+
     fn edit_pending_sources(&mut self, serial: u64) {
         use crate::{pages::Page, panes::Resource};
         if self.pages.serial(Page::Home).is_some() {
             self.notify("Close the other New session tab before editing these sources.".into());
             return;
         }
-        // these sources take Home's place, and its draft has no other
-        if !self.home_kept.is_empty() || !self.home_images.is_empty() {
-            self.notify("Send or clear the New session draft before editing these sources.".into());
+        if self.home_draft_waits() {
             return;
         }
         let mut pending = self.pending_starts.remove(&serial).expect("pending start");

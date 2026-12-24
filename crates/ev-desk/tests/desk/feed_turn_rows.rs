@@ -360,3 +360,36 @@ fn a_turn_that_shows_nothing_yet_says_thinking_where_its_first_row_comes() {
     let first = top(&working, |b| matches!(b, RowBody::Tool(_)));
     assert_eq!(line, first, "the row's top and its words'");
 }
+
+#[test]
+fn editing_sources_leaves_a_put_away_draft_alone() {
+    let workspace = json!({"workspace": {"repository": "repo", "base_ref": "refs/heads/main",
+        "path": "/work", "branch": "ev/task/s", "id": "s", "alias": "origin",
+        "endpoint": "local", "endpoint_hash": "h", "request_hash": "h"}});
+    let mut j = Journal::new(workspace);
+    j.push(
+        1,
+        "workspace_sources",
+        json!({"inputs": [{"name": "app", "repository": "https://github.com/acme/app.git",
+            "branch": "main", "commit": "0123456789012345678901234567890123456789"}]}),
+    );
+    j.push(
+        2,
+        "workspace_error",
+        json!({"phase": "copy", "message": "disk full"}),
+    );
+    let mut rig = Rig::with_journal(&j.text());
+    rig.cmd('n', ev_host::code::N);
+    rig.type_text("/goal ship the other task");
+    assert_eq!(
+        rig.desk().start_aim(),
+        Some(ev_desk::chrome::composer::Aim::Goal)
+    );
+    rig.cmd('w', ev_host::code::W);
+    rig.until_shown("Edit sources");
+    rig.click_label("Edit sources");
+    assert_eq!(rig.desk().start_message(), None, "Home stays closed");
+    rig.until_shown("Send or clear the New session draft before editing these sources.");
+    rig.cmd('n', ev_host::code::N);
+    assert_eq!(rig.desk().start_message(), Some("ship the other task"));
+}
