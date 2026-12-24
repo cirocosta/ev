@@ -911,7 +911,7 @@ fn decline_uses_the_displayed_blocking_question_without_claiming() {
     let journal = common::with_incarnation(&head("question", 6));
     let (mut rig, bus) = Rig::with_bus(&journal);
     rig.click_label("React");
-    assert!(bus.sent().is_empty());
+    assert_eq!(bus.sent(), []);
     rig.click_label("Decline to answer");
     settle_sent(&mut rig, &bus, 1);
     let sent = bus.sent();
