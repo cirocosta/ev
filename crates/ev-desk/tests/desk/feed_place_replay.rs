@@ -233,3 +233,57 @@ fn a_search_with_no_match_yet_follows_a_session_read_again() {
     let status = rig.desk().feed().expect("feed").snapshot().status.clone();
     assert_eq!(status, ev_live::Status::Replaying);
 }
+
+#[test]
+fn a_held_find_match_is_rescanned_when_a_shorter_replay_becomes_live() {
+    let filler = vec![("question", "ordinary answer"); 30];
+    let mut turns = filler.clone();
+    turns.push(("last question", "only the final answer contains needle"));
+    let (mut rig, bus) = Rig::with_bus(&journal(&turns));
+    rig.cmd('f', ev_host::code::F);
+    rig.type_text("needle");
+    rig.settle("selected the match", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.search().is_some_and(|s| s.count() == "1 of 1"))
+    });
+    let original = rig.desk().feed().expect("feed").snapshot().rows.len();
+    let epoch = rig.desk().feed().expect("feed").search_epoch();
+    bus.later.lock().expect("later").push(Signal::Reset);
+    rig.settle("the session starts over", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().reset_epoch == 1)
+    });
+    bus.append(&journal(&filler));
+    rig.settle("the shortened history arrived", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.snapshot().rows_epoch == 1
+                && f.snapshot().rows.len() == original - 4
+                && f.snapshot().status == ev_live::Status::Replaying
+        })
+    });
+    rig.nudge();
+    let feed = rig.desk().feed().expect("feed");
+    assert_eq!(feed.search_epoch(), epoch, "held match not rescanned yet");
+    let search = feed.search().expect("search");
+    assert_eq!(search.count(), "1 of 1");
+    assert!(
+        !search.scanning(),
+        "no worker starts while the match is held"
+    );
+    let rows = feed.snapshot().rows.clone();
+    let live = json!({
+        "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
+        "live": {"status": {"activity": ""}, "controller": "", "text": ""}
+    });
+    bus.append(&live.to_string());
+    rig.settle("missing match retired on Live", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.snapshot().status == ev_live::Status::Live && f.found() == Some(("needle", 0))
+        })
+    });
+    let feed = rig.desk().feed().expect("feed");
+    assert!(
+        rows.ptr_eq(&feed.snapshot().rows),
+        "Live changed only owner facts"
+    );
+    assert_ne!(feed.search_epoch(), epoch);
+}

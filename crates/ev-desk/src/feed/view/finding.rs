@@ -113,8 +113,9 @@ impl FeedTab {
                 opened = self.reveal_match(&found, cx);
             }
         }
+        let held = self.restore.is_some() && !super::settled(&self.snap);
         if let Some(search) = &mut self.search
-            && search.is_stale()
+            && search.needs_refresh(held)
             && !search.scanning()
         {
             // the rows moved on (the answer streams): the matches follow
@@ -124,15 +125,15 @@ impl FeedTab {
         opened
     }
 
-    /// The snapshot changed: the matches may be out of date. While a
-    /// session is read again they wait for all of it: a part of it would
-    /// drop the match the reader is on.
+    /// Only a different row tree invalidates the matches. The worker
+    /// searches those rows, not the snapshot's owner facts. Keep the
+    /// invalidation even when a held match delays the scan during replay.
     pub(super) fn search_stale(&mut self, next: &SessionSnap) {
         let held = self.restore.is_some() && !super::settled(next);
-        if let Some(search) = &mut self.search
-            && !(held && search.current().is_some())
+        if !self.snap.rows.ptr_eq(&next.rows)
+            && let Some(search) = &mut self.search
         {
-            search.mark_stale();
+            search.mark_replay_stale(held);
         }
     }
 
