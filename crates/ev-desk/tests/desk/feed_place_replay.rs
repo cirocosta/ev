@@ -179,3 +179,57 @@ fn closing_what_is_read_while_the_history_comes_again_shows_its_heading() {
         top(&mut rig)
     );
 }
+
+#[test]
+fn a_search_with_no_match_yet_follows_a_session_read_again() {
+    let answers: Vec<String> = (0..30)
+        .map(|n| {
+            let parts: Vec<_> = (0..6).map(|p| format!("turn {n} part {p}")).collect();
+            parts.join("\n\n")
+        })
+        .collect();
+    let turns: Vec<_> = answers.iter().map(|a| ("q", a.as_str())).collect();
+    let text = journal(&turns);
+    let (mut rig, bus) = Rig::with_bus(&text);
+    rig.settle("the turns are in", |desk| {
+        desk.feed().is_some_and(|f| !f.snapshot().rows.is_empty())
+    });
+    let feed = rig.desk().feed().expect("feed");
+    let read = feed
+        .snapshot()
+        .rows
+        .iter()
+        .find(|r| matches!(&*r.body, RowBody::Text(t) if &*t.text == "turn 25 part 1"));
+    let id = read.expect("the row").id.0;
+    let rows = feed.snapshot().rows.len();
+    feed.reader_scrolled();
+    let anchor = Anchor::Row { id, offset: 100.0 };
+    feed.view().surface_mut().scroll_to(anchor);
+    rig.nudge();
+    let events: Vec<_> = text
+        .lines()
+        .map(|line| Signal::Event(Box::new(serde_json::from_str(line).expect("an event"))))
+        .collect();
+    let mut events = events.into_iter();
+    // the row that is read has not come again: its place is held
+    let mut first = vec![Signal::Reset];
+    first.extend(events.by_ref().take(20));
+    bus.later.lock().expect("later").extend(first);
+    rig.settle("the first part is in", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().rows.len() < rows)
+    });
+    rig.cmd('f', ev_host::code::F);
+    rig.type_text("turn 15 part");
+    rig.settle("nothing matches yet", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.found().is_some_and(|(_, n)| n == 0))
+    });
+    // the rest comes, and the session is not live yet
+    bus.later.lock().expect("later").extend(events);
+    rig.settle("the matches came", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.found().is_some_and(|(_, n)| n == 6))
+    });
+    let status = rig.desk().feed().expect("feed").snapshot().status.clone();
+    assert_eq!(status, ev_live::Status::Replaying);
+}
