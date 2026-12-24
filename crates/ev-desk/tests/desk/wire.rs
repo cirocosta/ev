@@ -66,7 +66,7 @@ fn decline_requires_guarded_answer_support_and_never_claims() {
             .error()
             .is_some_and(|err| err.contains("Upgrade the server"))
     });
-    assert!(server.commands(ID).is_empty());
+    assert_eq!(server.commands(ID), [] as [serde_json::Value; 0]);
 
     server.set_capabilities(&[
         ev_protocol::SESSION_INPUTS_CAPABILITY,
