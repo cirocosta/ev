@@ -2584,6 +2584,77 @@ fn a_held_verification_cannot_authorize_after_journal_reset() {
 }
 
 #[test]
+fn a_held_decline_probe_does_not_invalidate_another_sessions_submit() {
+    let local = FakeServer::start("alpha");
+    let owner = FakeServer::start("ssh:beta");
+    local.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(owner.path())),
+    ]);
+    owner.set_route(
+        "GET",
+        "/v1/info",
+        200,
+        serde_json::json!({"api": ev_protocol::API, "capabilities": [ev_protocol::SESSION_INPUTS_CAPABILITY]}),
+    );
+    let decline_key = key("ssh:beta", &id(1));
+    let submit_key = key("ssh:beta", &id(2));
+    owner.set_journal(&decline_key.id, idle_journal("decline-session"));
+    owner.set_journal(&submit_key.id, idle_journal("submit-session"));
+    let rig = rig(config(&local));
+    live(&rig.hub.open(decline_key.clone()));
+    live(&rig.hub.open(submit_key.clone()));
+
+    let probes = owner.seen_where("GET", "/v1/info").len();
+    let held = owner.hold_next_route("/v1/info");
+    let decline = rig.source.request_submit(
+        decline_key.clone(),
+        Command::DeclineQuestion {
+            question: "q1".into(),
+            turn: "t1".into(),
+        },
+        rig.hub.submit_binding(&decline_key),
+    );
+    let mut send = rig.source.request_submit(
+        submit_key.clone(),
+        submit("still supported", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        rig.hub.submit_binding(&submit_key),
+    );
+    owner.block_on(async {
+        tokio::time::timeout(WAIT, async {
+            let decline = tokio::spawn(decline);
+            held.entered.await.unwrap();
+            // Admit the submit while the probe is in flight, but don't poll it
+            // again until the decline has processed that shared reply.
+            assert!(futures_util::poll!(&mut send).is_pending());
+            held.release.send(()).unwrap();
+            let refusal = decline.await.unwrap().unwrap_err();
+            assert!(
+                refusal
+                    .to_string()
+                    .contains("Upgrade the server to decline")
+            );
+            assert_no_commands(&owner, &decline_key.id);
+            assert_no_commands(&owner, &submit_key.id);
+
+            let result = send.await;
+            assert_eq!(
+                types(&owner, &submit_key.id),
+                ["input.submit"],
+                "supported submit result: {result:?}"
+            );
+            result.unwrap();
+            assert_no_commands(&owner, &decline_key.id);
+            assert_eq!(owner.seen_where("GET", "/v1/info").len(), probes + 1);
+            assert!(local.seen_where("POST", "/v1/sessions/").is_empty());
+        })
+        .await
+        .expect("both requests settle after releasing the shared probe");
+    });
+    rig.hub.shutdown();
+}
+
+#[test]
 fn a_refused_submit_can_retry_after_an_in_place_upgrade() {
     let server = FakeServer::start("alpha");
     // the draft capability predates guarded uploads and Plan selection.

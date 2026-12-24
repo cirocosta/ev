@@ -186,13 +186,9 @@ commands](http-api-routes.md#goals).
 
 ### Answer, approve, or attach an image
 
-Answer a blocking question while the turn waits, or choose **Decline to answer** to resolve the whole
-question without choosing any answers. The model sees that you declined. Declining does not take
-control from another client. If the server does not support guarded answers, Desk asks you to upgrade
-it and does not send the decline. A nonblocking `ask_async` card lets the model continue while you answer
-later; your reply steers the running turn, or starts one. Choose Approve or
-Deny on an approval card. The notification bell can take you back to an awaiting session; **Mark all
-read** updates the owning servers.
+The turn waits for a blocking answer. **Decline to answer** tells the model you declined the entire question without taking control.
+On servers without guarded answers, Desk asks you to upgrade instead of sending the decline. The model keeps working during `ask_async`; your later reply steers or starts a turn.
+Choose Approve or Deny on approval cards. The bell returns to awaiting sessions; **Mark all read** updates their servers.
 
 Paste a copied image with Cmd-V or drop image files onto a session. The chip reports preparation,
 upload, and failure; wait for completion or retry/remove a failed chip before sending. Desk scales the
@@ -235,8 +231,7 @@ editing without sending, and **Discard saved fork** drops the local request.
 
 Use **Cmd-P** to find a workspace file, or **Cmd-E** / `/files` for the tree. Session files come from
 the owning server; `ev open PATH` is a separate local editor. Opening a file again focuses its existing
-tab. Ordinary file opens start in the editor. A Markdown link in an answer opens a
-rendered companion tab.
+tab. Files open in the editor; Markdown links in answers open a rendered companion tab.
 
 Use **Cmd-Shift-V** or **Open Preview** in the palette to preview a draft. Open a workspace picture in
 **Files** or click an inline image to zoom. See [File previews](desk-previews.md) for supported formats
