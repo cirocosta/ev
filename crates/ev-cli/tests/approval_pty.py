@@ -255,6 +255,10 @@ def wait(text):
     end = raw.index(marker) + len(marker)
     seen = bytes(raw[:end])
     del raw[:end]
+    # the client records a prompt just after it flushes it, and drops an
+    # Enter it read before that. nothing on the screen says when it has.
+    if scenario != "replay":
+        time.sleep(.02)
     return seen
 
 

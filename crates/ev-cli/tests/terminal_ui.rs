@@ -534,7 +534,11 @@ def wait(predicate, label, limit=15):
     while time.monotonic() < deadline:
         pump(0.05)
         try:
-            if predicate(): return
+            if predicate():
+                # the client records a prompt just after it flushes it, and drops
+                # an Enter it read before that. nothing shown says when it has.
+                time.sleep(0.02)
+                return
         except OSError:
             pass
     raise AssertionError(label + '\n' + text())
@@ -584,8 +588,7 @@ def detach():
     process = client('HANG')
     wait(lambda: 'session:' in text(start) and session(session_id(start))['status'] == 'running', 'running')
     id = session_id(start)
-    os.write(master, b'/help\r')
-    wait(lambda: 'Commands:' in text(start), 'help')
+    enter(b'/help', 'Commands:')
     assert 'Ctrl-C clears the draft' in text(start) and 'keeps running' in text(start), text(start)
     wait(lambda: '[waiting for fixture-model]' in text(start), 'terminal sees the active turn')
     mark = len(raw)
@@ -1024,6 +1027,10 @@ def status_freshness():
         def log_message(self, *args):
             pass
         def do_GET(self):
+            # the voice follower reconnects on its own time.
+            if self.path == '/v1/voice/events':
+                self.send_error(404)
+                return
             requests.append((self.command, self.path))
             if self.command == 'GET' and self.path == '/v1/info':
                 self.send_response(200)
@@ -1159,9 +1166,7 @@ def settings():
     enter(b'/plan off', 'ev: plan mode off')
     # a bare /plan toggles, so it has to say which way it went.
     for state in ('on', 'off'):
-        mark = len(raw)
-        os.write(master, b'/plan\r')
-        wait(lambda: 'ev: plan mode ' + state in text(mark), 'plan mode ' + state)
+        enter(b'/plan', 'ev: plan mode ' + state)
     # a pasted pair: the model goes with the provider before it, not the session's so far.
     mark = len(raw)
     os.write(master, b'/provider other\r/model other-model\r')
@@ -1212,8 +1217,8 @@ def skills():
     process = client()
     wait(lambda: 'session:' in text() and session(session_id())['status'] == 'idle', 'idle')
     enter(b'/effort', 'ev: effort:')
-    enter(b'/skills local note', 'Session skills')
-    assert '$fixture-note  Format a local note' in text(), text()
+    enter(b'/skills local note', '$fixture-note  Format a local note')
+    assert 'Session skills' in text(), text()
     assert session(session_id())['status'] == 'idle'
     os.write(master, b'Use $fix')
     wait(lambda: 'Right: $fixture-note' in text() and 'Format a local note' in text(), 'skill hint')
@@ -1416,7 +1421,10 @@ def line():
 def wait_for(predicate, label):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        if predicate(): return
+        if predicate():
+            # as in wait: let the client record the prompt it just flushed.
+            time.sleep(0.02)
+            return
         ready, _, _ = select.select([master], [], [], 0.05)
         if ready:
             try: data = os.read(master, 65536)
