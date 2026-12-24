@@ -149,6 +149,42 @@ fn a_shell_that_exits_leaves_the_keyboard_to_its_own_session() {
 }
 
 #[test]
+fn exiting_a_shell_beside_a_home_draft_keeps_its_conversation() {
+    let (mut rig, _source) = rig();
+    let owner = rig.desk().active_key().unwrap().clone();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    let shell = rig.desk().terms().shown.expect("shown");
+    let pane = rig.desk().panes().command();
+    rig.desk().open_home();
+    rig.nudge();
+    rig.type_text("separate Home draft");
+    assert_eq!(rig.desk().start_message(), Some("separate Home draft"));
+    assert_eq!(
+        rig.desk().panes().command(),
+        pane,
+        "Home is beside the shell"
+    );
+    rig.desk().show_terminal(shell);
+    rig.nudge();
+    live(&mut rig);
+    rig.type_text("exit");
+    rig.enter(false);
+    rig.settle("the shell left", |desk| desk.terms().is_empty());
+    rig.nudge();
+    assert!(
+        rig.desk().conversation_shown(),
+        "exit switched to an unrelated Home page"
+    );
+    assert_eq!(rig.desk().active_key(), Some(&owner));
+    rig.type_text("typed after exit");
+    assert_eq!(rig.composer_text(), "typed after exit");
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_message(), Some("separate Home draft"));
+}
+
+#[test]
 fn new_terminal_starts_another_shell_and_each_keeps_its_own_screen() {
     let (mut rig, source) = rig();
     open_terminal(&mut rig);

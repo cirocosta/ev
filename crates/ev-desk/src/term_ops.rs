@@ -115,8 +115,8 @@ impl Desk {
     }
 
     /// When the terminal on screen went, gives the keyboard to the tab that
-    /// took its place, but not to another session's: what is typed after
-    /// `exit` would go there. Its own conversation gets it then.
+    /// took its place only if it belongs to the same session. Otherwise
+    /// (including Home or a repository page) return to its conversation.
     fn leave_closed_terminal(&mut self) {
         let Some(owner) = self.views.take_left_shown() else {
             return;
@@ -126,7 +126,7 @@ impl Desk {
         }
         self.reconcile_panes();
         let next = self.command_resource().and_then(|r| self.resource_owner(r));
-        if next.is_some_and(|next| *next != owner)
+        if next != Some(&owner)
             && let Some(tab) = self.tabs.find(&owner).and_then(|at| self.tabs.get(at))
         {
             let conversation = crate::panes::Resource::Session(tab.serial);
