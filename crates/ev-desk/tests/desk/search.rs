@@ -5,7 +5,7 @@
 use crate::common;
 
 use common::{Rig, journal, more_turns};
-use ev_host::{Key, Modifiers, code};
+use ev_host::{Event, Key, Modifiers, Pointer, PointerKind, code};
 use ev_live::RowBody;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -588,4 +588,43 @@ fn pane_folds_background_search_and_reveal_are_saved_for_their_own_session() {
             b_folds.expanded.iter().copied().collect::<HashSet<_>>()
         );
     }
+}
+
+#[test]
+fn a_selection_is_dragged_on_while_rows_arrive_under_find() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("needle", "alpha beta gamma delta")]));
+    search_for(&mut rig, "needle");
+    rig.pump();
+    let [start, mid, end] = {
+        let feed = rig.desk().feed().expect("feed");
+        let id = feed
+            .snapshot()
+            .rows
+            .iter()
+            .find(|r| matches!(&*r.body, RowBody::Text(t) if t.text.contains("alpha")))
+            .map(|r| r.id.0);
+        let surface = feed.view().surface();
+        let row = surface.shown_rows().find(|r| Some(r.id) == id).unwrap();
+        [0, 5, 16].map(|at| common::text_point(&row, at))
+    };
+    let pointer = |rig: &mut Rig, kind, at: ev_draw::geom::Point| {
+        rig.send(Event::Pointer(Pointer::new(kind, (at.x, at.y))));
+        rig.pump();
+    };
+    pointer(&mut rig, PointerKind::Down, start);
+    pointer(&mut rig, PointerKind::Moved, mid);
+    let scan = rig.desk().feed().expect("feed").search_epoch();
+    bus.append(&more_turns(1, &[("unrelated", "output")]));
+    rig.settle("the new rows are searched", |d| {
+        d.feed()
+            .is_some_and(|f| f.search_epoch() != scan && f.found().is_some())
+    });
+    rig.pump();
+    pointer(&mut rig, PointerKind::Moved, end);
+    pointer(&mut rig, PointerKind::Up, end);
+    rig.cmd('c', code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("alpha beta gamma")
+    );
 }

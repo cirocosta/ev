@@ -84,8 +84,7 @@ impl FeedTab {
             set: std::sync::Arc::clone(search.set()),
             current,
         };
-        self.list = self.list.with_look(Some(look));
-        self.refresh_window();
+        self.show_look(Some(look));
     }
 
     /// Takes the newest scan's matches when one finished; goes to the
@@ -101,8 +100,7 @@ impl FeedTab {
                 set: std::sync::Arc::clone(search.set()),
                 current: search.current(),
             };
-            self.list = self.list.with_look(Some(look));
-            self.refresh_window();
+            self.show_look(Some(look));
             cx.request_frame();
             let top = self.view.layout().map_or(0, |l| l.rows_in_view.start);
             let jump = self.search.as_mut().is_some_and(Search::take_jump);
@@ -175,14 +173,13 @@ impl FeedTab {
             set: std::sync::Arc::clone(search.set()),
             current: search.current(),
         };
-        self.list = self.list.with_look(Some(look));
+        self.show_look(Some(look));
         // the match the reader leaves paints as an ordinary one, wherever
         // it is; the one they go to is opened and shown
         if let Some(before) = before {
             self.refresh_row(&before);
         }
         let opened = self.reveal_match(&found, cx);
-        self.refresh_window();
         cx.request_frame();
         opened
     }
@@ -261,8 +258,12 @@ impl FeedTab {
         at
     }
 
-    /// The rows around the view paint again with the current matches.
-    fn refresh_window(&mut self) {
+    /// Takes `look`: the rows around the view whose matches it changes
+    /// paint again. The others keep their revision, and so a selection
+    /// over them.
+    fn show_look(&mut self, look: Option<Look>) {
+        let list = self.list.with_look(look);
+        let before = std::mem::replace(&mut self.list, list);
         let len = self.list.rows().len();
         let view = self
             .view
@@ -275,10 +276,15 @@ impl FeedTab {
         if let Some(search) = &mut self.search {
             search.touched(range.len());
         }
-        let changes = [Change {
-            old: range.clone(),
-            new: range,
-        }];
+        let list = &self.list;
+        let changes: Vec<Change> = range
+            .filter(|&at| {
+                list.rows()
+                    .get(at)
+                    .is_some_and(|row| list.found_print(row.id.0) != before.found_print(row.id.0))
+            })
+            .map(one)
+            .collect();
         self.view
             .surface_mut()
             .set_rows(self.list.clone(), &changes);
@@ -303,8 +309,7 @@ impl FeedTab {
         // it; with none, the view goes back to where it was
         let at_match = search.current().is_some();
         drop(search);
-        self.list = self.list.with_look(None);
-        self.refresh_window();
+        self.show_look(None);
         self.restore = None;
         self.placing = false;
         if !at_match {

@@ -759,6 +759,13 @@ impl FeedList {
         }
     }
 
+    /// What the row `id` paints of the search, as a number that differs
+    /// when that does.
+    pub(crate) fn found_print(&self, id: u64) -> Option<u32> {
+        let found = Found::of(self.look.as_ref()?, id)?;
+        Some(found.print())
+    }
+
     /// The same rows painted with a search's matches (`None`: no search).
     #[must_use]
     pub fn with_look(&self, look: Option<Look>) -> Self {

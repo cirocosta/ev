@@ -54,10 +54,11 @@ pub struct Match {
 #[derive(Debug, Default)]
 pub struct MatchSet {
     matches: Vec<Match>,
-    /// Each row's matches: the range of `matches` that belongs to it.
-    by_row: FxHashMap<u64, Range<u32>>,
+    /// Each row's matches: the range of `matches` that belongs to it, and
+    /// a hash of their bytes, which the row's paint depends on.
+    by_row: FxHashMap<u64, (Range<u32>, u32)>,
     capped: bool,
-    /// Tells two sets apart (a row's paint depends on it).
+    /// Tells two sets apart.
     epoch: u64,
 }
 
@@ -66,13 +67,14 @@ static EPOCHS: AtomicU64 = AtomicU64::new(1);
 impl MatchSet {
     /// A set of `matches`, which come in row order.
     pub fn new(matches: Vec<Match>, capped: bool) -> Self {
-        let mut by_row: FxHashMap<u64, Range<u32>> = FxHashMap::default();
+        let mut by_row: FxHashMap<u64, (Range<u32>, u32)> = FxHashMap::default();
         for (at, found) in matches.iter().enumerate() {
             let at = u32::try_from(at).unwrap_or(u32::MAX);
-            by_row
-                .entry(found.row)
-                .and_modify(|range| range.end = at + 1)
-                .or_insert(at..at + 1);
+            let (range, print) = by_row.entry(found.row).or_insert((at..at, 1));
+            range.end = at + 1;
+            for byte in [found.range.start, found.range.end] {
+                *print = (print.rotate_left(5) ^ byte).wrapping_mul(0x9E37_79B1);
+            }
         }
         Self {
             matches,
@@ -109,7 +111,7 @@ impl MatchSet {
 
     /// The matches in a row, and the number of the first among all.
     pub fn in_row(&self, row: u64) -> Option<(usize, &[Match])> {
-        let range = self.by_row.get(&row)?;
+        let (range, _) = self.by_row.get(&row)?;
         let (start, end) = (range.start as usize, range.end as usize);
         Some((start, &self.matches[start..end]))
     }
@@ -166,17 +168,19 @@ pub struct Found {
     set: Arc<MatchSet>,
     first: usize,
     len: usize,
+    print: u32,
     current: Option<usize>,
 }
 
 impl Found {
     /// The row's matches in `look`, if it has any.
     pub fn of(look: &Look, row: u64) -> Option<Self> {
-        let (first, list) = look.set.in_row(row)?;
+        let (range, print) = look.set.by_row.get(&row)?;
         Some(Self {
             set: Arc::clone(&look.set),
-            first,
-            len: list.len(),
+            first: range.start as usize,
+            len: range.len(),
+            print: *print,
             current: look.current,
         })
     }
@@ -191,8 +195,7 @@ impl Found {
     }
 
     /// A number that differs whenever what the row paints of the search
-    /// does.
-    #[allow(clippy::cast_possible_truncation)] // the low bits of an epoch
+    /// does, and only then: a new scan with the same matches keeps it.
     pub fn print(&self) -> u32 {
         let current = self
             .current
@@ -200,9 +203,7 @@ impl Found {
             .map_or(0, |at| {
                 u32::try_from(at - self.first).map_or(u32::MAX, |n| n + 1)
             });
-        // only the bits of the epoch that differ between sets matter
-        let epoch = (self.set.epoch() & u64::from(u32::MAX)) as u32;
-        epoch.wrapping_mul(0x9E37_79B1) ^ current.wrapping_mul(0x85EB_CA6B)
+        self.print ^ current.wrapping_mul(0x85EB_CA6B)
     }
 }
 
@@ -496,6 +497,11 @@ impl Search {
             (Some(at), false) => (at + len - 1) % len,
         };
         self.current = Some(next);
+        if self.selected.is_some() {
+            // the scan that runs comes back to this match, not to the one
+            // the reader was on when it began
+            self.selected = self.set.get(next).cloned();
+        }
         self.recount();
         self.set.get(next)
     }
@@ -785,5 +791,16 @@ mod tests {
         assert_eq!(search.set().len(), 2, "the matches are B's");
         assert_eq!(search.set().get(0).map(|m| m.row), Some(2));
         assert!(!search.is_stale() || search.query().is_empty());
+    }
+
+    #[test]
+    fn a_step_taken_while_a_refresh_scans_is_kept() {
+        let mut search = search();
+        search.start(rows(&[(1, "foo foo foo")]), "foo");
+        arrive(&mut search);
+        search.start(rows(&[(1, "foo foo foo")]), "foo");
+        search.step(true);
+        take(&mut search);
+        assert_eq!(selected(&search), Some((1, 4..7)), "Enter was undone");
     }
 }
