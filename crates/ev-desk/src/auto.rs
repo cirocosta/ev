@@ -58,6 +58,8 @@ mod profiler_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod pulls_capture;
 #[cfg(all(test, target_os = "macos"))]
+mod question_header_capture;
+#[cfg(all(test, target_os = "macos"))]
 mod sidebar_capture;
 #[cfg(all(test, target_os = "macos"))]
 mod tab_strip_capture;

@@ -276,6 +276,8 @@ pub struct View<'a> {
     pub controller: Option<&'a str>,
     /// The available height, for the context's cap.
     pub height: f32,
+    /// Current width of the panel, including its padding.
+    pub width: f32,
     /// A suspended Vim draft leaves the answer as the only available surface.
     pub allow_message_mode: bool,
 }
@@ -321,9 +323,10 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
     let question_ink = caption.with_paint(Paint::indexed(slots::QUESTION));
     let count = view.question.questions.len();
     let focused = form.at == At::Field;
+    let padding = space::S12;
     let shell = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::all(12.0))
+        .padding(Edges::all(padding))
         .fill(background)
         .border(1.0, question_tint(if focused { 140 } else { 77 }))
         .radius(8.0);
@@ -338,10 +341,23 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
                 form.focus_options = OptionFocus::None;
             }
         }
-        // header: where the reader is, and the way back to the message
-        let head = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .align(Align::Start, Align::Center);
+        // When inline actions would compete with the step count, give
+        // the title its own line. Very narrow panes also stack the actions.
+        // The actual pane width is known before declaring the frame.
+        let width = (view.width - 2.0 * padding).max(0.0);
+        let decline = !view.question.call_id.is_empty() && form.sent.is_none();
+        // Leave room for the full bundled-caption labels and padding, even
+        // with the fixed-width shaper used by the scripted host.
+        let action_room =
+            if decline { 140.0 } else { 0.0 } + if view.allow_message_mode { 100.0 } else { 0.0 };
+        let compact = width < 200.0 + action_room;
+        let stack_actions = width < action_room;
+        let head = if compact {
+            Style::column().gap(space::S4)
+        } else {
+            Style::row().align(Align::Start, Align::Center)
+        }
+        .size(Sizing::GROW, Sizing::FIT);
         ui.container(Id::new("head"), &head, |ui| {
             if (form.head.0, form.head.1) != (form.step, count) || form.head.2.is_empty() {
                 form.head = (
@@ -354,35 +370,48 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
                     },
                 );
             }
-            ui.label(Id::new("title"), &form.head.2, &question_ink, false);
-            let fill = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
-            ui.container(Id::new("fill"), &fill, |_| {});
-            if !view.question.call_id.is_empty() && form.sent.is_none() {
-                let label = "Decline to answer";
-                if ui
-                    .clickable(
-                        Id::new("decline"),
-                        Role::Button,
-                        label,
-                        &Style::row().padding(Edges::xy(4.0, 2.0)).radius(4.0),
-                        |ui, _| ui.label(Id::new("l"), label, &muted, false),
-                    )
-                    .clicked()
-                {
-                    out.decline = Some(view.question.id.clone());
+            ui.label(Id::new("title"), &form.head.2, &question_ink, true);
+            if !compact {
+                let fill = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
+                ui.container(Id::new("fill"), &fill, |_| {});
+            }
+            let actions = if stack_actions {
+                Style::column().width(Sizing::GROW).gap(space::S2)
+            } else if compact {
+                Style::row()
+                    .width(Sizing::GROW)
+                    .align(Align::End, Align::Center)
+            } else {
+                Style::row().align(Align::End, Align::Center)
+            };
+            let mut button = Style::row().padding(Edges::xy(4.0, 2.0)).radius(4.0);
+            if stack_actions {
+                button = button.width(Sizing::GROW);
+            }
+            ui.container(Id::new("actions"), &actions, |ui| {
+                if decline {
+                    let label = "Decline to answer";
+                    if ui
+                        .clickable(Id::new("decline"), Role::Button, label, &button, |ui, _| {
+                            ui.label(Id::new("l"), label, &muted, stack_actions);
+                        })
+                        .clicked()
+                    {
+                        out.decline = Some(view.question.id.clone());
+                    }
                 }
-            }
-            if view.allow_message_mode {
-                out.message_mode = ui
-                    .clickable(
-                        Id::new("message-mode"),
-                        Role::Button,
-                        "Message mode",
-                        &Style::row().padding(Edges::xy(4.0, 2.0)).radius(4.0),
-                        |ui, _| ui.label(Id::new("l"), "Message mode", &muted, false),
-                    )
-                    .clicked();
-            }
+                if view.allow_message_mode {
+                    out.message_mode = ui
+                        .clickable(
+                            Id::new("message-mode"),
+                            Role::Button,
+                            "Message mode",
+                            &button,
+                            |ui, _| ui.label(Id::new("l"), "Message mode", &muted, stack_actions),
+                        )
+                        .clicked();
+                }
+            });
         });
         context(ui, styles, form, view, query, &mut out);
         // a rule, then the field for the reader's own words

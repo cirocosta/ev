@@ -648,6 +648,8 @@ fn shell_source(text: &str) -> Option<&str> {
 // independent facts of one frame, not a state machine
 #[allow(clippy::struct_excessive_bools)]
 pub struct View<'a> {
+    /// Current layout width of this pane, not the previous frame.
+    pub pane_width: f32,
     /// The session mode before considering the first character of a draft.
     pub mode: Mode,
     /// Room beside the reading column, as the feed above has it.
@@ -2632,7 +2634,7 @@ fn question_panel(
     composer: &mut Composer,
     question: &Question,
     outer: &Style,
-    height: f32,
+    (width, height): (f32, f32),
     allow_message_mode: bool,
 ) -> answer::Out {
     let mut answer = answer::Out::default();
@@ -2651,6 +2653,7 @@ fn question_panel(
                 error: composer.error.as_deref(),
                 controller: composer.other.as_deref(),
                 height,
+                width,
                 allow_message_mode,
             };
             answer = answer::show(ui, styles, &mut composer.form, &panel);
@@ -2975,7 +2978,17 @@ pub(crate) fn show(
         let height = draft_slot
             .as_ref()
             .map_or(ui.input().size.h, |slot| slot.pane_height);
-        out.answer = question_panel(ui, styles, composer, question, &outer, height, !expanded);
+        let width =
+            (view.pane_width - outer.padding.left - outer.padding.right).clamp(0.0, size::MEASURE);
+        out.answer = question_panel(
+            ui,
+            styles,
+            composer,
+            question,
+            &outer,
+            (width, height),
+            !expanded,
+        );
         return out;
     }
     ui.container(Id::new("composer"), &outer, |ui| {
