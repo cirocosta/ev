@@ -48,7 +48,9 @@ fn unfiltered_visit_matches_the_sidebar_without_replacing_its_filter() {
     let narrow = directory.snapshot();
     assert_eq!(narrow.shown.len(), 1);
     let mut actual = Vec::new();
-    narrow.visit_unfiltered(|row| actual.push((row.summary.key.clone(), row.descendants)));
+    narrow.visit_unfiltered(true, |row| {
+        actual.push((row.summary.key.clone(), row.descendants));
+    });
     assert_eq!(actual, expected);
     assert_eq!(narrow.shown.len(), 1);
     assert_eq!(narrow.filter.query, "visible");
@@ -57,10 +59,18 @@ fn unfiltered_visit_matches_the_sidebar_without_replacing_its_filter() {
 #[test]
 fn pending_filter_hiding_matches_published_hiding() {
     let mut directory = Directory::new();
+    let mut parent = summary("parent", None, Running, 10);
+    parent.extra = Some(Arc::new(Extra {
+        organization_labels: Some(Arc::from([ev_protocol::session_labels::Label {
+            id: "tag".into(),
+            name: "Tag".into(),
+        }])),
+        ..Extra::default()
+    }));
     directory.relist(
         &m(),
         &[
-            summary("parent", None, Running, 10),
+            parent,
             summary("child", Some("parent"), Approval, 11),
             summary("archived", Some("parent"), SessionStatus::Closed, 12),
             summary("other", None, Idle, 13),

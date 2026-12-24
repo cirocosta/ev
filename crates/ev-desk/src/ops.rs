@@ -692,7 +692,9 @@ impl Desk {
             })
         };
         let seen = self.sidebar.seen_index();
-        snap.visit_unfiltered(|row| {
+        // Desk always hides archived sessions, even before its filter
+        // has been applied to the first directory publication.
+        snap.visit_unfiltered(true, |row| {
             let summary = &row.summary;
             let unread = summary.status == ev_live::SessionStatus::Idle
                 && summary.parent.is_none()
