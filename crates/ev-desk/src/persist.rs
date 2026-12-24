@@ -972,14 +972,16 @@ fn write_now(
         }
         (seen, workbench)
     };
+    #[cfg(test)]
+    if seen.is_some() || workbench.is_some() {
+        shared.gate.pass();
+    }
     if let Some(bytes) = seen {
         let _ = recorder.put(&records.seen(), bytes);
     }
     let Some((generation, layout, mut file, updates, folds)) = workbench else {
         return;
     };
-    #[cfg(test)]
-    shared.gate.pass();
     let path = records.workbench();
     let destination = records.clone();
     let drafts = Arc::clone(&shared.drafts);
