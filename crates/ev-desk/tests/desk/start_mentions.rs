@@ -20,6 +20,7 @@ use ev_live::{
 /// What the source was asked, and how it answers.
 #[derive(Default)]
 struct Ledger {
+    machine_updates: Arc<Mutex<Vec<DirectoryUpdate>>>,
     created: Mutex<Vec<(String, Create)>>,
     sent: Mutex<Vec<(SessionKey, Command)>>,
     refusals: Mutex<VecDeque<String>>,
@@ -57,7 +58,18 @@ impl Source for Server {
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        common::listed::watch_listings([("alpha", Vec::new()), ("beta", Vec::new())], cancel, out)
+        common::listed::watch_updates(
+            ["alpha", "beta"]
+                .into_iter()
+                .map(|machine| DirectoryUpdate::Listing {
+                    machine: machine.into(),
+                    sessions: Vec::new(),
+                })
+                .collect(),
+            Arc::clone(&self.0.machine_updates),
+            cancel,
+            out,
+        )
     }
 
     common::record_bound_commands!();
@@ -623,6 +635,34 @@ fn a_reply_cannot_turn_a_press_into_a_different_choice() {
         selected.is_empty() || selected == ["~/work"],
         "the pressed typed-path row selected a different folder: {selected:?}"
     );
+}
+
+#[test]
+fn a_machine_picker_press_does_not_choose_a_replacement_row() {
+    use ev_host::PointerKind;
+
+    let (mut rig, ledger) = rig();
+    rig.type_text("@machine:");
+    assert_eq!(rows(&mut rig), ["alpha", "beta"]);
+    let center = |rig: &Rig, name: &str| {
+        let r = common::screen::role_rect(rig, ev_ui::Role::MenuItem, name);
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    };
+    rig.left_pointer(PointerKind::Down, center(&rig, "alpha"));
+
+    ledger.machine_updates.lock().unwrap().extend([
+        DirectoryUpdate::Forget("alpha".into()),
+        DirectoryUpdate::Listing {
+            machine: "gamma".into(),
+            sessions: Vec::new(),
+        },
+    ]);
+    rig.settle("the replacement machine rows", |desk| {
+        desk.start_picker()
+            .is_some_and(|(rows, _)| rows == ["beta", "gamma"])
+    });
+    rig.left_pointer(PointerKind::Up, center(&rig, "beta"));
+    assert_eq!(rig.desk().start_message(), Some("@machine:"));
 }
 
 #[test]

@@ -11,7 +11,7 @@ use super::controls::{self, Button};
 use crate::chrome::popup::Popup;
 use crate::directory_picker;
 use crate::icons::{self, Icon, Mark};
-use crate::mention::{Entry, Kind, NO_MATCH};
+use crate::mention::{Entry, Kind, NO_MATCH, Pick};
 use crate::theme::{Styles, height, icon, radius, role, space};
 
 /// The picker's width: room for a directory's name and what the row is.
@@ -346,7 +346,18 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                 );
                 Id::within(group, Id::new(label))
             } else {
-                Id::new("row").with(n as u64)
+                let entry = &view.entries[n];
+                let (category, value) = match &entry.pick {
+                    Pick::Take(mention) => (mention.kind().prefix(), mention.label()),
+                    Pick::TypeDirectory => ("type-directory", ""),
+                    Pick::Hint => ("hint", entry.label.as_str()),
+                    Pick::Kind(prefix) => ("source-kind", *prefix),
+                    Pick::Source(token) => ("source", token.as_str()),
+                };
+                Id::within(
+                    Id::new(category).with(view.target).with(view.route),
+                    Id::new(value),
+                )
             };
             let r = ui.clickable(id, Role::MenuItem, label, &style, |ui, _| {
                 let words = Style::row()
