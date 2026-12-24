@@ -143,7 +143,12 @@ impl Desk {
             self.close_owned_views(&evicted.key);
             self.let_go(evicted);
         }
-        let tab = self.tabs.get(opened.index).expect("opened tab");
+        let tab = self.tabs.get_mut(opened.index).expect("opened tab");
+        if restore.is_some()
+            && let Some(kept) = self.closed_answers.remove(key)
+        {
+            tab.data.composer.keep_answers(kept);
+        }
         let serial = tab.serial;
         if let Some(restore) = restore {
             if let Some((records, draft)) = self.restored.payload(key) {
@@ -239,6 +244,10 @@ impl Desk {
             if let Some(chips) = tab.data.composer.changed_chips() {
                 persist.chips(&tab.key, chips);
             }
+        }
+        // held by this run only, unlike the draft
+        if let Some(kept) = tab.data.composer.take_answers() {
+            self.closed_answers.insert(tab.key.clone(), kept);
         }
         self.restored
             .remember_folds(&tab.key, &tab.data, self.compact);

@@ -405,6 +405,15 @@ struct Held {
 /// showing one.
 pub(crate) struct Opening(pub(crate) Option<String>);
 
+/// The unsent answers of a closed tab, for when it opens again.
+#[derive(Default)]
+pub(crate) struct KeptAnswers {
+    /// The answer to the question that waited.
+    question: Option<answer::Form>,
+    /// The replies to cards, by card.
+    cards: rustc_hash::FxHashMap<String, Option<answer::Form>>,
+}
+
 /// One session's composer.
 // independent facts of one box, not a state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -417,6 +426,8 @@ pub struct Composer {
     pub replying: Option<Arc<Question>>,
     /// Card drafts kept after Send. An empty slot means the form is open.
     pub(crate) reply_drafts: rustc_hash::FxHashMap<String, Option<answer::Form>>,
+    /// The answer a closed tab left, until its question is on screen.
+    kept_answer: Option<answer::Form>,
     /// The question answered here. its panel holds the keyboard until the
     /// server takes the answer; then the message box gets it.
     answered: Option<String>,
@@ -880,6 +891,39 @@ impl Composer {
     /// What the last failure says, if there was one.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref().or(self.form.error.as_deref())
+    }
+
+    /// Takes the answers that were not sent, as the tab closes.
+    pub(crate) fn take_answers(&mut self) -> Option<KeptAnswers> {
+        let form = std::mem::take(&mut self.form);
+        if !form.sending() && form.has_local_work() {
+            match self.reply_drafts.get_mut(form.question_id()) {
+                Some(slot) => *slot = Some(form),
+                None => self.kept_answer = Some(form),
+            }
+        }
+        let mut cards = std::mem::take(&mut self.reply_drafts);
+        cards.retain(|_, form| form.as_ref().is_some_and(answer::Form::has_local_work));
+        let question = self.kept_answer.take();
+        (question.is_some() || !cards.is_empty()).then_some(KeptAnswers { question, cards })
+    }
+
+    /// Gives a tab that opens again the answers it left.
+    pub(crate) fn keep_answers(&mut self, kept: KeptAnswers) {
+        self.kept_answer = kept.question;
+        self.reply_drafts = kept.cards;
+    }
+
+    /// Drops the answers that no question of the live session `snap` takes.
+    pub(crate) fn drop_settled(&mut self, snap: &ev_live::SessionSnap) {
+        if snap.questions_waiting == 0 {
+            // no card takes a reply any more, and none shows the words
+            self.reply_drafts.clear();
+        }
+        if snap.question.is_none() {
+            // it was settled while the tab was closed
+            self.kept_answer = None;
+        }
     }
 
     /// Whether closing the tab would lose what the reader did here: a
@@ -2636,8 +2680,15 @@ fn pair_form(ui: &Ui, composer: &mut Composer, question: Option<&Question>, edit
     {
         composer.form = draft;
     }
-    if question.is_some_and(|q| q.id != composer.form.question_id()) {
+    if let Some(question) = question
+        && question.id != composer.form.question_id()
+    {
         composer.loose.extend(composer.form.sent.take());
+        if let Some(kept) = (composer.kept_answer).take_if(|kept| kept.question_id() == question.id)
+        {
+            composer.form = kept;
+            composer.form.refocus();
+        }
     }
     composer.form.track(question);
     if interrupts && editing {

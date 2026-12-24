@@ -907,6 +907,40 @@ fn unsent_question_answers_survive_the_tab_limit() {
 }
 
 #[test]
+fn a_reopened_tab_keeps_an_unsent_answer() {
+    use ev_desk::keys::Action;
+
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    rig.click_label("React");
+    rig.click_label("Next question");
+    rig.click_label("Theme");
+    type_answer(&mut rig, "keep it small");
+    let kept = |rig: &mut Rig| {
+        rig.settle("the question is back", |desk| {
+            desk.feed().is_some_and(|f| f.snapshot().question.is_some())
+        });
+        rig.pump();
+        let form = &rig.desk().feed().unwrap().composer.form;
+        assert_eq!(form.step(), 1);
+        assert_eq!((form.picked(0), form.picked(1)), (&[0][..], &[0][..]));
+        assert_eq!(form.field.text(), "keep it small");
+    };
+    rig.desk().run(Action::CloseTab);
+    rig.pump();
+    assert!(rig.desk().feed().is_none(), "the tab closed");
+    rig.desk().run(Action::ReopenTab);
+    kept(&mut rig);
+
+    // closed again before a frame gave the answer back to its question
+    rig.desk().run(Action::CloseTab);
+    rig.desk().run(Action::ReopenTab);
+    rig.desk().run(Action::CloseTab);
+    rig.desk().run(Action::ReopenTab);
+    kept(&mut rig);
+    assert_eq!(bus.sent(), [], "nothing was sent");
+}
+
+#[test]
 fn decline_uses_the_displayed_blocking_question_without_claiming() {
     let journal = common::with_incarnation(&head("question", 6));
     let (mut rig, bus) = Rig::with_bus(&journal);

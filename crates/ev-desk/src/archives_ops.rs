@@ -764,6 +764,7 @@ impl Desk {
                 }
             }
             self.tabs.forget(key);
+            self.closed_answers.remove(key);
         }
         self.archives = page;
         let (title, detail, failed) = deletion_words(&plan, report);

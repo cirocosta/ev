@@ -410,7 +410,8 @@ show on the listed session, and searching for one finds it. Open a session from 
 **Cmd-J** goes to a session needing you, even if the sidebar filters hide it. It clears only the filters that hide that session. **Cmd-B** toggles the sidebar. Click a tab to focus it, drag to
 a pane's center to move it, or to an edge to split that pane. Drag the divider to resize the neighbors.
 Esc cancels a drag. Cmd-W closes the focused surface first; closing a conversation tab does not archive
-it. Cmd-Shift-T reopens the most recently closed tab.
+it. Cmd-Shift-T reopens the most recently closed tab. While Desk runs, a half-written answer to a question
+comes back with its tab; quitting drops it.
 
 Desk keeps tab layout, reading positions, and drafts in private workbench files under `$EV_STATE`,
 beside but separate from the server's journal. Terminals, files, and Changes restore by their original
