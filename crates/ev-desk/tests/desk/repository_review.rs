@@ -187,16 +187,20 @@ fn is_files(operation: &Operation) -> bool {
     matches!(operation, Operation::Files { .. })
 }
 
+/// The first request without an answer that `wanted` accepts.
+fn open_request(bus: &Bus, wanted: impl Fn(&Operation) -> bool) -> Option<usize> {
+    let calls = bus.git.lock().unwrap();
+    calls
+        .iter()
+        .position(|call| call.reply.is_some() && wanted(&call.query.operation))
+}
+
 /// Answers the first open request that `wanted` accepts, once it is made.
 fn reply_to(rig: &mut Rig, bus: &Bus, wanted: impl Fn(&Operation) -> bool, value: Answer) {
-    let open = || {
-        let calls = bus.git.lock().unwrap();
-        calls
-            .iter()
-            .position(|call| call.reply.is_some() && wanted(&call.query.operation))
-    };
-    rig.settle("the request arrives", |_| open().is_some());
-    draw_reply(rig, bus, open().unwrap(), value);
+    rig.settle("the request arrives", |_| {
+        open_request(bus, &wanted).is_some()
+    });
+    draw_reply(rig, bus, open_request(bus, wanted).unwrap(), value);
 }
 
 /// History with its newest commits, `first`, read.
@@ -259,6 +263,31 @@ fn a_new_match_keeps_the_last_commit_read_selected() {
     reply_to(&mut rig, &bus, is_history, history_page([38], None));
     assert_eq!(shown_commit(&bus), Some(numbered(39).id));
     assert!(rig.rect_of("Commit 38").is_some(), "the click is not lost");
+}
+
+#[test]
+fn a_history_read_again_goes_on_after_a_failure_and_no_further_than_before() {
+    let (mut rig, bus) = history_from(history_page([40, 39], None), 40);
+    search_history(&mut rig, &bus, history_page([40, 39], Some(2)));
+    move_head(&mut rig, &bus, 41, history_page([41], Some(1)));
+    rig.settle("the next page", |_| {
+        open_request(&bus, is_history).is_some()
+    });
+    let failed = open_request(&bus, is_history).unwrap();
+    let error = Err(ev_live::RequestError::new("temporarily unavailable"));
+    queue_review_result(&mut rig, &bus, failed, error, None);
+    rig.pump();
+    assert!(rig.rect_of("Commit 39").is_some(), "the old list stays");
+
+    rig.click_label("Retry");
+    reply_to(&mut rig, &bus, is_history, history_page([40], Some(2)));
+    rig.pump();
+    assert!(rig.rect_of("Commit 41").is_some());
+    assert_eq!(
+        open_request(&bus, is_history),
+        None,
+        "nobody asked for more"
+    );
 }
 
 /// The commit whose files were asked for last.

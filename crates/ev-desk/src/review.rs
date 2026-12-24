@@ -1333,7 +1333,9 @@ impl Review {
         if *operation == Operation::Discover && !self.initialized && self.picker.auto_prompt {
             self.picker.open();
         }
-        if matches!(operation, Operation::History { offset, .. } if *offset > 0) {
+        if matches!(operation, Operation::History { offset, .. } if *offset > 0)
+            && self.history.reread.is_none()
+        {
             self.more = true;
         }
         let message = error.to_string();
