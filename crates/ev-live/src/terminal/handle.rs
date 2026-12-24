@@ -118,7 +118,7 @@ pub struct TerminalHandle {
     session: SessionKey,
     slot: Slot<TerminalSnap>,
     commands: mpsc::Sender<Command>,
-    sizes: watch::Sender<Size>,
+    sizes: watch::Sender<Option<Size>>,
     closes: AtomicU64,
     _stop: DropGuard,
 }
@@ -129,7 +129,7 @@ impl TerminalHandle {
         session: SessionKey,
         slot: Slot<TerminalSnap>,
         commands: mpsc::Sender<Command>,
-        sizes: watch::Sender<Size>,
+        sizes: watch::Sender<Option<Size>>,
         cancel: CancellationToken,
     ) -> Self {
         Self {
@@ -203,7 +203,7 @@ impl TerminalHandle {
     /// queue. A newer size replaces any pending size; only an ended task
     /// can refuse it.
     pub fn resize(&self, size: Size) -> Result<(), InputRefused> {
-        self.sizes.send(size).map_err(|_| InputRefused::Ended)
+        self.sizes.send(Some(size)).map_err(|_| InputRefused::Ended)
     }
 
     /// The viewer's appearance changed; the server's colors follow.

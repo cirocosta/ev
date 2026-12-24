@@ -66,7 +66,7 @@ pub(crate) struct Params {
     pub scrollback: usize,
     pub slot: Slot<TerminalSnap>,
     pub commands: mpsc::Receiver<Command>,
-    pub sizes: watch::Receiver<Size>,
+    pub sizes: watch::Receiver<Option<Size>>,
     pub cancel: CancellationToken,
     pub interval: Duration,
 }
@@ -108,7 +108,7 @@ struct Task {
     dark: bool,
     slot: Slot<TerminalSnap>,
     commands: mpsc::Receiver<Command>,
-    sizes: watch::Receiver<Size>,
+    sizes: watch::Receiver<Option<Size>>,
     cancel: CancellationToken,
     interval: Duration,
     pace: Pace,
@@ -123,11 +123,11 @@ struct Task {
     detail: Arc<str>,
     input_error: Option<Arc<str>>,
     internal_error: Option<Arc<str>>,
-    /// The size the view wants, and the one the server was last told.
-    wanted: Size,
+    /// Stand-in for a new shell or the first connecting snapshot.
+    initial: Size,
+    /// The actual measured size, and the one the server was last told.
+    wanted: Option<Size>,
     told: Option<Size>,
-    /// The view measured itself; until then `wanted` is a stand-in.
-    measured: bool,
     input: Option<Arc<dyn InputSink>>,
     close: Option<BoxFuture<'static, Result<(), TerminalError>>>,
     /// The close is the release of a shell that already exited, so its
@@ -168,9 +168,9 @@ impl Task {
             detail,
             input_error: None,
             internal_error: None,
-            wanted: p.size,
+            initial: p.size,
+            wanted: None,
             told: None,
-            measured: false,
             input: None,
             close: None,
             quiet: false,
@@ -207,7 +207,7 @@ impl Task {
             Arc::clone(&self.id),
             Arc::clone(&self.detail),
             Arc::clone(&self.title),
-            self.wanted,
+            self.wanted.unwrap_or(self.initial),
         );
         snap.status = self.status.clone();
         snap.input_error.clone_from(&self.input_error);
@@ -311,12 +311,15 @@ impl Task {
     }
 
     fn sync_size(&mut self) {
-        if self.input.is_none() || !self.status.is_live() || self.told == Some(self.wanted) {
+        let Some(wanted) = self.wanted else {
+            return;
+        };
+        if self.input.is_none() || !self.status.is_live() || self.told == Some(wanted) {
             return;
         }
-        match self.send(WireInput::Resize(self.wanted.wire())) {
+        match self.send(WireInput::Resize(wanted.wire())) {
             Ok(()) => {
-                self.told = Some(self.wanted);
+                self.told = Some(wanted);
                 if self.internal_error.take().is_some() {
                     self.touch(true);
                 }
@@ -445,8 +448,7 @@ impl Task {
 
     /// Takes the latest size the view asked for.
     fn take_size(&mut self) {
-        self.measured |= self.sizes.has_changed().unwrap_or(false);
-        self.wanted = self.sizes.borrow_and_update().clamped();
+        self.wanted = self.sizes.borrow_and_update().map(Size::clamped);
     }
 
     async fn connect(&mut self) -> Flow {
@@ -457,11 +459,11 @@ impl Task {
             return Flow::Idle;
         };
         let (session, id) = (self.session.clone(), Arc::clone(&self.id));
-        let started_with = self.wanted;
+        let started_with = self.wanted.unwrap_or(self.initial);
         let started_here = self.create && !self.known;
         let first: BoxFuture<'static, Result<super::source::Info, TerminalError>> =
             if self.create && !self.known {
-                source.start(&session, &id, self.wanted.wire(), appearance(self.dark))
+                source.start(&session, &id, started_with.wire(), appearance(self.dark))
             } else {
                 source.info(&session, &id)
             };
@@ -488,10 +490,9 @@ impl Task {
         };
         match attached {
             Ok(attachment) => {
-                // each attachment is told the size, but for a shell started
-                // just now at that size, and a view that is not on screen
-                // yet: its shell keeps the size it runs at
-                self.told = (started_here || !self.measured).then_some(started_with);
+                // Only a shell just started was told a size on this
+                // attachment. An unmeasured view sends nothing.
+                self.told = started_here.then_some(started_with);
                 Flow::Attached(attachment)
             }
             Err(error) => {
@@ -529,8 +530,7 @@ impl Task {
                 () = self.cancel.cancelled() => return Flow::End,
                 changed = self.sizes.changed(), if !give_turn => {
                     if changed.is_err() { return Flow::End; }
-                    self.measured = true;
-                    self.wanted = self.sizes.borrow_and_update().clamped();
+                    self.take_size();
                     self.sync_size();
                     resized = true;
                 }
@@ -677,7 +677,7 @@ mod tests {
     const FINAL_COLS: u16 = 108;
 
     struct ResizeStorm {
-        sizes: watch::Sender<Size>,
+        sizes: watch::Sender<Option<Size>>,
         slot: Slot<TerminalSnap>,
         cancel: CancellationToken,
         key_sent: AtomicBool,
@@ -699,7 +699,7 @@ mod tests {
                     self.cancel.cancel();
                 }
                 WireInput::Resize(size) => {
-                    self.sizes.send(Size::new(size.cols + 1, 1)).unwrap();
+                    self.sizes.send(Some(Size::new(size.cols + 1, 1))).unwrap();
                 }
                 _ => {}
             }
@@ -721,7 +721,7 @@ mod tests {
         );
         let cancel = CancellationToken::new();
         let (commands, receiver) = mpsc::channel(1);
-        let (sizes, latest_size) = watch::channel(size);
+        let (sizes, latest_size) = watch::channel(None);
         let mut task = Task::new(Params {
             source: None,
             session: SessionKey::new("host", "session"),
@@ -771,7 +771,7 @@ mod tests {
             })
             .ok()
             .unwrap();
-        sizes.send(Size::new(100, 1)).unwrap();
+        sizes.send(Some(Size::new(100, 1))).unwrap();
         let attachment = Attachment {
             input: Arc::new(ResizeStorm {
                 sizes,

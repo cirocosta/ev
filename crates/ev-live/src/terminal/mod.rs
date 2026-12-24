@@ -103,7 +103,7 @@ impl Hub {
             &runtime.wakes,
         );
         let (commands, receiver) = mpsc::channel(QUEUE);
-        let (sizes, latest_size) = watch::channel(size);
+        let (sizes, latest_size) = watch::channel(None);
         let cancel = runtime.cancel.child_token();
         self.spawn_task(task::run(task::Params {
             source: runtime.source,
