@@ -2541,7 +2541,7 @@ async fn restart_discovers_active_grants_without_rewriting_targets() {
         "wrong-target",
         "stale-incarnation",
     ] {
-        let (_root, app) = fixture(true);
+        let (root, app) = fixture(true);
         let assistant = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
         let id = "a".repeat(32);
         let body = json!({"id":id,"session":assistant["id"],"incarnation":assistant["incarnation"],
@@ -2555,13 +2555,23 @@ async fn restart_discovers_active_grants_without_rewriting_targets() {
         );
         app.schedule_runners.shutdown();
         let store = crate::schedules::store(&app.config.state_dir, &id).unwrap();
+        // a worker ends the schedule of a session that does not exist as
+        // soon as it looks, so the wrong target is a session that does.
+        let other = "b".repeat(32);
+        let created = json!({"id":other,"cwd":root.path()}).to_string();
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/sessions", &created)
+                .await
+                .status(),
+            StatusCode::OK
+        );
         if case == "paused" {
             let previous = store.read().unwrap().unwrap();
             store.set_paused(&previous, 1, true, 0).unwrap();
         } else if case != "active" {
             let previous = store.read().unwrap().unwrap();
             let target = if case == "wrong-target" {
-                "b".repeat(32)
+                other
             } else {
                 assistant["id"].as_str().unwrap().to_owned()
             };
