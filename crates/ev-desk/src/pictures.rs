@@ -90,6 +90,7 @@ pub struct Pictures {
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
     /// only loads turned away by the normal queue, never admitted work
     deferred: Mutex<BTreeSet<ImageKey>>,
+    failed_thumbnails: Arc<Mutex<FxHashMap<ImageKey, FailedThumbnail>>>,
     retry_seen: AtomicU64,
     svg_ready_seen: AtomicU64,
     dark: AtomicBool,
@@ -99,6 +100,12 @@ pub struct Pictures {
     layouts: Arc<Mutex<Layouts>>,
     /// A laid-out diagram in the colors of one theme (`true`: dark).
     themed: Mutex<FxHashMap<(ImageKey, bool), Arc<Themed>>>,
+}
+
+struct FailedThumbnail {
+    session: SessionKey,
+    reference: String,
+    pixels: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -204,6 +211,7 @@ impl Pictures {
             fetch: Mutex::new((fetch, Arc::default())),
             rows: Mutex::new(FxHashMap::default()),
             deferred: Mutex::default(),
+            failed_thumbnails: Arc::default(),
             retry_seen: AtomicU64::new(0),
             svg_ready_seen,
             dark: AtomicBool::new(true),
@@ -279,8 +287,18 @@ impl Pictures {
             session.clone(),
             reference.to_owned(),
         );
+        let failed = Arc::clone(&self.failed_thumbnails);
         self.store.register(key, None, move |ctx| {
-            let bytes = fetch_bytes(&fetch, &session, &reference)?;
+            let bytes = fetch_bytes(&fetch, &session, &reference).inspect_err(|_| {
+                failed.lock().insert(
+                    key,
+                    FailedThumbnail {
+                        session: session.clone(),
+                        reference: reference.clone(),
+                        pixels,
+                    },
+                );
+            })?;
             let raster = decode::decode_with_bounds(
                 &bytes,
                 &decode::Limits::default(),
@@ -291,6 +309,18 @@ impl Pictures {
         });
         self.demand_metadata(key, row);
         key
+    }
+
+    pub(crate) fn retry_thumbnails(&self, machine: &str) {
+        self.failed_thumbnails.lock().retain(|&key, failed| {
+            if failed.session.machine.as_ref() != machine {
+                return true;
+            }
+            // a failed normal image must be removed before it can be registered again
+            self.store.remove(key);
+            self.request(&failed.session, &failed.reference, failed.pixels);
+            false
+        });
     }
 
     /// Produces the preview overview and optional original from a single

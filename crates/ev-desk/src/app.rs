@@ -353,6 +353,7 @@ pub struct Desk {
     pub(crate) requests_seen: u64,
     pub(crate) requests_checked: u64,
     pub(crate) dir_checked: u64,
+    thumbnail_directory: (u64, Arc<[ev_live::MachineSnap]>),
     pub(crate) texts: Texts,
     pub(crate) actions: Vec<TabAction>,
     pub(crate) tabs_dirty: bool,
@@ -836,6 +837,7 @@ impl Desk {
             requests_seen: 0,
             requests_checked: 0,
             dir_checked: 0,
+            thumbnail_directory: (0, Arc::default()),
             texts: Texts::default(),
             actions: Vec::with_capacity(4),
             tabs_dirty: false,
@@ -1241,6 +1243,7 @@ impl Desk {
         self.texts = Texts::default();
         self.requests = Arc::new(Requests::default());
         (self.requests_seen, self.requests_checked, self.dir_checked) = (0, 0, 0);
+        self.thumbnail_directory = (0, Arc::default());
         // the new directory counts its generations from the start: one
         // that equals the old world's would never be taken
         self.dir_taken = 0;
@@ -1693,6 +1696,32 @@ impl Desk {
                 &self.cx.waker,
             );
         }
+    }
+
+    fn retry_reconnected_thumbnails(&mut self) {
+        use ev_live::MachineStatus::{Connected, Lost};
+
+        let directory = self.wiring.directory();
+        let generation = directory.generation();
+        let (seen, previous) = &mut self.thumbnail_directory;
+        if *seen == generation {
+            return;
+        }
+        *seen = generation;
+        let next = directory.load();
+        if !Arc::ptr_eq(&next.machines, previous) {
+            for machine in &*next.machines {
+                if machine.status == Connected
+                    && previous
+                        .iter()
+                        .any(|old| old.name == machine.name && matches!(old.status, Lost(_)))
+                {
+                    self.pictures.retry_thumbnails(&machine.name);
+                }
+            }
+            *previous = Arc::clone(&next.machines);
+        }
+        self.wiring.hub().retire(next);
     }
 
     fn directory_wants_frame(&mut self) -> bool {
@@ -2224,6 +2253,7 @@ impl App for Desk {
             }
         }
         // a single host wake may carry both mail and a finished image.
+        self.retry_reconnected_thumbnails();
         let pictures = self.pictures_changed();
         if labels || ordinary {
             self.woke = "mail";

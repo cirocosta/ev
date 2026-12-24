@@ -164,6 +164,51 @@ fn a_row_whose_size_was_unknown_paints_again_when_it_is_known_and_when_a_load_fa
     });
 }
 
+#[test]
+fn failed_thumbnails_wait_for_their_machine_to_reconnect() {
+    use ev_live::MachineStatus;
+
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    let directory = rig.desk().hub().directory();
+    let listed = directory.load();
+    let machine = rig.desk().active_key().unwrap().machine.clone();
+    let publish = |status| {
+        let mut next = (*listed).clone();
+        next.machines = [ev_live::MachineSnap {
+            name: machine.clone(),
+            status,
+            sessions: 1,
+        }]
+        .into();
+        directory.publish(std::sync::Arc::new(next));
+    };
+    let key = Pictures::thumbnail_key(SHOT1);
+    bus.fail_blob(SHOT1, "connection reset");
+    for reference in [SHOT2, PAGE, SHOT3] {
+        bus.set_blob(reference, png(16, 16));
+    }
+    for reference in [SHOT2, PAGE, SHOT3] {
+        settle_ready(&mut rig, reference, Variant::Thumb);
+    }
+    let images = rig.images.clone();
+    rig.settle(
+        "thumbnail shows its failure",
+        |_| matches!(images.peek(key), ImageState::Failed(why) if &*why == "connection reset"),
+    );
+    publish(MachineStatus::Lost("connection reset".into()));
+    rig.nudge();
+    let loads = rig.images.stats().loads;
+    bus.set_blob(SHOT1, png(640, 480));
+    for _ in 0..3 {
+        rig.nudge();
+    }
+    assert_eq!(rig.images.stats().loads, loads);
+    assert!(matches!(rig.images.peek(key), ImageState::Failed(_)));
+
+    publish(MachineStatus::Connected);
+    settle_ready(&mut rig, SHOT1, Variant::Thumb);
+}
+
 fn has_overlay(rig: &Rig, rect: Rect) -> bool {
     let theme = rig.script.handler().app().theme();
     rig.script
