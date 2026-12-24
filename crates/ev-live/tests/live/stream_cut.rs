@@ -6,6 +6,7 @@
 //! `live.stream.*` measure the bytes.
 
 use std::fmt::Write as _;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -234,10 +235,11 @@ fn check_markdown_prefixes(text: &str, prefixes: impl IntoIterator<Item = usize>
     )]);
     let recorded = folder.snapshot(Duration::ZERO);
     assert!(answer_feed_rows(&recorded).map(|row| row.id).eq(ids));
-    assert_eq!(
-        answer_rows(&recorded),
-        parse(text, Role::Answer).blocks.iter().collect::<Vec<_>>()
-    );
+    // only the first row says where in the journal its message is.
+    let mut expected = parse(text, Role::Answer).blocks;
+    expected[0].opens = true;
+    expected[0].answer_seq = NonZeroU64::new(4);
+    assert_eq!(answer_rows(&recorded), expected.iter().collect::<Vec<_>>());
 }
 
 #[test]

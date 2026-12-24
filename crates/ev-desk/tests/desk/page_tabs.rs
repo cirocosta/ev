@@ -8,7 +8,9 @@ use crate::common;
 use common::{Rig, calm};
 use ev_desk::keys::Action;
 use ev_desk::panes::Resource;
+use ev_draw::geom::Point;
 use ev_host::code;
+use ev_ui::Role;
 
 /// The command pane's tabs, as kinds.
 fn strip(rig: &mut Rig) -> Vec<&'static str> {
@@ -25,6 +27,17 @@ fn strip(rig: &mut Rig) -> Vec<&'static str> {
             Resource::Page(_) => "page",
         })
         .collect()
+}
+
+/// The middle of the Settings tab, not of the sidebar's "Settings".
+fn settings_tab(rig: &Rig) -> Point {
+    let geometry = rig.script.handler().geometry();
+    let tab = (0..geometry.len())
+        .filter_map(|at| geometry.node(at))
+        .find(|node| node.role() == Role::Tab && node.label() == "Settings")
+        .expect("Settings tab");
+    let rect = tab.rect();
+    Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
 }
 
 #[test]
@@ -88,7 +101,7 @@ fn closing_inactive_settings_keeps_the_selected_tab() {
     rig.desk().open_session(&key);
     rig.pump();
     assert_eq!(strip(&mut rig), ["session", "session", "page"]);
-    let at = rig.center_of("Settings").expect("Settings tab");
+    let at = settings_tab(&rig);
     rig.middle_click(at.x, at.y);
     assert_eq!(strip(&mut rig), ["session", "session"]);
     assert_eq!(rig.desk().active_key(), Some(&key));
@@ -102,7 +115,8 @@ fn selecting_settings_from_archives_shows_settings() {
     rig.desk().open_archives();
     rig.pump();
     assert!(rig.desk().archives_open());
-    rig.click_label("Settings");
+    let at = settings_tab(&rig);
+    rig.click(at.x, at.y);
     assert!(!rig.desk().archives_open());
     assert!(rig.rect_of("General").is_some());
 }
