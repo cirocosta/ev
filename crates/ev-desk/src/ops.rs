@@ -1039,7 +1039,7 @@ impl Desk {
                     self.assistant_answer(&machine, ask, number, answer);
                 }
                 Mail::NamedAssistant(reply) => {
-                    self.named_assistant_reply(ui.frame_time().now, *reply)
+                    self.named_assistant_reply(ui.frame_time().now, *reply);
                 }
                 Mail::DraftRead(serial, result) => self.draft_read_answer(serial, result),
                 Mail::StartProgress(serial, step) => self.start_progress(serial, step),

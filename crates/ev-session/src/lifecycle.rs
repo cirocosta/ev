@@ -937,16 +937,7 @@ impl Manager {
         let description = {
             let owner = lock(&session.inner);
             crate::refuse_disabled_reclaim(&owner.state)?;
-            if crate::assistant::is_assistant(&owner.state.session)
-                && !crate::assistant::is_standing(&owner.state.session)
-            {
-                return Err(SessionError {
-                    reason: Some("assistant"),
-                    ..SessionError::conflict(
-                        "named assistant chapters keep the conversation's history and cannot be deleted",
-                    )
-                });
-            }
+            crate::assistant::refuse_delete(&owner.state.session)?;
             if !owner.state.closed {
                 return Err(SessionError::conflict(
                     "archive the session before deleting it",

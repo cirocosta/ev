@@ -69,6 +69,20 @@ pub(crate) fn refuse_close(description: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Refuses to delete a named assistant's history. Closed chapters of the
+/// standing assistant can go.
+pub(crate) fn refuse_delete(description: &Value) -> Result<()> {
+    if is_assistant(description) && !is_standing(description) {
+        return Err(SessionError {
+            reason: Some("assistant"),
+            ..SessionError::conflict(
+                "named assistant chapters keep the conversation's history and cannot be deleted",
+            )
+        });
+    }
+    Ok(())
+}
+
 /// The last chapter the listing has.
 struct Last {
     id: String,

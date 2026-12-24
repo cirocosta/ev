@@ -151,6 +151,7 @@ impl Desk {
 
     /// Keeps replies where `main` does. Only a launch reads what is there,
     /// so each window sends its own.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn keep_questions_with(&mut self, main: &Self) {
         self.questions
             .directory

@@ -899,6 +899,7 @@ impl Composer {
     }
 
     /// All there is here is words in the box, which any box can take.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn only_words(&self) -> bool {
         self.can_hand_on()
             // it may be sent already: only this box can ask for the same
@@ -913,12 +914,14 @@ impl Composer {
     }
 
     /// Words from another box can go in here and mean what they did there.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn takes_words(&self) -> bool {
         !self.has_local_work() && !self.draft_unavailable && self.sends_plainly()
     }
 
     /// No goal or plan is asked for, and no model or effort was picked: they
     /// are of this box, and its words go nowhere without them.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn sends_plainly(&self) -> bool {
         self.aim.is_none() && self.staged.is_empty()
     }

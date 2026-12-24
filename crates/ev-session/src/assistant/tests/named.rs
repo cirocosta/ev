@@ -92,6 +92,7 @@ fn named_assistants_keep_identity_cwd_and_chapter_ownership_over_restart() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one conversation across two turns
 fn named_assistants_freeze_prompt_sources_from_execution_until_completion() {
     let root = std::env::temp_dir().join(format!("ev-assistant-runtime-{}", crate::new_id()));
     fs::create_dir(&root).unwrap();

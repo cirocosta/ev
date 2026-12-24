@@ -127,6 +127,7 @@ impl Filters {
 
 /// What the reader did in the header in a frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // each is a control of its own
 pub struct Out {
     /// The query, the machine or the label changed.
     pub changed: bool,
@@ -667,7 +668,7 @@ fn menu(
                         }
                     }
                 },
-            )
+            );
         },
     );
     match chosen {

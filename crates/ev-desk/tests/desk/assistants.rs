@@ -734,6 +734,7 @@ fn a_failed_capability_request_is_asked_again() {
 
 /// The header's rows leave room between their fills, as the sessions' do.
 #[test]
+#[allow(clippy::float_cmp)] // rows on one line share an exact top
 fn the_headers_rows_do_not_touch() {
     let rig = rig(&Arc::new(Server::default()));
     let at = |label: &str| rig.rect_of(label).expect("a row");

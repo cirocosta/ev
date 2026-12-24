@@ -36,7 +36,7 @@ fn result<T>(mut reply: AssistantReply<T>) -> Result<T, ev_live::RequestError> {
             Err(tokio::sync::oneshot::error::TryRecvError::Empty)
                 if std::time::Instant::now() < end =>
             {
-                std::thread::sleep(Duration::from_millis(2))
+                std::thread::sleep(Duration::from_millis(2));
             }
             Err(error) => panic!("reply did not arrive: {error}"),
         }

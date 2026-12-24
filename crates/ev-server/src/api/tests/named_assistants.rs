@@ -33,6 +33,7 @@ async fn malformed_assistant_ownership_does_not_become_default_or_discoverable()
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one catalog seen by old and new clients
 async fn named_assistants_opt_into_discovery_and_cannot_schedule() {
     let (root, app) = fixture(true);
     let catalog = "/v1/assistants";
@@ -48,7 +49,10 @@ async fn named_assistants_opt_into_discovery_and_cannot_schedule() {
         json!([])
     );
     assert!(!root.path().join("home/assistants").exists());
-    assert!(app.sessions.list_shared().unwrap().is_empty());
+    assert_eq!(
+        app.sessions.list_shared().unwrap(),
+        [] as [std::sync::Arc<Value>; 0]
+    );
 
     let default = value(request(app.clone(), "PUT", "/v1/assistant", "{}").await).await;
     assert!(default["assistant"].get("owner").is_none());

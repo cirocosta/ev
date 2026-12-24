@@ -41,6 +41,7 @@ pub(crate) struct NamedAssistants {
     form: Option<form::Form>,
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent connection and catalog facts
 struct Machine {
     registration: u64,
     route: Option<DirectoryRoute>,
@@ -83,6 +84,7 @@ pub struct OpenAnswer {
     result: Result<SessionInfo, RequestError>,
 }
 
+#[allow(clippy::large_enum_variant)] // the mailbox boxes every reply
 pub enum Reply {
     Catalog(Arc<str>, u64, u64, Result<AssistantCatalog, RequestError>),
     Open(OpenAnswer),
@@ -201,11 +203,11 @@ impl NamedAssistants {
         &self,
         machine: &str,
         registration: u64,
-        route: Option<DirectoryRoute>,
+        route: Option<&DirectoryRoute>,
     ) -> bool {
-        self.machines
-            .get(machine)
-            .is_some_and(|m| m.connected && m.registration == registration && m.route == route)
+        self.machines.get(machine).is_some_and(|m| {
+            m.connected && m.registration == registration && m.route.as_ref() == route
+        })
     }
 
     fn for_chapter(&self, key: &SessionKey) -> Option<Identity> {
@@ -297,10 +299,8 @@ impl Desk {
         let due: Vec<_> = named
             .machines
             .iter()
-            .filter_map(|(name, m)| {
-                (m.connected && !m.unsupported && m.catalog.is_none() && m.next <= now)
-                    .then(|| Arc::clone(name))
-            })
+            .filter(|(_, m)| m.connected && !m.unsupported && m.catalog.is_none() && m.next <= now)
+            .map(|(name, _)| Arc::clone(name))
             .collect();
         for name in due {
             self.ask_named_catalog(name);
@@ -336,10 +336,10 @@ impl Desk {
         match reply {
             Reply::Open(answer) => self.named_assistants.completed.push(answer),
             Reply::Config(who, registration, ticket, answer) => {
-                self.named_config_reply(now, who, registration, ticket, answer)
+                self.named_config_reply(now, who, registration, ticket, answer);
             }
             Reply::Catalog(machine, registration, ticket, answer) => {
-                self.collect_named_catalog(now, &machine, registration, ticket, answer)
+                self.collect_named_catalog(now, &machine, registration, ticket, answer);
             }
         }
     }
@@ -430,7 +430,7 @@ impl Desk {
         live && self.named_assistants.owns_registration(
             machine,
             registration,
-            self.wiring.hub().registered_route(machine),
+            self.wiring.hub().registered_route(machine).as_ref(),
         )
     }
 

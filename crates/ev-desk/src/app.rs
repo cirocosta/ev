@@ -1162,6 +1162,7 @@ impl Desk {
     }
 
     /// A quit has begun, and saves what is open.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn quitting(&self) -> bool {
         self.system_quit.is_some()
     }
