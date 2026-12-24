@@ -2279,6 +2279,7 @@ impl Desk {
             &view,
             &mut self.marks,
             None,
+            None,
         );
         let prep = pending.draft.prep.as_ref().expect("create request");
         // an answer that was lost leaves only the same request to send

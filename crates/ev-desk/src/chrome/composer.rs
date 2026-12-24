@@ -2946,6 +2946,30 @@ fn feedback(
     });
 }
 
+/// A compact field's application command and optional adjacent feed copy.
+struct ComposerFieldHook<'a, F> {
+    pick: Option<(usize, F)>,
+    copy_feed: Option<&'a mut Vec<(usize, String)>>,
+}
+
+impl<F: FnOnce(&mut TextFieldState) -> bool> ev_ui::TextFieldHook for ComposerFieldHook<'_, F> {
+    fn event(&mut self, at: usize, event: &Event, state: &mut TextFieldState) -> bool {
+        if self.pick.as_ref().is_some_and(|(index, _)| *index == at)
+            && matches!(event, Event::Key(_))
+            && let Some((_, pick)) = self.pick.take()
+        {
+            return pick(state);
+        }
+        false
+    }
+
+    fn copy_when_empty(&mut self, order: usize) -> Option<String> {
+        let candidates = self.copy_feed.as_mut()?;
+        let index = candidates.iter().position(|(at, _)| *at == order)?;
+        Some(candidates.swap_remove(index).1)
+    }
+}
+
 /// Declares the composer and returns what the reader did.
 // the panels of one frame, in order
 #[allow(clippy::too_many_lines)]
@@ -2956,6 +2980,7 @@ pub(crate) fn show(
     view: &View,
     marks: &mut Vec<Mark>,
     draft_slot: Option<crate::draft_editor::Slot<'_>>,
+    copy_feed: Option<&mut Vec<(usize, String)>>,
 ) -> Outcome {
     // an editor save can change the field outside the widget's edit handling
     if composer
@@ -3227,50 +3252,62 @@ pub(crate) fn show(
                         )
                 });
                 let mut field = std::mem::take(&mut composer.field);
-                let response =
-                    ui.text_field_with_key(id, &mut field, placeholder, &style, at, |field| {
-                        if slash::fork_prompt(field.text()).is_some() {
-                            picked = true;
-                            if activation.is_some() && field.composition().is_none() {
-                                out.fork = Some((field.text().to_owned(), field.revision()));
+                let response = {
+                    let mut hook = ComposerFieldHook {
+                        copy_feed,
+                        pick: Some((at, |field: &mut TextFieldState| {
+                            if slash::fork_prompt(field.text()).is_some() {
+                                picked = true;
+                                if activation.is_some() && field.composition().is_none() {
+                                    out.fork = Some((field.text().to_owned(), field.revision()));
+                                }
+                                return true;
                             }
-                            return true;
-                        }
-                        if shell_source(field.text()).is_some() {
-                            picked = true;
-                            // A repeat is not a second confirmation, and an IME
-                            // commit cannot implicitly run a shell command.
-                            if !replaces
-                                && field.composition().is_none()
-                                && let Some((queue, false)) = activation
-                            {
-                                shell = Some((field.revision(), queue));
+                            if shell_source(field.text()).is_some() {
+                                picked = true;
+                                // A repeat is not a second confirmation, and an IME
+                                // commit cannot implicitly run a shell command.
+                                if !replaces
+                                    && field.composition().is_none()
+                                    && let Some((queue, false)) = activation
+                                {
+                                    shell = Some((field.revision(), queue));
+                                }
+                                return true;
                             }
-                            return true;
-                        }
-                        // An editor command can arrive before its chips are shown.
-                        if !slash_on && !slash::opens_editor(field.text()) {
-                            return false;
-                        }
-                        picked = true;
-                        if replaces || field.composition().is_some() {
-                            return true;
-                        }
-                        std::mem::swap(field, &mut composer.field);
-                        if composer.field.revision() != revision {
-                            composer.confirm = None;
-                            composer.dismiss();
-                        }
-                        composer.refresh_slash();
-                        composer.move_slash(taken.moved);
-                        out.command = composer.pick_slash(composer.slash.at, clear_hint(view.keys));
-                        revision = composer.field.revision();
-                        std::mem::swap(field, &mut composer.field);
-                        out.redraw = true;
-                        true
-                    });
+                            // An editor command can arrive before its chips are shown.
+                            if !slash_on && !slash::opens_editor(field.text()) {
+                                return false;
+                            }
+                            picked = true;
+                            if replaces || field.composition().is_some() {
+                                return true;
+                            }
+                            std::mem::swap(field, &mut composer.field);
+                            if composer.field.revision() != revision {
+                                composer.confirm = None;
+                                composer.dismiss();
+                            }
+                            composer.refresh_slash();
+                            composer.move_slash(taken.moved);
+                            out.command =
+                                composer.pick_slash(composer.slash.at, clear_hint(view.keys));
+                            revision = composer.field.revision();
+                            std::mem::swap(field, &mut composer.field);
+                            out.redraw = true;
+                            true
+                        })),
+                    };
+                    ui.text_field_with_hook(id, &mut field, placeholder, &style, &mut hook)
+                };
                 composer.field = field;
                 response
+            } else if copy_feed.is_some() {
+                let mut hook = ComposerFieldHook::<fn(&mut TextFieldState) -> bool> {
+                    pick: None,
+                    copy_feed,
+                };
+                ui.text_field_with_hook(id, &mut composer.field, placeholder, &style, &mut hook)
             } else {
                 ui.text_field(id, &mut composer.field, placeholder, &style)
             };

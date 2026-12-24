@@ -910,3 +910,285 @@ fn the_controls_go_when_the_pointer_leaves_the_message() {
     rig.pump();
     assert!(rig.center_of("Copy message").is_none());
 }
+
+fn select_beta(rig: &mut Rig) {
+    let id = text_rows(rig, Role::Answer)[0].1;
+    let (start, end) = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let row = surface.shown_rows().find(|row| row.id == id).unwrap();
+        (common::text_point(&row, 6), common::text_point(&row, 10))
+    };
+    rig.drag_text(start, end);
+}
+
+#[test]
+fn a_feed_selection_can_be_copied_after_returning_to_its_tab() {
+    let first = journal(&[("prompt", "alpha beta gamma")]);
+    let second = journal(&[("other", "not the selection")]);
+    let (mut rig, _) = Rig::with_children(&first, "", &[("neighbor", &second)]);
+    let owner = rig.desk().active_key().unwrap().clone();
+    select_beta(&mut rig);
+    assert!(rig.desk().feed().unwrap().view().has_selection());
+    rig.script.host_mut().clipboard = None;
+
+    let neighbor = ev_live::SessionKey::new("alpha", "neighbor");
+    rig.desk().open_session(&neighbor);
+    rig.nudge();
+    rig.settle("the other session is shown", |desk| {
+        desk.active_key() == Some(&neighbor)
+    });
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(rig.script.host().clipboard, None, "no hidden feed copy");
+    rig.type_text("neighbor draft");
+    assert_eq!(rig.composer_text(), "neighbor draft");
+    rig.cmd('1', ev_host::code::DIGIT_1);
+    assert_eq!(rig.desk().active_key(), Some(&owner));
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+
+    // Reopening an existing tab through the session action preserves the reader too.
+    rig.desk().open_session(&neighbor);
+    rig.nudge();
+    rig.desk().open_session(&owner);
+    rig.nudge();
+    rig.script.host_mut().clipboard = None;
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+
+    // An existing draft keeps the message box in charge, even when the
+    // feed still has a selected range.
+    rig.desk().focus_composer();
+    rig.nudge();
+    rig.type_text("draft");
+    let composer = rig.script.handler().focused_node_id();
+    assert!(composer.is_some());
+    rig.desk().open_session(&neighbor);
+    rig.nudge();
+    rig.cmd('1', ev_host::code::DIGIT_1);
+    assert_eq!(rig.script.handler().focused_node_id(), composer);
+    rig.script.host_mut().clipboard = None;
+    rig.cmd('a', ev_host::code::A);
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("draft"),
+        "the box owns copy"
+    );
+}
+
+#[test]
+fn returning_to_a_tab_does_not_redirect_the_next_tab_keyboard() {
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
+
+    let first = journal(&[("prompt", "alpha beta gamma")]);
+    let second = journal(&[("other", "not the selection")]);
+    let (mut rig, _) = Rig::with_children(&first, "", &[("neighbor", &second)]);
+    let neighbor = ev_live::SessionKey::new("alpha", "neighbor");
+    rig.desk().open_session(&neighbor);
+    rig.nudge();
+    rig.cmd('1', code::DIGIT_1);
+    select_beta(&mut rig);
+    for (key, hardware) in [('1', code::DIGIT_1), ('2', code::DIGIT_2)] {
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char(key))
+                .with_code(hardware)
+                .with_modifiers(Modifiers::META),
+        ));
+    }
+    rig.pump();
+    assert_eq!(rig.desk().active_key(), Some(&neighbor));
+    rig.type_text("new draft");
+    assert_eq!(rig.composer_text(), "new draft");
+}
+
+#[test]
+fn returning_via_the_sidebar_keeps_the_feed_selection_copyable() {
+    use common::listed::{Listed, summary};
+    use ev_desk::app::Setup;
+    use std::sync::Arc;
+    let owner = ev_live::SessionKey::new("alpha", "a");
+    let neighbor = ev_live::SessionKey::new("alpha", "b");
+    let text = journal(&[("prompt", "alpha beta gamma")]);
+    let mut setup = Setup::new(Arc::new(Listed::new(
+        vec![summary("a", None, 2), summary("b", None, 1)],
+        &text,
+    )));
+    setup.open = vec![owner.clone()];
+    setup.restored.sidebar_open = true;
+    let mut rig = Rig::with_setup(
+        setup,
+        Arc::new(ev_live::Firehose::new(ev_live::Params {
+            sessions: 0,
+            ..common::calm()
+        })),
+    );
+    rig.settle("the journal and listing are in view", |desk| {
+        desk.sidebar().len() == 2
+            && desk.feed().is_some_and(|feed| {
+                feed.snapshot().status == ev_live::Status::Live
+                    && feed
+                        .view()
+                        .layout()
+                        .is_some_and(|layout| !layout.needs_frame && layout.placeholders == 0)
+            })
+    });
+    select_beta(&mut rig);
+    rig.desk().open_session(&neighbor);
+    rig.nudge();
+    let row = {
+        let id = ev_desk::sidebar::row_id(&owner);
+        rig.desk()
+            .sidebar()
+            .view()
+            .surface()
+            .shown_rows()
+            .find(|row| row.id == id)
+            .unwrap()
+            .rect
+    };
+    rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
+    assert_eq!(rig.desk().active_key(), Some(&owner));
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+    // Close the covering tab and reveal the selected conversation again.
+    rig.desk().open_session(&neighbor);
+    rig.nudge();
+    rig.desk().close_tab(1);
+    rig.nudge();
+    rig.script.host_mut().clipboard = None;
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+}
+
+#[test]
+fn a_different_split_pane_does_not_copy_the_other_feed() {
+    use ev_desk::keys::{Action, PaneAction};
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
+    let text = journal(&[("prompt", "alpha beta gamma")]);
+    let (mut rig, _) = Rig::with_children(&text, "", &[("neighbor", &text)]);
+    rig.resize(1800.0, 700.0);
+    let left = rig.desk().panes().command();
+    rig.desk()
+        .open_session_beside(left, &ev_live::SessionKey::new("alpha", "neighbor"));
+    rig.nudge();
+    let right = rig.desk().panes().command();
+    assert_ne!(left, right);
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    rig.desk().run(Action::Pane(PaneAction::Previous));
+    rig.nudge();
+    select_beta(&mut rig);
+    rig.click_label("Search sessions");
+    assert_eq!(rig.desk().panes().command(), left);
+    for (key, hardware, modifiers) in [
+        ('1', code::DIGIT_1, Modifiers::META),
+        (']', code::RIGHT_BRACKET, Modifiers::META | Modifiers::ALT),
+    ] {
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char(key))
+                .with_code(hardware)
+                .with_modifiers(modifiers),
+        ));
+    }
+    rig.pump();
+    assert_eq!(rig.desk().panes().command(), right);
+    assert!(rig.desk().settings_open());
+    rig.cmd('c', code::C);
+    assert_eq!(
+        rig.script.host().clipboard,
+        None,
+        "the other pane must not copy"
+    );
+}
+
+#[test]
+fn a_feed_without_a_range_returns_to_the_message_box() {
+    let text = journal(&[("prompt", "alpha beta gamma")]);
+    let (mut rig, _) = Rig::with_children(&text, "", &[("neighbor", &text)]);
+    let composer = rig.script.handler().focused_node_id().unwrap();
+    rig.desk().focus_feed();
+    rig.nudge();
+    assert_ne!(rig.script.handler().focused_node_id(), Some(composer));
+    assert!(!rig.desk().feed().unwrap().view().has_selection());
+    rig.desk()
+        .open_session(&ev_live::SessionKey::new("alpha", "neighbor"));
+    rig.nudge();
+    rig.cmd('1', ev_host::code::DIGIT_1);
+    assert_eq!(rig.script.handler().focused_node_id(), Some(composer));
+}
+
+#[test]
+fn the_empty_composer_copy_and_paste_replay_in_the_same_input_batch() {
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
+    let text = journal(&[("prompt", "alpha beta gamma")]);
+    let (mut rig, _) = Rig::with_children(&text, "", &[("neighbor", &text)]);
+    let composer = rig.script.handler().focused_node_id().unwrap();
+    select_beta(&mut rig);
+    rig.desk()
+        .open_session(&ev_live::SessionKey::new("alpha", "neighbor"));
+    rig.nudge();
+    rig.cmd('1', code::DIGIT_1);
+    assert_eq!(rig.script.handler().focused_node_id(), Some(composer));
+    rig.script.host_mut().clipboard = None;
+    for (key, hardware) in [('c', code::C), ('v', code::V)] {
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char(key))
+                .with_code(hardware)
+                .with_modifiers(Modifiers::META),
+        ));
+    }
+    rig.pump();
+    assert_eq!(rig.composer_text(), "beta");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+}
+
+#[test]
+fn an_empty_composer_copy_matches_a_non_latin_keyboard_layout() {
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
+    let text = journal(&[("prompt", "alpha beta gamma")]);
+    let (mut rig, _) = Rig::with_children(&text, "", &[("neighbor", &text)]);
+    select_beta(&mut rig);
+    rig.desk()
+        .open_session(&ev_live::SessionKey::new("alpha", "neighbor"));
+    rig.nudge();
+    rig.cmd('1', code::DIGIT_1);
+    rig.script.host_mut().clipboard = None;
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('с'))
+            .with_code(code::C)
+            .with_modifiers(Modifiers::META),
+    ));
+    rig.pump();
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+}
+
+#[test]
+fn find_opened_after_returning_to_a_selected_feed_keeps_the_keyboard() {
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
+    let text = journal(&[("prompt", "alpha beta gamma")]);
+    let (mut rig, _) = Rig::with_children(&text, "", &[("neighbor", &text)]);
+    select_beta(&mut rig);
+    rig.desk()
+        .open_session(&ev_live::SessionKey::new("alpha", "neighbor"));
+    rig.nudge();
+    for (key, hardware) in [('1', code::DIGIT_1), ('f', code::F)] {
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char(key))
+                .with_code(hardware)
+                .with_modifiers(Modifiers::META),
+        ));
+    }
+    rig.pump();
+    rig.type_text("alpha");
+    let found = rig
+        .desk()
+        .feed()
+        .unwrap()
+        .search()
+        .unwrap()
+        .field
+        .text()
+        .to_owned();
+    assert_eq!(found, "alpha");
+    assert_eq!(rig.composer_text(), "");
+}
