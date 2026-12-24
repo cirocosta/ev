@@ -372,6 +372,13 @@ impl Summary {
             },
             id: strings.intern(&p.session),
         });
+        // the server calls both a workspace it prepares and one it gave up
+        // on "provisioning"; the first is work, the second a failure
+        let setup = info
+            .provisioning
+            .as_ref()
+            .filter(|setup| !setup.ready && info.status == "provisioning");
+        let setup_error = setup.and_then(|setup| setup.error.as_ref());
         Self {
             key: SessionKey {
                 machine: Arc::clone(machine),
@@ -379,6 +386,9 @@ impl Summary {
             },
             title: info.display_title().into(),
             status: match SessionStatus::from_name(&info.status) {
+                SessionStatus::Idle if setup.is_some() && setup_error.is_none() => {
+                    SessionStatus::Running
+                }
                 SessionStatus::Idle if info.waiting_question.is_some() => SessionStatus::Question,
                 status => status,
             },
@@ -391,15 +401,23 @@ impl Summary {
             } else {
                 info.activity.as_str().into()
             },
-            last_turn: info.ended.as_ref().map(|ended| LastTurn {
-                time_ms: ended.time.timestamp_millis(),
-                end: match ended.status.as_str() {
-                    ev_protocol::TURN_INTERRUPTED => TurnEnd::Interrupted,
-                    status if ev_protocol::turn_failed(status) => TurnEnd::Failed,
-                    _ => TurnEnd::Done,
-                },
-                error: (!ended.error.is_empty()).then(|| ended.error.as_str().into()),
-            }),
+            last_turn: match (setup_error, &info.ended) {
+                (Some(error), _) => Some(LastTurn {
+                    time_ms: info.updated.timestamp_millis(),
+                    end: TurnEnd::Failed,
+                    error: Some(error.message.as_str().into()),
+                }),
+                (None, Some(ended)) => Some(LastTurn {
+                    time_ms: ended.time.timestamp_millis(),
+                    end: match ended.status.as_str() {
+                        ev_protocol::TURN_INTERRUPTED => TurnEnd::Interrupted,
+                        status if ev_protocol::turn_failed(status) => TurnEnd::Failed,
+                        _ => TurnEnd::Done,
+                    },
+                    error: (!ended.error.is_empty()).then(|| ended.error.as_str().into()),
+                }),
+                (None, None) => None,
+            },
             extra: Extra::of(info, strings),
         }
     }

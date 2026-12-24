@@ -752,6 +752,32 @@ fn a_resting_session_with_a_waiting_question_lists_as_one() {
     }
 }
 
+#[test]
+fn a_workspace_in_preparation_is_work_and_its_failure_is_told() {
+    let mut strings = Interner::default();
+    let machine: Arc<str> = "m".into();
+    let mut listed = |error: serde_json::Value| {
+        let info: ev_client::SessionInfo = serde_json::from_value(serde_json::json!({
+            "id": "abc", "cwd": "/w", "status": "provisioning",
+            "updated": "2026-10-18T12:00:00Z",
+            "provisioning": {"ready": false, "error": error}
+        }))
+        .expect("session info");
+        Summary::from_info(&machine, &info, &mut strings)
+    };
+    let preparing = listed(serde_json::Value::Null);
+    assert_eq!(preparing.status, SessionStatus::Running);
+    assert_eq!(preparing.last_turn, None);
+
+    let stopped = listed(serde_json::json!({"phase": "sources", "message": "no access"}));
+    assert_eq!(stopped.status, SessionStatus::Idle);
+    let end = stopped.last_turn.expect("how it ended");
+    assert_eq!(
+        (end.end, end.error.as_deref(), end.time_ms),
+        (TurnEnd::Failed, Some("no access"), stopped.updated_ms)
+    );
+}
+
 #[path = "tests/sidebar_tests.rs"]
 mod sidebar_tests;
 
