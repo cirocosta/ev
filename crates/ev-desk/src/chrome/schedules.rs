@@ -116,6 +116,7 @@ impl State {
         self.moves += 1;
         match answer {
             Ok(rows) => {
+                self.error = None;
                 self.list(&rows, &chrono::Local::now().fixed_offset());
             }
             Err(error) if error.is_empty() => {}
@@ -392,6 +393,18 @@ mod tests {
         assert_eq!(state.error.as_deref(), Some("the schedule changed"));
         assert!(!state.asked && state.read_at.is_none(), "it reads again");
         assert!(!state.answer_waiting(), "a hidden tab asks for no frames");
+    }
+
+    #[test]
+    fn a_successful_read_clears_the_change_error() {
+        let mut state = State::default();
+        state.take(Err("the schedule changed".into()));
+        state.take(Err(String::new()));
+        assert_eq!(state.error.as_deref(), Some("the schedule changed"));
+
+        state.take(Ok(Arc::new(vec![status(&json!({}))])));
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.error, None);
     }
 
     #[test]
