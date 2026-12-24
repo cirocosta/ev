@@ -51,6 +51,7 @@ fn match_rects(role: Role, src: &str, ranges: &[(u32, u32)], current: Option<usi
                 })
                 .collect(),
             false,
+            &MatchSet::default(),
         )),
         current,
     };

@@ -35,6 +35,9 @@ use super::paint::find;
 
 /// The most matches counted: past it the count reads `100,000+`.
 pub const CAP: usize = 100_000;
+/// The bits that number a match of a row, or none, below its stamp.
+const NUMBER_BITS: u32 = 17;
+const _: () = assert!(CAP < 1 << NUMBER_BITS);
 /// The longest query, in bytes.
 const QUERY_LIMIT: usize = 4096;
 
@@ -55,8 +58,8 @@ pub struct Match {
 pub struct MatchSet {
     matches: Vec<Match>,
     /// Each row's matches: the range of `matches` that belongs to it, and
-    /// a hash of their bytes, which the row's paint depends on.
-    by_row: FxHashMap<u64, (Range<u32>, u32)>,
+    /// a stamp that changes when they do, which the row's paint depends on.
+    by_row: FxHashMap<u64, (Range<usize>, u32)>,
     capped: bool,
     /// Tells two sets apart.
     epoch: u64,
@@ -65,22 +68,28 @@ pub struct MatchSet {
 static EPOCHS: AtomicU64 = AtomicU64::new(1);
 
 impl MatchSet {
-    /// A set of `matches`, which come in row order.
-    pub fn new(matches: Vec<Match>, capped: bool) -> Self {
-        let mut by_row: FxHashMap<u64, (Range<u32>, u32)> = FxHashMap::default();
-        for (at, found) in matches.iter().enumerate() {
-            let at = u32::try_from(at).unwrap_or(u32::MAX);
-            let (range, print) = by_row.entry(found.row).or_insert((at..at, 1));
-            range.end = at + 1;
-            for byte in [found.range.start, found.range.end] {
-                *print = (print.rotate_left(5) ^ byte).wrapping_mul(0x9E37_79B1);
-            }
+    /// A set of `matches`, which come in row order. A row whose matches
+    /// are those it had in `before` keeps its stamp.
+    #[allow(clippy::cast_possible_truncation)] // a stamp may wrap
+    pub fn new(matches: Vec<Match>, capped: bool, before: &Self) -> Self {
+        let epoch = EPOCHS.fetch_add(1, Ordering::Relaxed);
+        let mut by_row = FxHashMap::default();
+        let mut start = 0;
+        for list in matches.chunk_by(|a, b| a.row == b.row) {
+            let row = list[0].row;
+            let kept = before.by_row.get(&row).filter(|(range, _)| {
+                let was = before.matches[range.clone()].iter();
+                was.map(|m| &m.range).eq(list.iter().map(|m| &m.range))
+            });
+            let stamp = kept.map_or(epoch as u32, |(_, stamp)| *stamp);
+            by_row.insert(row, (start..start + list.len(), stamp));
+            start += list.len();
         }
         Self {
             matches,
             by_row,
             capped,
-            epoch: EPOCHS.fetch_add(1, Ordering::Relaxed),
+            epoch,
         }
     }
 
@@ -112,8 +121,7 @@ impl MatchSet {
     /// The matches in a row, and the number of the first among all.
     pub fn in_row(&self, row: u64) -> Option<(usize, &[Match])> {
         let (range, _) = self.by_row.get(&row)?;
-        let (start, end) = (range.start as usize, range.end as usize);
-        Some((start, &self.matches[start..end]))
+        Some((range.start, &self.matches[range.clone()]))
     }
 
     /// The number of `was` in this set: the match with its row and bytes,
@@ -168,19 +176,19 @@ pub struct Found {
     set: Arc<MatchSet>,
     first: usize,
     len: usize,
-    print: u32,
+    stamp: u32,
     current: Option<usize>,
 }
 
 impl Found {
     /// The row's matches in `look`, if it has any.
     pub fn of(look: &Look, row: u64) -> Option<Self> {
-        let (range, print) = look.set.by_row.get(&row)?;
+        let (range, stamp) = look.set.by_row.get(&row)?;
         Some(Self {
             set: Arc::clone(&look.set),
-            first: range.start as usize,
+            first: range.start,
             len: range.len(),
-            print: *print,
+            stamp: *stamp,
             current: look.current,
         })
     }
@@ -196,14 +204,12 @@ impl Found {
 
     /// A number that differs whenever what the row paints of the search
     /// does, and only then: a new scan with the same matches keeps it.
+    #[allow(clippy::cast_possible_truncation)] // see NUMBER_BITS
     pub fn print(&self) -> u32 {
-        let current = self
-            .current
-            .filter(|at| (self.first..self.first + self.len).contains(at))
-            .map_or(0, |at| {
-                u32::try_from(at - self.first).map_or(u32::MAX, |n| n + 1)
-            });
-        self.print ^ current.wrapping_mul(0x85EB_CA6B)
+        let row = self.first..self.first + self.len;
+        let current = self.current.filter(|at| row.contains(at));
+        let number = current.map_or(0, |at| (at - self.first + 1) as u32);
+        (self.stamp << NUMBER_BITS) | number
     }
 }
 
@@ -356,6 +362,7 @@ impl Search {
         self.scanning = true;
         self.recount();
         let (generation, query) = (self.generation, query.to_owned());
+        let before = Arc::clone(&self.set);
         let (cancel, shared, waker) = (
             Arc::clone(&self.cancel),
             Arc::clone(&self.shared),
@@ -368,7 +375,8 @@ impl Search {
         let spawned = std::thread::Builder::new()
             .name("feed-search".into())
             .spawn(move || {
-                if let Some(set) = find::scan(&rows, &query, CAP, &cancel, &shared.scanned) {
+                if let Some(set) = find::scan(&rows, &query, CAP, &cancel, &shared.scanned, &before)
+                {
                     #[cfg(test)]
                     if let Some(hook) = &hook {
                         hook(generation);
@@ -820,5 +828,31 @@ mod tests {
         search.step(true);
         take(&mut search);
         assert_eq!(selected(&search), Some((1, 4..7)), "Enter was undone");
+    }
+
+    #[test]
+    fn a_rows_print_tells_its_matches_and_the_current_one_apart() {
+        let found = |starts: &[u32], before: &MatchSet, current| {
+            let matches = starts.iter().map(|&start| Match {
+                row: 1,
+                index: 0,
+                range: start..start + 3,
+            });
+            let set = Arc::new(MatchSet::new(matches.collect(), false, before));
+            let print = Found::of(
+                &Look {
+                    set: Arc::clone(&set),
+                    current,
+                },
+                1,
+            )
+            .unwrap();
+            (set, print.print())
+        };
+        let (first, print) = found(&[820, 976], &MatchSet::default(), None);
+        assert_eq!(found(&[820, 976], &first, None).1, print);
+        assert_ne!(found(&[820, 976], &first, Some(0)).1, print);
+        // a 32-bit hash of these took them for the first two
+        assert_ne!(found(&[629, 699], &first, None).1, print);
     }
 }

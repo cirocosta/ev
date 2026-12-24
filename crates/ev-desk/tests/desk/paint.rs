@@ -1552,6 +1552,7 @@ fn a_search_match_gets_a_run_background_and_the_current_one_changes_the_revision
             },
         ],
         false,
+        &MatchSet::default(),
     ));
     let on_first = plain.clone().found_in(&Look {
         set: Arc::clone(&set),
