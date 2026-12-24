@@ -772,6 +772,42 @@ fn next_needing_keeps_hidden_approvals_and_questions_in_its_cycle() {
 }
 
 #[test]
+fn next_needing_reveals_a_new_approval_while_sidebar_order_is_held() {
+    let (mut rig, later) = rig(vec![listing(
+        "alpha",
+        vec![summary(
+            "alpha",
+            "visible",
+            SessionStatus::Running,
+            SEPTEMBER,
+        )],
+    )]);
+    rig.click_label("Search sessions");
+    rig.type_text("visible");
+    rig.settle("search published", |desk| {
+        desk.sidebar().snapshot().filter.query == "visible"
+    });
+    pointer(&mut rig, 120.0, 300.0);
+    let held = rig.desk().sidebar().snapshot().generation;
+    let key = SessionKey::new("alpha", "approval");
+    upsert(
+        &later,
+        summary("alpha", "approval", SessionStatus::Approval, NOW),
+    );
+    rig.settle("approval published while held", |desk| {
+        desk.hub().directory().generation() > held
+            && desk.held_directory_seen() >= desk.hub().directory().generation()
+    });
+    assert!(rig.desk().sidebar().snapshot().session(&key).is_none());
+    rig.cmd('j', code::J);
+    assert_eq!(rig.desk().active_key(), Some(&key));
+    rig.settle("new approval revealed", |desk| {
+        desk.sidebar().snapshot().filter.query.is_empty()
+    });
+    assert!(ids(&mut rig).contains(&"approval".to_owned()));
+}
+
+#[test]
 fn next_needing_hidden_parent_uses_descendant_attention_and_excludes_closed_branches() {
     let mut child = child_of("parent", "waiting-child", SEPTEMBER);
     child.status = SessionStatus::Approval;
