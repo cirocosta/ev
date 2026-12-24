@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use ev_live::row::model::{Align, BlockKind, Role, SpanStyle, TextBlock};
+use ev_live::row::model::{Align, BlockKind, Role, Span, SpanStyle, TextBlock};
 use ev_live::{Row as LiveRow, RowBody, Tree};
 
 use crate::feed::clip::{Clip, ClipKind};
@@ -298,7 +298,7 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
     let mut columns: Vec<usize> = Vec::new();
     for (at, block) in blocks.iter().enumerate() {
         if at > 0 {
-            out.push_str(separator(blocks[at - 1], block));
+            separate(blocks[at - 1], block, &mut out);
         }
         if let BlockKind::Code { first_line, .. } = block.kind
             && first_line <= 1
@@ -429,20 +429,29 @@ fn fence_of(blocks: &[&TextBlock]) -> String {
     "`".repeat((longest + 1).max(3))
 }
 
-/// What stands between two blocks of an answer: a line break inside a
-/// list, a quote, a table or a code block, a blank line otherwise.
-fn separator(prev: &TextBlock, next: &TextBlock) -> &'static str {
-    use BlockKind::{Code, ListItem, Paragraph, Quote, TableRow};
+/// Writes what stands between two blocks of an answer: a line break
+/// between list items and inside a table or a code block, a blank line
+/// otherwise. The blank line between two paragraphs of a quote is one of
+/// the quote.
+fn separate(prev: &TextBlock, next: &TextBlock, out: &mut String) {
+    use BlockKind::{Code, ListItem, Quote, TableRow};
     match (&prev.kind, &next.kind) {
-        (ListItem { .. }, ListItem { .. } | Paragraph)
-            if next.indent > 0 || matches!(next.kind, ListItem { .. }) =>
-        {
-            "\n"
+        (ListItem { .. }, ListItem { .. }) | (TableRow { .. }, TableRow { header: false, .. }) => {
+            out.push('\n');
         }
-        (Quote { .. }, Quote { .. }) | (TableRow { .. }, TableRow { .. }) => "\n",
-        (Code { .. }, _) if continues_code(next) => "\n",
-        _ => "\n\n",
+        (Code { .. }, _) if continues_code(next) => out.push('\n'),
+        (Quote { level: a }, Quote { level: b }) => {
+            out.push('\n');
+            out.push_str(quote_marks(*a.min(b)).trim_end());
+            out.push('\n');
+        }
+        _ => out.push_str("\n\n"),
     }
+}
+
+/// What the lines of a quote start with.
+fn quote_marks(level: u8) -> String {
+    "> ".repeat(usize::from(level.max(1)))
 }
 
 /// One block as Markdown, a code block between lines of `fence`.
@@ -479,10 +488,16 @@ fn markdown(block: &TextBlock, fence: &str, out: &mut String) {
             inline(block, 0..block.text.len(), out);
         }
         BlockKind::Quote { level } => {
-            for _ in 0..(*level).max(1) {
-                out.push_str("> ");
+            let marks = quote_marks(*level);
+            let mut text = String::new();
+            inline(block, 0..block.text.len(), &mut text);
+            for (at, line) in text.split('\n').enumerate() {
+                if at > 0 {
+                    out.push('\n');
+                }
+                out.push_str(&marks);
+                out.push_str(line);
             }
-            inline(block, 0..block.text.len(), out);
         }
         BlockKind::TableRow { cells, .. } => {
             out.push('|');
@@ -490,7 +505,10 @@ fn markdown(block: &TextBlock, fence: &str, out: &mut String) {
                 out.push(' ');
                 let start = (cell.start as usize).min(block.text.len());
                 let end = (cell.end as usize).min(block.text.len());
-                inline(block, start..end, out);
+                let mut text = String::new();
+                inline(block, start..end, &mut text);
+                // a bar ends the cell, in code too
+                out.push_str(&text.replace('|', "\\|"));
                 out.push_str(" |");
             }
         }
@@ -499,7 +517,7 @@ fn markdown(block: &TextBlock, fence: &str, out: &mut String) {
             out.push_str("![");
             out.push_str(&block.text);
             out.push_str("](");
-            out.push_str(url);
+            destination(url, out);
             out.push(')');
         }
         BlockKind::Diagram { lang } => {
@@ -512,58 +530,150 @@ fn markdown(block: &TextBlock, fence: &str, out: &mut String) {
     }
 }
 
+/// A mark around a run of text, and what it is written with.
+#[derive(Copy, Clone, PartialEq)]
+enum Mark<'a> {
+    Bold,
+    Italic,
+    Strike,
+    Link(&'a str),
+}
+
+impl Mark<'_> {
+    fn open(self, out: &mut String) {
+        match self {
+            Self::Link(_) => out.push('['),
+            _ => self.close(out),
+        }
+    }
+
+    fn close(self, out: &mut String) {
+        match self {
+            Self::Bold => out.push_str("**"),
+            Self::Italic => out.push('*'),
+            Self::Strike => out.push_str("~~"),
+            Self::Link(url) => {
+                out.push_str("](");
+                destination(url, out);
+                out.push(')');
+            }
+        }
+    }
+}
+
+/// The marks of a span. Code is not one: it goes around the text itself,
+/// inside all of them, as nothing in it is a mark.
+fn marks_of(span: &Span) -> impl Iterator<Item = Mark<'_>> {
+    let has = |bit, mark| span.style.has(bit).then_some(mark);
+    let link = span.link.as_deref().map(Mark::Link);
+    [
+        link.filter(|_| span.style.has(SpanStyle::LINK)),
+        has(SpanStyle::BOLD, Mark::Bold),
+        has(SpanStyle::ITALIC, Mark::Italic),
+        has(SpanStyle::STRIKE, Mark::Strike),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// The bytes `range` of a block's text with its spans as Markdown marks.
 fn inline(block: &TextBlock, range: Range<usize>, out: &mut String) {
+    // the styled runs: text of two styles is two spans side by side, and a
+    // mark that both have stays open between them
+    let mut runs: Vec<(Range<usize>, &Span)> = Vec::new();
     let mut at = range.start;
-    // a link with styled words is one span for each style
-    let mut open: Option<&str> = None;
-    let close = |open: &mut Option<&str>, out: &mut String| {
-        if let Some(url) = open.take() {
-            let _ = write!(out, "]({url})");
-        }
-    };
     for span in block.spans.iter() {
         let start = (span.range.start as usize).max(at);
         let end = (span.range.end as usize).min(range.end);
-        if start >= end || !block.text.is_char_boundary(start) || !block.text.is_char_boundary(end)
-        {
-            continue;
+        if start < end && block.text.is_char_boundary(start) && block.text.is_char_boundary(end) {
+            runs.push((start..end, span));
+            at = end;
         }
-        let link = span
-            .link
-            .as_deref()
-            .filter(|_| span.style.has(SpanStyle::LINK));
-        if start > at || open != link {
-            close(&mut open, out);
-        }
-        out.push_str(&block.text[at..start]);
-        if open.is_none() && link.is_some() {
-            out.push('[');
-            open = link;
-        }
-        let marks: &[(u8, &str)] = &[
-            (SpanStyle::CODE, "`"),
-            (SpanStyle::BOLD, "**"),
-            (SpanStyle::ITALIC, "*"),
-            (SpanStyle::STRIKE, "~~"),
-        ];
-        let on: Vec<&str> = marks
-            .iter()
-            .filter(|(bit, _)| span.style.has(*bit))
-            .map(|&(_, mark)| mark)
-            .collect();
-        for mark in &on {
-            out.push_str(mark);
-        }
-        out.push_str(&block.text[start..end]);
-        for mark in on.iter().rev() {
-            out.push_str(mark);
-        }
-        at = end;
     }
-    close(&mut open, out);
-    if at < range.end {
-        out.push_str(&block.text[at..range.end]);
+    let mut open: Vec<Mark> = Vec::new();
+    let mut at = range.start;
+    for (index, (run, span)) in runs.iter().enumerate() {
+        // what ends here closes, and what was opened inside it
+        let keep = open
+            .iter()
+            .take_while(|&&mark| run.start == at && marks_of(span).any(|m| m == mark))
+            .count();
+        for mark in open.drain(keep..).rev() {
+            mark.close(out);
+        }
+        text(&block.text[at..run.start], out);
+        // the mark that lasts longest opens first: it is around the others
+        let mut new: Vec<(usize, Mark)> = marks_of(span)
+            .filter(|mark| !open.contains(mark))
+            .map(|mark| {
+                let mut end = run.start;
+                let lasting = runs[index..].iter().take_while(|(next, span)| {
+                    let goes_on = next.start == end && marks_of(span).any(|m| m == mark);
+                    end = next.end;
+                    goes_on
+                });
+                (lasting.count(), mark)
+            })
+            .collect();
+        new.sort_by_key(|&(lasting, _)| std::cmp::Reverse(lasting));
+        for (_, mark) in new {
+            mark.open(out);
+            open.push(mark);
+        }
+        if span.style.has(SpanStyle::CODE) {
+            code(&block.text[run.clone()], out);
+        } else {
+            text(&block.text[run.clone()], out);
+        }
+        at = run.end;
+    }
+    for mark in open.into_iter().rev() {
+        mark.close(out);
+    }
+    text(&block.text[at..range.end.max(at)], out);
+}
+
+/// Words as they are; a line break of the text is a hard one, which two
+/// spaces make.
+fn text(words: &str, out: &mut String) {
+    for (at, line) in words.split('\n').enumerate() {
+        if at > 0 {
+            out.push_str("  \n");
+        }
+        out.push_str(line);
+    }
+}
+
+/// A code span: between more backticks than any run of them inside, and a
+/// space from one at an edge.
+fn code(source: &str, out: &mut String) {
+    let longest = source
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let ticks = "`".repeat(longest + 1);
+    let spaced = source.starts_with(' ') && source.ends_with(' ') && !source.trim().is_empty();
+    let pad = if spaced || source.starts_with('`') || source.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    let _ = write!(out, "{ticks}{pad}{source}{pad}{ticks}");
+}
+
+/// Where a link goes, between angle brackets when a space or a
+/// parenthesis in it would end it.
+fn destination(url: &str, out: &mut String) {
+    let mut depth = 0i32;
+    let balanced = url.bytes().all(|b| {
+        depth += i32::from(b == b'(') - i32::from(b == b')');
+        depth >= 0
+    }) && depth == 0;
+    if url.contains(' ') || !balanced {
+        let _ = write!(out, "<{url}>");
+    } else {
+        out.push_str(url);
     }
 }
 
@@ -571,6 +681,70 @@ fn inline(block: &TextBlock, range: Range<usize>, out: &mut String) {
 mod tests {
     use super::Table::{Body, Header, No};
     use super::*;
+
+    /// The blocks of an answer, and what copying it gives.
+    fn copied(answer: &str) -> (Vec<TextBlock>, String) {
+        let blocks = ev_live::row::internals::parse(answer, Role::Answer).blocks;
+        let rows: Tree<LiveRow> = (0..)
+            .zip(&blocks)
+            .map(|(id, block)| LiveRow {
+                id: ev_live::RowId(id),
+                rev: 0,
+                depth: 0,
+                fold: ev_live::row::model::Fold::None,
+                body: std::sync::Arc::new(RowBody::Text(block.clone())),
+            })
+            .collect();
+        let copy = source(&rows, 0..rows.len(), Role::Answer);
+        (blocks, copy)
+    }
+
+    #[test]
+    fn an_answer_copies_as_it_was_written() {
+        for answer in [
+            // styles side by side, and inside one another
+            "**Fix `foo` now**",
+            "**`x.rs`**: see [the **user** guide](u) and **[a](u) b**",
+            "*it **both** it* and ***both** it* and ~~a **b**~~",
+            // what a character would end
+            "``a`b`` and `` ` ``",
+            "[a](<b c.md>) and [b](e_(f)) and [c](<g)>)",
+            "| a | b |\n| --- | --- |\n| `x \\| y` | p \\| q |",
+            // where a paragraph ends, and where only a line does
+            "- a\n\n  second\n\n- b",
+            "10. a\n\n    second  \n    line",
+            "> one\n>\n> two  \n> lines\n>\n> > inner",
+            "one  \ntwo",
+            "| a |\n| --- |\n| b |\n\n| c |\n| --- |\n| d |",
+        ] {
+            assert_eq!(copied(answer).1, answer);
+        }
+    }
+
+    #[test]
+    fn a_copied_answer_reads_as_the_same_blocks() {
+        let pieces = [
+            "Words.",
+            "Two  \nlines.",
+            "## A `b` c",
+            "- a\n  - **b `c`**\n- d",
+            "1. a\n\n   more\n2. b",
+            "- [x] a\n- [ ] b",
+            "> a\n>\n> b",
+            "```sh\na | b\n```",
+            "    indented",
+            "| a | b |\n| :-- | --: |\n| `c \\| d` | **e** f |",
+            "---",
+            "![alt](<a b.png>)",
+        ];
+        for first in pieces {
+            for second in pieces {
+                let answer = format!("{first}\n\n{second}");
+                let (blocks, copy) = copied(&answer);
+                assert_eq!(copied(&copy).0, blocks, "{answer:?} copied as {copy:?}");
+            }
+        }
+    }
 
     fn rows(spec: &[(f32, Table)]) -> impl Iterator<Item = (f32, Table)> + '_ {
         spec.iter().copied()
