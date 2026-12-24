@@ -63,19 +63,8 @@ impl Gallery {
             |ui| {
                 view.sync_patch();
                 open = page::show(ui, cx, styles, marks, view, width, &mut clipboard);
-                if matches!(self.state, 0 | 2 | 4)
-                    && let Some((ticket, query)) = view.next(ui)
-                {
-                    let reply = answer(query, self.state == 2);
-                    view.answer(
-                        ui.now(),
-                        ticket,
-                        Ok(super::Received::from_shared(Arc::new(reply))),
-                    );
-                    ui.request_frame();
-                }
                 if matches!(self.state, 0 | 2 | 4) {
-                    for (ticket, query) in view.live_queries(ui) {
+                    let deliver = |ui: &mut Ui, view: &mut Review, (ticket, query)| {
                         let reply = answer(query, self.state == 2);
                         view.answer(
                             ui.now(),
@@ -83,6 +72,12 @@ impl Gallery {
                             Ok(super::Received::from_shared(Arc::new(reply))),
                         );
                         ui.request_frame();
+                    };
+                    if let Some(query) = view.next(ui) {
+                        deliver(ui, view, query);
+                    }
+                    for query in view.live_queries(ui) {
+                        deliver(ui, view, query);
                     }
                 }
                 #[cfg(feature = "probe")]
