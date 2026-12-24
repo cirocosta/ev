@@ -79,17 +79,14 @@ captured discussion; Jira contributes an `issue.json`, not comments or attachmen
 server's credentials fetch the source. Capture only material the session's readers should see: the
 capture doesn't disappear if upstream access changes.
 
-A start with sources opens the conversation with your first message and setup progress. The server
-records network-source sessions before fetching; pod and local-only sessions are recorded when ready.
-During setup, Enter queues separate turns, sent in order even in hidden tabs. Unsubmitted text stays
-a draft; shell and slash commands wait. If the server refuses input or Desk cannot confirm the session,
-unsent messages return to the box for review.
+A source-backed start opens the conversation with your first message and setup progress. Network-source sessions
+are recorded before fetching; pod and local-only sessions when ready. Enter queues ordered turns even in hidden tabs.
+Unsubmitted text stays a draft; shell and slash commands wait. On refusal or uncertain create, unsent text returns.
 
-If a source fails, **Retry** prepares the same sources again. **Edit sources** opens a new start with
-those sources and your first message; a recorded session stays as it is. Send or clear any other
-Home draft first, including one with only labels or a chosen directory or repository. If the create request itself
-fails, **Retry** sends the same request with the same session ID. Closing Desk doesn't cancel accepted
-setup, but words still waiting for a session that was not recorded yet aren't restored.
+**Retry** prepares the same sources or resends a failed create with the same session ID. **Edit sources** opens a new
+start with those sources and your first message, leaving any recorded session alone. First send or clear other Home
+drafts (including labels or context only). Closing Desk doesn't cancel accepted setup; words still waiting for an
+unrecorded session aren't restored.
 
 ## The assistant
 
