@@ -46,14 +46,21 @@ impl Deriver<'_> {
         let mut builts: Vec<Built> = Vec::with_capacity(turn.items.len());
         // the pieces of every item, one after the other.
         let mut all: Vec<Piece> = Vec::with_capacity(2 * turn.items.len() + 2);
-        for i in 0..turn.items.len() {
+        for (i, item) in turn.items.iter().enumerate() {
+            // a call keeps its line's words, which can cost a parse
+            let prev = old.and_then(|(rows, st)| {
+                let Item::Tool(tool) = item else { return None };
+                let at = st.items.get(i)?;
+                let row = rows.get(at.off as usize + usize::from(at.head))?;
+                (row.id == items::tool_id(key, &tool.call.id)).then_some(&*row.body)
+            });
             let built = items::build(
                 &cx,
                 &mut self.index.process_previews,
                 i,
                 Some(&mut st.call),
                 None,
-                None,
+                prev,
                 &mut all,
             );
             self.index

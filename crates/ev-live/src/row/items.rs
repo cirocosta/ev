@@ -628,7 +628,8 @@ fn build_tool(
     if reported.is_none() && matches!(call.name.as_str(), "shell" | "experiment") {
         previews.remove(location);
     }
-    let mut surface = process.map(|process| previews.surface(process));
+    let mut surface =
+        process.map(|process| previews.surface(process, || hints::shared_hint(tool, cx.cwd)));
     // only a turn that ended can retain an undecided approval after
     // the session stopped waiting. skip the scan on ordinary appends.
     if let Some(surface) = surface.as_mut()

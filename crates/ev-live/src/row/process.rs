@@ -9,6 +9,7 @@
 //! results or attachments (see [`consumed`]).
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use ev_protocol::{ShellObservation, ShellProcess, ToolCallItem, Transcript};
 use rustc_hash::FxHashMap;
@@ -36,6 +37,10 @@ pub struct Surface<'a> {
     /// Output came before `tail`.
     pub omitted: bool,
     pub originals: bool,
+    /// The line of the call that started the process, when `originals`
+    /// shows it: each report builds the rows again, and the line can cost
+    /// a parse.
+    pub line: Option<Arc<str>>,
 }
 
 /// Whether the call at `at` of turn `entry` is a report that the surface
@@ -68,7 +73,12 @@ pub(super) struct Previews {
 }
 
 impl Previews {
-    pub(super) fn surface(&mut self, process: &ShellProcess) -> Surface<'_> {
+    /// `line` makes the line of the call that started `process`.
+    pub(super) fn surface(
+        &mut self,
+        process: &ShellProcess,
+        line: impl FnOnce() -> Arc<str>,
+    ) -> Surface<'_> {
         if process.observations.len() < 2 {
             // one-shot commands need no retained preview.
             self.remove(process.origin);
@@ -79,6 +89,7 @@ impl Previews {
                 tail: Cow::Owned(preview.tail),
                 omitted: preview.omitted,
                 originals: preview.originals,
+                line: preview.originals.then(line),
             };
         }
         if self.by_origin.len() == RETAINED_PREVIEWS
@@ -91,6 +102,9 @@ impl Previews {
         let preview = self.by_origin.entry(process.origin).or_default();
         preview.update(process);
         preview.last_access = self.clock;
+        if preview.originals && preview.line.is_none() {
+            preview.line = Some(line());
+        }
         preview.surface()
     }
 
@@ -108,6 +122,7 @@ struct Preview {
     exit: Option<i64>,
     completed: bool,
     originals: bool,
+    line: Option<Arc<str>>,
     tail: String,
     omitted: bool,
 }
@@ -199,6 +214,7 @@ impl Preview {
             tail: Cow::Borrowed(&self.tail),
             omitted: self.omitted,
             originals: self.originals,
+            line: self.line.clone(),
         }
     }
 }
@@ -442,7 +458,7 @@ mod tests {
             let mut previews = Previews::default();
             for origin in 0..origins {
                 process.origin = (origin, 0);
-                let surface = previews.surface(&process);
+                let surface = previews.surface(&process, Arc::default);
                 assert_eq!(surface.status, ProcessStatus::Completed);
             }
             let bytes = previews
@@ -460,7 +476,7 @@ mod tests {
             late.observations
                 .push(observation(3, Some(" late"), true, None, None));
             let (status, expected, omitted, originals) = reference(&late);
-            let restored = previews.surface(&late);
+            let restored = previews.surface(&late, Arc::default);
             assert_eq!(
                 (
                     restored.status,
@@ -491,7 +507,7 @@ mod tests {
             revision: 0,
         };
         let mut previews = Previews::default();
-        let surface = previews.surface(&process);
+        let surface = previews.surface(&process, Arc::default);
         assert_eq!(surface.status, ProcessStatus::Completed);
         assert_eq!(surface.tail, "complete");
         assert!(previews.by_origin.is_empty());

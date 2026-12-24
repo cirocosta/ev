@@ -33,15 +33,15 @@ pub fn rows(
     detail::output(OutputKind::Command, command, 1, out);
     let lines = detail::terminal(surface, 1, out);
     if surface.originals {
-        originals(cx, process, out);
+        originals(cx, process, surface.line.as_ref(), out);
     }
     lines
 }
 
 /// Each call that reported on the process, as a row of its own under a
 /// folded head, with its output. A process that only its own call
-/// reported on has nothing to add.
-fn originals(cx: &Cx<'_>, process: &ShellProcess, out: &mut Vec<Piece>) {
+/// reported on has nothing to add. `line` is that of the process's call.
+fn originals(cx: &Cx<'_>, process: &ShellProcess, line: Option<&Arc<str>>, out: &mut Vec<Piece>) {
     let all = &process.observations;
     let hidden = all.len().saturating_sub(SHOWN);
     out.push(Piece {
@@ -70,25 +70,27 @@ fn originals(cx: &Cx<'_>, process: &ShellProcess, out: &mut Vec<Piece>) {
             .or_else(|| tool.result.as_ref().map(|r| r.text.as_str()))
             .unwrap_or_default();
         let lines = detail::output_at(OutputKind::Result, text, 3, (base + 1, base + 0xffff), out);
+        let own = line.filter(|_| observation.at == process.origin);
+        let hint = own.map_or_else(|| hints::shared_hint(tool, cx.cwd), Arc::clone);
         out.insert(
             at,
             Piece {
                 key: base,
                 depth: 2,
                 fold: if lines > 0 { Fold::Closed } else { Fold::None },
-                body: RowBody::Tool(call_line(cx, tool, lines)),
+                body: RowBody::Tool(call_line(tool, hint, lines)),
             },
         );
     }
 }
 
 /// The line of a call as it stands alone, for an original observation.
-fn call_line(cx: &Cx<'_>, tool: &ToolCallItem, lines: u64) -> ToolLine {
+fn call_line(tool: &ToolCallItem, hint: Arc<str>, lines: u64) -> ToolLine {
     let (state, reason) = tools::state(&tool.call, tool.result.as_ref());
     ToolLine {
         name: tool_name(&tool.call.name),
         verb: tools::verb(&tool.call, tool.result.as_ref()),
-        hint: hints::shared_hint(tool, cx.cwd),
+        hint,
         state,
         reason: reason.map(|r| Arc::from(r.as_str())),
         duration_ms: tools::duration_ms(tool),
