@@ -713,6 +713,11 @@ fn history_controls(ui: &mut Ui, styles: &Styles, rv: &mut Review) {
     }
 }
 
+#[inline]
+fn review_caption(ui: &mut Ui, styles: &Styles, key: &str, label: &str) {
+    text(ui, styles, key, label, Type::CAPTION, role::TEXT_2, false);
+}
+
 /// One uncommitted side above the commits. Returns whether it was pressed.
 fn worktree_row(
     ui: &mut Ui,
@@ -748,15 +753,7 @@ fn worktree_row(
         spacer(ui);
         let files = if count == 1 { "file" } else { "files" };
         written(format_args!("{count} {files}"), |line| {
-            text(
-                ui,
-                styles,
-                "count",
-                line,
-                Type::CAPTION,
-                role::TEXT_2,
-                false,
-            );
+            review_caption(ui, styles, "count", line);
         });
     })
     .clicked()
@@ -843,7 +840,7 @@ fn commit_row(
                     );
                     let between = if refs.is_empty() { "" } else { " · " };
                     written(format_args!("{by}{between}{refs}"), |line| {
-                        text(ui, styles, "meta", line, Type::CAPTION, role::TEXT_2, false);
+                        review_caption(ui, styles, "meta", line);
                     });
                 },
             );
@@ -1075,15 +1072,7 @@ pub(super) fn split_labels(ui: &mut Ui, styles: &Styles, split: bool) {
         ui.container(Id::new("split-labels"), &bar(), |ui| {
             for label in ["Before", "After"] {
                 ui.container(Id::new(label), &Style::row().grow(), |ui| {
-                    text(
-                        ui,
-                        styles,
-                        "label",
-                        label,
-                        Type::CAPTION,
-                        role::TEXT_2,
-                        false,
-                    );
+                    review_caption(ui, styles, "label", label);
                 });
             }
         });
@@ -1172,15 +1161,7 @@ fn file_row(ui: &mut Ui, styles: &Styles, file: &File, index: usize, selected: b
             |ui| {
                 text(ui, styles, "name", name, Type::UI, role::TEXT, false);
                 if !parent.is_empty() {
-                    text(
-                        ui,
-                        styles,
-                        "dir",
-                        parent,
-                        Type::CAPTION,
-                        role::TEXT_2,
-                        false,
-                    );
+                    review_caption(ui, styles, "dir", parent);
                 }
             },
         );
