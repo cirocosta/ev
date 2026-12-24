@@ -1143,6 +1143,58 @@ fn the_empty_composer_copy_and_paste_replay_in_the_same_input_batch() {
 }
 
 #[test]
+fn link_copy_after_retained_copy_and_paste_takes_clipboard_ownership() {
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
+
+    let href = "https://example.com/address";
+    let answer = format!("alpha beta gamma [link label]({href})");
+    let text = journal(&[("prompt", &answer)]);
+    let (mut rig, _) = Rig::with_children(&text, "", &[("neighbor", &text)]);
+    let composer = rig.script.handler().focused_node_id().unwrap();
+    select_beta(&mut rig);
+    rig.desk()
+        .open_session(&ev_live::SessionKey::new("alpha", "neighbor"));
+    rig.nudge();
+    rig.cmd('1', code::DIGIT_1);
+
+    let row_id = text_rows(&mut rig, Role::Answer)[0].1;
+    let link = {
+        let surface = rig.desk().feed().unwrap().view().surface();
+        let row = surface.shown_rows().find(|row| row.id == row_id).unwrap();
+        let point = common::text_point(&row, 20);
+        assert!(matches!(
+            surface
+                .hit(point)
+                .and_then(|hit| hit.hit)
+                .and_then(Hit::decode),
+            Some(Hit::Link(_))
+        ));
+        point
+    };
+    rig.right_click(link.x, link.y);
+    assert!(rig.center_of("Copy Link Address").is_some());
+    assert_eq!(rig.script.handler().focused_node_id(), Some(composer));
+
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('c'))
+            .with_code(code::C)
+            .with_modifiers(Modifiers::META),
+    ));
+    rig.queue_paste(Some("previous clipboard"), None);
+    // Replay both shortcuts while the composer still owns focus. A menu
+    // pointer-down in that batch would take focus before field replay (ev-ui #107).
+    rig.pump();
+    assert_eq!(rig.composer_text(), "beta");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+
+    let item = rig.center_of("Copy Link Address").unwrap();
+    rig.click(item.x, item.y);
+    assert_eq!(rig.composer_text(), "beta");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some(href));
+    assert_eq!(rig.opened(), [] as [String; 0]);
+}
+
+#[test]
 fn an_empty_composer_copy_matches_a_non_latin_keyboard_layout() {
     use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
     let text = journal(&[("prompt", "alpha beta gamma")]);
@@ -1191,4 +1243,77 @@ fn find_opened_after_returning_to_a_selected_feed_keeps_the_keyboard() {
         .to_owned();
     assert_eq!(found, "alpha");
     assert_eq!(rig.composer_text(), "");
+}
+
+#[test]
+fn dismissing_a_nonempty_slash_draft_does_not_copy_the_feed_in_that_batch() {
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
+    for copy_first in [false, true] {
+        let text = journal(&[("prompt", "alpha beta gamma")]);
+        let (mut rig, _) = Rig::with_children(&text, "", &[("neighbor", &text)]);
+        select_beta(&mut rig);
+        rig.desk()
+            .open_session(&ev_live::SessionKey::new("alpha", "neighbor"));
+        rig.nudge();
+        rig.cmd('1', code::DIGIT_1);
+        rig.type_text("/");
+        assert_eq!(rig.composer_text(), "/");
+        rig.script.host_mut().clipboard = None;
+        let copy = Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('c'))
+                .with_code(code::C)
+                .with_modifiers(Modifiers::META),
+        );
+        let escape = Event::Key(KeyEvent::new(KeyState::Down, Key::Escape).with_code(code::ESCAPE));
+        for event in if copy_first {
+            [copy, escape]
+        } else {
+            [escape, copy]
+        } {
+            rig.send(event);
+        }
+        rig.pump();
+        assert_eq!(rig.script.host().clipboard, None);
+        assert_eq!(rig.composer_text(), "");
+        // A new Copy in the now-empty box is eligible.
+        rig.cmd('c', code::C);
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+    }
+}
+
+#[test]
+fn an_image_paste_in_the_composer_precedes_only_later_feed_copies() {
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers, code};
+    for copy_first in [false, true] {
+        let text = journal(&[("prompt", "alpha beta gamma")]);
+        let (mut rig, _) = Rig::with_children(&text, "", &[("neighbor", &text)]);
+        select_beta(&mut rig);
+        rig.desk()
+            .open_session(&ev_live::SessionKey::new("alpha", "neighbor"));
+        rig.nudge();
+        rig.cmd('1', code::DIGIT_1);
+        let copy = Event::Key(
+            KeyEvent::new(KeyState::Down, Key::char('c'))
+                .with_code(code::C)
+                .with_modifiers(Modifiers::META),
+        );
+        rig.script.host_mut().clipboard = None;
+        if copy_first {
+            rig.send(copy);
+            rig.queue_paste(None, Some(common::png(8, 8)));
+        } else {
+            rig.queue_paste(None, Some(common::png(8, 8)));
+            rig.send(copy);
+        }
+        rig.pump();
+        if copy_first {
+            assert_eq!(rig.script.host().clipboard.as_deref(), Some("beta"));
+            assert_eq!(rig.composer_text(), "beta");
+            assert!(rig.desk().feed().unwrap().composer.attach.is_empty());
+        } else {
+            assert_eq!(rig.script.host().clipboard, None);
+            assert_eq!(rig.composer_text(), "");
+            assert_eq!(rig.desk().feed().unwrap().composer.attach.chips().len(), 1);
+        }
+    }
 }
