@@ -633,16 +633,14 @@ impl Desk {
                 }
                 tab.data.tick_setup(ui);
                 let composer = &tab.data.composer;
-                let target = composer.field_id.filter(|&id| {
-                    command && composer.draft.is_none() && composer.attach.is_empty()
-                        // A lone Copy in a nonempty field cannot use the
-                        // fallback. Multiple input events might clear it
-                        // before Copy, so prepare candidates conservatively.
-                        && (composer.field.is_empty() || ui.events().filter(|event| {
-                            event.target == Some(id) && !event.consumed()
-                                && (matches!(&event.event, ev_host::Event::Key(key) if key.state == ev_host::KeyState::Down)
-                                    || matches!(&event.event, ev_host::Event::Text(..)))
-                        }).nth(1).is_some())
+                // Only the empty box at the start of a frame can ask for
+                // a retained range. A later slash dismissal must not make
+                // an earlier Copy of a draft fall through to the feed.
+                let target = composer.field_id.filter(|_| {
+                    command
+                        && composer.draft.is_none()
+                        && composer.attach.is_empty()
+                        && composer.field.is_empty()
                 });
                 let view = tab.data.shown_view();
                 let response = crate::panel::declare_feed(ui, view, serial, room, target.map(|id| (id, &mut copy_candidates)));

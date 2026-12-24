@@ -212,8 +212,8 @@ Use **Cmd-F**, `/search`, or `/` while the feed has focus. Search is case sensit
 output, not diff or review rows. Enter/ Shift-Enter navigate matches in the search field, and `n`/`N` do
 so in the feed. Escape returns focus without clearing your message draft. Hover a message's copy icon to
 copy it (answers use Markdown source), use **Copy code** for the whole block, or drag-select and press
-Cmd-C. If an empty message box has the keyboard after switching tabs, Cmd-C still copies that session's
-retained feed selection. Draft text keeps its normal copy behavior.
+Cmd-C. When you return to a session with an empty message box, Cmd-C still copies that session's
+retained feed selection. A draft or an image attachment keeps its normal copy behavior.
 Right-click a Markdown link and choose **Copy Link Address** to copy without opening.
 
 A fork starts a new top-level session with conversation history through a recorded message. Use the
