@@ -69,7 +69,7 @@ fn heads(rig: &mut Rig) -> Vec<screen::Shown> {
 }
 
 #[test]
-fn a_plan_joins_work_but_prose_and_session_send_end_the_run() {
+fn a_plan_and_session_send_join_work_but_prose_ends_the_run() {
     let mut j = Journal::new(json!({}));
     open_turn(&mut j);
     // one call alone: no header
@@ -91,12 +91,12 @@ fn a_plan_joins_work_but_prose_and_session_send_end_the_run() {
     );
     shell(&mut j, 6, "d", "whoami", 0, None);
     shell(&mut j, 7, "e", "uname", 0, None);
-    // session_send ends one too
+    // outgoing mail joins the same run as the surrounding commands
     j.call(
         8,
         "s",
         "session_send",
-        json!({"session": "abc", "text": "hi"}),
+        json!({"recipients": [{"session": "abcdef0123456789"}], "text": "hi"}),
         json!({"text": "sent"}),
     );
     shell(&mut j, 9, "f", "id", 0, None);
@@ -104,9 +104,12 @@ fn a_plan_joins_work_but_prose_and_session_send_end_the_run() {
     let mut rig = Rig::with_journal(&j.text());
     let heads = heads(&mut rig);
     let labels: Vec<String> = heads.iter().map(|h| h.texts[0].text.clone()).collect();
-    assert_eq!(labels, ["Ran 4 commands, updated the plan"], "{heads:#?}");
-    // the lone calls before and after are lines of their own, at the
-    // level a group's header is
+    assert_eq!(
+        labels,
+        ["Ran 5 commands, updated the plan, used a tool"],
+        "{heads:#?}"
+    );
+    // only the call before the prose stays outside the fold
     let calls = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)));
     let lone = painted(&mut rig, calls[0].1);
     assert!(
@@ -116,8 +119,22 @@ fn a_plan_joins_work_but_prose_and_session_send_end_the_run() {
     );
     let first = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0].1;
     let plan = rows_where(&mut rig, |b| matches!(b, RowBody::Plan(_)))[0].1;
-    assert!(screen::shown(&mut rig).iter().all(|r| r.id != plan));
+    let mail = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Tool(t) if &*t.name == "session_send"),
+    )[0]
+    .1;
+    let after_mail = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Tool(t) if &*t.name == "shell" && &*t.hint == "id"),
+    )[0]
+    .1;
+    assert!(screen::row(&mut rig, plan).is_none());
+    assert!(screen::row(&mut rig, mail).is_none());
+    assert!(screen::row(&mut rig, after_mail).is_none());
     click_on(&mut rig, first, Hit::Fold);
+    assert!(screen::row(&mut rig, mail).is_some());
+    assert!(screen::row(&mut rig, after_mail).is_some());
     assert!(screen::shown(&mut rig).iter().any(|r| r.has("whoami")));
     let grouped = painted(&mut rig, calls[1].1);
     let checklist = screen::row(&mut rig, plan).expect("checklist revealed by the group");

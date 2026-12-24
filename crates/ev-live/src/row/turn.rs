@@ -71,26 +71,11 @@ impl Deriver<'_> {
         for i in 0..turn.items.len() {
             self.note_report(at, i);
         }
-        let mut current: Option<u32> = None;
+        let mut previous = NONE;
         for (i, built) in builts.iter().enumerate() {
-            let mut group = NONE;
-            match built.class {
-                Class::Run => {
-                    let g = *current.get_or_insert_with(|| {
-                        st.groups.push(Group::new(i));
-                        (st.groups.len() - 1) as u32
-                    });
-                    st.groups[g as usize].add(
-                        i,
-                        &built.contrib,
-                        &turn.items[i],
-                        attachment(built.preamble),
-                        !built.pieces.is_empty(),
-                    );
-                    group = g;
-                }
-                Class::Hidden => {}
-                Class::Barrier => current = None,
+            let (group, _) = Self::join_group(&mut st, turn, i, built, previous);
+            if built.class != Class::Hidden {
+                previous = group;
             }
             note_item(&mut st, i, built.user, &turn.items[i], built.preamble);
             st.items.push(ItemRows {
@@ -292,6 +277,8 @@ impl Deriver<'_> {
             machine: self.machine,
         };
         self.replay_pending_note(st, &mut range, &cx);
+        let mut previous =
+            Self::previous_visible(st, range.start).map_or(NONE, |p| st.items[p].group);
         for i in range {
             if Self::plan_changes(turn, i) {
                 return true;
@@ -320,7 +307,10 @@ impl Deriver<'_> {
                 st.plan = i as u32;
             }
             note_item(st, i, built.user, &turn.items[i], built.preamble);
-            let (group, forms) = Self::join_group(st, turn, i, &built);
+            let (group, forms) = Self::join_group(st, turn, i, &built, previous);
+            if class != Class::Hidden {
+                previous = group;
+            }
             let active = group != NONE && st.groups[group as usize].active();
             // the item is listed before its group's head is built, so
             // that the head can read its hint.
@@ -372,17 +362,23 @@ impl Deriver<'_> {
     }
 
     /// Adds an item to its group and reports whether the group became active.
-    fn join_group(st: &mut TurnRows, turn: &Turn, i: usize, built: &Built) -> (u32, bool) {
-        if built.class != Class::Run {
+    fn join_group(
+        st: &mut TurnRows,
+        turn: &Turn,
+        i: usize,
+        built: &Built,
+        previous: u32,
+    ) -> (u32, bool) {
+        if !matches!(built.class, Class::Run | Class::Mail) {
             return (NONE, false);
         }
-        let group = if let Some(previous) =
-            Self::previous_visible(st, i).filter(|&p| st.items[p].class == Class::Run)
-        {
-            st.items[previous].group
-        } else {
+        let group = if previous != NONE {
+            previous
+        } else if built.class == Class::Run {
             st.groups.push(Group::new(i));
             (st.groups.len() - 1) as u32
+        } else {
+            return (NONE, false);
         };
         let run = &mut st.groups[group as usize];
         let was_active = run.active();

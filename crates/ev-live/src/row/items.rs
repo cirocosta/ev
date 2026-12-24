@@ -30,6 +30,8 @@ use super::{Kind, Piece, RowId, mix, text_key};
 pub enum Class {
     /// A tool call or a thinking segment: a member of a run.
     Run,
+    /// Visible in the preceding run, if any, without starting one.
+    Mail,
     /// Shows nothing and does not end a run.
     Hidden,
     /// Ends a run.
@@ -248,7 +250,7 @@ pub(super) fn preamble(cx: &Cx<'_>, at: usize) -> Preamble {
                 match classify(cx, i) {
                     Class::Run => work = true,
                     Class::Hidden => {}
-                    Class::Barrier => return Preamble::None,
+                    Class::Mail | Class::Barrier => return Preamble::None,
                 }
             }
             _ if request == 0 => return Preamble::None,
@@ -549,7 +551,11 @@ pub fn build(
             }
             Built::new(
                 RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
-                Class::Barrier,
+                if matches!(note, ev_protocol::Note::PeerMail { .. }) {
+                    Class::Mail
+                } else {
+                    Class::Barrier
+                },
                 out,
                 start,
             )

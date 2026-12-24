@@ -1215,7 +1215,7 @@ fn a_run_needs_two_items_and_an_answer_or_a_message_ends_it() {
 }
 
 #[test]
-fn outgoing_mail_joins_work_but_approvals_and_incoming_mail_end_a_run() {
+fn outgoing_and_incoming_mail_join_work_but_approvals_end_a_run() {
     let mut feed = Feed::new();
     feed.shell("a1", "one");
     feed.shell("a2", "two");
@@ -1249,10 +1249,10 @@ fn outgoing_mail_joins_work_but_approvals_and_incoming_mail_end_a_run() {
             _ => None,
         })
         .collect();
-    // [a1 a2 send a3 a4 a5] | approval | a6 | incoming mail | [a7 a8]
+    // [a1 a2 send a3 a4 a5] | approval | [a6 incoming-mail a7 a8]
     assert_eq!(
         labels,
-        ["Ran 5 commands, used a tool@1", "Ran 2 commands@1"],
+        ["Ran 5 commands, used a tool@1", "Ran 3 commands@1"],
         "{}",
         shape(&snap)
     );
@@ -1268,8 +1268,82 @@ fn outgoing_mail_joins_work_but_approvals_and_incoming_mail_end_a_run() {
         .rows
         .iter()
         .find(|row| matches!(&*row.body, RowBody::Note(note) if note.kind == NoteKind::Mail))
-        .expect("standalone incoming mail");
-    assert_eq!(mail.depth, 1);
+        .expect("incoming mail");
+    assert_eq!(mail.depth, 2);
+}
+
+#[test]
+fn incoming_mail_stays_in_order_with_work_in_live_and_replay() {
+    let derive = |incremental| {
+        let mut feed = Feed::new();
+        let mail = |id, sender, text| json!({"id": id, "key": id, "from": {"session": sender}, "to": {"session": "s"}, "text": text});
+        let call = |id| json!({"role": "assistant", "tool_calls": [{"id": id, "name": "shell", "arguments": {"command": id}}]});
+        let events: Vec<_> = [
+            ("mail", mail("lead", "sender", "No work yet")),
+            ("message", call("a")),
+            ("mail", mail("first", "worker-one", "First reply")),
+            (
+                "message",
+                json!({"role": "user", "mail": "first", "text": "First reply"}),
+            ),
+            ("message", call("b")),
+            ("mail", mail("second", "worker-two", "Second reply")),
+            ("message", call("c")),
+            (
+                "message",
+                json!({"role": "assistant", "phase": "final_answer", "text": "Done."}),
+            ),
+            ("mail", mail("after", "sender", "After the answer")),
+            ("message", call("d")),
+            (
+                "message",
+                json!({"role": "user", "mail": "historical", "text": "History"}),
+            ),
+            ("message", call("e")),
+            ("turn.end", json!({"id": "t1", "status": "done"})),
+            ("mail", mail("between", "sender", "Between turns")),
+            ("turn.start", json!({"id": "t2"})),
+            ("mail", mail("next", "sender", "No work in this turn yet")),
+            ("message", call("f")),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kind, payload))| event(feed.seq + i as u64 + 1, kind, payload))
+        .collect();
+        if incremental {
+            for signal in events {
+                feed.folder.apply(vec![signal]);
+                let _ = feed.snap();
+            }
+        } else {
+            feed.folder.apply(events);
+        }
+        let snap = feed.snap();
+        assert_eq!(
+            shape(&snap),
+            "T0 U1 N1 R1 X2 o3 N2 X2 o3 N2 X2 o3 A1 N1 X1 o2 N1 X1 o2 E1 N0 T0 N1 X1 o2"
+        );
+        assert_eq!(group(&snap, 3).calls, 3);
+        for (at, sender, body) in [
+            (6, "Mail from session worker-one", "First reply"),
+            (
+                9,
+                "Mail from session worker-two (not delivered yet)",
+                "Second reply",
+            ),
+        ] {
+            let RowBody::Note(note) = &*rows(&snap)[at].body else {
+                panic!("expected a mail note at {at}");
+            };
+            assert_eq!(note.kind, NoteKind::Mail);
+            assert_eq!((&*note.text, &*note.detail), (sender, body));
+        }
+        snap.rows
+            .iter()
+            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(derive(true), derive(false));
 }
 
 #[test]
