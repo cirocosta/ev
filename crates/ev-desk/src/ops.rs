@@ -262,19 +262,25 @@ impl Desk {
     }
 
     pub(crate) fn open_session_in(&mut self, origin: Origin, key: &SessionKey) {
+        let snap = Arc::clone(self.sidebar.snapshot());
+        self.open_session_in_from(origin, key, &snap);
+    }
+
+    fn open_session_in_from(&mut self, origin: Origin, key: &SessionKey, snap: &DirectorySnap) {
         if !self.origin_live(origin) || self.leaves(Some(key), |_| {}) {
             return;
         }
-        self.show_session_in(origin, key);
+        self.show_session_in(origin, key, snap);
     }
 
     /// Shows a session in this window, the panel too: its own conversation.
     pub(crate) fn show_session(&mut self, key: &SessionKey) {
-        self.show_session_in((self.panes.command(), self.command_resource()), key);
+        let snap = Arc::clone(self.sidebar.snapshot());
+        self.show_session_in((self.panes.command(), self.command_resource()), key, &snap);
     }
 
-    fn show_session_in(&mut self, origin: Origin, key: &SessionKey) {
-        self.reveal(key);
+    fn show_session_in(&mut self, origin: Origin, key: &SessionKey, snap: &DirectorySnap) {
+        self.reveal_from(key, snap);
         let resource = self.ensure_tab(key);
         // a blank Home tab gives its place to where the reader went, as a
         // browser's empty new tab does; one with words in it stays
@@ -339,6 +345,10 @@ impl Desk {
     /// archived, not listed, whatever the filters say.
     pub(crate) fn reveal(&mut self, key: &SessionKey) {
         let snap = Arc::clone(self.sidebar.snapshot());
+        self.reveal_from(key, &snap);
+    }
+
+    fn reveal_from(&mut self, key: &SessionKey, snap: &DirectorySnap) {
         let Some(found) = snap.find(key).filter(|f| f.shown.is_none()) else {
             return;
         };
@@ -699,9 +709,6 @@ impl Desk {
         let seen = self.sidebar.seen_index();
         snap.visit_unfiltered(|row| {
             let summary = &row.summary;
-            if lost(&summary.key) {
-                return;
-            }
             let unread = summary.status == ev_live::SessionStatus::Idle
                 && summary.parent.is_none()
                 && seen.unread(summary);
@@ -711,7 +718,9 @@ impl Desk {
                 Mark::NewResult => 2,
                 _ => return,
             };
-            waiting.push((rank, summary.updated_ms, summary.key.clone()));
+            if !lost(&summary.key) {
+                waiting.push((rank, summary.updated_ms, summary.key.clone()));
+            }
         });
         // the assistants have rows of their own, in the header
         for summary in snap.assistants.iter() {
@@ -737,7 +746,13 @@ impl Desk {
             None => waiting.first(),
         };
         match pick.map(|(_, _, key)| key.clone()) {
-            Some(key) => self.open_session(&key),
+            // Reveal against the same snapshot that selected this session, even
+            // while the pointer holds an older sidebar order.
+            Some(key) => self.open_session_in_from(
+                (self.panes.command(), self.command_resource()),
+                &key,
+                &snap,
+            ),
             None => self.notify("Nothing needs you".to_owned()),
         }
     }
