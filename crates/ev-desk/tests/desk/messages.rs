@@ -621,6 +621,28 @@ fn hovering_a_message_shows_copy_and_fork_and_copy_puts_its_source_on_the_clipbo
 }
 
 #[test]
+fn a_copied_answer_keeps_its_code_links_and_tables() {
+    // code is cut in rows of 40 lines, and the 40th is blank
+    let code = format!("{}\n\n{}", lines(39), lines(20));
+    let answer = format!(
+        "```text\n{code}\n```\n\n\
+         ````markdown\nrun:\n\n```sh\nls\n```\n````\n\n\
+         see [the **user** guide](https://example.com/g) first\n\n\
+         | name | size | at |\n| :--- | ---: | :---: |\n| a | 1 | b |"
+    );
+    let mut rig = Rig::with_journal(&journal(&[("go", &answer)]));
+    to_top(&mut rig);
+    let first = text_rows(&mut rig, Role::Answer)[0].1;
+    hover_row(&mut rig, first);
+    let copy = rig.center_of("Copy answer").expect("the copy control");
+    rig.click(copy.x, copy.y);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some(answer.as_str())
+    );
+}
+
+#[test]
 fn code_copy_uses_the_whole_fence_and_stops_before_the_next_fence() {
     use ev_live::row::model::BlockKind;
     let first = format!("\tlet café = \"\\n\";  \n{}\n\n\tlast line  \n", lines(42));

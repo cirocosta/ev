@@ -20,7 +20,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use ev_live::row::model::{BlockKind, Role, SpanStyle, TextBlock};
+use ev_live::row::model::{Align, BlockKind, Role, SpanStyle, TextBlock};
 use ev_live::{Row as LiveRow, RowBody, Tree};
 
 use crate::feed::clip::{Clip, ClipKind};
@@ -289,6 +289,7 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
         })
         .collect();
     let mut out = String::new();
+    let mut fence = String::new();
     for (at, block) in blocks.iter().enumerate() {
         if at > 0 {
             out.push_str(if role == Role::User {
@@ -305,7 +306,12 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
             out.push_str(&block.text);
             continue;
         }
-        markdown(block, &mut out);
+        if let BlockKind::Code { first_line, .. } = block.kind
+            && first_line <= 1
+        {
+            fence = fence_of(&blocks[at..]);
+        }
+        markdown(block, &fence, &mut out);
         match &block.kind {
             // a table's separator row follows its header
             BlockKind::TableRow {
@@ -314,23 +320,45 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
                 ..
             } => {
                 out.push_str("\n|");
-                for _ in 0..aligns.len().max(1) {
-                    out.push_str(" --- |");
+                for column in 0..aligns.len().max(1) {
+                    out.push_str(match aligns.get(column) {
+                        Some(Align::Left) => " :--- |",
+                        Some(Align::Center) => " :---: |",
+                        Some(Align::Right) => " ---: |",
+                        Some(Align::None) | None => " --- |",
+                    });
                 }
             }
             // a code block ends where no later chunk of it follows
-            BlockKind::Code { .. } => {
-                let goes_on = blocks.get(at + 1).is_some_and(
-                    |n| matches!(&n.kind, BlockKind::Code { first_line, .. } if *first_line > 1),
-                );
-                if !goes_on {
-                    out.push_str("\n```");
-                }
+            BlockKind::Code { .. }
+                if !blocks.get(at + 1).is_some_and(|next| continues_code(next)) =>
+            {
+                out.push('\n');
+                out.push_str(&fence);
             }
             _ => {}
         }
     }
     out.trim().to_owned()
+}
+
+/// True for a later chunk of a code block that several rows show.
+fn continues_code(block: &TextBlock) -> bool {
+    matches!(block.kind, BlockKind::Code { first_line, .. } if first_line > 1)
+}
+
+/// The fence of the code block `blocks` starts with: longer than any run
+/// of backticks that starts one of its lines.
+fn fence_of(blocks: &[&TextBlock]) -> String {
+    let later = blocks[1..].iter().take_while(|b| continues_code(b));
+    let longest = blocks[..1]
+        .iter()
+        .chain(later)
+        .flat_map(|block| block.text.lines())
+        .map(|line| line.trim_start().bytes().take_while(|&b| b == b'`').count())
+        .max()
+        .unwrap_or(0);
+    "`".repeat((longest + 1).max(3))
 }
 
 /// What stands between two blocks of an answer: a line break inside a
@@ -344,13 +372,13 @@ fn separator(prev: &TextBlock, next: &TextBlock) -> &'static str {
             "\n"
         }
         (Quote { .. }, Quote { .. }) | (TableRow { .. }, TableRow { .. }) => "\n",
-        (Code { .. }, Code { first_line, .. }) if *first_line > 1 => "\n",
+        (Code { .. }, _) if continues_code(next) => "\n",
         _ => "\n\n",
     }
 }
 
-/// One block as Markdown.
-fn markdown(block: &TextBlock, out: &mut String) {
+/// One block as Markdown, a code block between lines of `fence`.
+fn markdown(block: &TextBlock, fence: &str, out: &mut String) {
     match &block.kind {
         BlockKind::Paragraph => {
             for _ in 0..block.indent {
@@ -367,11 +395,11 @@ fn markdown(block: &TextBlock, out: &mut String) {
         }
         BlockKind::Code { lang, first_line } => {
             if *first_line <= 1 {
-                out.push_str("```");
+                out.push_str(fence);
                 out.push_str(lang);
                 out.push('\n');
             }
-            out.push_str(block.text.trim_end_matches('\n'));
+            out.push_str(&block.text);
         }
         BlockKind::ListItem {
             ordered,
@@ -431,6 +459,13 @@ fn markdown(block: &TextBlock, out: &mut String) {
 /// The bytes `range` of a block's text with its spans as Markdown marks.
 fn inline(block: &TextBlock, range: Range<usize>, out: &mut String) {
     let mut at = range.start;
+    // a link with styled words is one span for each style
+    let mut open: Option<&str> = None;
+    let close = |open: &mut Option<&str>, out: &mut String| {
+        if let Some(url) = open.take() {
+            let _ = write!(out, "]({url})");
+        }
+    };
     for span in block.spans.iter() {
         let start = (span.range.start as usize).max(at);
         let end = (span.range.end as usize).min(range.end);
@@ -438,7 +473,18 @@ fn inline(block: &TextBlock, range: Range<usize>, out: &mut String) {
         {
             continue;
         }
+        let link = span
+            .link
+            .as_deref()
+            .filter(|_| span.style.has(SpanStyle::LINK));
+        if start > at || open != link {
+            close(&mut open, out);
+        }
         out.push_str(&block.text[at..start]);
+        if open.is_none() && link.is_some() {
+            out.push('[');
+            open = link;
+        }
         let marks: &[(u8, &str)] = &[
             (SpanStyle::CODE, "`"),
             (SpanStyle::BOLD, "**"),
@@ -450,13 +496,6 @@ fn inline(block: &TextBlock, range: Range<usize>, out: &mut String) {
             .filter(|(bit, _)| span.style.has(*bit))
             .map(|&(_, mark)| mark)
             .collect();
-        let link = span
-            .link
-            .as_deref()
-            .filter(|_| span.style.has(SpanStyle::LINK));
-        if link.is_some() {
-            out.push('[');
-        }
         for mark in &on {
             out.push_str(mark);
         }
@@ -464,13 +503,9 @@ fn inline(block: &TextBlock, range: Range<usize>, out: &mut String) {
         for mark in on.iter().rev() {
             out.push_str(mark);
         }
-        if let Some(url) = link {
-            out.push_str("](");
-            out.push_str(url);
-            out.push(')');
-        }
         at = end;
     }
+    close(&mut open, out);
     if at < range.end {
         out.push_str(&block.text[at..range.end]);
     }
