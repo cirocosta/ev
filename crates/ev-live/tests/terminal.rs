@@ -210,6 +210,62 @@ fn a_restore_attaches_and_never_starts() {
 }
 
 #[test]
+fn a_restored_terminal_keeps_its_size_until_first_measurement_even_at_the_default() {
+    let rig = rig();
+    let first = rig.live();
+    let original = Size::new(120, 35);
+    first.resize(original).unwrap();
+    wait_for("the original size", || first.slot().load().size == original);
+    let id = Arc::clone(first.id());
+    drop(first);
+    rig.settled();
+
+    let restored = rig
+        .hub
+        .attach_terminal(&rig.session, &id, TerminalOptions::default());
+    restored.slot().watch(true);
+    wait_for("attached at the original size", || {
+        restored.slot().load().status.is_live()
+    });
+    assert_eq!(restored.slot().load().size, original);
+    let resize_count = || {
+        rig.source
+            .stats()
+            .inputs
+            .iter()
+            .filter(|input| matches!(input, ev_live::terminal::WireInput::Resize(_)))
+            .count()
+    };
+    assert_eq!(resize_count(), 1, "no size was sent merely by attaching");
+
+    // The latest-value resize is processed before the next key, so the
+    // echoed marker fences the measurement without sleeping for a race.
+    let measured = TerminalOptions::default().size;
+    restored.resize(measured).unwrap();
+    type_str(&restored, "echo measured");
+    enter(&restored);
+    wait_screen(&restored, "measurement fence", |s| s.contains("\nmeasured"));
+    assert_eq!(
+        resize_count(),
+        2,
+        "even a measurement equal to the placeholder is real"
+    );
+    assert_eq!(restored.slot().load().size, measured);
+
+    restored.resize(measured).unwrap();
+    type_str(&restored, "echo again");
+    enter(&restored);
+    wait_screen(&restored, "duplicate measurement fence", |s| {
+        s.contains("\nagain")
+    });
+    assert_eq!(
+        resize_count(),
+        2,
+        "an unchanged measurement is not sent twice"
+    );
+}
+
+#[test]
 fn restoring_a_terminal_the_server_lost_says_so_and_starts_nothing() {
     let rig = rig();
     let handle = rig.hub.attach_terminal(
