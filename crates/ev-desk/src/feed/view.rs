@@ -1231,6 +1231,15 @@ impl FeedTab {
         self.stale
             .extend(folds.expanded.iter().chain(&folds.collapsed).copied());
         let surface = self.view.surface();
+        let top = surface.shown_viewport().y;
+        let in_view: Vec<(u64, f32)> = match surface.anchor() {
+            Anchor::Row { .. } => surface
+                .shown_rows()
+                .filter(|row| row.rect.y >= top)
+                .map(|row| (row.id, row.rect.y - top))
+                .collect(),
+            Anchor::Tail => Vec::new(),
+        };
         // known non-group overrides survive, and unresolved IDs are checked on replay.
         self.stale.retain(|id| surface.row_index(*id).is_none());
         let mut changes = Vec::with_capacity(self.groups.len());
@@ -1249,6 +1258,14 @@ impl FeedTab {
                 .surface_mut()
                 .set_rows(self.list.clone(), &changes);
             self.mirror(&changes);
+            // the first row in view that is still shown stays where it was
+            let surface = self.view.surface_mut();
+            if let Some(&(id, offset)) = in_view
+                .iter()
+                .find(|(id, _)| surface.row_content_top(*id).is_some())
+            {
+                surface.scroll_to(Anchor::Row { id, offset });
+            }
         }
     }
 
@@ -1278,7 +1295,15 @@ impl FeedTab {
                 new: span,
             }],
         );
+        let read = surface.anchor();
         surface.toggle_folded(fold.id, !open);
+        // closing hid the row that was read: the one that hid it shows
+        if let (Anchor::Row { id: read, .. }, Anchor::Row { id, offset }) = (read, surface.anchor())
+            && id != read
+            && offset < 0.0
+        {
+            surface.scroll_to(Anchor::Row { id, offset: 0.0 });
+        }
         Some((fold.key, open))
     }
 

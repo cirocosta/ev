@@ -3,11 +3,14 @@
 
 use crate::common;
 
+use common::events::Journal;
 use common::{Rig, calm, key_of};
 use ev_desk::persist::Persist;
 use ev_desk::record::Records;
 use ev_desk::showcase;
 use ev_live::RowBody;
+use ev_ui::surface::Anchor;
+use serde_json::json;
 
 /// `(index, id)` of every activity group of the active feed.
 fn groups(rig: &mut Rig) -> Vec<(usize, u64)> {
@@ -243,4 +246,59 @@ fn compact_is_remembered_and_group_folds_of_the_other_setting_are_dropped() {
         "a fold that is not a group's stays"
     );
     assert!(folded(&mut rig, group.1), "and the group follows Compact");
+}
+
+#[test]
+fn compact_keeps_what_is_read_where_it_is() {
+    let text = |name: &str| {
+        let parts: Vec<_> = (0..40).map(|n| format!("{name} {n}")).collect();
+        json!({"role": "assistant", "text": parts.join("\n\n")})
+    };
+    let mut j = Journal::new(json!({}));
+    j.push(0, "turn.start", json!({"id": "t1"}));
+    j.push(0, "message", json!({"role": "user", "text": "go"}));
+    j.push(0, "message", text("before"));
+    for n in 0..60 {
+        j.call(
+            1,
+            &format!("c{n}"),
+            "shell",
+            json!({"command": format!("echo {n}")}),
+            json!({"text": "ok", "facts": {"shell": {"id": "", "exit_code": 0}}}),
+        );
+    }
+    j.push(2, "message", text("after"));
+    j.push(3, "turn.end", json!({"id": "t1", "status": "done"}));
+    let mut rig = Rig::with_journal(&j.text());
+    rig.desk().set_compact(false);
+    rig.nudge();
+    let feed = rig.desk().feed().expect("feed");
+    let read = feed
+        .snapshot()
+        .rows
+        .iter()
+        .find(|r| matches!(&*r.body, RowBody::Text(t) if &*t.text == "after 0"));
+    let id = read.expect("the answer").id.0;
+    let top = |rig: &mut Rig| {
+        let surface = rig.desk().feed().expect("feed").view().surface();
+        surface.row_top(id).expect("laid out")
+    };
+    // commands fill the view above the answer
+    for _ in 0..2 {
+        let feed = rig.desk().feed().expect("feed");
+        feed.reader_scrolled();
+        let surface = feed.view().surface_mut();
+        surface.scroll_to(Anchor::Row { id, offset: 300.0 });
+        // a wheel step holds the view by its first row, a command
+        surface.scroll_by(1.0);
+        rig.nudge();
+    }
+    let before = top(&mut rig);
+    rig.desk().set_compact(true);
+    rig.nudge();
+    assert!(
+        (top(&mut rig) - before).abs() < 1.0,
+        "{before} moved to {}",
+        top(&mut rig)
+    );
 }

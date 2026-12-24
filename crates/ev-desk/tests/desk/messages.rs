@@ -10,7 +10,7 @@ use ev_host::{Event, Pointer, PointerKind};
 use ev_live::RowBody;
 use ev_live::row::model::Role;
 use ev_ui::Click;
-use ev_ui::surface::SurfaceHit;
+use ev_ui::surface::{Anchor, SurfaceHit};
 
 /// `(index, id)` of the text rows of `role`.
 fn text_rows(rig: &mut Rig, role: Role) -> Vec<(usize, u64)> {
@@ -286,10 +286,33 @@ fn view_more_opens_an_older_answer_and_view_less_folds_it_again() {
             .contains(&head)
     );
     // "View less" is on the last row and finds the cut row
-    let last = older[29].0;
+    let (last, last_id) = older[29];
     assert_eq!(rig.desk().feed().expect("feed").cut_row(last), Some(cut_at));
+    // read to its end: the rows above it are laid out as it scrolls
+    let surface = |rig: &mut Rig| {
+        let anchor = Anchor::Row {
+            id: last_id,
+            offset: 300.0,
+        };
+        let feed = rig.desk().feed().expect("feed");
+        feed.reader_scrolled();
+        feed.view().surface_mut().scroll_to(anchor);
+        rig.nudge();
+    };
+    surface(&mut rig);
+    surface(&mut rig);
     click_control(&mut rig, last);
     assert!(folded(&mut rig, cut_id), "View less folds it again");
+    rig.nudge();
+    let surface = rig.desk().feed().expect("feed").view().surface();
+    let (view, top) = (
+        surface.shown_viewport(),
+        surface.row_top(cut_id).expect("a row"),
+    );
+    assert!(
+        (view.y..view.y + view.h).contains(&top),
+        "the row that folded it is at {top}, the view is {view:?}"
+    );
 }
 
 #[test]
@@ -600,8 +623,6 @@ fn hovering_a_message_shows_copy_and_fork_and_copy_puts_its_source_on_the_clipbo
 #[test]
 fn code_copy_uses_the_whole_fence_and_stops_before_the_next_fence() {
     use ev_live::row::model::BlockKind;
-    use ev_ui::surface::Anchor;
-
     let first = format!("\tlet café = \"\\n\";  \n{}\n\n\tlast line  \n", lines(42));
     let second = "second fence\n\t  ";
     let answer = format!("```text\n{first}\n```\n```text\n{second}\n```");
