@@ -183,8 +183,15 @@ impl Pull {
     /// The one request the tab may have in flight. A refresh asks again;
     /// content already on screen stays until the answer replaces it.
     pub(super) fn request(&mut self, root: &str, ticket: u64) -> Option<Request> {
-        if self.pending.is_some() || self.error.is_some() {
+        if self.pending.is_some() {
             return None;
+        }
+        if self.error.is_some() {
+            return if self.stale {
+                self.request_files(ticket)
+            } else {
+                None
+            };
         }
         if self
             .scope
@@ -201,15 +208,7 @@ impl Pull {
             return Some(Request::Resolve(root.to_owned()));
         }
         if self.detail.is_some() && self.refresh == Refresh::Idle {
-            if self.view.changes
-                && self.files_request.is_some()
-                && let Some(scope) = self.confirmed_scope().cloned()
-                && let Some(page) = self.files_request.take()
-            {
-                self.pending = Some((ticket, Lane::Files(page)));
-                return Some(Request::Files(scope, self.number, page));
-            }
-            return None;
+            return self.request_files(ticket);
         }
         self.refresh = Refresh::Idle;
         self.pending = Some((ticket, Lane::Read));
@@ -217,6 +216,16 @@ impl Pull {
             self.scope.as_ref()?.clone(),
             self.number,
         ))
+    }
+
+    fn request_files(&mut self, ticket: u64) -> Option<Request> {
+        if !self.view.changes || self.files_request.is_none() {
+            return None;
+        }
+        let scope = self.confirmed_scope()?.clone();
+        let page = self.files_request.take()?;
+        self.pending = Some((ticket, Lane::Files(page)));
+        Some(Request::Files(scope, self.number, page))
     }
 
     /// The write a button asked for, sent through the scope the
@@ -1181,6 +1190,38 @@ mod tests {
             pull.write(14).is_none(),
             "never send a queued action through a replacement connection"
         );
+    }
+
+    #[test]
+    fn changes_can_load_after_a_transient_conversation_refresh_failure() {
+        use ev_live::github_pulls::ConversationFailureKind::Transient;
+
+        let mut pull = loaded();
+        pull.request_refresh();
+        let scope = pull.confirmed_scope().unwrap().clone();
+        assert!(matches!(pull.request("root", 2), Some(Request::Resolve(_))));
+        assert!(pull.answer(
+            2,
+            PullsAnswer {
+                reply: Ok(Arc::new(Reply::Resolved(scope))),
+                overview: None,
+                files: Vec::new(),
+            }
+        ));
+        assert!(matches!(
+            pull.request("root", 3),
+            Some(Request::Conversation(_, 42))
+        ));
+        assert!(pull.answer(3, failure(Transient, "slow down")));
+        assert!(pull.stale);
+        assert!(pull.request("root", 4).is_none());
+
+        pull.view.changes = true;
+        pull.files_request = Some(1);
+        assert!(matches!(
+            pull.request("root", 5),
+            Some(Request::Files(_, 42, 1))
+        ));
     }
 
     #[test]
