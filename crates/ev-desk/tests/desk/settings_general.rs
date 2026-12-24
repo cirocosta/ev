@@ -253,6 +253,23 @@ fn reload_asks_a_second_click_before_it_drops_the_edits() {
 }
 
 #[test]
+fn reload_asks_again_once_the_edits_it_asked_about_are_discarded() {
+    let mut w = world(Some(b"{}"));
+    let rig = &mut w.rig;
+    rig.click_label("Notification sounds switch");
+    rig.click_label("Reload");
+    escape(rig);
+    rig.click_label("Discard and close");
+    rig.cmd(',', code::COMMA);
+    rig.pump();
+    assert_eq!(rig.desk().settings_status(), "");
+    rig.click_label("System-wide dictation switch");
+    rig.click_label("Reload");
+    rig.settle("nothing is read", |d| !d.settings_busy());
+    assert!(rig.desk().settings_dirty(), "one click dropped a new edit");
+}
+
+#[test]
 fn cmd_s_saves_the_tab() {
     let mut w = world(None);
     let rig = &mut w.rig;

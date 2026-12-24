@@ -204,7 +204,6 @@ impl State {
                 self.snapshot = Some(snapshot);
                 self.status.clear();
                 self.general.conflict = false;
-                self.general.reload_confirm = false;
                 Some(enabled)
             }
             Err(error) => {

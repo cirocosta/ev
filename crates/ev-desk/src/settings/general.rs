@@ -88,6 +88,7 @@ impl General {
         self.ssh_invalid.clone_from(&saved.ssh_invalid);
         self.workers = saved.ssh_workers.iter().map(WorkerRow::of).collect();
         self.dirty = false;
+        self.reload_confirm = false;
     }
 
     /// Works out whether the form differs from `saved`.

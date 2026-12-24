@@ -486,6 +486,10 @@ impl Desk {
     fn discard_settings(&mut self) {
         let state = &mut self.settings;
         if let Some(snapshot) = &state.snapshot {
+            if state.general.reload_confirm {
+                // Reload's question was about these edits
+                state.status.clear();
+            }
             state.general.reset(&snapshot.form);
         }
         state.general.confirming = false;
