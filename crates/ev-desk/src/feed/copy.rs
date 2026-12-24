@@ -248,7 +248,7 @@ pub fn row_text(body: &RowBody) -> String {
             || end.label.to_string(),
             |connection| format!("No API key for connection {connection}"),
         ),
-        RowBody::Group(head) => head.label.to_string(),
+        RowBody::Group(head) => head.title().to_owned(),
         RowBody::Note(note) => {
             if note.detail.is_empty() {
                 note.text.to_string()

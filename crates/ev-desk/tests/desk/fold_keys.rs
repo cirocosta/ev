@@ -8,7 +8,7 @@ use crate::common;
 use common::Rig;
 use common::events::two_groups;
 use common::screen::{self, rows_where};
-use ev_host::{Key, Modifiers, code};
+use ev_host::{Event, Key, Modifiers, Pointer, PointerKind, code};
 use ev_live::RowBody;
 
 const PROMPT: &str = "Read them., expanded";
@@ -188,6 +188,36 @@ fn commentary_rig(title: &str) -> Rig {
     Rig::with_journal(&j.text())
 }
 
+fn assert_hover_copy(rig: &mut Rig, id: u64, expected: &str) {
+    let rect = screen::painted(rig, id).rect;
+    rig.desk().focus_feed();
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+    )));
+    rig.pump();
+    rig.key(Key::char('c'), Modifiers::META, code::C);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
+}
+
+#[test]
+fn copying_an_expanded_group_header_uses_its_commentary_title() {
+    let title = "Check the checkout.";
+    let mut rig = commentary_rig(title);
+    let (index, id) = group(&mut rig);
+    rig.desk().toggle_fold(index).expect("open the group");
+    rig.nudge();
+    assert_eq!(screen::painted(&mut rig, id).texts[0].text, title);
+    assert_hover_copy(&mut rig, id, title);
+}
+
+#[test]
+fn copying_a_group_without_commentary_uses_its_activity_title() {
+    let mut rig = rig();
+    let (_, id) = group(&mut rig);
+    assert_hover_copy(&mut rig, id, "Read 2 files");
+}
+
 #[test]
 fn commentary_titles_the_group_both_open_and_closed() {
     let title = "Check the checkout.";
@@ -227,10 +257,15 @@ fn expansion_keeps_notes_the_title_cannot_show_in_full() {
 
     let long = format!("{} final detail", "Check the checkout. ".repeat(8));
     let wide_only = "Check the checkout and compare it with the remote before making any changes.";
-    for (note, ending, width) in [
-        (long.as_str(), "final detail", 1000.0),
-        ("Check the **checkout**.", "checkout", 1000.0),
-        (wide_only, "any changes.", 640.0),
+    for (note, ending, width, copied) in [
+        (long.as_str(), "final detail", 1000.0, long.as_str()),
+        (
+            "Check the **checkout**.",
+            "checkout",
+            1000.0,
+            "Check the checkout.",
+        ),
+        (wide_only, "any changes.", 640.0, wide_only),
     ] {
         let mut rig = commentary_rig(note);
         rig.resize(width, 800.0);
@@ -245,6 +280,7 @@ fn expansion_keeps_notes_the_title_cannot_show_in_full() {
         screen::click_on(&mut rig, group, Hit::Fold);
         assert_eq!(screen::painted(&mut rig, group).texts[0].text, title);
         assert!(screen::painted(&mut rig, lead).has(ending));
+        assert_hover_copy(&mut rig, lead, copied);
     }
 }
 
