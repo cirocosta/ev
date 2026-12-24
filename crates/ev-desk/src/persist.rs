@@ -248,10 +248,11 @@ impl Restored {
 
 #[derive(Clone, Default)]
 struct PerSession {
-    anchor: Option<(u64, f32)>,
-    /// The reader follows the end of the feed: an intent, apart from
-    /// where the view is.
-    follow: bool,
+    /// Where the feed is scrolled to (`None`: the tail), and whether the
+    /// reader follows its end: an intent, apart from where the view is.
+    /// A session never on screen in this run has none, and the record
+    /// keeps what it says.
+    place: Option<(Option<(u64, f32)>, bool)>,
     folds: Option<SavedFolds>,
     /// The draft was set this run: the record follows it, an empty one
     /// removing the entry.
@@ -496,8 +497,7 @@ impl Persist {
                     (
                         key.clone(),
                         PerSession {
-                            anchor: r.view.anchor,
-                            follow: r.view.follow,
+                            place: Some((r.view.anchor, r.view.follow)),
                             ..PerSession::default()
                         },
                     )
@@ -648,20 +648,11 @@ impl Persist {
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return false,
         };
-        match model.sessions.get_mut(key) {
-            Some(entry) if entry.anchor == anchor && entry.follow == follow => return true,
-            Some(entry) => (entry.anchor, entry.follow) = (anchor, follow),
-            None => {
-                model.sessions.insert(
-                    key.clone(),
-                    PerSession {
-                        anchor,
-                        follow,
-                        ..PerSession::default()
-                    },
-                );
-            }
+        let place = Some((anchor, follow));
+        if (model.sessions.get(key)).is_some_and(|entry| entry.place == place) {
+            return true;
         }
+        model.sessions.entry(key.clone()).or_default().place = place;
         self.touch(model);
         true
     }
@@ -1166,8 +1157,10 @@ fn merged(model: &Model) -> WorkbenchFile {
     }
     for (key, entry) in &model.sessions {
         let state: &mut SessionState = state.sessions.entry(&record_key(key));
-        state.anchor = entry.anchor.map(|(row, offset)| Anchor { row, offset });
-        state.tail = entry.follow;
+        if let Some((anchor, follow)) = entry.place {
+            state.anchor = anchor.map(|(row, offset)| Anchor { row, offset });
+            state.tail = follow;
+        }
         if let Some(chips) = &entry.chips {
             state.attachments.clone_from(chips);
         }
@@ -2954,6 +2947,26 @@ mod tests {
         let (untouched, followed) = (restored.session(&key(1)), restored.session(&key(2)));
         assert!(!untouched.follow && untouched.anchor.is_none());
         assert!(followed.follow && followed.anchor.is_none());
+    }
+
+    #[test]
+    fn words_for_a_closed_tab_leave_its_place_alone() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        {
+            let (persist, _) = Persist::open(records.clone()).expect("open");
+            persist.tabs([key(1)].iter(), Some(0));
+            anchored(&persist, &key(1), Some((5, 1.0)));
+            persist.tabs(std::iter::empty(), None);
+            persist.flush().expect("flush");
+        }
+        {
+            let (persist, _) = Persist::open(records.clone()).expect("reopen");
+            persist.draft(&key(1), "from the panel");
+            persist.flush().expect("flush");
+        }
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.session(&key(1)).anchor, Some((5, 1.0)));
     }
 
     #[test]
