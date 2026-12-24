@@ -1054,7 +1054,7 @@ impl Hub {
         let binding = (!command.input_takes_control()
             && (command.is_input() || matches!(command, Command::Goal(_))))
         .then(|| self.submit_binding(session));
-        request_in(&self.inner, session, command, binding)
+        request_with_route(&self.inner, session, command, binding, None)
     }
 
     /// Queues a label edit on the route captured when editing began.
@@ -1104,7 +1104,7 @@ impl Hub {
         command: Command,
         binding: crate::SubmitBinding,
     ) -> RequestId {
-        request_in(&self.inner, session, command, Some(binding))
+        request_with_route(&self.inner, session, command, Some(binding), None)
     }
 
     /// Loads the blob `reference` of `session` (the hex hash an
@@ -2420,7 +2420,7 @@ impl FileRequests {
     /// from [`Hub::requests`] by the returned id, and acknowledged with
     /// [`Hub::acknowledge`] once acted on.
     pub fn claim(&self, session: &SessionKey) -> RequestId {
-        request_in(&self.inner, session, Command::Claim, None)
+        request_with_route(&self.inner, session, Command::Claim, None, None)
     }
 }
 
@@ -2870,15 +2870,6 @@ async fn directory_task(
             }
         }
     }
-}
-
-fn request_in(
-    inner: &Arc<Inner>,
-    session: &SessionKey,
-    command: Command,
-    submit: Option<crate::SubmitBinding>,
-) -> RequestId {
-    request_with_route(inner, session, command, submit, None)
 }
 
 fn request_with_route(
