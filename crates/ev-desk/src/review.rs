@@ -1743,15 +1743,7 @@ impl Desk {
         let focused =
             ui.presentation_visible() && self.command_resource() == Some(Resource::View(serial));
         let grab = focused && std::mem::take(&mut self.focus_view);
-        let Some(view) = self
-            .views
-            .list
-            .iter_mut()
-            .find(|view| view.serial == serial)
-        else {
-            return;
-        };
-        let Body::Review(review) = &mut view.body else {
+        let Some(review) = self.views.review_mut(serial) else {
             return;
         };
         if !focused {
@@ -1873,13 +1865,7 @@ impl Desk {
     ) {
         let mut accepted = false;
         let mut relabelled = false;
-        if let Some(view) = self
-            .views
-            .list
-            .iter_mut()
-            .find(|view| view.serial == serial)
-            && let Body::Review(review) = &mut view.body
-        {
+        if let Some(review) = self.views.review_mut(serial) {
             if let Some(pull) = review.pull.as_mut() {
                 accepted = pull.answer(ticket, answer);
                 let label = pull.label();
@@ -1907,15 +1893,7 @@ impl Desk {
         ticket: u64,
         answer: Result<Received, RequestError>,
     ) {
-        let Some(view) = self
-            .views
-            .list
-            .iter_mut()
-            .find(|view| view.serial == serial)
-        else {
-            return;
-        };
-        let Body::Review(review) = &mut view.body else {
+        let Some(review) = self.views.review_mut(serial) else {
             return;
         };
         if review.pull.is_some() {
@@ -1986,15 +1964,7 @@ impl Desk {
     }
 
     pub(crate) fn paint_review(&mut self, cx: &mut PaintCx, serial: u64) -> bool {
-        let Some(view) = self
-            .views
-            .list
-            .iter_mut()
-            .find(|view| view.serial == serial)
-        else {
-            return false;
-        };
-        let Body::Review(review) = &mut view.body else {
+        let Some(review) = self.views.review_mut(serial) else {
             return false;
         };
         review.graph.paint(cx);
