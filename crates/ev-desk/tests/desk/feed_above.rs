@@ -61,6 +61,7 @@ fn call(id: u64, fold: Fold) -> LiveRow {
         name: "shell".into(),
         verb: "Ran".into(),
         hint: "ls".into(),
+        path_hint_line: None,
         state: ToolState::Done,
         reason: None,
         duration_ms: None,

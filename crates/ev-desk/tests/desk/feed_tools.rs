@@ -26,7 +26,11 @@ fn fixture(name: &str) -> String {
 /// when `result` is not null, its result message; the turn ends when
 /// `end` is set.
 fn calls(calls: &[(&str, &str, Value, Value)], end: bool) -> String {
-    let mut j = Journal::new(json!({}));
+    calls_in("/w", calls, end)
+}
+
+fn calls_in(cwd: &str, calls: &[(&str, &str, Value, Value)], end: bool) -> String {
+    let mut j = Journal::new(json!({"cwd": cwd}));
     j.push(
         0,
         "input",
@@ -223,6 +227,202 @@ fn edit(path: &str) -> (Value, Value) {
                 {"old_start": 10, "old_lines": 3, "new_start": 10, "new_lines": 4,
                  "lines": [" keep", "-old", "+new one", "+new two", " tail"]}]}}}),
     )
+}
+
+#[test]
+fn narrow_file_calls_keep_the_filename_line_and_nearest_parent() {
+    let cwd = "/assistant/state";
+    let root = "/workspaces/checkout-with-a-deliberately-long-directory-name";
+    let src = format!("{root}/src/lib.rs");
+    let tests = format!("{root}/tests/lib.rs");
+    let literal = format!("{root}/src/report:123");
+    let created = format!("{root}/src/new.rs");
+    // Leave room for the full labels and counts at the feed's maximum width.
+    let change_root = "/workspaces/checkout-with-a-long-name";
+    let written = format!("{change_root}/src/write.rs");
+    let edited = format!("{change_root}/src/report:123");
+    let (edit_args, edit_result) = edit(&edited);
+    let mut rig = Rig::with_journal(&calls_in(
+        cwd,
+        &[
+            (
+                "c1",
+                "read_file",
+                json!({"path": src, "start_line": 42}),
+                json!({"text": "source output"}),
+            ),
+            (
+                "c2",
+                "read_file",
+                json!({"path": tests, "start_line": 73}),
+                json!({"text": "test output"}),
+            ),
+            (
+                "c3",
+                "read_file",
+                json!({"path": format!("{cwd}/short.rs")}),
+                json!({"text": "local"}),
+            ),
+            (
+                "c4",
+                "read_file",
+                json!({"path": literal}),
+                json!({"text": "literal"}),
+            ),
+            (
+                "c5",
+                "write_file",
+                json!({"path": created}),
+                json!({"text": "ok", "facts": {"edit": {"path": created, "created": true, "added": 2}}}),
+            ),
+            (
+                "c6",
+                "write_file",
+                json!({"path": written}),
+                json!({"text": "ok", "facts": {"edit": {"path": written, "added": 3, "removed": 2}}}),
+            ),
+            ("c7", "edit_file", edit_args, edit_result),
+        ],
+        true,
+    ));
+    let ids: Vec<_> = tools(&mut rig).into_iter().map(|(_, id)| id).collect();
+    rig.resize(640.0, 800.0);
+    assert_narrow_file_calls(&mut rig, &ids, &src);
+
+    rig.resize(1400.0, 800.0);
+    let wide = [
+        format!("{src}:42"),
+        format!("{tests}:73"),
+        "./short.rs".into(),
+        literal,
+        created,
+        written,
+        format!("{edited}:11"),
+    ];
+    for (&id, hint) in ids.iter().zip(wide) {
+        let row = painted(&mut rig, id);
+        assert!(
+            row.texts.iter().any(|t| t.text == hint && t.lines == 1),
+            "expected {hint}, painted {}",
+            row.line()
+        );
+    }
+}
+
+fn assert_narrow_file_calls(rig: &mut Rig, ids: &[u64], src: &str) {
+    let expected = [
+        ("Read", "…/src/lib.rs:42", &[][..]),
+        ("Read", "…/tests/lib.rs:73", &[][..]),
+        ("Read", "./short.rs", &[][..]),
+        ("Read", "…/src/report:123", &[][..]),
+        ("Created", "…/src/new.rs", &["+2"][..]),
+        ("Wrote", "…/src/write.rs", &["+3", "-2"][..]),
+        // The counts leave room for the filename and line, but not the marker.
+        ("Edited", "report:123:11", &["+2", "-1"][..]),
+    ];
+    assert_eq!(ids.len(), expected.len());
+    for (&id, (verb, hint, counts)) in ids.iter().zip(expected) {
+        let row = painted(rig, id);
+        assert!(row.texts.iter().any(|t| t.text == verb), "{}", row.line());
+        let label = row
+            .texts
+            .iter()
+            .find(|t| t.text == hint)
+            .unwrap_or_else(|| panic!("expected {hint}, painted {}", row.line()));
+        assert_eq!(label.lines, 1);
+        let tolerance = 0.01;
+        for t in &row.texts {
+            assert!(
+                t.x >= row.rect.x - tolerance
+                    && t.x + t.width <= row.rect.x + row.rect.w + tolerance
+                    && t.y >= row.rect.y - tolerance
+                    && t.y + t.height <= row.rect.y + row.rect.h + tolerance,
+                "{t:?} extends outside {:?}: {}",
+                row.rect,
+                row.line()
+            );
+        }
+        let mut right = label.x + label.width;
+        for count in counts {
+            let t = row
+                .texts
+                .iter()
+                .find(|t| t.text == *count)
+                .unwrap_or_else(|| panic!("missing {count}: {}", row.line()));
+            assert!(
+                right <= t.x + tolerance,
+                "overlap at {count}: {}",
+                row.line()
+            );
+            right = t.x + t.width;
+        }
+    }
+
+    let first = painted(rig, ids[0]);
+    let label = first.text("…/src/lib.rs:42").expect("the label");
+    rig.click(label.x + 3.0, label.y + 4.0);
+    assert!(
+        screen::shown(rig)
+            .iter()
+            .any(|row| row.has("source output"))
+    );
+    rig.key(
+        ev_host::Key::char('c'),
+        ev_host::Modifiers::META,
+        ev_host::code::C,
+    );
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some(format!("Read {src}:42").as_str())
+    );
+    rig.click(label.x + 3.0, label.y + 4.0);
+    assert!(
+        !screen::shown(rig)
+            .iter()
+            .any(|row| row.has("source output"))
+    );
+}
+
+#[test]
+fn an_unnumbered_edit_infers_a_line_after_a_literal_colon_filename() {
+    let path = "/workspaces/checkout-with-a-long-name/src/report:123";
+    // With no facts.diff, Live builds a replacement diff from the call.
+    let mut rig = Rig::with_journal(&calls(
+        &[(
+            "c1",
+            "edit_file",
+            json!({"path": path, "old_string": "old", "new_string": "new"}),
+            json!({"text": "ok"}),
+        )],
+        true,
+    ));
+    let (at, id) = tools(&mut rig)[0];
+    let feed = rig.desk().feed().expect("feed");
+    let call = feed.row(at).expect("call row");
+    let RowBody::Tool(tool) = &*call.body else {
+        panic!("expected a tool row");
+    };
+    assert_eq!(&*tool.hint, path);
+    assert_eq!(tool.path_hint_line, None, "Live did not supply the line");
+    let after = feed.row(at + 1).expect("the row after the edit");
+    assert!(matches!(&*after.body, RowBody::Diff(diff) if &*diff.path == path));
+
+    let wide = format!("{path}:1");
+    for width in [1400.0, 640.0] {
+        rig.resize(width, 800.0);
+        let row = painted(&mut rig, id);
+        let label = row
+            .texts
+            .iter()
+            .find(|t| t.text.ends_with("report:123:1"))
+            .unwrap_or_else(|| panic!("at {width}: painted {}", row.line()));
+        assert_eq!(label.lines, 1);
+        if width == 1400.0 {
+            assert_eq!(label.text, wide);
+        } else {
+            assert!(label.text.len() < wide.len(), "{}", row.line());
+        }
+    }
 }
 
 #[test]

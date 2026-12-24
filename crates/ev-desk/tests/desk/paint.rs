@@ -1858,6 +1858,7 @@ fn process_line(process: Option<ev_live::row::ProcessStatus>) -> ev_live::row::T
         name: "shell".into(),
         verb: "Ran".into(),
         hint: "cargo test".into(),
+        path_hint_line: None,
         state: ToolState::Done,
         reason: Some("exit 101".into()),
         duration_ms: None,
@@ -1926,6 +1927,53 @@ fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
         texts.iter().filter(|t| t.contains("exit 101")).count(),
         1,
         "{texts:?}"
+    );
+}
+
+#[test]
+fn narrowing_a_long_filename_does_not_hide_then_restore_its_line() {
+    let filename = "deliberately_long_report:123_and_suffix.rs";
+    let hint = format!("/src/{filename}:98765");
+    let mut line = process_line(None);
+    line.name = "read_file".into();
+    line.verb = "Read".into();
+    line.hint = hint.clone().into();
+    line.path_hint_line = Some(98765);
+    line.reason = None;
+    let row = FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(1),
+            rev: 1,
+            depth: 0,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Tool(line)),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    );
+    let bench = Bench::new();
+    let mut lost_at = None;
+    let mut saw_shortened = false;
+    for width in (160..=700).rev().step_by(2) {
+        let painted = bench.paint(&row, width as f32, 1.0);
+        let texts = painted.texts();
+        if width == 700 {
+            assert!(texts.contains(&hint), "{texts:?}");
+        }
+        if let Some(label) = texts.iter().find(|label| label.ends_with(":98765")) {
+            assert!(
+                lost_at.is_none(),
+                "line disappeared at {lost_at:?} and reappeared at {width}: {label}"
+            );
+            saw_shortened |= label.contains('…') && !label.contains(filename);
+        } else {
+            lost_at.get_or_insert(width);
+        }
+    }
+    assert!(
+        saw_shortened,
+        "the filename should shorten before losing the line"
     );
 }
 

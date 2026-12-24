@@ -418,6 +418,8 @@ pub struct ToolLine {
     pub verb: Cow<'static, str>,
     /// The command, path, query or task.
     pub hint: Arc<str>,
+    /// The recorded file line included in the hint, if any.
+    pub path_hint_line: Option<u64>,
     pub state: ToolState,
     /// Why a call failed (`exit 1`, the first line of its error), or
     /// `skipped for new input`.

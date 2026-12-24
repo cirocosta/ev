@@ -105,20 +105,33 @@ pub fn hint(item: &ToolCallItem, cwd: &str) -> String {
         "shell" | "experiment" => shell_hint(call),
         "edit_file" | "write_file" => {
             let label = call_hint(call, cwd);
-            let line = item
-                .result
-                .as_ref()
-                .filter(|r| !r.failed && !r.interrupted)
-                .and_then(facts)
-                .and_then(|f| f.diff.as_ref())
-                .and_then(first_change);
-            match line {
+            match path_hint_line(item) {
                 Some(line) => format!("{label}:{line}"),
                 None => label,
             }
         }
         _ => call_hint(call, cwd),
     }
+}
+
+/// The line included in a file hint, from the call or its diff. A
+/// numeric suffix in the filename itself says nothing about the line.
+pub(super) fn path_hint_line(item: &ToolCallItem) -> Option<u64> {
+    match item.call.name.as_str() {
+        "read_file" => read_start_line(&item.call),
+        "edit_file" | "write_file" => item
+            .result
+            .as_ref()
+            .filter(|r| !r.failed && !r.interrupted)
+            .and_then(facts)
+            .and_then(|f| f.diff.as_ref())
+            .and_then(first_change),
+        _ => None,
+    }
+}
+
+fn read_start_line(call: &ToolCall) -> Option<u64> {
+    call.arguments.get("start_line")?.as_u64()
 }
 
 /// The line of the first change of a diff, not the context before it.
@@ -412,11 +425,7 @@ pub fn full_hint(call: &ToolCall, cwd: &str) -> String {
                 .trim()
                 .to_string(),
         },
-        "read_file" => match call
-            .arguments
-            .get("start_line")
-            .and_then(serde_json::Value::as_u64)
-        {
+        "read_file" => match read_start_line(call) {
             Some(line) => format!("{}:{line}", path()),
             None => path(),
         },
