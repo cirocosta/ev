@@ -55,6 +55,49 @@ fn unfiltered_visit_matches_the_sidebar_without_replacing_its_filter() {
 }
 
 #[test]
+fn pending_filter_hiding_matches_published_hiding() {
+    let mut directory = Directory::new();
+    directory.relist(
+        &m(),
+        &[
+            summary("parent", None, Running, 10),
+            summary("child", Some("parent"), Approval, 11),
+            summary("archived", Some("parent"), SessionStatus::Closed, 12),
+            summary("other", None, Idle, 13),
+        ],
+    );
+    let old = directory.snapshot();
+    for hide_closed in [false, true] {
+        for query in ["", "parent", "child", "archived", "missing"] {
+            for machine in [None, Some("m".into()), Some("different".into())] {
+                for label in [
+                    LabelFilter::Any,
+                    LabelFilter::Unlabeled,
+                    LabelFilter::Id("tag".into()),
+                ] {
+                    let filter = Filter {
+                        query: query.into(),
+                        machine: machine.clone(),
+                        label,
+                        hide_closed,
+                    };
+                    directory.set_filter(filter.clone());
+                    let published = directory.snapshot();
+                    for id in ["parent", "child", "archived", "other"] {
+                        let key = SessionKey::new("m", id);
+                        assert_eq!(
+                            old.hiding_for(&key, &filter),
+                            published.find(&key).map(|found| found.hiding),
+                            "{id}: {filter:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn label_choices_follow_unfiltered_sessions() {
     use ev_protocol::session_labels::Label;
 

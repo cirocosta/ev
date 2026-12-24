@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use crate::tree::Tree;
 
-use super::sidebar::Hider;
 use super::sidebar::query_excludes;
+use super::sidebar::{Filter, Hider};
 use super::{Directory, DirectorySnap, SessionKey, SessionStatus, Summary};
 
 /// Where a session is, as a snapshot has it.
@@ -99,10 +99,34 @@ impl DirectorySnap {
     pub fn find(&self, key: &SessionKey) -> Option<Found> {
         let summary = Arc::clone(self.session(key)?);
         let top = self.top(&summary);
-        let filter = &*self.filter;
+        let shown = self.row_of(top);
+        let hiding = self.hiding(&summary, top, &self.filter, shown.is_some());
+        Some(Found {
+            summary,
+            shown,
+            hiding,
+        })
+    }
+
+    /// What hides a session's top row under the reader's current choices,
+    /// which may not have been published as the sidebar's filter yet.
+    pub fn hiding_for(&self, key: &SessionKey, filter: &Filter) -> Option<Hiding> {
+        let summary = self.session(key)?;
+        let top = self.top(summary);
+        let shown = *self.filter == *filter && self.row_of(top).is_some();
+        Some(self.hiding(summary, top, filter, shown))
+    }
+
+    fn hiding(
+        &self,
+        summary: &Arc<Summary>,
+        top: &Arc<Summary>,
+        filter: &Filter,
+        shown: bool,
+    ) -> Hiding {
         let mut closed = false;
         if filter.hide_closed {
-            let mut at = &summary;
+            let mut at = summary;
             for _ in 0..=summary.depth {
                 closed |= at.status == SessionStatus::Closed;
                 let Some(parent) = at.parent.as_ref().and_then(|key| self.session(key)) else {
@@ -111,37 +135,35 @@ impl DirectorySnap {
                 at = parent;
             }
         }
-        let shown = self.row_of(top);
         let mut hiding = Hiding {
             closed,
             assistant: top.is_assistant(),
             ..Hiding::default()
         };
-        if shown.is_none() && !top.is_assistant() {
+        if !shown && !top.is_assistant() {
             hiding.machine = filter.machine_excludes(top);
             hiding.label = filter.label_excludes(top);
             let words = filter.words();
             // nothing to clear for a top session that is closed and hidden
             let archived = filter.hide_closed && top.status == SessionStatus::Closed;
-            hiding.query = !(words.is_empty() || archived || self.tree_matches(top, &words));
+            hiding.query = !(words.is_empty()
+                || archived
+                || !query_excludes(top, &words)
+                || self.tree_matches(top, &words, filter.hide_closed));
         }
-        Some(Found {
-            summary,
-            shown,
-            hiding,
-        })
+        hiding
     }
 
     /// Whether the search keeps the tree of `top` for one of its sessions.
     /// What is closed and hidden cannot be what matches.
-    fn tree_matches(&self, top: &Arc<Summary>, words: &[String]) -> bool {
+    fn tree_matches(&self, top: &Arc<Summary>, words: &[String], hide_closed: bool) -> bool {
         let mut hider = Hider::default();
         self.rows
             .iter()
             .skip_while(|s| s.key != top.key)
             .enumerate()
             .take_while(|(at, s)| *at == 0 || s.depth > 0)
-            .filter(|(_, s)| !(self.filter.hide_closed && hider.hides(s)))
+            .filter(|(_, s)| !(hide_closed && hider.hides(s)))
             .any(|(_, s)| !query_excludes(s, words))
     }
 }

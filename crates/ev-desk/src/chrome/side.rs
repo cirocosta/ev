@@ -93,6 +93,39 @@ impl Filters {
         }
     }
 
+    /// Clear only the filters that exclude the opened session.
+    pub(crate) fn reveal(
+        &mut self,
+        key: &ev_live::SessionKey,
+        snap: &ev_live::DirectorySnap,
+    ) -> bool {
+        // A new choice can be waiting for the hub's next publication.
+        // Decide against the controls, not the last published filter.
+        let pending;
+        let filter = if self.sends(&snap.filter) {
+            &*snap.filter
+        } else {
+            pending = self.filter();
+            &pending
+        };
+        let Some(why) = snap
+            .hiding_for(key, filter)
+            .filter(ev_live::directory::Hiding::filtered)
+        else {
+            return false;
+        };
+        if why.machine {
+            self.machine = None;
+        }
+        if why.query {
+            self.field.clear();
+        }
+        if why.label {
+            self.label = ev_live::LabelFilter::Any;
+        }
+        true
+    }
+
     /// Whether `sent` is the filter these choices make, compared in place:
     /// a frame whose filter did not change builds none.
     pub fn sends(&self, sent: &ev_live::Filter) -> bool {
@@ -653,6 +686,50 @@ fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, chosen: bool) -> boo
 #[cfg(test)]
 mod tests {
     use super::Filters;
+
+    #[test]
+    fn revealing_a_session_uses_the_pending_search_not_the_published_search() {
+        use ev_live::{Directory, Filter, SessionKey, SessionStatus, Summary};
+        let key = SessionKey::new("alpha", "approval");
+        let mut directory = Directory::new();
+        directory.relist(
+            &"alpha".into(),
+            &[Summary {
+                key: key.clone(),
+                title: "approval".into(),
+                status: SessionStatus::Approval,
+                updated_ms: 0,
+                parent: None,
+                depth: 0,
+                cwd: "".into(),
+                activity: "".into(),
+                last_turn: None,
+                extra: None,
+            }],
+        );
+        directory.set_filter(Filter {
+            query: "visible".into(),
+            hide_closed: true,
+            ..Filter::default()
+        });
+        let hidden = directory.snapshot();
+        assert!(hidden.find(&key).unwrap().shown.is_none());
+        let mut controls = Filters::default();
+        controls.field.set_text("approval");
+        // The asynchronous directory still has the earlier query. The
+        // reader's pending query matches, so opening must not clear it.
+        assert!(!controls.reveal(&key, &hidden));
+        assert_eq!(controls.field.text(), "approval");
+
+        directory.set_filter(controls.filter());
+        let shown = directory.snapshot();
+        assert!(shown.find(&key).unwrap().shown.is_some());
+        controls.field.set_text("visible");
+        // Conversely the new query hides this row, even though the old
+        // published snapshot still shows it.
+        assert!(controls.reveal(&key, &shown));
+        assert!(controls.field.is_empty());
+    }
 
     #[test]
     fn label_filter_preserves_other_choices() {

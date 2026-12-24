@@ -349,25 +349,10 @@ impl Desk {
     }
 
     fn reveal_from(&mut self, key: &SessionKey, snap: &DirectorySnap) {
-        let Some(found) = snap.find(key).filter(|f| f.shown.is_none()) else {
-            return;
-        };
-        // an assistant is over the list, whatever the filters keep
-        if found.summary.is_assistant() {
-            return;
+        if self.filters.reveal(key, snap) {
+            self.filter_dirty = true;
+            self.again = true;
         }
-        let why = &found.hiding;
-        if why.machine {
-            self.filters.machine = None;
-        }
-        if why.query {
-            self.filters.field.clear();
-        }
-        if why.label {
-            self.filters.label = ev_live::LabelFilter::Any;
-        }
-        self.filter_dirty = true;
-        self.again = true;
     }
 
     /// Next/previous tab traverses the arrangement, including views.
