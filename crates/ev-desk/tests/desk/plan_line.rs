@@ -142,13 +142,25 @@ fn implementing_sends_the_exact_version_and_text_the_reader_saw() {
 
 #[test]
 fn a_lost_answer_offers_the_same_request_again() {
-    let (mut rig, bus) = Rig::with_bus(&planning(Some("v1")));
-    read_arrived(&mut rig, &bus, 1);
-    bus.answer_read(0, Ok(("# Plan", "v1")));
-    rig.until_shown("Implement until complete");
+    // hold the live follow after its initial publication so the request
+    // outcome reaches the window before the local pending input does.
+    let id = "late-plan-echo";
+    let gate = ev_live::timeline::hold_replay(id);
+    let fixture = common::Fixture::parse(&planning(Some("v1")));
+    let bus = fixture.bus();
+    let mut setup = ev_desk::app::Setup::new(std::sync::Arc::new(fixture));
+    setup.open = vec![ev_live::SessionKey::new("alpha", id)];
+    let firehose = std::sync::Arc::new(ev_live::Firehose::new(common::calm()));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.plan_is_ready(&bus, "# Plan", "v1");
     bus.fail(RequestError::Uncertain("connection reset".into()));
     rig.click_label("Implement until complete");
     rig.until_shown("Retry implementation");
+    assert!(rig.rect_of("Unconfirmed").is_none());
+    gate.release();
+    // the pending row moves the composer up. sample the retry button
+    // only after that row has been drawn, not just when retry appears.
+    rig.until_shown("Unconfirmed");
     rig.click_label("Retry implementation");
     rig.settle("sent twice", |_| bus.sent().len() >= 2);
     assert_eq!(bus.sent()[0], bus.sent()[1], "the same input id and text");
