@@ -223,3 +223,18 @@ fn only_web_and_mail_links_reach_the_system_and_a_bare_path_is_a_file() {
     };
     assert_eq!(tab.identity.path, "docs/guide.md");
 }
+
+#[test]
+fn a_link_to_a_file_at_a_line_or_with_an_escape_opens_the_file() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[(
+        "links",
+        "[a](main.go:12) [b](src/main.go:12:5) [c](docs/my%20notes.txt) [d](localhost:3000)",
+    )]));
+    let (index, spans) = linked(&mut rig);
+    for (span, _) in &spans {
+        click_span(&mut rig, index, *span);
+    }
+    let files: Vec<_> = bus.file_calls().into_iter().map(|call| call.0).collect();
+    assert_eq!(files, ["main.go", "src/main.go", "docs/my notes.txt"]);
+    assert_eq!(rig.opened(), Vec::<String>::new());
+}

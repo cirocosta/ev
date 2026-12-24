@@ -46,6 +46,7 @@ ev-ui.workspace = true
 ev-voice = { path = "../ev-voice" }
 memchr = "2"
 parking_lot = "0.12"
+percent-encoding = "2"
 png = "0.18"
 rustc-hash = "2.1"
 rustix = { version = "1", features = ["fs", "process"] }

@@ -299,24 +299,34 @@ impl Desk {
                 self.notify(format!("Command {id} is not in this session"));
             }
             None => match link.map(|url| (url, scheme_of(url))) {
+                // `main.go:12` reads as a scheme, and is a file at a line
+                Some((url, Some(name))) if name.contains('.') && at_line(url).1 > 0 => {
+                    self.open_linked_file(tab_index, url);
+                }
                 // only web and mail destinations reach the system's opener
                 Some((url, Some("http" | "https" | "mailto"))) => (self.opener)(url),
                 // other schemes (`file:`, `javascript:`, `ev:` that the
                 // server did not resolve) are never handed to the system
                 Some((_, Some(_))) | None => {}
                 // a path with no scheme names a file of the workspace
-                Some((path, None)) => {
-                    let (path, fragment) = path.split_once('#').unwrap_or((path, ""));
-                    let at_line = fragment
-                        .strip_prefix('L')
-                        .and_then(|n| n.split(['-', 'C']).next())
-                        .and_then(|n| n.parse().ok())
-                        .unwrap_or(0);
-                    if !path.is_empty() {
-                        self.open_file_as_at(tab_index, path, at_line, true);
-                    }
-                }
+                Some((path, None)) => self.open_linked_file(tab_index, path),
             },
+        }
+    }
+
+    /// Opens the file a link with no scheme names: `a.rs`, `a.rs#L3`,
+    /// `a.rs:3` or `a.rs:3:7`, with its escapes read.
+    fn open_linked_file(&mut self, tab_index: usize, target: &str) {
+        let (file, fragment) = target.split_once('#').unwrap_or((target, ""));
+        let (file, suffix) = at_line(file);
+        let line = fragment
+            .strip_prefix('L')
+            .and_then(|n| n.split(['-', 'C']).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(suffix);
+        let path = percent_encoding::percent_decode_str(file).decode_utf8_lossy();
+        if !path.is_empty() {
+            self.open_file_as_at(tab_index, &path, line, true);
         }
     }
 
@@ -1110,6 +1120,22 @@ fn steer_turn(turn: Option<&Arc<str>>) -> Option<Send> {
         .map(Send::Steer)
 }
 
+/// `path` without the `:line` or `:line:column` it ends with, and the line
+/// (0: none).
+fn at_line(path: &str) -> (&str, u32) {
+    let number = |text: &str| text.parse::<u32>().ok();
+    let Some((before, last)) = path
+        .rsplit_once(':')
+        .and_then(|(before, n)| Some((before, number(n)?)))
+    else {
+        return (path, 0);
+    };
+    match before.rsplit_once(':') {
+        Some((file, line)) if number(line).is_some() => (file, number(line).unwrap_or(0)),
+        _ => (before, last),
+    }
+}
+
 /// The scheme of `url`, when it has one: the letters before a `:` that
 /// comes before any `/`, `?` or `#`.
 fn scheme_of(url: &str) -> Option<&str> {
@@ -1125,7 +1151,15 @@ fn scheme_of(url: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::scheme_of;
+    use super::{at_line, scheme_of};
+
+    #[test]
+    fn a_path_may_end_with_a_line_and_a_column() {
+        assert_eq!(at_line("src/main.go"), ("src/main.go", 0));
+        assert_eq!(at_line("main.go:12"), ("main.go", 12));
+        assert_eq!(at_line("src/main.go:12:5"), ("src/main.go", 12));
+        assert_eq!(at_line("a/b:c"), ("a/b:c", 0));
+    }
 
     #[test]
     fn a_scheme_is_the_word_before_the_first_colon_and_only_then() {
