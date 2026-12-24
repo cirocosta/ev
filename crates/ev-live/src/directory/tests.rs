@@ -18,6 +18,43 @@ fn summary(id: &str, parent: Option<&str>, status: SessionStatus, updated_ms: i6
 }
 
 #[test]
+fn unfiltered_visit_matches_the_sidebar_without_replacing_its_filter() {
+    let mut directory = Directory::new();
+    directory.relist(
+        &m(),
+        &[
+            summary("parent", None, Running, 10),
+            summary("child", Some("parent"), Approval, 11),
+            summary("visible", None, Idle, 9),
+            summary("closed", None, SessionStatus::Closed, 12),
+            summary("closed-child", Some("closed"), Approval, 13),
+        ],
+    );
+    directory.set_filter(Filter {
+        hide_closed: true,
+        ..Filter::default()
+    });
+    let plain = directory.snapshot();
+    let expected: Vec<_> = plain
+        .shown
+        .iter()
+        .map(|row| (row.summary.key.clone(), row.descendants))
+        .collect();
+    directory.set_filter(Filter {
+        query: "visible".into(),
+        hide_closed: true,
+        ..Filter::default()
+    });
+    let narrow = directory.snapshot();
+    assert_eq!(narrow.shown.len(), 1);
+    let mut actual = Vec::new();
+    narrow.visit_unfiltered(|row| actual.push((row.summary.key.clone(), row.descendants)));
+    assert_eq!(actual, expected);
+    assert_eq!(narrow.shown.len(), 1);
+    assert_eq!(narrow.filter.query, "visible");
+}
+
+#[test]
 fn label_choices_follow_unfiltered_sessions() {
     use ev_protocol::session_labels::Label;
 

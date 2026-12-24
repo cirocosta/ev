@@ -687,7 +687,8 @@ impl Desk {
     /// seen), most pressing first and then most recent, wrapping around.
     /// With none it says so.
     fn open_next_needing(&mut self) {
-        use crate::sidebar::Mark;
+        use crate::sidebar::{Mark, mark_of};
+        let mut waiting: Vec<(u8, i64, SessionKey)> = Vec::new();
         let snap = self.wiring.directory().load();
         let lost = |key: &SessionKey| {
             snap.machines.iter().any(|machine| {
@@ -695,23 +696,23 @@ impl Desk {
                     && matches!(machine.status, ev_live::MachineStatus::Lost(_))
             })
         };
-        let mut waiting: Vec<(u8, i64, SessionKey)> = Vec::new();
-        for at in 0..self.sidebar.len() {
-            let Some(row) = self.sidebar.row(at) else {
-                continue;
-            };
-            let mark = row.mark();
-            if matches!(mark, Mark::Approval | Mark::Question | Mark::NewResult)
-                && !lost(&row.summary.key)
-            {
-                let rank = match mark {
-                    Mark::Approval => 0,
-                    Mark::Question => 1,
-                    _ => 2,
-                };
-                waiting.push((rank, row.summary.updated_ms, row.summary.key.clone()));
+        let seen = self.sidebar.seen_index();
+        snap.visit_unfiltered(|row| {
+            let summary = &row.summary;
+            if lost(&summary.key) {
+                return;
             }
-        }
+            let unread = summary.status == ev_live::SessionStatus::Idle
+                && summary.parent.is_none()
+                && seen.unread(summary);
+            let rank = match mark_of(summary, &row.descendants, false, unread) {
+                Mark::Approval => 0,
+                Mark::Question => 1,
+                Mark::NewResult => 2,
+                _ => return,
+            };
+            waiting.push((rank, summary.updated_ms, summary.key.clone()));
+        });
         // the assistants have rows of their own, in the header
         for summary in snap.assistants.iter() {
             let rank = match summary.status {
@@ -727,12 +728,7 @@ impl Desk {
         let current = self.tabs.active_tab().map(|t| t.key.clone());
         let at = current
             .as_ref()
-            .map(|key| self.sidebar.row_id_of(key))
-            .and_then(|id| {
-                waiting
-                    .iter()
-                    .position(|(_, _, k)| crate::sidebar::row_id(k) == id)
-            });
+            .and_then(|key| waiting.iter().position(|(_, _, k)| k == key));
         let pick = match at {
             Some(i) => waiting.get(i + 1).or_else(|| waiting.first()),
             None => waiting.first(),

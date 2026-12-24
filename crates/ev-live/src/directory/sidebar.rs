@@ -275,19 +275,53 @@ impl<'a> Branch<'a> {
 /// The rows of the sessions `rows` (all of them, in path order) that
 /// `filter` keeps.
 fn build<'a>(rows: impl Iterator<Item = &'a Arc<Summary>>, filter: &Filter) -> Vec<SidebarRow> {
-    let words = filter.words();
     let mut out = Vec::new();
+    visit_rows(rows, filter, |row| out.push(row));
+    out
+}
+
+/// Visits each top row without materializing another sidebar list.
+fn visit_rows<'a>(
+    rows: impl Iterator<Item = &'a Arc<Summary>>,
+    filter: &Filter,
+    mut visit: impl FnMut(SidebarRow),
+) {
+    let words = filter.words();
     let mut tree: Option<Branch> = None;
     for summary in rows {
         if summary.depth == 0 {
-            out.extend(tree.take().and_then(Branch::finish));
+            if let Some(row) = tree.take().and_then(Branch::finish) {
+                visit(row);
+            }
             tree = Branch::new(filter, &words, summary);
         } else if let Some(tree) = &mut tree {
             tree.add(summary);
         }
     }
-    out.extend(tree.and_then(Branch::finish));
-    out
+    if let Some(row) = tree.and_then(Branch::finish) {
+        visit(row);
+    }
+}
+
+impl super::DirectorySnap {
+    /// Visit sidebar-eligible top sessions irrespective of the reader's
+    /// machine, label and text filters. Closed-session visibility and
+    /// descendant grouping match the sidebar. Fast path: the published
+    /// rows already cover every eligible top session. Otherwise visit
+    /// the path-ordered full tree once, without collecting all its rows.
+    pub fn visit_unfiltered(&self, mut visit: impl FnMut(&SidebarRow)) {
+        if !self.filter.narrows() {
+            for row in self.shown.iter() {
+                visit(row);
+            }
+        } else {
+            let filter = Filter {
+                hide_closed: self.filter.hide_closed,
+                ..Filter::default()
+            };
+            visit_rows(self.rows.iter(), &filter, |row| visit(&row));
+        }
+    }
 }
 
 impl super::Directory {
