@@ -2919,3 +2919,23 @@ fn a_label_only_home_stays_when_another_tab_is_shown() {
     let created = created(&ledger);
     assert_eq!(label_names(created[0].1.labels.as_ref()), ["release"]);
 }
+
+#[test]
+fn deleting_the_first_of_two_same_named_sources_keeps_the_second() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("@acme/app @other/app fix");
+    assert_eq!(rig.desk().start_message(), Some("app app fix"));
+    // select the first word and its space, then delete the selection
+    rig.key(Key::Left, Modifiers::META, code::ARROW_LEFT);
+    rig.key(Key::Right, Modifiers::SHIFT, code::ARROW_RIGHT);
+    rig.key(Key::Right, Modifiers::SHIFT, code::ARROW_RIGHT);
+    rig.key(Key::Backspace, Modifiers::NONE, code::BACKSPACE);
+    assert_eq!(rig.desk().start_message(), Some("app fix"));
+    rig.click_label("Start");
+    rig.settle("the copied inputs were sent", |_| {
+        !ledger.volumes.lock().unwrap().is_empty()
+    });
+    let sent = ledger.volumes.lock().unwrap();
+    let repositories: Vec<_> = sent[0].1.inputs.iter().map(|i| &i.repository).collect();
+    assert_eq!(repositories, ["https://github.com/other/app.git"]);
+}

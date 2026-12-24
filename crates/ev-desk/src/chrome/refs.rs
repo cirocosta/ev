@@ -991,7 +991,14 @@ impl Refs {
         if new == self.known || message.composition().is_some() {
             return None;
         }
-        let (from, old_end, new_len) = edit_between(&self.known, new);
+        // an edit leaves the caret at its end. the same word twice in a row
+        // reads the same whichever of the two went: the caret knows
+        let caret = message.selection().1;
+        let same_tail = self.known.strip_suffix(&new[caret..]);
+        let (from, old_end, new_len) = match same_tail {
+            Some(old) => edit_between(old, &new[..caret]),
+            None => edit_between(&self.known, new),
+        };
         // an undo that brings a pill's token back makes it that token again,
         // kept for a redo: the pill the edit covered, or the one left as the
         // tail of the @ word the edit restored just before it. the token
