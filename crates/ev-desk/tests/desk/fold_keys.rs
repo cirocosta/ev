@@ -94,6 +94,11 @@ fn tab_reaches_a_group_and_enter_opens_it_with_focus_kept() {
     assert_eq!(ring(&rig).as_deref(), Some(PROMPT));
     tab(&mut rig, false);
     assert_eq!(ring(&rig).as_deref(), Some(CLOSED));
+    let (_, group) = group(&mut rig);
+    assert_eq!(
+        screen::painted(&mut rig, group).texts[0].text,
+        "Read 2 files"
+    );
     assert_eq!(rig.script.handler().focused_node_id(), Some(feed));
 
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
@@ -103,6 +108,10 @@ fn tab_reaches_a_group_and_enter_opens_it_with_focus_kept() {
         "Enter opened the group"
     );
     assert_eq!(ring(&rig).as_deref(), Some(OPEN));
+    assert_eq!(
+        screen::painted(&mut rig, group).texts[0].text,
+        "Read 2 files"
+    );
     assert_eq!(rig.script.handler().focused_node_id(), Some(feed));
 
     rig.key(Key::Space, Modifiers::NONE, code::SPACE);
@@ -148,6 +157,95 @@ fn a_heading_a_closed_fold_hides_hands_the_keyboard_to_that_fold() {
     rig.desk().toggle_fold(group.0).expect("close the group");
     rig.nudge();
     assert_eq!(ring(&rig).as_deref(), Some(CLOSED));
+}
+
+fn commentary_rig(title: &str) -> Rig {
+    use common::events::Journal;
+    use serde_json::json;
+
+    let mut j = Journal::new(json!({}));
+    j.push(0, "input", json!({"id":"i","text":"go","mode":"queue"}));
+    j.push(0, "turn.start", json!({"id":"t"}));
+    j.push(0, "message", json!({"role":"user","text":"go","input":"i"}));
+    j.push(
+        1,
+        "message",
+        json!({"role":"assistant","phase":"commentary","text":title,"tool_calls":[
+            {"id":"a","name":"shell","arguments":{"command":"git status --short"}}
+        ]}),
+    );
+    j.push(
+        2,
+        "message",
+        json!({"role":"tool","tool_call_id":"a","text":"broken","failed":true}),
+    );
+    j.push(
+        3,
+        "message",
+        json!({"role":"assistant","text":"The final answer."}),
+    );
+    j.push(4, "turn.end", json!({"id":"t","status":"done"}));
+    Rig::with_journal(&j.text())
+}
+
+#[test]
+fn commentary_titles_the_group_both_open_and_closed() {
+    let title = "Check the checkout.";
+    let mut rig = commentary_rig(title);
+    let (_, group) = group(&mut rig);
+    let call = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)))[0].1;
+    rig.desk().focus_feed();
+    rig.nudge();
+    tab(&mut rig, false);
+    tab(&mut rig, false);
+
+    for (open, state) in [
+        (false, "collapsed"),
+        (true, "expanded"),
+        (false, "collapsed"),
+    ] {
+        let header = screen::painted(&mut rig, group);
+        assert_eq!(header.texts[0].text, title, "{state}");
+        assert_eq!(ring(&rig), Some(format!("{title}, {state}")));
+        assert_eq!(screen::row(&mut rig, call).is_some(), open);
+        if open {
+            assert!(screen::painted(&mut rig, call).has("git status --short"));
+        }
+        assert!(header.has("1 call failed"), "{}", header.line());
+        let shown = screen::shown(&mut rig);
+        assert_eq!(shown.iter().filter(|r| r.has(title)).count(), 1);
+        assert!(shown.iter().any(|r| r.has("The final answer.")));
+        rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+        rig.nudge();
+    }
+}
+
+#[test]
+fn expansion_keeps_notes_the_title_cannot_show_in_full() {
+    use ev_desk::feed::hit::Hit;
+    use ev_live::row::model::Role;
+
+    let long = format!("{} final detail", "Check the checkout. ".repeat(8));
+    let wide_only = "Check the checkout and compare it with the remote before making any changes.";
+    for (note, ending, width) in [
+        (long.as_str(), "final detail", 1000.0),
+        ("Check the **checkout**.", "checkout", 1000.0),
+        (wide_only, "any changes.", 640.0),
+    ] {
+        let mut rig = commentary_rig(note);
+        rig.resize(width, 800.0);
+        let (_, group) = group(&mut rig);
+        let lead = rows_where(
+            &mut rig,
+            |b| matches!(b, RowBody::Text(t) if t.role == Role::Note),
+        )[0]
+        .1;
+        let title = screen::painted(&mut rig, group).texts[0].text.clone();
+        assert!(screen::row(&mut rig, lead).is_none());
+        screen::click_on(&mut rig, group, Hit::Fold);
+        assert_eq!(screen::painted(&mut rig, group).texts[0].text, title);
+        assert!(screen::painted(&mut rig, lead).has(ending));
+    }
 }
 
 #[test]

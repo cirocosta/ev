@@ -87,7 +87,7 @@ impl FeedTab {
         if let Some(row) = self.list.rows().get(index) {
             focus.rev = row.rev;
             match &*row.body {
-                ev_live::RowBody::Group(head) => focus.label.push_str(head.title(open)),
+                ev_live::RowBody::Group(head) => focus.label.push_str(head.title()),
                 ev_live::RowBody::Question(question) => {
                     let words = question.queries.first().map_or("", |query| query.words());
                     for line in words.lines() {

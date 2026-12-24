@@ -259,16 +259,15 @@ pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, F
             .char_indices()
             .nth(160)
             .map_or(text.len(), |(at, _)| at);
-        head.intent = Some(
-            text[..end]
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                // a head paints plain text
-                .replace("**", "")
-                .replace('`', "")
-                .into(),
-        );
+        let intent = text[..end]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            // a head paints plain text
+            .replace("**", "")
+            .replace('`', "");
+        head.full_lead_intent = group.intent == Some(group.first as usize) && intent == text;
+        head.intent = Some(intent.into());
     }
     let body = RowBody::Group(head);
     // the row's own default is the one for Compact off; see `GroupHead`.

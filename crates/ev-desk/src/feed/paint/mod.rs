@@ -676,6 +676,25 @@ impl FeedPrepare {
         syntax: &[Span],
         cx: &mut PrepareCx<'_>,
     ) -> Prepared {
+        if row.is_group_lead_intent()
+            && let RowBody::Text(block) = row.body()
+        {
+            let (_, col_w) = self.column(cx.width);
+            let head_indent = if row.nesting() > 2 { LEVEL } else { 0.0 };
+            let room = group::title_room((col_w - head_indent).max(80.0));
+            if self
+                .shapes
+                .shape(
+                    cx.shaper,
+                    &block.text,
+                    &[run(&block.text, activity_title(&self.styles))],
+                )
+                .width()
+                <= room
+            {
+                return Canvas::new(self, cx, row).finish(0.0);
+            }
+        }
         let gap = self.gap_above(row);
         // the row paints below its gap
         cx.builder.shift(gap);

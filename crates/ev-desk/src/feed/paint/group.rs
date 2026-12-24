@@ -1,7 +1,7 @@
 //! An activity group's header.
 //!
 //! The header reads as the iOS app's tool group does: a chevron, then
-//! one sentence of what ran ("Ran 3 commands, read 2 files") in the ink
+//! the intent or a sentence of what ran in the ink
 //! of a call's verb. While the group runs, the last call's hint or
 //! a running mark follows it. How many calls failed is in the failure
 //! color, and at
@@ -23,6 +23,10 @@ use crate::theme::{slots, space};
 const PAD: f32 = space::S2;
 pub(super) const HEIGHT: f32 = LINE + 2.0 * PAD;
 
+pub(super) fn title_room(width: f32) -> f32 {
+    width - 2.0 * LEVEL - space::S8
+}
+
 /// The group's header line: disclosure, label, status and tally, then
 /// the failures, lines changed and time at the right. The state mark
 /// follows the label to keep text on the feed's nesting grid.
@@ -39,11 +43,7 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let mut at = x + LEVEL;
     // disclosure, the primary label and the state survive at narrow widths.
     let title_style = super::activity_title(&st);
-    let label = c.fit(
-        head.title(c.row.open()),
-        title_style,
-        right - at - LEVEL - space::S8,
-    );
+    let label = c.fit(head.title(), title_style, title_room(c.w));
     at += c.label(&label, title_style, at, text) + space::S8;
     let failed = match head.failed {
         0 => String::new(),

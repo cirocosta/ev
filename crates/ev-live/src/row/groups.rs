@@ -307,6 +307,7 @@ impl Agg {
         };
         GroupHead {
             intent: None,
+            full_lead_intent: false,
             label: label.into(),
             calls: self.calls,
             thoughts: self.thoughts,
