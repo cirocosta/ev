@@ -584,6 +584,9 @@ impl Providers {
                 .reply
                 .as_ref()
                 .is_some_and(|r| r.snapshot.config != self.form());
+        if self.dirty && self.status == SAVED {
+            self.status.clear();
+        }
     }
 
     /// Makes the text of the cards and lines for the configuration on

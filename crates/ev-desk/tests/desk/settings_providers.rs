@@ -91,6 +91,27 @@ fn the_local_machine_lists_its_connections_and_a_new_one_is_saved_over_the_revis
 }
 
 #[test]
+fn editing_a_saved_connection_shows_unsaved_changes() {
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig, "Providers");
+    wheel(rig, -300.0);
+    rig.click_label("Add Claude");
+    wait_for_answer(rig, "the save answered", |rig| rig.click_label("Save"));
+    assert_eq!(rig.desk().providers_status(), SAVED);
+
+    let (x, y, _, h) = rig.rect_of("Name").expect("connection name label");
+    rig.click(x + 10.0, y + h + 16.0);
+    rig.type_text(" renamed");
+    assert!(rig.desk().providers_dirty(), "the name was edited");
+    assert!(
+        has(rig, "Unsaved changes"),
+        "footer still shows {}",
+        rig.desk().providers_status()
+    );
+}
+
+#[test]
 fn reloading_providers_keeps_the_selected_connection() {
     use ev_live::providers::Config;
     use ev_protocol::providers::Connection;
