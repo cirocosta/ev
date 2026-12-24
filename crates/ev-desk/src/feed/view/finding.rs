@@ -78,7 +78,7 @@ impl FeedTab {
         };
         let query = search.take_query();
         search.start(self.list.rows().clone(), &query);
-        // the old matches are not this query's: stop painting them
+        // the old matches stay until the scan is done, none of them current
         let current = search.current();
         let look = Look {
             set: std::sync::Arc::clone(search.set()),

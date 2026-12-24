@@ -350,7 +350,6 @@ impl Search {
         if query.is_empty() {
             self.scanning = false;
             self.set = Arc::new(MatchSet::default());
-            self.current = None;
             self.recount();
             return;
         }
@@ -485,7 +484,12 @@ impl Search {
     }
 
     /// Moves to the next or the previous match, wrapping; returns it.
+    /// While a new query is scanned the matches are still the old one's:
+    /// there is none to go to.
     pub fn step(&mut self, forward: bool) -> Option<&Match> {
+        if self.jump && self.scanning {
+            return None;
+        }
         let len = self.set.len();
         if len == 0 {
             return None;
@@ -752,6 +756,20 @@ mod tests {
             "a new query takes the reader to its first match"
         );
         assert_eq!(search.current(), None, "nothing is selected until it does");
+    }
+
+    #[test]
+    fn stepping_before_a_new_query_arrives_does_not_reveal_an_old_match() {
+        let mut search = search();
+        let snapshot = rows(&[(1, "foo"), (2, "bar")]);
+        search.start(snapshot.clone(), "foo");
+        arrive(&mut search);
+
+        search.start(snapshot, "bar");
+        // the worker cannot install its results until the ui calls poll
+        assert!(search.step(true).is_none(), "Enter revealed an old match");
+        arrive(&mut search);
+        assert_eq!(selected(&search), Some((2, 0..3)));
     }
 
     #[test]
