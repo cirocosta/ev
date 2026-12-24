@@ -51,6 +51,16 @@ final class ChapterOutboxTests: XCTestCase {
         XCTAssertTrue(app.staticTexts[instruction].firstMatch.exists)
     }
 
+    func testSessionToolbarOmitsLandmarks() async throws {
+        let address = try await fixture(mode: "title-edges")
+        let app = openAssistant(address)
+        let toolbar = app.navigationBars.firstMatch
+        XCTAssertTrue(toolbar.buttons["pending-questions"].waitForExistence(timeout: 10))
+        XCTAssertTrue(toolbar.buttons["session-menu"].exists)
+        XCTAssertTrue(toolbar.descendants(matching: .any)["session-header"].firstMatch.exists)
+        XCTAssertFalse(toolbar.buttons["landmarks"].exists)
+    }
+
     func testSessionTitleAndScrollEdgesInBothAppearances() async throws {
         let address = try await fixture(mode: "title-edges")
         let original = XCUIDevice.shared.appearance

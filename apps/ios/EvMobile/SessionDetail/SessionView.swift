@@ -175,11 +175,6 @@ struct SessionView: View {
                     withAnimation(reduceMotion ? nil : .smooth) { position.scrollTo(id: id, anchor: .top) }
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                LandmarksMenu(model: model) { id in
-                    withAnimation(reduceMotion ? nil : .smooth) { position.scrollTo(id: id, anchor: .top) }
-                }
-            }
         }
         .sheet(item: Bindable(model.asks).replying) { post in
             AsyncReplySheet(post: post, model: model)
