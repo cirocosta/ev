@@ -1197,6 +1197,36 @@ fn the_answers_stay_when_the_submission_fails_and_can_be_sent_again() {
 }
 
 #[test]
+fn a_refused_answer_error_does_not_follow_the_next_question() {
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    rig.click_label("React");
+    rig.click_label("Next question");
+    rig.click_label("Account");
+    bus.refuse("answer refused");
+    rig.click_label("Send answers");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("the refusal shows", |desk| {
+        desk.feed().and_then(|f| f.composer.error())
+            == Some("Could not send your answer: answer refused")
+    });
+
+    let journal = head("question", 7);
+    let answered = journal.lines().last().unwrap();
+    bus.append(&format!(
+        "{answered}\n{}",
+        serde_json::json!({"seq": 8, "time": "2026-10-18T18:00:07Z",
+            "type": "question", "question": {"id": "q2", "call_id": "c2",
+            "questions": [{"question": "Which database?", "options": [{"title": "SQLite"}]}]}})
+    ));
+    rig.settle("the next question arrived", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().question.as_ref().is_some_and(|q| q.id == "q2"))
+    });
+    assert!(rig.center_of("SQLite").is_some());
+    assert_eq!(rig.desk().feed().unwrap().composer.error(), None);
+}
+
+#[test]
 fn the_message_draft_is_kept_while_a_question_is_answered() {
     let (mut rig, _bus) = Rig::with_bus(&head("question", 6));
     rig.click_label("Message mode");

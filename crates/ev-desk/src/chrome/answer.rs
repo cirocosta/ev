@@ -51,6 +51,8 @@ pub struct Form {
     texts: Vec<String>,
     /// The answer is on its way.
     pub sent: Option<RequestId>,
+    /// The failure of this form's last submission.
+    pub(super) error: Option<String>,
     /// The words for the query on screen.
     pub field: TextFieldState,
     /// The reader asked for the message box while the question waits.
@@ -412,7 +414,7 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         if field.escaped {
             form.focus_options = OptionFocus::Pending;
         }
-        if let Some(error) = view.error {
+        if let Some(error) = view.error.or(form.error.as_deref()) {
             ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(8.0));
             let danger = styles.small.with_paint(Paint::indexed(slots::FAILED));
             ui.label(Id::new("error"), error, &danger, true);

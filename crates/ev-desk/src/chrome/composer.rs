@@ -877,7 +877,7 @@ impl Composer {
 
     /// What the last failure says, if there was one.
     pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.error.as_deref().or(self.form.error.as_deref())
     }
 
     /// Whether closing the tab would lose what the reader did here: a
@@ -2146,7 +2146,8 @@ impl Composer {
             match requests.fate(session, request) {
                 // the picks and the words stay: the reader sends again
                 Fate::Failed(error) => {
-                    self.error = Some(match classify(error) {
+                    self.error = None;
+                    self.form.error = Some(match classify(error) {
                         Failure::Control => {
                             "Another client took control first; your answer was not sent".to_owned()
                         }
@@ -2161,7 +2162,8 @@ impl Composer {
                     hub.acknowledge(session, request);
                 }
                 Fate::Unknown => {
-                    self.error = Some(
+                    self.error = None;
+                    self.form.error = Some(
                         "The result of sending your answer is unknown. Answer again.".to_owned(),
                     );
                     self.form.sent = None;
@@ -2500,6 +2502,7 @@ impl Composer {
             },
         );
         self.form.sent = Some(id);
+        self.form.error = None;
         self.answered = Some(question.id.clone());
         self.error = None;
     }
@@ -2773,7 +2776,7 @@ fn feedback(
                 ui.label(Id::new("stopping"), "Stopping…", &informs, false);
             });
         }
-        if let Some(error) = &composer.error {
+        if let Some(error) = composer.error() {
             ui.container(Id::new("error-box"), &line, |ui| {
                 ui.label(Id::new("error"), error, &failed, true);
             });
