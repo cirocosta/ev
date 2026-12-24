@@ -244,11 +244,15 @@ impl Sidebar {
         diff(&self.list, &list, &mut self.changes);
         let pinned = self.view.layout().is_none_or(|l| l.scroll <= 0.5);
         if !self.changes.is_empty() {
-            self.view
-                .surface_mut()
-                .set_rows(list.clone(), &self.changes);
+            let on = self.cursor().and_then(|at| self.list.id_at(at));
+            let surface = self.view.surface_mut();
+            surface.set_rows(list.clone(), &self.changes);
+            // the keyboard stays on its session, not on its place
+            if let Some(at) = on.and_then(|id| surface.row_index(id)) {
+                self.cursor = Some(at);
+            }
             if pinned {
-                self.view.surface_mut().scroll_to_top();
+                surface.scroll_to_top();
             }
         }
         self.list = list;

@@ -321,6 +321,41 @@ fn up_and_down_move_enter_opens_and_escape_returns_the_keyboard() {
 }
 
 #[test]
+fn the_keyboard_stays_on_its_session_when_the_rows_reorder() {
+    let (mut rig, later) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "a", SessionStatus::Idle, SEPTEMBER),
+            summary("alpha", "b", SessionStatus::Idle, JUNE),
+            summary("alpha", "c", SessionStatus::Idle, JUNE - 1000),
+        ],
+    )]);
+    rig.desk().sidebar().focus();
+    rig.nudge();
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    // the order is held only while the window has the keyboard
+    rig.send(Event::Focus(false));
+    let running = summary("alpha", "c", SessionStatus::Running, SEPTEMBER + 1);
+    later
+        .lock()
+        .expect("later")
+        .push(DirectoryUpdate::Changes(vec![
+            ev_live::SummaryChange::Upsert(running),
+        ]));
+    rig.settle("c is first", |desk| {
+        let row = desk.sidebar().row(0);
+        row.is_some_and(|row| &*row.summary.key.id == "c")
+    });
+    rig.send(Event::Focus(true));
+    rig.nudge();
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "b"))
+    );
+}
+
+#[test]
 fn a_restarted_window_takes_the_new_worlds_directory_whose_generation_repeats_the_old() {
     let (first, key) = ev_desk::staged::messages();
     let mut setup = Setup::new(Arc::new(first));
