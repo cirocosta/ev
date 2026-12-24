@@ -67,7 +67,6 @@ fn a_session_read_again_keeps_the_place_and_the_find_match() {
         let id = row.expect("the row").id.0;
         (count, feed.view().surface().row_top(id))
     };
-    let before = reading(&mut rig);
     let rows = rig.desk().feed().expect("feed").snapshot().rows.len();
 
     // the server lost the cursor: everything comes again, in two parts
@@ -81,6 +80,13 @@ fn a_session_read_again_keeps_the_place_and_the_find_match() {
     let lines: Vec<_> = text.lines().collect();
     let (first, rest) = lines.split_at(20);
     bus.later.lock().expect("later").push(Signal::Reset);
+    rig.settle("the session starts over", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().reset_epoch == 1)
+    });
+    // its rows still show, and the reader moves on in them
+    rig.enter(false);
+    rig.pump();
+    let before = reading(&mut rig);
     send(first);
     rig.settle("the first part is in", |desk| {
         desk.feed().is_some_and(|f| f.snapshot().rows.len() < rows)

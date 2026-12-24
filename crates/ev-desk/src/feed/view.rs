@@ -618,7 +618,7 @@ impl FeedTab {
         }
         // the session is read again from the start: its first rows do not
         // hold the reader's, whose place waits as a saved one does
-        if next.reset_epoch != self.snap.reset_epoch
+        if next.rows_epoch != self.snap.rows_epoch
             && !self.placing
             && let anchor @ Anchor::Row { .. } = self.anchor()
         {
