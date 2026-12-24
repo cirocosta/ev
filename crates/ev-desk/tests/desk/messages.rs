@@ -644,16 +644,22 @@ fn a_copied_answer_keeps_its_code_links_and_tables() {
 }
 
 #[test]
-fn a_quote_or_a_table_in_a_list_leaves_the_later_items_nested() {
-    for inner in ["> quoted", "| a |\n  | --- |\n  | 1 |"] {
-        let answer = format!("- one\n\n  {inner}\n\n  - nested");
+fn an_item_after_a_quote_or_a_table_in_a_list_copies_as_an_item() {
+    use ev_live::row::model::BlockKind;
+    for inner in ["> quoted", "| a |\n    | --- |\n    | 1 |"] {
+        let answer = format!("- one\n  - two\n\n    {inner}\n\n    - three");
         let mut rig = Rig::with_journal(&journal(&[("go", &answer)]));
         let first = text_rows(&mut rig, Role::Answer)[0].1;
         hover_row(&mut rig, first);
         let copy = rig.center_of("Copy answer").expect("the copy control");
         rig.click(copy.x, copy.y);
         let copied = rig.script.host().clipboard.clone().expect("copied");
-        assert!(copied.ends_with("\n  - nested"), "{copied}");
+        let blocks = ev_live::row::internals::parse(&copied, Role::Answer).blocks;
+        let last = blocks.last().expect("a block");
+        assert!(
+            matches!(last.kind, BlockKind::ListItem { .. }) && &*last.text == "three",
+            "{copied}"
+        );
     }
 }
 

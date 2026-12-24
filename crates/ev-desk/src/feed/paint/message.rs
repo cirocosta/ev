@@ -351,14 +351,9 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
 
 /// The column a block starts at: that of the content of the list item it
 /// is in. `columns` holds those of the open items and is brought up to date.
+/// A quote or a table does not say which item it is in: it is written at
+/// the margin, which ends the list, so what follows starts there again.
 fn column_of(block: &TextBlock, columns: &mut Vec<usize>) -> usize {
-    // these do not say which item they are in: the items stay open
-    if matches!(
-        block.kind,
-        BlockKind::Quote { .. } | BlockKind::TableRow { .. }
-    ) {
-        return 0;
-    }
     let BlockKind::ListItem { ordered, level, .. } = block.kind else {
         columns.truncate(usize::from(block.indent));
         return columns.last().copied().unwrap_or(0);
