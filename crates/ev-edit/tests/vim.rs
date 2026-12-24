@@ -886,3 +886,65 @@ fn a_control_key_that_is_no_vim_command_is_left_to_the_application() {
     assert!(press(&mut d, Key::char('v'), Modifiers::CTRL));
     assert_eq!(d.mode(), Mode::Visual(VisualKind::Block));
 }
+
+#[test]
+fn word_motions_stop_on_an_empty_line() {
+    let mut d = doc("one\n\n\n  two\n   \nend");
+    for (keys, at) in [
+        ("w", (1, 0)),
+        ("w", (2, 0)),
+        ("w", (3, 2)),
+        // a line of spaces is not empty
+        ("w", (5, 0)),
+        ("b", (3, 2)),
+        ("b", (2, 0)),
+        ("b", (1, 0)),
+        ("b", (0, 0)),
+        ("4w", (5, 0)),
+        ("3b", (1, 0)),
+        // `e` goes over them
+        ("e", (3, 4)),
+    ] {
+        d.vim_keys(keys);
+        assert_eq!((d.line(), d.column()), at, "{keys}");
+    }
+}
+
+#[test]
+fn a_word_edit_keeps_the_lines_around_it() {
+    // on an empty line it takes that line and no more
+    assert_eq!(run("a\n\n\n  b", "jdw"), "a\n\n  b");
+    assert_eq!(run("a\n\n  b", "jdw"), "a\n  b");
+    assert_eq!(run("a\n\n  b", "jcwx<esc>"), "a\nx\n  b");
+    // back from the start of a line it leaves the line break
+    assert_eq!(run("one two\nthree", "jdb"), "one \nthree");
+    assert_eq!(run("one two\nthree", "jcbx<esc>"), "one x\nthree");
+    assert_eq!(run("one\n\nthree", "Gdb"), "one\nthree");
+    assert_eq!(run("one two\nthree", "jybP"), "one twotwo\nthree");
+}
+
+#[test]
+fn a_linewise_delete_lands_on_the_first_word() {
+    for (text, keys, at) in [
+        ("a\n  b\nc", "dd", (0, 2)),
+        ("a\n  b\nc", "Vd", (0, 2)),
+        ("a\nb\n  c d", "dj", (0, 2)),
+        // the last line gone, it is the line above
+        ("  one two\nb", "jdd", (0, 2)),
+        ("  one two\nb", "jVd", (0, 2)),
+        ("a\n   \nb", "dd", (0, 2)),
+    ] {
+        let mut d = doc(text);
+        d.vim_keys(keys);
+        assert_eq!((d.line(), d.column()), at, "{keys} in {text:?}");
+    }
+}
+
+#[test]
+fn a_line_yank_leaves_the_cursor() {
+    let mut d = doc("one two\nthree\nfour");
+    for keys in ["wyy", "2yy", "9yy"] {
+        d.vim_keys(keys);
+        assert_eq!((d.line(), d.column()), (0, 4), "{keys}");
+    }
+}
