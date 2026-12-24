@@ -21,11 +21,17 @@ fn rig(dir: &std::path::Path) -> (Rig, Bus) {
         .collect::<Vec<_>>()
         .join("\n");
     let (mut rig, bus) = Rig::with_fork_records(&idle, dir);
-    rig.settle("recorded cut", |desk| {
-        desk.feed().is_some_and(|f| f.facts().fork_seq().is_some())
-    });
+    ready(&mut rig);
     rig.cmd('l', code::L);
     (rig, bus)
+}
+
+/// Waits for the cut, and for the saved forks to be read: until then the
+/// window refuses a new one.
+fn ready(rig: &mut Rig) {
+    rig.settle("recorded cut", |desk| {
+        !desk.fork_busy() && desk.feed().is_some_and(|f| f.facts().fork_seq().is_some())
+    });
 }
 
 fn called(rig: &mut Rig, bus: &Bus, index: usize) -> ForkRequest {
@@ -242,9 +248,7 @@ fn fork_rejects_a_source_without_an_observed_incarnation() {
     let dir = tempfile::tempdir().unwrap();
     let idle = JOURNAL.lines().take(10).collect::<Vec<_>>().join("\n");
     let (mut rig, bus) = Rig::with_fork_records(&idle, dir.path());
-    rig.settle("recorded cut", |desk| {
-        desk.feed().is_some_and(|f| f.facts().fork_seq().is_some())
-    });
+    ready(&mut rig);
     rig.cmd('l', code::L);
     submit(&mut rig, "/fork keep this draft");
     let composer = &rig.desk().feed().unwrap().composer;

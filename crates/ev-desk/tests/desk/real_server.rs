@@ -1770,9 +1770,11 @@ fn check_repository_mention(socket: &Path, client: &Client, spec: &str, branch: 
         assert_eq!(client.list().unwrap().len(), before.len() + 1);
         let snap = rig.desk().feed().unwrap().snapshot().clone();
         assert_eq!(snap.totals.turns, 0, "the message waits for its sources");
-        assert!(snap.rows.iter().any(|row| {
-            matches!(&*row.body, RowBody::Text(block) if block.text.contains(draft))
-        }));
+        rig.settle("the message shows with the failure", |desk| {
+            let rows = &desk.feed().unwrap().snapshot().rows;
+            rows.iter()
+                .any(|row| matches!(&*row.body, RowBody::Text(block) if block.text.contains(draft)))
+        });
         return;
     };
     rig.settle("the prepared session is open", |desk| {
@@ -1797,7 +1799,21 @@ fn check_repository_mention(socket: &Path, client: &Client, spec: &str, branch: 
         branch
     );
     // Desk intentionally requires an explicit Enter in the session for shell drafts.
-    rig.enter(false);
+    // The workspace is ready a moment before the server takes a command: a
+    // refused one stays in the box for another Enter.
+    let taken = (0..50).any(|_| {
+        rig.enter(false);
+        rig.settle("the command has its answer", |desk| {
+            !desk.feed().unwrap().composer.sending()
+        });
+        let Some(error) = rig.desk().feed().unwrap().composer.error() else {
+            return true;
+        };
+        assert!(error.contains("wait for the session to be idle"), "{error}");
+        std::thread::sleep(Duration::from_millis(20));
+        false
+    });
+    assert!(taken, "the session stays busy");
     rig.settle("the session reads and edits its checkout", |desk| {
         std::fs::read_to_string(checkout.join("version.txt")).is_ok_and(|text| text == "edited")
             && desk.feed().is_some_and(|feed| {
