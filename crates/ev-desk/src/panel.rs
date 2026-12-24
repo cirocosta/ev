@@ -249,7 +249,8 @@ impl Desk {
     }
 
     /// Takes the unsent words of `key`, which the reader goes on with in the
-    /// other window. Images stay, and the words with them.
+    /// other window. Images, a mode and a picked model stay, and the words
+    /// with them.
     pub(crate) fn take_words(&mut self, key: &SessionKey) -> Option<String> {
         let tab = self.tabs.find(key).and_then(|at| self.tabs.get_mut(at));
         let text = if let Some(tab) = tab {
@@ -277,11 +278,7 @@ impl Desk {
     /// keeps them. A box that holds something else gives them back.
     pub(crate) fn give_words(&mut self, key: &SessionKey, text: String) -> Option<String> {
         match self.tabs.find(key).and_then(|at| self.tabs.get_mut(at)) {
-            Some(tab)
-                if tab.data.composer.has_local_work() || tab.data.composer.draft_unavailable =>
-            {
-                return Some(text);
-            }
+            Some(tab) if !tab.data.composer.takes_words() => return Some(text),
             Some(tab) => tab.data.composer.field.set_text(&text),
             None => {
                 let kept = self.restored.session(key);

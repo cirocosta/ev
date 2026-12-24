@@ -906,8 +906,19 @@ impl Composer {
             && !self.form.has_local_work()
             && self.attach.is_empty()
             && self.draft.is_none()
-            && self.aim.is_none()
+            && self.sends_plainly()
             && !self.field.text().trim().is_empty()
+    }
+
+    /// Words from another box can go in here and mean what they did there.
+    pub(crate) fn takes_words(&self) -> bool {
+        !self.has_local_work() && !self.draft_unavailable && self.sends_plainly()
+    }
+
+    /// No goal or plan is asked for, and no model or effort was picked: they
+    /// are of this box, and its words go nowhere without them.
+    fn sends_plainly(&self) -> bool {
+        self.aim.is_none() && self.staged.is_empty()
     }
 
     /// A send waits for the hub's word.
@@ -3641,6 +3652,23 @@ mod tests {
             failure_text(&RequestError::new("session is closed")),
             "This session is closed"
         );
+    }
+
+    #[test]
+    fn words_go_to_another_box_only_when_they_mean_the_same_there() {
+        let mut composer = Composer::default();
+        assert!(composer.takes_words());
+        composer.field.set_text("think about this");
+        assert!(composer.only_words());
+        composer.apply_pick(crate::chrome::picker::Out {
+            effort: Some("high".into()),
+            ..Default::default()
+        });
+        assert!(!composer.only_words(), "the effort would stay behind");
+
+        let mut composer = Composer::default();
+        composer.set_aim(Some(Aim::Goal));
+        assert!(!composer.takes_words(), "they would become the goal");
     }
 
     #[test]
