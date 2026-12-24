@@ -1,5 +1,8 @@
 //! Durable session ownership, execution, recovery, and cursor subscriptions.
 mod assistant;
+pub use assistant::{
+    CatalogEntry as AssistantCatalogEntry, legacy_visible as legacy_session_discoverable,
+};
 mod background;
 mod blobs;
 pub mod bugs;
@@ -207,6 +210,8 @@ mod manager_state {
         pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
         pub(crate) operations: operations::Operations,
         pub(crate) fork_staging: Mutex<()>,
+        pub(crate) assistant_catalog: Mutex<()>,
+        pub(crate) assistant_open: Mutex<()>,
         pub(crate) blob_proofs: Mutex<crate::blobs::Proofs>,
         pub(crate) stopped: AtomicBool,
         /// Summaries of unloaded sessions, kept across restarts.
@@ -283,6 +288,8 @@ impl Manager {
             sessions: Mutex::default(),
             operations: operations::Operations::default(),
             fork_staging: Mutex::new(()),
+            assistant_catalog: Mutex::new(()),
+            assistant_open: Mutex::new(()),
             blob_proofs: Mutex::default(),
             stopped: AtomicBool::new(false),
             summaries: Mutex::new(summaries::KeptSummaries {
@@ -965,23 +972,30 @@ impl Manager {
     /// The listing as `list` gives it, with each summary shared: one that
     /// did not change since the last listing is the same allocation.
     pub fn list_shared(&self) -> Result<Vec<Arc<Value>>> {
-        self.list_with(false)
+        self.list_with(false, false)
+    }
+    /// Legacy discovery keeps its pre-catalog visibility and ordering.
+    pub fn list_legacy_shared(&self) -> Result<Vec<Arc<Value>>> {
+        self.list_with(false, true)
     }
     /// The listing as `list` gives it, built without the summaries the
     /// last one shared: what a shared listing must equal, for checks.
     pub fn list_fresh(&self) -> Result<Vec<Value>> {
         Ok(self
-            .list_with(true)?
+            .list_with(true, false)?
             .into_iter()
             .map(Arc::unwrap_or_clone)
             .collect())
     }
-    fn list_with(&self, fresh: bool) -> Result<Vec<Arc<Value>>> {
+    fn list_with(&self, fresh: bool, legacy: bool) -> Result<Vec<Arc<Value>>> {
         let mut list = Vec::new();
         let mut heads = Vec::new();
         for described in self.describe_journals_with(fresh)?.1 {
             match described {
                 Ok((summary, head)) => {
+                    if legacy && !assistant::legacy_visible(&summary) {
+                        continue;
+                    }
                     list.push(summary);
                     heads.push(head);
                 }
@@ -1289,11 +1303,19 @@ impl Manager {
             fs::symlink_metadata(&path)?.modified()?.into();
         eprintln!("ev: session {id} has a damaged journal: {error}");
         // with its watchers, as every later description of the row shows.
-        let row = Arc::new(
-            json!({"id":id,"cwd":"","status":"closed","title":"Damaged journal",
+        let mut row = json!({"id":id,"cwd":"","status":"closed","title":"Damaged journal",
             "updated":updated,"damaged":error.to_string(),
-            "watchers":self.dormancy.watchers(id)}),
-        );
+            "watchers":self.dormancy.watchers(id)});
+        if let Some((header, _)) = volumes::passive_volume_header(&path)
+            && let Some(description) = header["session"].as_object()
+        {
+            if let Some(assistant) = description.get("assistant") {
+                row["assistant"] = assistant.clone();
+            }
+        } else {
+            row["assistant_discovery_unknown"] = json!(true);
+        }
+        let row = Arc::new(row);
         self.summaries()
             .map
             .insert(id.to_owned(), (stamp.clone(), row.clone()));
@@ -1505,6 +1527,7 @@ struct Inner {
     /// compacts once and asks the model nothing. It lasts until the turn
     /// ends, so a second request meanwhile is refused.
     compact_turn: bool,
+    named_turn_sources: Option<assistant::TurnSources>,
     activity: String,
     decision: Option<bool>,
     answer: Option<Value>,
@@ -1789,6 +1812,7 @@ impl Session {
                 compaction_failed: false,
                 missing_key: None,
                 compact_turn: false,
+                named_turn_sources: None,
                 activity: String::new(),
                 decision: None,
                 answer: None,

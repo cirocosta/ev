@@ -1013,8 +1013,14 @@ impl Transport {
                 &serde_json::json!({}),
             )
             .await?;
-        if info.assistant.is_none() {
-            return Err(Error::Decode("the answer is not an assistant".into()));
+        if !info
+            .assistant
+            .as_ref()
+            .is_some_and(|chapter| chapter.owner.is_default())
+        {
+            return Err(Error::Decode(
+                "the answer is not the standing assistant".into(),
+            ));
         }
         Ok(info)
     }

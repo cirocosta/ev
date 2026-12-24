@@ -47,6 +47,9 @@ impl ev_provider::claude::Host for ClaudeHost<'_> {
         if self.turn.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
             return Ok(Err(ev_provider::claude::DENIED));
         }
+        self.session
+            .verify_named_project()
+            .map_err(|error| ev_provider::Error::Protocol(error.to_string()))?;
         // a read needs no decision in a read-only session; in ask a person
         // still approves each one.
         if self.settings.permissions == "full-access"
@@ -106,7 +109,11 @@ impl Session {
             if cancel.load(Ordering::Acquire) {
                 return (usage, None);
             }
-            if let Err(error) = self.steer().and_then(|_| self.prepare_context(cancel)) {
+            if let Err(error) = self
+                .verify_named_project()
+                .and_then(|()| self.steer())
+                .and_then(|_| self.prepare_context(cancel))
+            {
                 return (usage, Some(error.to_string()));
             }
             let request = self.request_for(settings, super::Offer::Hosted, None);

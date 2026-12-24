@@ -192,6 +192,7 @@ pub(crate) fn info(call: &Call) -> Reply {
         ev_protocol::session_labels::CAPABILITY,
         ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY,
         ev_protocol::ASSISTANT_CAPABILITY,
+        ev_protocol::NAMED_ASSISTANTS_CAPABILITY,
         ev_protocol::PULL_WRITE_VIEWER_CAPABILITY,
     ];
     if providers.goals {
@@ -299,7 +300,7 @@ fn activity_snapshot(call: &Call) -> Reply {
     let since = crate::activity::since(call.query("since"), now)?;
     let sessions = app.activity.sessions(
         &app.config.state_dir.join("sessions"),
-        &app.sessions.list_shared()?,
+        &app.sessions.list_legacy_shared()?,
         since,
     );
     Ok(json_response(

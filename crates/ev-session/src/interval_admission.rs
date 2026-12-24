@@ -56,6 +56,8 @@ impl Session {
         expires: i64,
         now: i64,
     ) -> ev_store::Result<()> {
+        crate::schedules::check_manual_only(&lock(&self.inner).state.session)
+            .map_err(|error| ev_store::Error::Conflict(error.message))?;
         store.create_granted(
             first_due,
             interval,
@@ -88,6 +90,8 @@ impl Session {
         revision: u64,
         now: i64,
     ) -> std::result::Result<Admission, IntervalDispatchError> {
+        crate::schedules::check_manual_only(&lock(&self.inner).state.session)
+            .map_err(IntervalDispatchError::Admission)?;
         let mut record = read_schedule(store)?;
         if let Some(binding) = &record.bound
             && binding

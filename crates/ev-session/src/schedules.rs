@@ -1,6 +1,6 @@
 //! A session's own timers and tickers, as its model asks for them. The
 //! server stores and runs them.
-use crate::assistant::is_assistant;
+use crate::assistant::{is_assistant, is_standing, owner};
 pub use crate::error::dirty_as_conflict as store_error;
 use crate::{
     Arc, AtomicBool, ErrorCode, Manager, Result, Session, SessionError, Value, json, lock, text,
@@ -46,8 +46,26 @@ impl Manager {
     /// Whether two sessions have their schedules in common: a session with
     /// itself, and the assistant's chapters with each other.
     pub fn shares_schedules(&self, one: &str, other: &str) -> bool {
-        let assistant = |id| self.listed(id).is_ok_and(|row| is_assistant(&row));
-        one == other || (assistant(one) && assistant(other))
+        let identity = |id| self.listed(id).ok().and_then(|row| owner(&row));
+        one == other || identity(one).is_some_and(|owner| Some(owner) == identity(other))
+    }
+}
+
+pub(crate) fn check_manual_only(description: &Value) -> Result<()> {
+    if (is_assistant(description) && !is_standing(description))
+        || description.get("assistant_discovery_unknown").is_some()
+    {
+        return Err(SessionError::new(
+            ErrorCode::Forbidden,
+            "named assistants are manual-only and cannot run schedules",
+        ));
+    }
+    Ok(())
+}
+
+impl Manager {
+    pub fn check_schedule_target(&self, id: &str) -> Result<()> {
+        check_manual_only(&*self.listed(id)?)
     }
 }
 
@@ -57,6 +75,7 @@ impl Session {
         call: &ToolCall,
         cancel: &AtomicBool,
     ) -> Result<Value> {
+        check_manual_only(&lock(&self.inner).state.session)?;
         let schedules = self
             .config
             .schedules

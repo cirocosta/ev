@@ -39,6 +39,10 @@ pub use archive_ops::{
     PlanRefusal,
 };
 pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
+pub use ev_client::AssistantCatalogEntry;
+/// `None` if the server does not advertise named assistants; `Some([])` if supported but empty.
+pub type AssistantCatalog = Option<Vec<AssistantCatalogEntry>>;
+pub type AssistantReply<T> = tokio::sync::oneshot::Receiver<Result<T, RequestError>>;
 pub use defaults::ServerDefaults;
 pub use directory::{
     ApprovalLine, ArchiveLine, Attention, Descendants, Directory, DirectorySnap, DirectoryUpdate,

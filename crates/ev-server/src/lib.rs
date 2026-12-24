@@ -3,6 +3,7 @@
 mod activity;
 mod announce;
 mod api;
+mod assistants;
 mod auth;
 mod error;
 mod files;

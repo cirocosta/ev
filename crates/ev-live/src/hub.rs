@@ -1186,6 +1186,84 @@ impl Hub {
         self.inner.handle.spawn(async move { done(asked.await) });
     }
 
+    /// Read the named catalog without opening a chapter. An empty supported
+    /// catalog is distinct from an old server that does not support it.
+    pub fn assistant_catalog(
+        &self,
+        machine: &str,
+        wake: Wakes,
+    ) -> crate::AssistantReply<crate::AssistantCatalog> {
+        self.assistant_request(self.inner.source.assistant_catalog(machine.into()), wake)
+    }
+
+    /// Save a config without opening or following its first chapter.
+    pub fn create_assistant(
+        &self,
+        machine: &str,
+        request: ev_protocol::assistants::CreateAssistant,
+        wake: Wakes,
+    ) -> crate::AssistantReply<ev_protocol::assistants::AssistantConfig> {
+        self.assistant_request(
+            self.inner.source.create_assistant(machine.into(), request),
+            wake,
+        )
+    }
+
+    /// Open or roll a named chapter without following it. The reply contains
+    /// the exact session ID and incarnation to use for the follow and input.
+    pub fn open_assistant(
+        &self,
+        machine: &str,
+        id: ev_protocol::assistants::NamedAssistantId,
+        wake: Wakes,
+    ) -> crate::AssistantReply<ev_client::SessionInfo> {
+        self.assistant_request(self.inner.source.open_assistant(machine.into(), id), wake)
+    }
+
+    pub fn rename_assistant(
+        &self,
+        machine: &str,
+        id: ev_protocol::assistants::NamedAssistantId,
+        request: ev_protocol::assistants::RenameAssistant,
+        wake: Wakes,
+    ) -> crate::AssistantReply<ev_protocol::assistants::AssistantConfig> {
+        self.assistant_request(
+            self.inner
+                .source
+                .rename_assistant(machine.into(), id, request),
+            wake,
+        )
+    }
+
+    pub fn save_assistant_instructions(
+        &self,
+        machine: &str,
+        id: ev_protocol::assistants::NamedAssistantId,
+        request: ev_protocol::assistants::SaveAssistantInstructions,
+        wake: Wakes,
+    ) -> crate::AssistantReply<ev_protocol::assistants::AssistantConfig> {
+        self.assistant_request(
+            self.inner
+                .source
+                .save_assistant_instructions(machine.into(), id, request),
+            wake,
+        )
+    }
+
+    fn assistant_request<T: Send + 'static>(
+        &self,
+        request: BoxFuture<'static, Result<T, RequestError>>,
+        wake: Wakes,
+    ) -> crate::AssistantReply<T> {
+        let (send, receive) = oneshot::channel();
+        self.inner.handle.spawn(async move {
+            if send.send(request.await).is_ok() {
+                wake.wake();
+            }
+        });
+        receive
+    }
+
     /// Captures the current registration for a volume launch and its retries.
     pub fn volume_start_route(&self, machine: &str) -> Option<crate::DirectoryRoute> {
         self.inner.source.directory_route(machine)

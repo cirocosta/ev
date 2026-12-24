@@ -113,6 +113,7 @@ pub(super) struct Capabilities {
     pub(super) guarded_answer: bool,
     pub(super) file_read: bool,
     pub(super) assistant: bool,
+    pub(super) named_assistants: bool,
     pub(super) pull_write_viewer: bool,
 }
 
@@ -129,6 +130,7 @@ impl Routed {
                     guarded_answer: has(ev_protocol::GUARDED_ANSWER_CAPABILITY),
                     file_read: has(ev_protocol::CONDITIONAL_FILE_READ_CAPABILITY),
                     assistant: has(ev_protocol::ASSISTANT_CAPABILITY),
+                    named_assistants: has(ev_protocol::NAMED_ASSISTANTS_CAPABILITY),
                     pull_write_viewer: has(ev_protocol::PULL_WRITE_VIEWER_CAPABILITY),
                 })
             })
@@ -786,6 +788,7 @@ mod tests {
                 guarded_answer: false,
                 file_read: false,
                 assistant: false,
+                named_assistants: false,
                 pull_write_viewer: false,
             })
             .unwrap();
@@ -866,6 +869,7 @@ mod tests {
                 guarded_answer: false,
                 file_read: true,
                 assistant: false,
+                named_assistants: false,
                 pull_write_viewer: false,
             })
             .unwrap();
@@ -897,6 +901,7 @@ mod tests {
                 guarded_answer: true,
                 file_read: true,
                 assistant: false,
+                named_assistants: false,
                 pull_write_viewer: false,
             })
             .unwrap();

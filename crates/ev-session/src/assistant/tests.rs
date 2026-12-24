@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 const SERVER: &str = "00000000000000000000000000000001";
 
+mod named;
+
 struct Fixture {
     root: PathBuf,
     manager: Manager,
@@ -572,7 +574,11 @@ fn clients_that_ask_together_get_the_same_next_chapter() {
             scope.spawn(move || {
                 start.wait();
                 // a chapter is over the limit once and never again.
-                let limit = manager.last_chapter().unwrap().unwrap().chapter;
+                let limit = manager
+                    .last_chapter(&AssistantId::Default)
+                    .unwrap()
+                    .unwrap()
+                    .chapter;
                 let limit = if limit == 1 { 1 } else { CHAPTER_BYTES };
                 manager
                     .assistant_within(SERVER, &client, Vec::new(), settings, limit)

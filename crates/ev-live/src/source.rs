@@ -515,6 +515,48 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source has no assistant")) })
     }
 
+    /// Passive named catalog; `None` means the source does not support it.
+    fn assistant_catalog(
+        &self,
+        _machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<crate::AssistantCatalog, RequestError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn create_assistant(
+        &self,
+        _machine: Arc<str>,
+        _request: ev_protocol::assistants::CreateAssistant,
+    ) -> BoxFuture<'static, Result<ev_protocol::assistants::AssistantConfig, RequestError>> {
+        Box::pin(async { Err(RequestError::new("this source has no named assistants")) })
+    }
+
+    fn open_assistant(
+        &self,
+        _machine: Arc<str>,
+        _id: ev_protocol::assistants::NamedAssistantId,
+    ) -> BoxFuture<'static, Result<ev_client::SessionInfo, RequestError>> {
+        Box::pin(async { Err(RequestError::new("this source has no named assistants")) })
+    }
+
+    fn rename_assistant(
+        &self,
+        _machine: Arc<str>,
+        _id: ev_protocol::assistants::NamedAssistantId,
+        _request: ev_protocol::assistants::RenameAssistant,
+    ) -> BoxFuture<'static, Result<ev_protocol::assistants::AssistantConfig, RequestError>> {
+        Box::pin(async { Err(RequestError::new("this source has no named assistants")) })
+    }
+
+    fn save_assistant_instructions(
+        &self,
+        _machine: Arc<str>,
+        _id: ev_protocol::assistants::NamedAssistantId,
+        _request: ev_protocol::assistants::SaveAssistantInstructions,
+    ) -> BoxFuture<'static, Result<ev_protocol::assistants::AssistantConfig, RequestError>> {
+        Box::pin(async { Err(RequestError::new("this source has no named assistants")) })
+    }
+
     /// Starts a session with prepared volume inputs, or answers an exact retry.
     fn create_volume_session(
         &self,

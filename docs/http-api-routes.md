@@ -57,7 +57,12 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 | `GET /v1/sessions` | client | One session array with an `ETag`. Optional `status`, `top_level` and `last` (1–64) hints can reduce the response. Reapply filters and the limit on the client. |
 | `GET /v1/session-page` | client | A bounded [page of session entries](#page-sessions), with an opaque continuation cursor. |
 | `POST /v1/sessions` | client | Creates a session, or returns the one that `id` already names. Answers the session entry. See below. |
-| `PUT /v1/assistant` | client | The server's [assistant](#assistant): its one lasting session, created on first use. Send `{}`. Answers the session entry. |
+| `PUT /v1/assistant` | client | The server's [Default assistant](#assistant), created on first use. Send `{}`. Answers the session entry. |
+| `GET /v1/assistants` | client | Read the [named assistant catalog](#named-assistants). Does not open or roll a chapter. |
+| `POST /v1/assistants` | client | Create a named assistant configuration without opening a chapter. |
+| `PUT /v1/assistants/{id}/open` | client | Open the named assistant's current chapter, creating or rolling it when needed. Answers the session entry. |
+| `PUT /v1/assistants/{id}/name` | client | Rename the named assistant at the supplied revision. Answers the saved configuration. |
+| `PUT /v1/assistants/{id}/instructions` | client | Replace the named assistant's instructions at the supplied revision. Answers the saved configuration. |
 | `GET /v1/sessions/{id}` | client | One session's entry of the list, with an `ETag`. Does not load the session. See [the session entry](http-api.md#the-session-entry). |
 | `DELETE /v1/sessions/{id}` | client | Deletes an archived session. An open one answers `409` with `archive the session before deleting it`. A repeat succeeds. |
 | `GET /v1/sessions/{id}/events` | client | NDJSON event stream. `after=N` is the cursor; `view=compact` opts into [smaller message records](http-api.md#event-streams). |
@@ -84,9 +89,19 @@ Settings writes compare `revision` (`409` if stale); malformed bodies return `40
 After an error, refresh: only closure of the selected incarnation confirms archive; some cleanup errors report `reason: "archive_closed"`, but absence is not proof of an open session. If still open, recheck the turn and reconfirm; never drop guards. For retry after restart, use the original incarnation, turn and workspace choice recorded by the durable close receipt. An idle retry may recover a failed close in the still-loaded session; it does not rewrite the originally confirmed turn in that receipt.
 
 ### Assistant
-Each server has one conversation that never ends. `PUT /v1/assistant` returns its open session, whose entry has `assistant: {chapter, previous, title}`; check the `assistant-v1` capability first. Closing or archiving that session answers `409` with reason `assistant`.
+Each server has a standing Default assistant. `PUT /v1/assistant` returns its open session, whose entry has `assistant: {chapter, previous, title}`; check the `assistant-v1` capability first. Closing or archiving that session answers `409` with reason `assistant`.
 
 A journal has a size limit, so the conversation is kept in chapters. When an idle chapter passes 48 MiB, the next request creates chapter N+1 with the same settings and directory, closes the one before, and names it in `previous`. While an `ask_async` card waits for an answer, the chapter goes on up to 56 MiB, as closing it closes the card. `title` is the name a person gave the assistant in an earlier chapter. Closed chapters stay readable. Ask again when a client opens the assistant, or when the session it shows closes, and use the ID in the answer. Do not ask while a person reads the last answer: the next chapter starts empty.
+
+### Named assistants
+
+Check the `named-assistants-v1` capability before using these routes. `GET /v1/assistants` returns `[{config, current}]`. `current` is the latest open chapter's session entry, or `null`. A supported catalog can be empty. The legacy session array, hints, and pages do not include named chapters. Show and follow a known named chapter through the ordinary by-ID routes.
+
+Create with `{id, name, project, instructions}`. Choose a 32-character lowercase hexadecimal `id` once. Retry the exact same request with that ID after a lost reply; the server returns the current config without undoing later edits. `project` is optional; if set, it must be an existing absolute directory on the server. The server pins that directory at creation and refuses to use it if it disappears or is replaced. This is a normal working directory, not a sandbox.
+
+Configurations contain `{id, name, project, instructions, revision}`. Use the catalog name for display even if an older chapter still has its original title. Rename with `{revision, name}` or save with `{revision, instructions}`. The revision covers both fields and the project binding; a stale save returns `409` with reason `assistant_revision_mismatch`. Reload the current configuration without discarding the local draft. Names are 1 to 128 UTF-8 bytes after trimming, with no control characters; instructions are at most 64 KiB of UTF-8.
+
+A named chapter has `assistant.owner` set to its stable assistant ID. Legacy Default headers omit `owner`. Keep the chapter's session ID and incarnation for following and submitting input. After rollover, open the same assistant ID, not `/v1/assistant`. Named assistants cannot run schedules or use standing-assistant authority. Instructions saved during a running turn take effect on its next turn; the journal's `prompt` record identifies the captured sources.
 
 ### Creating a session
 `POST /v1/sessions` returns `200` with the [session entry](http-api.md#the-session-entry) after the first journal record is durable. It does not send a prompt or start a turn. Only `id` is required.

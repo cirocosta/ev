@@ -88,6 +88,13 @@ impl Runners {
 
     /// Store one schedule for `session`, as a person approved it.
     fn create(&self, manager: &Manager, request: Create, now: i64) -> Result<(), SessionError> {
+        // a deleted target cannot accept a new grant, but an exact replay
+        // can still recover the receipt stored before it was deleted
+        match manager.check_schedule_target(&request.session) {
+            Ok(()) => {}
+            Err(error) if error.code == ev_session::ErrorCode::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let store = store(&self.state_dir, &request.id).map_err(store_error)?;
         let replayed = store
             .creation_replay(

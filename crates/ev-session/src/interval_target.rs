@@ -1,7 +1,7 @@
 //! Resolve the session a schedule's next run goes to, without creating or
 //! repairing one. A schedule stays with its session. The assistant is the
 //! exception, as its conversation goes on in the next chapter.
-use crate::assistant::is_assistant;
+use crate::assistant::is_standing;
 use crate::input::{check_resubmitted_input, recorded};
 use crate::interval_admission::bound_input;
 use crate::interval_runner::Tick;
@@ -64,7 +64,8 @@ impl Manager {
             }
             Err(error) => return Err(error.into()),
         };
-        let assistant = is_assistant(&row);
+        crate::schedules::check_manual_only(&row)?;
+        let assistant = is_standing(&row);
         if !assistant && text(&row, "status") == "closed" {
             return self.end_schedule(store, &record, now);
         }
@@ -136,7 +137,9 @@ impl Manager {
             let assistant = chapter.assistant.ok_or_else(|| {
                 SessionError::conflict("historical target is not an assistant chapter")
             })?;
-            if assistant.chapter.checked_add(1) != Some(next.chapter) {
+            if assistant.owner != next.owner
+                || assistant.chapter.checked_add(1) != Some(next.chapter)
+            {
                 return Err(SessionError::conflict(
                     "assistant chapter chain is discontinuous",
                 ));
@@ -288,6 +291,7 @@ fn observe_chapter(session: &Arc<Session>) -> Result<(String, String, Assistant)
     let assistant = view
         .assistant
         .clone()
+        .filter(|chapter| chapter.owner.is_default())
         .ok_or_else(|| SessionError::conflict("target is not the standing assistant"))?;
     let incarnation = view
         .incarnation

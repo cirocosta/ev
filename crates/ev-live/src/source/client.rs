@@ -365,6 +365,63 @@ impl Source for ClientSource {
         Box::pin(requests::assistant(Arc::clone(&self.inner), machine))
     }
 
+    fn assistant_catalog(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<crate::AssistantCatalog, RequestError>> {
+        Box::pin(requests::assistant_catalog(&self.inner, &machine))
+    }
+
+    fn create_assistant(
+        &self,
+        machine: Arc<str>,
+        request: ev_protocol::assistants::CreateAssistant,
+    ) -> BoxFuture<'static, Result<ev_protocol::assistants::AssistantConfig, RequestError>> {
+        Box::pin(requests::named_request(
+            &self.inner,
+            &machine,
+            |t| async move { t.create_assistant(&request).await },
+        ))
+    }
+
+    fn open_assistant(
+        &self,
+        machine: Arc<str>,
+        id: ev_protocol::assistants::NamedAssistantId,
+    ) -> BoxFuture<'static, Result<ev_client::SessionInfo, RequestError>> {
+        Box::pin(requests::named_request(
+            &self.inner,
+            &machine,
+            |t| async move { t.open_assistant(&id).await },
+        ))
+    }
+
+    fn rename_assistant(
+        &self,
+        machine: Arc<str>,
+        id: ev_protocol::assistants::NamedAssistantId,
+        request: ev_protocol::assistants::RenameAssistant,
+    ) -> BoxFuture<'static, Result<ev_protocol::assistants::AssistantConfig, RequestError>> {
+        Box::pin(requests::named_request(
+            &self.inner,
+            &machine,
+            |t| async move { t.rename_assistant(&id, &request).await },
+        ))
+    }
+
+    fn save_assistant_instructions(
+        &self,
+        machine: Arc<str>,
+        id: ev_protocol::assistants::NamedAssistantId,
+        request: ev_protocol::assistants::SaveAssistantInstructions,
+    ) -> BoxFuture<'static, Result<ev_protocol::assistants::AssistantConfig, RequestError>> {
+        Box::pin(requests::named_request(
+            &self.inner,
+            &machine,
+            |t| async move { t.save_assistant_instructions(&id, &request).await },
+        ))
+    }
+
     fn create_volume_session(
         &self,
         machine: Arc<str>,

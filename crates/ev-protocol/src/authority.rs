@@ -2133,6 +2133,25 @@ fn zero_usage(value: &Value) -> bool {
         })
 }
 
+fn check_assistant_owner(s: &Value) -> Result<()> {
+    let Some(assistant) = s.get("assistant") else {
+        return Ok(());
+    };
+    if !flag(s, "general") || present(s, "fork") {
+        return Err("the assistant is a general session of its own".into());
+    }
+    if !assistant.is_object()
+        || assistant.get("owner").is_some_and(|owner| {
+            !owner.as_str().is_some_and(|id| {
+                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+        })
+    {
+        return Err("invalid assistant ownership".into());
+    }
+    Ok(())
+}
+
 fn check_session(s: &Value) -> Result<()> {
     let id = text(s, "id");
     if id.is_empty() {
@@ -2148,9 +2167,7 @@ fn check_session(s: &Value) -> Result<()> {
     {
         return Err("general session cannot include a parent or managed workspace".into());
     }
-    if present(s, "assistant") && (!flag(s, "general") || present(s, "fork")) {
-        return Err("the assistant is a general session of its own".into());
-    }
+    check_assistant_owner(s)?;
     if present(s, "companion") {
         let root = text(&s["companion"], "root");
         if !hex(root, 32) || id != crate::companion_id(root) {

@@ -114,7 +114,13 @@ impl Manager {
         }
         match identity {
             CreateIdentity::General => {
-                if !header["general"].as_bool().unwrap_or(false) || header["fork"].is_object() {
+                if !header["general"].as_bool().unwrap_or(false)
+                    || header["fork"].is_object()
+                    || matches!(
+                        crate::assistant::owner(header),
+                        Some(ev_protocol::assistants::AssistantId::Named(_))
+                    )
+                {
                     return Err(SessionError::conflict(
                         "session id belongs to a different creation mode",
                     ));
@@ -931,6 +937,16 @@ impl Manager {
         let description = {
             let owner = lock(&session.inner);
             crate::refuse_disabled_reclaim(&owner.state)?;
+            if crate::assistant::is_assistant(&owner.state.session)
+                && !crate::assistant::is_standing(&owner.state.session)
+            {
+                return Err(SessionError {
+                    reason: Some("assistant"),
+                    ..SessionError::conflict(
+                        "named assistant chapters keep the conversation's history and cannot be deleted",
+                    )
+                });
+            }
             if !owner.state.closed {
                 return Err(SessionError::conflict(
                     "archive the session before deleting it",
@@ -1876,6 +1892,7 @@ impl Session {
     }
 
     pub fn verify_workspace(&self) -> Result<()> {
+        self.verify_named_project()?;
         self.verify_workspace_path().map(|_| ())
     }
 
@@ -2210,7 +2227,7 @@ fn branch_event(
     events.push(event);
     Ok(())
 }
-fn private_directory(parent: &Path, name: &str) -> Result<PathBuf> {
+pub(crate) fn private_directory(parent: &Path, name: &str) -> Result<PathBuf> {
     use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
     let root = open(
         parent,

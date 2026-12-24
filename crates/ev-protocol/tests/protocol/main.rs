@@ -3,6 +3,7 @@
 //! time and disk.
 
 mod admission;
+mod assistants;
 mod companion;
 mod delegation;
 mod directory;

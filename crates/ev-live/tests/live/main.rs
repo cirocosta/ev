@@ -55,6 +55,7 @@ mod machine_refresh_route;
 mod machine_watch;
 mod markdown;
 mod missing_reason;
+mod named_assistants;
 mod notifications;
 mod pending;
 mod pickers;

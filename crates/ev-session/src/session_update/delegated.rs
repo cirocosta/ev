@@ -233,7 +233,7 @@ impl Source {
     fn observe(owner: &Inner, cancel: &AtomicBool) -> Result<Self> {
         check_loaded(owner)?;
         let session = &owner.state.view.session;
-        if session.assistant.is_none() || session.parent.is_some() {
+        if !crate::assistant::is_standing(&owner.state.session) || session.parent.is_some() {
             return Err(SessionError::new(
                 ErrorCode::Forbidden,
                 "only the standing assistant can propose cross-session edits",

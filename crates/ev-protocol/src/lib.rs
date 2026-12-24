@@ -29,6 +29,9 @@ pub const PULL_WRITE_VIEWER_CAPABILITY: &str = "pull-write-viewer-v1";
 
 /// `PUT /v1/assistant` answers the server's one lasting conversation.
 pub const ASSISTANT_CAPABILITY: &str = "assistant-v1";
+/// Explicit discovery and manual configuration for separately named assistants.
+pub const NAMED_ASSISTANTS_CAPABILITY: &str = "named-assistants-v1";
+pub mod assistants;
 /// What the assistant is called until a person renames it.
 pub const ASSISTANT_TITLE: &str = "Assistant";
 

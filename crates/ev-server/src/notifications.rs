@@ -112,7 +112,7 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
 /// index of their children.
 pub(crate) fn refresh_all(app: &App) -> Children {
     let mut children = Children::default();
-    if let Ok(sessions) = app.sessions.list_shared() {
+    if let Ok(sessions) = app.sessions.list_legacy_shared() {
         for info in &sessions {
             children.remember(info);
         }
@@ -133,6 +133,9 @@ pub(crate) fn decisions(app: &App) -> bool {
     app.providers.decisions_enabled()
 }
 fn refresh(app: &App, info: &Value, enabled: bool) -> Result<(), ServerError> {
+    if !ev_session::legacy_session_discoverable(info) {
+        return Ok(());
+    }
     let id = info.get("id").and_then(Value::as_str).unwrap_or_default();
     let result = app.results.get("jev", id).ok().flatten();
     let verdict = crate::listing::verdict(
@@ -353,7 +356,10 @@ impl Children {
 /// was raised before and one write: a parent of thousands otherwise paid
 /// for each child squared on every event, and a write per child.
 fn subagents(app: &App, parent: &Value, children: &[String]) -> Result<(), ServerError> {
-    if children.is_empty() || !matches!(text(parent, "status"), "idle" | "closed") {
+    if !ev_session::legacy_session_discoverable(parent)
+        || children.is_empty()
+        || !matches!(text(parent, "status"), "idle" | "closed")
+    {
         return Ok(());
     }
     let slot = format!("subagents/{}", text(parent, "id"));
@@ -377,7 +383,8 @@ fn subagent(app: &App, info: &Value) -> Result<(), ServerError> {
     if parent.is_empty() {
         return Ok(());
     }
-    let parent = match app.sessions.describe(parent) {
+    let parent = match app.sessions.listed(parent) {
+        Ok(parent) if !ev_session::legacy_session_discoverable(&parent) => return Ok(()),
         Ok(parent) => Some(parent),
         // a deleted parent's notification was forgotten with it: a child
         // that outlives it must not raise it again.
@@ -386,7 +393,7 @@ fn subagent(app: &App, info: &Value) -> Result<(), ServerError> {
     };
     let slot = format!("subagents/{}", text(&info["parent"], "session"));
     let previous = app.notifications.projection_previous(&slot)?;
-    if let Some(next) = child_notification(info, parent.as_ref(), previous.as_ref()) {
+    if let Some(next) = child_notification(info, parent.as_deref(), previous.as_ref()) {
         app.notifications.set(&slot, Some(next))?;
     }
     Ok(())

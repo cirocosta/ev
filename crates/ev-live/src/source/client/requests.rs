@@ -781,6 +781,67 @@ pub(super) async fn assistant(
     })
 }
 
+async fn named_route(
+    routed: Option<super::registry::Routed>,
+) -> Result<Option<super::registry::Routed>, RequestError> {
+    let routed = routed.ok_or_else(|| RequestError::new("no route to the machine"))?;
+    let supported = routed
+        .capabilities()
+        .await
+        .map_err(|error| failure(&error, false, false))?
+        .named_assistants;
+    check_named_route(&routed)?;
+    Ok(supported.then_some(routed))
+}
+
+fn check_named_route(routed: &super::registry::Routed) -> Result<(), RequestError> {
+    if routed.current.load(std::sync::atomic::Ordering::Acquire) {
+        Ok(())
+    } else {
+        Err(RequestError::new(
+            "machine connection changed; reload the assistant catalog",
+        ))
+    }
+}
+
+// Capture the route at Source invocation, before the future runs on the Hub.
+pub(super) fn assistant_catalog(
+    inner: &Inner,
+    machine: &str,
+) -> impl Future<Output = Result<crate::AssistantCatalog, RequestError>> + Send + 'static {
+    let routed = inner.registry.routed(machine);
+    async move {
+        let Some(routed) = named_route(routed).await? else {
+            return Ok(None);
+        };
+        let reply = routed.transport.assistant_catalog().await;
+        check_named_route(&routed)?;
+        reply
+            .map(Some)
+            .map_err(|error| failure(&error, false, false))
+    }
+}
+
+pub(super) fn named_request<T, F: Future<Output = Result<T, Error>> + Send + 'static>(
+    inner: &Inner,
+    machine: &str,
+    request: impl FnOnce(ev_client::Transport) -> F + Send + 'static,
+) -> impl Future<Output = Result<T, RequestError>> + Send + 'static {
+    let routed = inner.registry.routed(machine);
+    async move {
+        let routed = named_route(routed)
+            .await?
+            .ok_or_else(|| RequestError::new("this server does not support named assistants"))?;
+        let reply = request(routed.transport.clone()).await;
+        check_named_route(&routed).map_err(|_| {
+            RequestError::Uncertain(
+                "machine connection changed during the request; reload before retrying".into(),
+            )
+        })?;
+        reply.map_err(|error| failure(&error, true, false))
+    }
+}
+
 pub(super) async fn create_volume_session(
     inner: Arc<Inner>,
     machine: Arc<str>,

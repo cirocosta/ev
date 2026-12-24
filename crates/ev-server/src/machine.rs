@@ -21,7 +21,7 @@ impl Cache {
         }
         let started = Instant::now();
         // read in place: an owned listing copies every summary.
-        let infos = app.sessions.list_shared()?;
+        let infos = app.sessions.list_legacy_shared()?;
         let loaded = app.sessions.loaded_shells();
         let groups = loaded
             .values()

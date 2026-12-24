@@ -544,7 +544,7 @@ fn rebuild(
     let now = chrono::Utc::now().fixed_offset();
     #[cfg(test)]
     let (started, now) = kept.clock.unwrap_or((started, now));
-    let infos = app.sessions.list_shared()?;
+    let infos = app.sessions.list_legacy_shared()?;
     // origins change rarely, and asking for them visits every session: a
     // rebuild asks only once one is due, or a directory has none yet.
     let refresh = |kept: &mut Kept| {

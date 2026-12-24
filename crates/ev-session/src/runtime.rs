@@ -228,6 +228,7 @@ impl Session {
                     return;
                 }
             };
+        owner.named_turn_sources = None;
         owner.observed_goal = None;
         owner.turn_goal = owner
             .state
@@ -264,6 +265,7 @@ impl Session {
                     owner = lock(&session.inner);
                 }
                 let _ = session.after_turn(&mut owner);
+                owner.named_turn_sources = None;
                 owner.cancel = None;
                 session.changed.notify_all();
                 // start_turn returns early only while cancel is set, so
@@ -610,15 +612,25 @@ impl Session {
                     | ev_tools::sessions::ANSWER
                     | ev_tools::sessions::ARCHIVE_PREVIEW
                     | ev_tools::sessions::ARCHIVE_APPLY => {
-                        !read_only && session["assistant"].is_object()
+                        !read_only && crate::assistant::is_standing(session)
                     }
                     // a subagent works for its parent, not for a person.
                     ev_tools::sessions::SCHEDULE => {
                         !read_only
                             && !session["parent"].is_object()
+                            && crate::schedules::check_manual_only(session).is_ok()
                             && self.config.schedules.is_some()
                     }
                     _ => true,
+                })
+                .map(|mut tool| {
+                    if tool.name == ev_tools::sessions::UPDATE && !crate::assistant::is_standing(session) {
+                        if let Some(properties) = tool.parameters["properties"].as_object_mut() {
+                            properties.remove("edits");
+                        }
+                        tool.description = "Save explicit metadata for this session. Omitted fields remain unchanged. A chat summary request is not authority to save metadata.".into();
+                    }
+                    tool
                 }),
         );
         if !pod && self.config.bugs.is_some() {
@@ -639,8 +651,12 @@ impl Session {
         let (session, conversation, records, repeated, notice, has_goal, working_goal, through) = {
             let owner = lock(&self.inner);
             let start = owner.state.conversation_start(target);
+            let mut description = owner.state.session.clone();
+            if let Some(frozen) = &owner.named_turn_sources {
+                description["instructions"] = json!(frozen.instructions);
+            }
             (
-                owner.state.session.clone(),
+                description,
                 owner.state.conversation_records(target),
                 start..owner.state.message_records.len(),
                 owner.state.repeated_skills(start),
@@ -755,7 +771,10 @@ impl Session {
         cancel: &AtomicBool,
     ) -> (Usage, Option<String>) {
         let compact = lock(&self.inner).compact_turn;
-        if let Err(error) = self.verify_workspace() {
+        if let Err(error) = self
+            .verify_workspace()
+            .and_then(|()| self.freeze_named_sources())
+        {
             return (Usage::default(), Some(error.to_string()));
         }
         let connection = if settings.provider.is_empty() {
@@ -850,9 +869,13 @@ impl Session {
         // each call sends the whole conversation; decode a record once.
         let mut decoded = RequestMessages::default();
         let tool_preambles = provider.supports_commentary_phase();
+        let named = lock(&self.inner).named_turn_sources.is_some();
         loop {
             if cancel.load(Ordering::Acquire) {
                 return (usage, None);
+            }
+            if named && let Err(error) = self.verify_named_project() {
+                return (usage, Some(error.to_string()));
             }
             if let Err(error) = self.steer() {
                 return (usage, Some(error.to_string()));
@@ -1213,8 +1236,18 @@ impl Session {
             .ok_or_else(|| SessionError::conflict("prompt requires an active turn"))?;
         // an unchanged prompt is not written again: a reader takes the latest
         // record at or before a turn, and sessions reach the journal's limit.
+        let sources = if scope == "compaction-summary" {
+            &[][..]
+        } else {
+            owner
+                .named_turn_sources
+                .as_ref()
+                .map_or(&[][..], |frozen| frozen.sources.as_slice())
+        };
         let previous = owner.state.view.prompt.as_ref().filter(|previous| {
-            *previous.instructions == *request.instructions && previous.scope == scope
+            *previous.instructions == *request.instructions
+                && previous.scope == scope
+                && previous.instruction_sources == sources
         });
         if previous.is_some_and(|previous| {
             texts.len() == previous.tools.len()
@@ -1226,6 +1259,9 @@ impl Session {
             return Ok(());
         }
         let mut prompt = json!({"turn":turn,"instructions":request.instructions,"scope":scope});
+        if !sources.is_empty() {
+            prompt["instruction_sources"] = json!(sources);
+        }
         prompt
             .as_object_mut()
             .expect("constructed prompt object")
@@ -1363,6 +1399,11 @@ impl Session {
                 self.activity("compacting");
             }
         };
+        let named = lock(&self.inner).named_turn_sources.is_some();
+        if named {
+            self.verify_named_project()?;
+            self.capture_prompt(&prefix, "system")?;
+        }
         let response = match provider.compact(&prefix, cancel, &mut shown) {
             Ok(response) => response,
             Err(error) if matches!(error.cause(), ev_provider::Error::Cancelled) => {
@@ -1380,6 +1421,10 @@ impl Session {
                     .last_input_in(records.start..start)
                     .map(|index| index - records.start);
                 let summary = summary::request(&prefix, checkpoints, latest_input, window)?;
+                if named {
+                    self.verify_named_project()?;
+                    self.capture_prompt(&summary, "compaction-summary")?;
+                }
                 let mut response =
                     provider
                         .complete(&summary, cancel, &mut shown)

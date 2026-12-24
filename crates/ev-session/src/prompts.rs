@@ -199,7 +199,11 @@ fn assistant(session: &Value, offers: impl Fn(&str) -> bool) -> String {
         return String::new();
     }
     let mut result = String::with_capacity(ASSISTANT.len());
-    ev_tools::codemode::append_guarded(&mut result, ASSISTANT, &offers);
+    if crate::assistant::is_standing(session) {
+        ev_tools::codemode::append_guarded(&mut result, ASSISTANT, &offers);
+    } else {
+        result.push_str("This is a named assistant's separate conversation. It is used manually and has no standing-assistant authority or schedules.");
+    }
     if let Some(previous) = session["assistant"]["previous"].as_str() {
         result.push_str("\n\nThis conversation goes on from session ");
         result.push_str(previous);

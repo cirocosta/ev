@@ -384,6 +384,8 @@ pub struct Prompt {
     pub turn: String,
     pub instructions: Arc<str>,
     pub scope: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub instruction_sources: Vec<InstructionSource>,
     #[serde(default, skip_serializing_if = "<[Opaque]>::is_empty")]
     pub tools: Arc<[Opaque]>,
 }
@@ -554,6 +556,13 @@ pub struct Session {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Assistant {
+    /// Omitted only for the legacy standing assistant.
+    #[serde(
+        deserialize_with = "crate::assistants::AssistantId::read_owner",
+        serialize_with = "crate::assistants::AssistantId::write_owner",
+        skip_serializing_if = "crate::assistants::AssistantId::is_default"
+    )]
+    pub owner: crate::assistants::AssistantId,
     /// From one.
     pub chapter: u64,
     /// The session of the chapter before this one.
