@@ -232,7 +232,12 @@ impl Desk {
                 tab.status = "";
             }
             tab.send_command(cx, id);
-            if !covered && let Some(node) = tab.viewport.and_then(|node| cx.geometry().get(node)) {
+            let node = tab.viewport.and_then(|node| cx.geometry().get(node));
+            // a hidden tab no longer declares the field that observes blur
+            if node.is_none() {
+                tab.editing_address = false;
+            }
+            if !covered && let Some(node) = node {
                 let rect = node.rect();
                 let clip = node.clip().intersect(rect);
                 if let Some(clip) = cx.geometry().native_browser_clip(clip) {

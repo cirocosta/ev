@@ -405,6 +405,51 @@ fn a_queued_tab_menu_close_keeps_its_resource_after_an_earlier_tab_vanishes() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn browser_navigation_updates_the_address_after_switching_tabs() {
+    use ev_host::{BrowserEvent, BrowserEventKind, BrowserId, BrowserNavigation, Event};
+
+    let address = |rig: &Rig| {
+        rig.script
+            .window(rig.window)
+            .unwrap()
+            .text_input()
+            .unwrap()
+            .text
+            .clone()
+    };
+
+    let mut rig = rig();
+    rig.click_label("Open view");
+    rig.pump();
+    rig.click_label("Browser");
+    let serial = rig.desk().views().shown.unwrap();
+    rig.click_label("Web address");
+    rig.type_text("draft.example");
+    assert_eq!(address(&rig), "draft.example");
+    rig.desk().open_home();
+    rig.nudge();
+    assert!(!shown(&rig, "Web address"));
+
+    let url = "https://example.com/next";
+    rig.send(Event::Browser(BrowserEvent {
+        id: BrowserId(serial),
+        kind: BrowserEventKind::Navigation(BrowserNavigation {
+            url: url.into(),
+            title: "Next page".into(),
+            loading: false,
+            can_go_back: true,
+            can_go_forward: false,
+        }),
+    }));
+    rig.pump();
+    rig.desk().show_view(serial);
+    rig.nudge();
+    rig.click_label("Web address");
+    assert_eq!(address(&rig), url);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn browser_opens_beside_its_session_and_closes_with_it() {
     let mut rig = rig();
     rig.click_label("Open view");
