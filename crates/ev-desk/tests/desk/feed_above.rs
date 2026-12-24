@@ -69,6 +69,8 @@ fn call(id: u64, fold: Fold) -> LiveRow {
         removed: 0,
         tests: None,
         process: None,
+        process_has_reports: false,
+        output_warning: false,
     };
     LiveRow {
         id: RowId(id),

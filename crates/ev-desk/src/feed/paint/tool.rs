@@ -115,36 +115,26 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         });
     }
     let timing = timing.join(" \u{b7} ");
-    // a process surface says where the process stands in the product's
-    // words, except that it ended well, which the quiet row already says
-    // (as on iOS); any other failure says why
     let failed = line.state == ToolState::Failed;
-    let reason = line.reason.as_deref().filter(|r| !r.is_empty());
-    let (status, tone) = match (line.process, reason) {
-        (Some(ProcessStatus::Completed), _) | (None, None) => (String::new(), slot::TEXT_DIM),
-        (Some(process), _) => (
-            process.label().into_owned(),
-            if matches!(process, ProcessStatus::Failed(_)) {
-                slots::FAILED
-            } else {
-                slot::TEXT_DIM
-            },
-        ),
-        (None, Some(reason)) => (
-            c.fit(reason, st.small, (right - at) * 0.4).into_owned(),
-            if failed {
-                slots::FAILED
-            } else {
-                slot::TEXT_DIM
-            },
-        ),
-    };
+    let shell = line.process_has_reports
+        || line.output_warning
+        || (line.process.is_some()
+            && (matches!(
+                line.state,
+                ToolState::Failed | ToolState::Interrupted | ToolState::Skipped
+            ) || matches!(
+                line.process,
+                Some(
+                    ProcessStatus::Failed(_)
+                        | ProcessStatus::Running
+                        | ProcessStatus::Awaiting
+                        | ProcessStatus::AwaitingApproval
+                )
+            )));
     // the verb in muted ink (the failure color when it failed), then the
     // hint, one space after it: a path in monospace, the rest in sans
     let verb_style = super::activity_text(&st, if failed { slots::FAILED } else { slot::TEXT });
     let space = c.width(" ", verb_style);
-    let verb_w = c.label(&line.verb, verb_style, at, text);
-    let hint_at = at + verb_w + space;
     let hint_style = if matches!(&*line.name, "read_file" | "write_file" | "edit_file") {
         super::activity_path(&st)
     } else {
@@ -156,52 +146,84 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         None => Cow::Borrowed(&*line.hint),
     };
     let suffix = count_suffix(&named);
+    let mut edge = right;
+    let verb = if shell {
+        let verb_w = c.width(&line.verb, verb_style);
+        let preview_w = suffix.map_or(0.0, |start| {
+            space + GAP + c.width(&named[start..], hint_style)
+        });
+        edge = shell_status(c, line, &timing, at, (verb_w, preview_w), text);
+        bounded_fit(c, &line.verb, verb_style, edge - at)
+    } else {
+        Cow::Borrowed(&*line.verb)
+    };
+    let hint_at = at + c.label(&verb, verb_style, at, text) + space;
     // the preview's count has priority when metadata would leave less
     // room than the count alone needs.
-    let keep_meta = match suffix {
-        Some(at) => {
-            let mut width = 0.0;
-            if !status.is_empty() {
-                width += c.width(&status, st.small) + GAP;
-            }
-            if !timing.is_empty() {
-                width += c.width(&timing, st.faint) + 8.0;
-            }
-            if line.added > 0 {
-                width += c.width(&format!("+{}", line.added), st.faint) + GAP;
-            }
-            if line.removed > 0 {
-                width += c.width(&format!("-{}", line.removed), st.faint) + 4.0;
-            }
-            width + c.width(&named[at..], hint_style) <= right - hint_at - GAP
-        }
-        None => true,
-    };
-    let edge = right_side(
-        c,
-        (if keep_meta { &status } else { "" }, tone),
-        if keep_meta { &timing } else { "" },
-        if keep_meta {
-            (line.added, line.removed)
+    if !shell {
+        let tone = if failed {
+            slots::FAILED
         } else {
-            (0, 0)
-        },
-        (right, text),
-    );
+            slot::TEXT_DIM
+        };
+        let status = match line.process {
+            Some(ProcessStatus::Completed) => Cow::Borrowed(""),
+            Some(process) => process.label(),
+            None => line.reason.as_deref().map_or(Cow::Borrowed(""), |reason| {
+                c.fit(reason, st.small, (right - at) * 0.4)
+            }),
+        };
+        let keep_meta = match suffix {
+            Some(at) => {
+                let mut width = 0.0;
+                if !status.is_empty() {
+                    width += c.width(&status, st.small) + GAP;
+                }
+                if !timing.is_empty() {
+                    width += c.width(&timing, st.faint) + 8.0;
+                }
+                if line.added > 0 {
+                    width += c.width(&format!("+{}", line.added), st.faint) + GAP;
+                }
+                if line.removed > 0 {
+                    width += c.width(&format!("-{}", line.removed), st.faint) + 4.0;
+                }
+                width + c.width(&named[at..], hint_style) <= right - hint_at - GAP
+            }
+            None => true,
+        };
+        edge = right_side(
+            c,
+            (if keep_meta { &status } else { "" }, tone),
+            if keep_meta { &timing } else { "" },
+            if keep_meta {
+                (line.added, line.removed)
+            } else {
+                (0, 0)
+            },
+            (right, text),
+        );
+    }
     let room = (edge - hint_at - GAP).max(0.0);
-    // a preview's count of what it leaves out (" · +2 more") is never
-    // cut: the body before it gives way
+    // keep the count whole, shortening the body first; if the count
+    // cannot fit at all, show only the body
     let hint = match suffix {
         Some(at) if c.width(&named, hint_style) > room => {
             let (body, count) = named.split_at(at);
-            let body_room = (room - c.width(count, hint_style)).max(0.0);
-            let body = if body_room >= c.width(crate::text::ELLIPSIS, hint_style) {
-                c.fit(body, hint_style, body_room)
+            let count_w = c.width(count, hint_style);
+            if count_w > room {
+                bounded_fit(c, body, hint_style, room)
             } else {
-                Cow::Borrowed("")
-            };
-            Cow::Owned(format!("{body}{count}"))
+                let body = bounded_fit(c, body, hint_style, room - count_w);
+                let combined = format!("{body}{count}");
+                if c.width(&combined, hint_style) <= room {
+                    Cow::Owned(combined)
+                } else {
+                    Cow::Borrowed(count)
+                }
+            }
         }
+        _ if shell => bounded_fit(c, &named, hint_style, room),
         _ => c.fit(&named, hint_style, room),
     };
     c.label(&hint, hint_style, hint_at, text);
@@ -210,6 +232,88 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         c.hit(rect, Hit::Fold);
     }
     top + LINE + bottom
+}
+
+/// Reserve critical status first. Otherwise give a whole preview count
+/// priority over metadata if it fits beside the verb.
+fn shell_status(
+    c: &mut Canvas,
+    line: &ToolLine,
+    timing: &str,
+    at: f32,
+    (verb_w, preview_w): (f32, f32),
+    y: f32,
+) -> f32 {
+    let st = c.st;
+    let critical = matches!(line.state, ToolState::Failed | ToolState::Interrupted)
+        || matches!(line.process, Some(ProcessStatus::Failed(_)));
+    let status = match (line.state, line.process) {
+        (ToolState::Interrupted, _) => Cow::Borrowed("Interrupted"),
+        (_, Some(p @ ProcessStatus::Failed(_))) => p.label(),
+        (ToolState::Failed, _) => Cow::Borrowed(line.reason.as_deref().unwrap_or("Failed")),
+        (ToolState::Skipped, _) => Cow::Borrowed(line.reason.as_deref().unwrap_or("Skipped")),
+        (_, Some(ProcessStatus::Completed)) if !line.process_has_reports => Cow::Borrowed(""),
+        (_, Some(p)) => p.label(),
+        (_, None) => Cow::Borrowed(""),
+    };
+    let mut edge = c.right();
+    let keep_preview = !critical && preview_w > 0.0 && verb_w + preview_w <= edge - at;
+    let reserve = if keep_preview {
+        verb_w + preview_w
+    } else {
+        0.0
+    };
+    let warning = "Check output";
+    let show_warning = line.output_warning
+        && c.width(warning, st.small)
+            + if status.is_empty() {
+                0.0
+            } else {
+                GAP + c.width(&status, st.small)
+            }
+            + reserve
+            + if keep_preview { GAP } else { 0.0 }
+            <= edge - at;
+    if show_warning {
+        edge -= c.label_right(warning, tint(st.small, slots::WAITING), edge, y) + GAP;
+    }
+    let status = if keep_preview {
+        if c.width(&status, st.small) + GAP <= edge - at - reserve {
+            status
+        } else {
+            Cow::Borrowed("")
+        }
+    } else {
+        bounded_fit(c, &status, st.small, edge - at)
+    };
+    if !status.is_empty() {
+        let tone = if critical {
+            slots::FAILED
+        } else {
+            slot::TEXT_DIM
+        };
+        edge -= c.label_right(&status, tint(st.small, tone), edge, y) + GAP;
+    }
+    if !timing.is_empty()
+        && c.width(timing, st.faint) + (verb_w + 48.0).max(reserve + 8.0) <= edge - at
+    {
+        edge -= c.label_right(timing, st.faint, edge, y) + 8.0;
+    }
+    edge
+}
+
+pub(super) fn bounded_fit<'a>(
+    c: &Canvas,
+    text: &'a str,
+    style: ev_draw::text::TextStyle,
+    room: f32,
+) -> Cow<'a, str> {
+    let fitted = c.fit(text, style, room);
+    if c.width(&fitted, style) <= room {
+        fitted
+    } else {
+        Cow::Borrowed("")
+    }
 }
 
 /// Where a hint's count of what it leaves out starts: the ` · +N more`

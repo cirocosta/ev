@@ -11,7 +11,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use ev_protocol::{ShellObservation, ShellProcess, ToolCallItem, Transcript};
+use ev_protocol::{ShellObservation, ShellOutput, ShellProcess, ToolCallItem, Transcript};
 use rustc_hash::FxHashMap;
 
 use super::model::{ProcessStatus, ToolState};
@@ -37,6 +37,8 @@ pub struct Surface<'a> {
     /// Output came before `tail`.
     pub omitted: bool,
     pub originals: bool,
+    /// Ordinal of one accepted observation with warning evidence.
+    pub warning: Option<usize>,
     /// The line of the call that started the process, when `originals`
     /// shows it: each report builds the rows again, and the line can cost
     /// a parse.
@@ -89,6 +91,7 @@ impl Previews {
                 tail: Cow::Owned(preview.tail),
                 omitted: preview.omitted,
                 originals: preview.originals,
+                warning: preview.warning,
                 line: preview.originals.then(line),
             };
         }
@@ -122,6 +125,7 @@ struct Preview {
     exit: Option<i64>,
     completed: bool,
     originals: bool,
+    warning: Option<usize>,
     line: Option<Arc<str>>,
     tail: String,
     omitted: bool,
@@ -135,7 +139,10 @@ impl Preview {
             *self = Self::default();
         }
         let added = &observations[self.used..];
-        for observation in added {
+        for (offset, observation) in added.iter().enumerate() {
+            if self.warning.is_none() && warns(observation) {
+                self.warning = Some(self.used + offset);
+            }
             if let Some(now) = observation.running {
                 self.running = Some(now);
                 self.completed |= !now;
@@ -153,7 +160,7 @@ impl Preview {
                 if observation.truncated {
                     self.append(GAP);
                 }
-                self.append(output(observation));
+                self.append(&output(observation));
             }
             _ => {
                 // only decode the suffix of a cold replay or an arriving batch.
@@ -214,6 +221,7 @@ impl Preview {
             tail: Cow::Borrowed(&self.tail),
             omitted: self.omitted,
             originals: self.originals,
+            warning: self.warning,
             line: self.line.clone(),
         }
     }
@@ -248,11 +256,49 @@ impl Surface<'_> {
     }
 }
 
-fn output(observation: &ShellObservation) -> &str {
+fn warns(observation: &ShellObservation) -> bool {
+    observation.output_warning
+        || observation
+            .output
+            .as_ref()
+            .and_then(|output| output.text_if_contains("warning"))
+            .is_some_and(|text| diagnostic_line(&text).is_some())
+}
+
+pub(super) fn diagnostic_line(text: &str) -> Option<&str> {
+    text.lines()
+        .map(str::trim_start)
+        .find(|line| diagnostic(line))
+}
+
+fn diagnostic(line: &str) -> bool {
+    if line.starts_with("warning:") {
+        return true;
+    }
+    if let Some((code, _)) = line
+        .strip_prefix("warning[")
+        .and_then(|s| s.split_once("]:"))
+    {
+        return !code.is_empty()
+            && code
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'));
+    }
+    // compiler locations end in a line or column number; named drivers
+    // and linkers can report warnings without a location.
+    line.split_once(": warning:").is_some_and(|(prefix, _)| {
+        matches!(prefix, "cc" | "gcc" | "clang" | "rustc" | "ld" | "ld.lld")
+            || prefix.rsplit_once(':').is_some_and(|(path, number)| {
+                !path.is_empty() && !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+            })
+    })
+}
+
+fn output(observation: &ShellObservation) -> Cow<'_, str> {
     observation
         .output
         .as_ref()
-        .map_or(UNAVAILABLE, |output| output.text())
+        .map_or(Cow::Borrowed(UNAVAILABLE), ShellOutput::uncached_text)
 }
 
 /// The last [`TAIL_BYTES`] of the outputs joined (with a marker where an
@@ -262,17 +308,17 @@ fn output(observation: &ShellObservation) -> &str {
 fn tail(observations: &[ShellObservation]) -> (String, bool) {
     // newest first: each report's output, then its gap marker, which
     // comes before the output in the joined text.
-    let mut parts: Vec<&str> = Vec::new();
+    let mut parts = Vec::new();
     let mut size = 0usize;
     let mut omitted = false;
     for (at, observation) in observations.iter().enumerate().rev() {
         let output = output(observation);
         if !output.is_empty() {
-            parts.push(output);
             size += output.len();
+            parts.push(output);
         }
         if observation.truncated {
-            parts.push(GAP);
+            parts.push(Cow::Borrowed(GAP));
             size += GAP.len();
         }
         if size >= TAIL_BYTES {
@@ -282,7 +328,7 @@ fn tail(observations: &[ShellObservation]) -> (String, bool) {
                         || earlier
                             .output
                             .as_ref()
-                            .is_none_or(|output| !output.text().is_empty())
+                            .is_none_or(|output| !output.is_empty())
                 });
             break;
         }
@@ -334,6 +380,37 @@ mod tests {
             exit_code,
             truncated,
         }
+    }
+
+    #[test]
+    fn only_explicit_recorded_warnings_count() {
+        for text in [
+            " warning: unused value",
+            "warning[E001]: unused value",
+            "src/lib.c:20:15: warning: unused value",
+            "ld: warning: object format",
+        ] {
+            assert!(
+                warns(&observation(1, Some(text), false, None, None)),
+                "{text}"
+            );
+        }
+        for text in [
+            "",
+            "stderr: ordinary progress",
+            "no warnings",
+            "logger: warning: reported by the example",
+            "warning[example prose]: not a diagnostic",
+        ] {
+            assert!(
+                !warns(&observation(1, Some(text), false, None, None)),
+                "{text}"
+            );
+        }
+        let mut partial = observation(1, None, true, None, None);
+        assert!(!warns(&partial));
+        partial.output_warning = true;
+        assert!(warns(&partial));
     }
 
     // the full-history status and tail fold, independent of the cached cursor.

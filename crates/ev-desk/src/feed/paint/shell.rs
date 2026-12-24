@@ -26,16 +26,14 @@ pub fn originals(c: &mut Canvas, head: &OriginalsHead) -> f32 {
     let (x, w) = (c.left, c.w);
     c.gutter_chevron(c.row.open(), x, (TOP, LABEL));
     let mut at = x + LEVEL;
-    at += c.label(
-        "Original observations",
-        tint(st.muted, slot::TEXT_DIM),
-        at,
-        TOP,
-    ) + 10.0;
+    let title_style = tint(st.muted, slot::TEXT_DIM);
+    let title = super::tool::bounded_fit(c, "Original observations", title_style, c.right() - at);
+    at += c.label(&title, title_style, at, TOP) + 10.0;
     let mut meta = super::fmt::count(u64::from(head.count), "observation", "observations");
     if head.hidden > 0 {
         let _ = write!(meta, " \u{b7} {} older not shown", head.hidden);
     }
+    let meta = super::tool::bounded_fit(c, &meta, st.small, c.right() - at);
     c.label(&meta, st.small, at, TOP);
     c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEIGHT + 4.0), Hit::Fold);
     HEIGHT

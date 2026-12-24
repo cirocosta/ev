@@ -1767,10 +1767,81 @@ fn index_of(list: &FeedList, pick: impl Fn(&FeedRow) -> bool) -> usize {
 }
 
 #[test]
-fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
-    use ev_live::row::model::{ProcessStatus, ToolLine};
+fn shell_activity_paints_completion_and_warning_ahead_of_optional_metadata() {
+    use ev_desk::staged_feed::{FeedWorld, journal};
+    use ev_ui::surface::Row as _;
+
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(
+        journal(FeedWorld::ShellActivity)
+            .text()
+            .lines()
+            .map(|line| Signal::Event(Box::new(serde_json::from_str::<Event>(line).unwrap()))),
+    );
+    let list = FeedList::new(
+        folder.snapshot(Duration::ZERO).rows,
+        Arc::new(Folds::default()),
+    );
+    let row = at(
+        &list,
+        index_of(
+            &list,
+            |r| matches!(r.body(), RowBody::Tool(t) if t.process.is_some()),
+        ),
+    );
     let bench = Bench::new();
-    let line = |process| ToolLine {
+    for width in [330.0, 900.0] {
+        let painted = bench.paint(&row, width, 1.0);
+        assert!(painted.has_text("Completed"), "{:?}", painted.texts());
+        assert!(painted.has_text("Check output"), "{:?}", painted.texts());
+        assert_eq!(
+            painted.has_text("8.2s"),
+            width > 330.0,
+            "{:?}",
+            painted.texts()
+        );
+        for place in painted.chunk.texts() {
+            assert!(place.origin.x >= 0.0 && place.origin.x + place.lines.size.w <= width);
+        }
+    }
+    let group = at(
+        &list,
+        index_of(&list, |r| matches!(r.body(), RowBody::Group(_))),
+    );
+    let mail = at(
+        &list,
+        index_of(&list, |r| matches!(r.body(), RowBody::Note(_))),
+    );
+    assert_eq!(mail.depth(), group.depth() + 1);
+    assert_eq!(
+        mail.depth(),
+        row.depth(),
+        "mail is a sibling of the command"
+    );
+    let painted = bench.paint(&mail, 900.0, 1.0);
+    assert!(painted.has_text("Mail from session bbbbbbbbbbbb"));
+    assert!(painted.has_text("The dependency checks passed."));
+
+    let head = index_of(&list, |r| matches!(r.body(), RowBody::Originals(_)));
+    assert!(
+        bench
+            .paint(&at(&list, head), 900.0, 1.0)
+            .has_text("43 observations · 10 older not shown")
+    );
+    assert!(
+        bench
+            .paint(&at(&list, head + 1), 900.0, 1.0)
+            .has_text("Check output")
+    );
+    assert!(
+        bench
+            .paint(&at(&list, head + 2), 900.0, 1.0)
+            .has_text("warning: unused variable")
+    );
+}
+
+fn process_line(process: Option<ev_live::row::ProcessStatus>) -> ev_live::row::ToolLine {
+    ev_live::row::ToolLine {
         name: "shell".into(),
         verb: "Ran".into(),
         hint: "cargo test".into(),
@@ -1782,7 +1853,15 @@ fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
         removed: 0,
         tests: None,
         process,
-    };
+        process_has_reports: false,
+        output_warning: false,
+    }
+}
+
+#[test]
+fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
+    use ev_live::row::ProcessStatus;
+    let bench = Bench::new();
     for (status, words) in [
         (ProcessStatus::Failed(101), "Failed \u{b7} exit 101"),
         (ProcessStatus::Running, "Running when last observed"),
@@ -1795,7 +1874,7 @@ fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
                 rev: 1,
                 depth: 1,
                 fold: Fold::Closed,
-                body: Arc::new(RowBody::Tool(line(Some(status)))),
+                body: Arc::new(RowBody::Tool(process_line(Some(status)))),
             },
             false,
             false,
@@ -1821,7 +1900,9 @@ fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
             rev: 1,
             depth: 1,
             fold: Fold::Closed,
-            body: Arc::new(RowBody::Tool(line(Some(ProcessStatus::Failed(101))))),
+            body: Arc::new(RowBody::Tool(process_line(Some(ProcessStatus::Failed(
+                101,
+            ))))),
         },
         false,
         false,
@@ -1833,15 +1914,119 @@ fn a_process_surface_says_where_the_process_stands_unless_it_completed() {
         1,
         "{texts:?}"
     );
-    // a process that ended well says nothing at the right, as on iOS: the
-    // quiet row is the success
+}
+
+#[test]
+fn one_shot_process_activity_stays_inside_narrow_rows() {
+    use ev_live::row::ProcessStatus;
+    let bench = Bench::new();
+    for (process, state, verb, label) in [
+        (
+            ProcessStatus::Running,
+            ToolState::Background,
+            "Started experiment:",
+            "Running when last observed",
+        ),
+        (
+            ProcessStatus::Awaiting,
+            ToolState::Running,
+            "Requested command",
+            "Awaiting observation",
+        ),
+    ] {
+        let mut line = process_line(Some(process));
+        line.state = state;
+        line.verb = verb.into();
+        line.duration_ms = Some(12_000);
+        let row = FeedRow::standalone(
+            ev_live::Row {
+                id: ev_live::RowId(1),
+                rev: 1,
+                depth: 2,
+                fold: Fold::Closed,
+                body: Arc::new(RowBody::Tool(line)),
+            },
+            false,
+            false,
+            ev_desk::feed::model::Next::Other,
+        );
+        let width = 216.0;
+        let (left, content) = ev_desk::feed::paint::column(width);
+        let narrow = bench.paint(&row, width, 1.0);
+        assert!(narrow.has_text("…"), "{:?}", narrow.texts());
+        assert!(!narrow.has_text("12s"));
+        for place in narrow.chunk.texts() {
+            let right = place.origin.x + place.lines.size.w;
+            assert!(
+                place.origin.x >= left && right <= left + content + 0.5,
+                "right edge {right}: {:?}",
+                narrow.texts()
+            );
+        }
+        assert_eq!(
+            bench.paint(&row, 440.0, 1.0).ink_of(label),
+            Some(ev_draw::color::Paint::indexed(ev_ui::slot::TEXT_DIM))
+        );
+    }
+}
+
+#[test]
+fn shell_activity_prioritizes_failure_and_interruption_at_narrow_widths() {
+    use ev_live::row::ProcessStatus;
+    let bench = Bench::new();
+    for (process, state, expected) in [
+        (
+            ProcessStatus::Failed(101),
+            ToolState::Failed,
+            "Failed · exit 101",
+        ),
+        (
+            ProcessStatus::Completed,
+            ToolState::Interrupted,
+            "Interrupted",
+        ),
+    ] {
+        let mut line = process_line(Some(process));
+        line.state = state;
+        line.process_has_reports = true;
+        line.output_warning = true;
+        let row = FeedRow::standalone(
+            ev_live::Row {
+                id: ev_live::RowId(1),
+                rev: 1,
+                depth: 1,
+                fold: Fold::Closed,
+                body: Arc::new(RowBody::Tool(line)),
+            },
+            false,
+            false,
+            ev_desk::feed::model::Next::Other,
+        );
+        let narrow = bench.paint(&row, 270.0, 1.0);
+        assert_eq!(
+            narrow.ink_of(expected),
+            Some(ev_draw::color::Paint::indexed(
+                ev_desk::theme::slots::FAILED
+            )),
+            "{:?}",
+            narrow.texts()
+        );
+        assert!(!narrow.has_text("Completed"));
+        for place in narrow.chunk.texts() {
+            assert!(place.origin.x >= 0.0 && place.origin.x + place.lines.size.w <= 270.0);
+        }
+        let wide = bench.paint(&row, 900.0, 1.0);
+        assert!(wide.has_text("Check output"));
+        assert!(!wide.has_text("Completed"));
+    }
+    // a clean one-shot that ended well needs no status at the right
     let completed = FeedRow::standalone(
         ev_live::Row {
             id: ev_live::RowId(1),
             rev: 1,
             depth: 1,
             fold: Fold::Closed,
-            body: Arc::new(RowBody::Tool(line(Some(ProcessStatus::Completed)))),
+            body: Arc::new(RowBody::Tool(process_line(Some(ProcessStatus::Completed)))),
         },
         false,
         false,

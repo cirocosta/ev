@@ -433,6 +433,10 @@ pub struct ToolLine {
     /// every report the session holds of it. The call's detail rows are
     /// then the process's one surface (see [`OutputKind::Terminal`]).
     pub process: Option<ProcessStatus>,
+    /// The process has accepted observations from calls besides its origin.
+    pub process_has_reports: bool,
+    /// Recorded warning evidence on this process or original observation.
+    pub output_warning: bool,
 }
 
 /// Where a shell process stands, in the product's words (`label`).

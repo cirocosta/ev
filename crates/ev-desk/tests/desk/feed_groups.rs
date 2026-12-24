@@ -170,7 +170,7 @@ fn merged_shell_reports_count_as_calls_but_a_diff_does_not() {
         .map(|r| r.id.0)
         .collect();
     assert_eq!(tools.len(), 1);
-    assert!(groups[0].has("Ran 2 commands"));
+    assert!(groups[0].has("Ran a command, made a shell control call"));
     assert!(screen::row(&mut rig, tools[0]).is_none());
     click_on(&mut rig, group, Hit::Fold);
     assert!(screen::row(&mut rig, tools[0]).is_some_and(|r| r.has("cargo test")));

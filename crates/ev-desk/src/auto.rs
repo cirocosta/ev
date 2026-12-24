@@ -343,6 +343,10 @@ const SHELL: World = World {
     staged: Staging::Shell,
     ..MESSAGES
 };
+const SHELL_ACTIVITY: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::ShellActivity),
+    ..MESSAGES
+};
 /// Images and a file attached to messages.
 const ATTACHMENTS: World = World {
     staged: Staging::Attachments,
@@ -714,6 +718,8 @@ enum Pose {
     Compact,
     /// The failed group in the activity fixture, opened individually.
     ActivityGroupOpen,
+    /// The work group open with the first process still folded.
+    ShellFolded,
     /// The merged shell surface of the first process opened: its status,
     /// its command and the preview of its output.
     ShellOpen,
@@ -1003,6 +1009,24 @@ static SHOTS: &[Shot] = &[
     shot("33-shell-open-light", SHELL, false, Pose::ShellOpen),
     shot("34-shell-open-dark", SHELL, true, Pose::ShellOpen),
     shot("35-shell-originals-dark", SHELL, true, Pose::ShellOriginals),
+    shot(
+        "shell-activity-folded-light",
+        SHELL_ACTIVITY,
+        false,
+        Pose::ShellFolded,
+    ),
+    shot(
+        "shell-activity-expanded-light",
+        SHELL_ACTIVITY,
+        false,
+        Pose::ShellOpen,
+    ),
+    shot(
+        "shell-activity-early-original-dark",
+        SHELL_ACTIVITY,
+        true,
+        Pose::ShellOriginals,
+    ),
     shot("36-attachments-light", ATTACHMENTS, false, Pose::Top),
     shot("37-attachments-dark", ATTACHMENTS, true, Pose::Top),
     shot("38-preview-dark", ATTACHMENTS, true, Pose::Preview(false)),
@@ -2769,7 +2793,9 @@ impl Auto {
                     feed.view().surface_mut().scroll_to_top();
                 }
             }
-            Pose::ShellOpen | Pose::ShellOriginals => Self::open_shell(desk, pose),
+            Pose::ShellFolded | Pose::ShellOpen | Pose::ShellOriginals => {
+                Self::show_shell(desk, pose);
+            }
             Pose::Preview(_) => {
                 let item = desk.feed().and_then(|feed| {
                     let key = feed.key();
@@ -2972,10 +2998,9 @@ impl Auto {
             .nth(n)
     }
 
-    /// Opens the first shell surface (a call that started a process), and
-    /// for the second pose its original observations too, and puts the
-    /// view on the turn.
-    fn open_shell(desk: &mut Desk, pose: Pose) {
+    /// Reveals the first shell surface, optionally opening the call and
+    /// its original observations, and puts the view on the turn.
+    fn show_shell(desk: &mut Desk, pose: Pose) {
         let Some(feed) = desk.feed() else {
             return;
         };
@@ -2987,9 +3012,11 @@ impl Auto {
         let Some(call) = call else {
             return;
         };
-        if feed.fold_open(call) == Some(false) {
+        feed.open_to(call);
+        if !matches!(pose, Pose::ShellFolded) && feed.fold_open(call) == Some(false) {
             feed.toggle(call);
         }
+        let mut top = call.saturating_sub(2);
         if matches!(pose, Pose::ShellOriginals) {
             let head = (call..rows.len()).find(|&i| {
                 rows.get(i)
@@ -2999,15 +3026,25 @@ impl Auto {
                 if feed.fold_open(head) == Some(false) {
                     feed.toggle(head);
                 }
-                // the second observation (the first is the call itself)
-                // opens too, with its output
-                let poll = (head + 1..rows.len()).find(|&i| {
-                    rows.get(i).is_some_and(|r| {
-                        r.fold == ev_live::Fold::Closed
-                            && matches!(&*r.body, RowBody::Tool(_))
-                            && r.depth > rows.get(head).map_or(0, |h| h.depth)
-                    })
+                let depth = rows.get(head).map_or(0, |h| h.depth);
+                let originals = || {
+                    (head + 1..rows.len())
+                        .map_while(|i| rows.get(i).filter(|r| r.depth > depth).map(|r| (i, r)))
+                };
+                let warning = originals().find(|(_, r)| {
+                    r.fold == ev_live::Fold::Closed
+                        && matches!(&*r.body, RowBody::Tool(t) if t.output_warning)
                 });
+                if warning.is_some() {
+                    top = head;
+                }
+                let poll = warning
+                    .or_else(|| {
+                        originals().find(|(_, r)| {
+                            r.fold == ev_live::Fold::Closed && matches!(&*r.body, RowBody::Tool(_))
+                        })
+                    })
+                    .map(|(i, _)| i);
                 if let Some(poll) = poll
                     && feed.fold_open(poll) == Some(false)
                 {
@@ -3015,7 +3052,6 @@ impl Auto {
                 }
             }
         }
-        let top = call.saturating_sub(2);
         if let Some(id) = rows.get(top).map(|r| r.id.0) {
             feed.view()
                 .surface_mut()

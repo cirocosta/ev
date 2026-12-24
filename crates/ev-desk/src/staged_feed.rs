@@ -133,6 +133,8 @@ pub enum FeedWorld {
     Tools,
     /// Shell calls whose lines preview their scripts.
     Shell,
+    /// One completed command with a warning older than the originals window.
+    ShellActivity,
     /// Activity groups and thoughts.
     Groups,
     /// Missing credentials on a prompt and a compaction request.
@@ -155,6 +157,7 @@ pub fn journal(world: FeedWorld) -> Journal {
         FeedWorld::Answers => answers(),
         FeedWorld::Tools => tools(),
         FeedWorld::Shell => shell(),
+        FeedWorld::ShellActivity => shell_activity(),
         FeedWorld::Groups => groups(),
         FeedWorld::Credentials => credentials(),
         FeedWorld::Approvals => approvals(),
@@ -171,6 +174,7 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         FeedWorld::Answers => ("Answers", SessionStatus::Running),
         FeedWorld::Tools => ("Tool calls", SessionStatus::Running),
         FeedWorld::Shell => ("Shell previews", SessionStatus::Idle),
+        FeedWorld::ShellActivity => ("Shell activity (synthetic)", SessionStatus::Idle),
         FeedWorld::Groups => ("Activity groups", SessionStatus::Running),
         FeedWorld::Credentials => ("Connection key recovery", SessionStatus::Idle),
         FeedWorld::Approvals => ("Approval states (synthetic)", SessionStatus::Running),
@@ -184,11 +188,72 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         FeedWorld::Turns
         | FeedWorld::Tools
         | FeedWorld::Shell
+        | FeedWorld::ShellActivity
         | FeedWorld::Groups
         | FeedWorld::Credentials
         | FeedWorld::Questions
         | FeedWorld::McpApprovals => (staged, key),
     }
+}
+
+fn shell_activity() -> Journal {
+    let mut j = Journal::new(Value::Null);
+    j.push(1, "turn.start", json!({"id": "t1"}));
+    j.push(
+        1,
+        "message",
+        json!({"role": "user", "text": "Verify the workspace build.", "input": ""}),
+    );
+    let result = |running: bool, exit: Option<i64>, output: &str| json!({"text": json!({"id": "verify", "running": running, "exit_code": exit, "output": output}).to_string(), "run": {"start": at(2), "duration_ms": 8200}});
+    j.call(
+        2,
+        "verify",
+        "shell",
+        json!({"action": "run", "command": "cargo check --workspace --all-targets"}),
+        result(true, None, ""),
+    );
+    j.push(
+        3,
+        "mail",
+        json!({"id": "worker-reply", "key": "build", "from": {"session": "b".repeat(32)},
+            "to": {"session": ID}, "text": "The dependency checks passed."}),
+    );
+    j.push(
+        3,
+        "message",
+        json!({"role": "user", "mail": "worker-reply", "text": "The dependency checks passed."}),
+    );
+    let args = json!({"action": "poll", "id": "verify"});
+    j.call(
+        4,
+        "warning",
+        "shell",
+        args.clone(),
+        result(
+            true,
+            None,
+            "src/verify.rs:18:9: warning: unused variable `summary`\n",
+        ),
+    );
+    let batch = "    Checking workspace dependency (synthetic build output)\n".repeat(22);
+    for n in 0..40 {
+        j.call(
+            6 + n * 2,
+            &format!("poll-{n}"),
+            "shell",
+            args.clone(),
+            result(true, None, if n % 2 == 0 { "" } else { &batch }),
+        );
+    }
+    j.call(
+        86,
+        "exit",
+        "shell",
+        args,
+        result(false, Some(0), "    Finished `dev` profile\n"),
+    );
+    j.push(88, "turn.end", json!({"id": "t1", "status": "done"}));
+    j
 }
 
 fn turns() -> Journal {

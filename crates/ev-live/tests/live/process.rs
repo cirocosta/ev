@@ -464,6 +464,99 @@ fn a_cut_or_missing_output_leaves_a_marker_in_the_joined_text() {
 }
 
 #[test]
+fn shell_activity_keeps_an_early_diagnostic_after_quiet_and_output_polls() {
+    let mut journal = Journal::new();
+    journal.turn("t1");
+    journal.start("run", "cargo check --workspace");
+    journal.observe("run", "job", true, None, "");
+    let started = journal.snap();
+    let id = tools(&started)[0].0.id;
+    journal.poll("early", "job");
+    let warning = "src/main.rs:8:5: warning: unused value\n";
+    let late_output = format!(
+        "head\n{}{warning}{}",
+        "λ".repeat(10_001) + "\n",
+        "quiet\n".repeat(3000)
+    );
+    journal.observe("early", "job", true, None, &late_output);
+    let early = journal.snap();
+    let original = |snap: &SessionSnap| {
+        let rows = rows(snap);
+        rows.windows(2)
+            .find_map(|pair| match (&*pair[0].body, &*pair[1].body) {
+                (RowBody::Tool(line), RowBody::Output(o))
+                    if line.output_warning
+                        && o.kind == OutputKind::Result
+                        && o.source.contains(warning) =>
+                {
+                    assert!(o.source.starts_with("head\n"));
+                    assert!(o.source.contains("[Output gap:"));
+                    assert!(o.source.len() <= 20_000);
+                    Some(pair[0].id)
+                }
+                _ => None,
+            })
+    };
+    let early_id = original(&early).expect("original warning");
+    let output = "checking package\n".repeat(80);
+    for n in 0..40 {
+        let call = format!("p{n}");
+        journal.poll(&call, "job");
+        journal.observe(
+            &call,
+            "job",
+            true,
+            None,
+            if n % 2 == 0 { "" } else { &output },
+        );
+        let snap = journal.snap();
+        assert_eq!(tools(&snap).len(), 1);
+        assert_eq!(tools(&snap)[0].0.id, id);
+        assert_eq!(tools(&snap)[0].1.process, Some(ProcessStatus::Running));
+    }
+    journal.poll("last", "job");
+    journal.observe("last", "job", false, Some(0), "Finished\n");
+    let snap = journal.snap();
+    assert_eq!(tools(&snap).len(), 1);
+    assert_eq!(tools(&snap)[0].0.id, id);
+    assert_eq!(tools(&snap)[0].1.process, Some(ProcessStatus::Completed));
+    assert!(!kept(&snap).contains(warning));
+    assert!(dumped(&snap).contains("omitted"));
+    assert_eq!(original(&snap), Some(early_id));
+    assert!(tools(&snap)[0].1.process_has_reports);
+    assert!(tools(&snap)[0].1.output_warning);
+    let copied = journal
+        .folder
+        .shell_transcript(id)
+        .expect("copy transcript");
+    assert!(copied.transcript.contains(warning));
+    let group = snap
+        .rows
+        .iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Group(group) => Some(group),
+            _ => None,
+        })
+        .expect("work disclosure");
+    assert_eq!(group.calls, 43);
+    assert_eq!(&*group.label, "Ran a command, made 42 shell control calls");
+    assert!(
+        snap.rows
+            .iter()
+            .any(|r| matches!(&*r.body, RowBody::Originals(h) if (h.count, h.hidden) == (43, 10)))
+    );
+    let mut cold = Folder::new(Arc::from("s"));
+    cold.apply(journal.history);
+    let cold = cold.snapshot(Duration::ZERO);
+    let cold_tools = tools(&cold);
+    assert_eq!(cold_tools[0].0.id, id);
+    assert!(cold_tools[0].1.process_has_reports);
+    assert!(cold_tools[0].1.output_warning);
+    assert_eq!(original(&cold), Some(early_id));
+    assert_eq!(dumped(&cold), dumped(&snap));
+}
+
+#[test]
 fn the_original_observations_are_folded_rows_of_each_call() {
     let mut journal = Journal::new();
     journal.turn("t1");

@@ -824,6 +824,8 @@ fn build_tool(
         removed,
         tests,
         process: surface.as_ref().map(|s| s.status),
+        process_has_reports: surface.as_ref().is_some_and(|s| s.originals),
+        output_warning: surface.as_ref().is_some_and(|s| s.warning.is_some()),
     };
     out.insert(start, piece(0, 0, fold, RowBody::Tool(line)));
     let mut built = Built::new(id, class, out, start);
@@ -843,7 +845,11 @@ fn build_tool(
 
 fn call_contrib(tool: &ToolCallItem, state: ToolState) -> Contrib {
     let result = tool.result.as_ref();
-    let mut contrib = Contrib::call(&tool.call.name, result.is_some_and(|r| r.skipped));
+    let mut contrib = Contrib::call(
+        &tool.call.name,
+        tools::argument(&tool.call, "action"),
+        result.is_some_and(|r| r.skipped),
+    );
     contrib.failed = tools::failed(state);
     contrib.run = result.and_then(tools::run_span);
     contrib.live = matches!(state, ToolState::Running | ToolState::Background);

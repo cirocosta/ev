@@ -4,13 +4,13 @@ synthetic-te  Synthetic terminal study — replay recorded shell observations. N
 v [turn] Turn 1  done  12:00:00  "Synthetic terminal study — replay recorded shell observations. Nothing here is executed."
     [user p] Synthetic terminal study — replay recorded shell observations. Nothing here is executed.
     [ans p] One process, one terminal. New output will append here without exposing the polling calls.
-  v [group] Ran 2 commands  1 call failed
+  v [group] Ran a command, made a shell control call  1 call failed
     > [tool] Ran cargo test -p terminal-study -- --nocapture  32 lines  [Failed · exit 101]  (failed: exit 101)
     [ans p] The command is still running. This explanation stays in the feed while its output updates above.
     [end] done  Worked for 0.0s  0 in / 0 out
 v [turn] Turn 2  done  12:00:00  "Continue following that same process. This is a second synthetic turn."
     [user p] Continue following that same process. This is a second synthetic turn.
-  v [group] Ran 5 commands  27 tests, 1 failed  2 calls failed
+  v [group] Made 4 shell control calls, ran a command  27 tests, 1 failed  2 calls failed
     > [tool] Ran printf "Independent synthetic process\n"  1 lines  [Completed]
     v [tool] Checked command poll sh-demo  3 lines  27 tests, 1 failed  (failed: exit 101)
       v [tests] Ran 27 tests, 1 failed  (cargo)

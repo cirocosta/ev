@@ -14,13 +14,14 @@ use super::model::{Fold, GroupHead};
 use super::tools::{count_tests, plural};
 
 /// How many nouns activity counts tell apart.
-const NOUNS: usize = 14;
+const NOUNS: usize = 15;
 /// The parts a tally keeps before it sums the rest.
 const PARTS: usize = 3;
 
 /// The index of a tool's noun, in the order of [`NOUN_WORDS`].
-fn noun_index(name: &str) -> u8 {
+fn noun_index(name: &str, action: &str) -> u8 {
     match name {
+        "shell" | "experiment" if matches!(action, "poll" | "stop" | "list") => 14,
         "shell" => 0,
         "read_file" => 1,
         "write_file" | "edit_file" => 2,
@@ -56,12 +57,13 @@ const NOUN_WORDS: [(&str, &str); NOUNS] = [
     ("called an MCP tool", "called {} MCP tools"),
     ("updated the plan", "updated the plan {} times"),
     ("used a tool", "used {} tools"),
+    ("made a shell control call", "made {} shell control calls"),
 ];
 
 /// Which kinds a long run names, lowest first, in the order of
 /// [`NOUN_WORDS`]. A program comes after what it called, which the run
 /// counts too: "ran a program" alone says little.
-const RANK: [u8; NOUNS] = [1, 4, 0, 6, 5, 2, 6, 6, 3, 6, 6, 3, 7, 5];
+const RANK: [u8; NOUNS] = [1, 4, 0, 6, 5, 2, 6, 6, 3, 6, 6, 3, 7, 5, 8];
 
 /// What one item adds to its group.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -101,10 +103,10 @@ impl Contrib {
     }
 
     /// A call's share.
-    pub fn call(name: &str, skipped: bool) -> Self {
+    pub fn call(name: &str, action: &str, skipped: bool) -> Self {
         Self {
             kind: Member::Call,
-            noun: noun_index(name),
+            noun: noun_index(name, action),
             shell: matches!(name, "shell" | "experiment"),
             skipped,
             ..Self::default()

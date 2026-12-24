@@ -15,7 +15,7 @@ v [turn] Turn 1  done  10:00:00  "Investigate the timeline renderer and improve 
     [end] done  Worked for 42s  36.0k in / 1.2k out  src/timeline.rs +1 -1
 v [turn] Turn 2  done  10:04:42  "Inspect the build result, repair the regression, and rerun verification."
     [user p] Inspect the build result, repair the regression, and rerun verification.
-  v [group] Ran 2 commands, made an edit  12 tests, 1 failed  1 call failed  +12 -6  19s  (running)
+  v [group] Made a shell control call, made an edit, ran a command  12 tests, 1 failed  1 call failed  +12 -6  19s  (running)
     v [tool] Checked command poll sh-build  2.0s  2 lines  12 tests, 1 failed  (failed: exit 101)
       v [tests] Ran 12 tests, 1 failed  (cargo)
         v [test-file] timeline-study  12 tests, 1 failed

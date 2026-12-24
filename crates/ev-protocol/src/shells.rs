@@ -536,16 +536,47 @@ impl ShellOutput {
         })
     }
 
-    pub fn text(&self) -> &str {
+    fn borrowed_text(&self) -> Option<&str> {
         if let Some(text) = self.text.get() {
-            return text;
+            return Some(text);
         }
         let inner = &self.json[1..self.json.len() - 1];
-        if !inner.contains('\\') {
-            return inner;
+        (!inner.contains('\\')).then_some(inner)
+    }
+
+    pub fn text(&self) -> &str {
+        self.borrowed_text().unwrap_or_else(|| {
+            self.text
+                .get_or_init(|| serde_json::from_str(&self.json).unwrap_or_default())
+        })
+    }
+
+    /// Read output without retaining a decoded copy of its journal text.
+    pub fn uncached_text(&self) -> Cow<'_, str> {
+        self.borrowed_text().map_or_else(
+            || Cow::Owned(serde_json::from_str(&self.json).unwrap_or_default()),
+            Cow::Borrowed,
+        )
+    }
+
+    /// Read output without caching, skipping JSON decode when possible.
+    pub fn text_if_contains(&self, needle: &str) -> Option<Cow<'_, str>> {
+        // Ordinary JSON escapes cannot produce an ASCII letter other than
+        // via a Unicode escape, and from_json already decodes those.
+        if self.text.get().is_none()
+            && needle.bytes().all(|b| b.is_ascii_alphabetic())
+            && !self.json.contains(needle)
+        {
+            return None;
         }
+        let text = self.uncached_text();
+        text.contains(needle).then_some(text)
+    }
+
+    pub fn is_empty(&self) -> bool {
         self.text
-            .get_or_init(|| serde_json::from_str(&self.json).unwrap_or_default())
+            .get()
+            .map_or(self.json.as_ref() == "\"\"", String::is_empty)
     }
 }
 
@@ -587,6 +618,32 @@ impl std::fmt::Debug for ShellOutput {
 #[cfg(test)]
 mod output_tests {
     use super::ShellOutput;
+
+    #[test]
+    fn scanning_shell_output_does_not_fill_the_decode_cache() {
+        for (json, expected) in [
+            (r#""quiet\nprogress""#, None),
+            (
+                r#""quiet\nwarning: unused""#,
+                Some("quiet\nwarning: unused"),
+            ),
+        ] {
+            let output = ShellOutput::from_json(json).unwrap();
+            assert_eq!(output.text_if_contains("warning").as_deref(), expected);
+            assert!(!output.is_empty());
+            assert!(output.text.get().is_none());
+            assert_eq!(
+                output.uncached_text(),
+                serde_json::from_str::<String>(json).unwrap()
+            );
+            assert!(output.text.get().is_none());
+        }
+        let escaped = ShellOutput::from_json(r#""\u0077arning: unused""#).unwrap();
+        assert_eq!(
+            escaped.text_if_contains("warning").as_deref(),
+            Some("warning: unused")
+        );
+    }
 
     /// Outputs read as `serde_json` reads them, and those it rejects are
     /// rejected.
