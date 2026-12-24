@@ -1464,6 +1464,7 @@ impl Review {
     }
 
     fn pick_file(&mut self, index: usize) {
+        self.initial_file = None;
         self.patch.selected = index;
         self.patch.jump = Some(index);
     }
@@ -2008,5 +2009,57 @@ impl Desk {
             cx.request_frame();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picking_a_file_cancels_a_jump_to_a_missing_file() {
+        let changed = |path: &str| WorktreeFile {
+            group: ChangeGroup::Unstaged,
+            file: File {
+                path: path.into(),
+                status: ev_protocol::git_review::FileStatus::Modified,
+                added: 1,
+                removed: 0,
+                binary: false,
+                unreadable_path: false,
+                mode: None,
+            },
+        };
+        let shaper: Arc<dyn ev_draw::text::Shaper> = Arc::new(ev_draw::text::FixedShaper);
+        let atlas = ev_draw::atlas::Atlas::default();
+        let arena =
+            ev_draw::arena::Arena::new(Arc::new(ev_draw::arena::HeapBlocks::new()), 1 << 16);
+        let context = Context {
+            pool: Arc::new(ev_ui::surface::Pool::inline(
+                Arc::clone(&shaper),
+                atlas.clone(),
+                arena.clone(),
+            )),
+            shaper,
+            shapes: Arc::new(ev_draw::text::ShapeCache::new(0)),
+            atlas,
+            arena,
+            scale: 1.0,
+            waker: ev_host::Waker::new(Arc::default(), Arc::new(|| {})),
+            appearance: ev_host::Appearance::Dark,
+        };
+        let mut review = Review::new(&context, "fixture".into(), "/w".into(), None);
+        review.worktree = Some(WorktreeSide::Unstaged);
+        review.accept_worktree(Time::default(), &[changed("a"), changed("b")]);
+        review.read_file("c".into());
+        review.pick_file(1);
+        assert_eq!(review.patch.jump, Some(1));
+
+        review.accept_worktree(Time::default(), &[changed("a"), changed("b"), changed("c")]);
+        assert_ne!(
+            review.patch.jump,
+            Some(2),
+            "the old file request was superseded"
+        );
     }
 }
