@@ -725,7 +725,10 @@ impl Desk {
             }
         }
         waiting.sort_by_key(|(rank, updated, _)| (*rank, std::cmp::Reverse(*updated)));
-        let current = self.tabs.active_tab().map(|t| t.key.clone());
+        let current = self.tabs.active_tab().map(|tab| {
+            snap.session(&tab.key)
+                .map_or_else(|| tab.key.clone(), |summary| snap.top(summary).key.clone())
+        });
         let at = current
             .as_ref()
             .and_then(|key| waiting.iter().position(|(_, _, k)| k == key));

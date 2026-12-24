@@ -310,16 +310,16 @@ impl super::DirectorySnap {
     /// rows already cover every eligible top session. Otherwise visit
     /// the path-ordered full tree once, without collecting all its rows.
     pub fn visit_unfiltered(&self, mut visit: impl FnMut(&SidebarRow)) {
-        if !self.filter.narrows() {
-            for row in self.shown.iter() {
-                visit(row);
-            }
-        } else {
+        if self.filter.narrows() {
             let filter = Filter {
                 hide_closed: self.filter.hide_closed,
                 ..Filter::default()
             };
             visit_rows(self.rows.iter(), &filter, |row| visit(&row));
+        } else {
+            for row in &self.shown {
+                visit(row);
+            }
         }
     }
 }
