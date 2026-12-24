@@ -373,3 +373,54 @@ fn a_thought_is_closed_by_default_and_says_how_it_went() {
     click_on(&mut rig, thoughts[0].1, Hit::Fold);
     assert!(text_shown(&mut rig), "a click opens it");
 }
+
+#[test]
+fn a_group_that_forms_around_an_opened_call_is_open() {
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    j.call(
+        1,
+        "a",
+        "shell",
+        json!({"command": "ls"}),
+        json!({"text": "uniqueoutput"}),
+    );
+    let (mut rig, bus) = Rig::with_bus(&j.text());
+    rig.settle("drawn", |desk| {
+        desk.feed()
+            .is_some_and(|feed| feed.view().layout().is_some() && !feed.snapshot().rows.is_empty())
+    });
+    rig.nudge();
+    let mut call = |rig: &mut Rig, secs: u32, id: &str| {
+        let lines = j.text().lines().count();
+        j.call(
+            secs,
+            id,
+            "shell",
+            json!({"command": "pwd"}),
+            json!({"text": id}),
+        );
+        let new: Vec<_> = j.text().lines().skip(lines).map(str::to_owned).collect();
+        bus.append(&new.join("\n"));
+        rig.settle("the call", |desk| {
+            let rows = &desk.feed().expect("feed").snapshot().rows;
+            let calls = rows.iter().filter(|r| matches!(&*r.body, RowBody::Tool(_)));
+            calls.count() == secs as usize
+        });
+        rig.nudge();
+    };
+    let shows = |rig: &mut Rig| screen::shown(rig).iter().any(|r| r.has("uniqueoutput"));
+    let (at, _) = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)))[0];
+    rig.desk().feed().expect("feed").toggle(at);
+    rig.nudge();
+    assert!(shows(&mut rig));
+
+    call(&mut rig, 2, "b");
+    let (group, _) = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)))[0];
+    assert!(shows(&mut rig), "{}", screen::dump(&mut rig));
+
+    // closed by hand it stays closed
+    rig.desk().feed().expect("feed").toggle(group);
+    call(&mut rig, 3, "c");
+    assert!(!shows(&mut rig), "{}", screen::dump(&mut rig));
+}

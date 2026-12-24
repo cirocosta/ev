@@ -663,6 +663,9 @@ impl FeedTab {
             self.changes.iter().map(|c| c.new.clone()),
         )
         .unwrap_or(list);
+        if let Some(folds) = opened_groups(&self.list, &list, &self.changes, &self.groups) {
+            list = list.with_folds(folds);
+        }
         let drawn: Vec<Change> = self
             .changes
             .iter()
@@ -1405,6 +1408,40 @@ impl FeedTab {
 
 fn group_ids<'a>(rows: impl Iterator<Item = &'a ev_live::Row>) -> impl Iterator<Item = u64> {
     rows.filter_map(|row| matches!(&*row.body, RowBody::Group(_)).then_some(row.id.0))
+}
+
+/// The folds of `list` with the groups open that formed around a row the
+/// reader had opened in `old`, or `None` when no such group formed. A
+/// closed group would take away what they are reading.
+fn opened_groups(
+    old: &FeedList,
+    list: &FeedList,
+    changes: &[Change],
+    groups: &FxHashSet<u64>,
+) -> Option<Folds> {
+    let mut folds: Option<Folds> = None;
+    let opened = &old.folds().expanded;
+    if opened.is_empty() {
+        return None;
+    }
+    let rows = list.rows();
+    for change in changes {
+        for (at, head) in change.new.clone().zip(rows.range(change.new.clone())) {
+            if !matches!(&*head.body, RowBody::Group(_)) || groups.contains(&head.id.0) {
+                continue;
+            }
+            let held = rows
+                .range(at + 1..rows.len())
+                .take_while(|row| row.depth > head.depth)
+                .filter(|row| opened.contains(&row.id.0))
+                .any(|row| old.rows().range(change.old.clone()).any(|r| r.id == row.id));
+            if held && let Some(fold) = list.fold_at(at) {
+                let now = folds.as_ref().unwrap_or(list.folds());
+                folds = now.with(fold.key, fold.default, true).or(folds);
+            }
+        }
+    }
+    folds
 }
 
 /// `list` without the folds of the groups among `ranges` that the records
