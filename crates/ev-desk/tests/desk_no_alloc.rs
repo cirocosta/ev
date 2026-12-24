@@ -46,6 +46,38 @@ fn distinct_palette_scores_do_not_allocate_per_match() {
     assert!(made < 32, "{made} allocations for 256 distinct scores");
 }
 
+#[test]
+fn copying_a_near_limit_prompt_reserves_one_text_buffer() {
+    for (prefix, suffix) in [("first", "last"), ("\u{00a0}\n\nfirst", "last\n\n\u{00a0}")] {
+        let prompt = format!(
+            "{prefix}{}{suffix}",
+            "\n".repeat(ev_protocol::MAX_INPUT_TEXT - prefix.len() - suffix.len())
+        );
+        let mut rig = Rig::with_journal(&common::journal(&[(&prompt, "done")]));
+        let feed = rig.desk().feed().expect("feed");
+        let first = feed
+            .snapshot()
+            .rows
+            .iter()
+            .position(|row| matches!(&*row.body, ev_live::RowBody::Text(t) if t.role == ev_live::row::Role::User))
+            .expect("prompt");
+        let (range, role) = feed.message(first).expect("message");
+        let before = thread_counts();
+        let copied = feed.message_source(range, role);
+        let after = thread_counts();
+        assert_eq!(copied, prompt.trim());
+        let (allocs, bytes) = (after.0 - before.0, after.1 - before.1);
+        eprintln!(
+            "near-limit copy ({prefix:?}, {suffix:?}): {allocs} allocations, {bytes} requested bytes"
+        );
+        assert!(allocs <= 3, "{allocs} allocations");
+        assert!(
+            bytes <= prompt.len() as u64 + 1024,
+            "{bytes} requested bytes"
+        );
+    }
+}
+
 /// The label of the feed's jump control.
 const PILL: &str = "Jump to latest";
 

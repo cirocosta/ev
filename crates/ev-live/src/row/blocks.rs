@@ -53,7 +53,7 @@ pub(super) fn block(
         role,
         kind,
         indent,
-        continues_paragraph: false,
+        blank_lines_before: 0,
         spans: spans(list),
         text: text.into(),
         live: false,
@@ -81,12 +81,11 @@ pub fn plain(src: &str, role: Role) -> Parsed {
     let mut para = String::new();
     let mut start = 0usize;
     let mut offset = 0usize;
-    let flush = |para: &mut String, start: usize, out: &mut Parsed| {
+    let mut blank_lines = 0u32;
+    let flush = |para: &mut String, start: usize, blank_lines: &mut u32, out: &mut Parsed| {
         if !para.is_empty() {
-            out.tops.push(Top {
-                start,
-                first: out.blocks.len(),
-            });
+            let first = out.blocks.len();
+            out.tops.push(Top { start, first });
             split_into(
                 &mut out.blocks,
                 role,
@@ -95,6 +94,10 @@ pub fn plain(src: &str, role: Role) -> Parsed {
                 para,
                 Vec::new(),
             );
+            if role == Role::User && first > 0 {
+                out.blocks[first].blank_lines_before = *blank_lines;
+            }
+            *blank_lines = 0;
             para.clear();
         }
     };
@@ -103,7 +106,8 @@ pub fn plain(src: &str, role: Role) -> Parsed {
         offset += line.len() + 1;
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.trim_ascii().is_empty() && line.trim().is_empty() {
-            flush(&mut para, start, &mut out);
+            flush(&mut para, start, &mut blank_lines, &mut out);
+            blank_lines = blank_lines.saturating_add(1);
             continue;
         }
         if para.is_empty() {
@@ -113,7 +117,7 @@ pub fn plain(src: &str, role: Role) -> Parsed {
         }
         para.push_str(line);
     }
-    flush(&mut para, start, &mut out);
+    flush(&mut para, start, &mut blank_lines, &mut out);
     out
 }
 
@@ -162,9 +166,7 @@ pub(super) fn split_into(
                 target: s.target.clone(),
             })
             .collect();
-        let mut row = block(role, kind.clone(), indent, &text[from..end], piece);
-        row.continues_paragraph = role == Role::User && from > 0;
-        out.push(row);
+        out.push(block(role, kind.clone(), indent, &text[from..end], piece));
         if let BlockKind::ListItem { level, .. } = kind {
             kind = BlockKind::Paragraph;
             indent = level + 1;

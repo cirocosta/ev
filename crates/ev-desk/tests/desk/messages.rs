@@ -99,7 +99,7 @@ fn a_prompt_of_ten_lines_is_cut_to_six_and_one_of_nine_is_not() {
 #[test]
 fn a_split_prompt_paragraph_counts_and_copies_the_original_line_breaks() {
     use ev_desk::feed::clip::ClipKind;
-    let text = format!("{}\n\nlast paragraph", lines(41));
+    let text = format!("{}\n\n\n\nlast paragraph", lines(41));
     let mut rig = Rig::with_journal(&journal(&[(&text, "ok")]));
     let rows = text_rows(&mut rig, Role::User);
     assert_eq!(rows.len(), 3);
@@ -120,8 +120,9 @@ fn a_split_prompt_paragraph_counts_and_copies_the_original_line_breaks() {
 
 #[test]
 fn a_prompt_of_several_paragraphs_is_cut_inside_the_block_that_holds_the_sixth_line() {
-    // paragraphs of 3 lines, a blank line between: lines 1-3, 5-7, 9-11
-    let text = ["a\nb\nc", "d\ne\nf", "g\nh\ni"].join("\n\n");
+    // paragraphs of 3 lines, repeated source blanks collapse to a visual
+    // line between: lines 1-3, 5-7, 9-11
+    let text = ["a\nb\nc", "d\ne\nf", "g\nh\ni"].join("\n\n\n\n");
     let mut rig = Rig::with_journal(&journal(&[(&text, "ok")]));
     let rows = text_rows(&mut rig, Role::User);
     assert_eq!(rows.len(), 3);
@@ -618,6 +619,47 @@ fn hovering_a_message_shows_copy_and_fork_and_copy_puts_its_source_on_the_clipbo
     let copy = rig.center_of("Copy answer").expect("the copy control");
     rig.click(copy.x, copy.y);
     assert_eq!(rig.script.host().clipboard.as_deref(), Some(MARKDOWN));
+}
+
+#[test]
+fn copying_a_prompt_preserves_repeated_blank_lines_and_row_boundaries() {
+    let paragraph = lines(45);
+    let prompt = format!("  first\n\n\n{paragraph}\n\n\n\nlast  ");
+    let mut rig = Rig::with_journal(&journal(&[(&prompt, "done")]));
+    to_top(&mut rig);
+    let first = text_rows(&mut rig, Role::User)[0].1;
+    hover_row(&mut rig, first);
+    let copy = rig.center_of("Copy message").expect("the copy control");
+    rig.click(copy.x, copy.y);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some(prompt.trim()));
+}
+
+#[test]
+fn copying_a_prompt_normalizes_whitespace_only_lines_and_crlf() {
+    let expected = format!("first{}last", "\n".repeat(70_001));
+    let prompt = format!("  first{}last  ", "\r\n ".repeat(70_000) + "\r\n");
+    let mut rig = Rig::with_journal(&journal(&[(&prompt, "done")]));
+    to_top(&mut rig);
+    let first = text_rows(&mut rig, Role::User)[0].1;
+    hover_row(&mut rig, first);
+    let copy = rig.center_of("Copy message").expect("the copy control");
+    rig.click(copy.x, copy.y);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some(expected.as_str())
+    );
+}
+
+#[test]
+fn copying_a_prompt_trims_unicode_whitespace_at_both_edges() {
+    let prompt = "\u{00a0}\n\nhello\n\n\u{00a0}";
+    let mut rig = Rig::with_journal(&journal(&[(prompt, "done")]));
+    to_top(&mut rig);
+    let first = text_rows(&mut rig, Role::User)[0].1;
+    hover_row(&mut rig, first);
+    let copy = rig.center_of("Copy message").expect("the copy control");
+    rig.click(copy.x, copy.y);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("hello"));
 }
 
 #[test]

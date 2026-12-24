@@ -8,8 +8,8 @@
 //!
 //! **Prompts.** A prompt longer than 9 lines shows its first 6 and says
 //! "Show more (N lines)". A line is a line of the text the reader wrote;
-//! the model dropped blank lines between paragraphs, so each paragraph
-//! break counts as one line.
+//! the view collapses blank lines between paragraphs to one visual
+//! line, while copying keeps their original count.
 //!
 //! **Answers.** An older answer taller than 240 px shows a preview. The
 //! height is the surface's (measured once a row has been prepared, the
@@ -100,7 +100,7 @@ pub fn prompt_clips(rows: &Tree<LiveRow>, range: Range<usize>) -> Vec<(u64, Opti
     let mut cut = (0usize, 0u32);
     for (id, block) in blocks(range.clone()) {
         // only a real paragraph break contributes a blank line
-        total = total.saturating_add(u32::from(count > 0 && !block.continues_paragraph));
+        total = total.saturating_add(u32::from(count > 0 && block.blank_lines_before > 0));
         if total < PROMPT_SHOWN {
             cut = (count, PROMPT_SHOWN - total);
         }
@@ -277,8 +277,9 @@ pub fn answer_clips(
     })
 }
 
-/// What copying the message of `range` puts on the clipboard: a prompt as
-/// the reader wrote it (without surrounding space), an answer as Markdown
+/// What copying the message of `range` puts on the clipboard: a prompt with its
+/// original blank-line counts (blank lines and CRLF normalized, surrounding
+/// whitespace trimmed), an answer as Markdown
 /// rebuilt from its blocks (the model keeps blocks, not the source).
 pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
     let blocks: Vec<&TextBlock> = rows
@@ -288,25 +289,16 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
             _ => None,
         })
         .collect();
+    if role == Role::User {
+        return prompt_source(&blocks);
+    }
     let mut out = String::new();
     let mut fence = String::new();
     // where the content of the open list items starts, outermost first
     let mut columns: Vec<usize> = Vec::new();
     for (at, block) in blocks.iter().enumerate() {
         if at > 0 {
-            out.push_str(if role == Role::User {
-                if block.continues_paragraph {
-                    "\n"
-                } else {
-                    "\n\n"
-                }
-            } else {
-                separator(blocks[at - 1], block)
-            });
-        }
-        if role == Role::User {
-            out.push_str(&block.text);
-            continue;
+            out.push_str(separator(blocks[at - 1], block));
         }
         if let BlockKind::Code { first_line, .. } = block.kind
             && first_line <= 1
@@ -347,6 +339,45 @@ pub fn source(rows: &Tree<LiveRow>, range: Range<usize>, role: Role) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+/// Reassemble plain text with one reserved buffer, including large separators.
+fn prompt_source(blocks: &[&TextBlock]) -> String {
+    let capacity = blocks
+        .iter()
+        .enumerate()
+        .map(|(at, block)| {
+            block.text.len()
+                + if at > 0 {
+                    block.blank_lines_before as usize + 1
+                } else {
+                    0
+                }
+        })
+        .sum();
+    let mut out = String::with_capacity(capacity);
+    for (at, block) in blocks.iter().enumerate() {
+        if at > 0 {
+            out.extend(std::iter::repeat_n(
+                '\n',
+                block.blank_lines_before as usize + 1,
+            ));
+        }
+        out.push_str(&block.text);
+    }
+    // Keep the whole-message trim semantics, including Unicode whitespace
+    // in a separate row. Trim in place instead of cloning the large buffer.
+    let start = out.len() - out.trim_start().len();
+    let end = out.trim_end().len();
+    if start >= end {
+        out.clear();
+    } else {
+        out.truncate(end);
+        if start > 0 {
+            out.drain(..start);
+        }
+    }
+    out
 }
 
 /// The column a block starts at: that of the content of the list item it
