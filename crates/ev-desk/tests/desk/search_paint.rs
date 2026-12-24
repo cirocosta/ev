@@ -40,8 +40,8 @@ fn match_rects(role: Role, src: &str, ranges: &[(u32, u32)], current: Option<usi
         .collect();
     let list = FeedList::new(rows, Arc::new(Folds::default()));
     let row = list.get(0).expect("a row");
-    let look = Look {
-        set: Arc::new(MatchSet::new(
+    let look = Look::new(
+        Arc::new(MatchSet::new(
             ranges
                 .iter()
                 .map(|&(a, b)| Match {
@@ -53,7 +53,7 @@ fn match_rects(role: Role, src: &str, ranges: &[(u32, u32)], current: Option<usi
             false,
         )),
         current,
-    };
+    );
     let row = row.found_in(&look);
     let mut builder = ChunkBuilder::new();
     let mut cx = PrepareCx {

@@ -1553,14 +1553,12 @@ fn a_search_match_gets_a_run_background_and_the_current_one_changes_the_revision
         ],
         false,
     ));
-    let on_first = plain.clone().found_in(&Look {
-        set: Arc::clone(&set),
-        current: Some(0),
-    });
-    let on_second = plain.clone().found_in(&Look {
-        set: Arc::clone(&set),
-        current: Some(1),
-    });
+    let on_first = plain
+        .clone()
+        .found_in(&Look::new(Arc::clone(&set), Some(0)));
+    let on_second = plain
+        .clone()
+        .found_in(&Look::new(Arc::clone(&set), Some(1)));
     let before = bench.paint(&plain, 780.0, 1.0);
     let after = bench.paint(&on_first, 780.0, 1.0);
     // two matches: two run backgrounds more, as tall as a line

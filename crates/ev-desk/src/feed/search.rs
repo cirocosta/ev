@@ -64,6 +64,8 @@ pub struct MatchSet {
     epoch: u64,
 }
 
+// Shared by scan generations and active paint states, so a selected row
+// never aliases a new range stamp before the surface's u32 revision wraps.
 static EPOCHS: AtomicU64 = AtomicU64::new(1);
 
 fn same_ranges(a: &[Match], b: &[Match]) -> bool {
@@ -252,8 +254,43 @@ pub enum Back {
 /// on.
 #[derive(Clone, Debug, Default)]
 pub struct Look {
-    pub set: Arc<MatchSet>,
-    pub current: Option<usize>,
+    set: Arc<MatchSet>,
+    current: Option<usize>,
+    active_stamp: u32,
+}
+
+impl Look {
+    #[allow(clippy::cast_possible_truncation)] // the surface revision is 32 bits
+    pub fn new(set: Arc<MatchSet>, current: Option<usize>) -> Self {
+        let active_stamp = if current.is_some() {
+            EPOCHS.fetch_add(1, Ordering::Relaxed) as u32
+        } else {
+            0
+        };
+        Self {
+            set,
+            current,
+            active_stamp,
+        }
+    }
+
+    fn active_identity(&self) -> Option<(u64, u32, usize)> {
+        let at = self.current?;
+        let row = self.set.get(at)?.row;
+        let (range, stamp) = self.set.by_row.get(&row)?;
+        Some((row, *stamp, at - range.start as usize))
+    }
+
+    /// Preserve the selected row's stamp when its ranges and selected
+    /// local ordinal are unchanged, even if its global index moved.
+    pub(crate) fn preserving_active(mut self, before: Option<&Self>) -> Self {
+        if let Some(before) = before
+            && self.active_identity() == before.active_identity()
+        {
+            self.active_stamp = before.active_stamp;
+        }
+        self
+    }
 }
 
 /// A row's share of a [`Look`].
@@ -270,12 +307,19 @@ impl Found {
     /// The row's matches in `look`, if it has any.
     pub fn of(look: &Look, row: u64) -> Option<Self> {
         let (range, print) = look.set.by_row.get(&row)?;
+        let first = range.start as usize;
+        let len = range.len();
+        let current = look.current.filter(|at| (first..first + len).contains(at));
         Some(Self {
             set: Arc::clone(&look.set),
-            first: range.start as usize,
-            len: range.len(),
-            print: *print,
-            current: look.current,
+            first,
+            len,
+            print: if current.is_some() {
+                look.active_stamp
+            } else {
+                *print
+            },
+            current,
         })
     }
 
@@ -288,16 +332,10 @@ impl Found {
         })
     }
 
-    /// The row's paint stamp, combining its range generation and the
-    /// active match's ordinal. Equal range sets keep their generation.
+    /// The row's paint stamp. Active states and range updates draw from
+    /// the same revision counter, rather than hashing two identities.
     pub fn print(&self) -> u32 {
-        let current = self
-            .current
-            .filter(|at| (self.first..self.first + self.len).contains(at))
-            .map_or(0, |at| {
-                u32::try_from(at - self.first).map_or(u32::MAX, |n| n + 1)
-            });
-        self.print.wrapping_mul(0x9E37_79B1) ^ current.wrapping_mul(0x85EB_CA6B)
+        self.print
     }
 }
 
@@ -785,14 +823,8 @@ mod tests {
             false,
             Some(&before),
         );
-        let old = Look {
-            set: before,
-            current: Some(2),
-        };
-        let new = Look {
-            set: Arc::new(after),
-            current: Some(3),
-        };
+        let old = Look::new(before, Some(2));
+        let new = Look::new(Arc::new(after), Some(3)).preserving_active(Some(&old));
         assert_ne!(
             Found::of(&old, 1).unwrap().print(),
             Found::of(&new, 1).unwrap().print()
@@ -800,6 +832,41 @@ mod tests {
         assert_eq!(
             Found::of(&old, 2).unwrap().print(),
             Found::of(&new, 2).unwrap().print()
+        );
+    }
+
+    #[test]
+    fn active_range_generation_and_ordinal_do_not_collide() {
+        // The previous XOR of generation * 0x9e3779b1 and ordinal *
+        // 0x85ebca6b produced the same stamp for these two active states.
+        let marks = |n| {
+            (0..n)
+                .map(|at| Match {
+                    row: 1,
+                    index: 0,
+                    range: at * 2..at * 2 + 1,
+                })
+                .collect()
+        };
+        let mut old = MatchSet::new(marks(5_846), false);
+        let mut new = MatchSet::new(marks(5_289), false);
+        Arc::make_mut(&mut old.by_row).get_mut(&1).unwrap().1 = 48;
+        Arc::make_mut(&mut new.by_row).get_mut(&1).unwrap().1 = 49;
+        let old = Look::new(Arc::new(old), Some(5_845));
+        let new = Look::new(Arc::new(new), Some(5_288)).preserving_active(Some(&old));
+        assert_ne!(
+            Found::of(&old, 1).unwrap().print(),
+            Found::of(&new, 1).unwrap().print()
+        );
+        let unchanged = Look::new(Arc::clone(&new.set), new.current).preserving_active(Some(&new));
+        assert_eq!(
+            Found::of(&new, 1).unwrap().print(),
+            Found::of(&unchanged, 1).unwrap().print()
+        );
+        let next = Look::new(Arc::clone(&new.set), Some(0)).preserving_active(Some(&new));
+        assert_ne!(
+            Found::of(&new, 1).unwrap().print(),
+            Found::of(&next, 1).unwrap().print()
         );
     }
 

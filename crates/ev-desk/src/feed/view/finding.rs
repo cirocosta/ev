@@ -80,10 +80,7 @@ impl FeedTab {
         search.start(self.list.rows().clone(), &query);
         // the old matches are not this query's: stop painting them
         let current = search.current();
-        let look = Look {
-            set: std::sync::Arc::clone(search.set()),
-            current,
-        };
+        let look = Look::new(std::sync::Arc::clone(search.set()), current);
         self.show_look(Some(look));
     }
 
@@ -96,10 +93,7 @@ impl FeedTab {
             return false;
         };
         if search.poll().is_some() {
-            let look = Look {
-                set: std::sync::Arc::clone(search.set()),
-                current: search.current(),
-            };
+            let look = Look::new(std::sync::Arc::clone(search.set()), search.current());
             self.show_look(Some(look));
             cx.request_frame();
             let top = self.view.layout().map_or(0, |l| l.rows_in_view.start);
@@ -169,10 +163,7 @@ impl FeedTab {
         let Some(found) = search.step(forward).cloned() else {
             return false;
         };
-        let look = Look {
-            set: std::sync::Arc::clone(search.set()),
-            current: search.current(),
-        };
+        let look = Look::new(std::sync::Arc::clone(search.set()), search.current());
         self.show_look(Some(look));
         // the match the reader leaves paints as an ordinary one, wherever
         // it is; the one they go to is opened and shown

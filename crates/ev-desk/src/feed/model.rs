@@ -770,7 +770,7 @@ impl FeedList {
     #[must_use]
     pub fn with_look(&self, look: Option<Look>) -> Self {
         Self {
-            look,
+            look: look.map(|look| look.preserving_active(self.look.as_ref())),
             ..self.clone()
         }
     }
