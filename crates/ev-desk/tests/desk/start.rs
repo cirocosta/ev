@@ -2832,8 +2832,9 @@ fn words_for_a_refused_directory_start_join_homes_draft() {
     );
 }
 
-#[test]
-fn edit_sources_does_not_replace_a_draft_that_is_put_away() {
+/// Hold one source-backed start, put another Home draft away, then try to
+/// edit the failed start's sources. The latter must not take its place.
+fn edit_sources_with_other_draft(draft: impl FnOnce(&mut Rig)) -> (Rig, Arc<Ledger>) {
     let (mut rig, ledger) = rig();
     ledger.hold.store(true, Ordering::SeqCst);
     ledger
@@ -2846,15 +2847,75 @@ fn edit_sources_does_not_replace_a_draft_that_is_put_away() {
     rig.settle("the create is asked", |_| {
         !ledger.volumes.lock().unwrap().is_empty()
     });
-    // while it prepares, another task is written on a new Home and put away
     rig.cmd('n', code::N);
-    rig.type_text("the other long task");
+    draft(&mut rig);
     rig.cmd('w', code::W);
     ledger.hold.store(false, Ordering::SeqCst);
     rig.until_shown("Edit sources");
     rig.click_label("Edit sources");
-    rig.until_shown("Send or clear the New session draft before editing these sources.");
     assert_eq!(page(&mut rig), None, "the failed start stays");
+    rig.until_shown("Send or clear the New session draft before editing these sources.");
     rig.cmd('n', code::N);
+    (rig, ledger)
+}
+
+#[test]
+fn edit_sources_does_not_replace_a_draft_that_is_put_away() {
+    let (mut rig, _) = edit_sources_with_other_draft(|rig| {
+        rig.type_text("the other long task");
+    });
     assert_eq!(rig.desk().start_message(), Some("the other long task"));
+}
+
+#[test]
+fn edit_sources_keeps_a_put_away_label_only_draft() {
+    let (mut rig, ledger) = edit_sources_with_other_draft(|rig| {
+        rig.click_label(LABELS);
+        rig.type_text("release");
+        assert_eq!(rig.desk().start_message(), Some(""));
+    });
+    rig.type_text("second prompt");
+    rig.click_label("Start");
+    rig.settle("the second session is asked for", |_| {
+        !created(&ledger).is_empty()
+    });
+    let created = created(&ledger);
+    assert_eq!(label_names(created[0].1.labels.as_ref()), ["release"]);
+}
+
+#[test]
+fn edit_sources_keeps_a_put_away_repository_only_draft() {
+    let (mut rig, _) = edit_sources_with_other_draft(|rig| {
+        rig.desk()
+            .stage_home(vec![Mention::Repository("acme/other".into())], "");
+        rig.nudge();
+        assert_eq!(rig.desk().start_message(), Some(""));
+    });
+    assert!(
+        rig.desk()
+            .start_mentions()
+            .iter()
+            .any(|m| m.contains("acme/other"))
+    );
+}
+
+#[test]
+fn a_label_only_home_stays_when_another_tab_is_shown() {
+    let (mut rig, ledger) = rig();
+    let first = SessionKey::new("alpha", "first");
+    rig.desk().open_session(&first);
+    rig.cmd('n', code::N);
+    rig.click_label(LABELS);
+    rig.type_text("release");
+    assert_eq!(rig.desk().start_message(), Some(""));
+    let at = rig.desk().tabs().find(&first).expect("the first tab");
+    rig.desk().activate_tab(at);
+    rig.nudge();
+    assert_eq!(page(&mut rig), Some("home"), "labels alone are a draft");
+    rig.cmd('n', code::N);
+    rig.type_text("a prompt");
+    rig.click_label("Start");
+    rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
+    let created = created(&ledger);
+    assert_eq!(label_names(created[0].1.labels.as_ref()), ["release"]);
 }

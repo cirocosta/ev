@@ -86,7 +86,8 @@ a draft; shell and slash commands wait. If the server refuses input or Desk cann
 unsent messages return to the box for review.
 
 If a source fails, **Retry** prepares the same sources again. **Edit sources** opens a new start with
-those sources and your first message; a recorded session stays as it is. If the create request itself
+those sources and your first message; a recorded session stays as it is. Send or clear any other
+Home draft first, including one with only labels or a chosen directory or repository. If the create request itself
 fails, **Retry** sends the same request with the same session ID. Closing Desk doesn't cancel accepted
 setup, but words still waiting for a session that was not recorded yet aren't restored.
 
