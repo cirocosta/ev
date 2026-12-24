@@ -77,15 +77,20 @@ fn same_ranges(a: &[Match], b: &[Match]) -> bool {
 /// equal ranges. Reuse the old table allocation shape when it still fits.
 #[allow(clippy::cast_possible_truncation)] // a scan is bounded by CAP
 fn rebuild_paint_index(matches: &[Match], before: Option<&MatchSet>, print: u32) -> PaintIndex {
-    // A drastic shrink should not clone a large old table only to
-    // discard nearly all of it. Match count bounds the new row count.
-    let reuse = before
-        .filter(|old| old.by_row.capacity() <= matches.len().saturating_mul(4).saturating_add(32));
-    let mut by_row = reuse.map_or_else(FxHashMap::default, |old| (*old.by_row).clone());
+    let groups = matches.chunk_by(|a, b| a.row == b.row);
+    let rows = groups.clone().count();
+    // Count rows, not matches: thousands of marks can shrink to one row.
+    // Do not clone a large table only to discard almost all of it.
+    let reuse =
+        before.filter(|old| old.by_row.capacity() <= rows.saturating_mul(4).saturating_add(32));
+    let mut by_row = reuse.map_or_else(
+        || FxHashMap::with_capacity_and_hasher(rows, rustc_hash::FxBuildHasher),
+        |old| (*old.by_row).clone(),
+    );
     let old_rows = by_row.len();
     let mut retained = 0;
     let mut at = 0u32;
-    for group in matches.chunk_by(|a, b| a.row == b.row) {
+    for group in groups {
         let row = group[0].row;
         let end = at + group.len() as u32;
         match by_row.entry(row) {
@@ -848,6 +853,22 @@ mod tests {
         assert!(new.by_row.capacity() < 64);
         assert_eq!(new.by_row[&7].1, old.by_row[&7].1);
         assert_eq!(new.by_row[&9].1, old.by_row[&9].1);
+
+        // The match count has not shrunk, even though almost all rows
+        // vanished. Preserve the unchanged row and bound the table by rows.
+        let mut matches = vec![m(7, 0)];
+        matches.extend((0..9_999).map(|n| Match {
+            row: 9,
+            index: 1,
+            range: n * 4..n * 4 + 3,
+        }));
+        let dense = MatchSet::with_previous(matches, false, Some(&old));
+        assert_eq!(dense.len(), old.len());
+        assert_eq!(dense.by_row.len(), 2);
+        assert!(dense.by_row.capacity() < 64);
+        assert_eq!(dense.by_row[&7].1, old.by_row[&7].1);
+        assert_ne!(dense.by_row[&9].1, old.by_row[&9].1);
+        assert_eq!(dense.in_row(9).unwrap().1.len(), 9_999);
     }
 
     #[test]
