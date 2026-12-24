@@ -219,6 +219,26 @@ fn copying_a_group_without_commentary_uses_its_activity_title() {
 }
 
 #[test]
+fn commentary_with_no_displayable_title_uses_the_activity_summary() {
+    let mut rig = commentary_rig("```");
+    let (index, id) = group(&mut rig);
+    rig.desk().focus_feed();
+    rig.nudge();
+    tab(&mut rig, false);
+    tab(&mut rig, false);
+    for state in ["collapsed", "expanded"] {
+        let header = screen::painted(&mut rig, id);
+        assert_eq!(header.texts[0].text, "Ran a command");
+        assert_eq!(ring(&rig), Some(format!("Ran a command, {state}")));
+        if state == "collapsed" {
+            rig.desk().toggle_fold(index).expect("open the group");
+            rig.nudge();
+        }
+    }
+    assert_hover_copy(&mut rig, id, "Ran a command");
+}
+
+#[test]
 fn commentary_titles_the_group_both_open_and_closed() {
     let title = "Check the checkout.";
     let mut rig = commentary_rig(title);

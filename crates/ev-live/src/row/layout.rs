@@ -266,8 +266,10 @@ pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, F
             // a head paints plain text
             .replace("**", "")
             .replace('`', "");
-        head.full_lead_intent = group.intent == Some(group.first as usize) && intent == text;
-        head.intent = Some(intent.into());
+        if !intent.trim().is_empty() {
+            head.full_lead_intent = group.intent == Some(group.first as usize) && intent == text;
+            head.intent = Some(intent.into());
+        }
     }
     let body = RowBody::Group(head);
     // the row's own default is the one for Compact off; see `GroupHead`.
