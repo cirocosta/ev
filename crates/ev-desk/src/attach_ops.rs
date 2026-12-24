@@ -96,6 +96,19 @@ pub fn icon_key(chip: u64) -> ImageKey {
     ImageKey::of(b"composer-attachment").derive(&[chip])
 }
 
+#[inline]
+fn remember_attach_icon(
+    pictures: &crate::pictures::Pictures,
+    icon: Option<(u64, ev_raster::Raster)>,
+) {
+    if let Some((chip, icon)) = icon {
+        // Small, and one per chip: inserted on this thread.
+        let _ = pictures
+            .store()
+            .insert_rgba(icon_key(chip), icon.width, icon.height, icon.rgba);
+    }
+}
+
 /// Reads and prepares one image: what the worker does for a job.
 fn make(source: &Source) -> Result<Arc<Prepared>, String> {
     let raw = match source {
@@ -254,14 +267,7 @@ impl Desk {
             if let Some(pending) = self.pending_starts.values_mut().find(|p| p.owner == owner) {
                 if let Step::Prepared(answer) = step {
                     let reply = pending.composer.attach.prepared(ticket, answer);
-                    if let Some((chip, icon)) = reply.icon {
-                        let _ = self.pictures.store().insert_rgba(
-                            icon_key(chip),
-                            icon.width,
-                            icon.height,
-                            icon.rgba,
-                        );
-                    }
+                    remember_attach_icon(&self.pictures, reply.icon);
                     self.again = true;
                 }
                 return;
@@ -294,14 +300,7 @@ impl Desk {
         if let Some(say) = reply.say {
             self.home_image_notice = Some(say);
         }
-        if let Some((chip, icon)) = reply.icon {
-            let _ = self.pictures.store().insert_rgba(
-                icon_key(chip),
-                icon.width,
-                icon.height,
-                icon.rgba,
-            );
-        }
+        remember_attach_icon(&self.pictures, reply.icon);
         self.again = true;
     }
 
@@ -665,15 +664,7 @@ impl Desk {
         if let Some(say) = reply.say {
             tab.data.composer.say(say);
         }
-        if let Some((chip, icon)) = reply.icon {
-            // small, and one per chip: made on this thread
-            let _ = self.pictures.store().insert_rgba(
-                icon_key(chip),
-                icon.width,
-                icon.height,
-                icon.rgba,
-            );
-        }
+        remember_attach_icon(&self.pictures, reply.icon);
         if let Some(work) = reply.work
             && let Some(binding) = preparation_binding
         {
