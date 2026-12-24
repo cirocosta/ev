@@ -470,7 +470,9 @@ mod tests {
             fs::read(root.path().join("workspace/sentinel")).unwrap(),
             b"before ack"
         );
-        drop(peer);
+        // closing alone leaves the socket open while a child that another
+        // test forked shares it, until it execs.
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
         assert!(guest.write_all(&receipt).is_err());
         let (mut caller, mut guest) = tokio::io::duplex(128);
         caller.write_all(&[0; RECEIPT_BYTES]).await.unwrap();
