@@ -14,7 +14,7 @@ use ev_desk::record::Records;
 use ev_desk::showcase;
 use ev_host::{Key, Modifiers, code};
 use ev_live::SyntheticTerminals;
-use ev_live::terminal::Status;
+use ev_live::terminal::{Status, WireInput};
 use serde_json::{Value, json};
 
 /// What the records said of the terminals.
@@ -127,9 +127,16 @@ fn a_terminal_that_was_in_the_background_comes_back_in_the_background() {
     let dir = tempfile::tempdir().expect("dir");
     let records = Records::new(dir.path());
     let source = SyntheticTerminals::new();
+    let (id, size);
     {
         let (mut rig, _) = window(&records, &source, 1);
         open_terminal(&mut rig);
+        id = (rig.desk().terms().shown_tab().expect("shown").id()).to_string();
+        let at = source.clone();
+        rig.settle("the shell has the grid's size", |_| {
+            at.grid_size(&id).is_some_and(|size| size != (80, 24))
+        });
+        size = source.grid_size(&id);
         // the session's tab is shown again: the terminal is not
         let owner = rig.desk().active_key().expect("a session").clone();
         rig.desk().open_session(&owner);
@@ -145,6 +152,10 @@ fn a_terminal_that_was_in_the_background_comes_back_in_the_background() {
     rig.settle("attached in the background", |desk| {
         desk.terms().iter().all(|t| t.snapshot().status.is_live())
     });
+    // a stand-in size would make the shell's programs redraw at it
+    let to_the_stand_in = |input: &WireInput| matches!(input, WireInput::Resize(size) if (size.cols, size.rows) == (80, 24));
+    assert!(!source.stats().inputs.iter().any(to_the_stand_in));
+    assert_eq!(source.grid_size(&id), size);
 }
 
 #[test]

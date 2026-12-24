@@ -126,6 +126,8 @@ struct Task {
     /// The size the view wants, and the one the server was last told.
     wanted: Size,
     told: Option<Size>,
+    /// The view measured itself; until then `wanted` is a stand-in.
+    measured: bool,
     input: Option<Arc<dyn InputSink>>,
     close: Option<BoxFuture<'static, Result<(), TerminalError>>>,
     /// The close is the release of a shell that already exited, so its
@@ -168,6 +170,7 @@ impl Task {
             internal_error: None,
             wanted: p.size,
             told: None,
+            measured: false,
             input: None,
             close: None,
             quiet: false,
@@ -440,8 +443,14 @@ impl Task {
         }
     }
 
-    async fn connect(&mut self) -> Flow {
+    /// Takes the latest size the view asked for.
+    fn take_size(&mut self) {
+        self.measured |= self.sizes.has_changed().unwrap_or(false);
         self.wanted = self.sizes.borrow_and_update().clamped();
+    }
+
+    async fn connect(&mut self) -> Flow {
+        self.take_size();
         self.set_status_connecting();
         let Some(source) = self.source.clone() else {
             self.set_lost("no terminal source");
@@ -479,9 +488,10 @@ impl Task {
         };
         match attached {
             Ok(attachment) => {
-                // each attachment is told the size: only a shell started
-                // just now at the view's size already has it
-                self.told = started_here.then_some(started_with);
+                // each attachment is told the size, but for a shell started
+                // just now at that size, and a view that is not on screen
+                // yet: its shell keeps the size it runs at
+                self.told = (started_here || !self.measured).then_some(started_with);
                 Flow::Attached(attachment)
             }
             Err(error) => {
@@ -519,6 +529,7 @@ impl Task {
                 () = self.cancel.cancelled() => return Flow::End,
                 changed = self.sizes.changed(), if !give_turn => {
                     if changed.is_err() { return Flow::End; }
+                    self.measured = true;
                     self.wanted = self.sizes.borrow_and_update().clamped();
                     self.sync_size();
                     resized = true;
