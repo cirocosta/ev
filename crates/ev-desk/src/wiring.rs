@@ -117,7 +117,7 @@ pub enum Mail {
     /// Lines of a session's journal, for its Transcript page.
     Journal(Box<crate::transcript_ops::Read>),
     /// The row that shows a journal line, for a page that asked to go to it.
-    JournalRow(SessionKey, u64, Result<Option<ev_live::RowId>, String>),
+    JournalRow(u64, u64, Result<Option<ev_live::RowId>, String>),
     /// What a copy of a shell call puts on the clipboard, or why it
     /// cannot be made.
     ShellCopy(ev_ui::ClipboardRequest, ShellCopy),

@@ -10,6 +10,7 @@ use ev_ui::{Id, Ui};
 
 use crate::app::Desk;
 use crate::chrome::transcript::{self, Load, Page};
+use crate::panes::Resource;
 use crate::views::{Body, Views};
 use crate::wiring::Mail;
 
@@ -206,16 +207,22 @@ impl Desk {
     /// Goes to the row that shows a journal line, or says there is none.
     pub(crate) fn journal_row(
         &mut self,
-        key: &SessionKey,
+        serial: u64,
         seq: u64,
         row: Result<Option<RowId>, String>,
     ) {
+        if self.command_resource() != Some(Resource::View(serial)) {
+            return;
+        }
+        let Some(key) = self.views.get(serial).map(|view| view.owner.clone()) else {
+            return;
+        };
         match row {
             // the conversation shows first and the feed jumps in the frame
             // that declares it; the Transcript stays open
             Ok(Some(row)) => {
                 self.pending_jump = Some((key.clone(), row.0));
-                self.show_owner(Some(key));
+                self.show_owner(Some(&key));
             }
             Ok(None) => self.notify(format!("Line {seq} has no row in the conversation.")),
             Err(why) => self.notify(format!("Could not show line {seq}: {why}")),
@@ -253,10 +260,9 @@ impl Desk {
         }
         if let Some(seq) = out.show {
             let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-            let reply = key.clone();
             self.wiring.hub().row_of_line(&key, seq, move |row| {
                 let row = row.map_err(|why| why.to_string());
-                inbox.push(Mail::JournalRow(reply, seq, row), &waker);
+                inbox.push(Mail::JournalRow(serial, seq, row), &waker);
             });
         }
         if out.leave {
@@ -269,6 +275,48 @@ impl Desk {
 mod tests {
     use super::*;
     use crate::views::View;
+
+    #[test]
+    fn a_late_journal_row_does_not_take_back_the_conversation() {
+        use ev_draw::arena::{Arena, HeapBlocks};
+        use ev_draw::atlas::Atlas;
+        use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
+
+        struct Empty;
+        impl ev_live::Source for Empty {}
+
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 1 << 16);
+        let atlas = Atlas::default();
+        let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+        let cx = ev_ui::Context {
+            pool: Arc::new(ev_ui::surface::Pool::inline(
+                Arc::clone(&shaper),
+                atlas.clone(),
+                arena.clone(),
+            )),
+            shaper,
+            shapes: Arc::new(ShapeCache::new(1 << 16)),
+            atlas,
+            arena,
+            scale: 1.0,
+            appearance: ev_host::Appearance::Dark,
+            waker: ev_host::Waker::new(Arc::default(), Arc::new(|| {})),
+        };
+        let first = SessionKey::new("alpha", "first");
+        let second = SessionKey::new("alpha", "second");
+        let mut setup = crate::app::Setup::new(Arc::new(Empty));
+        setup.open = vec![first.clone(), second.clone()];
+        let mut desk = Desk::new(&cx, setup);
+        desk.open_transcript(&first, None);
+        assert_eq!(desk.active_key(), Some(&first));
+        let serial = desk.views.shown.unwrap();
+        desk.activate_tab(1);
+        assert_eq!(desk.active_key(), Some(&second));
+
+        desk.journal_row(serial, 2, Ok(Some(RowId(2))));
+        assert_eq!(desk.active_key(), Some(&second));
+        assert!(desk.pending_jump.is_none());
+    }
 
     fn open(views: &mut Views, key: &SessionKey) -> u64 {
         let serial = views.next_serial();

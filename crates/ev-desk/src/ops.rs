@@ -1115,7 +1115,7 @@ impl Desk {
                     self.files_consumed.1 += 1;
                 }
                 Mail::Journal(read) => self.journal_read(*read),
-                Mail::JournalRow(key, seq, row) => self.journal_row(&key, seq, row),
+                Mail::JournalRow(serial, seq, row) => self.journal_row(serial, seq, row),
                 Mail::Noticed(ask, answer) => self.noticed(&ask, &answer),
                 Mail::Document(serial, ticket, answer) => {
                     if self.document_answer(ui, serial, ticket, answer) {
