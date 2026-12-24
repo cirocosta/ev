@@ -95,10 +95,23 @@ fn exact_fork_labels_the_box_and_sends_an_idle_request_at_the_latest_cut() {
     let records = Records::new(dir.path()).fork_intents();
     assert!(records.join(format!("{}.json", request.target)).is_file());
     let target = confirm(&bus, 0, Ok(()));
-    rig.settle("right pane and cleared source draft", |desk| {
-        desk.tabs().find(&target).is_some() && desk.feed().unwrap().composer.field.text().is_empty()
+    rig.settle("fork placed on the right", |desk| {
+        desk.tabs().find(&target).is_some()
     });
-    assert_eq!(rig.desk().active_key(), Some(&source));
+    assert_eq!(rig.desk().active_key(), Some(&target));
+    rig.type_text("next message");
+    rig.settle("cleared source draft", |desk| {
+        desk.tabs().find(&target).is_some()
+            && desk
+                .tabs()
+                .get(desk.tabs().find(&source).unwrap())
+                .unwrap()
+                .data
+                .composer
+                .field
+                .text()
+                .is_empty()
+    });
     let desk = rig.desk();
     let resource = Resource::Session(
         desk.tabs()
@@ -106,8 +119,122 @@ fn exact_fork_labels_the_box_and_sends_an_idle_request_at_the_latest_cut() {
             .unwrap()
             .serial,
     );
+    let source_tab = desk.tabs().get(desk.tabs().find(&source).unwrap()).unwrap();
+    assert_eq!(
+        desk.panes().panes()[0].selected(),
+        Some(Resource::Session(source_tab.serial))
+    );
     assert_eq!(desk.panes().panes()[1].selected(), Some(resource));
+    assert_eq!(source_tab.data.composer.field.text(), "");
+    assert_eq!(desk.active_key(), Some(&target));
+    assert_eq!(desk.feed().unwrap().composer.field.text(), "next message");
     assert_eq!(bus.sent(), [] as [ev_live::Command; 0]);
+}
+
+#[test]
+fn a_fork_with_a_prompt_hands_off_only_after_first_input_succeeds() {
+    for succeeds in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut rig, bus) = rig(dir.path());
+        let source = rig.desk().active_key().unwrap().clone();
+        let composer = rig.script.handler().focused_node_id().unwrap();
+        submit(&mut rig, "/fork first prompt");
+        assert!(called(&mut rig, &bus, 0).input.is_none());
+
+        let target = confirm(&bus, 0, Ok(()));
+        let first = called(&mut rig, &bus, 1);
+        assert!(first.created);
+        assert_eq!(first.input.unwrap().text, "first prompt");
+        let desk = rig.desk();
+        let target_tab = desk.tabs().get(desk.tabs().find(&target).unwrap()).unwrap();
+        assert_eq!(
+            desk.panes().panes()[1].selected(),
+            Some(Resource::Session(target_tab.serial))
+        );
+        assert_eq!(
+            desk.active_key(),
+            Some(&source),
+            "create-only acknowledgement must not take focus"
+        );
+        assert_eq!(rig.script.handler().focused_node_id(), Some(composer));
+
+        let reply = if succeeds {
+            Ok(())
+        } else {
+            Err(RequestError::Uncertain("lost reply".into()))
+        };
+        confirm(&bus, 1, reply);
+        rig.settle("first input settled", |desk| !desk.fork_busy());
+        if succeeds {
+            assert_eq!(rig.desk().active_key(), Some(&target));
+            rig.type_text("next message");
+            assert_eq!(
+                rig.desk().feed().unwrap().composer.field.text(),
+                "next message"
+            );
+        } else {
+            assert_eq!(rig.desk().active_key(), Some(&source));
+            assert_eq!(rig.script.handler().focused_node_id(), Some(composer));
+            assert_eq!(
+                rig.desk().feed().unwrap().composer.field.text(),
+                "/fork first prompt"
+            );
+        }
+    }
+}
+
+#[test]
+fn attachment_edits_disarm_fork_handoff_without_changing_the_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let source = rig.desk().active_key().unwrap().clone();
+    submit(&mut rig, "/fork");
+    called(&mut rig, &bus, 0);
+    let composer = rig.script.handler().focused_node_id().unwrap();
+    let revision = rig.desk().feed().unwrap().composer.field.revision();
+    rig.desk().stage_chips(&[(
+        "later.png",
+        State::Ready(ev_protocol::Attachment::default()),
+        false,
+    )]);
+    let chip = rig.desk().feed().unwrap().composer.attach.chips()[0].id;
+    rig.desk().remove_attachment(chip);
+    rig.nudge();
+    assert_eq!(
+        rig.desk().feed().unwrap().composer.field.revision(),
+        revision
+    );
+    assert_eq!(rig.script.handler().focused_node_id(), Some(composer));
+
+    let target = confirm(&bus, 0, Ok(()));
+    rig.settle("fork placed and finished", |desk| {
+        desk.tabs().find(&target).is_some() && !desk.fork_busy()
+    });
+    assert_eq!(rig.desk().active_key(), Some(&source));
+    assert_eq!(rig.script.handler().focused_node_id(), Some(composer));
+}
+
+#[test]
+fn a_fork_does_not_take_focus_from_find_in_the_source_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rig, bus) = rig(dir.path());
+    let source = rig.desk().active_key().unwrap().clone();
+    submit(&mut rig, "/fork");
+    called(&mut rig, &bus, 0);
+    let composer = rig.script.handler().focused_node_id().unwrap();
+    rig.cmd('f', code::F);
+    let find = rig.script.handler().focused_node_id().unwrap();
+    assert_ne!(find, composer);
+    assert!(rig.desk().feed().unwrap().searching());
+    assert_eq!(rig.desk().active_key(), Some(&source));
+
+    let target = confirm(&bus, 0, Ok(()));
+    rig.settle("fork placed and finished", |desk| {
+        desk.tabs().find(&target).is_some() && !desk.fork_busy()
+    });
+    assert_eq!(rig.desk().active_key(), Some(&source));
+    assert_eq!(rig.script.handler().focused_node_id(), Some(find));
+    assert_eq!(rig.desk().feed().unwrap().composer.field.text(), "");
 }
 
 #[test]

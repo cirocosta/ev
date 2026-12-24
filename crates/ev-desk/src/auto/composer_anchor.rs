@@ -284,6 +284,7 @@ fn native_mixed_pane_captures() {
 fn native_fork_captures() {
     use crate::persist::Persist;
     use crate::record::Records;
+    use ev_host::{Event, Key, KeyEvent, KeyState, code};
     use std::sync::Arc;
 
     let output = std::env::var_os("EV_COMPOSER_CAPTURE").expect("capture directory");
@@ -326,15 +327,17 @@ fn native_fork_captures() {
                 .composer
                 .field
                 .set_text("/fork");
-            let desk = window.desk();
-            let index = desk.tabs.find(&source).unwrap();
-            let revision = desk.feed().unwrap().composer.field.revision();
-            desk.start_fork(index, "/fork", revision);
+            window.draw();
+            let index = window.desk().tabs.find(&source).unwrap();
+            let source_field = focused_composer(&window);
+            window.send(Event::Key(
+                KeyEvent::new(KeyState::Down, Key::Enter).with_code(code::RETURN),
+            ));
             wait_for(&mut window, pending, |w| {
                 shows(w, pending) && staged.capture_fork_target().is_some()
             });
             let target = staged.capture_fork_target().unwrap();
-            let source_field = focused_composer(&window);
+            assert_eq!(focused_composer(&window), source_field);
             let right_field = if move_focus {
                 window.save(directory, &format!("fork-{width}-pending-source-focus"));
                 window.desk().open_session(&right);
@@ -378,9 +381,9 @@ fn native_fork_captures() {
                 assert_eq!(focused_composer(&window), right_field);
                 window.save(directory, &format!("fork-{width}-settled-right-draft"));
             } else {
-                assert_eq!(window.desk().active_key(), Some(&source));
-                assert_eq!(focused_composer(&window), source_field);
-                window.save(directory, &format!("fork-{width}-completed-source-focus"));
+                assert_eq!(window.desk().active_key(), Some(&target));
+                assert_ne!(focused_composer(&window), source_field);
+                window.save(directory, &format!("fork-{width}-completed-fork-focus"));
             }
         }
     }

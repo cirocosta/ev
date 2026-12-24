@@ -23,7 +23,7 @@ pub(crate) struct Forks {
     active: Option<Attempt>,
     removed: bool,
     discard_confirm: Option<String>,
-    open: Option<(SessionKey, SessionKey)>,
+    open: Option<Placement>,
     // only the original in-memory capture proves draft identity; matching
     // saved contents could identify a later edit with the same bytes.
     captures: Vec<(String, Capture)>,
@@ -44,6 +44,22 @@ struct Attempt {
     target: String,
     discard: bool,
     source_binding: Option<ev_live::SubmitBinding>,
+    focus: Option<ForkFocus>,
+}
+
+#[derive(Clone, Copy)]
+struct ForkFocus {
+    serial: u64,
+    pane: crate::panes::PaneId,
+    field: Id,
+    revision: (u64, u64),
+    placed: Option<crate::panes::PaneId>,
+}
+
+struct Placement {
+    source: SessionKey,
+    target: SessionKey,
+    focus: Option<ForkFocus>,
 }
 
 /// What a press on a saved fork's row asks for.
@@ -244,6 +260,7 @@ impl Desk {
         let binding = self.wiring.hub().submit_binding(&source);
         let source_incarnation = binding.incarnation().map(str::to_owned);
         let directory = self.forks.directory.clone();
+        let pane = self.panes.command();
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -307,6 +324,15 @@ impl Desk {
             .parent()
             .expect("fork directory has state parent")
             .join("view-reviews");
+        let focus = draft
+            .zip(composer.field_id)
+            .map(|(revision, field)| ForkFocus {
+                serial,
+                pane,
+                field,
+                revision: (revision, composer.attach.content_revision()),
+                placed: None,
+            });
         let blobs = self.wiring.hub().blobs();
         let worker_source = source.clone();
         let result = self.fork_worker(move || {
@@ -373,6 +399,7 @@ impl Desk {
                     target,
                     discard: false,
                     source_binding: Some(binding),
+                    focus,
                 });
             }
             Err(error) => self.fork_notice(&source, format!("Could not prepare fork: {error}")),
@@ -578,6 +605,7 @@ impl Desk {
                     target,
                     discard: true,
                     source_binding: None,
+                    focus: None,
                 });
             }
             Err(error) => {
@@ -628,6 +656,7 @@ impl Desk {
                     target,
                     discard: false,
                     source_binding: None,
+                    focus: None,
                 });
             }
             Err(error) => {
@@ -690,7 +719,7 @@ impl Desk {
     /// removed. A failure frees the slot and says why.
     #[allow(clippy::too_many_lines)] // one outbox's replies, in order
     fn outbox_reply(&mut self, event: Event) {
-        let Some(active) = &self.forks.active else {
+        let Some(active) = &mut self.forks.active else {
             return;
         };
         let source = active.source.clone();
@@ -716,8 +745,11 @@ impl Desk {
                     && let Err(error) = input.validate()
                 {
                     if created {
-                        self.forks.open =
-                            Some((source.clone(), SessionKey::new(&source.machine, &target)));
+                        self.forks.open = Some(Placement {
+                            source: source.clone(),
+                            target: SessionKey::new(&source.machine, &target),
+                            focus: None,
+                        });
                         format!("Fork created, but its saved first input is invalid: {error}.")
                     } else {
                         format!("Could not create fork: {error}.")
@@ -741,13 +773,27 @@ impl Desk {
                 format!("Fork creation was not confirmed: {error}. Use Review unresolved fork.")
             }
             Event::Sent(Ok(forked)) => {
-                self.forks.open = Some((source.clone(), forked.target));
                 let intent = self
                     .forks
                     .saved
                     .iter()
                     .find(|intent| intent.target == target)
                     .cloned();
+                let needs_input = intent
+                    .as_ref()
+                    .is_some_and(|intent| !intent.created && intent.input.is_some());
+                // A create-only acknowledgement places the tab, but does not
+                // consume the handoff while its frozen input is still pending.
+                let focus = if !needs_input && intent.is_some() && forked.first_input.is_ok() {
+                    active.focus.take()
+                } else {
+                    None
+                };
+                self.forks.open = Some(Placement {
+                    source: source.clone(),
+                    target: forked.target,
+                    focus,
+                });
                 // without its saved request the slot would stay held for good
                 let Some(mut intent) = intent else {
                     return self.fork_failed(
@@ -760,7 +806,7 @@ impl Desk {
                     format!(
                         "Fork created, but its first input was not confirmed: {error}. Use Retry saved fork input."
                     )
-                } else if !intent.created && intent.input.is_some() {
+                } else if needs_input {
                     intent.created = true;
                     intent.incarnation = forked.incarnation;
                     match self.fork_worker(move || {
@@ -826,22 +872,75 @@ impl Desk {
         self.forks.loading || self.forks.active.is_some() || self.forks.looking.is_some()
     }
 
-    pub(crate) fn place_completed_fork(&mut self) {
-        if let Some((source, target)) = self.forks.open.take() {
+    fn keeps_fork_focus(&self, focus: ForkFocus, focused: Option<Id>) -> bool {
+        focused == Some(focus.field)
+            && self.panes.command() == focus.pane
+            && self.command_resource() == Some(Resource::Session(focus.serial))
+            && !self.covered()
+            && !self.expansion.blocked()
+            && self
+                .tabs
+                .find_serial(focus.serial)
+                .and_then(|at| self.tabs.get(at))
+                .is_some_and(|tab| {
+                    let composer = &tab.data.composer;
+                    composer.field_id == Some(focus.field)
+                        && composer.draft_revision() == focus.revision
+                })
+    }
+
+    pub(crate) fn place_completed_fork(&mut self, focused: Option<Id>) {
+        // Once the reader leaves the box, returning to it does not re-arm the handoff.
+        if let Some(focus) = self.forks.active.as_ref().and_then(|active| active.focus)
+            && !self.keeps_fork_focus(focus, focused)
+        {
+            self.forks.active.as_mut().unwrap().focus = None;
+        }
+        if let Some(Placement {
+            source,
+            target,
+            focus,
+        }) = self.forks.open.take()
+        {
             let source = self
                 .tabs
                 .find(&source)
                 .and_then(|i| self.tabs.get(i))
                 .map(|tab| Resource::Session(tab.serial));
             let resource = self.ensure_tab(&target);
+            let previous = self.panes.placement(resource);
+            let handoff = focus.is_some_and(|focus| {
+                self.keeps_fork_focus(focus, focused) && focus.placed == previous
+            });
             self.panes.open_fork(source, resource);
+            let beside = self
+                .panes
+                .placement(resource)
+                .filter(|&pane| pane != self.panes.command());
+            // Only the background placement made by this attempt can later
+            // receive its handoff. Leave a previously open tab alone.
+            if let Some(active) = &mut self.forks.active
+                && let Some(focus) = &mut active.focus
+            {
+                if let (None, Some(pane)) = (previous, beside) {
+                    focus.placed = Some(pane);
+                } else {
+                    active.focus = None;
+                }
+            }
+            let activate = handoff && beside.is_some() && self.panes.select(resource);
             self.tabs_changed();
+            if activate {
+                self.focus_selected();
+            }
         }
     }
 
     /// Apply a successful completion only after queued field and chip edits.
     pub(crate) fn settle_fork_draft(&mut self) {
-        if !std::mem::take(&mut self.forks.removed) {
+        // Place first if both replies landed together: clearing the submitted
+        // draft now would look like an edit and disarm the focus handoff.
+        if self.forks.open.is_some() || !std::mem::take(&mut self.forks.removed) {
             return;
         }
         let Some(Attempt {
