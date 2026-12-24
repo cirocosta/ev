@@ -616,6 +616,14 @@ impl FeedTab {
             self.seen = generation;
             return false;
         }
+        // the session is read again from the start: its first rows do not
+        // hold the reader's, whose place waits as a saved one does
+        if next.reset_epoch != self.snap.reset_epoch
+            && !self.placing
+            && let anchor @ Anchor::Row { .. } = self.anchor()
+        {
+            self.restore = Some(anchor);
+        }
         next.changes_since(self.snap.generation, &self.snap.rows, &mut self.live);
         convert(
             &self.live,
@@ -691,7 +699,7 @@ impl FeedTab {
             self.changes = changes;
         }
         self.update_glance(&next, generation);
-        self.search_stale();
+        self.search_stale(&next);
         if !self.raster_scope_matches(&next) {
             self.retire_rasters();
         }
@@ -783,17 +791,18 @@ impl FeedTab {
                     || next.approval.is_some() != shown.approval.is_some()))
     }
 
-    /// Puts the reader at the recorded anchor once its row exists; gives
-    /// up when the session is live and the row never came (a reset, or a
+    /// Puts the reader at the recorded anchor once its row exists, and
+    /// holds them there while more of the history arrives; gives up when the session is live and the row never came (a reset, or a
     /// session that lost its history).
     fn settle_restore(&mut self, cx: &mut impl FrameRequest) {
-        let Some(Anchor::Row { id, .. }) = self.restore else {
+        let Some(anchor @ Anchor::Row { id, .. }) = self.restore else {
             return;
         };
         if self.view.surface().row_top(id).is_some() {
-            if let Some(anchor) = self.restore.take() {
-                self.view.scroll_to(cx, anchor);
+            if settled(&self.snap) {
+                self.restore = None;
             }
+            self.view.scroll_to(cx, anchor);
         } else if self.snap.status == Status::Live {
             // the saved place is gone: place the reader as a new one
             self.restore = None;

@@ -11,7 +11,7 @@
 //! `Search::ui_rows`.
 
 use ev_host::Waker;
-use ev_live::RowBody;
+use ev_live::{RowBody, SessionSnap};
 use ev_ui::surface::Change;
 use ev_ui::{FrameRequest, SurfaceView};
 
@@ -124,8 +124,13 @@ impl FeedTab {
         opened
     }
 
-    /// The snapshot changed: the matches may be out of date.
-    pub(super) fn search_stale(&mut self) {
+    /// The snapshot changed: the matches may be out of date. While a
+    /// session is read again they wait for all of it: a part of it would
+    /// drop the match the reader is on.
+    pub(super) fn search_stale(&mut self, next: &SessionSnap) {
+        if self.restore.is_some() && !super::settled(next) {
+            return;
+        }
         if let Some(search) = &mut self.search {
             search.mark_stale();
         }
@@ -149,8 +154,7 @@ impl FeedTab {
         let before = self.list.folds().clone();
         self.open_to(index);
         let changed = *before != **self.list.folds();
-        // the view moves to the row: it no longer places the reader
-        self.placing = false;
+        self.reader_scrolled();
         SurfaceView::reveal(&mut self.view, cx, id);
         cx.request_frame();
         changed
@@ -194,7 +198,7 @@ impl FeedTab {
         self.open_to(index);
         self.open_cut_for(index, found.range.start as usize);
         let changed = *before != **self.list.folds();
-        self.placing = false;
+        self.reader_scrolled();
         SurfaceView::reveal(&mut self.view, cx, found.row);
         changed
     }

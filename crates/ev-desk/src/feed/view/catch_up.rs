@@ -347,7 +347,7 @@ impl FeedTab {
         let next = caught.next;
         self.update_glance(&next, caught.generation);
         self.seen = caught.generation;
-        self.search_stale();
+        self.search_stale(&next);
         if !self.raster_scope_matches(&next) {
             self.retire_rasters();
         }
