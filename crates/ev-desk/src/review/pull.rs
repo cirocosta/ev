@@ -279,6 +279,9 @@ impl Pull {
                         } else {
                             self.expected = Some(scope.repository.clone());
                         }
+                        self.target_confirmed &= self.scope.as_ref().is_some_and(|prior| {
+                            prior.machine == scope.machine && prior.route == scope.route
+                        });
                         self.scope = Some(scope.clone());
                         // the resolved route may be the one that already
                         // showed content, or a replacement for a retired one:
@@ -1303,6 +1306,38 @@ mod tests {
             pull.request("root", 5),
             Some(Request::Files(_, 42, 1))
         ));
+    }
+
+    #[test]
+    fn stale_changes_cannot_load_through_an_unconfirmed_replacement_route() {
+        use ev_live::github_pulls::ConversationFailureKind::Transient;
+
+        let mut pull = loaded();
+        pull.request_refresh();
+        assert!(matches!(pull.request("root", 2), Some(Request::Resolve(_))));
+        let (replacement, _retire) = ev_live::DirectoryRoute::staged();
+        let scope = Scope {
+            route: replacement,
+            ..pull.confirmed_scope().unwrap().clone()
+        };
+        assert!(pull.answer(
+            2,
+            PullsAnswer {
+                reply: Ok(Arc::new(Reply::Resolved(scope))),
+                overview: None,
+                files: Vec::new(),
+            }
+        ));
+        assert!(matches!(
+            pull.request("root", 3),
+            Some(Request::Conversation(_, 42))
+        ));
+        assert!(pull.answer(3, failure(Transient, "slow down")));
+        assert!(pull.stale);
+
+        pull.view.changes = true;
+        pull.files_request = Some(1);
+        assert!(pull.request("root", 4).is_none());
     }
 
     #[test]
