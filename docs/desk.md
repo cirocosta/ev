@@ -259,10 +259,10 @@ Ctrl-C interrupts the shell program; Ctrl-W goes to the shell. Scroll back or dr
 Cmd-Shift-C copies, and Cmd-V pastes. A key returns to the live screen before sending input. A second
 viewer that attaches to the same terminal takes control of it.
 
-Closing a terminal tab ends the shell; quitting Desk leaves it running. After a shell exits, Desk
-keeps the keyboard in its session if the conversation is open, not in an unrelated tab. Reopening
-Desk attaches to the same terminal ID; use **Reconnect** after a network drop. A server restart or
-archiving ends the terminal. For **Terminal close uncertain**, close the restored tab again to retry the same ID.
+Closing a terminal tab ends the shell; quitting Desk leaves it running. When the focused terminal tab
+closes, Desk keeps the keyboard in its session if the conversation is open. Reopening Desk attaches to
+the same terminal ID; use **Reconnect** after a network drop. A server restart or archiving ends the
+terminal. For **Terminal close uncertain**, close the restored tab again to retry the same ID.
 
 ## Open a browser
 
