@@ -566,15 +566,19 @@ pub(crate) fn append_selected(
                 visual::source_excerpt(&block.text, document)
             }
             BlockKind::TableRow { cells, .. } => {
-                let mut first = true;
-                for cell in cells.iter() {
-                    let range = bytes.start.max(cell.start)..bytes.end.min(cell.end);
-                    if !range.is_empty() {
-                        if !first {
+                // an empty cell has no bytes to select: a whole row has
+                // all its columns, a part those between its words
+                let whole = bytes.start == 0 && bytes.end as usize >= block.text.len();
+                let part = |cell: &Range<u32>| bytes.start.max(cell.start)..bytes.end.min(cell.end);
+                let taken = |cell: &Range<u32>| whole || !part(cell).is_empty();
+                if let Some(first) = cells.iter().position(taken)
+                    && let Some(last) = cells.iter().rposition(taken)
+                {
+                    for (n, cell) in cells[first..=last].iter().enumerate() {
+                        if n > 0 {
                             out.push('\t');
                         }
-                        append_slice(&block.text, range, out);
-                        first = false;
+                        append_slice(&block.text, part(cell), out);
                     }
                 }
                 return true;

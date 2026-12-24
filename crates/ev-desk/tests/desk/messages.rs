@@ -348,6 +348,34 @@ fn hover_row(rig: &mut Rig, id: u64) {
 const MARKDOWN: &str = "# Title\n\nSome **bold**, *slanted*, `code` and a [link](https://example.com/x).\n\n- one\n- two\n  - nested\n\n> quoted\n\n```rust\nfn main() {}\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |";
 
 #[test]
+fn a_copied_table_keeps_every_column() {
+    let table = "|  | b | c |\n| --- | --- | --- |\n| 1 |  | 3 |\n| 4 | 5 |  |\n| 7 |  | 9 |";
+    let mut rig = Rig::with_journal(&journal(&[("table", table)]));
+    let ids = text_rows(&mut rig, Role::Answer);
+    let (start, end) = {
+        let surface = rig.desk().feed().expect("feed").view().surface();
+        let row = |at: usize| surface.shown_rows().find(|r| r.id == ids[at].1).unwrap();
+        let last = row(3);
+        let cells = last.chunk.expect("painted").texts();
+        let cell = cells.iter().max_by_key(|t| t.selection_start).unwrap();
+        let caret = cell
+            .lines
+            .caret(&cell.shaped, 1, ev_draw::text::Affinity::Downstream);
+        let end = Point::new(
+            last.rect.x + cell.origin.x + caret.x + 0.1,
+            last.rect.y + cell.origin.y + caret.y + caret.h / 2.0,
+        );
+        (common::text_point(&row(0), 0), end)
+    };
+    rig.drag_text(start, end);
+    rig.cmd('c', ev_host::code::C);
+    assert_eq!(
+        rig.script.host().clipboard.as_deref(),
+        Some("\tb\tc\n1\t\t3\n4\t5\t\n7\t\t9")
+    );
+}
+
+#[test]
 fn drag_selects_rendered_text_across_prose_and_code_in_both_directions() {
     let answer = "ev is an **AI coding** agent.\n\n```text\n  café\n  next\n```";
     let mut rig = Rig::with_journal(&journal(&[("describe ev", answer)]));
