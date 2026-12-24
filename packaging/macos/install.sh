@@ -19,7 +19,7 @@ write_wrapper() {
     cat <<'WRAPPER'
 
 case "${EV_VIEW_EXEC-}: ${1-}" in
-    '1: '*|': sessions'|': dump'|': perf') exec "$app/Contents/MacOS/ev-view" "$@" ;;
+    '1: '*|': sessions'|': dump'|': perf'|': --help') exec "$app/Contents/MacOS/ev-view" "$@" ;;
 esac
 # Launch Services changes cwd; resolve relative inputs in the caller first.
 case "${1-}:$#" in

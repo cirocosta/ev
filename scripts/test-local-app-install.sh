@@ -185,7 +185,7 @@ test_gui_wrapper() {
 
 test_foreground_commands() {
     local command status
-    for command in sessions dump perf; do
+    for command in sessions dump perf --help; do
         status=0
         "$BINDIR/ev-view" "$command" 'a b' >"$work/raw-args" || status=$?
         [ "$status" = 37 ]
