@@ -767,6 +767,58 @@ fn goal_and_plan_calls_say_what_they_did_not_their_json() {
 }
 
 #[test]
+fn agent_wait_hints_show_safe_bounded_explicit_targets() {
+    let mut feed = Feed::new();
+    let cases = [
+        (
+            "subagent",
+            json!({"sessions": ["abcdef0123456789"]}),
+            "agent abcdef012345",
+        ),
+        (
+            "subagent",
+            json!({"sessions": ["abcdef0123456789", "fedcba9876543210", "123456abcdef7890", "four", "five"]}),
+            "agents abcdef012345, fedcba987654, 123456abcdef +2",
+        ),
+        (
+            "subagent",
+            json!({"action": "stop", "session": "ab\ncd\u{202e}ef0123456789"}),
+            "agent ab cd ef0123",
+        ),
+        (
+            "subagent",
+            json!({"sessions": [null, "", "\n", "short"]}),
+            "agent short",
+        ),
+        ("subagent", json!({"sessions": []}), "agent"),
+        ("subagent", json!({}), "agent"),
+        (
+            "subagent",
+            json!({"machine": "desk", "task": "Review the result"}),
+            "desk · Review the result",
+        ),
+        (
+            "session_schedule",
+            json!({"action": "create", "instruction": "Check tomorrow"}),
+            "Check tomorrow",
+        ),
+    ];
+    for (i, (tool, args, _)) in cases.iter().enumerate() {
+        feed.call(&i.to_string(), tool, args.clone());
+    }
+    let snap = feed.snap();
+    let hints: Vec<_> = snap
+        .rows
+        .iter()
+        .filter_map(|row| match &*row.body {
+            RowBody::Tool(tool) => Some(tool.hint.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hints, cases.map(|(_, _, expected)| expected));
+}
+
+#[test]
 fn a_tool_line_has_its_hint_state_reason_and_counts() {
     let mut feed = Feed::new();
     feed.call(

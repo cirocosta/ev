@@ -352,12 +352,7 @@ fn agent_hint(call: &ToolCall) -> String {
     } else if !argument(call, "task").is_empty() && argument(call, "action") != "stop" {
         atom(&one_line(argument(call, "task")))
     } else {
-        let id = argument(call, "session");
-        if id.is_empty() {
-            "agent".into()
-        } else {
-            format!("agent {}", super::entries::short(id))
-        }
+        agent_targets(call)
     };
     let machine = atom(argument(call, "machine"));
     if machine.is_empty() {
@@ -366,6 +361,39 @@ fn agent_hint(call: &ToolCall) -> String {
         machine
     } else {
         format!("{machine} · {detail}")
+    }
+}
+
+fn agent_targets(call: &ToolCall) -> String {
+    const SHOWN: usize = 3;
+    let preview = |id| atom(super::entries::short(id));
+    let single = preview(argument(call, "session"));
+    if !single.is_empty() {
+        return format!("agent {single}");
+    }
+
+    let mut ids = call
+        .arguments
+        .get("sessions")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(preview)
+        .filter(|id| !id.is_empty());
+    let shown: Vec<_> = ids.by_ref().take(SHOWN).collect();
+    match shown.as_slice() {
+        [] => "agent".into(),
+        [id] => format!("agent {id}"),
+        _ => {
+            let more = ids.count();
+            let shown = shown.join(", ");
+            if more == 0 {
+                format!("agents {shown}")
+            } else {
+                format!("agents {shown} +{more}")
+            }
+        }
     }
 }
 
