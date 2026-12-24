@@ -94,6 +94,38 @@ fn below_mark(below: &Descendants) -> Mark {
     }
 }
 
+/// The status mark independent of painting a sidebar row.
+pub(crate) fn mark_of(
+    summary: &Summary,
+    descendants: &Descendants,
+    offline: bool,
+    unread: bool,
+) -> Mark {
+    shown(
+        own_mark_of(summary, offline, unread),
+        below_mark(descendants),
+    )
+}
+
+fn own_mark_of(summary: &Summary, offline: bool, unread: bool) -> Mark {
+    match summary.status {
+        SessionStatus::Approval => Mark::Approval,
+        SessionStatus::Question => Mark::Question,
+        _ if offline => Mark::Offline,
+        SessionStatus::Running => Mark::Working,
+        SessionStatus::Idle
+            if summary
+                .last_turn
+                .as_ref()
+                .is_some_and(|turn| turn.end == ev_live::TurnEnd::Failed) =>
+        {
+            Mark::Failed
+        }
+        _ if unread => Mark::NewResult,
+        _ => Mark::Quiet,
+    }
+}
+
 /// One row as the surface and its painter see it.
 #[derive(Clone)]
 // independent facts of one row, not a state machine
@@ -123,28 +155,12 @@ impl SidebarRow {
     /// machine is out of reach, then a new result. A subagent's result is
     /// never new: its parent says what it did.
     pub fn mark(&self) -> Mark {
-        shown(self.own_mark(), below_mark(&self.descendants))
+        mark_of(&self.summary, &self.descendants, self.offline, self.unread)
     }
 
     /// The mark of the session itself, without what it started.
     pub fn own_mark(&self) -> Mark {
-        match self.summary.status {
-            SessionStatus::Approval => Mark::Approval,
-            SessionStatus::Question => Mark::Question,
-            _ if self.offline => Mark::Offline,
-            SessionStatus::Running => Mark::Working,
-            SessionStatus::Idle
-                if self
-                    .summary
-                    .last_turn
-                    .as_ref()
-                    .is_some_and(|turn| turn.end == ev_live::TurnEnd::Failed) =>
-            {
-                Mark::Failed
-            }
-            _ if self.unread => Mark::NewResult,
-            _ => Mark::Quiet,
-        }
+        own_mark_of(&self.summary, self.offline, self.unread)
     }
 
     /// Writes all the row knows into `out`: what a screen reader says,

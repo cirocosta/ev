@@ -408,7 +408,7 @@ title, then its state (**Approval**, **Question**, **Working**, **Failed**, **Ne
 or its age, with the machine's name for work on another machine when there is room. Sessions that
 another session started aren't listed: open them from that conversation. Their approvals and questions
 show on the listed session, and searching for one finds it. Open a session from the list or **Cmd-K**;
-**Cmd-J** goes to a session needing you. **Cmd-B** toggles the sidebar. Click a tab to focus it, drag to
+**Cmd-J** goes to a session needing you, even if the sidebar filters hide it. It clears only the filters that hide that session. **Cmd-B** toggles the sidebar. Click a tab to focus it, drag to
 a pane's center to move it, or to an edge to split that pane. Drag the divider to resize the neighbors.
 Esc cancels a drag. Cmd-W closes the focused surface first; closing a conversation tab does not archive
 it. Cmd-Shift-T reopens the most recently closed tab.

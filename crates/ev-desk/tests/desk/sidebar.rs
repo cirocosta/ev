@@ -726,6 +726,85 @@ fn the_search_box_filters_in_the_hub_and_finds_a_parent_by_its_childs_title() {
     assert_eq!(ids(&mut rig), ["a"]);
 }
 
+#[test]
+fn next_needing_keeps_hidden_approvals_and_questions_in_its_cycle() {
+    let (mut rig, _) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "visible", SessionStatus::Running, SEPTEMBER),
+            summary("alpha", "approval", SessionStatus::Approval, JUNE),
+            summary("alpha", "question", SessionStatus::Question, SEPTEMBER),
+        ],
+    )]);
+    rig.click_label("Search sessions");
+    rig.type_text("visible");
+    rig.settle("search leaves only the working session", |desk| {
+        desk.sidebar().len() == 1
+    });
+    assert_eq!(ids(&mut rig), ["visible"]);
+    rig.cmd('j', code::J);
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "approval"))
+    );
+    rig.settle("the selected session revealed", |desk| {
+        desk.sidebar().snapshot().filter.query.is_empty()
+    });
+    // Hide the active approval again: the next key must advance from it,
+    // not start the cycle over merely because its row is hidden.
+    rig.click_label("Search sessions");
+    rig.type_text("visible");
+    rig.settle("active row hidden again", |desk| desk.sidebar().len() == 1);
+    rig.cmd('j', code::J);
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "question"))
+    );
+    rig.cmd('j', code::J);
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "approval"))
+    );
+    rig.settle("revealed by clearing the excluding search", |desk| {
+        desk.sidebar().snapshot().filter.query.is_empty()
+    });
+    assert!(ids(&mut rig).contains(&"approval".to_owned()));
+}
+
+#[test]
+fn next_needing_hidden_parent_uses_descendant_attention_and_excludes_closed_branches() {
+    let mut child = child_of("parent", "waiting-child", SEPTEMBER);
+    child.status = SessionStatus::Approval;
+    let mut closed_child = child_of("closed", "closed-child", NOW);
+    closed_child.status = SessionStatus::Approval;
+    let (mut rig, _) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "visible", SessionStatus::Running, SEPTEMBER),
+            summary("alpha", "parent", SessionStatus::Running, JUNE),
+            child,
+            summary("alpha", "question", SessionStatus::Question, SEPTEMBER),
+            summary("alpha", "result", SessionStatus::Idle, SEPTEMBER),
+            summary("alpha", "closed", SessionStatus::Closed, NOW),
+            closed_child,
+        ],
+    )]);
+    rig.click_label("Search sessions");
+    rig.type_text("visible");
+    rig.settle("the hub filtered", |desk| desk.sidebar().len() == 1);
+    for next in ["parent", "question", "result", "parent"] {
+        rig.cmd('j', code::J);
+        assert_eq!(
+            rig.desk().active_key(),
+            Some(&SessionKey::new("alpha", next))
+        );
+    }
+    rig.settle("the parent is visible", |desk| {
+        desk.sidebar().snapshot().filter.query.is_empty()
+    });
+    assert!(!ids(&mut rig).contains(&"closed".to_owned()));
+}
+
 /// A window over a source that lists nothing yet.
 fn quiet() -> (Rig, Arc<Mutex<Vec<DirectoryUpdate>>>) {
     let later = Arc::new(Mutex::new(Vec::new()));
