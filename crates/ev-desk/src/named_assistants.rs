@@ -59,7 +59,6 @@ struct Entry {
     current: Option<SessionInfo>,
     opening: Option<Opening>,
     read: bool,
-    seen_turn: Option<i64>,
     chapters: BTreeMap<String, Option<String>>,
 }
 
@@ -97,7 +96,6 @@ impl Entry {
             current: None,
             opening: None,
             read: false,
-            seen_turn: None,
             chapters: BTreeMap::new(),
         }
     }
@@ -122,7 +120,6 @@ impl Entry {
         }
         if self.current.as_ref().is_none_or(|old| old.id != info.id) {
             self.read = false;
-            self.seen_turn = None;
         }
         let previous = info.assistant.as_ref().and_then(|a| a.previous.clone());
         if let Some(previous) = &previous {
@@ -632,14 +629,6 @@ impl Desk {
                     && snap.approval.is_none()
                     && snap.question.is_none()
                     && snap.status == ev_live::Status::Live;
-                let turn = snap
-                    .facts
-                    .ended
-                    .as_ref()
-                    .map(|end| end.time.timestamp_millis());
-                if now_read {
-                    e.seen_turn = turn;
-                }
                 if m.connected && m.supported && e.opening.is_none() && e.read && !on {
                     opens.push((
                         Identity {
@@ -678,6 +667,7 @@ impl Desk {
         &'a self,
         active: Option<&'a SessionKey>,
     ) -> impl Iterator<Item = side::Assistant> + Clone + 'a {
+        let seen = self.sidebar.seen_index();
         self.named_assistants
             .machines
             .iter()
@@ -737,7 +727,12 @@ impl Desk {
                         title: Arc::clone(&e.title),
                         state: status,
                         active: on,
-                        unread: !on && status.is_none() && turn.is_some() && turn != e.seen_turn,
+                        unread: !on
+                            && status.is_none()
+                            && key
+                                .as_ref()
+                                .zip(turn)
+                                .is_some_and(|(key, ended)| seen.unread_turn(key, ended)),
                     }
                 })
             })
