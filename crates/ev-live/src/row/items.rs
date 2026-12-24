@@ -203,8 +203,6 @@ pub fn classify(cx: &Cx<'_>, at: usize) -> Class {
                 } else {
                     Class::Hidden
                 }
-            } else if tool.call.name == "session_send" {
-                Class::Barrier
             } else {
                 Class::Run
             }

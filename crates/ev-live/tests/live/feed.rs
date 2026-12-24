@@ -110,6 +110,53 @@ fn commentary_groups_its_search_and_command_but_not_the_answer() {
 }
 
 #[test]
+fn commentary_and_one_send_form_a_work_group_in_live_and_replay() {
+    let derive = |incremental| {
+        let mut feed = Feed::new();
+        let events = [
+            event(
+                feed.seq + 1,
+                "message",
+                json!({
+                    "role": "assistant", "phase": "commentary", "text": "I'll send the result.",
+                    "tool_calls": [{"id": "send", "name": "session_send", "arguments": {
+                        "recipients": [{"session": "abcdef0123456789"}], "text": "Done."
+                    }}]
+                }),
+            ),
+            event(
+                feed.seq + 2,
+                "message",
+                json!({"role": "tool", "tool_call_id": "send", "text": "sent"}),
+            ),
+            event(
+                feed.seq + 3,
+                "message",
+                json!({"role": "assistant", "phase": "final_answer", "text": "Sent."}),
+            ),
+        ];
+        if incremental {
+            for event in events {
+                feed.folder.apply(vec![event]);
+                let _ = feed.snap();
+            }
+        } else {
+            feed.folder.apply(Vec::from(events));
+        }
+        let snap = feed.snap();
+        assert_eq!(shape(&snap), "T0 U1 R1 N2 X2 o3 A1");
+        let head = group(&snap, 2);
+        assert_eq!(head.calls, 1);
+        assert_eq!(head.intent.as_deref(), Some("I'll send the result."));
+        snap.rows
+            .iter()
+            .map(|row| (row.id, row.depth, row.fold, row.body.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(derive(true), derive(false));
+}
+
+#[test]
 fn commentary_extends_the_existing_work_group_in_live_and_replay() {
     let replay = |incremental| {
         let mut feed = Feed::new();
@@ -1168,7 +1215,7 @@ fn a_run_needs_two_items_and_an_answer_or_a_message_ends_it() {
 }
 
 #[test]
-fn approvals_questions_notes_session_send_and_plans_end_a_run() {
+fn outgoing_mail_joins_work_but_approvals_and_incoming_mail_end_a_run() {
     let mut feed = Feed::new();
     feed.shell("a1", "one");
     feed.shell("a2", "two");
@@ -1188,7 +1235,10 @@ fn approvals_questions_notes_session_send_and_plans_end_a_run() {
     feed.push("decision", json!({"approval": "ap", "approved": true}));
     feed.result("a5", "ok");
     feed.shell("a6", "six");
-    feed.push("voice", json!({"action": "start", "by": "me"}));
+    feed.push(
+        "mail",
+        json!({"id":"m", "key":"k", "from":{"session":"sender"}, "to":{"session":"s"}, "text":"hello"}),
+    );
     feed.shell("a7", "seven");
     feed.shell("a8", "eight");
     let snap = feed.snap();
@@ -1199,12 +1249,10 @@ fn approvals_questions_notes_session_send_and_plans_end_a_run() {
             _ => None,
         })
         .collect();
-    // [a1 a2] | send | [a3 a4 a5] | approval | ... a5's call joined its run
-    // before the approval arrived; a6 stands alone; the note ends [a7 a8]'s
-    // predecessor.
+    // [a1 a2 send a3 a4 a5] | approval | a6 | incoming mail | [a7 a8]
     assert_eq!(
         labels,
-        ["Ran 2 commands@1", "Ran 3 commands@1", "Ran 2 commands@1"],
+        ["Ran 5 commands, used a tool@1", "Ran 2 commands@1"],
         "{}",
         shape(&snap)
     );
@@ -1216,6 +1264,12 @@ fn approvals_questions_notes_session_send_and_plans_end_a_run() {
         })
         .expect("approval");
     assert_eq!(approval.decision, Decision::Approved);
+    let mail = snap
+        .rows
+        .iter()
+        .find(|row| matches!(&*row.body, RowBody::Note(note) if note.kind == NoteKind::Mail))
+        .expect("standalone incoming mail");
+    assert_eq!(mail.depth, 1);
 }
 
 #[test]
