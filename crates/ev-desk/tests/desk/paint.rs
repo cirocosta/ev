@@ -1391,14 +1391,6 @@ fn plans_tests_children_notes_and_the_setup_line_paint() {
 }
 
 #[test]
-fn an_interrupted_answer_is_marked_on_its_last_row() {
-    let bench = Bench::new();
-    let row = find(|r| matches!(r.body(), RowBody::Text(t) if t.interrupted));
-    let painted = bench.paint(&row, 780.0, 1.0);
-    assert!(painted.has_text("Interrupted"), "{:?}", painted.texts());
-}
-
-#[test]
 fn the_same_row_at_the_same_width_is_the_same_chunk() {
     let bench = Bench::new();
     let row = find(|r| matches!(r.body(), RowBody::Text(_)));

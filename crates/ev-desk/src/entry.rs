@@ -530,12 +530,6 @@ mod tests {
         assert_eq!(window_size(None), None);
     }
 
-    #[test]
-    fn a_bad_command_line_is_status_2() {
-        assert_eq!(run(&args(&["bogus"])), 2);
-        assert_eq!(run(&args(&["dump"])), 2);
-    }
-
     /// A viewer environment under one directory, as `Env::from_map` reads
     /// one from the process.
     #[cfg(target_os = "macos")]

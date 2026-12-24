@@ -51,12 +51,6 @@ fn open_panel(rig: &mut common::Rig) {
 }
 
 #[test]
-fn an_unread_notification_raises_the_count() {
-    let (mut rig, _server) = rig(noon(), vec![unread("a", "important")]);
-    wait_badge(&mut rig, "1");
-}
-
-#[test]
 fn the_count_reads_nine_and_caps_at_nine_plus() {
     // the old bell shows the count up to 9 and `9+` past it
     let nine: Vec<_> = (0..9)

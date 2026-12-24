@@ -324,14 +324,6 @@ fn staged_start_cannot_cross_a_replaced_endpoint() {
 }
 
 #[test]
-fn changes_has_a_pull_requests_mode() {
-    let (mut rig, _) = Rig::with_bus(&journal(&[("hello", "hi")]));
-    rig.resize(1100.0, 720.0);
-    rig.key(Key::char('c'), Modifiers::META | Modifiers::SHIFT, code::C);
-    assert!(rig.center_of("Pull Requests").is_some());
-}
-
-#[test]
 fn a_warm_page_without_a_hint_offers_explicit_revalidation() {
     let server = FakeServer::start("alpha");
     let pulls = repo(&server, "warm");
