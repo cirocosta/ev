@@ -564,9 +564,8 @@ impl Desk {
                     .tabs
                     .find_serial(serial)
                     .and_then(|at| self.tabs.get_mut(at))
-                    && tab.data.composer.draft.is_none()
                 {
-                    tab.data.composer.focus();
+                    tab.data.composer.selected();
                 }
             }
             Some(Resource::View(serial)) => match self.views.get(serial).map(|view| &view.body) {
