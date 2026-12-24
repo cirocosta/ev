@@ -109,6 +109,34 @@ fn annotate_ready_chip(rig: &mut Rig, bus: &Bus) -> u64 {
 }
 
 #[test]
+fn an_outside_review_request_only_closes_an_empty_drawing() {
+    use ev_desk::instance::Request;
+    use ev_host::Host;
+
+    for marked in [true, false] {
+        let (mut rig, _) = Rig::with_bus(&journal_titled("Canvas", &[("hi", "hello")]));
+        rig.cmd('l', code::L);
+        rig.type_text("/draw");
+        rig.enter(false);
+        if marked {
+            draw_arrow(&mut rig);
+        }
+        let before = if marked { 3 } else { 0 };
+        assert_eq!(segments(&rig), before);
+        assert!(rig.rect_of("Drawing surface").is_some());
+
+        let waker = rig.script.host().waker();
+        rig.desk()
+            .inbox()
+            .push(Mail::Request(Request::Review { root: "/w".into() }), &waker);
+        rig.pump();
+
+        assert_eq!(segments(&rig), before, "the request must keep the marks");
+        assert_eq!(rig.rect_of("Drawing surface").is_some(), marked);
+    }
+}
+
+#[test]
 fn a_staged_image_pill_opens_annotate_and_carries_no_extra_icons() {
     let (mut rig, bus) = Rig::with_bus(&journal_titled("Pill", &[("hi", "hello")]));
     let chip = stage_ready_chip(&mut rig, &bus, png(320, 160));

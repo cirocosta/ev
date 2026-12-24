@@ -1069,8 +1069,12 @@ impl Canvas {
             }
     }
 
+    pub(crate) fn has_marks(&self) -> bool {
+        !self.marks.is_empty()
+    }
+
     pub(crate) fn can_apply(&self) -> bool {
-        self.can_change_marks() && !self.marks.is_empty()
+        self.can_change_marks() && self.has_marks()
     }
 
     fn can_change_marks(&self) -> bool {

@@ -956,6 +956,16 @@ impl Desk {
     }
 
     fn apply_instance_request(&mut self, request: Request) {
+        // outside navigation must respect the sheet just like window input
+        if self
+            .canvas
+            .as_ref()
+            .is_some_and(crate::canvas::Canvas::has_marks)
+            && !matches!(request, Request::Activate | Request::Monitor { .. })
+        {
+            self.bring_forward();
+            return;
+        }
         match request {
             Request::Editor { target } if self.local.is_some() => self.handoff_local(target),
             Request::Editor { .. } => return,
