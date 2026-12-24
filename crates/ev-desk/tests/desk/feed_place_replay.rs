@@ -6,6 +6,7 @@ use crate::common;
 
 use common::{Rig, calm, journal};
 use ev_live::{Params, RowBody, Signal};
+use ev_ui::surface::Anchor;
 use serde_json::json;
 
 #[test]
@@ -103,4 +104,78 @@ fn a_session_read_again_keeps_the_place_and_the_find_match() {
     rig.nudge();
     rig.pump();
     assert_eq!(reading(&mut rig), before);
+}
+
+#[test]
+fn closing_what_is_read_while_the_history_comes_again_shows_its_heading() {
+    // a long last turn, so the heading can be anywhere in the view
+    let mut turns = common::events::two_groups(30);
+    let long: Vec<_> = (0..60).map(|n| format!("part {n}")).collect();
+    turns.push(30, "turn.start", json!({"id": "t3"}));
+    turns.push(30, "message", json!({"role": "user", "text": "And more."}));
+    turns.push(
+        31,
+        "message",
+        json!({"role": "assistant", "text": long.join("\n\n")}),
+    );
+    turns.push(32, "turn.end", json!({"id": "t3", "status": "done"}));
+    let text = turns.text();
+    let (mut rig, bus) = Rig::with_bus(&text);
+    rig.settle("the turns are in", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().rows.len() > 4)
+    });
+    rig.desk().set_compact(false);
+    rig.nudge();
+    let feed = rig.desk().feed().expect("feed");
+    feed.reader_scrolled();
+    let rows = &feed.snapshot().rows;
+    let find = |wanted: fn(&RowBody) -> bool| {
+        let mut found = rows.iter().enumerate();
+        let (at, row) = found.find(|(_, r)| wanted(&r.body)).expect("a row");
+        (at, row.id.0)
+    };
+    let (at, group) = find(|body| matches!(body, RowBody::Group(_)));
+    let (_, answer) = find(|body| matches!(body, RowBody::Text(t) if &*t.text == "Read, says t1."));
+    // the first row in view is a call of the open group
+    let surface = feed.view().surface_mut();
+    surface.scroll_to(Anchor::Row {
+        id: answer,
+        offset: 300.0,
+    });
+    surface.scroll_by(1.0);
+    rig.nudge();
+    let mut later = vec![Signal::Reset];
+    later.extend(
+        text.lines()
+            .map(|line| Signal::Event(Box::new(serde_json::from_str(line).expect("an event")))),
+    );
+    bus.later.lock().expect("later").extend(later);
+    rig.settle("the rows came again", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.snapshot().rows_epoch == 1 && f.view().surface().row_top(answer).is_some()
+        })
+    });
+    let top = |rig: &mut Rig| {
+        let surface = rig.desk().feed().expect("feed").view().surface();
+        surface.row_top(group).expect("laid out")
+    };
+    rig.desk().toggle_fold(at);
+    rig.nudge();
+    let closed = top(&mut rig);
+    let live = json!({
+        "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
+        "live": {"status": {"activity": ""}, "controller": "", "text": ""}
+    });
+    let live = Signal::Event(Box::new(serde_json::from_value(live).expect("live")));
+    bus.later.lock().expect("later").push(live);
+    rig.settle("the session is live", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().status == ev_live::Status::Live)
+    });
+    rig.nudge();
+    assert!(
+        (top(&mut rig) - closed).abs() < 1.0,
+        "{closed} moved to {}",
+        top(&mut rig)
+    );
 }

@@ -1230,6 +1230,7 @@ impl FeedTab {
         let mut folds = (**self.list.folds()).clone();
         self.stale
             .extend(folds.expanded.iter().chain(&folds.collapsed).copied());
+        let held = self.held_row_shown();
         let surface = self.view.surface();
         let top = surface.shown_viewport().y;
         let in_view: Vec<(u64, f32)> = match surface.anchor() {
@@ -1266,6 +1267,9 @@ impl FeedTab {
             {
                 surface.scroll_to(Anchor::Row { id, offset });
             }
+            if held {
+                self.hold_shown_place();
+            }
         }
     }
 
@@ -1282,6 +1286,7 @@ impl FeedTab {
     /// the row's id and whether it is open now.
     pub fn toggle(&mut self, index: usize) -> Option<(u64, bool)> {
         let fold = self.list.fold_at(index)?;
+        let held = self.held_row_shown();
         let open = !fold.open;
         let folds = self.list.folds().with(fold.key, fold.default, open)?;
         self.list = self.list.with_folds(folds);
@@ -1304,7 +1309,24 @@ impl FeedTab {
         {
             surface.scroll_to(Anchor::Row { id, offset: 0.0 });
         }
+        if held {
+            self.hold_shown_place();
+        }
         Some((fold.key, open))
+    }
+
+    /// Whether the row of a place that is held is among those shown.
+    fn held_row_shown(&self) -> bool {
+        matches!(self.restore, Some(Anchor::Row { id, .. })
+            if self.view.surface().row_top(id).is_some())
+    }
+
+    /// Holds the place shown now: a fold may have hidden the row held.
+    fn hold_shown_place(&mut self) {
+        self.restore = match self.view.surface().anchor() {
+            place @ Anchor::Row { .. } => Some(place),
+            Anchor::Tail => None,
+        };
     }
 
     /// Takes the tab's title and dot independently of the rows on screen.

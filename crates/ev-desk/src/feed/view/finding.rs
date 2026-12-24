@@ -128,10 +128,10 @@ impl FeedTab {
     /// session is read again they wait for all of it: a part of it would
     /// drop the match the reader is on.
     pub(super) fn search_stale(&mut self, next: &SessionSnap) {
-        if self.restore.is_some() && !super::settled(next) {
-            return;
-        }
-        if let Some(search) = &mut self.search {
+        let held = self.restore.is_some() && !super::settled(next);
+        if let Some(search) = &mut self.search
+            && !(held && search.current().is_some())
+        {
             search.mark_stale();
         }
     }
