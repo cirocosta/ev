@@ -382,6 +382,40 @@ fn a_query_that_changes_while_a_search_runs_shows_only_the_last() {
 }
 
 #[test]
+fn metadata_only_updates_do_not_rescan_the_feed() {
+    let turns = vec![("question", "an answer with needle"); 256];
+    let (mut rig, bus) = Rig::with_bus(&journal(&turns));
+    search_for(&mut rig, "needle");
+    let feed = rig.desk().feed().expect("feed");
+    let rows = feed.snapshot().rows.clone();
+    let seq = feed.snapshot().seq;
+    let search = feed.search().expect("search");
+    let scanned = search.scanned();
+    let epoch = search.set().epoch();
+    let count = search.count().to_owned();
+    assert!(scanned >= rows.len() as u64);
+
+    let title = serde_json::json!({
+        "seq": seq + 1, "time": "2026-10-18T10:01:00Z", "type": "meta",
+        "meta": {"title": "New title", "client": "test"}
+    });
+    bus.append(&title.to_string());
+    rig.settle("title adopted", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().seq == seq + 1)
+    });
+    rig.nudge();
+    rig.settle("search idle", |desk| {
+        desk.feed().is_some_and(|f| f.found().is_some())
+    });
+    let feed = rig.desk().feed().expect("feed");
+    assert!(rows.ptr_eq(&feed.snapshot().rows), "unchanged row tree");
+    let search = feed.search().expect("search");
+    assert_eq!(search.count(), count);
+    assert_eq!(search.scanned(), scanned, "metadata triggered a scan");
+    assert_eq!(search.set().epoch(), epoch);
+}
+
+#[test]
 fn unrelated_output_does_not_move_the_match_the_reader_selected_or_the_view() {
     // two matches in one answer far down the feed; n selects the second;
     // output that matches nothing arrives and the matches are scanned

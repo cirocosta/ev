@@ -235,6 +235,17 @@ struct Shared {
     finished: AtomicU64,
 }
 
+/// Whether changed rows require another scan. A ready refresh cannot be
+/// deferred by a later replay update: it may belong to a query that was
+/// still scanning when that update arrived.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Refresh {
+    #[default]
+    Clean,
+    Held,
+    Ready,
+}
+
 /// The state of a feed's search.
 // independent switches of the field, not a state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -269,7 +280,7 @@ pub struct Search {
     #[cfg(feature = "probe")]
     ui_rows: u64,
     /// The snapshot changed since the last scan began.
-    stale: bool,
+    refresh: Refresh,
     /// The words beside the field.
     count: String,
     /// Called by a scan after its final cancellation check, with its
@@ -311,7 +322,7 @@ impl Search {
             saved,
             #[cfg(feature = "probe")]
             ui_rows: 0,
-            stale: false,
+            refresh: Refresh::Clean,
             count: String::new(),
             #[cfg(test)]
             hook: None,
@@ -333,7 +344,7 @@ impl Search {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
-        self.stale = false;
+        self.refresh = Refresh::Clean;
         // from here on no older scan can publish, and what one published
         // and the UI did not take is dropped: both under one lock
         if let Ok(mut slot) = self.shared.slot.lock() {
@@ -585,15 +596,33 @@ impl Search {
         std::mem::take(&mut self.focus)
     }
 
-    /// Whether the snapshot changed under the matches since they were
-    /// made.
+    /// Whether the rows changed under the matches (without a replay hold).
     pub fn is_stale(&self) -> bool {
-        self.stale && !self.query.is_empty()
+        self.needs_refresh(false)
     }
 
-    /// The snapshot changed: the matches may be out of date.
+    /// Whether the changed rows should be scanned now. A held
+    /// invalidation becomes ready when the reader no longer holds either
+    /// a place or a selected match.
+    pub(super) fn needs_refresh(&self, held: bool) -> bool {
+        !self.query.is_empty()
+            && (self.refresh == Refresh::Ready
+                || (self.refresh == Refresh::Held && (!held || self.current.is_none())))
+    }
+
+    /// The rows changed, with no replay hold.
     pub fn mark_stale(&mut self) {
-        self.stale = true;
+        self.refresh = Refresh::Ready;
+    }
+
+    /// The rows changed. Only defer when a match was already selected at
+    /// adoption; never defer an earlier ready refresh.
+    pub(super) fn mark_replay_stale(&mut self, held: bool) {
+        if !held || self.current.is_none() {
+            self.mark_stale();
+        } else if self.refresh == Refresh::Clean {
+            self.refresh = Refresh::Held;
+        }
     }
 
     #[cfg(test)]
@@ -677,6 +706,44 @@ mod tests {
     fn selected(search: &Search) -> Option<(u64, Range<u32>)> {
         let found = search.set().get(search.current()?)?;
         Some((found.row, found.range.clone()))
+    }
+
+    #[test]
+    fn a_query_finished_during_replay_does_not_defer_its_pending_refresh() {
+        let mut search = search();
+        search.start(rows(&[(1, "needle")]), "needle");
+        // The replay arrives before the new query is taken by the UI.
+        search.mark_replay_stale(true);
+        arrive(&mut search);
+        assert_eq!(search.count(), "1 of 1");
+        // Even another replay update must not turn a ready refresh into
+        // a held one merely because the old worker now selected a match.
+        search.mark_replay_stale(true);
+        assert!(search.needs_refresh(true));
+        search.start(rows(&[(2, "ordinary")]), "needle");
+        take(&mut search);
+        assert_eq!(search.count(), "no match");
+        assert!(!search.needs_refresh(false));
+    }
+
+    #[test]
+    fn a_lost_selected_match_releases_a_deferred_refresh_during_replay() {
+        let mut search = search();
+        search.start(rows(&[(10, "needle")]), "needle");
+        search.mark_replay_stale(true);
+        arrive(&mut search);
+        assert!(search.needs_refresh(true));
+        // The pending scan sees only the first batch of the reread.
+        search.start(rows(&[(1, "ordinary")]), "needle");
+        // A second batch arrives before this scan's result is taken.
+        search.mark_replay_stale(true);
+        assert!(!search.needs_refresh(true));
+        take(&mut search);
+        assert_eq!(search.count(), "no match");
+        assert!(search.needs_refresh(true));
+        search.start(rows(&[(2, "needle")]), "needle");
+        take(&mut search);
+        assert_eq!(search.set().len(), 1);
     }
 
     #[test]
@@ -816,7 +883,7 @@ mod tests {
         assert_eq!(search.query(), "bar");
         assert_eq!(search.set().len(), 2, "the matches are B's");
         assert_eq!(search.set().get(0).map(|m| m.row), Some(2));
-        assert!(!search.is_stale() || search.query().is_empty());
+        assert!(!search.needs_refresh(false));
     }
 
     #[test]
