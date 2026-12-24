@@ -8,18 +8,108 @@
 
 use std::sync::Arc;
 
+use ev_draw::geom::Point;
+use ev_host::{Button, Event, PointerKind};
 use ev_live::row::model::LinkTarget;
 use ev_live::{Command as Cmd, RowBody, SessionKey};
-use ev_ui::{Click, Ui};
+use ev_ui::{Anchor, Click, Id, Sizing, Ui};
 
 use crate::app::Desk;
 use crate::chrome::composer::{self, Action, Outcome, Send};
 use crate::feed::hit::Hit;
 use crate::feed::search::Back;
-use crate::feed::view::PresentedAction;
+use crate::feed::view::{FeedTab, PresentedAction};
 use crate::ops::find;
 
+pub(crate) struct LinkMenu {
+    pub serial: u64,
+    pub at: Point,
+    pub href: Arc<str>,
+}
+
+/// Read the routed release, not hover (the pointer may already have moved).
+/// The caller has checked that the toolkit accepted a secondary click.
+pub(crate) fn link_at_secondary(
+    ui: &Ui,
+    feed: Id,
+    data: &mut FeedTab,
+) -> Option<(Point, Arc<str>)> {
+    let mut pressed = None;
+    let mut released = None;
+    for event in ui.events() {
+        if let Event::Pointer(pointer) = &event.event
+            && pointer.button == Some(Button::Right)
+        {
+            match pointer.kind {
+                PointerKind::Down => pressed = Some(event.target == Some(feed)),
+                PointerKind::Up => {
+                    if pressed != Some(false) && event.target == Some(feed) {
+                        released = Some(Point::new(pointer.position.0, pointer.position.1));
+                    }
+                    pressed = Some(false);
+                }
+                _ => {}
+            }
+        }
+    }
+    let at = released?;
+    let surface = data.view().surface();
+    let hit = surface.hit(at)?;
+    if !surface.hit_is_current(&hit) {
+        return None;
+    }
+    let Hit::Link(span) = Hit::decode(hit.hit?)? else {
+        return None;
+    };
+    let row = data.row(hit.index).filter(|row| row.id.0 == hit.id)?;
+    let RowBody::Text(block) = &*row.body else {
+        return None;
+    };
+    Some((at, block.spans.get(span as usize)?.link.clone()?))
+}
+
+const LINK_MENU: Id = Id::new("feed-link-menu");
+
 impl Desk {
+    pub(crate) fn dismiss_link_menu(&mut self, ui: &Ui) {
+        // Only the previous menu owns the previous frame’s rectangle.
+        if self.link_menu.is_some() && ui.rect(LINK_MENU).is_some() && ui.pressed_outside(LINK_MENU)
+        {
+            self.link_menu = None;
+        }
+    }
+
+    pub(crate) fn declare_link_menu(&mut self, ui: &mut Ui) -> Option<(usize, String)> {
+        use crate::chrome::popup::{self, Item, Popup};
+        use crate::panes::Resource;
+
+        let menu = self.link_menu.take()?;
+        if !self.resource_visible(Resource::Session(menu.serial)) {
+            return None;
+        }
+        let item = Id::new("copy-address");
+        let width = ui.input().size.w.clamp(1.0, 190.0);
+        let look = Popup::MENU.panel().size(Sizing::Fixed(width), Sizing::FIT);
+        let mut order = None;
+        ui.floating(LINK_MENU, Anchor::Point(menu.at), &look, |ui| {
+            if popup::item(
+                ui,
+                &self.styles,
+                &Popup::MENU,
+                item,
+                Item::new("Copy Link Address"),
+            ) {
+                order = ui.last_click_order(ui.scoped(item));
+            }
+        });
+        if let Some(order) = order {
+            Some((order, menu.href.to_string()))
+        } else {
+            self.link_menu = Some(menu);
+            None
+        }
+    }
+
     /// Carries out a click on the active feed.
     pub fn feed_click(&mut self, click: &Click) {
         let Some(tab_index) = self.tabs.active() else {

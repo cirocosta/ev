@@ -315,6 +315,7 @@ pub struct Desk {
     pub(crate) delete_ticket: u64,
     /// The context menu of a sidebar row, when one is open.
     pub(crate) row_menu: Option<crate::chrome::rowmenu::RowMenu>,
+    pub(crate) link_menu: Option<crate::feed_ops::LinkMenu>,
     /// The view that was just shown takes the keyboard in its next frame.
     pub(crate) focus_view: bool,
     /// Set on the panel under the menu bar item.
@@ -812,6 +813,7 @@ impl Desk {
             deleting: None,
             delete_ticket: 0,
             row_menu: None,
+            link_menu: None,
             tab_menu: None,
             view_menu: None,
             focus_view: false,
@@ -2459,9 +2461,10 @@ impl App for Desk {
                     cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape
-                    && self.row_menu.is_some()
+                    && (self.row_menu.is_some() || self.link_menu.is_some())
                 {
                     self.row_menu = None;
+                    self.link_menu = None;
                     cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape

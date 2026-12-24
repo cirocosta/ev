@@ -99,6 +99,83 @@ fn span_of(spans: &[(usize, Option<LinkTarget>)], pick: impl Fn(&LinkTarget) -> 
 }
 
 #[test]
+fn right_click_copies_the_address_of_the_rendered_link() {
+    copy_link_addresses(false);
+}
+
+#[test]
+fn a_batched_right_click_replaces_an_open_link_menu() {
+    copy_link_addresses(true);
+}
+
+fn copy_link_addresses(replace: bool) {
+    use ev_host::{Button, Event, Pointer, PointerKind};
+
+    let mut rig = Rig::with_journal(&common::journal(&[(
+        "links",
+        "[local label](file:///tmp/a%20b.md#L2) and [web label](https://example.com/a?q=1#b)",
+    )]));
+    let (index, spans) = linked(&mut rig);
+    assert_eq!(spans.len(), 2);
+    for ((span, _), expected) in spans
+        .into_iter()
+        .zip(["file:///tmp/a%20b.md#L2", "https://example.com/a?q=1#b"])
+        .rev()
+    {
+        let point = {
+            use ev_draw::geom::Point;
+            let surface = rig.desk().feed().expect("feed").view().surface();
+            let row = surface
+                .shown_rows()
+                .find(|r| r.index == index)
+                .expect("shown");
+            let hit = Hit::Link(u32::try_from(span).expect("small")).id();
+            let steps = |end| {
+                std::iter::successors(Some(1.0), |n| Some(n + 2.0)).take_while(move |&n| n < end)
+            };
+            steps(row.rect.h)
+                .flat_map(|y| {
+                    steps(row.rect.w).map(move |x| Point::new(row.rect.x + x, row.rect.y + y))
+                })
+                .find(|&p| surface.hit(p).is_some_and(|h| h.hit == Some(hit)))
+                .expect("drawn link")
+        };
+        rig.send(Event::Pointer(Pointer::new(
+            PointerKind::Moved,
+            (point.x, point.y),
+        )));
+        rig.pump();
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            let mut pointer = Pointer::new(kind, (point.x, point.y));
+            pointer.button = Some(Button::Right);
+            pointer.clicks = 1;
+            rig.send(Event::Pointer(pointer));
+            if kind == PointerKind::Down && !replace {
+                rig.pump();
+            }
+        }
+        // Hover at frame time is elsewhere; only the routed release names the link.
+        rig.send(Event::Pointer(Pointer::new(
+            PointerKind::Moved,
+            (point.x, point.y + 200.0),
+        )));
+        rig.pump();
+        assert!(
+            rig.center_of("Copy Link Address").is_some(),
+            "menu for {expected}"
+        );
+        if replace && expected.starts_with("https:") {
+            // Leave the first menu open. The next link is to its left.
+            continue;
+        }
+        rig.click_label("Copy Link Address");
+        assert_eq!(rig.script.host().clipboard.as_deref(), Some(expected));
+        assert_eq!(rig.opened(), Vec::<String>::new());
+        assert!(rig.desk().file_tabs().is_empty());
+    }
+}
+
+#[test]
 fn a_file_link_opens_the_file_in_a_tab() {
     let (mut rig, bus) = Rig::with_bus(&journal(0));
     let (index, spans) = linked(&mut rig);

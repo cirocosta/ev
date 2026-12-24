@@ -593,6 +593,7 @@ impl Desk {
         };
         let room = self.panel.as_ref().map_or(0.0, |panel| panel.most - HEADER);
         let pane = self.panes.command();
+        self.dismiss_link_menu(ui);
         let mut clipboard = FeedClipboard::default();
         ui.absolute_scope(pane_scope(pane), |ui| {
             let style = Style::column().size(Sizing::GROW, Sizing::FIT);

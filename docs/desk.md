@@ -213,7 +213,7 @@ Use **Cmd-F**, `/search`, or `/` while the feed has focus. Search is case sensit
 output, not diff or review rows. Enter/ Shift-Enter navigate matches in the search field, and `n`/`N` do
 so in the feed. Escape returns focus without clearing your message draft. Hover a message's copy icon to
 copy it (answers use Markdown source), use **Copy code** for the whole block, or drag-select and press
-Cmd-C.
+Cmd-C. Right-click a Markdown link and choose **Copy Link Address** to copy without opening.
 
 A fork starts a new top-level session with conversation history through a recorded message. Use the
 message's fork icon for an earlier point or `/fork [PROMPT]` for the latest eligible message. Bare

@@ -465,6 +465,7 @@ impl Desk {
     }
 
     pub(crate) fn declare_panes(&mut self, ui: &mut Ui) {
+        self.dismiss_link_menu(ui);
         let mut clipboard = FeedClipboard::default();
         ui.absolute_scope(SCOPE, |ui| {
             let viewport = self.workbench.viewport;
@@ -513,7 +514,10 @@ impl Desk {
         self.take_feed_copy(ui, clipboard);
     }
 
-    pub(crate) fn take_feed_copy(&mut self, ui: &mut Ui, clipboard: FeedClipboard) {
+    pub(crate) fn take_feed_copy(&mut self, ui: &mut Ui, mut clipboard: FeedClipboard) {
+        if let Some((order, text)) = self.declare_link_menu(ui) {
+            clipboard.offer(order, FeedCopy::Text(text));
+        }
         match clipboard.latest() {
             Some((order, FeedCopy::Text(text))) => {
                 ui.clipboard_set_at(&text, order);

@@ -631,6 +631,11 @@ impl Desk {
                 tab.data.tick_setup(ui);
                 let view = tab.data.shown_view();
                 let response = crate::panel::declare_feed(ui, view, serial, room);
+                if response.response.secondary_clicked()
+                    && let Some((at, href)) = crate::feed_ops::link_at_secondary(ui, response.response.id(), &mut tab.data)
+                {
+                    self.link_menu = Some(crate::feed_ops::LinkMenu { serial: tab.serial, at, href });
+                }
                 setup_act = tab.data.setup_actions(ui, &self.styles);
                 if let Some((order, text)) = response.selection_copy {
                     clipboard.offer(order, FeedCopy::Text(text));
