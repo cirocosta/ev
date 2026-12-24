@@ -147,12 +147,6 @@ impl TimelineWatch {
         self.hub.retire(crate::hub::Retired::TimelineGraph(old));
     }
 
-    /// The last generation whose publication, including its wake, ended.
-    #[cfg(feature = "probe")]
-    pub fn published_generation(&self) -> u64 {
-        self.probe.generation()
-    }
-
     /// Publication and task completion barriers for tests. A completed
     /// suspension includes the numeric join. Plain hub teardown can abort
     /// its async owner before that join, so it is not the same barrier.
