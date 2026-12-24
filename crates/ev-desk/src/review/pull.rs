@@ -458,11 +458,15 @@ impl Pull {
         if let Some(file) = self.roster.get(self.view.selected_file) {
             self.reselect_file = Some(file.path.clone());
         }
+        self.files_request = self
+            .files()
+            .map(|files| files.page)
+            .or(self.files_request)
+            .or_else(|| self.view.changes.then_some(1));
         self.files = None;
         self.patches.clear();
         self.roster.clear();
         self.files_error = None;
-        self.files_request = self.view.changes.then_some(1);
         self.view.selected_file = 0;
         self.view.patch_scroll_reset = true;
     }
@@ -621,7 +625,7 @@ fn tabs(ui: &mut Ui, styles: &Styles, pull: &mut Pull) {
                     && pull.files_error.is_none()
                     && !matches!(pull.pending, Some((_, Lane::Files(_))))
                 {
-                    pull.files_request = Some(1);
+                    pull.files_request.get_or_insert(1);
                 }
             }
         }
@@ -1190,6 +1194,83 @@ mod tests {
             pull.write(14).is_none(),
             "never send a queued action through a replacement connection"
         );
+    }
+
+    #[test]
+    fn refresh_reloads_the_displayed_files_page_and_reselects_the_path() {
+        let files = |head: &str, paths: [&str; 2]| PullsAnswer {
+            reply: Ok(Arc::new(Reply::Files(PullFiles {
+                repository: "example/ev".into(),
+                number: 42,
+                page: 2,
+                next: None,
+                head_sha: head.repeat(40),
+                base_sha: "2".repeat(40),
+                additions: None,
+                deletions: None,
+                items: paths
+                    .into_iter()
+                    .map(|path| PullFile {
+                        path: path.into(),
+                        previous_path: None,
+                        status: "modified".into(),
+                        additions: 1,
+                        deletions: 0,
+                        patch: None,
+                        patch_state: "missing".into(),
+                    })
+                    .collect(),
+            }))),
+            overview: None,
+            files: Vec::new(),
+        };
+        let conversation = |head: &str| {
+            let mut value = conversation_value();
+            value["head_sha"] = head.repeat(40).into();
+            value["base_sha"] = "2".repeat(40).into();
+            PullsAnswer {
+                reply: Ok(Arc::new(Reply::Conversation(Box::new(
+                    serde_json::from_value(value).unwrap(),
+                )))),
+                overview: None,
+                files: Vec::new(),
+            }
+        };
+        let mut pull = pull();
+        assert!(pull.request("root", 1).is_some());
+        assert!(pull.answer(1, conversation("1")));
+        pull.view.changes = true;
+        pull.files_request = Some(2);
+        assert!(matches!(
+            pull.request("root", 2),
+            Some(Request::Files(_, 42, 2))
+        ));
+        assert!(pull.answer(2, files("1", ["a", "b"])));
+        assert_eq!(pull.files().unwrap().page, 2);
+        pull.view.selected_file = 1;
+
+        pull.request_refresh();
+        let scope = pull.confirmed_scope().unwrap().clone();
+        assert!(matches!(pull.request("root", 3), Some(Request::Resolve(_))));
+        assert!(pull.answer(
+            3,
+            PullsAnswer {
+                reply: Ok(Arc::new(Reply::Resolved(scope))),
+                overview: None,
+                files: Vec::new(),
+            }
+        ));
+        assert!(matches!(
+            pull.request("root", 4),
+            Some(Request::Conversation(_, 42))
+        ));
+        assert!(pull.answer(4, conversation("3")));
+        assert!(matches!(
+            pull.request("root", 5),
+            Some(Request::Files(_, 42, 2))
+        ));
+        assert!(pull.answer(5, files("3", ["b", "a"])));
+        assert_eq!(pull.roster[pull.view.selected_file].path, "b");
     }
 
     #[test]
