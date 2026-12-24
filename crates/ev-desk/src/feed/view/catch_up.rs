@@ -31,7 +31,7 @@ use rustc_hash::FxHashSet;
 
 use super::cuts::{wanted_clips, with_clips};
 use super::{FeedTab, drop_stale, group_ids};
-use crate::feed::model::FeedList;
+use crate::feed::model::{FeedList, drawn};
 use crate::feed::paint::FeedPrepare;
 
 /// The most rows a snapshot may change for the tab to take it on the UI
@@ -166,6 +166,7 @@ impl CatchUp {
 struct Job {
     next: Arc<SessionSnap>,
     generation: u64,
+    base: FeedList,
     list: FeedList,
     stale: FxHashSet<u64>,
     changes: Vec<Change>,
@@ -183,9 +184,10 @@ impl Job {
         let Self {
             next,
             generation,
+            base,
             list,
             mut stale,
-            changes,
+            mut changes,
             prepare,
             pool,
             width,
@@ -212,6 +214,13 @@ impl Job {
             .collect();
         let mut surface = Surface::new(prepare, &pool);
         surface.fill(list.clone(), folded, width);
+        changes.retain_mut(|change| {
+            let Some(drawn) = drawn(change, &base, &list) else {
+                return false;
+            };
+            *change = drawn;
+            true
+        });
         Caught {
             next,
             generation,
@@ -258,6 +267,7 @@ impl FeedTab {
         let job = Job {
             next: Arc::clone(next),
             generation,
+            base: self.list.clone(),
             list: list.clone(),
             stale: self.stale.clone(),
             changes: self.changes.clone(),

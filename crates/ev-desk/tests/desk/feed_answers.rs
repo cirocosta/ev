@@ -331,6 +331,15 @@ fn selected(rig: &Rig) -> usize {
 
 #[test]
 fn a_selection_outlives_the_paragraph_after_it_streaming() {
+    selection_outlives_streaming(false);
+}
+
+#[test]
+fn a_selection_outlives_a_worker_sized_streaming_update() {
+    selection_outlives_streaming(true);
+}
+
+fn selection_outlives_streaming(catch_up: bool) {
     use ev_host::{Event, Pointer, PointerKind, code};
 
     let (mut rig, bus) = Rig::with_bus(&running());
@@ -358,9 +367,16 @@ fn a_selection_outlives_the_paragraph_after_it_streaming() {
         rig.send(Event::Pointer(Pointer::new(kind, (at.x, at.y))));
         rig.pump();
     };
+    let gate = rig.desk().feed().expect("feed").catch_gate();
     point(&mut rig, PointerKind::Down, 0);
     point(&mut rig, PointerKind::Moved, 11);
-    stream(&mut rig, " hotel india");
+    if catch_up {
+        let paragraphs = "\n\nAnother paragraph.".repeat(ev_desk::feed::view::CATCH_UP_ROWS + 1);
+        stream(&mut rig, &format!(" hotel india{paragraphs}"));
+        assert_eq!(gate.started(), 1, "the worker built the update");
+    } else {
+        stream(&mut rig, " hotel india");
+    }
     point(&mut rig, PointerKind::Moved, 19);
     point(&mut rig, PointerKind::Up, 19);
     let drawn = selected(&rig);
