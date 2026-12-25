@@ -260,6 +260,25 @@ fn color(c: Color, default: u32) -> u32 {
         Color::Rgb(c) => wire::RGB | packed(c),
     }
 }
+/// The text and background colors of a cell, before any reverse video. Dim
+/// and hidden have no wire flag, which older viewers would refuse, so the
+/// colors show them.
+fn inks(attr: fux_vt::Attributes) -> (u32, u32) {
+    // palette gray 244, about halfway from text to background in either
+    // appearance. It stays symbolic, as rows are not resent for a palette.
+    const DIM: u32 = wire::INDEX + 244;
+    let fg = match attr.foreground() {
+        // the plain text colors: default, white and bright white.
+        Color::Default | Color::Idx(7 | 15) if attr.dim() => DIM,
+        chosen => color(chosen, 0),
+    };
+    let bg = color(attr.background(), 1);
+    match (attr.hidden(), attr.inverse()) {
+        (false, _) => (fg, bg),
+        (true, false) => (bg, bg),
+        (true, true) => (fg, fg),
+    }
+}
 fn project(row: Row<'_>, id: u64) -> wire::Row {
     let mut runs: Vec<wire::Run> = Vec::new();
     let mut copy_width = 0;
@@ -276,8 +295,7 @@ fn project(row: Row<'_>, id: u64) -> wire::Row {
             | (u8::from(attr.underline()) * wire::UNDERLINE)
             | (u8::from(attr.strikeout()) * wire::STRIKE)
             | (u8::from(attr.inverse()) * wire::INVERSE);
-        let fg = color(attr.foreground(), 0);
-        let bg = color(attr.background(), 1);
+        let (fg, bg) = inks(attr);
         let width = if c.is_wide() { 2 } else { 1 };
         let text = c.shown();
         match runs.last_mut() {
