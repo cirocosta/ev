@@ -26,7 +26,6 @@ pub(crate) const CASES: &[Case] = &[
     Case::new("desk.review_split_50", 0, split::<50>).report_only(),
     Case::new("desk.review_split_500", 0, split::<500>).report_only(),
     Case::new("desk.review_split_5000", 0, split::<5000>).report_only(),
-    Case::new("desk.review_compare_split_50k", 0, comparison).report_only(),
     Case::new("desk.review_retired_payload", 0, retired_payload).report_only(),
     Case::new("desk.review_worker_adopt", 0, worker_adopt).report_only(),
 ];
@@ -115,22 +114,6 @@ fn split<const N: usize>(run: &mut Run) {
         surface.set_external_offset(surface.row_content_top(heading).unwrap());
         run.sample(|| diff.show_stack(&files, &patches, true, true));
         assert_eq!(diff.view.surface().len(), 50_001 - N * edits);
-    }
-}
-
-fn comparison(run: &mut Run) {
-    let cx = context();
-    let file = file(0, 24_999);
-    let patch = patch_rows(&file, 50_000);
-    for _ in 0..41 {
-        let mut diff = Diff::new(&cx);
-        diff.show_selected(&file, &patch, false, None);
-        let surface = diff.view.surface_mut();
-        assert_eq!(surface.len(), 50_000);
-        surface.set_external_offset(100.0);
-        let anchor = surface.anchor();
-        run.sample(|| diff.show_selected(&file, &patch, true, Some(anchor)));
-        assert_eq!(diff.view.surface().len(), 25_001);
     }
 }
 

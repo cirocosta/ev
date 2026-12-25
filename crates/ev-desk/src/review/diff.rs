@@ -87,19 +87,6 @@ impl Content {
             after.map(|n| (Side::After, n)),
         ]
     }
-
-    fn same_source(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Unified(..), Self::Split(..)) | (Self::Split(..), Self::Unified(..)) => {
-                let other = other.source_lines();
-                self.source_lines()
-                    .into_iter()
-                    .flatten()
-                    .any(|line| other.contains(&Some(line)))
-            }
-            _ => self == other,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -699,7 +686,6 @@ pub(super) struct Diff {
     pub view: SurfaceView<Rows, Draw>,
     rows: Rows,
     groups: Vec<Group>,
-    comparison_source: Option<(u64, Content)>,
     serial: u64,
 }
 
@@ -714,7 +700,6 @@ impl Diff {
             view,
             rows: Rows::default(),
             groups: Vec::new(),
-            comparison_source: None,
             serial: 0,
         }
     }
@@ -906,82 +891,6 @@ impl Diff {
     }
 
     #[cfg(feature = "perf")]
-    fn visible_anchor(&mut self, anchor: Anchor) -> Anchor {
-        let clip = self.view.presented_clip();
-        let viewport = self.view.surface().shown_viewport();
-        let inset = clip.y - viewport.y;
-        if !clip.is_empty()
-            && inset > 0.0
-            && let Anchor::Row { id, offset } = anchor
-            && let Some(top) = self.view.surface().row_content_top(id)
-        {
-            // navigation first addresses the old layout. Move that position
-            // past the same strip that clipped its painted code.
-            let surface = self.view.surface_mut();
-            surface.set_external_offset(top + f64::from(inset - offset));
-            surface.anchor()
-        } else {
-            anchor
-        }
-    }
-
-    /// The comparison rail owns file selection. Only index the selected patch.
-    #[cfg(feature = "perf")]
-    pub(super) fn show_selected(
-        &mut self,
-        file: &File,
-        patch: &PreparedPatch,
-        split: bool,
-        anchor: Option<Anchor>,
-    ) -> Option<Anchor> {
-        let source = self.comparison_source.take();
-        let previous = match anchor.map(|anchor| self.visible_anchor(anchor)) {
-            Some(Anchor::Row { id, .. }) => self
-                .view
-                .surface()
-                .row_index(id)
-                .and_then(|at| self.rows.0.get(at))
-                .map(|row| {
-                    source
-                        .filter(|(row, _)| *row == id)
-                        .map_or_else(|| row.content.clone(), |(_, source)| source)
-                }),
-            _ => None,
-        };
-        let heading = self.file_item(file, 0);
-        self.groups.clear();
-        self.groups.push(Group {
-            heading: heading.clone(),
-            ready: true,
-        });
-        let mut rows = Vec::with_capacity(patch.content(split).len() + 1);
-        rows.push(heading);
-        rows.extend(
-            patch
-                .content(split)
-                .iter()
-                .cloned()
-                .map(|content| self.item(Some(0), content)),
-        );
-        let anchor = previous.and_then(|content| {
-            let row = rows.iter().find(|row| content.same_source(&row.content))?;
-            // a replacement's Split row names two source lines. Keep the
-            // Unified side while the reader still anchors that same row.
-            if split && matches!(content, Content::Unified(..)) {
-                self.comparison_source = Some((row.id, content));
-            }
-            Some(Anchor::Row {
-                id: row.id,
-                // a newly wrapped row can be much shorter. Put the source
-                // at the start of a readable line in the destination.
-                offset: 0.0,
-            })
-        });
-        self.replace_rows(Rows(rows.into_iter().collect()));
-        anchor
-    }
-
-    #[cfg(feature = "perf")]
     pub fn show_stack(
         &mut self,
         files: &[File],
@@ -1002,7 +911,6 @@ impl Diff {
         changed: Option<usize>,
         visit: impl FnMut(),
     ) {
-        self.comparison_source = None;
         if reset || self.groups.len() != files.len() {
             let rows = self.stack_rows(files, patches, split);
             self.replace_rows(rows);
