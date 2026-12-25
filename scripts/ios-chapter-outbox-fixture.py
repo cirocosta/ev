@@ -3,16 +3,9 @@
 
 Start one fresh process per test run. Use its printed URL as the value of
 TEST_RUNNER_EV_CHAPTER_FIXTURE for xcodebuild test on an iOS simulator.
-The first send attempt to A loses its command response. By default A
-closes immediately and the receipt remains unavailable. With --late-settlement,
-the test controls when A closes and the replay exposes the original input.
-With --plan-comment, the server explicitly refuses a comment as A closes.
-With --refuse, it explicitly refuses an ordinary message as A closes.
-With --catalogue-lag, B is absent from the catalogue, and a second lookup
-of the current chapter after B was returned fails.
-With --held-successor-replay, B closes after discovery, and C is returned
-while B's answer is still held behind the replay boundary.
-B accepts no send in any scenario.
+Without a scenario flag, the first send to chapter A loses its response.
+Chapter A closes immediately and the receipt stays unavailable. Chapter B
+never accepts a send.
 """
 
 import argparse
@@ -350,20 +343,62 @@ class Fixture(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
-    for flag, name in (
-        ("--late-settlement", "late"),
-        ("--plan-comment", "plan-comment"),
-        ("--refuse", "refuse"),
-        ("--catalogue-lag", "catalogue-lag"),
-        ("--held-successor-replay", "held-replay"),
-        ("--schedules", "schedules"),
-        ("--schedule-retry", "schedule-retry"),
-        ("--direct-open", "direct-open"),
-        ("--title-edges", "title-edges"),
-        ("--scheduled-run", "scheduled-run"),
-        ("--held-assistant", "held-assistant"),
+    for flag, name, description in (
+        (
+            "--late-settlement",
+            "late",
+            "Let the test close chapter A and expose the original input in replay.",
+        ),
+        (
+            "--plan-comment",
+            "plan-comment",
+            "Refuse a plan comment as chapter A closes.",
+        ),
+        ("--refuse", "refuse", "Refuse a message as chapter A closes."),
+        (
+            "--catalogue-lag",
+            "catalogue-lag",
+            "Omit chapter B from the catalogue and fail its second lookup.",
+        ),
+        (
+            "--held-successor-replay",
+            "held-replay",
+            "Return chapter C while replay of closed chapter B is held.",
+        ),
+        (
+            "--schedules",
+            "schedules",
+            "List a schedule and return a revision conflict when pausing it.",
+        ),
+        (
+            "--schedule-retry",
+            "schedule-retry",
+            "Fail the first two schedule reads, then return the list.",
+        ),
+        (
+            "--direct-open",
+            "direct-open",
+            "List only chapter B; keep closed chapter A readable by ID.",
+        ),
+        (
+            "--title-edges",
+            "title-edges",
+            "Show a named assistant, a question card, and a transcript to scroll.",
+        ),
+        (
+            "--scheduled-run",
+            "scheduled-run",
+            "Replay a scheduled instruction in chapter A.",
+        ),
+        (
+            "--held-assistant",
+            "held-assistant",
+            "Hold the assistant chapter lookup until the test releases it.",
+        ),
     ):
-        modes.add_argument(flag, dest="mode", action="store_const", const=name)
+        modes.add_argument(
+            flag, dest="mode", action="store_const", const=name, help=description
+        )
     parser.set_defaults(mode=MODE)
     MODE = parser.parse_args().mode
     if MODE == "direct-open":
